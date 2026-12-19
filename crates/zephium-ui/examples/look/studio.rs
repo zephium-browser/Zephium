@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use gpui::{AnyWindowHandle, App, Entity, HeadlessAppContext, Pixels, Render, Size, Window};
-use gpui_component::{Theme, ThemeMode};
 use image::RgbaImage;
 
-use crate::controls::AppIcon;
-use crate::glyph::Assets;
-use crate::tokens::{text, ActiveLook as _, Look};
+use zephium_ui::dress::wear;
+use zephium_ui::parts::AppIcon;
+use zephium_ui::tokens::Look;
+use zephium_ui::Assets;
 
 /// The sites kept in the sidebar, in order.
 const APPS: [&str; 10] = [
@@ -41,7 +41,7 @@ impl Studio {
             gpui_platform::current_headless_renderer,
         );
         cx.update(gpui_component::init);
-        cx.update(|cx| crate::typeface::load(cx))?;
+        cx.update(|cx| zephium_ui::typeface::load(cx))?;
         let apps = kept_sites()?;
         Ok(Self { cx, dir, apps })
     }
@@ -110,26 +110,4 @@ pub fn kept_sites() -> anyhow::Result<Vec<AppIcon>> {
             Ok(AppIcon::new(image))
         })
         .collect()
-}
-
-/// Sets the look and dresses the kit's text editing in it.
-pub fn wear(look: Look, cx: &mut App) {
-    cx.set_global(look);
-    let mode = if look.is_dark() {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
-    };
-    Theme::change(mode, None, cx);
-    let look = cx.look();
-    Theme::update(cx, |theme| {
-        theme.font_family = text::family().into();
-        theme.font_size = text::body().size;
-        let c = &mut theme.colors;
-        c.background = gpui::transparent_black();
-        c.foreground = look.ink.primary;
-        c.muted_foreground = look.ink.tertiary;
-        c.caret = look.ink.primary;
-        c.selection = look.marked;
-    });
 }

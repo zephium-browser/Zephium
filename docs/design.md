@@ -4,9 +4,15 @@ How Zephium looks, moves and behaves. Every builder reads this before touching
 an interface file. Numbers are measured and dated; change one only with a new
 measurement.
 
-> **The look is being redesigned.** The type, geometry, colour, material and
-> icon sections below describe the current build, not where it is going. The
-> principles, motion, interaction, agent-run and checking sections stand.
+> **The look is in `crates/zephium-ui/src/look.toml`**: every colour, size,
+> corner, line and duration, each beside what it is for. `tokens.rs` reads it,
+> and `cargo run -p zephium-ui --example look -- --live` opens a window that
+> follows the file as it is saved. Screens use `zephium_ui::parts`.
+>
+> Where the type, geometry, colour, material, icon and motion sections below
+> say something else, they describe the screens that have not moved over yet;
+> `zephium-ui/src/lib.rs` names them. The principles, interaction, agent-run
+> and checking sections stand.
 
 Zephium has its own look. The goal is a premium, polished product. Where
 someone else has solved a thing best, learn from it or take the idea whole.

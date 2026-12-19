@@ -2,26 +2,31 @@
 //! the product.
 
 mod button;
+pub mod card;
 mod choice;
-mod field;
+pub mod field;
 mod flyout;
+pub mod ground;
 mod marks;
 mod menu;
 mod row;
+pub mod sidebar;
 mod slide;
 mod slip;
+mod text_field;
 
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
-pub use field::{SearchField, TextField};
 pub use flyout::{menu_at, panel_size, Body, Flyout, Opens};
 pub use marks::{
-    to_render, AppIcon, AppTile, Avatar, Badge, KeyHint, Progress, RunMark, RunState, Tone, Turning,
+    site, to_render, AppIcon, AppTile, Avatar, Badge, KeyHint, Lead, Progress, RunMark, RunState,
+    Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
 pub use row::{Fold, ListRow, TabRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
+pub use text_field::{SearchField, TextField};
 
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -32,7 +37,7 @@ use gpui::{
 };
 
 use crate::material::{mix, Edge};
-use crate::motion::Opening;
+use crate::movement::Opening;
 use crate::tokens::{text, ActiveLook as _, Step};
 
 pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -97,7 +102,11 @@ pub struct Held {
 macro_rules! held {
     ($name:ident) => {
         impl $name {
-            pub fn pointer(mut self, pointer: $crate::controls::Pointer) -> Self {
+            pub fn held(mut self, held: $crate::parts::Held) -> Self {
+                self.held = held;
+                self
+            }
+            pub fn pointer(mut self, pointer: $crate::parts::Pointer) -> Self {
                 self.held.pointer = Some(pointer);
                 self
             }

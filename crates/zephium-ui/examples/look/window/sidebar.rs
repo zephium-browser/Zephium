@@ -1,383 +1,190 @@
-//! The sidebar: your apps, a space with its workspaces, what the open one
-//! holds, and what is always there.
+//! What the sidebar says about the sample workspaces.
 
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    div, img, px, Anchor, AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, Styled, Window, WindowControlArea,
+use std::rc::Rc;
+
+use gpui::{Context, SharedString};
+
+use super::desks::{Card, Desk, Desks, Kind, REVIEWS};
+use super::{press, Workspace};
+use zephium_ui::parts::sidebar::{
+    Band, Foot, FootPlace, OutlineKey, RowKey, Sidebar, SidebarActions, SidebarApp, SidebarModel,
+    SidebarRow,
 };
+use zephium_ui::parts::{Lead, Menu, MenuItem, RunState};
+use zephium_ui::sign::Sign;
 
-use super::desks::{Desk, Kind, REVIEWS};
-use super::pages::Page;
-use super::pictures::Pictures;
-use super::{act, press, Workspace};
-use crate::controls::{
-    AppTile, Avatar, Badge, Body, Button, ButtonSize, Fold, Ground, Menu, MenuItem, Opens, Place,
-    RunState, Slip, TabRow, Tone, Typed as _,
-};
-use crate::glyph::Sign;
-use crate::tokens::{radius, size, space, text, ActiveLook as _};
+/// The apps and what they are called.
+const APPS: [&str; 5] = ["Gmail", "Calendar", "YouTube", "GitHub", "Slack"];
+const FOOT: [FootPlace; 3] = [FootPlace::NeedsYou, FootPlace::Tasks, FootPlace::System];
 
-/// Where a row leads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Leads {
-    Desk(usize),
-    Card(usize),
-    /// Opens or closes a folder; the rows in it follow.
-    Folder(&'static str),
-}
+/// Keys of folders start here, and of what is in a card's group here.
+const FOLDERS: u128 = 1_000;
+const INSIDE: u128 = 1_000_000;
 
-/// A row as the window knows it.
-pub struct Row {
-    /// Stays the same while the row is there, whatever comes before it.
-    number: usize,
-    leads: Leads,
-    name: SharedString,
-    sign: Option<Sign>,
-    page: Option<Page>,
-    run: Option<RunState>,
-    end: Option<SharedString>,
-    chosen: bool,
-    strong: bool,
-    open: Option<bool>,
-    depth: usize,
-    /// What folds away under it.
-    inside: Option<(bool, Vec<Row>)>,
-}
-
-/// Numbers of rows that lead to a card start here, and of folders here.
-const CARDS: usize = 1_000;
-const FOLDERS: usize = 1_000_000;
-
-impl Row {
-    fn new(number: usize, leads: Leads, name: impl Into<SharedString>) -> Self {
-        Self {
-            number,
-            leads,
-            name: name.into(),
-            sign: None,
-            page: None,
-            run: None,
-            end: None,
-            chosen: false,
-            strong: false,
-            open: None,
-            depth: 0,
-            inside: None,
-        }
-    }
-
-    /// How many rows it shows, with those in it.
-    fn count(&self) -> usize {
-        1 + match &self.inside {
-            Some((true, rows)) => rows.iter().map(Self::count).sum(),
-            _ => 0,
-        }
-    }
+fn card_key(id: usize) -> RowKey {
+    RowKey::Item(OutlineKey::Record(id as u128))
 }
 
 impl Workspace {
-    fn outline(&self, desk: &Desk, run: RunState, time: &SharedString) -> Vec<Row> {
-        let mut rows: Vec<Row> = Vec::new();
-        for card in desk.cards.iter().filter(|card| card.leaving.is_none()) {
-            let chosen = self.chosen == Some(card.id);
-            let mut row = Row::new(CARDS + card.id, Leads::Card(card.id), card.name());
-            row.sign = card.sign();
-            row.page = card.page();
-            row.depth = 1;
-            row.chosen = chosen;
-            match card.kind {
-                Kind::Agent => {
-                    row.run = Some(run);
-                    row.end = Some(time.clone());
-                }
-                Kind::Answer => row.strong = true,
-                Kind::Reviews => {
-                    let open = !self.folded.contains("Reviews");
-                    row.leads = Leads::Folder("Reviews");
-                    row.open = Some(open);
-                    row.end = Some(REVIEWS.len().to_string().into());
-                    let pages = REVIEWS.iter().enumerate().map(|(i, page)| {
-                        let number = FOLDERS + card.id * CARDS + i;
-                        let mut row = Row::new(number, Leads::Card(card.id), page.title());
-                        row.page = Some(*page);
-                        row.depth = 2;
-                        row
-                    });
-                    row.inside = Some((open, pages.collect()));
-                    row.chosen = chosen;
-                }
-                _ => {}
+    fn card_row(&self, card: &Card, run: RunState, time: &SharedString) -> SidebarRow {
+        let lead = match (&card.kind, card.page(), card.sign()) {
+            (Kind::Agent, ..) => Lead::Run(run),
+            (_, Some(page), _) => Lead::Picture(self.pictures.icon(page)),
+            (_, _, sign) => Lead::Sign(sign.unwrap_or(Sign::Canvas)),
+        };
+        let mut row = SidebarRow::new(card_key(card.id), card.name(), lead);
+        row.chosen = self.chosen == Some(card.id);
+        match card.kind {
+            Kind::Agent => row.end = Some(time.clone()),
+            Kind::Answer => row.strong = true,
+            Kind::Reviews => {
+                row.arrow = Some(!self.folded.contains("Reviews"));
+                row.end = Some(REVIEWS.len().to_string().into());
+                let pages = REVIEWS.iter().enumerate().map(|(i, page)| {
+                    let key = OutlineKey::Record(INSIDE + (card.id * REVIEWS.len() + i) as u128);
+                    let lead = Lead::Picture(self.pictures.icon(*page));
+                    SidebarRow::new(RowKey::Item(key), page.title(), lead)
+                });
+                row.inside = pages.collect();
             }
+            _ => {}
+        }
+        row
+    }
+
+    fn outline(&self, desk: &Desk, run: RunState, time: &SharedString) -> Vec<SidebarRow> {
+        let mut rows: Vec<SidebarRow> = Vec::new();
+        for card in desk.cards.iter().filter(|card| card.leaving.is_none()) {
+            let row = self.card_row(card, run, time);
             let Some(folder) = card.folder else {
                 rows.push(row);
                 continue;
             };
-            row.depth = 2;
-            let leads = Leads::Folder(folder);
-            let at = rows.iter().position(|row| row.leads == leads);
+            let key = RowKey::Item(OutlineKey::Record(FOLDERS + folder.len() as u128));
+            let at = rows.iter().position(|row| row.key == key);
             let at = at.unwrap_or_else(|| {
-                let open = !self.folded.contains(folder);
-                let mut holds = Row::new(FOLDERS + folder.len(), leads, folder);
-                holds.sign = Some(Sign::Folder);
-                holds.open = Some(open);
-                holds.depth = 1;
-                holds.inside = Some((open, Vec::new()));
+                let mut holds = SidebarRow::new(key, folder, Lead::Sign(Sign::Folder));
+                holds.arrow = Some(!self.folded.contains(folder));
                 rows.push(holds);
                 rows.len() - 1
             });
-            if let Some((_, inside)) = &mut rows[at].inside {
-                inside.push(row);
-            }
+            rows[at].inside.push(row);
         }
         rows
     }
 
-    /// The rows of the sidebar, one for each place.
-    pub(super) fn rows(&self, run: RunState, time: SharedString) -> Vec<Row> {
-        let rows = self.desks.all.iter().enumerate().map(|(i, desk)| {
-            let here = i == self.here;
-            let rows = self.outline(desk, run, &time);
-            // While one of its cards is chosen, the slip lies there.
-            let inside = here && self.chosen.is_some_and(|id| shows(&rows, id));
-            let mut row = Row::new(i, Leads::Desk(i), desk.name.clone());
-            row.sign = Some(desk.sign);
-            row.chosen = here && !inside;
-            row.strong = here || desk.sign == Sign::NeedsYou;
-            let count = desk.count();
-            row.end = desk
-                .end
-                .clone()
-                .or_else(|| (here && count > 0).then(|| count.to_string().into()));
-            // Today is too small to need an outline.
-            if i != super::Desks::TODAY && !rows.is_empty() {
-                row.inside = Some((here, rows));
-            }
-            row
+    fn desk_row(&self, at: usize, run: RunState, time: &SharedString) -> SidebarRow {
+        let desk = &self.desks.all[at];
+        let here = at == self.here;
+        let key = RowKey::Workspace(at as u128);
+        let mut row = SidebarRow::new(key, desk.name.clone(), Lead::Sign(desk.sign));
+        // Today is too small to need an outline.
+        if at != Desks::TODAY {
+            row.inside = self.outline(desk, run, time);
+            row.moves = true;
+        }
+        row.strong = here;
+        let count = desk.count();
+        let counted = || (here && count > 0).then(|| count.to_string().into());
+        row.end = desk.end.clone().or_else(counted);
+        row
+    }
+
+    pub(super) fn sidebar(&self, run: RunState, time: SharedString, cx: &Context<Self>) -> Sidebar {
+        let workspaces = self.desks.workspaces();
+        let names = APPS.iter().zip(&self.pictures.apps).enumerate();
+        let apps = names.map(|(i, (name, icon))| SidebarApp {
+            name: (*name).into(),
+            icon: icon.clone(),
+            open: false,
+            news: i == 0,
         });
-        rows.collect()
-    }
-}
-
-/// The row of card `id` can be seen.
-fn shows(rows: &[Row], id: usize) -> bool {
-    rows.iter().any(|row| {
-        row.leads == Leads::Card(id)
-            || row.chosen
-            || matches!(&row.inside, Some((true, inside)) if shows(inside, id))
-    })
-}
-
-#[derive(IntoElement)]
-pub struct Sidebar {
-    pub view: Entity<Workspace>,
-    pub rows: Vec<Row>,
-    /// How many rows stand at the foot.
-    pub fixed: usize,
-    pub pictures: Pictures,
-    /// The system draws its own buttons.
-    pub live: bool,
-}
-
-impl Sidebar {
-    fn row(&self, row: Row, place: &Place) -> Vec<AnyElement> {
-        let site = |page: Page| {
-            div()
-                .flex()
-                .flex_none()
-                .justify_center()
-                .w(size::icon_m())
-                .child(
-                    img(self.pictures.icon(page))
-                        .size(size::mark())
-                        .rounded(radius::mark() * 0.7),
-                )
+        let mut model = SidebarModel {
+            apps: apps.collect(),
+            space: "Personal".into(),
+            rows: (0..workspaces)
+                .map(|at| self.desk_row(at, run, &time))
+                .collect(),
+            current: Some(self.here as u128),
+            foot: Foot {
+                needs_you: 1,
+                tasks: 3,
+                open: self.here.checked_sub(workspaces).map(|at| FOOT[at]),
+                person: "Crynta".into(),
+            },
+            hide_keys: "⌘B".into(),
+            new_keys: Some("⌘N".into()),
+            ..SidebarModel::default()
         };
-        let (number, leads, depth) = (row.number, row.leads, row.depth);
-        let height = size::row() * (row.count() - 1) as f32;
-        let mut el = TabRow::new(("row", number), row.name)
-            .chosen(row.chosen)
-            .place(place, number)
-            .inside(depth)
-            .on_press(press(act(
-                &self.view,
-                move |this, window, cx| match leads {
-                    Leads::Desk(desk) => this.go_to(desk, cx),
-                    Leads::Card(card) => this.show(card, window, cx),
-                    Leads::Folder(folder) => {
-                        if !this.folded.remove(folder) {
-                            this.folded.insert(folder);
-                        }
+        // While one of its cards is chosen, the slip lies there.
+        if model.chosen().is_none()
+            && let Some(row) = model.rows.get_mut(self.here)
+        {
+            row.chosen = true;
+        }
+        let view = cx.entity();
+        let (foot, fold) = (view.clone(), view.clone());
+        let press_row = move |(key, _): (RowKey, usize), window: &mut _, cx: &mut gpui::App| {
+            view.update(cx, |this, cx| {
+                match key {
+                    RowKey::Workspace(desk) => this.go_to(desk as usize, cx),
+                    RowKey::Item(OutlineKey::Record(id)) if id < FOLDERS => {
+                        this.show(id as usize, window, cx)
                     }
-                },
-            )));
-        if let Some(sign) = row.sign {
-            el = el.sign(sign);
-        }
-        if let Some(page) = row.page {
-            el = el.picture(site(page));
-        }
-        if let Some(run) = row.run {
-            el = el.run(run);
-        }
-        if let Some(end) = row.end {
-            el = el.end(end);
-        }
-        if let Some(open) = row.open {
-            el = el.group(open);
-        }
-        if row.strong {
-            el = el.strong();
-        }
-        let mut out = vec![el.into_any_element()];
-        if let Some((open, rows)) = row.inside {
-            let rows = rows.into_iter().flat_map(|row| self.row(row, place));
-            let fold = Fold::new(("fold", number), open, height, rows.collect());
-            out.push(fold.into_any_element());
-        }
-        out
+                    RowKey::Item(OutlineKey::Record(id)) if id >= INSIDE => {
+                        let card = (id - INSIDE) as usize / REVIEWS.len();
+                        this.show(card, window, cx);
+                    }
+                    RowKey::Item(_) => this.fold("Shops"),
+                }
+                cx.notify();
+            })
+        };
+        let actions = SidebarActions {
+            on_row: Some(Rc::new(press_row)),
+            on_fold: Some(Rc::new(move |key, _, cx| {
+                fold.update(cx, |this, cx| {
+                    let shops =
+                        matches!(key, RowKey::Item(OutlineKey::Record(id)) if id >= FOLDERS);
+                    this.fold(if shops { "Shops" } else { "Reviews" });
+                    cx.notify();
+                })
+            })),
+            on_foot: Some(Rc::new(move |place, _, cx| {
+                foot.update(cx, |this, cx| {
+                    let at = FOOT.iter().position(|foot| *foot == place);
+                    this.go_to(workspaces + at.unwrap_or_default(), cx);
+                })
+            })),
+            on_hide: Some(super::act(&cx.entity(), |this, _, cx| {
+                this.turn_sidebar(cx)
+            })),
+            on_new_workspace: Some(super::act(&cx.entity(), |this, _, cx| {
+                this.new_workspace(cx)
+            })),
+            ..SidebarActions::default()
+        };
+        let menu = |id: &'static str, lines: [&'static str; 3]| {
+            let lines = lines.iter().enumerate().map(|(i, name)| {
+                let line = MenuItem::new(*name, *name).on_press(press(Rc::new(|_, _| ())));
+                if i == 0 {
+                    line.ticked()
+                } else {
+                    line
+                }
+            });
+            Menu::new(id, gpui::px(220.)).group(lines.collect())
+        };
+        Sidebar::new(model, actions)
+            .list(&self.places)
+            .space_menu(menu("space-menu", ["Personal", "Work", "New space"]))
+            .person_menu(menu("person-menu", ["Crynta", "Work", "Guest"]))
+            .band(if self.live { Band::Mac } else { Band::Still })
     }
-}
 
-impl RenderOnce for Sidebar {
-    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let view = self.view.clone();
-        let place = Place::default();
-        let lights = div().flex().items_center().gap(space::s8()).children(
-            look.window_buttons
-                .map(|color| div().size(size::window_button()).rounded_full().bg(color)),
-        );
-        let top = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(size::sidebar_top())
-            .pl(space::s6() + space::s2())
-            .when(!self.live, |el| el.child(lights))
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .window_control_area(WindowControlArea::Drag),
-            )
-            .child(
-                Button::icon("hide-sidebar", Sign::Sidebar, "Hide the sidebar")
-                    .help_keys("⌘B")
-                    .on_press(press(act(&view, |this, _, cx| this.turn_sidebar(cx)))),
-            );
-        let wide = (size::sidebar() - space::s8() * 2. - space::s6() * 4.) / 5.;
-        let tiles = div().flex().flex_none().gap(space::s6()).children(
-            self.pictures
-                .apps
-                .iter()
-                .take(5)
-                .enumerate()
-                .map(|(i, app)| {
-                    AppTile::new(("app", i), app.clone())
-                        .width(wide)
-                        .news(i == 0)
-                }),
-        );
-        let space_row = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(size::row())
-            .pl(space::s8())
-            .pr((size::control_m() - size::control_s()) / 2.)
-            .step(text::small())
-            .text_color(look.ink.tertiary)
-            .child("Personal")
-            .child(div().flex_1())
-            .child(
-                Button::icon("new-workspace", Sign::Add, "New workspace")
-                    .help_keys("⌘N")
-                    .size(ButtonSize::Small)
-                    .on_press(press(act(&view, |this, _, cx| this.new_workspace(cx)))),
-            );
-        let rows = std::mem::take(&mut self.rows);
-        let fixed = rows.len() - self.fixed;
-        let (mut list, mut foot) = (Vec::new(), Vec::new());
-        for (i, row) in rows.into_iter().enumerate() {
-            let needs_you = row.sign == Some(Sign::NeedsYou);
-            let rows = self.row(row, &place);
-            if i < fixed {
-                list.extend(rows);
-            } else if needs_you {
-                let badge = div()
-                    .absolute()
-                    .right(space::s8())
-                    .top((size::row() - size::badge()) / 2.)
-                    .child(Badge::new("1", Tone::Wait));
-                foot.push(
-                    div()
-                        .relative()
-                        .children(rows)
-                        .child(badge)
-                        .into_any_element(),
-                );
-            } else {
-                foot.extend(rows);
-            }
+    fn fold(&mut self, folder: &'static str) {
+        if !self.folded.remove(folder) {
+            self.folded.insert(folder);
         }
-        let profile = Menu::new("profile-menu", px(220.)).group(vec![
-            MenuItem::new("me", "Crynta").ticked(),
-            MenuItem::new("work", "Work"),
-            MenuItem::new("guest", "Guest"),
-        ]);
-        let person = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s8())
-            .mt(space::s8())
-            .h(size::control_l())
-            .pl(space::s6())
-            .child(Avatar::new("Crynta"))
-            .child(
-                div()
-                    .flex_1()
-                    .step(text::body())
-                    .text_color(look.ink.primary)
-                    .child("Crynta"),
-            )
-            .child(
-                Opens::new(
-                    "profile-opens",
-                    |open, key| {
-                        Button::icon("profile", Sign::Unfold, "Profile")
-                            .on(open)
-                            .on_press(press(key))
-                    },
-                    Body::Menu(profile),
-                )
-                .anchor(Anchor::BottomRight),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(size::sidebar())
-            .h_full()
-            .px(space::s8())
-            .pb(space::s8())
-            .relative()
-            .child(Slip::new("places", &place, radius::groove()).ground(Ground::Sidebar))
-            .child(top)
-            .child(tiles)
-            .child(div().flex_none().h(space::s12()))
-            .child(space_row)
-            .child(
-                div()
-                    .id("places-list")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .children(list),
-            )
-            .children(foot)
-            .child(person)
     }
 }

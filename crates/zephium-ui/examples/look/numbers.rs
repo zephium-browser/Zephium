@@ -8,9 +8,9 @@ use gpui::{
     ParentElement, Render, Rgba, Styled, Window,
 };
 
-use crate::material::{Outline, Reach, Relief};
 use crate::studio::Studio;
-use crate::tokens::{radius, size, ActiveLook as _, Look, Mode};
+use zephium_ui::material::{Outline, Reach, Relief};
+use zephium_ui::tokens::{radius, size, ActiveLook as _, Look, Mode};
 
 fn luminance(color: Hsla) -> f32 {
     let c = Rgba::from(color);

@@ -1,46 +1,25 @@
-//! The field: the window's own material, hanging from the top edge into the
-//! canvas. Closed it is one line; open it is the line, one row with
-//! everything, and what was found.
+//! What the field finds in the sample workspaces, and what is in it.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, img, px, size as area, Anchor, App, Bounds, Div, Entity, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window,
+    div, img, px, Anchor, Context, Div, IntoElement, ParentElement, Pixels, SharedString, Styled,
 };
-use gpui_component::input::{Input, InputState};
 
 use super::desks::Desks;
 use super::pages::Page;
-use super::pictures::{Pictures, PRODUCT};
+use super::pictures::PRODUCT;
 use super::{act, press, Workspace};
-use crate::controls::{
-    Body, Button, ButtonKind, Held, KeyHint, ListRow, Menu, MenuButton, MenuItem, Opens, Place,
-    Pointer, Segment, Segmented, Slip, Touch, Typed as _,
+use zephium_ui::parts::field::{controls, height, Field, Found, Hang, Rest, Writing};
+use zephium_ui::parts::{
+    site, Body, Button, ButtonKind, KeyHint, Lead, ListRow, Menu, MenuButton, MenuItem, Opens,
+    Segment, Segmented, Typed as _,
 };
-use crate::glyph::{Glyph, Sign};
-use crate::material::{focus_ring, CanvasCut, Outline, Reach, Relief};
-use crate::motion;
-use crate::tokens::{motion as time, radius, size, space, text, ActiveLook as _, Depth, Look};
+use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::tokens::{radius, space, text, ActiveLook as _};
 
 /// What was typed for the pictures.
 pub const ASKED: &str = "quiet headphones for long flights with glasses under $450";
 /// The most rows under the field.
-const ROWS: usize = 5;
-fn pad() -> Pixels {
-    space::s12()
-}
-
-/// The height of the field when it is open over `rows` rows.
-pub fn height(rows: usize) -> Pixels {
-    size::field_bar()
-        + space::s4()
-        + size::control_m()
-        + space::s12()
-        + size::control_l() * rows as f32
-        + space::s8()
-}
-
+pub const ROWS: usize = 5;
 /// Its height with every row there can be.
 pub fn open_height() -> Pixels {
     height(ROWS)
@@ -55,7 +34,7 @@ pub enum To {
 }
 
 /// Something the field has found.
-pub struct Found {
+pub struct Hit {
     sign: Option<Sign>,
     page: Option<Page>,
     name: SharedString,
@@ -76,7 +55,7 @@ fn known(page: Option<Page>, desk: usize) -> (&'static str, &'static str, Option
 }
 
 /// What fits `typed`, best first.
-pub fn found(typed: &str, agent: bool, desks: &Desks, here: usize) -> Vec<Found> {
+pub fn found(typed: &str, agent: bool, desks: &Desks, here: usize) -> Vec<Hit> {
     let asked: Vec<String> = typed.split_whitespace().map(str::to_lowercase).collect();
     let fits = |name: &str, also: &str| {
         let of = format!("{name} {also}").to_lowercase();
@@ -84,7 +63,7 @@ pub fn found(typed: &str, agent: bool, desks: &Desks, here: usize) -> Vec<Found>
         asked.is_empty()
             || words.any(|word| asked.iter().any(|a| a.len() > 1 && word.starts_with(a)))
     };
-    let first = (!asked.is_empty()).then(|| Found {
+    let first = (!asked.is_empty()).then(|| Hit {
         sign: Some(if agent { Sign::Agent } else { Sign::Search }),
         page: None,
         name: if agent {
@@ -107,7 +86,7 @@ pub fn found(typed: &str, agent: bool, desks: &Desks, here: usize) -> Vec<Found>
             let (also, detail, end) = known(Some(page), at);
             Some((
                 also,
-                Found {
+                Hit {
                     sign: None,
                     page: Some(page),
                     name: card.name(),
@@ -125,7 +104,7 @@ pub fn found(typed: &str, agent: bool, desks: &Desks, here: usize) -> Vec<Found>
             let (also, detail, _) = known(None, at);
             (
                 also,
-                Found {
+                Hit {
                     sign: Some(desk.sign),
                     page: None,
                     name: desk.name.clone(),
@@ -136,7 +115,7 @@ pub fn found(typed: &str, agent: bool, desks: &Desks, here: usize) -> Vec<Found>
             )
         });
     let mut seen = Vec::new();
-    let mut things: Vec<Found> = if asked.is_empty() {
+    let mut things: Vec<Hit> = if asked.is_empty() {
         places.chain(cards).map(|(_, found)| found).collect()
     } else {
         cards
@@ -153,93 +132,6 @@ pub fn found(typed: &str, agent: bool, desks: &Desks, here: usize) -> Vec<Found>
     first.into_iter().chain(things).take(ROWS).collect()
 }
 
-/// How far the field hangs into the canvas.
-#[derive(Clone, Copy)]
-pub struct Hang {
-    pub well: Bounds<Pixels>,
-    /// From 0 to 1.
-    pub open: f32,
-    /// Its height when it is open.
-    pub tall: Pixels,
-}
-
-impl Hang {
-    /// How the canvas is cut around it. The width runs ahead of the height.
-    fn cut(&self) -> CanvasCut {
-        let Self { well, open, tall } = *self;
-        let mix = |a: Pixels, b: Pixels, t: f32| a + (b - a) * t;
-        let wide = (open / time::width_ahead()).min(1.);
-        let room = well.size.width - space::s32() * 2.;
-        let width = mix(
-            size::field_closed().min(room),
-            size::field_open().min(room),
-            wide,
-        );
-        // At rest both sides lie on whole points; on the way they glide.
-        let half = width / 2.;
-        let middle = well.center().x.round();
-        CanvasCut {
-            well,
-            radius: radius::well(),
-            field_left: middle - half,
-            field_right: middle + half,
-            field_bottom: well.top() + mix(size::field_bar(), tall, open),
-            field_radius: radius::window(),
-            shoulder: radius::well(),
-        }
-    }
-}
-
-/// The field's body and the one edge around it and the canvas. `origin` is
-/// the window's corner.
-pub fn body(hang: Hang) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |_, _, window, cx| {
-            let look = cx.look();
-            let Hang { well, open, .. } = hang;
-            let cut = hang.cut();
-            let hung = Bounds::new(
-                gpui::point(cut.field_left, well.top()),
-                area(
-                    cut.field_right - cut.field_left,
-                    cut.field_bottom - well.top(),
-                ),
-            );
-            // What is under the open field falls into its shadow.
-            window.with_content_mask(Some(gpui::ContentMask { bounds: well }), |window| {
-                let mut shadow = look.shadow(Depth::Overlay);
-                for s in &mut shadow {
-                    s.color = s.color.opacity(open);
-                }
-                window.paint_drop_shadows(hung, gpui::Corners::all(cut.field_radius), &shadow);
-            });
-            cut.paint_field(look.tone.material, window);
-            Outline::Cut(cut).paint(&look.edge(Relief::Raised, Reach::Window), window);
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
-#[derive(IntoElement)]
-pub struct Field {
-    pub hang: Hang,
-    pub view: Entity<Workspace>,
-    pub pictures: Pictures,
-    pub input: Entity<InputState>,
-    /// Something is typed.
-    pub typed: bool,
-    pub found: Vec<Found>,
-    pub row: usize,
-    pub row_by_keys: bool,
-    pub agent: bool,
-    pub mode: usize,
-    pub speaking: bool,
-}
-
 /// What the search looks for.
 const MODES: [(&str, Sign); 4] = [
     ("Shopping", Sign::Shopping),
@@ -248,8 +140,9 @@ const MODES: [(&str, Sign); 4] = [
     ("Videos", Sign::Film),
 ];
 
-impl Field {
-    fn rows(&mut self, look: &Look) -> Vec<ListRow> {
+impl Workspace {
+    fn found_rows(&self, cx: &Context<Self>) -> Found {
+        let look = cx.look();
         let slot = || {
             div()
                 .flex()
@@ -257,29 +150,24 @@ impl Field {
                 .justify_center()
                 .w(PRODUCT - space::s4())
         };
-        let mut rows = Vec::new();
-        for (i, found) in self.found.drain(..).enumerate() {
+        let rows = self.found(cx).into_iter().enumerate().map(|(i, found)| {
             let lead = match (found.sign, found.page) {
                 (Some(sign), _) => slot().child(Glyph::new(sign)),
                 (None, Some(page)) => slot().child(match self.pictures.product(page) {
                     Some(product) => img(product)
                         .size(PRODUCT - space::s4())
                         .rounded(radius::mark()),
-                    None => img(self.pictures.icon(page))
-                        .size(size::mark())
-                        .rounded(radius::mark() * 0.7),
+                    None => site(self.pictures.icon(page)),
                 }),
                 (None, None) => slot(),
             };
-            let chosen = i == self.row;
             let row = ListRow::new(("found", i), found.name)
                 .lead(lead)
                 .detail(found.detail)
-                .chosen(chosen)
-                .on_press(press(act(&self.view, move |this, window, cx| {
+                .on_press(press(act(&cx.entity(), move |this, window, cx| {
                     this.take_row(i, window, cx)
                 })));
-            let row = match found.end {
+            match found.end {
                 Some(end) => row.end(
                     div()
                         .step(text::body())
@@ -287,16 +175,24 @@ impl Field {
                         .text_color(look.ink.secondary)
                         .child(end),
                 ),
-                None if chosen => row.end(KeyHint("↩".into())),
+                None if i == self.row => row.end(KeyHint("↩".into())),
                 None => row,
-            };
-            rows.push(row);
-        }
-        rows
+            }
+        });
+        let over = cx.entity();
+        Found::new("found", rows.collect(), self.row, self.row_by_keys).on_over(
+            move |row, _, cx| {
+                over.update(cx, |this, cx| {
+                    this.row = row;
+                    this.row_by_keys = false;
+                    cx.notify();
+                })
+            },
+        )
     }
 
-    fn controls(&self) -> Div {
-        let view = &self.view;
+    fn controls(&self, typed: bool, cx: &Context<Self>) -> Div {
+        let view = &cx.entity();
         let who = view.clone();
         let (name, sign) = MODES[self.mode];
         let modes = MODES.iter().enumerate().map(|(i, (name, sign))| {
@@ -320,251 +216,87 @@ impl Field {
                     this.show(id, window, cx);
                 }))),
         ]);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s8())
-            .h(size::control_m())
-            .child(
-                Segmented::new(
-                    "ask-who",
-                    "Who answers",
-                    vec![
-                        Segment::new("Search").sign(Sign::Search),
-                        Segment::new("Agent").sign(Sign::Agent),
-                    ],
-                    usize::from(self.agent),
-                )
-                .on_change(move |who_answers, _, cx| {
-                    who.update(cx, |this, cx| {
-                        this.agent = who_answers == 1;
-                        cx.notify();
-                    })
-                }),
-            )
-            .child(Opens::new(
-                "mode-opens",
-                move |open, key| {
-                    MenuButton::new("mode", name)
-                        .sign(sign)
-                        .open(open)
-                        .on_press(press(key))
-                },
-                Body::Menu(Menu::new("modes", px(200.)).group(modes.collect())),
-            ))
-            .child(div().flex_1())
-            .child(
-                Opens::new(
-                    "add-opens",
-                    |open, key| {
-                        Button::icon("add", Sign::Add, "Add")
-                            .on(open)
-                            .on_press(press(key))
-                    },
-                    Body::Menu(add),
-                )
-                .anchor(Anchor::TopRight),
-            )
-            .child(
-                Button::icon("voice", Sign::Speak, "Speak")
-                    .on(self.speaking)
-                    .on_press(press(act(view, |this, _, _| {
-                        this.speaking = !this.speaking
-                    }))),
-            )
-            .child(
-                Button::icon(
-                    "send",
-                    Sign::Send,
-                    if self.agent { "Ask" } else { "Search" },
-                )
-                .kind(ButtonKind::Main)
-                .disabled(!self.typed)
-                .on_press(press(act(view, |this, window, cx| {
-                    this.take_row(0, window, cx)
-                }))),
-            )
+        let asks = Segmented::new(
+            "ask-who",
+            "Who answers",
+            vec![
+                Segment::new("Search").sign(Sign::Search),
+                Segment::new("Agent").sign(Sign::Agent),
+            ],
+            usize::from(self.agent),
+        )
+        .on_change(move |who_answers, _, cx| {
+            who.update(cx, |this, cx| {
+                this.agent = who_answers == 1;
+                cx.notify();
+            })
+        });
+        let mode = Opens::new(
+            "mode-opens",
+            move |open, key| {
+                MenuButton::new("mode", name)
+                    .sign(sign)
+                    .open(open)
+                    .on_press(press(key))
+            },
+            Body::Menu(Menu::new("modes", px(200.)).group(modes.collect())),
+        );
+        let add = Opens::new(
+            "add-opens",
+            |open, key| {
+                Button::icon("add", Sign::Add, "Add")
+                    .on(open)
+                    .on_press(press(key))
+            },
+            Body::Menu(add),
+        )
+        .anchor(Anchor::TopRight);
+        let speak = Button::icon("voice", Sign::Speak, "Speak")
+            .on(self.speaking)
+            .on_press(press(act(view, |this, _, _| {
+                this.speaking = !this.speaking
+            })));
+        let says = if self.agent { "Ask" } else { "Search" };
+        let send = Button::icon("send", Sign::Send, says)
+            .kind(ButtonKind::Main)
+            .disabled(!typed)
+            .on_press(press(act(view, |this, window, cx| {
+                this.take_row(0, window, cx)
+            })));
+        controls(
+            vec![asks.into_any_element(), mode.into_any_element()],
+            vec![
+                add.into_any_element(),
+                speak.into_any_element(),
+                send.into_any_element(),
+            ],
+        )
     }
-}
 
-impl RenderOnce for Field {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let open = self.hang.open;
-        let cut = self.hang.cut();
-        let well = self.hang.well;
-        let bar = Touch::new(&"field".into(), Held::default(), window, cx);
-        let near = open == 0. && bar.pointer(cx) != Pointer::Away;
-        // Everything below the line comes in as one piece, with the foot.
-        let shown = motion::between(open, time::rows_from(), time::rows_by());
-        let rise = time::menu_rise() * (1. - open);
-        // The hint goes before the words come, in the same place, so the two
-        // never lie over each other. With nothing typed the hint stays.
-        let (hint, typed) = if self.typed {
-            let gone = time::hint_gone();
-            (
-                1. - motion::between(open, 0., gone),
-                motion::between(open, gone, time::words_come()),
-            )
-        } else {
-            (1., 1.)
+    pub(super) fn field(&self, hang: Hang, cx: &Context<Self>) -> Field {
+        const HINT: &str = "Search, ask or open";
+        let typed = !self.input.read(cx).value().is_empty();
+        let rest = Rest {
+            lead: Lead::Sign(Sign::Search),
+            words: HINT.into(),
+            detail: None,
+            hint: true,
+            keys: Some("⌘L".into()),
         };
-        let line_of = || {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
+        let writing = Writing {
+            input: self.input.clone(),
+            typed,
+            hint: HINT.into(),
         };
-        let words = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_hidden()
-            .when(hint > 0., |el| {
-                el.child(
-                    line_of()
-                        .opacity(hint)
-                        .text_color(if near {
-                            look.ink.secondary
-                        } else {
-                            look.ink.tertiary
-                        })
-                        .child("Search, ask or open"),
-                )
-            })
-            .when(open > 0., |el| {
-                el.child(
-                    line_of().opacity(typed).text_color(look.ink.primary).child(
-                        Input::new(&self.input)
-                            .appearance(false)
-                            .px_0()
-                            .py_0()
-                            .h(text::reading().line)
-                            .text_size(text::reading().size)
-                            .aria_label("Search, ask or open"),
-                    ),
-                )
-            });
-        let closed = 1. - motion::arrival(open, 0.);
-        let place = Place::default();
-        let (row, at_once) = (self.row, !self.row_by_keys);
-        let rows = if open > 0. {
-            self.rows(&look)
-        } else {
-            Vec::new()
-        };
-        let controls = self.controls();
-        let view = self.view.clone();
-        let line = div()
-            .id("field")
-            .role(Role::SearchInput)
-            .aria_label("Search, ask or open")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s8())
-            .px(pad() + space::s6())
-            .pr(pad())
-            .h(size::field_bar())
-            .step(text::reading())
-            .when(closed > 0., |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .w((size::icon_m() + space::s2()) * closed)
-                        .opacity(hint.min(closed))
-                        .child(Glyph::new(Sign::Search).color(if near {
-                            look.ink.primary
-                        } else {
-                            look.ink.secondary
-                        })),
-                )
-            })
-            .child(words)
-            .when(closed > 0., |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .opacity(closed)
-                        .child(KeyHint("⌘L".into())),
-                )
-            })
-            .when(bar.shows_focus(window), |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset(space::s6())
-                        .h(size::field_bar() - space::s12())
-                        .child(focus_ring(radius::groove(), &look)),
-                )
-            });
-        // Open, the line belongs to the words in it.
-        let line = if open == 0. {
-            bar.wire(
-                line,
-                Some(act(&view, |this, window, cx| {
-                    this.turn_field(true, window, cx)
-                })),
-            )
-            .into_any_element()
-        } else {
-            line.into_any_element()
-        };
-        let hover = view.clone();
-        div()
-            .absolute()
-            .left(cut.field_left)
-            .top(well.top())
-            .w(cut.field_right - cut.field_left)
-            .h(cut.field_bottom - well.top())
-            .overflow_hidden()
-            .key_context("Field")
-            .occlude()
-            .child(line)
-            .when(open > 0., |el| {
-                el.child(
-                    div()
-                        .relative()
-                        .top(-rise)
-                        .opacity(shown)
-                        .flex()
-                        .flex_col()
-                        .px(pad())
-                        .child(div().flex_none().h(space::s4()))
-                        .child(controls)
-                        .child(div().flex_none().h(space::s12()))
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_col()
-                                .mx(-space::s4())
-                                .child(div().absolute().top_0().left_0().size_full().child(
-                                    Slip::new("found", &place, radius::groove()).at_once(at_once),
-                                ))
-                                .children(rows.into_iter().enumerate().map(|(i, found)| {
-                                    let hover = hover.clone();
-                                    div()
-                                        .id(("row", i))
-                                        .on_mouse_move(move |_, _, cx| {
-                                            if i != row {
-                                                hover.update(cx, |this, cx| {
-                                                    this.row = i;
-                                                    this.row_by_keys = false;
-                                                    cx.notify();
-                                                })
-                                            }
-                                        })
-                                        .child(found.place(&place, i))
-                                })),
-                        ),
-                )
-            })
+        let mut field = Field::new(hang, rest, writing)
+            .on_open(press(act(&cx.entity(), |this, window, cx| {
+                this.turn_field(true, window, cx)
+            })));
+        if hang.open > 0. {
+            field = field
+                .part(self.controls(typed, cx))
+                .part(self.found_rows(cx));
+        }
+        field
     }
 }

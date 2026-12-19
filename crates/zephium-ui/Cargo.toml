@@ -10,11 +10,12 @@ publish = false
 gpui.workspace = true
 gpui-component.workspace = true
 gpui-base.workspace = true
+image = { version = "0.25", default-features = false }
+serde.workspace = true
+toml = "0.9"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["headless-renderer", "text-system", "font-kit", "runtime_shaders"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 anyhow = "1"
-serde.workspace = true
-toml = "0.9"

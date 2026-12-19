@@ -7,6 +7,9 @@ use gpui::{px, Pixels};
 
 use crate::tokens::{glint, motion};
 
+/// How often the look file is checked for a new save.
+pub(crate) const LOOK_EVERY: Duration = Duration::from_millis(250);
+
 /// A critically damped spring: quick to leave, never past its target.
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
@@ -234,6 +237,12 @@ impl Shown {
 pub struct Arrival {
     way: Opening,
     seen: Opening,
+}
+
+impl Default for Arrival {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Arrival {

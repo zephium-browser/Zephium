@@ -12,18 +12,19 @@ use gpui::{
 use image::imageops::{self, FilterType};
 use image::RgbaImage;
 
-use crate::controls::{
-    to_render, Menu, MenuButton, MenuItem, Place, RunMark, RunState, Segment, Segmented, Slip,
-    Switch, TabRow, Turning, Typed as _,
-};
-use crate::glyph::Sign;
-use crate::motion::{Arrival, Opening, Shown};
 use crate::studio::Studio;
-use crate::tokens::{glint, radius, size, space, text, ActiveLook as _};
-use crate::window::cards::{Hold, NoteCard};
 use crate::window::field;
 use crate::window::pictures::Pictures;
 use crate::window::{self, Scene, Workspace};
+use zephium_ui::movement::{Arrival, Opening, Shown};
+use zephium_ui::parts::card::{Hold, NoteCard};
+use zephium_ui::parts::ground::well;
+use zephium_ui::parts::{
+    to_render, Menu, MenuButton, MenuItem, Place, RunMark, RunState, Segment, Segmented, Slip,
+    Switch, TabRow, Turning, Typed as _,
+};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{glint, radius, size, space, text, ActiveLook as _};
 
 /// A moment to draw, and what is done right after it.
 #[derive(Clone, Copy)]
@@ -411,7 +412,7 @@ fn places(chosen: usize) -> AnyElement {
             TabRow::new(name, name)
                 .sign(sign)
                 .chosen(i == chosen)
-                .place(&place, i)
+                .place(&place, i as u128)
         }))
         .into_any_element()
 }
@@ -499,7 +500,7 @@ fn parting(
 /// The field, opened and turned back.
 fn opening(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Result<()> {
     const SCALE: f32 = 0.5;
-    let well = window::well(window::SIZE, 1.);
+    let well = well(window::SIZE, 1.);
     let part = Bounds::centered_at(
         gpui::point(well.center().x, (field::open_height() + space::s32()) / 2.),
         area(

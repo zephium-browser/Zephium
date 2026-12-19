@@ -3,13 +3,12 @@
 
 use gpui::{point, px, size as area, Pixels, Point, SharedString, Size};
 
-use super::cards::PageCard;
-use super::field;
+use super::cards::page_card_height;
 use super::pages::Page;
 use super::pictures::{CARD, LARGE};
-use crate::glyph::Sign;
-use crate::motion::Opening;
-use crate::tokens::space;
+use zephium_ui::movement::Opening;
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::space;
 
 /// The width of the canvas the cards were laid out on.
 pub const LAID_OUT: Pixels = px(1180.);
@@ -155,7 +154,7 @@ impl Maker {
     }
 
     fn page(&mut self, page: Page, width: Pixels, at: Point<Pixels>) -> Card {
-        let size = area(width, PageCard::height(width));
+        let size = area(width, page_card_height(width));
         self.card(Kind::Page { page, width }, at, size)
     }
 
@@ -198,14 +197,14 @@ impl Maker {
         let agent = self.card(Kind::Agent, point(right, top), area(CARD, px(318.)));
         let answer_at = point(
             LAID_OUT / 2. - px(310.),
-            field::open_height() + space::s32(),
+            super::field::open_height() + space::s32(),
         );
         let answer = self.card(Kind::Answer, answer_at, area(px(620.), px(398.)));
         let shops: Vec<Card> = [Page::Sony, Page::Bose, Page::Sennheiser]
             .into_iter()
             .enumerate()
             .map(|(i, page)| {
-                let y = top + (PageCard::height(CARD) + gap) * i as f32;
+                let y = top + (page_card_height(CARD) + gap) * i as f32;
                 let mut card = self.page(page, CARD, point(gap, y));
                 card.folder = Some("Shops");
                 card

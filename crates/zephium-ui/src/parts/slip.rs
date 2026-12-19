@@ -5,28 +5,36 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, fill, point, size as area, App, Bounds, ElementId, Hsla, IntoElement, Pixels,
-    RenderOnce, Styled, Window,
+    canvas, fill, point, size as area, App, Bounds, ContentMask, ElementId, Hsla, IntoElement,
+    Pixels, RenderOnce, Styled, Window,
 };
 
 use super::slide::slide;
 use crate::material::{Outline, Reach, Relief};
-use crate::motion::Slab;
+use crate::movement::Slab;
 use crate::tokens::{ActiveLook, Look, Pieces};
 
 /// Where the chosen row lies. The row says so as it is laid out.
 #[derive(Clone, Default)]
 pub struct Place(Rc<Cell<Option<Spot>>>);
 
-/// A row and where it lies.
-type Spot = (usize, Bounds<Pixels>);
+/// A row, where it lies and where its list ends.
+#[derive(Clone, Copy)]
+struct Spot {
+    row: u128,
+    bounds: Bounds<Pixels>,
+    list: Bounds<Pixels>,
+}
 
 impl Place {
     /// Laid over the chosen row. `row` is which of them it is.
-    pub fn here(&self, row: usize) -> impl IntoElement {
+    pub fn here(&self, row: u128) -> impl IntoElement {
         let place = self.0.clone();
         canvas(
-            move |bounds, _, _| place.set(Some((row, bounds))),
+            move |bounds, window, _| {
+                let list = window.content_mask().bounds;
+                place.set(Some(Spot { row, bounds, list }));
+            },
             |_, _, _, _| (),
         )
         .absolute()
@@ -95,19 +103,26 @@ impl Slip {
 impl RenderOnce for Slip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let slab = window.use_keyed_state((self.id.clone(), "slab"), cx, |_, _| None::<Slab>);
-        let last = window.use_keyed_state((self.id, "row"), cx, |_, _| None::<usize>);
+        let last =
+            window.use_keyed_state((self.id, "row"), cx, |_, _| None::<(u128, Bounds<Pixels>)>);
         let (seen, place) = (self.place.0.clone(), self.place.0);
         let (corner, ground, at_once) = (self.corner, self.ground, self.at_once);
         canvas(
             // The rows are laid out after this, and the chosen one tells.
             move |_, _, _| seen.set(None),
             move |bounds, _, window, cx| {
-                let Some((which, row)) = place.get() else {
+                let Some(Spot {
+                    row: which,
+                    bounds: row,
+                    list,
+                }) = place.get()
+                else {
                     slab.update(cx, |slab, _| *slab = None);
                     return;
                 };
                 let top = row.top() - bounds.top();
-                let same = last.update(cx, |last, _| last.replace(which) == Some(which));
+                let before = *last.read(cx);
+                let same = before.is_some_and(|(row, _)| row == which);
                 // When only the list has moved, the slip moves with its row.
                 let rests = slab.read(cx).is_some_and(|slab| !slab.moving());
                 if at_once || same && rests {
@@ -118,20 +133,30 @@ impl RenderOnce for Slip {
                     });
                 }
                 let at = slide(&slab, top, row.size.height, window, cx);
+                // Between two lists it is seen in both.
+                let moves = slab.read(cx).is_some_and(|slab| slab.moving());
+                let ends = match before.filter(|_| moves) {
+                    Some((_, before)) => before.union(&list),
+                    None => list,
+                };
+                last.update(cx, |last, _| *last = Some((which, ends)));
                 let slip = Bounds::new(
                     point(row.left(), bounds.top() + at.left()),
                     area(row.size.width, at.width()),
                 );
                 let look = cx.look();
-                if ground.raised(&look) {
-                    let corners = gpui::Corners::all(corner);
-                    window.paint_drop_shadows(slip, corners, &look.shadow(look.slip_depth()));
-                }
-                window.paint_quad(fill(slip, ground.tone(&look)).corner_radii(corner));
-                if ground.raised(&look) {
-                    let edge = look.edge(Relief::Raised, Reach::Panel).turned(at.lean());
-                    Outline::rounded(slip, corner).paint(&edge, window);
-                }
+                let raised = ground.raised(&look);
+                window.with_content_mask(Some(ContentMask { bounds: ends }), |window| {
+                    if raised {
+                        let corners = gpui::Corners::all(corner);
+                        window.paint_drop_shadows(slip, corners, &look.shadow(look.slip_depth()));
+                    }
+                    window.paint_quad(fill(slip, ground.tone(&look)).corner_radii(corner));
+                    if raised {
+                        let edge = look.edge(Relief::Raised, Reach::Panel).turned(at.lean());
+                        Outline::rounded(slip, corner).paint(&edge, window);
+                    }
+                });
             },
         )
         .absolute()

@@ -13,7 +13,7 @@ use gpui::{
 
 use super::{held, Changed, Handler, Held, Pointer, Touch, Warm};
 use crate::material::{focus_ring, mix, Edge, Outline, Reach, Relief};
-use crate::motion::Slab;
+use crate::movement::Slab;
 use crate::tokens::{line, motion, opacity, size, ActiveLook, Depth, Look};
 
 /// Moves the slab of the control `id` toward `left`, `width` and says where it
@@ -213,7 +213,7 @@ impl Slider {
             id: id.into(),
             name: name.into(),
             value: value.clamp(0., 1.),
-            width: px(200.),
+            width: size::slider(),
             held: Held::default(),
             change: None,
         }

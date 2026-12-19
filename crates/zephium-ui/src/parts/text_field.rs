@@ -6,8 +6,8 @@ use gpui::{
 use gpui_component::input::{Input, InputState};
 
 use super::{held, Held, KeyHint, Touch, Typed};
-use crate::glyph::{Glyph, Sign};
 use crate::material::{Edge, Lit, Reach, Relief};
+use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook};
 
 /// One line to type in. The kit edits the text; this draws what holds it.

@@ -12,9 +12,9 @@ use gpui::{
 use super::flyout::{panel, From, Line, Places};
 use super::slip::{Ground, Place, Slip};
 use super::{held, Changed, Handler, Held, KeyHint, Pointer, Touch, Typed};
-use crate::glyph::{Glyph, Sign};
 use crate::material::{Lit, Reach, Relief};
-use crate::motion::{Arrival, Shown};
+use crate::movement::{Arrival, Shown};
+use crate::sign::{Glyph, Sign};
 use crate::tokens::{motion, opacity, radius, size, space, text, ActiveLook, Depth};
 
 /// One line of a menu.
@@ -31,7 +31,7 @@ pub struct MenuItem {
     danger: bool,
     /// Set by a menu that keeps one highlight for the pointer and the keys.
     active: Option<bool>,
-    place: Option<(Place, usize)>,
+    place: Option<(Place, u128)>,
     held: Held,
     press: Option<Handler>,
 }
@@ -309,7 +309,7 @@ impl RenderOnce for Menu {
             };
             let off = item.held.disabled;
             item.active = Some(guide.active == Some(at) && !off);
-            item.place = Some((place.clone(), at));
+            item.place = Some((place.clone(), at as u128));
             let moved = guide.moved.clone();
             let tells = self.tells.clone();
             // The menu picks; the line itself would pick a second time.

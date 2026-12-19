@@ -17,7 +17,7 @@ use gpui_base::{Align, Placement, Popup, Positioner, POPUP_PRIORITY};
 use super::menu::Menu;
 use super::Handler;
 use crate::material::{Lit, Reach, Relief};
-use crate::motion::{Arrival, Shown};
+use crate::movement::{Arrival, Shown};
 use crate::tokens::{motion, radius, size, space, ActiveLook, Depth};
 
 /// A submenu that is open beside one of its menu's lines.

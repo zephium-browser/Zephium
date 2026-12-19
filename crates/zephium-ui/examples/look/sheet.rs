@@ -6,10 +6,10 @@ use gpui::{
 };
 use gpui_component::input::InputState;
 
-use crate::controls::*;
-use crate::glyph::Sign;
-use crate::material::{Lit, Reach, Relief};
-use crate::tokens::{radius, size, space, text, ActiveLook};
+use zephium_ui::material::{Lit, Reach, Relief};
+use zephium_ui::parts::*;
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{radius, size, space, text, ActiveLook};
 
 /// Seconds into its work at which the sheet catches everything that moves.
 const CAUGHT: Turning = Turning::Caught(0.2);
@@ -561,12 +561,12 @@ impl Sheet {
                 ),
                 hold(
                     TabRow::new("o2", "Checking prices")
-                        .run(RunState::Working(CAUGHT))
+                        .lead(Lead::Run(RunState::Working(CAUGHT)))
                         .end("0:42"),
                 ),
-                hold(TabRow::new("o3", "Ask about the return").run(RunState::Waiting)),
-                hold(TabRow::new("o4", "Read 6 reviews").run(RunState::Done)),
-                hold(TabRow::new("o5", "Book the seat").run(RunState::Failed)),
+                hold(TabRow::new("o3", "Ask about the return").lead(Lead::Run(RunState::Waiting))),
+                hold(TabRow::new("o4", "Read 6 reviews").lead(Lead::Run(RunState::Done))),
+                hold(TabRow::new("o5", "Book the seat").lead(Lead::Run(RunState::Failed))),
             ],
             cx,
         ));
@@ -588,7 +588,7 @@ impl Sheet {
                 .gap(space::s2())
                 .p(space::s6())
                 .bg(look.tone.raised)
-                .shadow(look.shadow(crate::tokens::Depth::Card))
+                .shadow(look.shadow(zephium_ui::tokens::Depth::Card))
                 .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
         };
         let tasks = panel(px(490.))

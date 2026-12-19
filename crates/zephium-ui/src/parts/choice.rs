@@ -11,8 +11,8 @@ use gpui::{
 use super::button::ground;
 use super::slide::{paint_slab, slide, Piece};
 use super::{held, Changed, Handler, Held, Pointer, Touch, Typed, Warm};
-use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit};
+use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook};
 
 /// One of a few options.

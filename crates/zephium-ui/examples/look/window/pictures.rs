@@ -7,8 +7,8 @@ use anyhow::Context as _;
 use gpui::{px, App, DevicePixels, Pixels, RenderImage, Size, SvgSize};
 
 use super::pages::{self, Page};
-use crate::controls::AppIcon;
-use crate::tokens::{size, space, Mode};
+use zephium_ui::parts::AppIcon;
+use zephium_ui::tokens::{size, space, Mode};
 
 /// Pictures are drawn at twice the size in points.
 const SCALE: f32 = 2.;
@@ -119,6 +119,11 @@ impl Pictures {
     /// A page drawn for `width`.
     pub fn page(&self, page: Page, width: Pixels) -> Arc<RenderImage> {
         self.pages[&(page, key(width))].clone()
+    }
+    /// The same with the size it was drawn for.
+    pub fn sized(&self, page: Page, width: Pixels) -> (Arc<RenderImage>, Size<Pixels>) {
+        let size = Size::new(width, page_height(width));
+        (self.page(page, width), size)
     }
     pub fn icon(&self, page: Page) -> Arc<RenderImage> {
         self.icons[&page].clone()

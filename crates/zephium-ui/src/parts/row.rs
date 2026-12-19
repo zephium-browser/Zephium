@@ -2,43 +2,44 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window,
 };
 
 use super::slip::Place;
-use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed, Warm};
-use crate::glyph::{Glyph, Sign};
+use super::{held, Handler, Held, Lead, Pointer, RunState, Touch, Typed, Warm};
 use crate::material::focus_ring;
-use crate::motion::{arrival, Opening};
+use crate::movement::{arrival, Opening};
+use crate::sign::{Glyph, Sign};
 use crate::tokens::{opacity, radius, size, space, text, ActiveLook, Look};
-
-/// The thin line that ties a group's rows together.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Guide {
-    None,
-    Through,
-}
 
 /// A row of the sidebar: a workspace, or a card in the outline.
 #[derive(IntoElement)]
 pub struct TabRow {
     id: ElementId,
     name: SharedString,
-    sign: Option<Sign>,
-    picture: Option<AnyElement>,
-    run: Option<RunState>,
+    /// Its name for those who listen, where it needs more words.
+    spoken: Option<SharedString>,
+    lead: Option<Lead>,
     /// A count or a time at the end.
     end: Option<SharedString>,
+    /// An agent works in it.
+    run: Option<RunState>,
     chosen: bool,
     /// Where a group's arrow points; `None` for a row that holds nothing.
     open: Option<bool>,
+    fold: Option<Handler>,
     depth: usize,
-    guide: Guide,
     strong: bool,
+    /// The name only describes it.
+    described: bool,
+    editor: Option<AnyElement>,
+    /// The list it is in has the keyboard for all its rows.
+    in_list: bool,
     actions: Vec<AnyElement>,
     /// The list slides one slip under its rows, and this is where to tell it.
-    place: Option<(Place, usize)>,
+    place: Option<(Place, u128)>,
     held: Held,
     press: Option<Handler>,
 }
@@ -50,35 +51,42 @@ impl TabRow {
         Self {
             id: id.into(),
             name: name.into(),
-            sign: None,
-            picture: None,
-            run: None,
+            spoken: None,
+            lead: None,
             end: None,
+            run: None,
             chosen: false,
             open: None,
+            fold: None,
             depth: 0,
-            guide: Guide::None,
             strong: false,
+            described: false,
+            editor: None,
+            in_list: false,
             actions: Vec::new(),
             place: None,
             held: Held::default(),
             press: None,
         }
     }
-    pub fn sign(mut self, sign: Sign) -> Self {
-        self.sign = Some(sign);
+    pub fn spoken(mut self, spoken: impl Into<SharedString>) -> Self {
+        self.spoken = Some(spoken.into());
         self
     }
-    pub fn picture(mut self, picture: impl IntoElement) -> Self {
-        self.picture = Some(picture.into_any_element());
+    pub fn lead(mut self, lead: Lead) -> Self {
+        self.lead = Some(lead);
         self
     }
-    pub fn run(mut self, run: RunState) -> Self {
-        self.run = Some(run);
-        self
+    pub fn sign(self, sign: Sign) -> Self {
+        self.lead(Lead::Sign(sign))
     }
     pub fn end(mut self, end: impl Into<SharedString>) -> Self {
         self.end = Some(end.into());
+        self
+    }
+    /// The state of an agent in it, at its end.
+    pub fn run(mut self, run: RunState) -> Self {
+        self.run = Some(run);
         self
     }
     pub fn chosen(mut self, chosen: bool) -> Self {
@@ -90,10 +98,14 @@ impl TabRow {
         self.open = Some(open);
         self
     }
+    /// The arrow folds it by itself, and the row does something else.
+    pub fn on_fold(mut self, fold: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.fold = Some(Rc::new(fold));
+        self
+    }
     /// Lies in a group, tied to it by a thin line.
     pub fn inside(mut self, depth: usize) -> Self {
         self.depth = depth;
-        self.guide = Guide::Through;
         self
     }
     /// The name at full strength while not chosen.
@@ -101,18 +113,78 @@ impl TabRow {
         self.strong = true;
         self
     }
+    pub fn described(mut self) -> Self {
+        self.described = true;
+        self
+    }
+    /// What its name is written in, while it is renamed.
+    pub fn editor(mut self, editor: AnyElement) -> Self {
+        self.editor = Some(editor);
+        self
+    }
+    pub fn in_list(mut self) -> Self {
+        self.in_list = true;
+        self
+    }
     /// Small buttons that take the place of the end while the pointer is here.
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
         self
     }
-    pub fn place(mut self, place: &Place, row: usize) -> Self {
+    pub fn place(mut self, place: &Place, row: u128) -> Self {
         self.place = Some((place.clone(), row));
         self
     }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.press = Some(Rc::new(press));
         self
+    }
+
+    /// Its name, or what its name is written in.
+    fn words(editor: Option<AnyElement>, name: SharedString, look: &Look) -> Div {
+        let words = div().flex_1().min_w_0();
+        match editor {
+            None => words.one_line().child(name),
+            Some(editor) => words
+                .flex()
+                .items_center()
+                .h(size::control_s())
+                .mx(-space::s6())
+                .px(space::s6())
+                .rounded(radius::row())
+                .bg(look.tone.well)
+                .text_color(look.ink.primary)
+                .relative()
+                .child(editor)
+                .child(focus_ring(radius::row(), look)),
+        }
+    }
+
+    fn arrow(id: &ElementId, open: bool, fold: Option<Handler>, look: &Look) -> AnyElement {
+        let arrow = Glyph::new(if open { Sign::Down } else { Sign::Next })
+            .size(size::icon_s())
+            .color(look.ink.tertiary);
+        let Some(fold) = fold else {
+            return arrow.into_any_element();
+        };
+        // As large as the row is high, so it is easy to hit.
+        div()
+            .id((id.clone(), "fold"))
+            .role(Role::Button)
+            .aria_label(if open { "Fold" } else { "Unfold" })
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(size::row())
+            .mx((size::icon_s() - size::row()) / 2.)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                fold(window, cx);
+            })
+            .child(arrow)
+            .into_any_element()
     }
 }
 
@@ -130,7 +202,10 @@ fn ground(slip: bool, chosen: bool, warm: Warm, look: &Look) -> Hsla {
 impl RenderOnce for TabRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let touch = Touch::new(&self.id, self.held, window, cx);
+        let mut touch = Touch::new(&self.id, self.held, window, cx);
+        if self.in_list {
+            touch = touch.part();
+        }
         let pointer = touch.pointer(cx);
         let warm = touch.warm(window, cx);
         let here = pointer != Pointer::Away;
@@ -139,17 +214,27 @@ impl RenderOnce for TabRow {
             let rest = if strong { ink.primary } else { ink.secondary };
             warm.tone(rest, ink.primary, ink.primary)
         };
-        let words = inked(self.chosen || self.strong);
+        let words = if self.described {
+            ink.tertiary
+        } else {
+            inked(self.chosen || self.strong)
+        };
         let sign_ink = inked(self.chosen);
         // A slip that slides is drawn by the list.
         let slip = self.chosen && self.place.is_none();
         let tone = ground(slip, self.chosen, warm, &look);
         let indent = size::indent() * self.depth as f32;
-        let guide = self.guide == Guide::Through && self.depth > 0;
+        // With the pointer here, the state of its agent is said in words.
+        let end = match (self.run, here) {
+            (Some(run), true) if self.actions.is_empty() => Some(run.word().into()),
+            (_, true) => None,
+            (_, false) => self.end,
+        };
         let el = div()
-            .id(self.id)
+            .id(self.id.clone())
             .role(Role::TreeItem)
-            .aria_label(self.name.clone())
+            .aria_label(self.spoken.unwrap_or_else(|| self.name.clone()))
+            .aria_level(self.depth + 1)
             .aria_selected(self.chosen)
             .relative()
             .flex()
@@ -167,11 +252,12 @@ impl RenderOnce for TabRow {
                 text::body()
             })
             .text_color(words)
+            .when_some(self.open, |el, open| el.aria_expanded(open))
             .when_some(self.place.filter(|_| self.chosen), |el, (place, row)| {
                 el.child(place.here(row))
             })
             .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
-            .when(guide, |el| {
+            .when(self.depth > 0, |el| {
                 el.child(
                     div()
                         .absolute()
@@ -186,22 +272,8 @@ impl RenderOnce for TabRow {
                         .bg(look.guide),
                 )
             })
-            .when_some(self.sign, |el, sign| {
-                el.child(Glyph::new(sign).size(size::icon_m()).color(sign_ink))
-            })
-            .children(self.picture)
-            .when_some(self.run, |el, run| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .w(size::icon_m())
-                        .child(RunMark::new(run)),
-                )
-            })
-            .child(div().flex_1().min_w_0().one_line().child(self.name))
+            .when_some(self.lead, |el, lead| el.child(lead.draw(sign_ink, &look)))
+            .child(Self::words(self.editor, self.name, &look))
             .when(here && !self.actions.is_empty(), |el| {
                 el.child(
                     div()
@@ -211,7 +283,7 @@ impl RenderOnce for TabRow {
                         .children(self.actions),
                 )
             })
-            .when_some(self.end.filter(|_| !here), |el, end| {
+            .when_some(end, |el, end| {
                 el.child(
                     div()
                         .flex_none()
@@ -221,12 +293,11 @@ impl RenderOnce for TabRow {
                         .child(end),
                 )
             })
+            .when_some(self.run, |el, run| {
+                el.child(Lead::Run(run).draw(sign_ink, &look))
+            })
             .when_some(self.open, |el, open| {
-                el.child(
-                    Glyph::new(if open { Sign::Down } else { Sign::Next })
-                        .size(size::icon_s())
-                        .color(look.ink.tertiary),
-                )
+                el.child(Self::arrow(&self.id, open, self.fold, &look))
             })
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(radius::groove(), &look))
@@ -305,7 +376,7 @@ pub struct ListRow {
     actions: Vec<AnyElement>,
     chosen: bool,
     /// The list slides one slip under its rows, and this is where to tell it.
-    place: Option<(Place, usize)>,
+    place: Option<(Place, u128)>,
     held: Held,
     press: Option<Handler>,
 }
@@ -349,7 +420,7 @@ impl ListRow {
         self.chosen = chosen;
         self
     }
-    pub fn place(mut self, place: &Place, row: usize) -> Self {
+    pub fn place(mut self, place: &Place, row: u128) -> Self {
         self.place = Some((place.clone(), row));
         self
     }

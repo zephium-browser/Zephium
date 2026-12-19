@@ -6,9 +6,9 @@ use std::borrow::Cow;
 use gpui::App;
 
 const FILES: [&[u8]; 3] = [
-    include_bytes!("../../assets/fonts/geist/Geist-Regular.ttf"),
-    include_bytes!("../../assets/fonts/geist/Geist-Medium.ttf"),
-    include_bytes!("../../assets/fonts/geist/Geist-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/geist/Geist-Regular.ttf"),
+    include_bytes!("../assets/fonts/geist/Geist-Medium.ttf"),
+    include_bytes!("../assets/fonts/geist/Geist-SemiBold.ttf"),
 ];
 
 /// Makes the typeface known. To be called before anything is drawn.

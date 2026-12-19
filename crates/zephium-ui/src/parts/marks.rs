@@ -1,20 +1,23 @@
 //! Small marks: states, counts, keys, people and apps.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, fill, img, point, px, radians, relative, size as area, svg, App, Bounds,
-    ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderImage,
-    RenderOnce, SharedString, Styled, Svg, TimedTransformation, Transformation, Window,
+    canvas, div, fill, img, point, px, radians, relative, size as area, svg, AnyElement, App,
+    Bounds, Div, ElementId, FontWeight, Hsla, Img, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderImage, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Svg,
+    TimedTransformation, Transformation, Window,
 };
 
 use image::{Frame, RgbaImage};
 
-use super::{Held, Pointer, Touch, Typed};
-use crate::glyph::{self, Glyph, Sign};
+use super::menu::Tooltip;
+use super::{Handler, Held, Pointer, Touch, Typed};
 use crate::material::{focus_ring, Edge, Lit, Outline, Reach, Relief};
-use crate::motion;
+use crate::movement;
+use crate::sign::{self, Glyph, Sign};
 use crate::tokens::{glint, line, radius, size, space, text, ActiveLook, Look, Pieces};
 
 /// What a colour says. Neutral unless there is something to say.
@@ -285,14 +288,14 @@ impl RenderOnce for RunMark {
 /// A ring with a light going round it. It is drawn once and turned where it
 /// lies in the finished window, so nothing is drawn again while it goes.
 fn working_ring(side: Pixels, turning: Turning) -> Svg {
-    let ring = svg().path(glyph::ring(side)).size(side).flex_none();
+    let ring = svg().path(sign::ring(side)).size(side).flex_none();
     match turning {
         Turning::Going => ring.with_timed_transformation(
             TimedTransformation::rotation(glint::turn(), Transformation::default())
                 .with_max_fps(glint::frames()),
         ),
         Turning::Caught(seconds) => {
-            ring.with_transformation(Transformation::rotate(radians(motion::turning(seconds))))
+            ring.with_transformation(Transformation::rotate(radians(movement::turning(seconds))))
         }
     }
 }
@@ -384,12 +387,6 @@ impl Avatar {
 impl RenderOnce for Avatar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let first: String = self
-            .name
-            .chars()
-            .take(1)
-            .flat_map(char::to_uppercase)
-            .collect();
         div()
             .flex()
             .flex_none()
@@ -400,7 +397,7 @@ impl RenderOnce for Avatar {
             .bg(look.fill.quiet_on)
             .step(text::caption())
             .text_color(look.ink.primary)
-            .child(first)
+            .child(first_letter(&self.name))
     }
 }
 
@@ -412,34 +409,113 @@ pub fn to_render(mut image: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(image)]))
 }
 
-/// A site's icon. One drawn in black alone can't be seen in the dark, so it
-/// is kept in white as well.
+/// What a thing is known by at the start of its row: a sign, its own picture,
+/// its first letter, or the state of the agent it is.
 #[derive(Clone)]
-pub struct AppIcon {
-    light: Arc<RenderImage>,
-    dark: Arc<RenderImage>,
+pub enum Lead {
+    Sign(Sign),
+    Picture(Arc<RenderImage>),
+    Letter(SharedString),
+    Run(RunState),
+}
+
+impl Lead {
+    /// Draws it in the middle of an icon's place, a sign in `ink`.
+    pub fn draw(self, ink: Hsla, look: &Look) -> AnyElement {
+        let slot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(size::icon_m());
+        match self {
+            Self::Sign(sign) => Glyph::new(sign)
+                .size(size::icon_m())
+                .color(ink)
+                .into_any_element(),
+            Self::Picture(picture) => slot.child(site(picture)).into_any_element(),
+            Self::Letter(name) => slot
+                .child(letter(&name, size::mark(), look).text_size(size::mark() * LETTER))
+                .into_any_element(),
+            Self::Run(run) => slot.child(RunMark::new(run)).into_any_element(),
+        }
+    }
+}
+
+/// How large a letter is in the square it stands in.
+const LETTER: f32 = 0.7;
+
+/// A site's small picture.
+pub fn site(picture: Arc<RenderImage>) -> Img {
+    img(picture)
+        .size(size::mark())
+        .rounded(radius::mark() * 0.7)
+}
+
+/// The first letter of something that has no picture, on a quiet square.
+fn letter(name: &str, side: Pixels, look: &Look) -> Div {
+    let first: String = first_letter(name);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(side)
+        .rounded(side * 0.25)
+        .bg(look.fill.quiet_on)
+        .font_weight(FontWeight(text::label().weight))
+        .line_height(side)
+        .text_color(look.ink.primary)
+        .child(first)
+}
+
+fn first_letter(name: &str) -> String {
+    let first = name.chars().find(|c| c.is_alphanumeric());
+    first.into_iter().flat_map(char::to_uppercase).collect()
+}
+
+/// A site's icon. One drawn in black alone can't be seen in the dark, so it
+/// is kept in white as well. Looking for that takes a moment: make it once
+/// and keep it.
+#[derive(Clone)]
+pub enum AppIcon {
+    Picture {
+        light: Arc<RenderImage>,
+        dark: Arc<RenderImage>,
+    },
+    /// It has no picture yet.
+    Letter(SharedString),
 }
 
 impl AppIcon {
     pub fn new(image: RgbaImage) -> Self {
-        /// The brightest a channel may be, and the most channels may differ.
+        Self::drawn(to_render(image))
+    }
+
+    /// From a picture the renderer has already.
+    pub fn drawn(light: Arc<RenderImage>) -> Self {
+        /// The brightest a channel may be, and how solid a pixel has to be
+        /// to count.
         const BLACK: u8 = 64;
         const SEEN: u8 = 128;
-        let alone = image.pixels().filter(|p| p.0[3] > SEEN).all(|p| {
-            let [r, g, b, _] = p.0;
-            r.max(g).max(b) < BLACK
+        let bytes = light.as_bytes(0).unwrap_or_default();
+        let pixels = bytes.as_chunks::<4>().0;
+        let alone = pixels
+            .iter()
+            .filter(|p| p[3] > SEEN)
+            .all(|[a, b, c, _]| *a.max(b).max(c) < BLACK);
+        let white = alone.then(|| {
+            let bytes = pixels
+                .iter()
+                .flat_map(|p| [u8::MAX, u8::MAX, u8::MAX, p[3]]);
+            let side = light.size(0);
+            RgbaImage::from_raw(side.width.0 as u32, side.height.0 as u32, bytes.collect())
         });
-        let light = to_render(image.clone());
-        let dark = if alone {
-            let mut white = image;
-            for pixel in white.pixels_mut() {
-                pixel.0 = [u8::MAX, u8::MAX, u8::MAX, pixel.0[3]];
-            }
-            to_render(white)
-        } else {
-            light.clone()
+        let dark = match white.flatten() {
+            Some(white) => Arc::new(RenderImage::new(vec![Frame::new(white)])),
+            None => light.clone(),
         };
-        Self { light, dark }
+        Self::Picture { light, dark }
     }
 }
 
@@ -447,6 +523,7 @@ impl AppIcon {
 #[derive(IntoElement)]
 pub struct AppTile {
     id: ElementId,
+    name: Option<SharedString>,
     icon: AppIcon,
     width: Option<Pixels>,
     height: Pixels,
@@ -454,6 +531,7 @@ pub struct AppTile {
     held: Held,
     open: bool,
     news: bool,
+    press: Option<Handler>,
 }
 
 impl AppTile {
@@ -464,6 +542,7 @@ impl AppTile {
     pub fn new(id: impl Into<ElementId>, icon: AppIcon) -> Self {
         Self {
             id: id.into(),
+            name: None,
             icon,
             width: None,
             height: size::control_l(),
@@ -471,7 +550,17 @@ impl AppTile {
             held: Held::default(),
             open: false,
             news: false,
+            press: None,
         }
+    }
+    /// What it is called, for help and for those who listen.
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Rc::new(press));
+        self
     }
     /// Takes the width it is given instead of being square.
     pub fn width(mut self, width: Pixels) -> Self {
@@ -527,15 +616,15 @@ impl RenderOnce for AppTile {
                 el.shadow(look.shadow(look.slip_depth()))
             })
             .when_some(edge, |el, edge| el.lit(radius::groove(), edge))
-            .child(
-                img(if look.is_dark() {
-                    self.icon.dark
-                } else {
-                    self.icon.light
-                })
-                .size(self.icon_size)
-                .rounded(self.icon_size * 0.22),
-            )
+            .child(match self.icon {
+                AppIcon::Picture { light, dark } => img(if look.is_dark() { dark } else { light })
+                    .size(self.icon_size)
+                    .rounded(self.icon_size * 0.22)
+                    .into_any_element(),
+                AppIcon::Letter(name) => letter(&name, self.icon_size, &look)
+                    .text_size(self.icon_size * LETTER)
+                    .into_any_element(),
+            })
             .when(self.news, |el| {
                 el.child(
                     div()
@@ -547,7 +636,12 @@ impl RenderOnce for AppTile {
             })
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(radius::groove(), &look))
+            })
+            .when_some(self.name, |el, name| {
+                el.role(Role::Button)
+                    .aria_label(name.clone())
+                    .tooltip(move |_, cx| Tooltip::new(name.clone()).view(cx))
             });
-        touch.wire(el, None)
+        touch.wire(el, self.press)
     }
 }

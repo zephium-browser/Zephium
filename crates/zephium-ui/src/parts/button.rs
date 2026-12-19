@@ -9,8 +9,8 @@ use gpui::{
 
 use super::menu::Tooltip;
 use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Turning, Typed, Warm};
-use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
+use crate::sign::{Glyph, Sign};
 use crate::tokens::{opacity, size, space, text, ActiveLook, Buttons, Depth, Look, Step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

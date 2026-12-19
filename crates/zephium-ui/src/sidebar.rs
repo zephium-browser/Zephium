@@ -11,7 +11,6 @@
 //! open in the window, and a ring is where the keyboard is in the sidebar.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -29,6 +28,7 @@ use crate::icon::{Glyph, Icon, IconName};
 use crate::look::{line, radius, size, space, text, ActiveLook, Elevation, Look, Palette};
 use crate::motion::{Spring, SELECT};
 use crate::overlay::Tooltip;
+use crate::parts::sidebar::names;
 use crate::style::TextStyled;
 
 /// Pitch of one row. Rows touch: the pitch is the row.
@@ -45,36 +45,7 @@ const TILE_GAP: Pixels = space::S6;
 /// Room for a short date, so Today's day lines up from day to day.
 const DATE_W: Pixels = px(44.);
 
-/// Which row: a workspace, or something in the open workspace's outline.
-/// The owner chooses the numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RowKey {
-    Workspace(u128),
-    Item(OutlineKey),
-}
-
-/// Fixed rows and records occupy disjoint namespaces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum OutlineKey {
-    Record(u128),
-    Slot(u8),
-}
-impl OutlineKey {
-    fn element(self, role: &[u8; 4]) -> ElementId {
-        match self {
-            Self::Record(id) => crate::element_id(role, id),
-            Self::Slot(slot) => ElementId::NamedInteger(
-                if role == b"fold" {
-                    "fold-slot"
-                } else {
-                    "item-slot"
-                }
-                .into(),
-                slot.into(),
-            ),
-        }
-    }
-}
+pub use crate::parts::sidebar::{OutlineKey, RowKey};
 
 /// What leads a row: its own mark, or the state of the agent it is.
 #[derive(Clone)]
@@ -604,39 +575,6 @@ fn state_color(state: AgentState, p: &Palette) -> gpui::Hsla {
         AgentState::Failed => p.status.danger,
         _ => p.text.secondary,
     }
-}
-
-/// Names that tell siblings apart: the title, then its kind, then its place.
-fn names<'a>(rows: impl Iterator<Item = (&'a str, &'static str)>) -> Vec<SharedString> {
-    let rows: Vec<_> = rows.collect();
-    let mut seen: HashMap<&str, usize> = HashMap::new();
-    for (t, _) in &rows {
-        *seen.entry(t).or_default() += 1;
-    }
-    let mut kinds: HashMap<(&str, &str), usize> = HashMap::new();
-    for (t, k) in &rows {
-        *kinds.entry((t, k)).or_default() += 1;
-    }
-    let mut nth: HashMap<(&str, &str), usize> = HashMap::new();
-    rows.iter()
-        .map(|&(t, k)| {
-            if seen[t] == 1 {
-                return t.to_owned().into();
-            }
-            let same = kinds[&(t, k)];
-            let kinded = if k.is_empty() {
-                t.to_owned()
-            } else {
-                format!("{t}, {k}")
-            };
-            if same == 1 {
-                return kinded.into();
-            }
-            let n = nth.entry((t, k)).or_default();
-            *n += 1;
-            format!("{kinded}, {n} of {same}").into()
-        })
-        .collect()
 }
 
 /// A square tile for an app: the site's own icon on a small raised plate.
@@ -1349,30 +1287,6 @@ fn pill(y: f32, color: gpui::Hsla, total: f32, list: &ScrollHandle, h: Pixels) -
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sibling_names_are_told_apart_only_where_they_collide() {
-        let got = names(
-            [
-                ("Lisbon", "page"),
-                ("Notes", "note"),
-                ("Notes", "page"),
-                ("Draft", "note"),
-                ("Draft", "note"),
-            ]
-            .into_iter(),
-        );
-        assert_eq!(
-            got,
-            [
-                "Lisbon",
-                "Notes, note",
-                "Notes, page",
-                "Draft, note, 1 of 2",
-                "Draft, note, 2 of 2"
-            ]
-        );
-    }
 
     #[test]
     fn a_long_workspace_list_is_bounded_with_a_half_row() {

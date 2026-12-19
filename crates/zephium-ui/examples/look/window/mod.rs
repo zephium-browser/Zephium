@@ -1,6 +1,7 @@
 //! One whole window, from these tokens and controls only. The pictures and the
 //! live window are the same view.
 
+mod canvas;
 pub mod cards;
 mod desks;
 pub mod field;
@@ -14,31 +15,28 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    actions, canvas, div, img, linear_color_stop, linear_gradient, point, px, size as area, Anchor,
-    AnyElement, App, AppContext as _, Bounds, ContentMask, Context, CursorStyle, Entity,
-    FocusHandle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, ParentElement, PathBuilder, Pixels,
-    Point, Render, ScrollEvent, Size, StatefulInteractiveElement, Styled, Subscription,
-    TransformationMatrix, Window, WindowControlArea,
+    actions, div, img, px, Anchor, AnyElement, App, AppContext as _, Bounds, Context, CursorStyle,
+    Entity, FocusHandle, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseUpEvent,
+    NoAction, ParentElement, Pixels, Point, Render, ScrollHandle, Size, Styled, Subscription,
+    Window, WindowControlArea,
 };
 use gpui_component::input::{InputEvent, InputState};
 
-use cards::{AgentCard, AnswerCard, FileCard, Group, Hold, NoteCard, PageCard, Place};
-use desks::{Card, Desk, Desks, Kind, REVIEWS};
-use field::{Field, Found, To};
+use desks::{Card, Desk, Desks, Kind};
+use field::{Hit, To};
 use pictures::Pictures;
-use sidebar::Sidebar;
 
-use crate::controls::{
+use zephium_ui::dress::wear;
+use zephium_ui::material::{Lit, Reach, Relief};
+use zephium_ui::movement::{arrival, Opening, Spring};
+use zephium_ui::parts::field::{body, height, Hang};
+use zephium_ui::parts::ground::{self, well};
+use zephium_ui::parts::{
     menu_at, panel_size, Body, Button, ButtonKind, ButtonSize, Flyout, Handler, KeyHint, Menu,
-    MenuButton, MenuItem, Opens, Pointer, RunState, Segment, Segmented, Slider, Switch, Touch,
-    Turning, Typed as _,
+    MenuButton, MenuItem, Opens, RunState, Segment, Segmented, Slider, Switch, Turning, Typed as _,
 };
-use crate::glyph::{self, Sign};
-use crate::material::{Lit, Reach, Relief};
-use crate::motion::{arrival, Opening, Spring};
-use crate::studio::wear;
-use crate::tokens::{line, motion as time, radius, size, space, text, ActiveLook as _, Look, Mode};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{motion as time, radius, size, space, text, ActiveLook as _, Look, Mode};
 
 pub const SIZE: Size<Pixels> = Size {
     width: px(1440.),
@@ -139,6 +137,8 @@ pub struct Workspace {
     desks: Desks,
     here: usize,
     chosen: Option<usize>,
+    /// How far the sidebar's list is scrolled.
+    places: ScrollHandle,
     /// Folders that are folded.
     folded: HashSet<&'static str>,
     watching: HashSet<usize>,
@@ -163,102 +163,6 @@ pub struct Workspace {
     /// Runs in a real window, which brings its own buttons and material.
     live: bool,
     _subscriptions: Vec<Subscription>,
-}
-
-/// The canvas inside a window, beside as much of the sidebar as shows.
-pub fn well(window: Size<Pixels>, sidebar: f32) -> Bounds<Pixels> {
-    let left = size::rim() + (size::sidebar() - size::rim()) * sidebar;
-    Bounds::from_corners(
-        point(left.round(), size::rim()),
-        point(window.width - size::rim(), window.height - size::rim()),
-    )
-}
-
-/// The canvas's dots, which move with it.
-fn grid(well: Bounds<Pixels>, pan: Point<Pixels>) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |_, _, window, cx: &mut App| {
-            let ink = cx.look().grid;
-            let side = glyph::dots_side();
-            let first = |pan: Pixels| px(f32::from(pan).rem_euclid(f32::from(side))) - side;
-            // The rim of the canvas stays free.
-            let rim = point(line::dot(), line::dot());
-            let mask = Bounds::from_corners(well.origin + rim, well.bottom_right());
-            window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
-                let mut y = well.top() + first(pan.y);
-                while y < well.bottom() {
-                    let mut x = well.left() + first(pan.x);
-                    while x < well.right() {
-                        // A drawing that can't be read leaves its place empty.
-                        let _ = window.paint_svg(
-                            Bounds::new(point(x, y), area(side, side)),
-                            glyph::dots(),
-                            None,
-                            TransformationMatrix::default(),
-                            ink,
-                            cx,
-                        );
-                        x += side;
-                    }
-                    y += side;
-                }
-            });
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
-/// A line from one card to the next: straight out, one soft bend each way.
-fn connector(from: Point<Pixels>, to: Point<Pixels>, window: &mut Window, cx: &App) {
-    let ink = cx.look().link;
-    let middle = (from.x + to.x) / 2.;
-    let down = if to.y > from.y { 1. } else { -1. };
-    let right = if to.x > from.x { 1. } else { -1. };
-    let r = radius::groove()
-        .min((to.y - from.y).abs() / 2.)
-        .min((to.x - from.x).abs() / 2.);
-    let mut path = PathBuilder::stroke(line::link());
-    path.move_to(from);
-    path.line_to(point(middle - r * right, from.y));
-    path.curve_to(point(middle, from.y + r * down), point(middle, from.y));
-    path.line_to(point(middle, to.y - r * down));
-    path.curve_to(point(middle + r * right, to.y), point(middle, to.y));
-    path.line_to(to);
-    if let Ok(path) = path.build() {
-        window.paint_path(path, ink);
-    }
-}
-
-/// Where a line meets a card.
-fn line_end(at: Point<Pixels>, cx: &App) -> AnyElement {
-    let side = size::dot();
-    div()
-        .absolute()
-        .left(at.x - side / 2.)
-        .top(at.y - side / 2.)
-        .size(side)
-        .rounded(side / 2.)
-        .bg(cx.look().link_end)
-        .into_any_element()
-}
-
-fn links(pairs: Vec<(Point<Pixels>, Point<Pixels>)>) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |_, _, window, cx: &mut App| {
-            for (from, to) in pairs {
-                connector(from, to, window, cx);
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
 }
 
 /// A time as a clock shows it.
@@ -300,6 +204,7 @@ impl Workspace {
             desks: Desks::new(),
             here: Desks::HEADPHONES,
             chosen: None,
+            places: ScrollHandle::new(),
             folded: HashSet::from(["Reviews"]),
             watching: HashSet::new(),
             opening: Opening::field(),
@@ -380,7 +285,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn found(&self, cx: &App) -> Vec<Found> {
+    fn found(&self, cx: &App) -> Vec<Hit> {
         field::found(
             &self.input.read(cx).value(),
             self.agent,
@@ -391,7 +296,7 @@ impl Workspace {
 
     /// Sends the field's foot to where its rows end.
     fn measure(&mut self, cx: &mut Context<Self>) {
-        let tall = field::height(self.found(cx).len());
+        let tall = height(self.found(cx).len());
         let open = self.opening.part() > 0.;
         let reduce = cx.look().reduce_motion || !open;
         self.tall.aim(f32::from(tall), time::close(), reduce);
@@ -416,108 +321,6 @@ impl Workspace {
         self.here = desk;
         self.chosen = None;
         self.over = None;
-        cx.notify();
-    }
-
-    /// Chooses a card and brings it into sight.
-    fn show(&mut self, card: usize, window: &Window, cx: &mut Context<Self>) {
-        self.chosen = Some(card);
-        let well = well(window.viewport_size(), self.sidebar.part());
-        let desk = &mut self.desks.all[self.here];
-        let Some(shown) = desk.cards.iter().find(|c| c.id == card) else {
-            return;
-        };
-        let place = Self::place(shown, desk.pan, well);
-        let gap = space::s24();
-        let fit = |low: Pixels, high: Pixels, from: Pixels, to: Pixels| {
-            if low < from {
-                from - low
-            } else if high > to {
-                (to - high).max(from - low)
-            } else {
-                px(0.)
-            }
-        };
-        desk.pan.x += fit(
-            place.x,
-            place.x + place.w,
-            well.left() + gap,
-            well.right() - gap,
-        );
-        desk.pan.y += fit(
-            place.y,
-            place.y + place.h,
-            well.top() + size::field_bar() + gap,
-            well.bottom() - gap,
-        );
-        cx.notify();
-    }
-
-    fn place(card: &Card, pan: Point<Pixels>, well: Bounds<Pixels>) -> Place {
-        // A canvas too narrow for all of it starts with its left side.
-        let middle = well.center().x.max(well.left() + desks::LAID_OUT / 2.);
-        Place {
-            x: middle + card.at.x + pan.x,
-            y: well.top() + card.at.y + pan.y,
-            w: card.size.width,
-            h: card.size.height,
-        }
-    }
-
-    fn card(&mut self, id: usize) -> Option<&mut Card> {
-        let cards = &mut self.desks.all[self.here].cards;
-        cards.iter_mut().find(|card| card.id == id)
-    }
-
-    fn remove(&mut self, id: usize, cx: &mut Context<Self>) {
-        let reduce = cx.look().reduce_motion;
-        if let Some(card) = self.card(id) {
-            let mut leaving = Opening::leaving().opened();
-            leaving.turn(false, reduce);
-            card.leaving = Some(leaving);
-        }
-        if self.chosen == Some(id) {
-            self.chosen = None;
-        }
-        cx.notify();
-    }
-
-    /// Takes out the cards that have gone, and keeps them for undoing.
-    fn sweep(&mut self) {
-        let desk = self.here;
-        let cards = &mut self.desks.all[desk].cards;
-        while let Some(at) = cards
-            .iter()
-            .position(|card| card.leaving.is_some_and(|leaving| leaving.part() <= 0.))
-        {
-            let mut card = cards.remove(at);
-            card.leaving = None;
-            self.undo.push(Done::Removed { desk, at, card });
-        }
-    }
-
-    fn undo(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(Done::Removed { desk, at, card }) = self.undo.pop() else {
-            return;
-        };
-        let id = card.id;
-        let cards = &mut self.desks.all[desk].cards;
-        cards.insert(at.min(cards.len()), card);
-        self.go_to(desk, cx);
-        self.show(id, window, cx);
-    }
-
-    fn move_to(&mut self, id: usize, desk: usize, cx: &mut Context<Self>) {
-        let here = self.here;
-        let cards = &mut self.desks.all[here].cards;
-        let Some(at) = cards.iter().position(|card| card.id == id) else {
-            return;
-        };
-        let mut card = cards.remove(at);
-        card.folder = None;
-        self.desks.all[desk].cards.push(card);
-        self.desks.all[desk].raise(id);
-        self.chosen = None;
         cx.notify();
     }
 
@@ -611,311 +414,6 @@ impl Workspace {
             cx,
         );
         window.refresh();
-    }
-
-    fn take(&mut self, id: usize, event: &MouseDownEvent) {
-        // The card in the hand lies over the others.
-        let cards = &mut self.desks.all[self.here].cards;
-        let Some(at) = cards.iter().position(|card| card.id == id) else {
-            return;
-        };
-        self.hand = Some(Hand {
-            card: id,
-            from: event.position,
-            lay: cards[at].at,
-            carries: false,
-        });
-    }
-
-    fn carry(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(hand) = &mut self.hand else { return };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.put_down(cx);
-            return;
-        }
-        let way = event.position - hand.from;
-        let far = way.x.abs().max(way.y.abs()) >= size::drag();
-        if !hand.carries && !far {
-            return;
-        }
-        let (id, lay, first) = (hand.card, hand.lay, !hand.carries);
-        hand.carries = true;
-        let reduce = cx.look().reduce_motion;
-        if first {
-            self.desks.all[self.here].raise(id);
-        }
-        if let Some(card) = self.card(id) {
-            card.at = lay + way;
-            if first {
-                card.lift.turn(true, reduce);
-            }
-        }
-        cx.notify();
-    }
-
-    fn put_down(&mut self, cx: &mut Context<Self>) {
-        let Some(hand) = self.hand.take() else { return };
-        let reduce = cx.look().reduce_motion;
-        if hand.carries {
-            let desk = &mut self.desks.all[self.here];
-            if let Some(card) = desk.cards.iter_mut().find(|card| card.id == hand.card) {
-                card.lift.turn(false, reduce);
-            }
-        } else {
-            self.chosen = Some(hand.card);
-        }
-        cx.notify();
-    }
-
-    fn pan(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
-        let by = event.delta.pixel_delta(window.line_height());
-        let well = well(window.viewport_size(), self.sidebar.part());
-        let desk = &mut self.desks.all[self.here];
-        let places = desk
-            .cards
-            .iter()
-            .map(|card| Self::place(card, desk.pan + by, well));
-        let Some(all) = places
-            .map(|p| Bounds::new(point(p.x, p.y), area(p.w, p.h)))
-            .reduce(|a, b| a.union(&b))
-        else {
-            return;
-        };
-        let kept = size::kept();
-        // Some of the cards always stays in sight.
-        if all.right() > well.left() + kept && all.left() < well.right() - kept {
-            desk.pan.x += by.x;
-        }
-        if all.bottom() > well.top() + kept && all.top() < well.bottom() - kept {
-            desk.pan.y += by.y;
-        }
-        cx.notify();
-    }
-
-    fn face(&self, card: &Card, hold: Hold, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let pictures = self.pictures.clone();
-        match &card.kind {
-            Kind::Page { page, width } => PageCard {
-                page: *page,
-                width: *width,
-                pictures,
-                hold,
-            }
-            .into_any_element(),
-            Kind::Answer => AnswerCard {
-                pictures,
-                width: card.size.width,
-                hold,
-            }
-            .into_any_element(),
-            Kind::Agent => {
-                let (run, time) = self.run(window, cx);
-                AgentCard {
-                    pictures,
-                    run,
-                    time: time.into(),
-                    turn: Some(act(&cx.entity(), |this, window, cx| {
-                        this.turn_work(window, cx)
-                    })),
-                    hold,
-                }
-                .into_any_element()
-            }
-            Kind::Note { title, lines } => NoteCard {
-                title: title.clone(),
-                lines: lines.clone(),
-                width: card.size.width,
-                hold,
-            }
-            .into_any_element(),
-            Kind::File => FileCard { pictures, hold }.into_any_element(),
-            Kind::Reviews => Group {
-                name: card.name(),
-                pages: REVIEWS.to_vec(),
-                pictures,
-                hold,
-            }
-            .into_any_element(),
-        }
-    }
-
-    fn cards(
-        &mut self,
-        well: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let now = cx.background_executor().now();
-        let mut moving = false;
-        for card in &mut self.desks.all[self.here].cards {
-            moving |= card.lift.step(now);
-            if let Some(leaving) = &mut card.leaving {
-                moving |= leaving.step(now);
-            }
-        }
-        self.sweep();
-        if moving {
-            window.request_animation_frame();
-        }
-        let view = cx.entity();
-        let desk = &self.desks.all[self.here];
-        let mut order: Vec<&Card> = desk.cards.iter().collect();
-        // What the hand holds, or has just let go of, lies on top.
-        order.sort_by_key(|card| (card.lift.part() > 0., card.height));
-        let carried = self.hand.as_ref().filter(|hand| hand.carries);
-        let mut out = Vec::new();
-        let ends = |link: &desks::Link| {
-            let place = |id: usize| {
-                let card = desk.cards.iter().find(|card| card.id == id)?;
-                let there = card.leaving.is_none();
-                there.then(|| Self::place(card, desk.pan, well))
-            };
-            let (a, b) = (place(link.from.0)?, place(link.to.0)?);
-            // The line leaves each card on the side that faces the other.
-            Some(if a.x + a.w / 2. <= b.x + b.w / 2. {
-                (a.right(link.from.1), b.left(link.to.1))
-            } else {
-                (a.left(link.from.1), b.right(link.to.1))
-            })
-        };
-        // The lines run under every card, and each card keeps their ends on it.
-        let mut pairs = Vec::new();
-        let mut met = Vec::new();
-        for link in &desk.links {
-            if let Some((from, to)) = ends(link) {
-                met.extend([(link.from.0, from), (link.to.0, to)]);
-                pairs.push((from, to));
-            }
-        }
-        out.push(links(pairs).into_any_element());
-        for card in order {
-            let id = card.id;
-            let place = Self::place(card, desk.pan, well);
-            let touch = Touch::new(&("card", id).into(), Default::default(), window, cx);
-            let hold = Hold {
-                lift: card.lift.part(),
-                over: carried.is_none() && touch.pointer(cx) != Pointer::Away,
-                chosen: self.chosen == Some(id) && carried.is_none() || touch.shows_focus(window),
-            };
-            let there = card.leaving.map_or(1., |leaving| leaving.part());
-            let (take, menu) = (view.clone(), view.clone());
-            let keys = view.clone();
-            let el = div()
-                .id(("card", id))
-                .aria_label(card.name())
-                .absolute()
-                .left(place.x)
-                .top(place.y)
-                .w(place.w)
-                .when(there < 1., |el| el.opacity(arrival(there, 0.)))
-                .child(self.face(card, hold, window, cx));
-            let el = touch
-                .wire(
-                    el,
-                    Some(act(&view, move |this, _, _| this.chosen = Some(id))),
-                )
-                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-                    cx.stop_propagation();
-                    take.update(cx, |this, cx| {
-                        this.take(id, event);
-                        cx.notify();
-                    })
-                })
-                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                    cx.stop_propagation();
-                    menu.update(cx, |this, cx| {
-                        this.chosen = Some(id);
-                        this.menu_for = Some(id);
-                        let at = event.position;
-                        this.card_menu.update(cx, |flyout, cx| {
-                            flyout.open_at(at, window, cx);
-                            cx.notify();
-                        });
-                        cx.notify();
-                    })
-                })
-                .on_key_down(move |event, _, cx| {
-                    keys.update(cx, |this, cx| this.card_keys(id, event, cx));
-                });
-            out.push(el.into_any_element());
-            let here = met.iter().filter(|(card, _)| *card == id);
-            out.extend(here.map(|(_, at)| line_end(*at, cx)));
-        }
-        out
-    }
-
-    /// Arrows move a card from dot to dot, and Delete takes it away.
-    fn card_keys(&mut self, id: usize, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let way = match event.keystroke.key.as_str() {
-            "left" => point(-size::grid(), px(0.)),
-            "right" => point(size::grid(), px(0.)),
-            "up" => point(px(0.), -size::grid()),
-            "down" => point(px(0.), size::grid()),
-            "backspace" | "delete" => {
-                cx.stop_propagation();
-                self.remove(id, cx);
-                return;
-            }
-            _ => return,
-        };
-        cx.stop_propagation();
-        if let Some(card) = self.card(id) {
-            card.at += way;
-        }
-        cx.notify();
-    }
-
-    fn menu_of(&self, id: usize, cx: &Context<Self>) -> Menu {
-        let view = cx.entity();
-        let watching = self.watching.contains(&id);
-        let to = self.desks.all[..self.desks.workspaces()]
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != self.here)
-            .map(|(i, desk)| {
-                let name = desk.name.clone();
-                MenuItem::new(("to", i), name)
-                    .sign(desk.sign)
-                    .on_press(press(act(&view, move |this, _, cx| {
-                        this.move_to(id, i, cx)
-                    })))
-            })
-            .collect();
-        let watch = MenuItem::new("watch", "Keep watching")
-            .sign(Sign::NeedsYou)
-            .on_press(press(act(&view, move |this, _, _| {
-                if !this.watching.remove(&id) {
-                    this.watching.insert(id);
-                }
-            })));
-        Menu::new("card-menu", px(248.))
-            .group(vec![
-                MenuItem::new("show", "Show all of it")
-                    .sign(Sign::Open)
-                    .on_press(press(act(&view, move |this, window, cx| {
-                        this.show(id, window, cx)
-                    }))),
-                MenuItem::new("ask", "Ask about this")
-                    .sign(Sign::Comment)
-                    .on_press(press(act(&view, move |this, window, cx| {
-                        this.agent = true;
-                        this.turn_field(true, window, cx);
-                    }))),
-                MenuItem::new("move", "Move to")
-                    .sign(Sign::Folder)
-                    .opens(Menu::new("move-to", px(200.)).group(to)),
-                if watching { watch.ticked() } else { watch },
-                MenuItem::new("phone", "Open on the phone")
-                    .sign(Sign::Share)
-                    .disabled(true),
-            ])
-            .group(vec![MenuItem::new("remove", "Remove")
-                .sign(Sign::Delete)
-                .keys("⌫")
-                .danger()
-                .on_press(press(act(&view, move |this, _, cx| {
-                    this.remove(id, cx)
-                })))])
     }
 
     /// How the window looks, to change by hand.
@@ -1156,19 +654,20 @@ impl Render for Workspace {
         let whole = window.viewport_size();
         let (open, side) = (self.opening.part(), self.sidebar.part());
         let well = well(whole, side);
-        let hang = field::Hang {
+        let hang = Hang {
             well,
             open,
             tall: px(self.tall.value()),
         };
-        let material = look.tone.material;
-        let view = cx.entity();
+        // A real window has its own corners.
+        let corner = if self.live { px(0.) } else { radius::window() };
         let layer = || div().absolute().top_0().left_0().size_full();
         let cards = self.cards(well, window, cx);
         let menu = self.menu_for.map(|id| self.menu_of(id, cx));
         let menu = menu.and_then(|menu| menu_at(&self.card_menu, menu, window, cx));
-        let found = self.found(cx);
         let (run, time) = self.run(window, cx);
+        let sidebar = (side > 0.).then(|| self.sidebar(run, time.into(), cx));
+        let field = self.field(hang, cx);
         let desk = &self.desks.all[self.here];
         let carries = self.hand.as_ref().is_some_and(|hand| hand.carries);
         div()
@@ -1209,32 +708,7 @@ impl Render for Workspace {
                 let desktop = img(desktop).w(SIZE.width).h(SIZE.height);
                 el.child(layer().child(desktop.rounded(radius::window())))
             })
-            // Over the sidebar the desktop comes through a little; from the
-            // canvas on, the material is whole.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(well.left())
-                    .h_full()
-                    .when(!self.live, |el| el.rounded_l(radius::window()))
-                    .bg(material.opacity(look.sidebar_cover)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(well.left())
-                    .right_0()
-                    .h_full()
-                    .when(!self.live, |el| el.rounded_r(radius::window()))
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(material.opacity(look.sidebar_cover), 0.),
-                        linear_color_stop(material, size::sidebar() / SIZE.width),
-                    )),
-            )
+            .child(ground::material(whole, well, corner, &look))
             .child(
                 div()
                     .id("canvas")
@@ -1257,7 +731,7 @@ impl Render for Workspace {
                     )
                     .on_scroll(cx.listener(|this, event, window, cx| this.pan(event, window, cx))),
             )
-            .when(self.dots, |el| el.child(grid(well, desk.pan)))
+            .when(self.dots, |el| el.child(ground::dots(well, desk.pan, 1.)))
             .when(desk.cards.is_empty(), |el| {
                 el.child(Self::empty(desk, well, &look))
             })
@@ -1282,20 +756,8 @@ impl Render for Workspace {
             )
             .child(self.head(well, side, cx))
             .child(self.foot(cx))
-            .child(field::body(hang))
-            .child(Field {
-                hang,
-                view: view.clone(),
-                pictures: self.pictures.clone(),
-                input: self.input.clone(),
-                typed: !self.input.read(cx).value().is_empty(),
-                found,
-                row: self.row,
-                row_by_keys: self.row_by_keys,
-                agent: self.agent,
-                mode: self.mode,
-                speaking: self.speaking,
-            })
+            .child(body(hang))
+            .child(field)
             .when(side > 0., |el| {
                 el.child(
                     div()
@@ -1312,13 +774,7 @@ impl Render for Workspace {
                                 .left(well.left() - size::sidebar())
                                 .h_full()
                                 .opacity(arrival(side, 0.))
-                                .child(Sidebar {
-                                    view,
-                                    rows: self.rows(run, time.into()),
-                                    fixed: self.desks.fixed,
-                                    pictures: self.pictures.clone(),
-                                    live: self.live,
-                                }),
+                                .children(sidebar),
                         ),
                 )
             })

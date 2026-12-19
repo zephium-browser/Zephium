@@ -12,13 +12,15 @@
 //! radius and light, pixel by pixel, and kept as a small picture. An edge is
 //! then four fills and four pictures, whatever its size.
 
+mod corners;
+
 use gpui::{
     canvas, linear_color_stop, linear_gradient, point, px, App, Background, Bounds, Div, Hsla,
     IntoElement, ParentElement, Pixels, Styled, Window,
 };
 
-use crate::corners::{self, Turn};
 use crate::tokens::{glint, line, EdgeStrength, Look};
+use corners::Turn;
 
 /// Whether a thing stands out of its panel, lies in it, or is pushed into it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -6,8 +6,8 @@
 use std::borrow::Cow;
 
 use gpui::{
-    point, size as area, svg, App, AssetSource, Bounds, Hsla, IntoElement, Pixels, RenderOnce,
-    SharedString, Styled, TransformationMatrix, Window,
+    point, size as area, svg, App, Bounds, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
+    Styled, TransformationMatrix, Window,
 };
 
 use crate::tokens::{glint, line, size, ActiveLook};
@@ -34,7 +34,7 @@ macro_rules! signs {
         }
         fn drawing(name: &str) -> Option<&'static str> {
             match name {
-                $($file => Some(include_str!(concat!("../../assets/solar/", $file, ".svg"))),)*
+                $($file => Some(include_str!(concat!("../assets/solar/", $file, ".svg"))),)*
                 _ => None,
             }
         }
@@ -217,33 +217,24 @@ fn draw_dots() -> String {
     )
 }
 
-/// Serves icons redrawn at a given stroke, rings, dots, and everything the
-/// crate serves.
-pub struct Assets;
-
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        if path == "dots.svg" {
-            return Ok(Some(Cow::Owned(draw_dots().into_bytes())));
-        }
-        let ring = path.strip_prefix("ring/");
-        if let Some(stroke) = ring.and_then(|rest| rest.strip_suffix(".svg")) {
-            return Ok(Some(Cow::Owned(draw_ring(stroke.parse()?).into_bytes())));
-        }
-        let Some((name, stroke)) = path
-            .strip_prefix("drawn/")
-            .and_then(|rest| rest.strip_suffix(".svg"))
-            .and_then(|rest| rest.split_once('@'))
-        else {
-            return zephium_ui::Assets.load(path);
-        };
-        Ok(drawing(name).map(|drawing| {
-            let drawn = drawing.replace(SET.stroke, &format!("stroke-width=\"{stroke}\""));
-            Cow::Owned(drawn.into_bytes())
-        }))
+/// What is drawn for `path`: an icon at a given stroke, a ring or the dots.
+pub(crate) fn drawn(path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+    if path == "dots.svg" {
+        return Ok(Some(Cow::Owned(draw_dots().into_bytes())));
     }
-
-    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        zephium_ui::Assets.list(path)
+    let ring = path.strip_prefix("ring/");
+    if let Some(stroke) = ring.and_then(|rest| rest.strip_suffix(".svg")) {
+        return Ok(Some(Cow::Owned(draw_ring(stroke.parse()?).into_bytes())));
     }
+    let Some((name, stroke)) = path
+        .strip_prefix("drawn/")
+        .and_then(|rest| rest.strip_suffix(".svg"))
+        .and_then(|rest| rest.split_once('@'))
+    else {
+        return Ok(None);
+    };
+    Ok(drawing(name).map(|drawing| {
+        let drawn = drawing.replace(SET.stroke, &format!("stroke-width=\"{stroke}\""));
+        Cow::Owned(drawn.into_bytes())
+    }))
 }

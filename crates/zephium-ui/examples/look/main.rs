@@ -6,19 +6,12 @@
 //! directory it opens the same window, to be used by hand, and draws it again
 //! each time `look.toml` is saved. `--look <file>` first tries another file.
 
-mod controls;
-mod corners;
 mod feel;
-mod glyph;
 mod live;
-mod material;
-mod motion;
 mod numbers;
 mod sheet;
 mod strips;
 mod studio;
-mod tokens;
-mod typeface;
 mod walk;
 mod window;
 
@@ -28,9 +21,9 @@ use anyhow::Context as _;
 use gpui::{px, size, AppContext as _};
 
 use crate::studio::Studio;
-use crate::tokens::{File, Look, Mode};
 use crate::window::pictures::Pictures;
 use crate::window::{Scene, Workspace};
+use zephium_ui::tokens::{File, Look, Mode};
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1).peekable();
