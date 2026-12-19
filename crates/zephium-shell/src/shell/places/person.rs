@@ -61,9 +61,14 @@ impl Shell {
                     .sign(Sign::Rename)
                     .on_press(act(cx, |this, window, cx| this.rename_space(window, cx))),
             ]);
-        let mut first = vec![MenuItem::new("person-space", "Space")
-            .sign(Sign::Canvas)
-            .opens(spaces)];
+        let mut first = Vec::new();
+        if !private {
+            first.push(
+                MenuItem::new("person-space", "Space")
+                    .sign(Sign::Canvas)
+                    .opens(spaces),
+            );
+        }
         if let Some(profiles) = self.profiles_menu(cx) {
             first.push(
                 MenuItem::new("person-profile", "Profile")

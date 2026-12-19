@@ -62,9 +62,10 @@ class World:
         found = set()
         if any(self.folder.glob("zephium-two-*")):
             found.add("folder")
+        # The system keeps ~/Library/Cookies from other programs, this one too.
         home = Path.home() / "Library"
         places = [("check", self.folder)]
-        places += [(kind, home / kind) for kind in ("WebKit", "Caches", "HTTPStorages", "Cookies")]
+        places += [(kind, home / kind) for kind in ("WebKit", "Caches", "HTTPStorages")]
         if sys.platform == "darwin":
             for name in ("DARWIN_USER_CACHE_DIR", "DARWIN_USER_TEMP_DIR"):
                 place = subprocess.check_output(["getconf", name], text=True).strip()
@@ -90,7 +91,7 @@ class World:
         # Outside its own folder, only what belongs to this very program.
         roots = [place] if kind == "check" else [
             p for p in place.iterdir()
-            if p.name in ("zephium-shell", "zephium-shell.binarycookies")
+            if p.name == "zephium-shell"
             or p.name.endswith(("+zephium-shell", "+zephium_shell"))]
         for root in roots:
             if root.is_file():
@@ -268,7 +269,7 @@ def start(binary, part, env, limit, requests):
                 heard[0] = time.monotonic()
                 line = raw[:512].decode(errors="replace").rstrip("\n")
                 log.append(line)
-                if line.startswith(("PASS ", "FAIL ", "SEEN ", "SCENE ")):
+                if line.startswith(("PASS ", "FAIL ", "SEEN ", "SCENE ")) or "panicked" in line:
                     print(line, flush=True)
                 elif line.startswith("HARNESS "):
                     threading.Thread(target=requests, args=(line[8:], log), daemon=True).start()
@@ -294,6 +295,11 @@ def run(binary, out, site):
     # Short, because a socket has its path in it.
     folder = Path(tempfile.mkdtemp(prefix="zc-", dir="/private/tmp" if sys.platform == "darwin" else None))
     (folder / f"zephium-check-{token}").mkdir(mode=0o700)
+    # A copy of its own, so a build meanwhile doesn't change what runs.
+    if sys.platform == "darwin":
+        (folder / "app").mkdir()
+        subprocess.run(["cp", "-c", binary, folder / "app" / binary.name], check=True)
+        binary = folder / "app" / binary.name
     world = World(folder, mark)
     log = []
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), pages(site, world)) as server:

@@ -231,6 +231,22 @@ pub fn configure_frame(window: &Window) -> Result<()> {
     Ok(())
 }
 
+/// Events for a page's window. They may draw it at once, so they are sent when
+/// nothing holds its pages.
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub struct Sent(
+    Retained<objc2_app_kit::NSWindow>,
+    Vec<Retained<objc2_app_kit::NSEvent>>,
+);
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Sent {
+    pub fn send(self) {
+        for event in self.1 {
+            self.0.sendEvent(&event);
+        }
+    }
+}
+
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Host {
     /// Straight to the page, whatever lies over it.
@@ -246,31 +262,28 @@ impl Host {
         Ok(())
     }
 
-    /// Through the window, as a person's press comes.
-    pub(super) fn press(&self, x: f64, y: f64) -> Result<()> {
+    /// What the window is sent when a person presses there.
+    pub(super) fn press(&self, x: f64, y: f64) -> Result<Sent> {
         let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
         let window = self.scaler.window().context("missing window")?;
-        for event in self.mouse(local)? {
-            window.sendEvent(&event);
-        }
-        Ok(())
+        Ok(Sent(window, self.mouse(local)?.into()))
     }
 
-    pub(super) fn letter(&self, letter: char) -> Result<()> {
+    pub(super) fn letter(&self, letter: char) -> Result<Sent> {
         use objc2_app_kit::{NSEvent, NSEventType};
         use objc2_foundation::{NSProcessInfo, NSString};
         let window = self.scaler.window().context("missing window")?;
         let text = NSString::from_str(&letter.to_string());
-        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
-            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        let event = |kind| {
+            NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                 kind, NSPoint::new(0., 0.), objc2_app_kit::NSEventModifierFlags::empty(),
                 NSProcessInfo::processInfo().systemUptime(), window.windowNumber(), None,
                 &text, &text, false, 0,
             )
-            .context("missing event")?;
-            window.sendEvent(&event);
-        }
-        Ok(())
+            .context("missing event")
+        };
+        let events = vec![event(NSEventType::KeyDown)?, event(NSEventType::KeyUp)?];
+        Ok(Sent(window, events))
     }
 
     fn mouse(&self, local: NSPoint) -> Result<[Retained<objc2_app_kit::NSEvent>; 2]> {

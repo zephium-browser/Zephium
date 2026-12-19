@@ -64,8 +64,13 @@ impl DayLayer {
 }
 
 impl Shell {
+    /// A private window has no days: nothing in it is there tomorrow.
+    pub(super) fn is_day(&self, day: bool) -> bool {
+        day && !self.store.link.private
+    }
+
     pub(super) fn is_today(&self) -> bool {
-        self.store.state.canvas.workspace.day.is_some()
+        self.is_day(self.store.state.canvas.workspace.day.is_some())
     }
 
     /// The canvas of today shows its sheet, the examples of a first day only

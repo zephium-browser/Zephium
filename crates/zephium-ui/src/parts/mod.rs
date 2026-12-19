@@ -35,8 +35,8 @@ pub use find::FindBar;
 pub use flyout::{covers, flyouts, menu_at, panel_size, Body, Flyout, Opens};
 pub use halt::Halt;
 pub use marks::{
-    site, to_render, AppIcon, AppTile, Avatar, Badge, Dot, KeyHint, Lead, Progress, RunMark,
-    RunState, Tone, Turning,
+    site, to_render, AppIcon, AppTile, Avatar, Badge, Dot, KeyHint, Lead, Private, Progress,
+    RunMark, RunState, Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
 pub use notice::Notice;

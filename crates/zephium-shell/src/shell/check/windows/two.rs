@@ -134,13 +134,16 @@ impl Walk<'_> {
 
     fn letter(&mut self, window: usize, page: CardId, letter: char) -> Result<()> {
         let host = self.at(window).host()?;
-        host.borrow().letter(page, letter)?;
+        let sent = host.borrow().letter(page, letter)?;
+        sent();
         Ok(())
     }
 
     fn press(&mut self, window: usize, page: CardId, y: f64) -> Result<()> {
         let host = self.at(window).host()?;
-        Capture::press(&*host.borrow(), page, y)
+        let sent = Capture::press(&*host.borrow(), page, y)?;
+        sent();
+        Ok(())
     }
 
     async fn carried(&mut self, page: CardId, shared: WorkspaceId) -> Result<()> {

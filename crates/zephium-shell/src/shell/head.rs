@@ -8,7 +8,7 @@ use gpui::{
 };
 use zephium_canvas::model::Camera;
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens, Typed as _,
+    Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens, Private, Typed as _,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
@@ -44,9 +44,19 @@ impl Shell {
         let (left, right) = self.window_buttons();
         let tools = size::control_m() * (4. + self.away());
         (
-            left + tools + space::s24(),
+            left + tools + self.private_room() + space::s24(),
             right + size::control_m() * 4. + space::s24(),
         )
+    }
+
+    /// What "Private" takes of the line while the sidebar, which says it
+    /// otherwise, is away.
+    fn private_room(&self) -> Pixels {
+        if self.store.link.private {
+            size::control_m() * 2.5 * self.away()
+        } else {
+            px(0.)
+        }
     }
 
     /// What the field leaves free on each side while it is closed. The same
@@ -71,6 +81,7 @@ impl Shell {
                 let _ = shell.update(cx, |this, cx| this.command(command, window, cx));
             })
         };
+        let private = self.private_room();
         let show = (away > 0.).then(|| {
             div()
                 .flex_none()
@@ -100,6 +111,14 @@ impl Shell {
                 .items_center()
                 .map(|el| side::drag_area(el, self.chrome))
                 .children(show)
+                .children((private > px(0.)).then(|| {
+                    div()
+                        .flex_none()
+                        .w(private)
+                        .overflow_hidden()
+                        .opacity(away)
+                        .child(Private::new())
+                }))
         };
         if self.places.open.is_some() {
             return line();
@@ -115,7 +134,7 @@ impl Shell {
             let closed = size::field_closed();
             let field = closed + (open - closed).max(px(0.)) * self.field_part();
             let room = (well.size.width - field) / 2. - left - space::s24();
-            let room = room - size::control_m() * away;
+            let room = room - size::control_m() * away - private;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
             let name = (fits && self.dock.target() > 0.5).then(|| self.workspace_name());
@@ -153,7 +172,7 @@ impl Shell {
         let tools = div()
             .absolute()
             .inset_0()
-            .pl(space::s8() + left + size::control_m() * away)
+            .pl(space::s8() + left + size::control_m() * away + private)
             .pr(space::s8() + right)
             .flex()
             .items_center()

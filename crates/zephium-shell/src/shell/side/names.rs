@@ -178,7 +178,7 @@ impl Shell {
     /// What a workspace is called everywhere: Today, the name it was given, or
     /// the name of what is in it.
     pub(in crate::shell) fn name_of(&self, w: &WorkspaceRow) -> SharedString {
-        if w.day.is_some() {
+        if self.is_day(w.day.is_some()) {
             return "Today".into();
         }
         chosen(&w.name)
@@ -243,7 +243,7 @@ impl Shell {
     /// asked, the first page's title, a note's first line.
     pub(super) fn content_name(&self) -> Option<String> {
         let canvas = &self.store.state.canvas;
-        if canvas.workspace.day.is_some() {
+        if self.is_day(canvas.workspace.day.is_some()) {
             return None;
         }
         let board = self.board.borrow();

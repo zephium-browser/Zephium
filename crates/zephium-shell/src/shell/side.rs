@@ -365,6 +365,7 @@ impl Shell {
                     Renaming::Workspace(w) => Some(workspace_key(*w)),
                     Renaming::Space | Renaming::Profile => None,
                 }),
+            private: self.store.link.private,
             hide_keys: self.shortcut("sidebar.toggleCompact"),
             new_keys: None,
         };

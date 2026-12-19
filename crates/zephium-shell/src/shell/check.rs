@@ -44,14 +44,17 @@ pub struct Frame {
     pub painted: Cell<bool>,
 }
 
+pub type Press = Box<dyn FnOnce()>;
+
 pub trait Capture {
     /// A picture of each page on screen, but not of `except`.
     fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>>;
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
-    /// A press as the window gets it, which also moves the keyboard.
-    fn press(&self, id: CardId, y: f64) -> Result<()>;
+    /// A press as the window gets it, which also moves the keyboard. It is
+    /// made by calling it, once this is let go: it may draw at once.
+    fn press(&self, id: CardId, y: f64) -> Result<Press>;
     fn product(&self) -> Result<zephium_host::product::Fixture>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;

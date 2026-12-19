@@ -97,6 +97,7 @@ impl RenderOnce for SpaceName {
 #[derive(IntoElement)]
 pub(super) struct PersonRow {
     pub name: SharedString,
+    pub sign: Option<Sign>,
     pub open: bool,
     pub press: Option<Handler>,
 }
@@ -131,7 +132,7 @@ impl RenderOnce for PersonRow {
             .pl(space::s6())
             .rounded(radius::groove())
             .bg(tone)
-            .child(Avatar::new(self.name.clone()))
+            .child(Avatar::new(self.name.clone()).sign(self.sign))
             .child(
                 div()
                     .flex_1()

@@ -372,6 +372,7 @@ impl RenderOnce for Progress {
 #[derive(IntoElement)]
 pub struct Avatar {
     name: SharedString,
+    sign: Option<Sign>,
     size: Pixels,
 }
 
@@ -379,8 +380,14 @@ impl Avatar {
     pub fn new(name: impl Into<SharedString>) -> Self {
         Self {
             name: name.into(),
+            sign: None,
             size: size::control_s(),
         }
+    }
+    /// For nobody in particular: a sign instead of a letter.
+    pub fn sign(mut self, sign: Option<Sign>) -> Self {
+        self.sign = sign;
+        self
     }
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
@@ -401,7 +408,39 @@ impl RenderOnce for Avatar {
             .bg(look.fill.quiet_on)
             .step(text::caption())
             .text_color(look.ink.primary)
-            .child(first_letter(&self.name))
+            .map(|el| match self.sign {
+                Some(sign) => el.child(Glyph::new(sign).size(size::icon_s())),
+                None => el.child(first_letter(&self.name)),
+            })
+    }
+}
+
+/// Says that a window keeps nothing: over the list of its sidebar, and beside
+/// the field while the sidebar is away.
+#[derive(IntoElement, Default)]
+pub struct Private;
+
+impl Private {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl RenderOnce for Private {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ink = cx.look().ink.primary;
+        div()
+            .id("private")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::s8())
+            .h(size::control_s())
+            .step(text::label())
+            .text_color(ink)
+            .whitespace_nowrap()
+            .child(Glyph::new(Sign::Private).color(ink))
+            .child("Private")
     }
 }
 

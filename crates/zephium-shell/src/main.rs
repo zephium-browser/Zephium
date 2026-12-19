@@ -295,7 +295,6 @@ struct App {
     #[cfg(windows)]
     hide: Box<dyn Fn()>,
     live: bool,
-    private: bool,
     _bounds: Subscription,
     #[cfg(debug_assertions)]
     replay: Option<Task<()>>,
@@ -323,7 +322,6 @@ impl App {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> Result<Entity<Self>> {
-        let private = core.private();
         let (pictures_tx, pictures_rx) = async_channel::bounded(64);
         #[cfg(windows)]
         let hide = Box::new(host::platform::hide_on_close(window)?);
@@ -435,7 +433,6 @@ impl App {
                 #[cfg(windows)]
                 hide,
                 live: true,
-                private,
                 _bounds: bounds,
                 #[cfg(debug_assertions)]
                 replay: None,
@@ -612,27 +609,8 @@ impl App {
 }
 
 impl Render for App {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.private {
-            let p = cx.look().palette;
-            gpui::div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .bg(p.surface.canvas)
-                .child(gpui::div().flex_1().min_h_0().child(self.shell.clone()))
-                .child(
-                    gpui::div()
-                        .flex()
-                        .justify_center()
-                        .text_step(text::BODY)
-                        .text_color(p.text.secondary)
-                        .child("Private window · Downloads stay on this device"),
-                )
-                .into_any_element()
-        } else {
-            self.shell.clone().into_any_element()
-        }
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.shell.clone()
     }
 }
 

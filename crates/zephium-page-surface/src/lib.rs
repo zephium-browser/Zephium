@@ -391,7 +391,7 @@ impl Surface {
     /// The same press sent to the window, which finds the page under it and
     /// gives it the keyboard.
     #[cfg(target_os = "macos")]
-    pub fn replay_press(&self, x: f64, y: f64) -> Result<()> {
+    pub fn replay_press(&self, x: f64, y: f64) -> Result<platform::Sent> {
         let p = self
             .placement
             .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
@@ -401,7 +401,7 @@ impl Surface {
 
     /// A letter from the keyboard, to whatever has it in the page's window.
     #[cfg(target_os = "macos")]
-    pub fn replay_letter(&self, letter: char) -> Result<()> {
+    pub fn replay_letter(&self, letter: char) -> Result<platform::Sent> {
         self.native.letter(letter)
     }
 }
