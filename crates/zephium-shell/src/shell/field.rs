@@ -42,6 +42,8 @@ pub enum Pick {
         words: String,
     },
     Card(CardId),
+    /// A page open in another workspace.
+    Away(WorkspaceId, CardId),
     Workspace(WorkspaceId),
     App(ResourceId),
     Note(String),
@@ -57,8 +59,10 @@ pub struct Row {
     pub pick: Pick,
     lead: Lead,
     name: SharedString,
-    /// The words it is about, or where it is.
+    /// The words it is about, or its address.
     detail: SharedString,
+    /// How the person knows it.
+    tag: Option<SharedString>,
 }
 
 /// What was typed and not sent, with where the caret and selection were.
@@ -400,6 +404,7 @@ impl Shell {
                 .page_state(id)
                 .map(|i| i.url.clone())
                 .unwrap_or_default();
+            self.recall();
             self.field.target = Target::Page(id);
             self.field.open = true;
             self.sync_field(window, cx);
@@ -423,13 +428,27 @@ impl Shell {
     /// Cmd/Ctrl+T: the field, for a new card. Words typed for a new card and
     /// not sent are still there.
     pub(super) fn new_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.place.card() {
+        if let Some(id) = self.front_card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
+        self.recall();
         self.field.target = Target::New;
         self.field.open = true;
         self.sync_field(window, cx);
         self.field.focus(window, cx);
+        self.suggest(cx);
+    }
+
+    /// Puts words in the open field, as if they were typed there.
+    pub(super) fn write_in_field(
+        &mut self,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.field
+            .input
+            .update(cx, |s, cx| s.set_value(words.to_owned(), window, cx));
         self.suggest(cx);
     }
 
@@ -478,6 +497,8 @@ impl Shell {
         let rows = match words {
             "" if here => self.offer_recent(),
             "" => Vec::new(),
+            // The open page's own address, as the field was given it.
+            words if !here && Some(words) == self.field.address.as_deref() => Vec::new(),
             words if words.len() > 4096 => Vec::new(),
             words if here && words.starts_with('/') => self.commands(words),
             words => self.offer(words, here),
@@ -486,6 +507,57 @@ impl Shell {
         self.field.highlight = 0;
         self.field.by_keys = true;
         cx.notify();
+    }
+
+    /// Reads again what the field knows of the person's pages. What it knew
+    /// serves until then.
+    pub(super) fn recall(&mut self) {
+        use zephium_host::{contract::Ask, memory::MemoryAsk};
+        let ask = Ask::Memory(MemoryAsk(self.store.scope().0));
+        // A busy owner is already reading; the next opening asks again.
+        let _ = self.store.link.ask(ask);
+    }
+
+    /// The memory has news: the rows follow, and the chosen one stays chosen.
+    pub(super) fn recalled(&mut self, cx: &mut Context<Self>) {
+        if !self.field.open || self.field.folded {
+            return;
+        }
+        let (at, by_keys) = (self.field.highlight, self.field.by_keys);
+        let chosen = self.field.rows.get(at).map(|r| r.pick.clone());
+        self.suggest(cx);
+        if at > 0
+            && let Some(at) = self
+                .field
+                .rows
+                .iter()
+                .position(|r| Some(&r.pick) == chosen.as_ref())
+        {
+            self.field.highlight = at;
+            self.field.by_keys = by_keys;
+        }
+    }
+
+    /// Goes to a page that is open in another workspace.
+    fn open_away(
+        &mut self,
+        workspace: WorkspaceId,
+        card: CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave_workspace(window, cx);
+        self.then(
+            crate::model::Ask::Enter(workspace),
+            move |this, done, window, cx| {
+                let there = done.is_some();
+                this.switched(done, window, cx);
+                if there {
+                    this.touch(card);
+                    this.open_card(card, window, cx);
+                }
+            },
+        );
     }
 
     /// The mode a search from the field would use now.
@@ -498,10 +570,7 @@ impl Shell {
 
     /// Whether the words can go to either, so there is something to switch.
     fn can_turn(&self) -> bool {
-        let first = self.field.rows.first().map(|r| &r.pick);
-        let either =
-            |pick: &Pick| matches!(pick, Pick::Agent(_) | Pick::Search { .. } | Pick::Go(_));
-        self.field.other.is_some() && first.is_some_and(either)
+        self.field.other.is_some()
     }
 
     /// Whether the agent is first: the switch stands on Agent.
@@ -605,6 +674,7 @@ impl Shell {
                     self.open_card(id, window, cx);
                 }
             }
+            (Pick::Away(w, card), _) => self.open_away(w, card, window, cx),
             (Pick::Workspace(w), _) => self.switch_workspace(w, window, cx),
             (Pick::App(app), _) => self.open_app(app, window, cx),
             (Pick::Note(text), _) => {

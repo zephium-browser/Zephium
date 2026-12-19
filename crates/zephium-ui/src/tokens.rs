@@ -484,6 +484,8 @@ numbers! {
         reading: Step,
         title: Step,
         heading: Step,
+        display: Step,
+        lead: Step,
         family: &'static str,
     }
     space: Spaces {
@@ -553,6 +555,12 @@ numbers! {
         window_buttons: Pixels,
         caption_button: Pixels,
         rim: Pixels,
+        app: Pixels,
+        app_icon: Pixels,
+        greeting: Pixels,
+        find: Pixels,
+        site: Pixels,
+        reading: Pixels,
         place: Pixels,
         ask: Pixels,
         field_closed: Pixels,
@@ -566,6 +574,7 @@ numbers! {
         edge: Pixels,
         focus: Pixels,
         focus_gap: Pixels,
+        coming: Pixels,
         dot: Pixels,
         link: Pixels,
         mark: Pixels,
@@ -596,6 +605,11 @@ numbers! {
         words_come: f32,
         rows_from: f32,
         rows_by: f32,
+        coming: Duration,
+        came: Duration,
+        greets: Duration,
+        greeted: Duration,
+        letter: Duration,
         ink_comes: f32,
     }
     glint: Lights {

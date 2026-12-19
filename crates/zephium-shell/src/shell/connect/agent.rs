@@ -99,6 +99,11 @@ impl Shell {
             if !ok {
                 let now = match result {
                     Outcome::Refused(Refusal::NotSetUp) => Now::NotSetUp,
+                    Outcome::Refused(Refusal::Off) => Now::Failed {
+                        what: "The agent is turned off. Turn it on in Settings, under Agent."
+                            .into(),
+                        remedies: Vec::new(),
+                    },
                     Outcome::Refused(Refusal::Run(e)) => failure(*e),
                     Outcome::Refused(Refusal::Busy) => failure(runs::Error::Capacity),
                     _ => failure(runs::Error::Stale),

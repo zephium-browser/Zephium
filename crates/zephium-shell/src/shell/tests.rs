@@ -176,6 +176,14 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
             s.canvas
                 .update(cx, |c, _| c.selection.select(canvas_id(id), false));
         })?;
+        // On Windows these are also the browser's keys for back and forward.
+        b.cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "alt-right",
+                crate::shell::actions::GoForward,
+                Some("Shell"),
+            )]);
+        });
         for _ in 0..3 {
             let key = gpui::Keystroke::parse("alt-right")?;
             b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;

@@ -201,6 +201,7 @@ pub struct Slider {
     name: SharedString,
     value: f32,
     width: Pixels,
+    scale: f32,
     held: Held,
     change: Option<Changed<f32>>,
 }
@@ -214,12 +215,18 @@ impl Slider {
             name: name.into(),
             value: value.clamp(0., 1.),
             width: size::slider(),
+            scale: 1.,
             held: Held::default(),
             change: None,
         }
     }
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
+        self
+    }
+    /// Grows everything but its width, which is given as it is seen.
+    pub fn scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
         self
     }
     pub fn on_change(mut self, change: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
@@ -235,7 +242,9 @@ impl RenderOnce for Slider {
         let warm = touch.warm(window, cx);
         let focus = touch.shows_focus(window);
         let (value, width) = (self.value, self.width);
-        let slab = area(size::slider_slab_w(), size::slider_slab_h());
+        let grown = self.scale;
+        let slab = area(size::slider_slab_w(), size::slider_slab_h()).map(|s| s * grown);
+        let channel_h = size::channel() * grown;
         let corner = slab.height / 2.;
         let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let seen = place.clone();
@@ -255,7 +264,7 @@ impl RenderOnce for Slider {
             .relative()
             .flex_none()
             .w(width)
-            .h(size::control_s())
+            .h(size::control_s() * grown)
             .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .child(
                 canvas(
@@ -263,15 +272,15 @@ impl RenderOnce for Slider {
                     move |bounds, _, window, _| {
                         let y = bounds.center().y;
                         let channel = Bounds::new(
-                            point(bounds.left(), y - size::channel() / 2.),
-                            area(bounds.size.width, size::channel()),
+                            point(bounds.left(), y - channel_h / 2.),
+                            area(bounds.size.width, channel_h),
                         );
-                        let round = size::channel() / 2.;
+                        let round = channel_h / 2.;
                         window.paint_quad(fill(channel, look.fill.groove).corner_radii(round));
                         let x = bounds.left() + (bounds.size.width - slab.width) * value;
                         let amount = Bounds::new(
                             channel.origin,
-                            area(x - bounds.left() + corner, size::channel()),
+                            area(x - bounds.left() + corner, channel_h),
                         );
                         window.paint_quad(fill(amount, look.ink.primary).corner_radii(round));
                         let piece = Bounds::new(point(x, y - slab.height / 2.), slab);

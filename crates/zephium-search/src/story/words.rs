@@ -1,5 +1,7 @@
 //! Names, sentences and dates as they are shown.
 
+use crate::Mode;
+use std::collections::HashMap;
 use url::Url;
 
 /// The words of a search, or of anything it is compared with.
@@ -31,6 +33,92 @@ pub fn names(text: &str, query: &[String]) -> bool {
             // "1000XM6" is also written "1000 XM 6".
             || long(q) && q.contains(|c: char| c.is_numeric()) && whole.contains(q.as_str())
     })
+}
+
+/// The thing that is meant by the words of a search, without what the mode
+/// already says, and the most it may cost.
+pub fn asked(query: &str, mode: Mode) -> (String, Option<f32>) {
+    let drop: &[&str] = match mode {
+        Mode::Shopping => &[
+            "price", "prices", "buy", "cheap", "cheapest", "deal", "deals", "sale", "cost", "best",
+            "shop",
+        ],
+        Mode::Companies => &[
+            "company",
+            "funding",
+            "headcount",
+            "hiring",
+            "careers",
+            "jobs",
+        ],
+        Mode::People => &["who", "is", "was"],
+        _ => &[],
+    };
+    let mut kept: Vec<&str> = Vec::new();
+    let mut most = None;
+    let mut words = query.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let low = word.to_lowercase();
+        let number = |w: &str| {
+            let digits = w.trim_matches(['$', '€', '£']).replace(',', "");
+            digits.parse::<f32>().ok().filter(|n| *n > 0.)
+        };
+        if mode == Mode::Shopping
+            && matches!(low.as_str(), "under" | "below" | "max")
+            && let Some(n) = words.peek().and_then(|w| number(w))
+        {
+            most = Some(n);
+            words.next();
+        } else if !drop.contains(&low.as_str()) {
+            kept.push(word);
+        }
+    }
+    if kept.is_empty() {
+        (query.trim().to_owned(), most)
+    } else {
+        (kept.join(" "), most)
+    }
+}
+
+/// `words` the way titles write them: "macbook air m5" is "MacBook Air M5".
+pub fn spelled<'a>(words: &str, titles: impl Iterator<Item = &'a str>) -> String {
+    let mut seen: HashMap<String, HashMap<&str, usize>> = HashMap::new();
+    for title in titles {
+        for word in title.split(|c: char| !(c.is_alphanumeric() || c == '-')) {
+            let word = word.trim_matches('-');
+            let as_is = seen.entry(word.to_lowercase()).or_default();
+            *as_is.entry(word).or_default() += 1;
+        }
+    }
+    let one = |word: &str| {
+        let forms = seen.get(&word.to_lowercase())?;
+        let best = forms.iter().max_by_key(|(w, n)| (**n, **w))?;
+        Some((*best.0).to_owned())
+    };
+    let words = words.split(' ').map(|w| one(w).unwrap_or(w.to_owned()));
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the first sentence of `text` says what something is, and does not
+/// only tell something about it.
+pub fn defines(text: &str) -> bool {
+    let text = tidy(text);
+    let Some(first) = sentences(&text).into_iter().next() else {
+        return false;
+    };
+    let words: Vec<&str> = first.split(' ').collect();
+    let verb = |w: &str| matches!(w, "is" | "are" | "was" | "were");
+    words
+        .iter()
+        .take(34)
+        .position(|w| verb(w))
+        .is_some_and(|at| {
+            words.get(at + 1).is_some_and(|next| {
+                matches!(*next, "a" | "an" | "the" | "one" | "any")
+                    || next.starts_with(char::is_uppercase)
+                        && (next.ends_with("'s") || next.ends_with("’s"))
+            })
+        })
 }
 
 pub fn host(url: &Url) -> &str {

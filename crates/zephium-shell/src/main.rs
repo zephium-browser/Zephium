@@ -110,8 +110,10 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let measuring = cfg!(feature = "measure") && flags().any(|a| a == "--measure");
+    let private = flags().any(|a| a == zephium_shell::PRIVATE);
     let temporary = checking
         || measuring
+        || private
         || flags()
             .any(|arg| arg == "--temporary" || (cfg!(debug_assertions) && arg == "--agent-replay"));
     let Some(Instance {
@@ -490,15 +492,17 @@ impl App {
         });
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
+            // A private window ends when it is closed; the app itself stays.
             #[cfg(target_os = "macos")]
-            if !check {
+            if !check && !flags().any(|a| a == zephium_shell::PRIVATE) {
                 cx.hide();
                 return false;
             }
             weak.update(cx, |this, cx| this.close(cx)).is_err()
         });
         let appearance_sub = cx.observe_window_appearance(window, |_, window, cx| {
-            zephium_ui::theme::install(appearance(window.appearance()), cx);
+            let now = zephium_shell::system::appearance(appearance(window.appearance()));
+            zephium_ui::theme::install(now, cx);
         });
         // Every change of the look (appearance, system colours, reduced
         // motion or transparency) reaches the shell from here.
@@ -789,10 +793,8 @@ impl App {
             }
             EngineEvent::ProfileRestartRequired { .. } => self.close(cx),
             EngineEvent::ShortcutPressed { command, .. } => {
-                if let Some(command) = zephium_shell::Command::from_id(&command) {
-                    self.shell
-                        .update(cx, |s, cx| s.command(command, window, cx));
-                }
+                self.shell
+                    .update(cx, |s, cx| s.page_keys(&command, window, cx));
             }
             event => {
                 let out = self.host.borrow_mut().event(event);

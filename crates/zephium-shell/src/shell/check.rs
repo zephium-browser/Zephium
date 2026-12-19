@@ -2,6 +2,7 @@
 //! questions with system side effects are supplied by the harness.
 use super::*;
 mod a11y;
+mod front;
 mod look;
 mod searches;
 mod work;
@@ -48,6 +49,8 @@ pub trait Capture {
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
+    /// A press as the window gets it, which also moves the keyboard.
+    fn press(&self, id: CardId, y: f64) -> Result<()>;
     fn product(&self) -> Result<zephium_host::product::Fixture>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
@@ -820,18 +823,29 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
+    let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
+    ensure!(zephium_page_surface::check_fixture(profile, port));
+    // Only the page in front, for work on it.
+    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "front") {
+        if check.front().await.is_err() {
+            record("front interrupted", false);
+        }
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if check.needs_you().await.is_err() {
         record("needs you interrupted", false);
     }
     if check.browse().await.is_err() {
         record("browsing interrupted", false);
     }
+    if check.front().await.is_err() {
+        record("front interrupted", false);
+    }
     if check.notes().await.is_err() {
         record("notes interrupted", false);
     }
     check.workspaces(today).await?;
-    let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
-    ensure!(zephium_page_surface::check_fixture(profile, port));
     let search = std::env::var("ZEPHIUM_SEARCH_ORIGIN")?;
     ensure!(
         search == check.url.trim_end_matches('/')

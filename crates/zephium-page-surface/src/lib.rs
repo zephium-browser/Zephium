@@ -229,6 +229,11 @@ impl Surface {
         self.focus(window, cx);
     }
 
+    /// The keyboard is in this page.
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.native.has_keyboard(window, cx)
+    }
+
     pub fn is_child_window(&self) -> bool {
         #[cfg(target_os = "windows")]
         {
@@ -381,6 +386,17 @@ impl Surface {
             .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
         ensure!(self.shown && p.scale == 1. && p.contains(p.bounds.x + x, p.bounds.y + y, &[]));
         self.native.click(x, y)
+    }
+
+    /// The same press sent to the window, which finds the page under it and
+    /// gives it the keyboard.
+    #[cfg(target_os = "macos")]
+    pub fn replay_press(&self, x: f64, y: f64) -> Result<()> {
+        let p = self
+            .placement
+            .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
+        ensure!(self.shown && p.scale == 1. && p.contains(p.bounds.x + x, p.bounds.y + y, &[]));
+        self.native.press(x, y)
     }
 }
 

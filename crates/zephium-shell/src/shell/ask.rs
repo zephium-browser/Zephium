@@ -300,6 +300,10 @@ impl Shell {
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
         let card = self.place.card()?;
         let a = self.asking.iter().find(|a| a.card == card)?;
+        // Drawn as the page that could not be shown, see places/halt.rs.
+        if matches!(a.question, Question::Certificate { .. }) {
+            return None;
+        }
         let waiting = self.asking.iter().filter(|a| a.card == card).count() - 1;
         let look = cx.look();
         let width = size::ask().min(px(cw) - space::s24());

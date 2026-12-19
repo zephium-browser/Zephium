@@ -238,6 +238,9 @@ impl Shell {
             .bind(&product.link, cx.weak_entity());
         let mut changes = product.link.changes();
         changes.mark_changed();
+        // The first frame is drawn as the person set things.
+        let frame = self.store.state.clone();
+        self.browser_changed(&frame, window, cx);
         self.updates = Some(cx.spawn_in(window, async move |this, cx| {
             while changes.changed().await.is_ok() {
                 if this
@@ -344,6 +347,15 @@ impl Shell {
         None
     }
 
+    /// For pictures: a window without a screen has no next frame to take the
+    /// owners' news on.
+    #[cfg(debug_assertions)]
+    pub fn take_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.models.scheduled {
+            self.apply_frame(window, cx);
+        }
+    }
+
     fn apply_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.models.scheduled = false;
         // Only consume replies already published before taking this frame.
@@ -359,10 +371,7 @@ impl Shell {
         });
         let old = self.store.state.clone();
         let frame = self.store.link.advance();
-        if !Arc::ptr_eq(&old.settings.value.keymap, &frame.settings.value.keymap) {
-            bind_profile(&frame.settings.value.keymap, cx);
-            cx.notify();
-        }
+        self.browser_changed(&frame, window, cx);
         let places = apply(&self.models.places, &frame.places, cx);
         let canvas = apply(&self.models.canvas, &frame.canvas, cx);
         let attention = apply(&self.models.attention, &frame.attention, cx);

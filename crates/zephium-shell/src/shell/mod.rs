@@ -19,6 +19,7 @@ mod icons;
 mod menu;
 mod note;
 mod notices;
+mod page;
 mod paint;
 pub mod places;
 pub mod search;
@@ -88,6 +89,22 @@ pub mod actions {
             ShowOthers,
             Minimize,
             FullScreen,
+            OpenSettings,
+            OpenHistory,
+            OpenBookmarks,
+            OpenDownloads,
+            KeepPage,
+            FindWords,
+            FindNext,
+            FindPrevious,
+            ReadPage,
+            SideBySide,
+            CopyLink,
+            SavePage,
+            PrintPage,
+            PageSource,
+            PrivateWindow,
+            About,
         ]
     );
 }
@@ -113,6 +130,7 @@ pub mod measure;
 /// The window's keys. Pages on macOS hand these to the shell first.
 pub fn bind_keys(cx: &mut gpui::App) {
     use actions::*;
+    places::keys::bind_defaults(cx);
     let at = Some("Shell");
     cx.bind_keys([
         KeyBinding::new(key!("z"), Undo, at),
@@ -124,58 +142,6 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("backspace", RemoveSelected, Some("Canvas")),
         KeyBinding::new("delete", RemoveSelected, Some("Canvas")),
     ]);
-}
-
-/// Replace only our profile bindings. Keep the editor and system bindings.
-fn bind_profile(keys: &[zephium_host::keymap::KeymapEntry], cx: &mut gpui::App) {
-    use actions::*;
-    const PROFILE: gpui::KeyBindingMetaIndex = gpui::KeyBindingMetaIndex(u32::MAX);
-    let mut bindings: Vec<_> = cx
-        .key_bindings()
-        .borrow()
-        .bindings()
-        .filter(|b| b.meta() != Some(PROFILE))
-        .cloned()
-        .collect();
-    let Ok(shell) = gpui::KeyBindingContextPredicate::parse("Shell") else {
-        return;
-    };
-    let shell = Rc::new(shell);
-    for entry in keys.iter().rev() {
-        let Some(key) = &entry.accelerator else {
-            continue;
-        };
-        let action: Box<dyn gpui::Action> = match Command::from_id(&entry.id) {
-            Some(Command::Field) => Box::new(FocusField),
-            Some(Command::New) => Box::new(NewPage),
-            Some(Command::Close) => Box::new(CloseCard),
-            Some(Command::Sidebar) => Box::new(ToggleSidebar),
-            Some(Command::Downloads) => Box::new(Downloads),
-            Some(Command::Recent) => Box::new(NextRecent),
-            Some(Command::Previous) => Box::new(PreviousRecent),
-            Some(Command::Reload) => Box::new(Reload),
-            Some(Command::Back) => Box::new(GoBack),
-            Some(Command::Forward) => Box::new(GoForward),
-            Some(Command::Escape) => Box::new(Escape),
-            None => match entry.id.as_str() {
-                "zoom.in" => Box::new(ZoomIn),
-                "zoom.out" => Box::new(ZoomOut),
-                "zoom.reset" => Box::new(ShowAll),
-                _ => continue,
-            },
-        };
-        let key = key
-            .to_ascii_lowercase()
-            .replace("option+", "alt+")
-            .replace('+', "-");
-        if let Ok(binding) = KeyBinding::load(&key, action, Some(shell.clone()), false, None, cx) {
-            bindings.push(binding.with_meta(PROFILE));
-        }
-    }
-    cx.clear_key_bindings();
-    cx.bind_keys(bindings);
-    #[cfg(target_os = "macos")]
-    refresh_menus(cx);
 }
 
 /// The Mac's menu bar. Copy and paste reach web pages through it.
@@ -196,6 +162,7 @@ pub fn install_menus(cx: &mut gpui::App) {
     refresh_menus(cx);
 }
 
+/// Built again when the person changes keys, which the menus show.
 #[cfg(target_os = "macos")]
 fn refresh_menus(cx: &mut gpui::App) {
     use actions::*;
@@ -203,6 +170,10 @@ fn refresh_menus(cx: &mut gpui::App) {
     use gpui_base::input;
     cx.set_menus([
         Menu::new("Zephium").items([
+            MenuItem::action("About Zephium", About),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Hide Zephium", Hide),
@@ -214,6 +185,10 @@ fn refresh_menus(cx: &mut gpui::App) {
         Menu::new("File").items([
             MenuItem::action("New Card", NewPage),
             MenuItem::action("Open Address…", FocusField),
+            MenuItem::action("New Private Window", PrivateWindow),
+            MenuItem::separator(),
+            MenuItem::action("Save Page…", SavePage),
+            MenuItem::action("Print…", PrintPage),
             MenuItem::separator(),
             MenuItem::action("Close Card", CloseCard),
         ]),
@@ -225,12 +200,21 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
             MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Copy Link", CopyLink),
+            MenuItem::action("Find in Page…", FindWords),
+            MenuItem::action("Find Next", FindNext),
+            MenuItem::action("Find Previous", FindPrevious),
         ]),
         Menu::new("View").items([
             MenuItem::action("Sidebar", ToggleSidebar),
             MenuItem::action("Downloads", Downloads),
             MenuItem::separator(),
-            MenuItem::action("Show Whole Canvas", ShowAll),
+            MenuItem::action("Reader", ReadPage),
+            MenuItem::action("Side by Side", SideBySide),
+            MenuItem::action("View Source", PageSource),
+            MenuItem::separator(),
+            MenuItem::action("Usual Size", ShowAll),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
         ]),
@@ -238,6 +222,11 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Back", GoBack),
             MenuItem::action("Forward", GoForward),
             MenuItem::action("Reload Page", Reload),
+            MenuItem::separator(),
+            MenuItem::action("History", OpenHistory),
+            MenuItem::action("Bookmarks", OpenBookmarks),
+            MenuItem::action("All Downloads", OpenDownloads),
+            MenuItem::action("Bookmark This Page", KeepPage),
             MenuItem::separator(),
             MenuItem::action("Next Recent Card", NextRecent),
             MenuItem::action("Previous Recent Card", PreviousRecent),
@@ -265,7 +254,23 @@ impl Chrome {
     }
 }
 
-pub use zephium_host::keymap::Command;
+/// What a host asks of the shell, for keys pages keep on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Field,
+    New,
+    Close,
+    Sidebar,
+    Downloads,
+    Recent,
+    Previous,
+    Reload,
+    StopLoading,
+    Back,
+    Forward,
+    SideBySide,
+    Escape,
+}
 
 /// Where the content is: on the canvas, or inside one card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,6 +325,7 @@ pub struct Shell {
     material: Option<crate::material::Material>,
     top: Spring,
     place: Place,
+    front: page::Front,
     remove_after: Option<CardId>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
@@ -345,6 +351,7 @@ pub struct Shell {
     sight: day::Sight,
     running: Option<answer::Running>,
     places: places::PlacesState,
+    everyday: places::everyday::Everyday,
     /// Searches from the field are drawn on the canvas instead of opening a page.
     draw_searches: bool,
     _subs: Vec<Subscription>,
@@ -390,7 +397,6 @@ impl Shell {
         let hidden = matches!(settings.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode == "hidden");
         let look = cx.look();
 
-        bind_profile(&store.state.settings.value.keymap, cx);
         let mut board = Board::new(look);
         board.reduce_motion = look.reduce_motion;
         let board = Rc::new(RefCell::new(board));
@@ -540,6 +546,7 @@ impl Shell {
             material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
+            front: Default::default(),
             remove_after: None,
 
             notes: HashMap::new(),
@@ -565,6 +572,7 @@ impl Shell {
             sight: None,
             running: None,
             places: Default::default(),
+            everyday: Default::default(),
             draw_searches: false,
             _subs: subs,
         };
@@ -878,6 +886,7 @@ impl Shell {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
         self.place = Place::Canvas;
+        self.front.beside = None;
         self.board.borrow_mut().open = None;
         self.top.set(0., true);
         self.save_camera(cx);
@@ -979,6 +988,9 @@ impl Shell {
         self.focus_note = None;
         self.save_camera(cx);
         self.touch(id);
+        if self.enter_side(id, window, cx) {
+            return;
+        }
         match card.kind {
             CardKind::Note(_) => {
                 self.go_to(id, cx);
@@ -1031,6 +1043,10 @@ impl Shell {
         }
         self.field.close(window, cx);
         self.pages.borrow_mut().blur(id, &self.focus, window, cx);
+        if let Some(beside) = self.front.beside.take() {
+            let mut pages = self.pages.borrow_mut();
+            pages.blur(beside.card, &self.focus, window, cx);
+        }
         self.top.set(0., self.reduce());
         self.place = Place::Closing(id);
         self.board.borrow_mut().open = None;
@@ -1086,6 +1102,9 @@ impl Shell {
     }
 
     fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_side(window, cx) {
+            return;
+        }
         match self.place {
             Place::Open(id) | Place::Opening(id) => {
                 self.remove_after = Some(id);
@@ -1275,6 +1294,7 @@ impl Shell {
     fn picture_live(&mut self, cx: &mut Context<Self>) {
         let mut ids: Vec<CardId> = self.board.borrow().reveals.keys().copied().collect();
         ids.extend(self.place.card());
+        ids.extend(self.front.beside.as_ref().map(|b| b.card));
         let pages = self.pages.borrow();
         for id in ids {
             if pages.presented(id) {
@@ -1333,6 +1353,12 @@ impl Shell {
                     cx.notify();
                 }
             }
+            Command::StopLoading => {
+                if let Some(id) = self.open_page_id() {
+                    self.pages.borrow_mut().stop(id);
+                }
+            }
+            Command::SideBySide => self.side_by_side(window, cx),
             Command::Back => {
                 if let Some(id) = self.open_page_id() {
                     self.pages.borrow_mut().back(id);
@@ -1357,7 +1383,7 @@ impl Shell {
     /// way back is already left.
     fn shown_card(&self) -> Option<CardId> {
         let left = matches!(self.place, Place::Closing(_)) || self.places.open.is_some();
-        self.place.card().filter(|_| !left)
+        self.front_card().filter(|_| !left)
     }
 
     /// How much is still seen of what lies on the canvas beside its cards
@@ -1372,6 +1398,9 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_escape(window, cx) {
+            return;
+        }
         if let Some((id, _)) = self.outside.front() {
             self.answer_outside(*id, false, cx);
             return;
@@ -1398,6 +1427,9 @@ impl Shell {
             self.side.renaming = None;
             return;
         }
+        if self.end_find(window, cx) || self.end_reading(cx) {
+            return;
+        }
         if self.side.focus.is_focused(window) {
             self.return_focus(window, cx);
             return;
@@ -1414,7 +1446,10 @@ impl Shell {
 
     fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.place {
-            Place::Open(id) => self.pages.borrow_mut().focus(id, window, cx),
+            Place::Open(id) => {
+                let id = self.front_card().unwrap_or(id);
+                self.pages.borrow_mut().focus(id, window, cx)
+            }
             _ => self.focus_canvas(window, cx),
         }
     }
@@ -1442,7 +1477,7 @@ impl Shell {
         if list.is_empty() {
             return;
         }
-        if let Some(id) = self.place.card() {
+        if let Some(id) = self.front_card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
         self.focus.focus(window, cx);
@@ -1450,7 +1485,7 @@ impl Shell {
         let at = match self.switcher {
             Some(i) => i as isize + step,
             None => {
-                if self.place.card() == Some(list[0]) {
+                if self.front_card() == Some(list[0]) {
                     step
                 } else if step > 0 {
                     0
@@ -1490,7 +1525,7 @@ impl Shell {
             return;
         };
         if let Some(id) = self.recent_list().get(i).copied() {
-            if self.place.card() == Some(id) {
+            if self.front_card() == Some(id) {
                 self.return_focus(window, cx);
             } else {
                 self.open_card(id, window, cx);

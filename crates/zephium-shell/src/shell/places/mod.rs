@@ -10,6 +10,7 @@ use gpui::{
     IntoElement, ParentElement, RenderImage, SharedString, Styled, UniformListScrollHandle, Window,
 };
 use gpui_component::input::InputState;
+pub(in crate::shell) use settings_owned::about;
 use zephium_core::tasks::Date;
 use zephium_ui::parts::place::column;
 use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
@@ -17,13 +18,27 @@ use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
 use super::Shell;
 use crate::model::{ResourceId, SpaceId, WorkspaceId};
 
+mod bookmarks;
+mod downloads;
+pub(super) mod everyday;
+mod halt;
+mod history;
+pub(super) mod keys;
 mod needs;
+mod person;
+mod settings;
+mod settings_owned;
+mod start;
+mod start_field;
+mod start_mark;
 mod system;
 mod tasks;
 pub mod words;
 
 pub(super) use needs::DayNeed;
 pub use needs::Suggestion;
+pub use settings::Group as SettingsGroup;
+pub use start::Step as StartStep;
 pub use system::{Fact, Known, Outside};
 pub use words::Written;
 
@@ -32,6 +47,10 @@ pub enum Panel {
     Needs,
     Tasks,
     Knows,
+    Settings,
+    History,
+    Bookmarks,
+    Downloads,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,11 +240,15 @@ impl Shell {
         places.written = None;
         places.to_agent = false;
         places.scroll = Default::default();
+        self.everyday_turned(panel, cx);
         cx.notify();
     }
 
     /// Escape in a place: first out of what is written, then out of it.
     pub(super) fn places_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.everyday_escape(window, cx) {
+            return;
+        }
         if self.places.editing.take().is_some() {
             self.focus_place(window, cx);
         } else if let Some((line, _)) = &self.places.line
@@ -403,6 +426,10 @@ impl Shell {
             Panel::Needs => self.render_needs(wide, cx),
             Panel::Tasks => self.render_tasks(wide, window, cx),
             Panel::Knows => self.render_system(wide, window, cx),
+            Panel::Settings => self.render_settings(wide, window, cx),
+            Panel::History => self.render_history(wide, window, cx),
+            Panel::Bookmarks => self.render_bookmarks(wide, window, cx),
+            Panel::Downloads => self.render_downloaded(wide, window, cx),
         };
         let el = div()
             .id("place")
@@ -424,7 +451,7 @@ impl Shell {
         let weak = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             let _ = weak.update(cx, |this, cx| {
-                if let Some(id) = this.place.card() {
+                if let Some(id) = this.front_card() {
                     let focus = this
                         .places
                         .focus
@@ -432,7 +459,13 @@ impl Shell {
                         .unwrap_or_else(|| this.focus.clone());
                     this.pages.borrow_mut().blur(id, &focus, window, cx);
                 }
-                if panel == Panel::Tasks {
+                if panel == Panel::Settings {
+                    this.ask_system(cx);
+                }
+                if matches!(
+                    panel,
+                    Panel::Tasks | Panel::History | Panel::Bookmarks | Panel::Downloads
+                ) {
                     this.focus_line(window, cx);
                 }
             });

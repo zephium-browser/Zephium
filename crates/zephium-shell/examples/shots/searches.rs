@@ -4,11 +4,15 @@
 //! `SHOTS_SEARCHES` names others, one after another, as
 //! `mode|words|file;mode|words|file`; with `SHOTS_READ` set, the pages and
 //! pictures behind them are read as the app reads them. `SHOTS_KEYS` is
-//! pressed on the map afterwards.
+//! pressed on the map afterwards; `drag:10,20:300,400` among them takes what
+//! lies at the first point to the second and holds it there.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui::{
+    point, px, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, PlatformInput, Point,
+};
 use zephium_search::{replay, Error, Kind, Mode as Kept, Pictures, Request, Subject};
 use zephium_shell::search::Mode;
 
@@ -114,4 +118,38 @@ pub fn reader() -> Option<Pictures> {
 pub fn keys() -> Vec<String> {
     let keys = std::env::var("SHOTS_KEYS").unwrap_or_default();
     keys.split_whitespace().map(str::to_owned).collect()
+}
+
+/// The two points of `drag:10,20:300,400`.
+pub fn drag(key: &str) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    let (from, to) = key.strip_prefix("drag:")?.split_once(':')?;
+    let at = |words: &str| {
+        let (x, y) = words.split_once(',')?;
+        Some(point(px(x.parse().ok()?), px(y.parse().ok()?)))
+    };
+    Some((at(from)?, at(to)?))
+}
+
+pub fn carry(from: Point<Pixels>, to: Point<Pixels>) -> Vec<PlatformInput> {
+    let moved = |position, pressed_button| {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button,
+            modifiers: Modifiers::default(),
+        })
+    };
+    let held = Some(MouseButton::Left);
+    vec![
+        moved(from, None),
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        moved(from + point(px(8.), px(8.)), held),
+        moved(to, held),
+        moved(to, held),
+    ]
 }

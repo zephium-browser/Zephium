@@ -40,7 +40,7 @@ macro_rules! catalog {
             available: catalog!(@available $($available)?),
             validate: catalog!(@validate $($check)?),
         },)*)*];
-        pub const KEYS:&[&str]=&[$($($name,)*)* "ui.newtab-greeting", "ui.newtab-name", "ui.newtab-clock", "ui.newtab-clock-format", "ui.newtab-tasks", "ui.newtab-background", "ui.newtab-image", "ui.newtab-dim", "ui.newtab-wordmark", "ui.newtab-trackers", "ui.newtab-focus", "ui.tab-layout", "onboarding", "ui.text-size", "notice.desk-intro", "notice.seen-version", "notice.security-dismissed", "home.mode"];
+        pub const KEYS:&[&str]=&[$($($name,)*)* "ui.newtab-greeting", "ui.newtab-name", "ui.newtab-clock", "ui.newtab-clock-format", "ui.newtab-tasks", "ui.newtab-background", "ui.newtab-image", "ui.newtab-dim", "ui.newtab-wordmark", "ui.newtab-trackers", "ui.newtab-focus", "ui.tab-layout", "ui.text-size", "notice.desk-intro", "notice.seen-version", "notice.security-dismissed", "home.mode"];
     };
     (@validate) => { |_|true };
     (@validate $check:expr) => { $check };
@@ -128,6 +128,9 @@ fn models(value: &str) -> bool {
 
 use ValueKind::*;
 catalog! {
+    "Start" {
+        FirstStart "onboarding" Choice(&["pending", "done"]), PreferenceValue::Text("done".into()) => "Show the first start again.";
+    }
     "Appearance" {
         Appearance "appearance" Choice(&["system", "light", "dark"]), PreferenceValue::Text("system".into()) => "Follow the system or choose light or dark windows.";
         Accent "ui.accent" Choice(&["graphite", "sky", "sage", "rose", "amber", "teal", "lavender", "orchid"]), PreferenceValue::Text("graphite".into()) => "Choose the colour for selected controls.";

@@ -25,6 +25,7 @@ const MAX_HISTORY_SEARCH_ROWS: i64 = 4096;
 const MAX_SUBMITTED_SEARCHES: i64 = 1024;
 /// Visits returned in one history page.
 pub(crate) const MAX_HISTORY_PAGE: u32 = 200;
+pub(crate) const MAX_VISITS_BY_TIME: u32 = 5001;
 /// Addresses one forget request may name.
 pub(crate) const MAX_HISTORY_FORGET_URLS: usize = 100;
 /// The most visited sites are counted over this much recent history.
@@ -342,6 +343,79 @@ impl Hub {
     /// Keeps visits from another browser with their own times. A visit to the
     /// same address at the same second is already here, so importing twice
     /// adds nothing. The usual count and byte budgets apply afterwards.
+    /// Imported and restored visits carry later ids than their time says, so
+    /// a list by day reads by time.
+    pub(crate) fn visits_by_time(
+        &mut self,
+        profile: ProfileId,
+        span: &crate::VisitSpan,
+    ) -> Result<Vec<HistoryVisit>, HistoryPageError> {
+        if !self.registry.contains(&profile)
+            || self.degraded_profiles.contains(&profile)
+            || self.recovery_required.is_some()
+        {
+            return Err(HistoryPageError::Unavailable);
+        }
+        let words = span.query.trim();
+        let fts = match words.is_empty() {
+            true => None,
+            false => match fts_query(words) {
+                Some(fts) => Some(fts),
+                None => return Ok(Vec::new()),
+            },
+        };
+        let (time, id) = span.before.unwrap_or((i64::MAX, i64::MAX));
+        let conn = self
+            .profile_conn(profile)
+            .map_err(|_| HistoryPageError::Failed)?;
+        let (from, matches) = if fts.is_some() {
+            (
+                "history_fts f JOIN history h ON h.id = f.rowid",
+                "history_fts MATCH ?1",
+            )
+        } else {
+            ("history h", "?1 = ''")
+        };
+        let sql = format!(
+            "SELECT h.id, h.url, h.title, h.visited_at FROM {from}
+             WHERE {matches} AND h.visited_at >= ?2 AND h.visited_at < ?3
+               AND (h.visited_at < ?4 OR (h.visited_at = ?4 AND h.id < ?5))
+               AND length(CAST(h.url AS BLOB)) <= ?6
+               AND length(CAST(h.title AS BLOB)) <= ?7
+             ORDER BY h.visited_at DESC, h.id DESC LIMIT ?8"
+        );
+        let mut visits = conn
+            .prepare_cached(&sql)
+            .and_then(|mut read| {
+                read.query_map(
+                    params![
+                        fts.unwrap_or_default(),
+                        span.start,
+                        span.end,
+                        time,
+                        id,
+                        MAX_URL_BYTES as i64,
+                        MAX_TITLE_BYTES as i64,
+                        span.limit
+                    ],
+                    |row| {
+                        Ok(HistoryVisit {
+                            id: row.get(0)?,
+                            url: row.get(1)?,
+                            title: row.get(2)?,
+                            visited_at: row.get(3)?,
+                        })
+                    },
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(|_| HistoryPageError::Failed)?;
+        for visit in &mut visits {
+            visit.title = sanitize_page_title(&visit.title);
+        }
+        Ok(visits)
+    }
+
     pub(crate) fn import_history(
         &mut self,
         profile: ProfileId,
