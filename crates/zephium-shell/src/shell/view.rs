@@ -118,12 +118,19 @@ impl Render for Shell {
         };
         {
             let mut board = self.board.borrow_mut();
+            let was = (board.beside, board.first_laid);
             board.beside = sides.get(1).map(|(id, at)| super::board::Beside {
                 id: *id,
                 at: *at + well.origin,
                 seen: (*at + well.origin).intersect(&well),
             });
             board.first_laid = self.first_laid(well.size.width);
+            if board.first_laid.is_none() && was != (board.beside, None) {
+                // The canvas paints both pages, and at rest is drawn again
+                // only when it is told. On the way its size changes.
+                let canvas = self.canvas.clone();
+                cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
+            }
         }
         let mut stopped: Vec<_> = Vec::new();
         for (id, room) in sides.into_iter().filter(|_| settled) {
@@ -280,7 +287,6 @@ impl Render for Shell {
                                     .child(self.canvas.clone()),
                             )
                             .child(super::board::unseen(self.board.clone()))
-                            .child(super::board::second(self.board.clone()))
                     })
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);

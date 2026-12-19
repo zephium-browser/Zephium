@@ -151,6 +151,46 @@ impl RouteSource {
         let _ = state.wait_for(State::known).await;
     }
 
+    /// A client for requests that aren't public reads, on the same route or
+    /// not at all.
+    pub async fn client(
+        &self,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<reqwest::Client, crate::ReadRefusal> {
+        use crate::ReadRefusal::{ProxyUnsupported, Transport};
+        self.settled().await;
+        let (_, route) = self.current();
+        let builder = builder.no_proxy();
+        let builder = match &route {
+            Route::Direct => builder,
+            Route::Http { .. } => builder.proxy(
+                route
+                    .proxy_url()
+                    .and_then(|url| reqwest::Proxy::all(url).ok())
+                    .ok_or(ProxyUnsupported)?,
+            ),
+            Route::Unsupported => return Err(ProxyUnsupported),
+        };
+        builder.build().map_err(|_| Transport)
+    }
+
+    /// A client for Zephium's own service: through the proxy the person chose
+    /// or not at all. Without one, a system setting that can't be followed
+    /// doesn't stand in the way.
+    pub async fn service_client(
+        &self,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<reqwest::Client, crate::ReadRefusal> {
+        let free = {
+            let state = self.shared.state.borrow();
+            state.app == Some(None) && state.system == Some(Route::Unsupported)
+        };
+        if free {
+            return builder.build().map_err(|_| crate::ReadRefusal::Transport);
+        }
+        self.client(builder).await
+    }
+
     pub(crate) fn current(&self) -> (u64, Route) {
         let state = self.shared.state.borrow();
         (state.generation, state.effective.clone())
@@ -606,4 +646,47 @@ async fn a_direct_operation_cannot_start_its_fallback_after_the_route_changes() 
     );
     routes.set_app_proxy(None);
     assert_eq!(routes.while_direct(async { 7 }).await, Ok(7));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn other_requests_take_the_chosen_proxy_or_are_not_sent() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = proxy.local_addr().unwrap().to_string();
+    let routes = RouteSource::primed(Arc::new(|| Route::Direct), RouteSource::FIXTURE);
+    routes.set_app_proxy(zephium_core::proxy::from_settings("http", &address));
+    let heard = tokio::spawn(async move {
+        let (mut stream, _) = proxy.accept().await.unwrap();
+        let mut bytes = [0; 64];
+        let n = stream.read(&mut bytes).await.unwrap();
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&bytes[..n]).into_owned()
+    });
+    for service in [false, true] {
+        let builder = reqwest::Client::builder();
+        let client = if service {
+            routes.service_client(builder).await
+        } else {
+            routes.client(builder).await
+        };
+        assert!(client.is_ok());
+        if !service {
+            let reply = client.unwrap().get("http://words.test/q").send().await;
+            assert_eq!(reply.unwrap().status(), 204);
+        }
+    }
+    assert!(heard.await.unwrap().starts_with("GET http://words.test/q "));
+    routes.set_app_proxy(zephium_core::proxy::from_settings(
+        "socks5",
+        "127.0.0.1:9050",
+    ));
+    assert!(routes.client(reqwest::Client::builder()).await.is_err());
+    assert!(routes
+        .service_client(reqwest::Client::builder())
+        .await
+        .is_err());
 }

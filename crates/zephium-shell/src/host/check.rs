@@ -1,5 +1,5 @@
 use super::*;
-use crate::check::{Frame, PixelsReady};
+use crate::check::{Frame, PixelsReady, Press};
 use anyhow::{ensure, Context, Result};
 use zephium_core::ports::engine::{Engine, TabPreviewTarget, TabPreviewTiming};
 use zephium_core::{ports::engine::NativeDispatch, product::PagePosition};
@@ -22,13 +22,19 @@ impl crate::check::Capture for Surfaces {
             .replay_click(100., y)
     }
 
-    fn press(&self, id: CardId, y: f64) -> Result<()> {
+    fn press(&self, id: CardId, y: f64) -> Result<Press> {
         let surface = self.surfaces.get(&id).map(|(_, s)| s);
         let surface = surface.context("missing surface")?;
         #[cfg(target_os = "macos")]
-        return surface.replay_press(100., y);
+        {
+            let press = surface.replay_press(100., y)?;
+            Ok(Box::new(move || press.send()))
+        }
         #[cfg(target_os = "windows")]
-        return surface.replay_click(100., y);
+        {
+            surface.replay_click(100., y)?;
+            Ok(Box::new(|| ()))
+        }
     }
 
     fn product(&self) -> Result<zephium_host::product::Fixture> {
@@ -151,5 +157,31 @@ impl crate::check::Capture for Surfaces {
             cx.drop_image(frame.pixels, None);
         }
         complete
+    }
+}
+
+impl Surfaces {
+    pub(crate) fn retains_page(&self, id: CardId) -> bool {
+        self.main.as_ref().is_some_and(|m| m.borrow().has_page(id))
+    }
+
+    pub(crate) fn policy_ready(&self) -> bool {
+        self.main.as_ref().is_some_and(|m| m.borrow().core.ready())
+    }
+
+    /// A letter typed while this page is in front of its window.
+    pub(crate) fn letter(&self, id: CardId, letter: char) -> Result<Press> {
+        let surface = self.surfaces.get(&id).map(|(_, s)| s);
+        let surface = surface.context("missing surface")?;
+        #[cfg(target_os = "macos")]
+        {
+            let letter = surface.replay_letter(letter)?;
+            Ok(Box::new(move || letter.send()))
+        }
+        #[cfg(target_os = "windows")]
+        {
+            surface.replay_letter(letter)?;
+            Ok(Box::new(|| ()))
+        }
     }
 }

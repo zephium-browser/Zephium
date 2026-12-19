@@ -36,6 +36,15 @@ pub enum Round {
     Foot,
 }
 
+/// What lies over a page while another moves over it. It is part of the page,
+/// so that nothing the window draws has to keep up with the two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Under {
+    /// Where the ground between them begins, from the page's left side.
+    pub from: f64,
+    pub ground: gpui::Rgba,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub bounds: Rect,
@@ -48,6 +57,8 @@ pub struct Placement {
     pub round: Round,
     pub scale: f64,
     pub order: i32,
+    /// Drawn on macOS only.
+    pub under: Option<Under>,
 }
 
 impl Placement {
@@ -196,7 +207,11 @@ impl Surface {
     /// laid out anew is seen only once both have.
     #[cfg(target_os = "macos")]
     fn still(&mut self, next: &Placement) -> Turn {
-        let now = self.laid().filter(|now| now.scale != next.scale);
+        let anew = |now: &Placement| {
+            let other = |(width, _): (f64, f64)| (width - next.bounds.width).abs() > 1.;
+            now.scale != next.scale || now.laid.is_some_and(other)
+        };
+        let now = self.laid().filter(anew);
         let Some(now) = now.filter(|_| next.laid.is_none()) else {
             self.rest = None;
             return Turn::Now(None);
@@ -210,7 +225,13 @@ impl Surface {
             return Turn::Now(still);
         }
         let has = now.native_frame();
+        let mut bounds = next.bounds;
+        if now.laid.is_some() {
+            // As large as it was drawn when it came to rest.
+            bounds.width = now.bounds.width;
+        }
         Turn::Wait(Placement {
+            bounds,
             laid: Some((has.width, has.height)),
             scale: now.scale,
             ..*next
@@ -291,6 +312,8 @@ impl PageSurface for Surface {
         placement.viewport()?;
         let placement = self.settled(placement);
         #[cfg(target_os = "macos")]
+        let drawn = self.laid().map(|now| now.bounds.width);
+        #[cfg(target_os = "macos")]
         let still = self.still(&placement);
         #[cfg(target_os = "macos")]
         let placement = match &still {
@@ -313,8 +336,9 @@ impl PageSurface for Surface {
         self.update()?;
         #[cfg(target_os = "macos")]
         if let Turn::Now(Some(still)) = still {
+            let wide = drawn.unwrap_or(placement.bounds.width);
             self.native
-                .cover(&self.engine, self.item, &still, placement);
+                .cover(&self.engine, self.item, &still, (placement, wide));
         }
         Ok(())
     }
@@ -391,12 +415,23 @@ impl Surface {
     /// The same press sent to the window, which finds the page under it and
     /// gives it the keyboard.
     #[cfg(target_os = "macos")]
-    pub fn replay_press(&self, x: f64, y: f64) -> Result<()> {
+    pub fn replay_press(&self, x: f64, y: f64) -> Result<platform::Sent> {
         let p = self
             .placement
             .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
         ensure!(self.shown && p.scale == 1. && p.contains(p.bounds.x + x, p.bounds.y + y, &[]));
         self.native.press(x, y)
+    }
+
+    #[cfg(windows)]
+    pub fn replay_letter(&self, letter: char) -> Result<()> {
+        self.native.letter(letter)
+    }
+
+    /// A letter from the keyboard, to whatever has it in the page's window.
+    #[cfg(target_os = "macos")]
+    pub fn replay_letter(&self, letter: char) -> Result<platform::Sent> {
+        self.native.letter(letter)
     }
 }
 
@@ -413,6 +448,7 @@ mod tests {
             round: Round::All,
             scale: 0.5,
             order: 1,
+            under: None,
         };
         assert_eq!(p.viewport()?, Rect::new(0., 0., 1280., 720.));
         assert_eq!(p.native_frame(), Rect::new(0., 0., 640., 360.));
@@ -439,6 +475,7 @@ mod tests {
             round: Round::All,
             scale: 0.5,
             order: 0,
+            under: None,
         };
         let (small, large) = (on_the_way(640., 360.), on_the_way(1280., 800.));
         assert_eq!(small.viewport()?, large.viewport()?);

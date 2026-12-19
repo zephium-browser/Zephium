@@ -23,6 +23,13 @@ pub(super) struct Notices {
     height: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Notices {
+    pub(super) fn quiet(&self) -> bool {
+        self.message.is_none()
+    }
+}
+
 impl Shell {
     /// Says something once; it leaves by itself.
     pub(super) fn notice(&mut self, message: &'static str, cx: &mut Context<Self>) {

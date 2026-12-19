@@ -130,6 +130,10 @@ has the ink of its words; only states and site marks have colour.
   name, the zoom) goes and comes with the opening (`Shell::beside_card`), never
   at its ends. The field is free again on the press that leaves a page.
 - The view settling never takes the keyboard from who is typing.
+- A second page comes in over the first from its side (`page/beside.rs`,
+  `Sides`). Neither is laid out anew on the way; both are once they lie still.
+- Live pages reach the screen a frame before what is drawn around them. What
+  has to fit them exactly on the way is part of the page (`Placement::under`).
 - A workspace comes in from its side of the list.
 - A workspace keeps the pictures of its cards while another is shown, so its
   small board shows it as it was left.

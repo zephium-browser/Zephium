@@ -37,6 +37,8 @@ enum Shot {
     Field,
     Open,
     Hidden,
+    /// A private window: empty, without its sidebar, and with a page open.
+    Private(u8),
     HiddenOpen,
     Peek,
     Switcher,
@@ -127,6 +129,7 @@ impl Shot {
             Shot::Field => "field".into(),
             Shot::Open => "open".into(),
             Shot::Hidden => "hidden".into(),
+            Shot::Private(n) => ["private", "private-hidden", "private-page"][n as usize].into(),
             Shot::HiddenOpen => "hidden-open".into(),
             Shot::Peek => "peek".into(),
             Shot::Switcher => "switcher".into(),
@@ -196,6 +199,9 @@ const ALL: &[Shot] = &[
     Shot::Field,
     Shot::Open,
     Shot::Hidden,
+    Shot::Private(0),
+    Shot::Private(1),
+    Shot::Private(2),
     Shot::HiddenOpen,
     Shot::Peek,
     Shot::Switcher,
@@ -686,7 +692,7 @@ impl Seed {
                 None,
             )
             .await?;
-        } else if shot != Shot::EmptySpace {
+        } else if !matches!(shot, Shot::EmptySpace | Shot::Private(0 | 1)) {
             self.scope.workspace = today;
         }
         self.edit(CanvasEdit::Enter {
@@ -702,9 +708,10 @@ fn render(
     dir: &Path,
     shot: Shot,
     appearance: Appearance,
-    product: Product,
+    mut product: Product,
     sample: Sample,
 ) -> anyhow::Result<()> {
+    product.link.private = matches!(shot, Shot::Private(_));
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_text_system(),
         Arc::new(zephium_ui::Assets),
@@ -1398,7 +1405,17 @@ fn render(
             replay.show(moment, &mut cx, any, &shell, &draw)?;
         }
         Shot::FirstRun => {}
-        Shot::EmptySpace => {}
+        Shot::EmptySpace | Shot::Private(0) => {}
+        Shot::Private(n) => {
+            if let Some(id) = first.filter(|_| n == 2) {
+                act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
+            }
+            act(&mut cx, &|s, w, cx| s.command(Command::Sidebar, w, cx))?;
+            for _ in 0..12 {
+                wait(&cx, Duration::from_millis(80));
+                draw(&mut cx)?;
+            }
+        }
         Shot::Tasks(_) | Shot::Needs(_) | Shot::Knows(_) => {
             act(&mut cx, &|s, w, cx| {
                 s.set_today(TODAY.parse().expect("a day"), cx);

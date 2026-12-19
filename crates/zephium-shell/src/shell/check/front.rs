@@ -139,6 +139,7 @@ impl<H: Capture> Check<'_, H> {
             eprintln!("press in the second page: {why}");
         }
         record("press in the second page", pressed.is_ok());
+        pressed.into_iter().for_each(|press| press());
         self.wait("a press moves the field", |s| {
             s.front_card() == Some(second) && s.field_side() == -1.
         })

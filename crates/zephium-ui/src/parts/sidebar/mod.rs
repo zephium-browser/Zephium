@@ -21,6 +21,7 @@ use super::{
     AppTile, Badge, Body, Button, ButtonSize, Fold, Ground, Held, Menu, Opens, Place, Pointer,
     Slip, TabRow, Tone,
 };
+use crate::parts::Private;
 use crate::sign::Sign;
 use crate::tokens::{motion, radius, size, space, ActiveLook, Look};
 use ends::{DragWorkspace, Ghost, PersonRow, SpaceName};
@@ -189,7 +190,9 @@ impl Sidebar {
             open: false,
             press: None,
         };
-        let name = match (self.space_editor.take(), self.space_menu.take()) {
+        let menu = self.space_menu.take().filter(|_| !self.model.private);
+        let name = match (self.space_editor.take(), menu) {
+            _ if self.model.private => Private::new().into_any_element(),
             (Some(editor), _) => div().flex_1().child(editor).into_any_element(),
             (None, Some(menu)) => Opens::new(
                 "space-opens",

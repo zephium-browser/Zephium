@@ -368,6 +368,35 @@ impl RenderOnce for Progress {
     }
 }
 
+/// Says that a window keeps nothing: over the list of its sidebar, and beside
+/// the field while the sidebar is away.
+#[derive(IntoElement, Default)]
+pub struct Private;
+
+impl Private {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl RenderOnce for Private {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ink = cx.look().ink.primary;
+        div()
+            .id("private")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::s8())
+            .h(size::control_s())
+            .step(text::label())
+            .text_color(ink)
+            .whitespace_nowrap()
+            .child(Glyph::new(Sign::Private).color(ink))
+            .child("Private")
+    }
+}
+
 /// A picture in the order the renderer wants its bytes.
 pub fn to_render(mut image: RgbaImage) -> Arc<RenderImage> {
     for pixel in image.pixels_mut() {

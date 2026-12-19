@@ -179,6 +179,8 @@ pub struct Foot {
 pub struct SidebarModel {
     pub apps: Vec<SidebarApp>,
     pub space: SharedString,
+    /// The window keeps nothing, and its sidebar says so.
+    pub private: bool,
     pub rows: Vec<SidebarRow>,
     /// The workspace you are in.
     pub current: Option<u128>,

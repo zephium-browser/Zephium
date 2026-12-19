@@ -289,7 +289,10 @@ fn the_second_page_comes_and_goes_without_a_jump() -> anyhow::Result<()> {
             let coming = walk(s, 6);
             assert_eq!(coming[0], wide);
             assert!(coming.windows(2).all(|w| w[1] < w[0]));
-            assert_eq!(s.first_laid(wide), Some(wide));
+            assert_eq!(
+                s.first_laid(wide).map(|f| (f.wide, f.comes)),
+                Some((wide, true))
+            );
             // Turned round on the way it goes back from where it is.
             s.end_beside(w, cx);
             let going = walk(s, 80);

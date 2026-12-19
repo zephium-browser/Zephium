@@ -114,6 +114,8 @@ fn arguments(proxy: Option<ProxyServer>) -> String {
     if let Some(proxy) = proxy {
         arguments.push(' ');
         arguments.push_str(&proxy.browser_argument());
+        // WebView2 otherwise silently bypasses an explicit proxy for loopback.
+        arguments.push_str(" --proxy-bypass-list=<-loopback>");
     }
     arguments
 }
@@ -164,7 +166,7 @@ mod tests {
         set(from_settings("socks5", "127.0.0.1:9050"));
         assert_eq!(
             browser_arguments(),
-            "--disable-features=msWebOOUI,msPdfOOUI --proxy-server=socks5://127.0.0.1:9050"
+            "--disable-features=msWebOOUI,msPdfOOUI --proxy-server=socks5://127.0.0.1:9050 --proxy-bypass-list=<-loopback>"
         );
         set(None);
         assert_eq!(current(), None);

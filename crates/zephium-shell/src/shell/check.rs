@@ -5,8 +5,9 @@ mod a11y;
 mod front;
 mod look;
 mod passwords;
+mod profiles;
 mod searches;
-mod windows;
+pub mod windows;
 mod work;
 use anyhow::{ensure, Context as _, Result};
 use ask::{Access, Answer, Question};
@@ -45,6 +46,8 @@ pub struct Frame {
     pub painted: Cell<bool>,
 }
 
+pub type Press = Box<dyn FnOnce()>;
+
 pub trait Capture {
     /// A picture of each page on screen, but not of `except`.
     fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>>;
@@ -53,8 +56,9 @@ pub trait Capture {
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
-    /// A press as the window gets it, which also moves the keyboard.
-    fn press(&self, id: CardId, y: f64) -> Result<()>;
+    /// A press as the window gets it, which also moves the keyboard. It is
+    /// made by calling it, once this is let go: it may draw at once.
+    fn press(&self, id: CardId, y: f64) -> Result<Press>;
     fn product(&self) -> Result<zephium_host::product::Fixture>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
@@ -105,12 +109,16 @@ fn record(label: &str, passed: bool) -> bool {
 /// What the window shows, for a wait that gave up.
 fn seen(s: &Shell, cx: &gpui::App) -> String {
     let pages = s.pages.borrow();
-    let cards = s.cards().iter().map(|card| {
+    let cards = s.cards().iter().take(6).map(|card| {
         let (id, b) = (card.id, card.bounds);
         let shown = (pages.exists(id), pages.presented(id));
         format!(
-            "{} {shown:?} at {},{} {}x{}",
-            card.title, b.x, b.y, b.width, b.height
+            "card {id:?} {shown:?} at {},{} {}x{}, page {:?}",
+            b.x,
+            b.y,
+            b.width,
+            b.height,
+            s.page_state(id).map(|p| (p.loading, p.failed, p.failure))
         )
     });
     let camera = s.canvas.read(cx).camera();
@@ -195,11 +203,8 @@ impl<H: Capture> Check<'_, H> {
         self.pause(400).await;
         for (theme, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
             let file = format!("{name}-{theme}");
-            if self
-                .capture(&file, appearance, live, held.clone())
-                .await
-                .is_err()
-            {
+            if let Err(why) = self.capture(&file, appearance, live, held.clone()).await {
+                println!("SEEN picture {file} unavailable ({why})");
                 record(&format!("picture {file}"), false);
             }
         }
@@ -877,9 +882,9 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
-    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "windows") {
-        if check.windows().await.is_err() {
-            record("windows interrupted", false);
+    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "profiles") {
+        if check.profiles().await.is_err() {
+            record("profiles interrupted", false);
         }
         println!("PASS journey complete");
         return Ok(());
@@ -897,8 +902,8 @@ pub async fn run<H: Capture>(
         check.sign_in_seen()?;
         record("saved passwords", false);
     }
-    if check.windows().await.is_err() {
-        record("windows interrupted", false);
+    if check.profiles().await.is_err() {
+        record("profiles interrupted", false);
     }
     if check.notes().await.is_err() {
         record("notes interrupted", false);

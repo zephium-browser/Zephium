@@ -53,25 +53,21 @@ pub fn unseen(board: Rc<RefCell<Board>>) -> impl IntoElement {
 
 /// The second of two open pages: where it lies in the window, and what of it
 /// is seen there.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Beside {
     pub id: CardId,
     pub at: Bounds<Pixels>,
     pub seen: Bounds<Pixels>,
 }
 
-/// Paints the second of two open pages, which no card shows either.
-pub fn second(board: Rc<RefCell<Board>>) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |_, (), window, cx| {
-            let layers = std::mem::take(&mut board.borrow_mut().second);
-            for mut layer in layers {
-                layer.paint(window, cx);
-            }
-        },
-    )
-    .absolute()
+/// The first of two open pages while the second comes or goes over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FirstLaid {
+    pub wide: Pixels,
+    /// How wide it is seen, where the ground between the two begins.
+    pub seen: Pixels,
+    /// The second comes; it goes otherwise.
+    pub comes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,9 +115,10 @@ pub struct Board {
     /// That page while no card shows it, to be painted at the window's corner.
     pub unseen: Option<AnyElement>,
     pub beside: Option<Beside>,
-    /// How wide the first of them is laid out while they are on their way.
-    pub first_laid: Option<Pixels>,
-    second: Vec<AnyElement>,
+    /// How the first of them is laid out while they are on their way.
+    pub first_laid: Option<FirstLaid>,
+    /// Live pages that reach beyond the canvas, from back to front.
+    beyond: Vec<AnyElement>,
 }
 
 impl Board {
@@ -145,7 +142,7 @@ impl Board {
             unseen: None,
             beside: None,
             first_laid: None,
-            second: Vec::new(),
+            beyond: Vec::new(),
         }
     }
 
@@ -278,11 +275,19 @@ impl Cards for Painter {
         true
     }
 
+    fn beside(&self, window: &mut Window, cx: &mut App) {
+        let layers = std::mem::take(&mut self.board.borrow_mut().beyond);
+        for mut layer in layers {
+            layer.paint(window, cx);
+        }
+    }
+
     fn pages(&mut self, placements: &[PagePlacement], window: &mut Window, cx: &mut App) {
         let entered = self.entered.borrow_mut().take();
         let mut live = self.live.borrow_mut();
         live.clear();
         let mut board = self.board.borrow_mut();
+        board.beyond.clear();
         let mut pages = self.pages.borrow_mut();
 
         let center = board.center;
@@ -351,6 +356,7 @@ impl Cards for Painter {
                 scale: 1.,
                 laid: None,
                 order: 0,
+                under: None,
             };
             let mut element = pages.place(id, place, window, cx)?;
             let space = window.viewport_size().into();
@@ -368,15 +374,8 @@ impl Cards for Painter {
                 .filter(|e| second || e.id == id)
                 .map(|e| Entered { id, ..e });
             let mut slot = bounds(p.bounds);
-            let clip = bounds(p.clip);
-            if let Some(wide) = board.first_laid
-                && entered.is_some()
-                && !second
-                && !p.moving
-            {
-                // The other page moves over it, and it stays as it is.
-                slot.size.width = wide;
-            }
+            let mut clip = bounds(p.clip);
+            let mut under = None;
             let wide = match entered {
                 Some(_) => px(board.doc_width),
                 None => slot.size.width,
@@ -389,14 +388,36 @@ impl Cards for Painter {
                 Some((on, high)) if on == id && entered.is_some() => high,
                 _ => p.bounds.size.y / p.bounds.size.x,
             };
+            let mut laid = p.moving.then(|| size(wide, wide * high));
+            if let Some(first) = board.first_laid.filter(|_| entered.is_some() && !p.moving) {
+                // Neither is laid out anew on the way. The first gets its whole
+                // width back at once, for it is seen more and more.
+                if second {
+                    laid = Some(slot.size);
+                } else {
+                    slot.size.width = first.wide;
+                    laid = first.comes.then_some(slot.size);
+                    if cfg!(target_os = "macos") {
+                        // Pages reach the screen a frame before what is drawn
+                        // around them. So this one lies there whole, and the
+                        // other and the ground between them move over it.
+                        clip.size.width = first.wide;
+                        under = Some(zephium_page_surface::Under {
+                            from: f64::from(first.seen),
+                            ground: cx.look().tone.well.into(),
+                        });
+                    }
+                }
+            }
             let place = Live {
                 bounds: slot,
                 clip,
                 radius: entered.map_or(0., |e| e.corner),
                 foot: entered.is_some(),
                 scale,
-                laid: p.moving.then(|| size(wide, wide * high)),
+                laid,
                 order: p.order as i32,
+                under,
             };
             let Some(mut element) = pages.place(id, place, window, cx) else {
                 continue;
@@ -407,7 +428,10 @@ impl Cards for Painter {
             let mut layers = vec![element];
             shown.insert(id);
             let presented = pages.presented(id);
-            let duration = if board.reduce_motion {
+            // A page that comes beside another moves by itself, and a picture
+            // fading over it would not keep up.
+            let comes = second && board.first_laid.is_some();
+            let duration = if board.reduce_motion || comes {
                 Duration::ZERO
             } else {
                 zephium_ui::motion::REVEAL
@@ -472,7 +496,9 @@ impl Cards for Painter {
                 layers.push(cover);
             }
             if second {
-                board.second = layers;
+                board.beyond.extend(layers);
+            } else if under.is_some() {
+                board.beyond.splice(..0, layers);
             } else {
                 live.insert(id, layers);
             }

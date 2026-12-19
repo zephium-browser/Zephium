@@ -683,7 +683,7 @@ pub struct Icons {
     store: Arc<SqliteStore>,
     profile: ProfileId,
     pub(crate) reader: PublicReader,
-    routes: RouteSource,
+    pub(super) routes: RouteSource,
 }
 
 impl Icons {

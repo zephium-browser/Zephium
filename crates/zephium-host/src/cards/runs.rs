@@ -228,7 +228,7 @@ impl Runs {
             selected,
             offers: Mutex::default(),
             readers: Mutex::default(),
-            web: pages::Web::default(),
+            web: pages::Web::by(self.search.routes.clone()),
         }))
     }
     async fn start_request(

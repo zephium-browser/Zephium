@@ -117,15 +117,11 @@ impl Shell {
                 .placeholder(placeholder)
                 .default_value(name)
         });
-        let sub = cx.subscribe_in(
-            &input,
-            window,
-            move |this, _, e: &InputEvent, window, cx| {
-                if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.commit_rename(window, cx);
-                }
-            },
-        );
+        let sub = cx.subscribe_in(&input, window, move |this, _, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_rename(cx);
+            }
+        });
         input.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
@@ -134,14 +130,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(intent) = self.take_rename(cx) {
-            self.submit(intent, window, cx);
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        if let Some(ask) = self.take_rename(cx) {
+            self.enqueue(ask);
         }
         cx.notify();
     }
 
-    fn take_rename(&mut self, cx: &gpui::App) -> Option<Intent> {
+    fn take_rename(&mut self, cx: &gpui::App) -> Option<m::Ask> {
         let (what, input, _) = self.side.renaming.take()?;
         let name = input.read(cx).value().trim().to_string();
         if name.is_empty() {
@@ -149,7 +145,7 @@ impl Shell {
         }
         match what {
             Renaming::Workspace(w) => {
-                (Some(w) == self.workspace()).then_some(Intent::RenameWorkspace(name))
+                (Some(w) == self.workspace()).then_some(m::Ask::Edit(Intent::RenameWorkspace(name)))
             }
             Renaming::Space => {
                 let mut space = self
@@ -161,7 +157,7 @@ impl Shell {
                     .find(|s| s.id == self.store.state.places.space)?
                     .clone();
                 space.name = name;
-                Some(Intent::SaveSpace(space))
+                Some(m::Ask::Edit(Intent::SaveSpace(space)))
             }
         }
     }
@@ -169,7 +165,7 @@ impl Shell {
     /// What a workspace is called everywhere: Today, the name it was given, or
     /// the name of what is in it.
     pub(in crate::shell) fn name_of(&self, w: &WorkspaceRow) -> SharedString {
-        if w.day.is_some() {
+        if self.is_day(w.day.is_some()) {
             return "Today".into();
         }
         chosen(&w.name)
@@ -193,8 +189,8 @@ impl Shell {
     }
 
     pub fn save_before_quit(&mut self, cx: &gpui::App) {
-        if let Some(intent) = self.take_rename(cx) {
-            self.enqueue(m::Ask::Edit(intent));
+        if let Some(ask) = self.take_rename(cx) {
+            self.enqueue(ask);
         }
         self.save_camera(cx);
     }
@@ -233,7 +229,7 @@ impl Shell {
     /// asked, the first page's title, a note's first line.
     pub(super) fn content_name(&self) -> Option<String> {
         let canvas = &self.store.state.canvas;
-        if canvas.workspace.day.is_some() {
+        if self.is_day(canvas.workspace.day.is_some()) {
             return None;
         }
         let board = self.board.borrow();

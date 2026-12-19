@@ -94,6 +94,35 @@ impl Publisher {
         });
     }
 }
+/// Where a further window starts while Today shows in another: a workspace
+/// nobody has used yet.
+async fn empty_workspace(
+    service: &crate::door::Product,
+    scope: Scope,
+    all: &p::Snapshot,
+    shown: &[WorkspaceId],
+) -> Result<(WorkspaceId, Revision)> {
+    let unnamed = all
+        .active
+        .iter()
+        .filter(|w| w.day.is_none() && w.name.is_empty() && !shown.contains(&w.id));
+    for row in unnamed {
+        let workspace = Some(row.id);
+        let there = service.snapshot(Scope { workspace, ..scope }).await?;
+        if there.canvas.is_some_and(|c| c.cards.is_empty()) {
+            return Ok((row.id, there.revision));
+        }
+    }
+    let made = service
+        .submit(
+            scope,
+            all.revision,
+            p::Intent::CreateWorkspace(String::new()),
+        )
+        .await?;
+    Ok((made.workspace.ok_or(Error::Missing)?, made.revision))
+}
+
 impl Window {
     pub async fn connect(profile: &Profile) -> Result<(Self, Writer)> {
         Self::restore(profile, None, None, None).await
@@ -176,10 +205,29 @@ impl Window {
             .submit(scope, snap.revision, p::Intent::Today)
             .await?;
         let menu = service.snapshot(scope).await?;
-        scope.workspace = resume
-            .map(|r| r.1)
-            .filter(|id| menu.active.iter().any(|w| w.id == *id))
-            .or(today.workspace);
+        let mut revision = menu.revision;
+        let shown: Vec<_> = profile
+            .windows
+            .borrow()
+            .iter()
+            .filter(|(_, s)| s.profile == scope.profile)
+            .filter_map(|(_, s)| s.workspace)
+            .collect();
+        scope.workspace = if desired.is_none() && !shown.is_empty() {
+            let free = today.workspace.filter(|w| !shown.contains(w));
+            if free.is_none() {
+                let (empty, now) = empty_workspace(&service, scope, &menu, &shown).await?;
+                revision = now;
+                Some(empty)
+            } else {
+                free
+            }
+        } else {
+            resume
+                .map(|r| r.1)
+                .filter(|id| menu.active.iter().any(|w| w.id == *id))
+                .or(today.workspace)
+        };
         let drafts = service.field_drafts(slot.0, scope.profile).await?;
 
         let mut worker = Worker {
@@ -197,7 +245,7 @@ impl Window {
             service: service.clone(),
             sidebar: scope.space,
         };
-        let state = worker.enter(scope, menu.revision, None).await?;
+        let state = worker.enter(scope, revision, None).await?;
         let mut queue = Queue::new(state.revision);
         queue.windows = profile.windows.clone();
         queue.locate(state.canvas.scope, true);

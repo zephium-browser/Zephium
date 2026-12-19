@@ -170,7 +170,8 @@ fn main() -> Result<()> {
             requests,
             updates,
             listener,
-            check,
+            // The app check closes its last window as a person does.
+            check: check && !checking,
             marker,
             interrupted,
             profile,
@@ -206,7 +207,7 @@ fn main() -> Result<()> {
             } else {
                 initial.await.unwrap_or_default()
             };
-            let options = cx.update(|cx| windows::options(frame.as_ref(), probe, cx));
+            let options = cx.update(|cx| windows::options(frame.as_ref(), None, &[], probe, cx));
             let handle = cx
                 .open_window(options, move |window, cx| {
                     window.set_window_title("Zephium");
@@ -343,6 +344,8 @@ impl App {
             if interrupted {
                 tokio::task::spawn_blocking(zephium_host::diagnostics::interrupted);
             }
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            zephium_shell::check::windows::opened(id, shell.downgrade(), &pages);
             let material = zephium_shell::material::Material::install(window);
             zephium_ui::theme::set_material(material.active(), cx);
             let look = cx.look();
@@ -456,7 +459,7 @@ impl App {
         #[cfg(feature = "check-app")]
         if flags().any(|a| a == "--check-app") {
             // The journey is walked from the first window only.
-            if !zephium_shell::check::is_first(_window) {
+            if zephium_shell::check::windows::asked() || !zephium_shell::check::is_first(_window) {
                 return;
             }
             // The check acts in its own window whether or not the system
@@ -620,7 +623,7 @@ gpui::actions!(application, [ShowWindow, MakeDefault, ShowLogs]);
 fn install_actions(cx: &mut gpui::App, send: async_channel::Sender<Request>, temporary: bool) {
     use gpui::MenuItem;
     use zephium_shell::actions::{
-        CloseProfile, NewWindow, OpenProfile, PrivateWindow, ProfileWindow,
+        CloseProfile, CloseWindow, NewWindow, OpenProfile, PrivateWindow, ProfileWindow,
     };
     let new = send.clone();
     cx.on_action(move |_: &NewWindow, cx| {
@@ -652,6 +655,15 @@ fn install_actions(cx: &mut gpui::App, send: async_channel::Sender<Request>, tem
     });
 
     cx.bind_keys([
+        gpui::KeyBinding::new(
+            if cfg!(windows) {
+                "ctrl-shift-w"
+            } else {
+                "cmd-shift-w"
+            },
+            CloseWindow,
+            None,
+        ),
         gpui::KeyBinding::new(
             if cfg!(windows) { "ctrl-n" } else { "cmd-n" },
             NewWindow,

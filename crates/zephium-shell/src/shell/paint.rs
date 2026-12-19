@@ -8,6 +8,7 @@ use gpui::{BoxShadow, TruncateFrom};
 use std::sync::Arc;
 
 use zephium_ui::look::text;
+use zephium_ui::parts::whole_words;
 
 /// One line of text, cut with an ellipsis to `max`. Returns its width.
 /// How one painted line of text looks, and the room it has.
@@ -45,15 +46,13 @@ pub fn line(
         strikethrough: None,
     };
     let font_size = px(size_px);
-    let runs = [run(text.len())];
     let mut wrapper = cx.text_system().line_wrapper(f.clone(), font_size);
-    let (cut, runs) = wrapper.truncate_line(
-        SharedString::from(text.to_owned()),
-        px(max),
-        "…",
-        &runs,
-        TruncateFrom::End,
-    );
+    let cut: SharedString = match wrapper.truncation_range(text, px(max), "…", TruncateFrom::End)
+    {
+        Some(cut) => format!("{}…", &text[..whole_words(text, cut.start)]).into(),
+        None => text.to_owned().into(),
+    };
+    let runs = [run(cut.len())];
     let shaped = window.text_system().shape_line(cut, font_size, &runs, None);
     let height = px((size_px * 1.3).round());
     let _ = shaped.paint(origin, height, TextAlign::Left, None, window, cx);
