@@ -9,7 +9,7 @@
 use super::*;
 
 /// One scope the main window can show.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Scope {
     profile: ProfileId,
     space: SpaceId,
@@ -240,26 +240,38 @@ impl Shell {
             active: win.active,
             splits: win.splits.take(),
         };
-        let entering = std::mem::replace(&mut session.other, leaving.clone());
+        let previous = leaving.active;
+        let entering = std::mem::replace(&mut session.other, leaving);
         session.shown = !session.shown;
-        win.profile = entering.profile;
-        win.space = entering.space;
-        win.active = None;
-        win.splits = entering.splits;
-        if let Some(active) = leaving.active {
+        if let Some(active) = previous {
             self.items.set_lifecycle(active, Lifecycle::Inactive);
         }
-        match self.restored_front_tab(&entering) {
-            Some(front) => self.focus_tab(front),
-            None => Vec::new(),
-        }
+        self.restore_scope(entering)
     }
 
-    fn restored_front_tab(&self, scope: &Scope) -> Option<ItemId> {
-        scope
+    fn restore_scope(&mut self, scope: Scope) -> Vec<Effect> {
+        let splits = scope.splits.and_then(|tree| {
+            tree.tabs()
+                .into_iter()
+                .filter(|id| !self.item_in_scope(*id, scope.profile, scope.space))
+                .try_fold(tree, Pane::remove)
+                .filter(|rest| rest.tabs().len() > 1)
+        });
+        let Some(win) = self.windows.focused_mut() else {
+            return Vec::new();
+        };
+        win.profile = scope.profile;
+        win.space = scope.space;
+        win.active = None;
+        win.splits = splits;
+        let front = scope
             .active
             .filter(|id| self.item_in_scope(*id, scope.profile, scope.space))
-            .or_else(|| self.keyboard_tabs(scope.space).first().copied())
+            .or_else(|| self.keyboard_tabs(scope.space).first().copied());
+        match front {
+            Some(id) => self.focus_tab(id),
+            None => Vec::new(),
+        }
     }
 
     /// The last private tab closed: end the session once its space is empty.
@@ -280,15 +292,7 @@ impl Shell {
         };
         let mut effects = Vec::new();
         if session.shown {
-            if let Some(win) = self.windows.focused_mut() {
-                win.profile = session.other.profile;
-                win.space = session.other.space;
-                win.active = None;
-                win.splits = session.other.splits.clone();
-            }
-            if let Some(front) = self.restored_front_tab(&session.other) {
-                effects.extend(self.focus_tab(front));
-            }
+            effects.extend(self.restore_scope(session.other));
         }
         self.cancel_page_permission_for_profile(session.profile);
         self.apply_profile_tombstone(session.profile);

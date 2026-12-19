@@ -357,28 +357,36 @@ fn going_back_from_a_page_in_front_returns_to_browse_first() {
 #[test]
 fn returning_to_a_side_whose_front_tab_closed_meanwhile_shows_another() {
     let (mut shell, _engine, screen, _store) = browsed();
-    shell.handle(Command::Open);
     let kept = active_id(&screen);
     shell.handle(Command::Open);
     let closed = active_id(&screen);
+    assert_ne!(closed, kept);
+    let mut split = Pane::leaf(kept);
+    assert!(split.split(kept, closed, Axis::Row, false));
+    shell.windows.focused_mut().unwrap().splits = Some(split);
     shell.handle(Command::Run("window.newPrivate".into()));
+    assert!(shell.private_shown());
 
     shell.close_in_any_space(closed);
+    assert!(shell.items.tab(closed).is_none());
 
     shell.handle(Command::Run("window.showRegular".into()));
     assert_eq!(active_id(&screen), kept);
+    assert!(shell.windows.focused().unwrap().splits.is_none());
 }
 
 #[test]
 fn closing_the_private_window_returns_to_a_front_tab_of_the_regular_side() {
     let (mut shell, _engine, screen, _store) = browsed();
-    shell.handle(Command::Open);
     let kept = active_id(&screen);
     shell.handle(Command::Open);
     let closed = active_id(&screen);
+    assert_ne!(closed, kept);
     shell.handle(Command::Run("window.newPrivate".into()));
+    assert!(shell.private_shown());
 
     shell.close_in_any_space(closed);
+    assert!(shell.items.tab(closed).is_none());
     shell.handle(Command::Run("window.closePrivate".into()));
 
     assert_eq!(active_id(&screen), kept);
