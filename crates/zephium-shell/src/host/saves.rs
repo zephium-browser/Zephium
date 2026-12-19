@@ -51,12 +51,9 @@ impl Job {
                         Intent::CreateObject(_)
                             | Intent::CreateWorkspace(_)
                             | Intent::Move { .. }
-                            | Intent::Remove(_)
-                            | Intent::UndoRemove(_)
                             | Intent::RemoveWorkspace(_)
                             | Intent::UndoRemoveWorkspace(_)
                             | Intent::Reorder { .. }
-                            | Intent::Place { .. }
                             | Intent::SetOpen(..)
                     )
             )

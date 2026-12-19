@@ -339,17 +339,8 @@ impl App {
         host.borrow_mut()
             .set_active(window.is_window_active() && window.is_visible());
         let pages: Rc<RefCell<dyn zephium_shell::pages::Pages>> = host.clone();
-        let space = product.first_space();
-        let shell = cx.new(|cx| {
-            Shell::new(
-                Box::new(product),
-                space,
-                pages,
-                Chrome::native(),
-                window,
-                cx,
-            )
-        });
+
+        let shell = cx.new(|cx| Shell::new(product, pages, Chrome::native(), window, cx));
         let material = zephium_shell::material::Material::install(window);
         zephium_ui::theme::set_material(material.active(), cx);
         let look = cx.look();

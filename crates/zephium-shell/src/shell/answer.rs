@@ -24,7 +24,7 @@ use zephium_ui::{Button, ButtonKind, ButtonSize, Icon, IconName};
 
 use super::search::{lines_element, source_line, Ink, Z};
 use super::Shell;
-use crate::model::CardId;
+use crate::model::{CanvasBounds, CardId};
 
 mod compose;
 
@@ -673,7 +673,10 @@ impl Render for AnswerLayer {
                     search.hits.iter().filter(|h| h.fate == Fate::Read).count() + search.more;
                 kids.push(
                     surface(div(), radius::WINDOW)
-                        .id(("run-search", card))
+                        .id(zephium_ui::element_id(
+                            b"rsch",
+                            u128::from_be_bytes(card.bytes()),
+                        ))
                         .absolute()
                         .left(px(frame.origin.x))
                         .top(px(frame.origin.y))
@@ -1727,17 +1730,12 @@ impl Shell {
         let held = self.answer_layer.read(cx).place();
         let doc = view.map(|v| {
             let at = match held {
-                Some((card, at))
-                    if card == v.card
-                        && (self.store.product().is_none() || at.x >= self.free_spot().x) =>
-                {
-                    at
-                }
+                Some((card, at)) if card == v.card && at.x >= self.free_spot().x => at,
                 _ => rects
                     .get(&v.card)
                     .map(|r| r.origin)
                     .or_else(|| {
-                        let b = self.run_cards()?.get(&v.card)?.bounds;
+                        let b = self.run_cards().get(&v.card)?.bounds;
                         Some(Point::new(b.x as f32, b.y as f32))
                     })
                     .unwrap_or_else(|| {

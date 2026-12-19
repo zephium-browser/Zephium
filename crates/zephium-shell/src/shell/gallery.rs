@@ -1268,7 +1268,7 @@ fn side_apps() -> Vec<SidebarApp> {
     .collect()
 }
 
-fn ws(key: u64, name: &str) -> WorkspaceRow {
+fn ws(key: u128, name: &str) -> WorkspaceRow {
     WorkspaceRow {
         key,
         name: name.to_owned().into(),
@@ -1284,9 +1284,9 @@ fn today() -> WorkspaceRow {
     }
 }
 
-fn card(key: u64, title: &str, kind: &'static str, glyph: Glyph) -> OutlineRow {
+fn card(key: u128, title: &str, kind: &'static str, glyph: Glyph) -> OutlineRow {
     OutlineRow {
-        key,
+        key: zephium_ui::sidebar::OutlineKey::Record(key),
         title: title.to_owned().into(),
         described: false,
         kind,
@@ -1298,11 +1298,11 @@ fn card(key: u64, title: &str, kind: &'static str, glyph: Glyph) -> OutlineRow {
     }
 }
 
-fn page(key: u64, title: &str, site: &str) -> OutlineRow {
+fn page(key: u128, title: &str, site: &str) -> OutlineRow {
     card(key, title, "page", Glyph::letter(site))
 }
 
-fn note(key: u64, title: &str) -> OutlineRow {
+fn note(key: u128, title: &str) -> OutlineRow {
     card(key, title, "note", IconName::Note.into())
 }
 
@@ -1316,7 +1316,7 @@ fn folded(mut row: OutlineRow, open: bool, rest: usize) -> OutlineRow {
     row
 }
 
-fn agent(key: u64, asked: &str, state: AgentState) -> OutlineRow {
+fn agent(key: u128, asked: &str, state: AgentState) -> OutlineRow {
     OutlineRow {
         lead: Lead::Run(state),
         run: Some(state),
@@ -1326,7 +1326,7 @@ fn agent(key: u64, asked: &str, state: AgentState) -> OutlineRow {
 
 fn side_model(
     workspaces: Vec<WorkspaceRow>,
-    current: u64,
+    current: u128,
     outline: Vec<OutlineRow>,
 ) -> SidebarModel {
     let cards = outline
@@ -1441,7 +1441,7 @@ fn side_forty() -> SidebarModel {
         FORTY_WORKSPACES
             .iter()
             .enumerate()
-            .map(|(i, n)| ws(2 + i as u64, n)),
+            .map(|(i, n)| ws(2 + i as u128, n)),
     );
     list[3].run = Some(AgentState::Failed);
     let outline = vec![
@@ -1493,7 +1493,7 @@ fn side_runs() -> SidebarModel {
             agent(7, "Summarise the travel insurance", AgentState::Done),
         ],
     );
-    m.cursor = Some(RowKey::Item(3));
+    m.cursor = Some(RowKey::Item(zephium_ui::sidebar::OutlineKey::Record(3)));
     m.renaming = Some(RowKey::Workspace(3));
     m.foot.needs_you = 2;
     m
@@ -1659,7 +1659,7 @@ fn sidebar(look: &Look, inputs: &Inputs, part: u8) -> AnyElement {
                 },
             );
             let mut menu_model = side_day();
-            menu_model.menu = Some(RowKey::Item(20));
+            menu_model.menu = Some(RowKey::Item(zephium_ui::sidebar::OutlineKey::Record(20)));
             let pills = side_pills(&menu_model);
             let y = 220.;
             let menu = Menu::new(
@@ -1726,7 +1726,7 @@ fn sidebar(look: &Look, inputs: &Inputs, part: u8) -> AnyElement {
             .into_iter()
             .enumerate()
             {
-                open.outline.insert(1 + i, inside(note(101 + i as u64, t)));
+                open.outline.insert(1 + i, inside(note(101 + i as u128, t)));
             }
             row()
                 .gap(space::S24)
@@ -1847,7 +1847,7 @@ fn write_side_motion(
                 SidePlan::Select(aims) => {
                     for &(at, row, pointer) in *aims {
                         if at == frame {
-                            let key = RowKey::Workspace(row as u64 + 1);
+                            let key = RowKey::Workspace(row as u128 + 1);
                             pill.aim(Some(key), Some(row as f32 * 28.), pointer, false);
                         }
                     }
