@@ -1,0 +1,212 @@
+//! A run at work, as the rest of the window knows it.
+
+use super::*;
+
+/// Where a run stands, as the field says it.
+#[derive(Clone)]
+pub enum Now {
+    /// Accepted; nothing done yet.
+    Starting,
+    /// Working: what it does right now, in words.
+    Working(SharedString),
+    NeedsPage(CardId),
+    /// Asked to stop; the host has not said it has.
+    Stopping,
+    /// Stopped by the person: what it finished and kept. It can go on from
+    /// there.
+    Stopped(SharedString),
+    /// It could not go on: what happened, and what can be done.
+    Failed {
+        what: SharedString,
+        remedies: Vec<Remedy>,
+    },
+    /// No model is chosen yet. Calm: nothing went wrong.
+    NotSetUp,
+    /// Finished: what it made.
+    Done(SharedString),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Remedy {
+    TryAgain,
+    /// Go on from what the run has read and kept.
+    Continue,
+    /// Open the page it needs, to sign in or look.
+    Open(CardId, SharedString),
+    /// Change what it uses to answer.
+    SetUp,
+}
+
+#[derive(Clone)]
+pub struct RunView {
+    pub id: u64,
+    pub asked: SharedString,
+    pub now: Now,
+    /// The pages it reads right now, newest first.
+    pub pages: Vec<String>,
+}
+
+/// What the person told a run, for the host.
+#[derive(Clone, Debug)]
+pub enum RunIntent {
+    /// Words typed while it works: a correction or something to add.
+    Say {
+        run: u64,
+        text: String,
+    },
+    Stop(u64),
+    Cancel(u64),
+    Continue(u64),
+    TryAgain(u64),
+    Open(CardId),
+    /// Opens what the finished run made.
+    Result,
+    SetUp,
+    Dismiss(u64),
+}
+
+pub struct Running {
+    pub(in crate::shell) view: RunView,
+    pub(in crate::shell) say: Entity<InputState>,
+    /// The words last sent, shown until the run takes them in.
+    pub(in crate::shell) said: Option<SharedString>,
+}
+
+impl EventEmitter<RunIntent> for Shell {}
+impl EventEmitter<AnswerIntent> for Shell {}
+
+impl Shell {
+    /// What draws answers and the runs that make them.
+    pub fn answers(&self) -> Entity<AnswerLayer> {
+        self.answer_layer.clone()
+    }
+
+    /// The run working in this workspace, or none.
+    pub fn set_run(&mut self, run: Option<RunView>, window: &mut Window, cx: &mut Context<Self>) {
+        self.running = match (self.running.take(), run) {
+            (_, None) => {
+                self.field.run_open = false;
+                None
+            }
+            (Some(mut r), Some(mut v)) if r.view.id == v.id => {
+                // A run asked to stop says so until the host says it has.
+                if matches!(r.view.now, Now::Stopping)
+                    && matches!(v.now, Now::Starting | Now::Working(_) | Now::NeedsPage(_))
+                {
+                    v.now = Now::Stopping;
+                }
+                if matches!(v.now, Now::Working(_)) && !matches!(r.view.now, Now::Working(_)) {
+                    r.said = None;
+                }
+                r.view = v;
+                Some(r)
+            }
+            (_, Some(v)) => {
+                // The view goes along with a new run from its start.
+                self.lead_view(cx);
+                let say = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder("Steer now: what should change")
+                });
+                Some(Running {
+                    view: v,
+                    say,
+                    said: None,
+                })
+            }
+        };
+        let now = self.running.as_ref();
+        let now = now.map(|r| (r.view.id, r.view.now.clone()));
+        self.answer_layer.update(cx, |l, cx| l.set_now(now, cx));
+        cx.notify();
+    }
+
+    /// Shows the answer of this workspace, or none. It keeps the place it
+    /// was first given: its own card's, or beside every card.
+    pub fn show_answer(&mut self, view: Option<AnswerView>, cx: &mut Context<Self>) {
+        let rects: HashMap<CardId, Rect> = self
+            .cards()
+            .iter()
+            .map(|c| (c.id, c.bounds.rect()))
+            .collect();
+        let held = self.answer_layer.read(cx).place();
+        let doc = view.map(|v| {
+            let at = match held {
+                Some((card, at)) if card == v.card && at.x >= self.free_spot().x => at,
+                _ => rects
+                    .get(&v.card)
+                    .map(|r| r.origin)
+                    .or_else(|| {
+                        let b = self.run_cards().get(&v.card)?.bounds;
+                        Some(Point::new(b.x as f32, b.y as f32))
+                    })
+                    .unwrap_or_else(|| {
+                        let mut at = self.free_spot();
+                        if let Some(map) = self.search.read(cx).bounds() {
+                            at.x = at.x.max(map.end().x + 120.)
+                        }
+                        at
+                    }),
+            };
+            (v, at)
+        });
+        self.answer_layer.update(cx, |l, cx| {
+            l.set_cards(rects, cx);
+            l.set_answer(doc, cx);
+        });
+        self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
+    }
+
+    /// What an empty canvas offers goes as soon as anything stands on it, a
+    /// run that has no page yet too.
+    pub(crate) fn settle_dock(&mut self, empty: bool, cx: &gpui::App) {
+        let empty = empty
+            && self.place == crate::shell::Place::Canvas
+            && self.run_cards().is_empty()
+            && self.answer_layer.read(cx).whole().is_none();
+        self.dock.set(if empty { 0. } else { 1. }, self.reduce());
+    }
+
+    /// Every card's place on the canvas.
+    pub fn card_rects(&self) -> Vec<Rect> {
+        self.cards().iter().map(|c| c.bounds.rect()).collect()
+    }
+
+    /// The answer's extent on the canvas.
+    pub fn answer_bounds(&self, cx: &gpui::App) -> Option<Rect> {
+        self.answer_layer.read(cx).bounds()
+    }
+
+    /// Points at a source of the answer, as hovering a figure does.
+    pub fn point_at_source(&mut self, cite: Option<Cite>, cx: &mut Context<Self>) {
+        self.answer_layer.update(cx, |l, cx| {
+            l.point_at(cite, cx);
+        });
+    }
+
+    pub(in crate::shell) fn run_intent(
+        &mut self,
+        i: RunIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Stop says Stopping at once, and a second Stop changes nothing.
+        if let (RunIntent::Stop(id) | RunIntent::Cancel(id), Some(r)) = (&i, &mut self.running)
+            && r.view.id == *id
+        {
+            match r.view.now {
+                Now::Stopping => return,
+                Now::Starting | Now::Working(_) | Now::NeedsPage(_) => r.view.now = Now::Stopping,
+                _ => {}
+            }
+        }
+        if let (RunIntent::Say { text, .. }, Some(r)) = (&i, &mut self.running) {
+            r.said = Some(text.clone().into());
+            r.say.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if let (RunIntent::Dismiss(_), true) = (&i, self.running.is_some()) {
+            self.running = None;
+        }
+        cx.emit(i);
+        cx.notify();
+    }
+}

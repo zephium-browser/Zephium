@@ -15,7 +15,7 @@ const PICTURES: usize = 6;
 const PAGE_TIME: Duration = Duration::from_secs(4);
 const PICTURE_TIME: Duration = Duration::from_secs(8);
 /// How large the mark of a site is read.
-pub(super) const ICON: u32 = 64;
+pub(in crate::shell) const ICON: u32 = 64;
 const SMALLEST: i32 = 110;
 /// Pictures kept ready to draw.
 const KEPT: usize = 72;
@@ -120,7 +120,7 @@ impl Reads {
 }
 
 /// Runs `work` beside the interface and stops it when nobody waits for it.
-async fn beside<T: Send + 'static>(
+pub(in crate::shell) async fn beside<T: Send + 'static>(
     time: Duration,
     work: impl Future<Output = Option<T>> + Send + 'static,
 ) -> Option<T> {
@@ -131,7 +131,7 @@ async fn beside<T: Send + 'static>(
 
 /// The tone around a thing photographed alone, when its whole rim has one.
 /// A mark without a ground gets the one it can be seen on.
-fn ground(image: &RenderImage) -> Option<Hsla> {
+pub(in crate::shell) fn ground(image: &RenderImage) -> Option<Hsla> {
     let size = image.size(0);
     let (w, h) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
     let bytes = image.as_bytes(0)?;

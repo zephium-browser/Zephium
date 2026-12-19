@@ -77,6 +77,8 @@ impl Shell {
         self.flow = Default::default();
         self.board.borrow_mut().runs.clear();
         self.show_answer(None, cx);
+        self.answer_layer
+            .update(cx, |l, cx| l.set_question(None, cx));
         self.set_run(None, window, cx);
         self.pulled.clear();
         self.search.update(cx, |l, cx| l.clear(cx));

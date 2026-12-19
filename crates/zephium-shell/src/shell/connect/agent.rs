@@ -25,277 +25,6 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
 
-fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> {
-    use answer::{InputKind, Part};
-    use core::{Input, Output as O, Part as P};
-    let part = match (&block.part, output) {
-        (
-            P::Text {
-                title,
-                text,
-                sources,
-                cases,
-                values,
-            },
-            out,
-        ) => {
-            let (case, numbers) = match out {
-                O::Lead { case, values } => (*case, values.as_slice()),
-                _ => (0, &[][..]),
-            };
-            let (title, text) = case
-                .checked_sub(1)
-                .and_then(|i| cases.get(i))
-                .map_or((title, text), |c| {
-                    (if c.title.is_empty() { title } else { &c.title }, &c.text)
-                });
-            let fill = |words: &str| {
-                let mut words = plain(words);
-                for (i, (n, v)) in numbers.iter().zip(values).enumerate() {
-                    words = words.replace(&format!("{{{}}}", i + 1), &answer::amount(*n, &v.unit));
-                }
-                words
-            };
-            Part::Text {
-                title: fill(title).into(),
-                text: fill(text).into(),
-                sources: sources.clone(),
-                live: !cases.is_empty() || !values.is_empty(),
-            }
-        }
-        (P::Figures { items }, O::Figures(values)) => Part::Figures {
-            items: items
-                .iter()
-                .zip(values)
-                .map(|(f, v)| {
-                    let (shown, source) = match (&f.fact, &f.amount, v) {
-                        (Some(fact), _, _) => (fact.text.clone(), Some(fact.source)),
-                        (None, Some(a), Some(n)) => (answer::amount(*n, &a.unit), None),
-                        _ => (String::new(), None),
-                    };
-                    (f.label.clone().into(), shown.into(), source)
-                })
-                .collect(),
-        },
-        (
-            P::Diagram {
-                title,
-                nodes,
-                edges,
-            },
-            _,
-        ) => Part::Diagram {
-            title: title.clone().into(),
-            nodes: nodes
-                .iter()
-                .map(|n| answer::Node {
-                    label: n.label.clone().into(),
-                    note: n.note.clone().into(),
-                    source: n.source,
-                })
-                .collect(),
-            edges: edges
-                .iter()
-                .filter_map(|e| {
-                    let at = |id: &str| nodes.iter().position(|n| n.id == id);
-                    Some((at(&e.from)?, at(&e.to)?, e.label.clone().into()))
-                })
-                .collect(),
-        },
-        (P::Excerpt { quote }, _) => Part::Excerpt {
-            source: quote.source,
-            quote: quote.text.clone().into(),
-        },
-        (P::Image { source, alt }, _) => Part::Image {
-            source: *source,
-            alt: alt.clone().into(),
-            picture: None,
-        },
-        (
-            P::Plan {
-                title,
-                days,
-                items,
-                tasks,
-            },
-            _,
-        ) => Part::Plan {
-            title: title.clone().into(),
-            days: *days,
-            items: items
-                .iter()
-                .map(|f| (plain(&f.text).into(), f.source))
-                .collect(),
-            tasks: *tasks,
-        },
-        (P::Control { label, input, .. }, O::Control(value)) => Part::Control {
-            label: label.clone().into(),
-            value: *value,
-            input: match input {
-                Input::Choice(v) => InputKind::Choice(v.iter().cloned().map(Into::into).collect()),
-                Input::Number { min, max } => InputKind::Number {
-                    min: *min,
-                    max: *max,
-                },
-                Input::Range { min, max, step } => InputKind::Range {
-                    min: *min,
-                    max: *max,
-                    step: *step,
-                },
-            },
-        },
-        (
-            P::Table {
-                title,
-                columns,
-                rows,
-                units,
-                ..
-            },
-            O::Table(values, pick),
-        ) => {
-            let mut sources = Vec::new();
-            for cell in rows.iter().flatten() {
-                match cell {
-                    core::Cell::Observed(f) => sources.push(f.source),
-                    core::Cell::Calculated(ops) => {
-                        sources.extend(ops.iter().filter_map(|op| match op {
-                            core::Op::Value { source, .. } | core::Op::Money { source, .. } => {
-                                Some(*source)
-                            }
-                            _ => None,
-                        }))
-                    }
-                    core::Cell::Label(_) => {}
-                }
-            }
-            sources.sort_unstable();
-            sources.dedup();
-            Part::Table {
-                title: title.clone().into(),
-                columns: columns.iter().cloned().map(Into::into).collect(),
-                rows: values
-                    .iter()
-                    .zip(rows)
-                    .map(|(row, cells)| {
-                        row.iter()
-                            .zip(cells)
-                            .enumerate()
-                            .map(|(i, (s, cell))| match cell {
-                                core::Cell::Observed(f) => {
-                                    answer::Cell::Observed(s.clone().into(), f.source)
-                                }
-                                core::Cell::Calculated(ops) => answer::Cell::Text(
-                                    s.parse::<i64>()
-                                        .map(|n| {
-                                            answer::amount(
-                                                n,
-                                                match ops.last() {
-                                                    Some(core::Op::Unit(unit)) => unit,
-                                                    _ => units.get(i).map_or("", String::as_str),
-                                                },
-                                            )
-                                        })
-                                        .unwrap_or_else(|_| s.clone())
-                                        .into(),
-                                ),
-                                core::Cell::Label(_) => answer::Cell::Label(s.clone().into()),
-                            })
-                            .collect()
-                    })
-                    .collect(),
-                sources,
-                pick: *pick,
-            }
-        }
-        (
-            P::Chart {
-                points,
-                unit,
-                title,
-            },
-            O::Chart(values),
-        ) => Part::Chart {
-            title: title.clone().into(),
-            unit: unit.clone().into(),
-            points: points
-                .iter()
-                .zip(values)
-                .map(|(p, v)| (p.label.text.clone().into(), p.label.source, *v))
-                .collect(),
-        },
-        (P::Comparison { .. } | P::Shortlist { .. }, O::Comparison { rows, .. }) => {
-            let (fields, sources): (Vec<SharedString>, Vec<_>) = match &block.part {
-                P::Comparison { fields, options } => (
-                    fields.iter().cloned().map(Into::into).collect(),
-                    options.iter().map(|o| o.name.source).collect(),
-                ),
-                P::Shortlist { options, .. } => {
-                    let mut fields = vec!["From the page".into()];
-                    if options.first()?.price.is_some() {
-                        fields.push("Price".into());
-                    }
-                    (fields, options.iter().map(|o| o.name.source).collect())
-                }
-                _ => return None,
-            };
-            Part::Comparison {
-                fields,
-                options: sources
-                    .into_iter()
-                    .filter_map(|src| {
-                        let (rank, r) = rows
-                            .iter()
-                            .enumerate()
-                            .find(|(_, r)| r.name.source == src)?;
-                        Some(answer::Candidate {
-                            name: r.name.text.clone().into(),
-                            source: r.name.source,
-                            values: r.values.iter().map(|v| v.text.clone().into()).collect(),
-                            rank,
-                            eligible: r.eligible,
-                        })
-                    })
-                    .collect(),
-            }
-        }
-        _ => return None,
-    };
-    Some(answer::Block { id: block.id, part })
-}
-
-/// Model text is shown as written words: emphasis marks and inline source
-/// numbers are dropped, since the sources row carries the citations.
-fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        if let Some(after) = rest.strip_prefix("**").or_else(|| rest.strip_prefix("__")) {
-            rest = after;
-            continue;
-        }
-        if c == '['
-            && let Some(end) = rest.find(']')
-            && end > 1
-            && rest[1..end]
-                .bytes()
-                .all(|b| b.is_ascii_digit() || b == b',' || b == b' ')
-        {
-            rest = &rest[end + 1..];
-            continue;
-        }
-        out.push(c);
-        rest = &rest[c.len_utf8()..];
-    }
-    out.split(' ')
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(" .", ".")
-        .replace(" ,", ",")
-        .replace(" ;", ";")
-}
-
 impl Shell {
     pub(in crate::shell) fn start_agent(
         &mut self,
@@ -481,6 +210,8 @@ impl Shell {
         self.question_serial += 1;
         agent.serial = self.question_serial;
         self.show_answer(None, cx);
+        self.answer_layer
+            .update(cx, |l, cx| l.set_question(None, cx));
         if !self.store.state.runs.entries.contains_key(&id) {
             self.connected.agent.load = Some(self.track(
                 self.store.link.ask(m::Ask::Run(RunAsk::Inspect(key))),
@@ -624,8 +355,15 @@ impl Shell {
                 c.origin == p::Origin::Agent(parent) && matches!(c.kind, p::CardKind::Answer(_))
             })
             .map(|c| c.id);
+        let open: Vec<(CardId, Option<String>)> = self
+            .cards()
+            .iter()
+            .filter(|c| c.origin.parent() == Some(parent))
+            .filter(|c| matches!(c.kind, CardKind::Page(_)))
+            .map(|c| (c.id, self.card_url(c.id)))
+            .collect();
         let agent = &self.connected.agent;
-        let searches: Vec<answer::Findings> = cards
+        let mut searches: Vec<answer::Findings> = cards
             .iter()
             .filter_map(|(&id, c)| {
                 if c.origin != p::Origin::Agent(parent) || !matches!(c.kind, p::CardKind::Search(_))
@@ -657,62 +395,62 @@ impl Shell {
                             title: item.title.clone().into(),
                             site: media::site_name(url).unwrap_or_default().into(),
                             icon: host.as_deref().and_then(|h| media.site_icon(h)),
+                            picture: open
+                                .iter()
+                                .find(|(_, at)| at.as_deref() == Some(url))
+                                .and_then(|(card, _)| media.picture(*card)),
+                            words: item.text.clone().unwrap_or_default().into(),
                             fate: fate(url),
                         }
                     })
                     .collect();
-                let shown_read = hits.iter().filter(|h| h.fate == answer::Fate::Read).count();
-                let more = fates
-                    .map_or(0, |l| {
-                        l.iter().filter(|r| r.1 == answer::Fate::Read).count()
-                    })
-                    .saturating_sub(shown_read);
-                let status = match subject.map(|s| s.hits().len()) {
-                    Some(0) => "No results".into(),
-                    Some(1) => "1 result".into(),
-                    Some(n) => format!("{n} results").into(),
-                    None if row.reading == Some(c.id) => "Searching".into(),
-                    None => "No results saved".into(),
-                };
+                let read = fates.map_or(0, |l| {
+                    l.iter().filter(|r| r.1 == answer::Fate::Read).count()
+                });
+                let working = row.live
+                    && (row.reading == Some(c.id)
+                        || fates.is_some_and(|l| l.iter().any(|r| r.1 == answer::Fate::Reading)));
                 Some(answer::Findings {
                     card: id,
                     at: Point::new(c.bounds.x as f32, c.bounds.y as f32),
                     query: c.title.clone().into(),
-                    status,
+                    working,
+                    found: all.len(),
                     hits,
-                    more,
+                    read,
                 })
             })
             .collect();
+        // Each stands under the one before it, as close as it is drawn.
+        searches.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
+        for (i, line) in searches.iter_mut().enumerate() {
+            line.at.y = bounds.y as f32 + i as f32 * answer::FINDINGS_H;
+        }
         let missing: Vec<String> = searches
             .iter()
             .flat_map(|f: &answer::Findings| &f.hits)
             .filter(|h| h.icon.is_none())
             .map(|h| h.url.clone())
             .collect();
-        let pages = self
-            .cards()
-            .iter()
-            .filter(|c| c.origin.parent() == Some(parent))
-            .filter(|c| matches!(c.kind, CardKind::Page(_)))
-            .map(|c| c.id)
-            .collect();
         let question = answer::QuestionCard {
             searches,
-            pages,
+            pages: open,
             at: Point::new(bounds.x as f32, bounds.y as f32),
             words: agent.words.clone().into(),
             plan: row.plan.iter().cloned().map(Into::into).collect(),
+            kept: format!("{}.", self.stopped_words()).into(),
             done: agent.done,
         };
         let first = self.answer_layer.read(cx).question.is_none();
         if first && agent.live && self.place == Place::Canvas {
             self.follow(Rect::new(question.at.x, question.at.y, 360., 240.), 0.8, cx);
         }
+        let reader = self.pages.borrow().search_pictures();
         self.answer_layer.update(cx, |l, cx| {
-            l.question = Some(question);
-            cx.notify()
+            l.set_reader(reader);
+            l.set_question(Some(question), cx)
         });
+        self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
         self.ask_icons(missing);
         if changed {
             let mut board = self.board.borrow_mut();
@@ -818,6 +556,8 @@ impl Shell {
                         .unwrap_or_else(|| s.summary())
                         .into(),
                     url: s.page.as_ref().map(|(u, _)| u.clone().into()),
+                    words: answer::begins(&s.text, title_of(s)),
+                    picture: card.filter(|_| live).and_then(|id| media.picture(id)),
                     live,
                 }
             })
@@ -832,7 +572,7 @@ impl Shell {
             .blocks()
             .iter()
             .filter_map(|b| {
-                let mut block = project(b, doc.outputs.get(&b.id)?)?;
+                let mut block = answer::read::shown(b, doc.outputs.get(&b.id)?)?;
                 if let answer::Part::Image {
                     picture, source, ..
                 } = &mut block.part
@@ -844,12 +584,16 @@ impl Shell {
                 Some(block)
             })
             .collect();
+        let row_status = match agent.projected.as_ref() {
+            Some(row) if !row.status.is_empty() => row.status.clone(),
+            _ => "Working on it".to_owned(),
+        };
         let view = answer::AnswerView {
             card,
             asked: doc.request().to_owned().into(),
             blocks,
             sources,
-            next: agent.live.then(|| "Working".into()),
+            next: agent.live.then(|| row_status.into()),
         };
         let written = doc
             .answer
@@ -865,10 +609,8 @@ impl Shell {
                 _ => None,
             })
             .collect();
-        self.answer_layer.update(cx, |l, _| {
-            l.written = written;
-            l.picks = picks;
-        });
+        self.answer_layer
+            .update(cx, |l, _| l.set_choices(written, picks));
         self.ask_icons(missing);
         self.show_answer(Some(view), cx)
     }
@@ -936,6 +678,29 @@ impl Shell {
                 return;
             }
             AnswerIntent::Tasks(card, block) => return self.make_tasks(*card, *block),
+            AnswerIntent::Task(card, name) => {
+                let title = name.chars().take(200).collect();
+                let ask = m::Ask::AddTask {
+                    answer: *card,
+                    title,
+                };
+                return self.then(ask, |this, done, _, cx| {
+                    let says = match done {
+                        Some(_) => "Added to Tasks",
+                        None => "Could not add it to Tasks",
+                    };
+                    this.notice(says, cx)
+                });
+            }
+            AnswerIntent::Keep(words) => return self.new_note(words.clone()),
+            // Only what the person wrote goes along: the answer has pages'
+            // words in it, and those never speak for the person.
+            AnswerIntent::Further(_, words) => {
+                let before: String = self.connected.agent.words.chars().take(2000).collect();
+                let words = format!("{words}\n\nThis goes on from: {before}");
+                return self.start_agent(words, None, w, cx);
+            }
+            AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
             AnswerIntent::Set { card, .. } | AnswerIntent::Rewrite(card) => *card,
         };
@@ -1012,6 +777,10 @@ impl Shell {
             );
         }
     }
+}
+
+fn title_of(source: &core::Source) -> &str {
+    source.page.as_ref().map_or("", |(_, title)| title)
 }
 
 fn failure(error: runs::Error) -> Now {
