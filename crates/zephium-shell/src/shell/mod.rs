@@ -44,7 +44,7 @@ use crate::model::{
     WorkspaceId,
 };
 use crate::motion::Spring;
-use crate::pages::{Child, PageEvent, Pages};
+use crate::pages::{Child, PageEvent, Surfaces};
 
 use board::{Board, Face, Kind, Painter};
 pub use field::civil;
@@ -249,15 +249,6 @@ enum Move {
     Back,
 }
 
-#[derive(Clone, Debug, Default)]
-struct PageInfo {
-    url: String,
-    loading: bool,
-    back: bool,
-    forward: bool,
-    failed: bool,
-}
-
 pub struct Shell {
     connected: connect::Connected,
     waiting_edits: RefCell<Vec<binding::Waiting>>,
@@ -268,7 +259,7 @@ pub struct Shell {
     updates: Option<Task<()>>,
     read_limit: std::sync::Arc<tokio::sync::Semaphore>,
     store: Product,
-    pages: Rc<RefCell<dyn Pages>>,
+    pages: Rc<RefCell<Surfaces>>,
     board: Rc<RefCell<Board>>,
     canvas: Entity<Canvas>,
     chrome: Chrome,
@@ -287,7 +278,7 @@ pub struct Shell {
     place: Place,
     waiting: Option<(Move, CardId, Task<()>)>,
     remove_after: Option<CardId>,
-    info: HashMap<CardId, PageInfo>,
+
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
     recent: Vec<CardId>,
     switcher: Option<usize>,
@@ -345,7 +336,7 @@ const SIDEBAR: f32 = 240.;
 impl Shell {
     pub fn new(
         store: Product,
-        pages: Rc<RefCell<dyn Pages>>,
+        pages: Rc<RefCell<Surfaces>>,
         chrome: Chrome,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -449,7 +440,7 @@ impl Shell {
             place: Place::Canvas,
             waiting: None,
             remove_after: None,
-            info: HashMap::new(),
+
             notes: HashMap::new(),
             recent: Vec::new(),
             switcher: None,
@@ -1243,68 +1234,57 @@ impl Shell {
 
     // Pages ---------------------------------------------------------------------
 
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn capture_host(&self) -> std::rc::Weak<RefCell<Surfaces>> {
+        Rc::downgrade(&self.pages)
+    }
+    pub(crate) fn prepare_pages(&self, wanted: &[CardId], w: &mut Window, cx: &mut gpui::App) {
+        self.pages
+            .borrow_mut()
+            .prepare(&self.store.link, wanted, w, cx)
+    }
+    pub(crate) fn ack_pages(
+        &self,
+        main: &mut crate::pages::MainThread,
+        drawn: &[(
+            CardId,
+            zephium_core::ports::engine::NavigationPresentationId,
+        )],
+    ) {
+        self.store.link.shown(main, drawn)
+    }
     /// Receives what pages report.
     pub fn page_event(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            PageEvent::Address { id, url } => {
-                let info = self.info.entry(id).or_default();
-                if info.url == url {
+            PageEvent::Icon { id, icon, url } => {
+                if !self.pages.borrow().matches_icon(id, &url) {
                     return;
                 }
-                info.url = url.clone();
-                info.failed = false;
-                let title = self.card(id).map(|c| c.title.clone()).unwrap_or_default();
-                self.submit(
-                    Intent::PageChanged {
-                        card: id,
-                        url,
-                        title,
-                    },
-                    window,
-                    cx,
-                );
-            }
-            PageEvent::Title { id, title } => {
-                let title: String = title
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(200)
-                    .collect();
-                let Some(card) = self.card(id) else {
-                    return;
-                };
-                if title.trim().is_empty() || card.title == title {
-                    return;
-                }
-                let url = self
-                    .info
-                    .get(&id)
-                    .map(|p| p.url.clone())
-                    .filter(|v| !v.is_empty())
-                    .or_else(|| self.store.address(card.id).map(str::to_owned))
-                    .unwrap_or_default();
-                self.submit(
-                    Intent::PageChanged {
-                        card: id,
-                        url,
-                        title,
-                    },
-                    window,
-                    cx,
-                );
-            }
-            PageEvent::Icon { id, icon } => {
                 let mut b = self.board.borrow_mut();
                 let site = b.faces.get(&id).and_then(|f| f.site.clone());
-                b.media.set_icon(id, site, icon, cx);
+                b.media
+                    .set_icon(id, site, std::sync::Arc::new(media::render(icon)), cx);
             }
-            PageEvent::Picture { id, bytes } => {
-                let decode = cx
-                    .background_executor()
-                    .spawn(async move { media::decode(&bytes, 1600) });
+            PageEvent::Picture {
+                id,
+                bytes,
+                navigation,
+                stage,
+            } => {
+                if !self.pages.borrow().matches_picture(id, stage, navigation) {
+                    return;
+                }
+                let limit = self.read_limit.clone();
+                let decode = cx.background_executor().spawn(async move {
+                    let _permit = limit.acquire().await.ok()?;
+                    media::decode(&bytes, 1600)
+                });
                 cx.spawn(async move |this, cx| {
                     let picture = decode.await;
                     let _ = this.update(cx, |this, cx| {
+                        if !this.pages.borrow().matches_picture(id, stage, navigation) {
+                            return;
+                        }
                         if let Some(picture) = picture {
                             this.board.borrow_mut().media.set_picture(
                                 id,
@@ -1319,50 +1299,18 @@ impl Shell {
                 .detach();
                 return;
             }
-            PageEvent::Loading { id, loading } => {
-                self.info.entry(id).or_default().loading = loading;
-                if !loading {
-                    self.picture_soon(id, Duration::from_millis(600), cx);
-                }
-                let mut b = self.board.borrow_mut();
-                if loading {
-                    b.loading.insert(id);
-                } else {
-                    b.loading.remove(&id);
-                }
-            }
-            PageEvent::History { id, back, forward } => {
-                let info = self.info.entry(id).or_default();
-                info.back = back;
-                info.forward = forward;
-            }
             PageEvent::Opened { opener, child, url } => {
                 self.adopt(opener, child, url, window, cx);
             }
             PageEvent::Closed { id } => self.remove(vec![id], window, cx),
-            PageEvent::Failed { id, .. } => {
-                let info = self.info.entry(id).or_default();
-                info.failed = true;
-                info.loading = false;
-                self.board.borrow_mut().loading.remove(&id);
-            }
             PageEvent::SiteIcon { url, icon } => {
                 if let Some(site) = media::site(&url) {
-                    self.board.borrow_mut().media.set_site_icon(site, icon, cx);
+                    self.board.borrow_mut().media.set_site_icon(
+                        site,
+                        std::sync::Arc::new(media::render(icon)),
+                        cx,
+                    );
                 }
-            }
-            PageEvent::Crashed { id } => {
-                let mut board = self.board.borrow_mut();
-                board.crashed.insert(id);
-                board.loading.remove(&id);
-                board.reveals.remove(&id);
-                self.info.entry(id).or_default().loading = false;
-                drop(board);
-                self.canvas.update(cx, |_, cx| cx.notify());
-            }
-            PageEvent::Gone { id } => {
-                self.info.entry(id).or_default().loading = false;
-                self.board.borrow_mut().loading.remove(&id);
             }
         }
         cx.notify();
@@ -1385,7 +1333,7 @@ impl Shell {
     fn picture_live(&mut self, cx: &mut Context<Self>) {
         let mut ids: Vec<CardId> = self.board.borrow().reveals.keys().copied().collect();
         ids.extend(self.place.card());
-        let mut pages = self.pages.borrow_mut();
+        let pages = self.pages.borrow();
         for id in ids {
             if pages.presented(id) {
                 pages.capture(id);

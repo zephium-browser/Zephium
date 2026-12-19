@@ -10475,7 +10475,6 @@ dependencies = [
  "zephium-canvas",
  "zephium-canvas-model",
  "zephium-core",
- "zephium-engine",
  "zephium-host",
  "zephium-page-surface",
  "zephium-search",

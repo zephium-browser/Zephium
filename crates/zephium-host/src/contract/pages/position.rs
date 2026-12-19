@@ -2,7 +2,6 @@ use super::*;
 use std::sync::Mutex;
 use tokio::sync::oneshot;
 use zephium_core::product::PagePosition;
-use zephium_shell::model::Product;
 
 struct Entry {
     page: ItemId,
@@ -13,13 +12,13 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct Positions {
     cards: HashMap<CardId, Entry>,
-    writer: Option<zephium_host::contract::Positions>,
+    writer: Option<crate::contract::Positions>,
 }
 
 impl Positions {
-    pub(super) fn bind(&mut self, product: &Product) {
-        self.writer = Some(product.link.positions());
-        let current = product.link.current().canvas.positions.as_ref();
+    pub(super) fn bind(&mut self, product: &Window) {
+        self.writer = Some(product.positions());
+        let current = product.current().canvas.positions.as_ref();
         self.cards
             .retain(|id, entry| current.get(id).is_some_and(|(page, _)| entry.page == *page));
         for (&id, &(page, at)) in current {
@@ -89,7 +88,7 @@ impl Positions {
     }
 }
 
-impl Host {
+impl MainThread {
     pub(super) fn sample(&mut self, id: CardId) {
         if let Some(page) = self.pages.get(&id) {
             self.positions.sample(&self.engine, id, page);

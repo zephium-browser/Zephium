@@ -564,28 +564,25 @@ pub(crate) fn price(display: &str) -> (Option<String>, Option<&'static str>) {
         currency,
     )
 }
-pub(super) fn contains_value(text: &str, value: &str) -> bool {
-    // Typographic quotes and dashes read the same as typed ones, and
-    // emphasis or code marks are not words.
-    let plain = |s: &str| {
-        s.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .filter(|c| !matches!(c, '*' | '`'))
-            .map(|c| match c {
-                '\u{2018}' | '\u{2019}' | '\u{2032}' => '\'',
-                '\u{201C}' | '\u{201D}' | '\u{2033}' => '"',
-                '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
-                c => c,
-            })
-            .collect::<String>()
-    };
-    let text = plain(text);
-    let value = plain(value);
-    if value.is_empty() {
-        return false;
-    }
+/// Typographic quotes and dashes read the same as typed ones, and emphasis
+/// or code marks are not words.
+fn plainly(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !matches!(c, '*' | '`'))
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{2032}' => '\'',
+            '\u{201C}' | '\u{201D}' | '\u{2033}' => '"',
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+            c => c,
+        })
+        .collect()
+}
+
+/// Where whole words of `value` stand in `text`, both already plain.
+fn stands_at(text: &str, value: &str) -> Option<usize> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
     // A point or comma joins digits only: "5" is not in "5.5" or "1,200",
@@ -595,15 +592,28 @@ pub(super) fn contains_value(text: &str, value: &str) -> bool {
         Some(c) => word(c) && edge.is_some_and(word),
         None => false,
     };
-    let first = value.chars().next();
+    let first = value.chars().next()?;
     let last = value.chars().next_back();
-    text.match_indices(&value).any(|(at, _)| {
+    text.match_indices(value).map(|(at, _)| at).find(|&at| {
         let mut before = text[..at].chars().rev();
         let mut after = text[at + value.len()..].chars();
         let (b0, b1) = (before.next(), before.next());
         let (a0, a1) = (after.next(), after.next());
-        !(joins(first, b0, b1) || joins(last, a0, a1))
+        !(joins(Some(first), b0, b1) || joins(last, a0, a1))
     })
+}
+
+pub(super) fn contains_value(text: &str, value: &str) -> bool {
+    stands_at(&plainly(text), &plainly(value)).is_some()
+}
+
+/// The words as the page writes them, when only their capitals differ.
+pub(super) fn as_written(text: &str, value: &str) -> Option<String> {
+    let text = plainly(text);
+    let value = plainly(value);
+    // ASCII case keeps every position.
+    let at = stands_at(&text.to_ascii_lowercase(), &value.to_ascii_lowercase())?;
+    Some(text[at..at + value.len()].to_owned())
 }
 
 #[cfg(test)]
@@ -625,5 +635,10 @@ mod tests {
         ] {
             assert!(!contains_value(text, value));
         }
+        assert_eq!(
+            as_written("The Quiet One  costs", "the quiet one").as_deref(),
+            Some("The Quiet One")
+        );
+        assert_eq!(as_written("January", "jan"), None);
     }
 }

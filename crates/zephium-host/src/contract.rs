@@ -6,6 +6,9 @@ use tokio::sync::{broadcast, oneshot, watch};
 use zephium_core::{product::*, resources::ResourceContent};
 use zephium_product::{CanvasEdit, ProductService};
 
+mod pages;
+pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView};
+pub use runs::{RunAsk, RunsView};
 mod saves;
 mod worker;
 use saves::{Command, Queue};
@@ -17,6 +20,8 @@ mod tests;
 type Result<T> = std::result::Result<T, Error>;
 pub type Feed<T> = watch::Receiver<Arc<T>>;
 pub struct Feeds {
+    pub runs: Feed<RunsView>,
+    pub pages: Feed<PagesView>,
     pub places: Feed<Places>,
     pub canvas: Feed<CanvasView>,
     pub attention: Feed<Attention>,
@@ -87,6 +92,7 @@ impl CanvasView {
 
 #[derive(Clone)]
 pub enum Ask {
+    Run(RunAsk),
     Edit(Intent),
     Note {
         note: Option<ResourceId>,
@@ -130,6 +136,7 @@ pub enum Outcome {
 }
 #[derive(Debug)]
 pub struct Done {
+    pub run: Option<runs::Key>,
     pub revision: Revision,
     pub card: Option<CardId>,
     pub workspace: Option<WorkspaceId>,
@@ -137,6 +144,8 @@ pub struct Done {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    NotSetUp,
+    Run(runs::Error),
     Scope,
     Stale,
     Invalid,
@@ -177,6 +186,8 @@ pub struct PendingView {
 /// The four latest values, taken together at a frame boundary.
 #[derive(Clone)]
 pub struct Frame {
+    pub runs: Arc<RunsView>,
+    pub pages: Arc<PagesView>,
     pub revision: Revision,
     pub places: Arc<Places>,
     pub canvas: Arc<CanvasView>,
@@ -184,6 +195,7 @@ pub struct Frame {
     pub pending: Arc<PendingView>,
 }
 pub struct Window {
+    runs: Arc<runs::Book>,
     service: ProductService,
     media: Arc<crate::cards::MediaStore>,
     feeds: Feeds,
@@ -369,6 +381,30 @@ impl Frame {
         let active = |id: &WorkspaceId| self.places.active.iter().any(|w| w.id == *id);
         let page = |o: &Open| matches!(o, Open::Page { .. } | Open::Picture { .. });
         match ask {
+            Ask::Run(RunAsk::Workflow(crate::cards::schedules::WorkflowAsk::Start(w))) => {
+                self.attention.workflows.get(&w.id) == Some(w.as_ref())
+            }
+            Ask::Run(RunAsk::Start(request)) => {
+                request
+                    .selected
+                    .iter()
+                    .all(|s| c.bindings.cards.get(&s.card) == Some(&s.changed))
+                    && request
+                        .workflows
+                        .iter()
+                        .all(|id| self.attention.workflows.contains_key(id))
+            }
+            Ask::Run(cmd) => cmd.key().is_none_or(|k| {
+                k.scope() == c.scope
+                    && c.run_cards
+                        .values()
+                        .any(|v| v.kind == CardKind::AgentSession(k.run))
+                    && self.attention.tasks.get(&k.run).is_some_and(|(t, _)| {
+                        t.run
+                            && t.context.owner == Owner::Agent
+                            && t.context.workspace == c.scope.workspace
+                    })
+            }),
             Ask::Edit(intent) => match intent {
                 Intent::Open { origin, content } => match origin {
                     Origin::Search(id) => {

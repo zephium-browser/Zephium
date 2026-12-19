@@ -219,7 +219,9 @@ impl<H: Capture> Check<'_, H> {
     pub(super) async fn live_agent(&mut self, words: &str, n: u8) -> Result<()> {
         // The last run closes its journal after its answer is shown.
         for _ in 0..250 {
-            if self.update(|s, _, _| s.connected.agent.driver.is_none())? {
+            if self
+                .update(|s, _, _| !s.connected.agent.live && s.connected.agent.start.is_none())?
+            {
                 break;
             }
             self.pause(80).await;
@@ -280,16 +282,20 @@ impl<H: Capture> Check<'_, H> {
                                 || s.pages.borrow().presented(c.id))
                     })
                 };
-                let fates = |fate| a.results.values().flatten().any(|r| r.1 == fate);
+                let fates = |fate| {
+                    a.projected
+                        .as_ref()
+                        .is_some_and(|v| v.results.values().flatten().any(|r| r.1 == fate))
+                };
                 (
-                    !a.plan.is_empty(),
+                    a.projected.as_ref().is_some_and(|v| !v.plan.is_empty()),
                     marked(flow::RunState::Working) || fates(answer::Fate::Reading),
                     marked(flow::RunState::Done) || fates(answer::Fate::Read),
                     a.document
                         .as_ref()
                         .is_some_and(|d| !d.answer.blocks().is_empty()),
                     a.done && a.load.is_none() && a.document.is_some(),
-                    a.driver.is_none() && !a.done,
+                    !a.live && a.start.is_none() && !a.done,
                 )
             })?;
             if planned && !plan {
@@ -401,7 +407,10 @@ impl<H: Capture> Check<'_, H> {
         self.submit(&url, |p| matches!(p,Pick::Go(u) if u==&url))?;
         ensure!(
             self.wait("workflow page", |s| s.cards().iter().any(|c| s
-                .info
+                .store
+                .state
+                .pages
+                .cards
                 .get(&c.id)
                 .is_some_and(|i| i.url == url && !i.failed && !i.loading)
                 && s.pages.borrow().presented(c.id)))
@@ -531,7 +540,10 @@ impl<H: Capture> Check<'_, H> {
                 .iter()
                 .find(|c| {
                     s.pages.borrow().presented(c.id)
-                        && s.info
+                        && s.store
+                            .state
+                            .pages
+                            .cards
                             .get(&c.id)
                             .is_some_and(|i| i.url == url && !i.failed && !i.loading)
                 })
@@ -616,7 +628,7 @@ impl<H: Capture> Check<'_, H> {
         self.picture("19-tasks", None).await?;
         let scope = self.update(|s, _, _| s.store.scope().0)?;
         // A fact is proposed first and known only once it is accepted.
-        let product = self.host()?.borrow().product();
+        let product = self.host()?.borrow().product()?;
         let proposal = product
             .propose(
                 scope,

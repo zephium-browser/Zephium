@@ -19,7 +19,7 @@ pub(super) struct Connected {
     pub(super) agent: agent::Agent,
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
-    timer: Option<Task<()>>,
+
     outside: Option<outside::Outside>,
     grants: Vec<outside::Granted>,
     listener: Option<Task<()>>,
@@ -69,46 +69,6 @@ impl Shell {
             cx,
         );
         self.project_work(window, cx);
-        self.connected.timer = Some(cx.spawn_in(window, async move |this, cx| {
-            let mut clock = wf::Clock::default();
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(30))
-                    .await;
-                let Ok(Ok((date, minute))) =
-                    tokio::task::spawn_blocking(wf::Clock::local_minute).await
-                else {
-                    continue;
-                };
-                if this
-                    .update_in(cx, |s, w, cx| {
-                        if !w.is_visible()
-                            || !w.is_window_active()
-                            || s.running.is_some()
-                            || s.place != Place::Canvas
-                            || s.connected.workflow.busy()
-                            || s.places.open.is_some()
-                            || s.workflows().is_none()
-                        {
-                            return;
-                        }
-                        let product = &s.store;
-                        if let Some((&id, _)) = product
-                            .state
-                            .attention
-                            .workflows
-                            .iter()
-                            .find(|(_, flow)| clock.due(flow, date, minute))
-                        {
-                            s.flow_intent(FlowIntent::Run(id), cx)
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
     }
     pub(super) fn disconnect_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.connected.message = None;
@@ -131,11 +91,16 @@ impl Shell {
         }
         cx.notify()
     }
+    pub(super) fn project_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_agent(window, cx);
+        self.project_workflow(window, cx);
+    }
     pub(super) fn project_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.project_places(cx);
         self.project_pieces(cx);
         self.restore_agent(window, cx);
         self.restore_map(cx);
+        self.project_workflow(window, cx);
         if let Some(id) = self.connected.open_task
             && {
                 let p = &self.store;

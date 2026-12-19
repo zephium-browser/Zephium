@@ -613,7 +613,7 @@ fn render(
     } else {
         Chrome::Mac
     };
-    let pages: Rc<RefCell<dyn zephium_shell::pages::Pages>> = stand_in.clone();
+    let pages: Rc<RefCell<StandIn>> = stand_in.clone();
     let mut shell_entity = None;
     let handle = cx.open_window(size(px(WIDTH.with(|w| w.get())), px(900.)), |window, cx| {
         let shell = cx.new(|cx| Shell::new(product, pages, chrome, window, cx));
@@ -640,8 +640,9 @@ fn render(
             for (id, site) in &made {
                 s.page_event(
                     PageEvent::Icon {
+                        url: String::new(),
                         id: *id,
-                        icon: Arc::new(zephium_shell::media::render(site_icon(*site))),
+                        icon: site_icon(*site),
                     },
                     window,
                     cx,
@@ -656,6 +657,10 @@ fn render(
                     .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
                 s.page_event(
                     PageEvent::Picture {
+                        stage: 0,
+                        navigation: zephium_core::ports::engine::NavigationPresentationId::from_raw(
+                            0,
+                        ),
                         id: *id,
                         bytes: png.into(),
                     },
@@ -672,7 +677,7 @@ fn render(
                 s.page_event(
                     PageEvent::SiteIcon {
                         url: url.into(),
-                        icon: Arc::new(zephium_shell::media::render(site_icon(site))),
+                        icon: site_icon(site),
                     },
                     window,
                     cx,
@@ -2125,7 +2130,7 @@ fn espresso_answer(
     stage: u8,
     budget: i64,
 ) -> answer::AnswerView {
-    use answer::{Block, Candidate, InputKind, Op, Part};
+    use answer::{Block, Candidate, InputKind, Part};
     let s = |t: &str| -> SharedString { t.to_string().into() };
     let machine = |name: &str, source: u16, price: i64, rating: i64| Candidate {
         name: s(name),
@@ -2134,17 +2139,10 @@ fn espresso_answer(
             s(&format!("${price}")),
             s(&format!("{:.1}", rating as f32 / 10.)),
         ],
-        numbers: vec![Some(price), Some(rating)],
-        eligible: vec![Op::Field(0), Op::Control(2), Op::Le],
-        score: vec![Op::Field(1)],
+        eligible: price <= budget,
+        rank: usize::from(price > budget) * 100 + (100 - rating) as usize,
     };
-    let left = |label: &str, source: u16, price: i64| {
-        (
-            s(label),
-            source,
-            vec![Op::Control(2), Op::Num(price), Op::Sub],
-        )
-    };
+    let left = |label: &str, source: u16, price: i64| (s(label), source, budget - price);
     let mut blocks = vec![
         Block {
             id: 1,
