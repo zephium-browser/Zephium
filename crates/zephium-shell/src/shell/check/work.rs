@@ -608,6 +608,8 @@ impl<H: Capture> Check<'_, H> {
                 && !s.board.borrow().crashed.contains(&page))
                 .await?
         );
+        // The stopped view is gone, so this place comes from what was saved.
+        record("page place restored", self.reaches(page, at).await?);
         self.picture("28-page-reloaded", Some(page)).await?;
         self.back().await
     }
