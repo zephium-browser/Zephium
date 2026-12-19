@@ -126,7 +126,7 @@ impl Instance {
             });
             (ProfileDirectory::installed()?, None)
         };
-        let (send, requests) = async_channel::bounded(16);
+        let (send, requests) = async_channel::bounded(MAX_LAUNCHES);
         let quit = check.is_some()
             && std::env::args_os()
                 .nth(2)
@@ -152,6 +152,9 @@ impl Instance {
         };
         let root = profile.path.clone();
         let listener = if temp.is_some() {
+            if !inputs.is_empty() {
+                send.try_send(open(inputs))?;
+            }
             None
         } else {
             let id = Identity::parse(&format!(
@@ -172,12 +175,8 @@ impl Instance {
             else {
                 return Ok(None);
             };
-            ensure!(!quit);
             Some(task)
         };
-        if !inputs.is_empty() {
-            send.try_send(open(inputs))?;
-        }
         Ok(Some(Self {
             profile,
             temp,
@@ -190,6 +189,85 @@ impl Instance {
     }
 }
 
+const ACCEPTED: u8 = 1;
+const CLOSING: u8 = 2;
+const MAX_LAUNCHES: usize = 16;
+
+enum Admission {
+    Owner(Listener),
+    Delivered,
+    Closing(transport::BoxStream),
+}
+
+// Only binding the endpoint admits an owner. A closing peer holds the
+// connection until it releases the listener, so waiters sleep in the OS.
+async fn admit(
+    id: Identity,
+    files: &ControlFiles,
+    inputs: Option<&[String]>,
+) -> Result<Option<Listener>> {
+    let end = tokio::time::Instant::now() + crate::cards::MAX_SHUTDOWN + WAIT;
+    loop {
+        let attempt = async {
+            loop {
+                if let Ok(listener) = Listener::bind(id.clone()).await {
+                    return Ok::<_, anyhow::Error>(Admission::Owner(listener));
+                }
+                if let Ok(d) = files.discovery()
+                    && let Ok(mut stream) = transport::connect(id.clone(), &d).await
+                {
+                    #[cfg(windows)]
+                    // SAFETY: the OS confirmed this server PID and image.
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+                            d.pid,
+                        );
+                    }
+                    let bytes = serde_json::to_vec(&inputs)?;
+                    ensure!(bytes.len() <= LIMIT);
+                    stream.write_u32(bytes.len() as u32).await?;
+                    stream.write_all(&bytes).await?;
+                    return match stream.read_u8().await? {
+                        ACCEPTED => Ok(Admission::Delivered),
+                        CLOSING => Ok(Admission::Closing(stream)),
+                        _ => anyhow::bail!("request refused"),
+                    };
+                }
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        };
+        let until = end.min(tokio::time::Instant::now() + WAIT);
+        let mut stream = match tokio::time::timeout_at(until, attempt)
+            .await
+            .context("could not reach the running window")??
+        {
+            Admission::Owner(listener) => return Ok(inputs.map(|_| listener)),
+            Admission::Delivered => return Ok(None),
+            Admission::Closing(_) if inputs.is_none() => return Ok(None),
+            Admission::Closing(stream) => stream,
+        };
+        let mut byte = [0];
+        let released = tokio::time::timeout_at(end, stream.read(&mut byte))
+            .await
+            .context("the previous window did not finish closing")?;
+        match released {
+            Ok(0) => (),
+            #[cfg(windows)]
+            Err(error) if matches!(error.raw_os_error(), Some(109 | 233)) => (),
+            Err(error) => return Err(error.into()),
+            Ok(_) => anyhow::bail!("unexpected launch reply"),
+        }
+        // A pipe disconnect can precede release of the final server handle.
+        // Also bound the retry rate if a peer repeatedly announces shutdown.
+        drop(stream);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        ensure!(
+            tokio::time::Instant::now() < end,
+            "the previous window did not finish closing"
+        );
+    }
+}
+
 async fn listen(
     id: Identity,
     files: ControlFiles,
@@ -198,38 +276,13 @@ async fn listen(
     check: bool,
     inputs: Option<&[String]>,
 ) -> Result<Option<tokio::task::JoinHandle<()>>> {
-    let mut listener = match Listener::bind(id.clone()).await {
-        Ok(listener) => listener,
-        Err(_) => {
-            tokio::time::timeout(WAIT, async {
-                let mut stream = loop {
-                    if let Ok(d) = files.discovery()
-                        && let Ok(stream) = transport::connect(id.clone(), &d).await
-                    {
-                        #[cfg(windows)]
-                        // SAFETY: the OS confirmed this server PID and image.
-                        unsafe {
-                            let _ =
-                                windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
-                                    d.pid,
-                                );
-                        }
-                        break stream;
-                    }
-                    tokio::time::sleep(Duration::from_millis(40)).await;
-                };
-                let bytes = serde_json::to_vec(&inputs)?;
-                ensure!(bytes.len() <= LIMIT);
-                stream.write_u32(bytes.len() as u32).await?;
-                stream.write_all(&bytes).await?;
-                ensure!(stream.read_u8().await? == 1, "request refused");
-                Ok::<_, anyhow::Error>(())
-            })
-            .await
-            .context("could not reach the running window")??;
-            return Ok(None);
-        }
+    let Some(mut listener) = admit(id, &files, inputs).await? else {
+        return Ok(None);
     };
+    // Queue the winner's own addresses before another client can fill the queue.
+    if let Some(inputs) = inputs.filter(|items| !items.is_empty()) {
+        send.try_send(open(inputs.to_vec()))?;
+    }
     files.publish(&Discovery {
         protocol: 1,
         endpoint: listener.endpoint().into(),
@@ -239,7 +292,8 @@ async fn listen(
         profiles: vec![],
     })?;
     Ok(Some(tokio::spawn(async move {
-        while !send.is_closed() {
+        let mut waiting = Vec::new();
+        loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
@@ -255,9 +309,19 @@ async fn listen(
                     None if check => Request::QuitCheck,
                     _ => anyhow::bail!("invalid launch request"),
                 };
-                send.try_send(request)?;
-                stream.write_u8(1).await?;
-                stream.flush().await?;
+                match send.try_send(request) {
+                    Ok(()) => {
+                        stream.write_u8(ACCEPTED).await?;
+                        stream.flush().await?;
+                    }
+                    Err(async_channel::TrySendError::Closed(_)) => {
+                        ensure!(waiting.len() < MAX_LAUNCHES, "too many waiting launches");
+                        stream.write_u8(CLOSING).await?;
+                        stream.flush().await?;
+                        waiting.push(stream);
+                    }
+                    Err(async_channel::TrySendError::Full(_)) => anyhow::bail!("launch queue full"),
+                }
                 Ok::<_, anyhow::Error>(())
             })
             .await;
@@ -298,6 +362,154 @@ pub fn read_file(path: &Path) -> Result<(String, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    type Owner = (
+        tokio::task::JoinHandle<()>,
+        async_channel::Receiver<Request>,
+    );
+
+    struct Launches {
+        _dir: tempfile::TempDir,
+        id: Identity,
+        files: ControlFiles,
+    }
+
+    impl Launches {
+        fn new(case: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let files = ControlFiles::open(dir.path().join("launch"), true).unwrap();
+            let id =
+                Identity::parse(&format!("app.zephium.{case}-{}", std::process::id())).unwrap();
+            Self {
+                _dir: dir,
+                id,
+                files,
+            }
+        }
+
+        async fn closing(&self) -> tokio::task::JoinHandle<()> {
+            let (send, requests) = async_channel::bounded(2);
+            let task = listen(
+                self.id.clone(),
+                self.files.clone(),
+                "test",
+                send,
+                true,
+                Some(&[]),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            tokio::task::yield_now().await;
+            requests.close();
+            task
+        }
+
+        fn launch(&self, address: &'static str) -> tokio::task::JoinHandle<Result<Option<Owner>>> {
+            let id = self.id.clone();
+            let files = self.files.clone();
+            tokio::spawn(async move {
+                let (send, requests) = async_channel::bounded(4);
+                let inputs = [address.to_owned()];
+                Ok(listen(id, files, "test", send, true, Some(&inputs))
+                    .await?
+                    .map(|task| (task, requests)))
+            })
+        }
+
+        async fn quit_check(&self) {
+            let (send, _requests) = async_channel::bounded(2);
+            assert!(listen(
+                self.id.clone(),
+                self.files.clone(),
+                "test",
+                send,
+                true,
+                None
+            )
+            .await
+            .unwrap()
+            .is_none());
+        }
+    }
+
+    async fn handover(case: &str, addresses: &[&'static str]) {
+        let launches = Launches::new(case);
+        let closing = launches.closing().await;
+        let mut waiters = Vec::new();
+        for address in addresses {
+            waiters.push(launches.launch(address));
+            tokio::task::yield_now().await;
+            // The listener handles requests in order. A reply to this next
+            // request witnesses that the preceding launch met the old owner.
+            launches.quit_check().await;
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::time::resume();
+        assert!(
+            waiters.iter().all(|w| !w.is_finished()),
+            "old owner must remain exclusive"
+        );
+        closing.abort();
+        let _ = closing.await;
+        let mut winner = None;
+        for waiter in waiters {
+            if let Some(owner) = waiter.await.unwrap().unwrap() {
+                assert!(winner.replace(owner).is_none());
+            }
+        }
+        let (owner, requests) = winner.unwrap();
+        let mut received = Vec::new();
+        while let Ok(request) = requests.try_recv() {
+            let Request::Show(items) = request else {
+                panic!("expected addresses")
+            };
+            received.extend(items);
+        }
+        assert_eq!(received.len(), addresses.len());
+        for address in addresses {
+            assert!(received.contains(&target(address).unwrap()));
+        }
+        owner.abort();
+        let _ = owner.await;
+    }
+
+    #[tokio::test]
+    async fn launch_waits_for_the_closing_owner_and_keeps_its_address() {
+        handover("one", &["https://one.invalid/"]).await;
+    }
+
+    #[tokio::test]
+    async fn two_waiters_elect_one_owner_and_deliver_both_addresses_once() {
+        handover("two", &["https://one.invalid/", "https://two.invalid/"]).await;
+    }
+
+    #[tokio::test]
+    async fn closing_owner_cannot_hold_a_launch_forever() {
+        let launches = Launches::new("stalled");
+        let owner = launches.closing().await;
+        let waiter = launches.launch("https://one.invalid/");
+        tokio::task::yield_now().await;
+        launches.quit_check().await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(28)).await;
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert!(matches!(waiter.await, Ok(Err(_))));
+        owner.abort();
+        let _ = owner.await;
+    }
+
+    #[tokio::test]
+    async fn quit_check_never_becomes_an_owner() {
+        let launches = Launches::new("quit");
+        let owner = launches.closing().await;
+        launches.quit_check().await;
+        owner.abort();
+        let _ = owner.await;
+        launches.quit_check().await;
+    }
     #[test]
     fn bundle_and_storage_use_the_same_isolated_identities() {
         let settings: serde_json::Value =

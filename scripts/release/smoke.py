@@ -63,15 +63,33 @@ def rows(root):
         """).fetchall()
 
 
+@contextlib.contextmanager
+def diagnostics():
+    with tempfile.TemporaryFile() as log:
+        try:
+            yield log
+        except BaseException:
+            log.seek(0)
+            for line in log:
+                print(line.decode("utf-8", "replace").rstrip(), file=sys.stderr)
+            raise
+
+
 def check(exe, root, token):
+    with diagnostics() as log:
+        check_launches(exe, root, token, log)
+
+
+def check_launches(exe, root, token, log):
     env = dict(os.environ, ZEPHIUM_BUNDLE_CHECK=token)
+    output = dict(stdout=log, stderr=subprocess.STDOUT)
     cmd = [exe, "--temporary"]
     urls = ["https://cold.invalid/", "https://warm.invalid/"]
-    first = subprocess.Popen([*cmd, urls[0]], env=env)
+    first = subprocess.Popen([*cmd, urls[0]], env=env, **output)
     try:
         for count in (1, 2):
             if count == 2:
-                subprocess.run([*cmd, urls[1]], env=env, check=True, timeout=15)
+                subprocess.run([*cmd, urls[1]], env=env, check=True, timeout=15, **output)
             end = time.monotonic() + 120
             while time.monotonic() < end:
                 if first.poll() is not None:
@@ -87,8 +105,13 @@ def check(exe, root, token):
                 raise RuntimeError("External pages did not arrive in Today")
         if snapshot[0][:2] != snapshot[1][:2] or not list(root.glob(".session-*")):
             raise RuntimeError("Expected one live Today session")
-        subprocess.run([*cmd, "--quit-check"], env=env, check=True, timeout=15)
-        if status := first.wait(timeout=120):
+        started = time.monotonic()
+        try:
+            subprocess.run([*cmd, "--quit-check"], env=env, check=True, timeout=15, **output)
+            status = first.wait(timeout=120)
+        finally:
+            print(f"Quit wait {(time.monotonic() - started) * 1000:.0f} ms", flush=True)
+        if status:
             raise RuntimeError(f"The first instance ended with {status}")
         if list(root.glob(".session-*")):
             raise RuntimeError("The session was still open after a quit")
@@ -102,11 +125,11 @@ def check(exe, root, token):
 
 
 if __name__ == "__main__":
-    with installed() as browser:
+    with diagnostics() as output, installed() as browser:
         nonce = secrets.token_hex(16)
         directory = Path(tempfile.gettempdir()) / f"zephium-check-{nonce}"
         directory.mkdir(mode=0o700)
         try:
-            check(browser, directory, nonce)
+            check_launches(browser, directory, nonce, output)
         finally:
             shutil.rmtree(directory)

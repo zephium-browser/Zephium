@@ -4417,6 +4417,18 @@ impl Engine for WebviewEngine {
     }
 
     fn shutdown(&self, done: Box<dyn FnOnce(bool) + Send>) {
+        self.shutdown_with_process_wait(done, |_| {});
+    }
+}
+
+impl WebviewEngine {
+    /// Report only the Windows process-group proof wait, excluding dispatch,
+    /// controller teardown, private storage cleanup and download completion.
+    pub fn shutdown_with_process_wait(
+        &self,
+        done: Box<dyn FnOnce(bool) + Send>,
+        waiting: impl Fn(bool) + Send + 'static,
+    ) {
         #[cfg(feature = "agentic-browser")]
         self.agent_context_port.seal();
         let completion = Arc::new(std::sync::Mutex::new(Some(done)));
@@ -4427,7 +4439,7 @@ impl Engine for WebviewEngine {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take()
             {
-                host::shutdown(done);
+                host::shutdown(done, waiting);
             }
         }) && let Some(done) = completion
             .lock()

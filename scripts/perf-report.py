@@ -53,6 +53,20 @@ def restore(parent):
 
 
 def measure(parent, mode, idle=False, binary=BINARY):
+    # Keep stdout live for the request/reply protocol. Stderr goes directly
+    # to the file, including anything written while the process is exiting.
+    with tempfile.TemporaryFile(buffering=0) as log:
+        try:
+            return launch(parent, mode, idle, binary, log)
+        except BaseException:
+            log.seek(0)
+            for line in log:
+                if not line.startswith(b"MEASURE "):
+                    print(line.decode("utf-8", "replace").rstrip(), file=sys.stderr)
+            raise
+
+
+def launch(parent, mode, idle, binary, log):
     env = dict(os.environ, TMPDIR=str(parent), TEMP=str(parent), TMP=str(parent),
                ZEPHIUM_MEASURE_URL="http://127.0.0.1/", ZEPHIUM_MEASURE_PAIR=mode)
     command = [binary, "--temporary", "--measure"]
@@ -62,13 +76,17 @@ def measure(parent, mode, idle=False, binary=BINARY):
     samples = []
     restored = False
     ready = clean = False
+    quitting = None
     started = time.monotonic()
     with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT) as app:
+                          stderr=log) as app:
         watchdog = threading.Timer(180 + 120 * idle, app.kill)
         watchdog.start()
         try:
             for raw in iter(lambda: app.stdout.readline(512), b""):
+                if not raw.startswith(b"MEASURE "):
+                    log.write(raw)
+                    continue
                 line = raw.rstrip()
                 if line == b"MEASURE restore" and mode == "warm" and not restored:
                     restore(parent)
@@ -84,6 +102,7 @@ def measure(parent, mode, idle=False, binary=BINARY):
                     samples.append((*usage(app), int(line.split()[2]), time.monotonic()))
                 elif line == b"MEASURE ready":
                     ready = True
+                    quitting = time.monotonic()
                     app.stdin.write(b"quit\n")
                     app.stdin.flush()
                 elif line == b"MEASURE clean":
@@ -99,7 +118,11 @@ def measure(parent, mode, idle=False, binary=BINARY):
                 except subprocess.TimeoutExpired:
                     app.kill()
             app.wait()
+            if quitting is not None:
+                print(f"Quit wait {(time.monotonic() - quitting) * 1000:.0f} ms", flush=True)
             watchdog.join()
+            for raw in iter(lambda: app.stdout.read(4096), b""):
+                log.write(raw)
     if app.returncode or not ready or not clean or elapsed is None or restored != (mode == "warm"):
         raise RuntimeError(f"Incomplete {mode} launch (exit {app.returncode})")
     if mode == "fresh":
