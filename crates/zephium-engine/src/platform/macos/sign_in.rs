@@ -82,7 +82,8 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "ZephiumSignInHandler"]
-    #[ivars = HandlerIvars]
+    // Boxed: Objective-C keeps nothing aligned as widely as a profile's id.
+    #[ivars = Box<HandlerIvars>]
     struct Handler;
 
     unsafe impl NSObjectProtocol for Handler {}
@@ -191,13 +192,13 @@ impl SignInForms {
         let world = unsafe { WKContentWorld::worldWithName(&NSString::from_str(WORLD), mtm) };
         // SAFETY: main-thread WebKit calls on a live view.
         let controller = unsafe { page.configuration().userContentController() };
-        let handler = Handler::alloc(mtm).set_ivars(HandlerIvars {
+        let handler = Handler::alloc(mtm).set_ivars(Box::new(HandlerIvars {
             first: RefCell::default(),
             page: Weak::from(page),
             world: world.clone(),
             profile,
             on_message: Box::new(on_message),
-        });
+        }));
         // SAFETY: a freshly allocated instance with initialized ivars.
         let handler: Retained<Handler> = unsafe { msg_send![super(handler), init] };
         objc2::exception::catch(AssertUnwindSafe(|| unsafe {
@@ -302,6 +303,13 @@ impl Drop for SignInForms {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_takes_the_handler() {
+        use objc2::ClassType as _;
+        assert_eq!(Handler::class().name(), c"ZephiumSignInHandler");
+    }
+
     #[test]
     fn a_first_step_belongs_to_one_site_for_one_minute() {
         let site = SignInSite::parse("https://shop.example").unwrap();
