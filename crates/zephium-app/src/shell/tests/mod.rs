@@ -1948,6 +1948,20 @@ impl Store for FakeStore {
             .collect()
     }
 
+    fn history_page_checked(
+        &self,
+        profile: ProfileId,
+        query: &str,
+        since: Option<i64>,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<
+        Vec<zephium_core::ports::store::HistoryVisit>,
+        zephium_core::ports::store::HistoryPageError,
+    > {
+        Ok(self.history_page(profile, query, since, before, limit))
+    }
+
     fn forget_history_urls(&self, _profile: ProfileId, urls: &[String]) -> u32 {
         let mut visits = self.recorded_visits.lock().unwrap();
         let before = visits.len();

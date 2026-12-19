@@ -1060,18 +1060,28 @@ fn run_with(
                         .as_deref()
                         .and_then(|cursor| cursor.parse::<i64>().ok());
                     let since = range.window_seconds().map(|window| now_secs() - window);
-                    let visits =
-                        store.history_page(profile, &query, since, before, u32::from(limit));
-                    // A full page implies there may be more; a short one is the end.
-                    let next = (visits.len() == usize::from(limit))
-                        .then(|| visits.last().map(|visit| visit.id))
-                        .flatten();
-                    StoreReadResult::HistorySurface {
-                        token,
+                    match store.history_page_checked(
                         profile,
-                        visits,
-                        next,
-                        removed: None,
+                        &query,
+                        since,
+                        before,
+                        u32::from(limit),
+                    ) {
+                        Ok(visits) => {
+                            // A full page implies there may be more; a short one is the end.
+                            let next = (visits.len() == usize::from(limit))
+                                .then(|| visits.last().map(|visit| visit.id))
+                                .flatten();
+                            StoreReadResult::HistorySurface {
+                                token,
+                                profile,
+                                visits,
+                                next,
+                                removed: None,
+                            }
+                        }
+                        // An unreadable page is not the end of the list.
+                        Err(_) => StoreReadResult::HistorySurfaceFailed { token, profile },
                     }
                 }
                 zephium_ipc::HistoryCall::Forget { urls } => {
@@ -1454,6 +1464,33 @@ mod tests {
         });
         assert!(
             matches!(result, Some(StoreReadResult::HistorySurfaceFailed { token: 42, profile: owner }) if owner == profile)
+        );
+    }
+
+    #[test]
+    fn a_failed_checked_history_page_delivers_failure_instead_of_an_empty_end() {
+        let store: SharedStore = Arc::new(zephium_store::SqliteStore::in_memory().unwrap());
+        let profile = ProfileId::from(777); // No authoritative profile exists.
+        let queue = StoreReadQueue::new();
+        assert!(queue.request_history_call(
+            44,
+            profile,
+            zephium_ipc::HistoryCall::Page {
+                query: String::new(),
+                range: zephium_ipc::HistoryRange::Everything,
+                before: None,
+                limit: 10,
+            }
+        ));
+        let mut result = None;
+        let stop = queue.clone();
+        run_with(store, queue, |reply| {
+            result = Some(reply);
+            stop.stop();
+            false
+        });
+        assert!(
+            matches!(result, Some(StoreReadResult::HistorySurfaceFailed { token: 44, profile: owner }) if owner == profile)
         );
     }
 
