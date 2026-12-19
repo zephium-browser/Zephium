@@ -72,6 +72,16 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
         })?;
         Ok(rx)
     }
+    /// For a background worker that must go through this owner's serial queue.
+    pub(crate) fn submitter(&self) -> impl Fn(A) -> Result<u64> + Send + Sync + use<A, T> {
+        let send = self.send.clone();
+        move |ask| {
+            let (done, result) = oneshot::channel();
+            send.blocking_send((ask, done)).map_err(|_| CLOSED)?;
+            result.blocking_recv().map_err(|_| CLOSED)?
+        }
+    }
+
     /// Coalesce edge-triggered native notifications behind an in-flight read.
     pub(crate) fn notifications(
         &self,

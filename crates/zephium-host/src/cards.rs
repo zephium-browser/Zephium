@@ -44,7 +44,7 @@ impl SessionMarker {
 }
 
 pub struct Profile {
-    pub migration: Option<crate::migration::Migration>,
+    pub migration: crate::migration::MigrationOwner,
     pub extensions: crate::extensions::ExtensionOwner,
     pub credentials: crate::credentials::CredentialOwner,
     pub profiles: crate::profiles::ProfileOwner,
@@ -302,7 +302,6 @@ impl Profile {
     /// profile opens, so the window never waits for it and this process only
     /// reads the result.
     pub async fn prepare_for_shell(dir: ProfileDirectory) -> Result<Self> {
-        let (dir, migration) = crate::migration::installed(dir).await?;
         // Cache presence is a hint only. The normal worker still validates
         // the entire record and falls back to authenticated sources.
         let seed = if dir
@@ -326,7 +325,6 @@ impl Profile {
             Some(cmd.spawn()?)
         };
         let mut profile = Self::prepare(dir).await?;
-        profile.migration = migration;
         profile.seed = seed;
         profile.helper = true;
         Ok(profile)
@@ -429,7 +427,7 @@ impl Profile {
         let blocker = Arc::new(OnceLock::new());
         let (grant, permissions) = tokio::sync::watch::channel(Some(permissions));
         Ok(Self {
-            migration: None,
+            migration: crate::migration::installed(&dir, store.clone(), &profiles, &settings),
             retirement,
             extensions: crate::extensions::new(
                 &dir.path,
@@ -496,6 +494,9 @@ impl Profile {
             .await
     }
     async fn close_until(self, deadline: Instant) -> bool {
+        let migration = tokio::time::timeout_at(deadline.into(), self.migration.drain())
+            .await
+            .unwrap_or(false);
         let drained = if let Some(history) = Arc::into_inner(self.history) {
             tokio::time::timeout_at(deadline.into(), history.drain())
                 .await
@@ -534,7 +535,11 @@ impl Profile {
         })
         .await
         .unwrap_or(false);
-        drained && product && stopped
+        migration && drained && product && stopped
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_store(&self) -> Arc<SqliteStore> {
+        self.store.clone()
     }
     pub fn id(&self) -> ProfileId {
         self.partition.profile()
@@ -568,6 +573,7 @@ impl CardHost {
         dispatch: MainThreadDispatch,
         advisories: RuntimeSecurityAdvisories,
     ) -> Result<(Self, CardPages, async_channel::Receiver<Event>)> {
+        profile.migration.notice();
         let (tx, rx) = async_channel::bounded(1024);
         let sink = tx.clone();
         let hidden = HiddenReads::default();

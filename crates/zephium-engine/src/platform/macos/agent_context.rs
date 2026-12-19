@@ -66,25 +66,8 @@ fn invoke_owned_unit_callback(callback: &dyn Fn(), callback_panicked: &dyn Fn())
     }
 }
 
-fn suppress_referrer(
-    prefs: &objc2_web_kit::WKWebpagePreferences,
-) -> Result<(), AgentOwnedViewConstructionError> {
-    use objc2::{msg_send, sel};
-    use objc2_foundation::{NSObjectProtocol, NSString};
-    let empty = NSString::from_str("");
-    // SAFETY: both checked selectors are WKWebpagePreferences setters taking NSString *.
-    // The older SPI implements the same all-requests override on pre-27 WebKit.
-    unsafe {
-        if prefs.respondsToSelector(sel!(setOverrideReferrer:)) {
-            let _: () = msg_send![prefs, setOverrideReferrer: &*empty];
-        } else if prefs.respondsToSelector(sel!(_setOverrideReferrerForAllRequests:)) {
-            let _: () = msg_send![prefs, _setOverrideReferrerForAllRequests: &*empty];
-        } else {
-            return Err(AgentOwnedViewConstructionError::Native);
-        }
-    }
-    Ok(())
-}
+#[path = "referrer.rs"]
+mod referrer;
 
 fn new_owned_agent_configuration(
     profile: ProfileId,
@@ -840,11 +823,8 @@ where
     let credential_callback_panicked = on_callback_panic.clone();
     let unreachable_callback_panicked = on_callback_panic.clone();
     let configuration = new_owned_agent_configuration(profile, storage_class, ephemeral_store)?;
-    if no_referrer {
-        // SAFETY: this new configuration belongs only to the owned view on the main thread.
-        let preferences = unsafe { configuration.defaultWebpagePreferences() };
-        suppress_referrer(&preferences)?;
-    }
+    let configuration = referrer::configure(configuration, no_referrer)
+        .ok_or(AgentOwnedViewConstructionError::Native)?;
     let semantic = AgentSemanticRuntimeRegistration::install(
         &configuration,
         invariant_failure_callback.clone(),
@@ -1622,22 +1602,5 @@ mod tests {
         assert!(gate.settle_recovery(operation, false));
         assert!(gate.matches_for_audit(None, true));
         assert!(!gate.allows("https://example.test/recover"));
-    }
-}
-
-#[cfg(test)]
-mod public_request_preferences_tests {
-    #[test]
-    fn installed_webkit_supports_the_anonymous_referrer_override() {
-        use objc2::{sel, ClassType};
-        let preferences = objc2_web_kit::WKWebpagePreferences::class();
-        assert!(
-            preferences
-                .instance_method(sel!(setOverrideReferrer:))
-                .is_some()
-                || preferences
-                    .instance_method(sel!(_setOverrideReferrerForAllRequests:))
-                    .is_some()
-        );
     }
 }

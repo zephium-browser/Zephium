@@ -81,6 +81,7 @@ impl Settings {
     }
 }
 pub enum SettingChange {
+    Refresh,
     Set(Preference, PreferenceValue),
     Bind {
         command: String,
@@ -90,6 +91,22 @@ pub enum SettingChange {
 }
 pub type SettingsOwner = Owner<SettingChange, Settings>;
 const WRITE: &str = "Couldn’t save settings. Try again.";
+fn read_values(store: &SqliteStore) -> Result<BTreeMap<Preference, PreferenceValue>> {
+    let mut values = BTreeMap::new();
+    for spec in SETTINGS {
+        match store.app_setting_readback(spec.name) {
+            AppSettingReadback::Value(text) => {
+                if let Some(value) = spec.key.decode(&text) {
+                    values.insert(spec.key, value);
+                }
+            }
+            AppSettingReadback::Unavailable => return Err("Couldn’t read settings."),
+            AppSettingReadback::Missing => {}
+        }
+    }
+    Ok(values)
+}
+
 pub(crate) fn load(
     store: Arc<SqliteStore>,
     engine: Arc<OnceLock<Weak<WebviewEngine>>>,
@@ -103,18 +120,7 @@ pub(crate) fn load(
         return Err(WRITE);
     }
     let keys = Arc::new(Keymap::load(&store));
-    let mut values = BTreeMap::new();
-    for spec in SETTINGS {
-        match store.app_setting_readback(spec.name) {
-            AppSettingReadback::Value(text) => {
-                if let Some(value) = spec.key.decode(&text) {
-                    values.insert(spec.key, value);
-                }
-            }
-            AppSettingReadback::Unavailable => return Err("Couldn’t read settings."),
-            AppSettingReadback::Missing => {}
-        }
-    }
+    let values = read_values(&store)?;
     let initial = Settings {
         values,
         keymap: keymap_entries(&keys, || true).into(),
@@ -125,6 +131,11 @@ pub(crate) fn load(
             let mut values = old.values.clone();
             let mut proxy = false;
             match change {
+                SettingChange::Refresh => {
+                    values = read_values(&store)?;
+                    map.reload(&store);
+                    proxy = true;
+                }
                 SettingChange::Set(key, value) => {
                     let text = key
                         .encode(&value)
