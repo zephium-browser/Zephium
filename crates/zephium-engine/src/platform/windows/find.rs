@@ -40,6 +40,14 @@ impl Drop for FindSession {
     }
 }
 
+/// WebView2 reports one-based positions. Count and index events arrive
+/// separately, so a stale index can briefly fall outside the current count.
+fn active_position(active: i32, matches: u32) -> Option<u32> {
+    u32::try_from(active)
+        .ok()
+        .filter(|index| (1..=matches).contains(index))
+}
+
 fn state(find: &ICoreWebView2Find) -> (u32, Option<u32>) {
     let mut matches = 0i32;
     let mut active = -1i32;
@@ -48,10 +56,7 @@ fn state(find: &ICoreWebView2Find) -> (u32, Option<u32>) {
         let _ = find.ActiveMatchIndex(&mut active);
     }
     let matches = u32::try_from(matches).unwrap_or(0);
-    let active = u32::try_from(active)
-        .ok()
-        .map(|index| index.saturating_add(1));
-    (matches, active.filter(|_| matches > 0))
+    (matches, active_position(active, matches))
 }
 
 fn open(core: &ICoreWebView2, report: FindReport) -> windows_core::Result<FindSession> {
@@ -161,4 +166,19 @@ pub(crate) fn find(
         active.query.borrow_mut().clear();
     }
     stepped.is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::active_position;
+
+    #[test]
+    fn the_active_match_keeps_webview2s_one_based_index() {
+        assert_eq!(active_position(1, 4), Some(1));
+        assert_eq!(active_position(4, 4), Some(4));
+        assert_eq!(active_position(-1, 4), None);
+        assert_eq!(active_position(0, 4), None);
+        assert_eq!(active_position(5, 4), None);
+        assert_eq!(active_position(1, 0), None);
+    }
 }
