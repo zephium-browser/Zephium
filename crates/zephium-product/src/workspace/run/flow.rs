@@ -207,7 +207,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 if let Some(t) = self.turn.as_mut() {
                     t.next_text = Some(Instant::now() + Duration::from_millis(32));
                 }
-                self.events.push(Event::Text(text));
+                // Do not preview a web draft that the second reading can
+                // contradict. Local prose streams only up to the first
+                // formatting boundary, so no partial link can appear.
+                if self.pages() == 0
+                    && let Some(prefix) = speech::preview(&text)
+                {
+                    self.events.push(Event::Text(prefix.to_owned()));
+                }
                 Ok(())
             }
             Next::Call(call) => self.call(*call).await,
@@ -573,7 +580,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Err(Error::Invalid);
         }
         let host = parsed.host_str().ok_or(Error::Invalid)?;
-        let title = truncate(&found.title, MAX_CONTEXT_TAB_TITLE_BYTES).0;
+        let title = truncate(
+            &zephium_search::page_title(&found.title),
+            MAX_CONTEXT_TAB_TITLE_BYTES,
+        )
+        .0;
         let title = if safe(&title, MAX_CONTEXT_TAB_TITLE_BYTES) {
             title
         } else {
@@ -689,7 +700,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             && self.began.elapsed().as_secs() < 180
         {
             Some(model::review::Review {
-                client: model::writer(model),
+                prepare: !last && pages >= 6,
                 shopping: self.state.guides.iter().any(|g| g == "Shop"),
                 trip: self.state.guides.iter().any(|g| g == "Trip"),
                 question: self.state.words(),
@@ -712,7 +723,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             pages,
             self.host.reads_results(),
             self.state.chat.unnamed,
-            last || (review.is_some() && pages >= 6),
+            last || review.as_ref().is_some_and(|r| r.prepare),
         );
         let host = self.host.clone();
         if pages > 0
@@ -745,6 +756,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };
+        if turn.model.preparing {
+            if call.name == "prepare_answer" {
+                self.observations(&call.arguments, true).await?;
+            }
+            self.turn = Some(turn);
+            return Ok(());
+        }
         turn.received += 1;
         let mut reply = Reply {
             id: call.id.clone(),
@@ -951,7 +969,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         };
         let partial = turn.model.text.borrow().clone();
-        if !partial.is_empty() {
+        if !partial.is_empty() && self.pages() == 0 {
             self.events.push(Event::Text(String::new()));
         }
         let ended = match ended {

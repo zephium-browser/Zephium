@@ -74,17 +74,21 @@ fn measure(value: &Value, sources: &[Source], question: &str) -> Option<Point> {
     let label = value["label"].as_str().filter(|v| safe(v, 64))?;
     // A longer description may include a make or a measure which
     // isn't in the name. Keep the longest shared, whole-word name.
-    let text = as_written(page, label).or_else(|| {
-        let words = label.split_whitespace().collect::<Vec<_>>();
-        (1..=words.len())
-            .rev()
-            .flat_map(|n| words.windows(n))
-            .map(|w| w.join(" "))
-            .find_map(|s| {
-                (s.len() >= 3 && s.chars().any(char::is_alphabetic) && contains_value(question, &s))
+    let text = as_written(page, label)
+        .or_else(|| contains_value(page, label).then(|| label.to_owned()))
+        .or_else(|| {
+            let words = label.split_whitespace().collect::<Vec<_>>();
+            (1..=words.len())
+                .rev()
+                .flat_map(|n| words.windows(n))
+                .map(|w| w.join(" "))
+                .find_map(|s| {
+                    (s.len() >= 3
+                        && s.chars().any(char::is_alphabetic)
+                        && contains_value(question, &s))
                     .then(|| as_written(page, &s))?
-            })
-    })?;
+                })
+        })?;
     Some(Point {
         label: Fact { source, text },
         value: vec![op],
@@ -95,8 +99,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     fn free_id(&self) -> Option<u16> {
         (1..=99).find(|n| !self.answer().blocks().iter().any(|b| b.id == *n))
     }
-    async fn part(&mut self, part: Part) -> Result<Option<u16>> {
-        let Some(id) = self.free_id() else {
+    async fn part(&mut self, part: Part, replace: Option<u16>) -> Result<Option<u16>> {
+        let Some(id) = replace.or_else(|| self.free_id()) else {
             return Ok(None);
         };
         if self.answer().blocks().iter().any(|b| b.part == part) {
@@ -137,18 +141,40 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 _ => continue,
             };
             let mut receipt = json!({"name":name,"price":price,"source":source});
-            if self.answer().blocks().iter().any(|b| match &b.part {
-                Part::Product {
-                    name: n, source: s, ..
-                }
-                | Part::Stay {
-                    name: n, source: s, ..
-                } => source == s && (contains_value(name, n) || contains_value(n, name)),
-                _ => false,
-            }) {
-                continue;
-            }
-            if let Some(id) = self.part(part).await? {
+            // An offer may fill in a price on a previously shown model.
+            // Replace the entire listing, including its source, atomically.
+            let prior = self.answer().blocks().iter().find_map(|b| {
+                let (old, from, amount) = match &b.part {
+                    Part::Product {
+                        name,
+                        source,
+                        price,
+                        ..
+                    } if !stay => (name, source, price),
+                    Part::Stay {
+                        name,
+                        source,
+                        price,
+                        ..
+                    } if stay => (name, source, price),
+                    _ => return None,
+                };
+                let same =
+                    source == from && (contains_value(name, old) || contains_value(old, name));
+                let same_model = !stay
+                    && name.eq_ignore_ascii_case(old)
+                    && (amount.is_none() || price.is_none());
+                (same || same_model).then_some((
+                    b.id,
+                    amount.is_none() && price.is_some() && name.eq_ignore_ascii_case(old),
+                ))
+            });
+            let replace = match prior {
+                Some((_, false)) => continue,
+                Some((id, true)) => Some(id),
+                None => None,
+            };
+            if let Some(id) = self.part(part, replace).await? {
                 receipt["shown"] = json!(id);
                 shown.push(receipt);
             }
@@ -156,40 +182,84 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(shown)
     }
 
+    pub(super) async fn observations(&mut self, v: &Value, early: bool) -> Result<()> {
+        let shopping = self.state.guides.iter().any(|g| g == "Shop");
+        if !v["costs"].is_object()
+            && !v["chart"].is_object()
+            && (shopping || (!early && v["choosing"] == true))
+        {
+            self.listings(&v["products"], false).await?;
+        }
+        self.listings(&v["stays"], true).await?;
+        if !v["costs"].is_object()
+            && let Some(unit) = v["chart"]["unit"].as_str()
+            && !self
+                .answer()
+                .blocks()
+                .iter()
+                .any(|b| matches!(b.part, Part::Chart { .. }))
+            && let Some(points) = v["chart"]["points"].as_array().and_then(|array| {
+                if !(2..=16).contains(&array.len()) {
+                    return None;
+                }
+                array
+                    .iter()
+                    .map(|p| measure(p, &self.state.sources, &self.state.request.words))
+                    .collect::<Option<Vec<_>>>()
+            })
+        {
+            self.part(
+                Part::Chart {
+                    title: v["chart"]["title"]
+                        .as_str()
+                        .filter(|t| safe(t, 80))
+                        .map(|t| speech::inline(t, &self.state.sources))
+                        .unwrap_or_default(),
+                    unit: speech::inline(unit, &self.state.sources),
+                    points,
+                },
+                None,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn checked(&mut self, v: &Value) -> Result<bool> {
         let Some(decision) = v["decision"].as_str().filter(|s| safe(s, 2048)) else {
             return Ok(false);
         };
         let detail = v["detail"].as_str().filter(|s| safe(s, 8192)).unwrap_or("");
-        if speech::citations(decision, &self.state.sources, &self.state.request.words)
-            .1
-            .is_empty()
-            && speech::citations(detail, &self.state.sources, &self.state.request.words)
+        if ![decision, detail].iter().any(|text| {
+            let plain = speech::inline(text, &self.state.sources);
+            !speech::citations(&plain, &self.state.sources, &self.state.request.words)
                 .1
                 .is_empty()
-        {
+        }) {
             return Ok(false);
         }
         self.speak(decision).await?;
-        self.listings(&v["products"], false).await?;
-        self.listings(&v["stays"], true).await?;
+        self.observations(v, false).await?;
         if let Some(days) = v["days"].as_array() {
             let items = days
                 .iter()
                 .take(14)
                 .filter_map(|day| {
                     let raw = day["text"].as_str().filter(|v| safe(v, 512))?;
-                    let source = Citation::try_from(day["source"].as_u64()?).ok()?;
-                    if source != 0 {
-                        self.source(source).ok()?.page.as_ref()?;
-                    }
-                    let (mut text, ids) =
-                        speech::citations(raw, &self.state.sources, &self.state.request.words);
-                    if ids.iter().any(|id| *id != source) {
-                        return None;
-                    }
+                    let (mut text, ids) = speech::citations(
+                        &speech::inline(raw, &self.state.sources),
+                        &self.state.sources,
+                        &self.state.request.words,
+                    );
+                    // A suggested day can cite more than one place. Keep
+                    // each verified reference and bind the first to the row.
+                    let source = match ids.first() {
+                        Some(&id) => id,
+                        None => Citation::try_from(day["source"].as_u64()?).ok()?,
+                    };
                     if source != 0 && ids.is_empty() {
                         let page = self.source(source).ok()?;
+                        page.page.as_ref()?;
                         if answer::unsourced_amount(&text, [page], &self.state.request.words)
                             .is_some()
                         {
@@ -219,27 +289,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let outputs = answer.render(&self.state.sources, &self.state.request.words)?;
                 self.show_answer(answer, outputs, id).await?;
             }
-        }
-        if let Some(unit) = v["chart"]["unit"].as_str()
-            && !self
-                .answer()
-                .blocks()
-                .iter()
-                .any(|b| matches!(b.part, Part::Chart { .. }))
-            && let Some(points) = v["chart"]["points"].as_array().and_then(|array| {
-                array
-                    .iter()
-                    .take(16)
-                    .map(|p| measure(p, &self.state.sources, &self.state.request.words))
-                    .collect::<Option<Vec<_>>>()
-            })
-        {
-            self.part(Part::Chart {
-                title: String::new(),
-                unit: unit.into(),
-                points,
-            })
-            .await?;
         }
         if v["costs"].is_object() {
             self.costs(&v["costs"]).await?;

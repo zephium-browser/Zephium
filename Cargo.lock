@@ -10389,6 +10389,7 @@ dependencies = [
  "futures-util",
  "jiff 0.2.39",
  "libc",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "sys-locale",

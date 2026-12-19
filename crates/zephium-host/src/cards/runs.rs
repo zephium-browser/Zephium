@@ -348,7 +348,7 @@ impl Runs {
             return Err(Error::Invalid);
         }
         self.current()?;
-        let web = pages::Web::by(self.search.routes.clone());
+        let web = pages::Web::by(self.search.routes.clone(), Default::default());
         let bytes = tokio::time::timeout(Duration::from_secs(8), web.picture(address))
             .await
             .map_err(|_| Error::Unavailable)??;

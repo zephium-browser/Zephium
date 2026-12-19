@@ -26,18 +26,18 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
             strict: false,
         });
     };
-    add("calculation","Compute an exact sum, split, tip or cost. Use an arithmetic expression, never a precomputed total.",json!({"label":string,"formula":formula,"unit":string}),"label formula unit");
+    add("calculation","Calculate from this question or an earlier answer. Include the output unit and a short label when known. Use the original figures in an expression such as (80 + 80 * 15%) / 4.",json!({"label":string,"formula":formula,"unit":string}),"formula");
     add(
         "time",
-        "Convert local YYYY-MM-DDTHH:MM between IANA time zones.",
-        json!({"at":string,"from":string,"to":string,"source":source}),
-        "at from to source",
+        "Convert local YYYY-MM-DDTHH:MM between IANA time zones. For a follow-up use ONE call with the original at and shift_minutes. Show only the new instant.",
+        json!({"at":string,"from":string,"to":string,"source":source,"shift_minutes":{"type":"integer","description":"Elapsed minutes after the original time, negative for earlier"}}),
+        "at from to",
     );
     add(
         "conversion",
-        "Convert mi km m cm ft in kg lb g oz C F K L or US gal.",
+        "Convert a signed number. Use mi km m cm ft in kg lb g oz C F K L or US gal. Omit source for the person’s own input.",
         json!({"value":number,"from":string,"to":string,"source":source}),
-        "value from to source",
+        "value from to",
     );
     add(
         "message_draft",
@@ -154,4 +154,17 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
         "fields options",
     );
     tools
+}
+
+// Apply elapsed time in the origin zone before making the stored clock.
+// A skipped or repeated wall time cannot identify an instant by itself.
+pub(super) fn shifted(args: &Value, minutes: &Value) -> Option<String> {
+    let at = args["at"].as_str()?.parse::<jiff::civil::DateTime>().ok()?;
+    let zone = jiff::tz::TimeZone::get(args["from"].as_str()?).ok()?;
+    let origin = zone.to_ambiguous_zoned(at).unambiguous().ok()?;
+    let seconds = minutes.as_i64()?.checked_mul(60)?;
+    let next = origin
+        .checked_add(jiff::SignedDuration::from_secs(seconds))
+        .ok()?;
+    Some(next.datetime().to_string())
 }

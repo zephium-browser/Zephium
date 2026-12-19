@@ -44,3 +44,6 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Plain title for pages read through any transport.
+pub use zephium_public_fetch::page_title;

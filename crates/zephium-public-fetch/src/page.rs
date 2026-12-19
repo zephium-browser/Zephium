@@ -133,7 +133,7 @@ pub fn from_html(base: &Url, html: &str) -> PageWords {
     let title = meta(&["og:title"])
         .or_else(|| Some(line(&doc.select("title").first().text())).filter(|t| !t.is_empty()))
         .or_else(|| Some(line(&doc.select("h1").first().text())).filter(|t| !t.is_empty()))
-        .map(|t| untagged(&t))
+        .map(|t| page_title(&t))
         .unwrap_or_default();
     let mut page = PageWords {
         title,
@@ -202,7 +202,7 @@ pub fn from_markdown(text: &str) -> PageWords {
             continue;
         }
         if heading && title.is_empty() {
-            title = line(&words);
+            title = page_title(&words);
         }
         walk.push(&words, heading);
     }
@@ -253,7 +253,7 @@ fn marks_off(mut rest: &str) -> String {
 }
 
 /// Some sites write their markup into the title as words.
-fn untagged(title: &str) -> String {
+pub fn page_title(title: &str) -> String {
     let mut out = String::new();
     let mut rest = title;
     while let Some(at) = rest.find('<') {
@@ -537,6 +537,10 @@ mod tests {
         let of = |title: &str| from_html(&base, &format!("<title>{title}</title>")).title;
         assert_eq!(
             of("&lt;span class=\"x\"&gt;Prices&lt;/span&gt; today"),
+            "Prices today"
+        );
+        assert_eq!(
+            from_markdown("# <span class='x'>Prices</span> today").title,
             "Prices today"
         );
         assert_eq!(of("Under &lt; 450 &gt; and more"), "Under < 450 > and more");

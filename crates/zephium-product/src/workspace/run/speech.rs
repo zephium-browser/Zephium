@@ -1,4 +1,5 @@
 use super::*;
+use pulldown_cmark::{Event as Mark, Options, Parser, Tag, TagEnd};
 
 pub(super) fn citations(words: &str, sources: &[Source], request: &str) -> (String, Vec<Citation>) {
     let mut ids = vec![];
@@ -37,68 +38,211 @@ pub(super) fn citations(words: &str, sources: &[Source], request: &str) -> (Stri
     (out.trim().to_owned(), ids)
 }
 
-fn bullet(line: &str) -> Option<&str> {
-    line.strip_prefix("- ")
-        .or_else(|| line.strip_prefix("* "))
-        .or_else(|| line.strip_prefix("• "))
-        .or_else(|| {
-            let (n, s) = line.split_once(". ")?;
-            n.parse::<u16>().ok().map(|_| s)
+/// An address in prose is not a new navigation target. Only point back
+/// to an actual page from this answer, never to a search snippet.
+fn reference(url: &str, sources: &[Source]) -> Option<usize> {
+    let url = url::Url::parse(url).ok()?;
+    sources
+        .iter()
+        .position(|s| {
+            s.page.as_ref().is_some_and(|(address, _)| {
+                url::Url::parse(address).is_ok_and(|read| {
+                    read.origin() == url.origin()
+                        && crate::workspace::evidence::same_page(&read, &url)
+                })
+            })
         })
+        .map(|i| i + 1)
 }
 
-fn structured(lines: &[&str], sources: &[Source], request: &str) -> Option<Part> {
-    if lines.len() < 2 || lines.len() > 64 {
-        return None;
+fn bare(words: &str, sources: &[Source]) -> String {
+    let mut out = String::new();
+    for word in words.split_inclusive(char::is_whitespace) {
+        let Some(at) = word.to_ascii_lowercase().find("http").filter(|i| {
+            word[*i..].get(..7).is_some_and(|s| {
+                s.eq_ignore_ascii_case("http://") || s.eq_ignore_ascii_case("https:/")
+            })
+        }) else {
+            out.push_str(word);
+            continue;
+        };
+        out.push_str(&word[..at]);
+        let address =
+            word[at..].trim_end_matches(|c: char| c.is_whitespace() || ".,;:)]>".contains(c));
+        if let Some(id) = reference(address, sources) {
+            out.push_str(&format!("[{id}]"))
+        }
+        out.push_str(&word[at + address.len()..]);
     }
-    if bullet(lines[0]).is_some() {
-        let mut items = vec![];
-        for line in lines {
-            let (text, ids) = citations(bullet(line)?, sources, request);
-            if !safe(&text, 2048) || ids.len() > 1 {
-                return None;
+    out
+}
+
+fn split(text: &str, limit: usize) -> Vec<String> {
+    let mut rest = text.trim();
+    let mut parts = vec![];
+    while rest.len() > limit {
+        let prefix = &rest[..rest.floor_char_boundary(limit)];
+        let at = prefix
+            .rfind(char::is_whitespace)
+            .filter(|n| *n > 0)
+            .unwrap_or(prefix.len());
+        parts.push(rest[..at].to_owned());
+        rest = rest[at..].trim_start();
+    }
+    if !rest.is_empty() {
+        parts.push(rest.to_owned())
+    }
+    parts
+}
+
+#[derive(Default)]
+struct Writing {
+    parts: Vec<Part>,
+    title: String,
+    text: String,
+    items: Vec<Fact>,
+    cells: Vec<String>,
+    columns: Vec<String>,
+    rows: Vec<Vec<Cell>>,
+}
+
+impl Writing {
+    fn paragraph(&mut self, sources: &[Source], request: &str, item: bool) {
+        let line = bare(&std::mem::take(&mut self.text), sources);
+        for words in split(&line, if item { 2048 } else { 4096 }) {
+            let (text, ids) = citations(&words, sources, request);
+            if text.is_empty() {
+                continue;
             }
-            items.push(Fact {
-                text,
-                source: ids.first().copied().unwrap_or(0),
-            });
+            if item {
+                self.items.push(Fact {
+                    text,
+                    source: ids.first().copied().unwrap_or(0),
+                });
+            } else {
+                self.parts.push(Part::Text {
+                    title: std::mem::take(&mut self.title),
+                    text,
+                    sources: ids,
+                    cases: vec![],
+                    values: vec![],
+                });
+            }
         }
-        return Some(Part::Plan {
-            title: String::new(),
-            days: false,
-            tasks: false,
-            items,
-        });
     }
-    let cells = |line: &str| {
-        line.trim_matches('|')
-            .split('|')
-            .map(|s| s.trim().to_owned())
-            .collect::<Vec<_>>()
-    };
-    let columns = cells(lines[0]);
-    if lines.len() < 3
-        || !(2..=12).contains(&columns.len())
-        || !lines[1].contains('-')
-        || !lines[1].chars().all(|c| " |:-".contains(c))
-    {
-        return None;
-    }
-    let mut rows = vec![];
-    for line in &lines[2..] {
-        let row = cells(line);
-        if row.len() != columns.len() || row.iter().any(|s| !safe(s, 64)) {
-            return None;
+
+    fn table_row(&mut self) {
+        // Stored cells are short. Continue a long row on the next line
+        // without dropping the rest of the comparison or clipping a word.
+        let cells = self
+            .cells
+            .drain(..)
+            .map(|c| split(&c, 64))
+            .collect::<Vec<_>>();
+        let count = cells.iter().map(Vec::len).max().unwrap_or_default();
+        for n in 0..count {
+            self.rows.push(
+                cells
+                    .iter()
+                    .map(|c| Cell::Label(c.get(n).cloned().unwrap_or_else(|| "—".into())))
+                    .collect(),
+            );
         }
-        rows.push(row.into_iter().map(Cell::Label).collect());
     }
-    Some(Part::Table {
-        title: String::new(),
-        rows,
-        columns,
-        units: vec![],
-        pick: None,
-    })
+}
+
+/// Both checked speech and the fallback draft follow the same path.
+/// The parser supplies structure only. HTML and image loads have no authority.
+fn parts(words: &str, sources: &[Source], request: &str) -> Vec<Part> {
+    let mut w = Writing::default();
+    let mut list = 0usize;
+    for event in writing(words, sources) {
+        match event {
+            Mark::Text(t) => w.text.push_str(&t),
+            Mark::Start(Tag::List(_)) => {
+                if list > 0 {
+                    w.paragraph(sources, request, true);
+                }
+                list += 1;
+            }
+            Mark::End(TagEnd::Item) => w.paragraph(sources, request, true),
+            Mark::End(TagEnd::List(_)) => {
+                list = list.saturating_sub(1);
+                if list == 0 {
+                    for items in w.items.chunks(64) {
+                        w.parts.push(Part::Plan {
+                            title: std::mem::take(&mut w.title),
+                            days: false,
+                            tasks: false,
+                            items: items.to_vec(),
+                        })
+                    }
+                    w.items.clear();
+                }
+            }
+            Mark::End(TagEnd::Heading(_)) => {
+                if !w.title.is_empty() || w.text.len() > 80 {
+                    w.paragraph(sources, request, false);
+                } else {
+                    let heading = bare(&std::mem::take(&mut w.text), sources);
+                    w.title = citations(&heading, sources, request).0;
+                }
+            }
+            Mark::End(TagEnd::Paragraph | TagEnd::CodeBlock) => {
+                w.paragraph(sources, request, list > 0)
+            }
+            Mark::End(TagEnd::TableCell) => {
+                let text = bare(&std::mem::take(&mut w.text), sources);
+                w.cells.push(citations(&text, sources, request).0);
+            }
+            Mark::End(TagEnd::TableHead) => w.columns = std::mem::take(&mut w.cells),
+            Mark::End(TagEnd::TableRow) => w.table_row(),
+            Mark::End(TagEnd::Table) => {
+                if w.columns.len() <= 12
+                    && w.columns.iter().all(|c| c.len() <= 64)
+                    && !w.rows.is_empty()
+                {
+                    for rows in w.rows.chunks(64) {
+                        w.parts.push(Part::Table {
+                            title: std::mem::take(&mut w.title),
+                            columns: w.columns.clone(),
+                            rows: rows.to_vec(),
+                            units: vec![],
+                            pick: None,
+                        });
+                    }
+                } else {
+                    w.text = w.columns.join(" · ");
+                    w.paragraph(sources, request, false);
+                    for row in std::mem::take(&mut w.rows) {
+                        w.text = row
+                            .into_iter()
+                            .filter_map(|c| {
+                                if let Cell::Label(s) = c {
+                                    Some(s)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        w.paragraph(sources, request, false);
+                    }
+                }
+                w.rows.clear();
+                w.columns.clear();
+            }
+            _ => {}
+        }
+        if w.parts.len() >= 64 {
+            break;
+        }
+    }
+    if w.text.is_empty() {
+        w.text = std::mem::take(&mut w.title);
+    }
+    w.paragraph(sources, request, false);
+    w.parts
 }
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
@@ -106,78 +250,84 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if !safe(text, 32768) {
             return Ok(());
         }
-        let (clean, _) = citations(text, &self.state.sources, &self.state.request.words);
-        let mut lines = clean.lines().map(str::trim).peekable();
-        while let Some(line) = lines.next() {
-            if line.is_empty() {
+        for part in parts(text, &self.state.sources, &self.state.request.words) {
+            if self.answer().blocks().len() >= 64 {
+                break;
+            }
+            if self.answer().blocks().iter().any(|b| b.part == part) {
                 continue;
             }
-            let kind = |s: &str| (bullet(s).is_some(), s.starts_with('|'));
-            let mut group = vec![line];
-            while lines
-                .peek()
-                .is_some_and(|s| !s.is_empty() && kind(s) == kind(line))
-            {
-                if let Some(next) = lines.next() {
-                    group.push(next);
-                }
+            let id = (100..=u16::MAX)
+                .find(|n| !self.answer().blocks().iter().any(|b| b.id == *n))
+                .ok_or(Error::Capacity)?;
+            let mut answer = self.answer().clone();
+            answer.put(Block { id, part })?;
+            let values = match answer.render(&self.state.sources, &self.state.request.words) {
+                Ok(values) => values,
+                Err(Error::Invalid | Error::Capacity) if self.has_answer() => continue,
+                Err(e) => return Err(e),
+            };
+            if !self.written {
+                self.written = true;
+                self.log(Activity::Writing);
             }
-            let mut words = group.join("\n");
-            while !words.is_empty() {
-                if self.answer().blocks().len() >= 64 {
-                    return Ok(());
-                }
-                let id = (100..=u16::MAX)
-                    .find(|n| !self.answer().blocks().iter().any(|b| b.id == *n))
-                    .ok_or(Error::Capacity)?;
-                let end = words.floor_char_boundary(4096);
-                let (text, sources) = citations(
-                    &words[..end],
-                    &self.state.sources,
-                    &self.state.request.words,
-                );
-                if !text.is_empty() {
-                    let part = if end == words.len() {
-                        structured(&group, &self.state.sources, &self.state.request.words)
-                    } else {
-                        None
-                    };
-                    let plain = Part::Text {
-                        title: String::new(),
-                        text,
-                        sources,
-                        cases: vec![],
-                        values: vec![],
-                    };
-                    if self.answer().blocks().iter().any(|b| b.part == plain) {
-                        words.drain(..end);
-                        continue;
-                    }
-                    let prepare = |part| {
-                        let mut answer = self.answer().clone();
-                        answer.put(Block { id, part })?;
-                        let outputs =
-                            answer.render(&self.state.sources, &self.state.request.words)?;
-                        Ok((answer, outputs))
-                    };
-                    let (answer, values) = match part
-                        .map(&prepare)
-                        .unwrap_or(Err(Error::Invalid))
-                        .or_else(|_| prepare(plain))
-                    {
-                        Ok(shown) => shown,
-                        Err(Error::Invalid | Error::Capacity) if self.has_answer() => return Ok(()),
-                        Err(e) => return Err(e),
-                    };
-                    if !self.written {
-                        self.written = true;
-                        self.log(Activity::Writing);
-                    }
-                    self.show_answer(answer, values, id).await?;
-                }
-                words.drain(..end);
-            }
+            self.show_answer(answer, values, id).await?;
         }
         Ok(())
     }
+}
+
+pub(super) fn preview(text: &str) -> Option<&str> {
+    let end = text
+        .find([
+            '*', '_', '[', ']', '<', '>', '|', '#', '~', '@', '`', '\n', ':',
+        ])
+        .unwrap_or(text.len());
+    let prefix = &text[..end];
+    let stable = prefix.rsplit_once(char::is_whitespace)?.0.trim();
+    (!stable.is_empty()
+        && !stable.starts_with(['-', '+', '•'])
+        && !stable.starts_with(|c: char| c.is_ascii_digit()))
+    .then_some(stable)
+}
+
+fn writing<'a>(words: &'a str, sources: &'a [Source]) -> impl Iterator<Item = Mark<'a>> {
+    let mut link = None;
+    let mut autolink = false;
+    Parser::new_ext(
+        words,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
+    )
+    .filter_map(move |event| match event {
+        Mark::Start(Tag::Link {
+            dest_url,
+            link_type,
+            ..
+        }) => {
+            link = reference(&dest_url, sources);
+            autolink = matches!(link_type, pulldown_cmark::LinkType::Autolink);
+            None
+        }
+        Mark::End(TagEnd::Link) => {
+            autolink = false;
+            link.take().map(|id| Mark::Text(format!(" [{id}]").into()))
+        }
+        Mark::Text(t) | Mark::Code(t) => (!autolink).then_some(Mark::Text(t)),
+        Mark::SoftBreak | Mark::HardBreak => Some(Mark::Text(" ".into())),
+        other => Some(other),
+    })
+}
+
+pub(super) fn inline(words: &str, sources: &[Source]) -> String {
+    let mut text = String::new();
+    for e in writing(words, sources) {
+        match e {
+            Mark::Text(t) => text.push_str(&t),
+            Mark::End(
+                TagEnd::Paragraph | TagEnd::TableCell | TagEnd::Item | TagEnd::Heading(_),
+            ) => text.push(' '),
+            _ => {}
+        }
+    }
+    bare(text.trim(), sources)
 }

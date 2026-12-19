@@ -1020,7 +1020,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 return Ok(());
             }
         }
-        let left_out = match answer::prune(&mut block.part, &self.state.sources) {
+        let left_out = match answer::prune(
+            &mut block.part,
+            &self.state.sources,
+            &self.state.request.words,
+        ) {
             // A quote nobody wrote is left out; the rest of the answer stands.
             Err(Error::Invalid) if matches!(block.part, Part::Excerpt { .. }) => {
                 self.dropped = take_why();
