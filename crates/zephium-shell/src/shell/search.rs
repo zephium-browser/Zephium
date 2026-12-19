@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity, EventEmitter, RenderImage, SharedString, Subscription, Task};
 use zephium_canvas::model::search::Spot;
-use zephium_canvas::model::{Point, Rect};
+use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
 use zephium_host::product::CardId;
 use zephium_search::{Details, Error, Story, Subject, Topic};
@@ -112,6 +112,16 @@ pub struct Chosen {
 /// The person went to something that may be out of view.
 pub struct Reveal(pub Rect);
 
+/// A sheet `below` high lies over the lower edge, and this should stay in
+/// sight over it.
+pub struct Clear {
+    pub rect: Rect,
+    pub below: f32,
+}
+
+/// The sheet is gone, so the view goes back to where it was.
+pub struct Return(pub Camera);
+
 /// An earlier search was opened again and is the current one.
 pub struct Reopened(pub Option<CardId>);
 
@@ -120,6 +130,8 @@ pub struct Again(pub Search);
 
 impl EventEmitter<Chosen> for SearchLayer {}
 impl EventEmitter<Reveal> for SearchLayer {}
+impl EventEmitter<Clear> for SearchLayer {}
+impl EventEmitter<Return> for SearchLayer {}
 impl EventEmitter<Reopened> for SearchLayer {}
 impl EventEmitter<Again> for SearchLayer {}
 
@@ -144,6 +156,8 @@ struct Now {
     story: Story,
     /// The topics shown in full.
     unfolded: HashSet<Topic>,
+    /// Which column each topic was given when it was first there.
+    sides: HashMap<Topic, bool>,
     /// When each thing was first on the map.
     born: HashMap<u64, Instant>,
 }
@@ -196,8 +210,13 @@ pub struct SearchLayer {
     back: Opening,
     marked: Vec<u64>,
     comparing: bool,
-    /// What is looked at without being opened.
+    /// How high the sheet that compares is, and the view before it came and
+    /// the one it made.
+    sheet: f32,
+    aside: Option<(Camera, Camera)>,
+    /// What is looked at without being opened, and since when.
     look: Option<Spot>,
+    looked: Instant,
     /// What a thing may cost.
     budget: Option<f32>,
     slow: Option<Task<()>>,
@@ -234,7 +253,10 @@ impl SearchLayer {
             back: Opening::warmth(),
             marked: Vec::new(),
             comparing: false,
+            sheet: 0.,
+            aside: None,
             look: None,
+            looked: Instant::now(),
             budget: None,
             slow: None,
             icons: Default::default(),
@@ -281,6 +303,7 @@ impl SearchLayer {
             details: Details::default(),
             story: Story::default(),
             unfolded: HashSet::new(),
+            sides: HashMap::new(),
             born: HashMap::new(),
         });
         self.slow = Some(cx.spawn(async move |this, cx| {
@@ -382,6 +405,7 @@ impl SearchLayer {
             details: past.details,
             story: Story::default(),
             unfolded: HashSet::new(),
+            sides: HashMap::new(),
             born: HashMap::new(),
         });
         self.tell(cx);
@@ -478,6 +502,8 @@ impl SearchLayer {
         self.look = None;
         self.marked.clear();
         self.comparing = false;
+        self.sheet = 0.;
+        self.aside = None;
     }
 
     pub fn is_shown(&self) -> bool {
@@ -529,6 +555,10 @@ impl SearchLayer {
             self.pulled = pulled;
             cx.notify();
         }
+    }
+
+    pub fn is_narrow(&self) -> bool {
+        self.narrow
     }
 
     /// A window that became narrower or wider gives the map its columns.

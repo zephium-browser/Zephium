@@ -20,8 +20,8 @@ pub use subject::{PartRow, SubjectCard};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, App, Div, Hsla, IntoElement, LineFragment, ParentElement, Pixels, RenderImage,
-    SharedString, Styled,
+    div, px, App, Div, Hsla, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled,
+    TextRun, WindowTextSystem,
 };
 use std::sync::Arc;
 
@@ -89,16 +89,26 @@ pub fn lines(words: &str, step: Step, width: f32, most: usize, cx: &App) -> usiz
     if words.is_empty() {
         return 0;
     }
-    let mut wrapper = cx.text_system().line_wrapper(step.font(), step.size);
-    let breaks = wrapper
-        .wrap_line(
-            &[LineFragment::Text { text: words }],
-            px(width),
-            Default::default(),
-        )
-        .take(most)
-        .count();
-    (breaks + 1).min(most)
+    // Shaped as it is drawn, so a line that just fits is not counted as two.
+    let run = TextRun {
+        len: words.len(),
+        font: step.font(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = WindowTextSystem::new(cx.text_system().clone()).shape_text(
+        words.to_owned().into(),
+        step.size,
+        &[run],
+        Some(px(width)),
+        None,
+    );
+    let count = shaped.map_or(1, |lines| {
+        lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum()
+    });
+    count.min(most)
 }
 
 fn high(step: Step, lines: usize) -> f32 {

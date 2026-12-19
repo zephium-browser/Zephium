@@ -36,8 +36,9 @@ pub const PAST_REACH: f32 = RAIL + PAST_OVER + PAST.y;
 pub enum Body {
     /// One under the other, each with its own height.
     Rows(Vec<f32>),
-    /// Pictures in their own proportions, width over height.
-    Mosaic(Vec<f32>),
+    /// Pictures in their own proportions, width over height, each row as near
+    /// to `wish` high as it can be.
+    Mosaic { ratios: Vec<f32>, wish: f32 },
     /// Equal places side by side.
     Tiles {
         across: usize,
@@ -166,10 +167,7 @@ fn cells(body: &Body, width: f32) -> Vec<Rect> {
                 })
                 .collect()
         }
-        Body::Mosaic(ratios) => {
-            let wish = if width > COLUMN { 168. } else { 104. };
-            mosaic(ratios, width, wish)
-        }
+        Body::Mosaic { ratios, wish } => mosaic(ratios, width, *wish),
         Body::Tiles {
             across,
             height,
@@ -186,6 +184,16 @@ fn cells(body: &Body, width: f32) -> Vec<Rect> {
                 .collect()
         }
     }
+}
+
+/// How much of a column an arm takes, with the room after it.
+pub fn arm_height(arm: &Arm) -> f32 {
+    let cells = cells(&arm.body, COLUMN);
+    let mut end = cells.iter().map(|r| r.end().y).fold(0., f32::max);
+    if arm.more {
+        end += MORE + if cells.is_empty() { 0. } else { CELL_GAP };
+    }
+    HEAD + UNDER + end + APART
 }
 
 pub fn search_map(plan: &SearchPlan) -> SearchMap {

@@ -84,7 +84,10 @@ fn a_search_map_grows_without_moving_anything_seen() {
         more: true,
     };
     let tall = Body::Rows(vec![220., 64., 64., 64.]);
-    let pictures = Body::Mosaic(vec![1.8, 0.7, 1.3, 1.5, f32::NAN]);
+    let pictures = Body::Mosaic {
+        ratios: vec![1.8, 0.7, 1.3, 1.5, f32::NAN],
+        wish: 104.,
+    };
     let tiles = Body::Tiles {
         across: 3,
         height: 200.,

@@ -1,6 +1,7 @@
 //! What lies over the map and does not grow with it: a longer look at one
 //! thing, a few things side by side, and what something may cost.
 
+use super::draw::Sight;
 use super::reads::Seen;
 use super::*;
 use gpui::prelude::FluentBuilder as _;
@@ -10,14 +11,21 @@ use gpui::{
 };
 use zephium_search::{Entry, Money, Value};
 use zephium_ui::material::{Lit as _, Reach, Relief};
+use zephium_ui::movement::arrival;
 use zephium_ui::parts::found::{say, Pane, Scale, Still};
 use zephium_ui::parts::{Button, ButtonKind, Slider, Typed as _};
-use zephium_ui::tokens::{radius, size, space, text, ActiveLook, Depth, Look};
+use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook, Depth, Look};
 
-const LOOK_WIDTH: f32 = 560.;
-const LOOK_PICTURE: f32 = 300.;
+const LOOK_WIDTH: f32 = 420.;
+const LOOK_PICTURE: f32 = 220.;
+/// Between a thing and the longer look at it.
+const BESIDE: f32 = 20.;
+/// What can be held against each other even if only one of them says it.
+const COMMON: [&str; 6] = ["Price", "Rated", "Date", "Length", "Written by", "Place"];
 const COLUMN: f32 = 210.;
 const NAMES: f32 = 96.;
+/// The field hangs over this much of the canvas.
+const TOP: f32 = 64.;
 
 /// A panel over the canvas.
 fn panel(look: &Look) -> Div {
@@ -65,9 +73,14 @@ fn act(act: Act, cx: &Context<SearchLayer>) -> impl Fn(&mut Window, &mut App) + 
 }
 
 impl SearchLayer {
-    pub(super) fn panels(&mut self, view: Point, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn panels(
+        &mut self,
+        view: Point,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        if let Some(look) = self.look_panel(view, cx) {
+        if let Some(look) = self.look_panel(view, sight, cx) {
             out.push(look);
         } else if !self.marked.is_empty() {
             out.push(self.marked_panel(view, cx));
@@ -94,18 +107,19 @@ impl SearchLayer {
     }
 
     /// All that is known about one thing, without leaving the map.
-    fn look_panel(&self, view: Point, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn look_panel(&self, view: Point, sight: &Sight, cx: &mut Context<Self>) -> Option<AnyElement> {
         let spot = self.look?;
         let now = self.now.as_ref()?;
         let look = cx.look();
         let one = Scale(1.);
-        let (title, url, source, still, words, facts) = match spot {
+        let (title, url, source, when, still, words, facts) = match spot {
             Spot::Subject => {
                 let about = &now.story.about;
                 (
                     about.name.clone(),
                     about.url.clone(),
                     about.source.clone(),
+                    None,
                     self.seen_still(self.subject_seen()),
                     about.text.clone(),
                     about.facts.clone(),
@@ -117,6 +131,7 @@ impl SearchLayer {
                     e.title.clone(),
                     e.url.clone(),
                     e.source.clone(),
+                    e.when.clone(),
                     self.seen_still(self.entry_seen(e)),
                     self.whole_text(e),
                     self.facts(e),
@@ -124,7 +139,12 @@ impl SearchLayer {
             }
             _ => return None,
         };
-        let width = LOOK_WIDTH.min(view.x - 48.);
+        let at = sight.at(self.world(self.rect(spot)?));
+        // On the side with more room, level with what it is about.
+        let right = view.x - at.end().x;
+        let on_right = right >= at.origin.x;
+        let room = right.max(at.origin.x) - BESIDE * 2.;
+        let width = LOOK_WIDTH.min(view.x - 48.).min(room.max(300.));
         let opens = url.is_some();
         let below = div()
             .flex()
@@ -159,7 +179,10 @@ impl SearchLayer {
                     .pt(space::s8())
                     .child(
                         say(
-                            source.unwrap_or_default(),
+                            match (source, when) {
+                                (Some(a), Some(b)) => format!("{a} · {b}"),
+                                (a, b) => a.or(b).unwrap_or_default(),
+                            },
                             text::small(),
                             1,
                             look.ink.tertiary,
@@ -194,11 +217,42 @@ impl SearchLayer {
                         )
                     }),
             );
+        let t = if look.reduce_motion {
+            1.
+        } else {
+            let t = self.looked.elapsed().as_secs_f32() / motion::fold().as_secs_f32();
+            arrival(t.min(1.), 0.)
+        };
+        // It comes out of the thing, sideways.
+        let out = (1. - t) * BESIDE;
+        let x = if on_right {
+            at.end().x + BESIDE - out
+        } else {
+            at.origin.x - BESIDE - width + out
+        };
+        let x = x.clamp(24., (view.x - width - 24.).max(24.));
+        // Under the field at the top, and over the edge at the bottom.
+        let (top, bottom) = (TOP, view.y - 24.);
+        let hangs = at.origin.y < (top + bottom) / 2.;
+        let y = at.origin.y.clamp(top, bottom);
         let card = panel(&look)
+            .id("look-card")
+            .absolute()
+            .left(px(x))
             .w(px(width))
+            .opacity(t)
+            .overflow_y_scroll()
+            .map(|el| {
+                if hangs {
+                    el.top(px(y)).max_h(px(bottom - y))
+                } else {
+                    let end = at.end().y.clamp(top, bottom);
+                    el.bottom(px(view.y - end)).max_h(px(end - top))
+                }
+            })
             .when(!still.is_none(), |el| {
                 el.child(div().p(space::s4()).pb_0().child(
-                    div().h(px(LOOK_PICTURE.min(view.y * 0.36))).child(Pane {
+                    div().h(px(LOOK_PICTURE.min(view.y * 0.3))).child(Pane {
                         still,
                         corner: radius::inner(radius::card(), space::s4()),
                         scale: one,
@@ -213,13 +267,9 @@ impl SearchLayer {
                 .top_0()
                 .left_0()
                 .size_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(gpui::black().opacity(if look.is_dark() { 0.4 } else { 0.16 }))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.look = None;
+                    this.cursor = None;
                     cx.notify();
                 }))
                 .child(card)
@@ -272,9 +322,24 @@ impl SearchLayer {
                 out.push((fact.name.clone(), value(fact)));
             }
         }
-        if let Some(when) = &e.when {
-            out.push(("Date".into(), when.clone()));
-        }
+        out
+    }
+
+    /// The same, with what stands beside its name on the map.
+    fn compared(&self, e: &Entry) -> Vec<(String, String)> {
+        let page = e
+            .url
+            .as_ref()
+            .and_then(|u| self.now.as_ref()?.details.get(u));
+        let mut out = Vec::new();
+        let mut add = |name: &str, value: Option<String>| {
+            out.extend(value.map(|v| (name.to_owned(), v)));
+        };
+        add("From", e.source.clone());
+        add("Written by", page.and_then(|p| p.author.clone()));
+        add("Date", e.when.clone());
+        add("Length", e.seconds.map(super::draw::clock));
+        out.extend(self.facts(e));
         out
     }
 
@@ -312,8 +377,7 @@ impl SearchLayer {
                     .on_press(act(
                         |this, cx| {
                             this.marked.clear();
-                            this.comparing = false;
-                            cx.notify();
+                            this.compare(false, cx);
                         },
                         cx,
                     )),
@@ -327,17 +391,18 @@ impl SearchLayer {
                 el.child(
                     Button::new("compare-marks", words)
                         .kind(ButtonKind::Main)
-                        .on_press(act(
-                            |this, cx| {
-                                this.comparing = !this.comparing;
-                                cx.notify();
-                            },
-                            cx,
-                        )),
+                        .on_press(act(|this, cx| this.compare(!this.comparing, cx), cx)),
                 )
             });
         let table = (self.comparing && n > 1).then(|| self.table(&entries, view, &look));
+        let weak = cx.weak_entity();
         low()
+            .on_children_prepainted(move |all, _, cx| {
+                if let Some(sheet) = all.first() {
+                    let high = f32::from(sheet.size.height);
+                    let _ = weak.update(cx, |this, cx| this.sheet_is(high, cx));
+                }
+            })
             .child(
                 panel(&look)
                     .flex()
@@ -352,15 +417,17 @@ impl SearchLayer {
 
     fn table(&self, entries: &[Entry], view: Point, look: &Look) -> impl IntoElement + use<> {
         let one = Scale(1.);
-        let facts: Vec<Vec<(String, String)>> = entries.iter().map(|e| self.facts(e)).collect();
-        // What only one of them says cannot be compared, unless it is the price.
+        let facts: Vec<Vec<(String, String)>> = entries.iter().map(|e| self.compared(e)).collect();
+        // What only one of them says cannot be compared, but for what most
+        // things have.
         let mut names: Vec<String> = Vec::new();
         for (name, _) in facts.iter().flatten() {
             let said = facts
                 .iter()
                 .filter(|f| f.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
                 .count();
-            if (said > 1 || name == "Price") && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
+            if (said > 1 || name == "From" || COMMON.contains(&name.as_str()))
+                && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
             {
                 names.push(name.clone());
             }
@@ -383,30 +450,32 @@ impl SearchLayer {
             .pb(space::s8())
             .child(label(String::new()))
             .children(entries.iter().map(|e| {
-                let still = self.seen_still(self.entry_seen(e));
-                cell(div().flex().flex_col().gap(space::s6()))
-                    .when(!still.is_none(), |el| {
-                        el.child(div().h(px(column * 0.5)).child(Pane {
-                            still,
-                            corner: radius::badge(),
-                            scale: one,
-                        }))
-                    })
-                    .child(say(
-                        e.title.clone(),
-                        text::label(),
-                        2,
-                        look.ink.primary,
-                        one,
-                    ))
-                    .child(say(
-                        e.source.clone().unwrap_or_default(),
-                        text::small(),
-                        1,
-                        look.ink.tertiary,
-                        one,
-                    ))
+                cell(div()).child(say(
+                    e.title.clone(),
+                    text::label(),
+                    2,
+                    look.ink.primary,
+                    one,
+                ))
             }));
+        // Pictures only where each has one, so nothing stands across a hole.
+        let stills: Vec<Still> = entries
+            .iter()
+            .map(|e| self.seen_still(self.entry_seen(e)))
+            .collect();
+        let pictured = stills.iter().all(|s| !s.is_none());
+        let pictures = pictured.then(|| {
+            line()
+                .pt(space::s16())
+                .child(label(String::new()))
+                .children(stills.into_iter().map(|still| {
+                    cell(div()).child(div().h(px(column * 0.5)).child(Pane {
+                        still,
+                        corner: radius::badge(),
+                        scale: one,
+                    }))
+                }))
+        });
         let rows = names.into_iter().map(|name| {
             let values: Vec<String> = facts
                 .iter()
@@ -440,8 +509,9 @@ impl SearchLayer {
         });
         div()
             .id("compared")
-            .max_h(px(view.y * 0.6))
+            .max_h(px(view.y * 0.5))
             .overflow_y_scroll()
+            .children(pictures)
             .child(heads)
             .children(rows)
             .children(says)

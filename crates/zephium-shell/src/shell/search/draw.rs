@@ -85,7 +85,7 @@ fn placed(el: Div, r: Rect) -> Div {
         .h(px(r.size.y))
 }
 
-fn clock(seconds: u32) -> String {
+pub(super) fn clock(seconds: u32) -> String {
     let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if h > 0 {
         format!("{h}:{m:02}:{s:02}")
@@ -290,7 +290,9 @@ impl SearchLayer {
         let scale = sight.scale;
         let first = i == 0;
         let wide = match topic {
-            Topic::Pictures | Topic::Products => size.x,
+            // As large as it may become.
+            Topic::Pictures => size.x.max(map::COLUMN),
+            Topic::Products => size.x,
             Topic::Views | Topic::Videos if first => size.x,
             _ => 120.,
         };
@@ -452,10 +454,13 @@ impl SearchLayer {
         };
         let act = |act: fn(&mut Self, Spot, &mut Context<Self>)| {
             let weak = cx.weak_entity();
-            move |_: &mut Window, cx: &mut gpui::App| {
+            move |window: &mut Window, cx: &mut gpui::App| {
                 // What lies under the button keeps its own press.
                 cx.stop_propagation();
-                let _ = weak.update(cx, |this, cx| act(this, spot, cx));
+                let _ = weak.update(cx, |this, cx| {
+                    this.focus.focus(window, cx);
+                    act(this, spot, cx)
+                });
             }
         };
         div()
@@ -695,7 +700,8 @@ impl SearchLayer {
             .now
             .as_ref()
             .is_some_and(|n| n.born.values().any(|at| at.elapsed() < whole));
-        self.glides() || turning || arriving || self.reads.arriving(motion::fold())
+        let looking = self.look.is_some() && self.looked.elapsed() < motion::fold();
+        self.glides() || turning || arriving || looking || self.reads.arriving(motion::fold())
     }
 }
 
@@ -748,6 +754,6 @@ impl Render for SearchLayer {
         let things = self.things(&sight, cx);
         root.child(lines)
             .children(things)
-            .children(self.panels(view.size, cx))
+            .children(self.panels(view.size, &sight, cx))
     }
 }

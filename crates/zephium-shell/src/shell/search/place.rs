@@ -15,6 +15,10 @@ use zephium_ui::parts::found::{
 use zephium_ui::parts::Handler;
 use zephium_ui::tokens::{motion, ActiveLook};
 
+/// A column may be this much longer before what comes next goes to the other.
+const UNEVEN: f32 = 140.;
+/// How high a row of pictures may be, the least first.
+const ROWS: [f32; 5] = [104., 132., 168., 208., 250.];
 /// The most of one topic that is ever drawn.
 const MOST: usize = 40;
 
@@ -80,6 +84,31 @@ fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App
         | Topic::Other
         | Topic::Products
         | Topic::Pictures => View::height(ViewKind::Row, &e.title, width, cx),
+    }
+}
+
+/// Once everything is there, pictures at the end of a column take the room
+/// beside the other one.
+fn grow(plans: &mut [Arm], ends: [f32; 2]) {
+    let last = |i: usize, far: bool| plans[i + 1..].iter().all(|a| a.far != far && !a.wide);
+    let Some(i) = (0..plans.len()).find(|i| {
+        let arm = &plans[*i];
+        !arm.wide && matches!(arm.body, Body::Mosaic { .. }) && last(*i, arm.far)
+    }) else {
+        return;
+    };
+    let arm = &mut plans[i];
+    let own = usize::from(arm.far);
+    let room = ends[1 - own].max(460.) - (ends[own] - search::arm_height(arm));
+    for row in ROWS {
+        let before = arm.body.clone();
+        if let Body::Mosaic { wish, .. } = &mut arm.body {
+            *wish = row;
+        }
+        if row > ROWS[0] && search::arm_height(arm) > room {
+            arm.body = before;
+            break;
+        }
     }
 }
 
@@ -235,7 +264,10 @@ impl SearchLayer {
         let mode = now.search.mode;
         let subject_seen = self.subject_seen();
         let mut arms = Vec::new();
-        let mut plans = Vec::new();
+        let mut plans: Vec<Arm> = Vec::new();
+        let mut sides = now.sides.clone();
+        let mut ends = [0f32; 2];
+        let looking = now.looking();
         for branch in &now.story.branches {
             let topic = branch.topic;
             let grid =
@@ -270,7 +302,10 @@ impl SearchLayer {
             let slots: Vec<usize> = there.into_iter().take(shown).collect();
             let entries = slots.iter().map(|i| &branch.entries[*i]);
             let body = match topic {
-                Topic::Pictures => Body::Mosaic(entries.map(|e| self.ratio(e)).collect()),
+                Topic::Pictures => Body::Mosaic {
+                    ratios: entries.map(|e| self.ratio(e)).collect(),
+                    wish: if grid { ROWS[2] } else { ROWS[0] },
+                },
                 Topic::Products => Body::Tiles {
                     across: if self.narrow { 2 } else { 4 },
                     height: Product::height(
@@ -290,18 +325,34 @@ impl SearchLayer {
                         .collect(),
                 ),
             };
-            plans.push(Arm {
+            let mut arm = Arm {
                 far: topic.far(),
                 wide: grid,
                 body,
                 more: hidden > 0 || open && slots.len() > first + 1,
-            });
+            };
+            let tall = search::arm_height(&arm);
+            if grid {
+                ends = [ends[0].max(ends[1]) + tall; 2];
+            } else if !self.narrow {
+                // It stays in the column it was given first.
+                arm.far = *sides.entry(topic).or_insert_with(|| {
+                    let own = usize::from(arm.far);
+                    let crowded = ends[own] > ends[1 - own] + UNEVEN;
+                    topic != Topic::Other && arm.far != crowded
+                });
+                ends[usize::from(arm.far)] += tall;
+            }
+            plans.push(arm);
             arms.push(LaidArm {
                 topic,
                 slots,
                 hidden,
                 open,
             });
+        }
+        if !looking && !self.narrow {
+            grow(&mut plans, ends);
         }
         let still = match subject_seen {
             Seen::None => Still::None,
@@ -342,6 +393,7 @@ impl SearchLayer {
         let seen = Instant::now();
         let keys: Vec<u64> = after.into_keys().collect();
         if let Some(now) = &mut self.now {
+            now.sides = sides;
             for key in keys {
                 now.born.entry(key).or_insert(seen);
             }

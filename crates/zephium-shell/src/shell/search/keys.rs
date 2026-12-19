@@ -33,6 +33,7 @@ impl SearchLayer {
         self.over = None;
         if self.look.is_some() {
             self.look = Some(spot);
+            self.looked = Instant::now();
         }
         if let Some(rect) = self.laid.map.rect(spot) {
             cx.emit(Reveal(self.world(rect.expand(Point::new(16., 16.)))));
@@ -62,10 +63,7 @@ impl SearchLayer {
             (Some(_), _) if self.cursor.is_none() => self.go(at, cx),
             (Some(way), _) => self.go(self.laid.map.next(at, way), cx),
             // With several marked, what is asked for is to compare them.
-            (_, "enter") if self.marked.len() > 1 && !self.comparing => {
-                self.comparing = true;
-                cx.notify();
-            }
+            (_, "enter") if self.marked.len() > 1 && !self.comparing => self.compare(true, cx),
             (_, "enter") => self.press(at, cx),
             (_, "space") => self.peek(at, cx),
             (_, "k") => self.choose(at, true, None, cx),
@@ -82,7 +80,7 @@ impl SearchLayer {
         use gpui::Focusable as _;
         if self.look.take().is_some() {
         } else if self.comparing {
-            self.comparing = false;
+            self.compare(false, cx);
         } else if !self.marked.is_empty() {
             self.marked.clear();
         } else {
@@ -138,6 +136,11 @@ impl SearchLayer {
             Spot::Subject | Spot::Cell(..) if self.look != Some(spot) => Some(spot),
             _ => None,
         };
+        if self.look.is_some() {
+            // The arrow keys go on from here.
+            self.cursor = Some(spot);
+            self.looked = Instant::now();
+        }
         cx.notify();
     }
 
@@ -154,8 +157,49 @@ impl SearchLayer {
         } else if self.marked.len() < MARKED {
             self.marked.push(key);
         }
-        self.comparing &= self.marked.len() > 1;
+        if self.comparing && self.marked.len() < 2 {
+            self.compare(false, cx);
+        }
         cx.notify();
+    }
+
+    /// Lays what is marked side by side, or folds that away.
+    pub(super) fn compare(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.comparing = on;
+        self.sheet = 0.;
+        // Unless the person moved the view themselves meanwhile.
+        if !on
+            && let Some((was, went)) = self.aside.take()
+            && self.canvas.read(cx).camera() == went
+        {
+            cx.emit(Return(was));
+        }
+        cx.notify();
+    }
+
+    /// The sheet is this high now, so what it compares moves over it.
+    pub(super) fn sheet_is(&mut self, high: f32, cx: &mut Context<Self>) {
+        if !self.comparing || (high - self.sheet).abs() < 1. {
+            return;
+        }
+        self.sheet = high;
+        let spots = self.spots().into_iter();
+        let marked = spots.filter(|s| self.spot_key(*s).is_some_and(|k| self.marked.contains(&k)));
+        if let Some(rect) = marked
+            .filter_map(|s| self.laid.map.rect(s))
+            .reduce(|a, b| a.union(b))
+        {
+            cx.emit(Clear {
+                rect: self.world(rect.expand(Point::new(12., 12.))),
+                below: high,
+            });
+        }
+    }
+
+    /// The view was moved from `was` to `to` for the sheet.
+    pub fn moved_aside(&mut self, was: Camera, to: Camera) {
+        let first = self.aside.map_or(was, |(first, _)| first);
+        self.aside = Some((first, to));
     }
 
     pub(super) fn choose(
@@ -208,7 +252,6 @@ impl SearchLayer {
                 self.choose(spot, true, None, cx);
             }
         }
-        self.comparing = false;
-        cx.notify();
+        self.compare(false, cx);
     }
 }

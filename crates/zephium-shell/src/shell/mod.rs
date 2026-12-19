@@ -408,6 +408,29 @@ impl Shell {
                 this.canvas.update(cx, |c, cx| c.glide(to, cx));
             }),
         );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, search, e: &search::Clear, cx| {
+                let was = this.canvas.read(cx).camera();
+                let mut area = this.area();
+                let end = area.view.end().y - e.below - 48.;
+                area.free.size.y = (end - area.free.origin.y).max(120.);
+                // Far apart, they come closer, but stay readable.
+                let fits = e.rect.size.x * was.zoom() <= area.free.size.x
+                    && e.rect.size.y * was.zoom() <= area.free.size.y;
+                let to = if fits {
+                    camera::reveal(was, e.rect, area)
+                } else {
+                    camera::fit(e.rect, area, 0.6, was.zoom())
+                };
+                search.update(cx, |l, _| l.moved_aside(was, to));
+                this.canvas.update(cx, |c, cx| c.glide(to, cx));
+            }),
+        );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Return, cx| {
+                this.canvas.update(cx, |c, cx| c.glide(e.0, cx));
+            }),
+        );
         let flow_layer = {
             let canvas = canvas.clone();
             cx.new(|cx| flow::FlowLayer::new(canvas, look, cx))

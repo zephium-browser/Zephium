@@ -52,6 +52,11 @@ impl Render for Shell {
             }
             window.request_animation_frame();
         }
+        let one_column = self.map_narrow();
+        if self.search.read(cx).is_narrow() != one_column {
+            let search = self.search.clone();
+            cx.defer(move |cx| search.update(cx, |l, cx| l.set_narrow(one_column, cx)));
+        }
         let side_w = SIDEBAR * self.sidebar.value();
         let (cw, ch) = (vw - side_w, vh);
         if let Some(material) = &mut self.material {
