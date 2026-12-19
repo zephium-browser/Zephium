@@ -12,6 +12,7 @@ import {
   type PageStylesV1,
 } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
+import { listenAll } from "$shared/lib/lifecycle";
 import { EMPTY, askedBy, fold, latestReply, open, type Conversation } from "./conversation";
 import type { Arrival } from "./markdown";
 
@@ -100,7 +101,16 @@ export class AssistSession {
   async start() {
     if (this.active) return;
     this.active = true;
-    const stop = await events.pageAssistChanged.listen(({ payload }) => this.receive(payload));
+    const stops = await listenAll([
+      events.pageAssistChanged.listen(({ payload }) => this.receive(payload)),
+      // A disabled composer cannot refresh on focus after the picker saves a model.
+      events.workModelsChanged.listen(() => {
+        if (this.active) this.refresh();
+      }),
+    ]);
+    const stop = () => {
+      for (const release of stops) release();
+    };
     if (!this.active) {
       stop();
       return;

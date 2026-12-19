@@ -26,7 +26,10 @@
 
   const page = $derived(status.availability === "ready" ? status.page : null);
   const away = $derived(
-    status.availability === "ready" ? null : availabilityView(status.availability),
+    status.availability === "ready" ||
+      (status.tab === null && status.availability === "unavailable")
+      ? null
+      : availabilityView(status.availability),
   );
   const starts = $derived(page ? startsFor(status.suggestions) : []);
   const greeting = $derived(

@@ -290,6 +290,7 @@ struct FakeModels {
 /// Holds the model lookup until opened, while `held` is set.
 #[derive(Default)]
 struct Gate {
+    missing: AtomicBool,
     held: AtomicBool,
     reached: Notify,
     open: Notify,
@@ -304,6 +305,9 @@ impl ModelSource for FakeModels {
                 let open = gate.open.notified();
                 gate.reached.notify_one();
                 open.await;
+            }
+            if gate.missing.load(Ordering::SeqCst) {
+                return None;
             }
             Some(ModelChoice {
                 entry,
@@ -1816,6 +1820,25 @@ async fn continuous_model_progress_still_has_an_overall_cap() {
         .await,
         Some(PageAssistFaultV1::TimedOut)
     );
+}
+
+#[tokio::test]
+async fn a_question_without_a_tab_still_needs_a_model() {
+    let h = harness(vec![]);
+    h.gate.missing.store(true, Ordering::SeqCst);
+    let status = h.service.status(SPACE, None).await;
+    assert_eq!(status.availability, PageAssistAvailabilityV1::NoModel);
+    assert!(status.model.is_none());
+    assert!(status.page.is_none() && status.tab.is_none());
+    assert!(!status.conversation.id.is_empty());
+
+    h.gate.missing.store(false, Ordering::SeqCst);
+    let ready = h.service.status(SPACE, None).await;
+    assert_eq!(ready.availability, PageAssistAvailabilityV1::Unavailable);
+    assert!(ready.model.is_some());
+    assert!(ready.page.is_none() && ready.tab.is_none());
+    assert_eq!(ready.conversation.id, status.conversation.id);
+    assert!(h.requests().is_empty());
 }
 
 #[tokio::test]
