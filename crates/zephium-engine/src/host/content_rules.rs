@@ -2256,7 +2256,7 @@ mod tests {
             .and_then(|body| body.split("fn ").next())
             .expect("shared declarative completion body disappeared");
         assert!(
-            successful_compile.contains("if let Ok(native) = &result")
+            successful_compile.contains("&& let Ok(native) = &result")
                 && successful_compile.contains("self.content_rule_cache_gc_pending = true;"),
             "only an exact successful declarative compile may trigger bounded native cache maintenance"
         );

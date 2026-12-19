@@ -94,7 +94,22 @@ impl EventPermit {
     }
 
     pub(super) fn allows_target(&self, target: &str) -> bool {
-        navigation::is_allowed_str(target)
+        navigation::is_allowed_str(target) || self.grants_extension(target)
+    }
+
+    /// Only Windows opens extension documents through a view's own permit.
+    #[cfg(target_os = "windows")]
+    fn grants_extension(&self, target: &str) -> bool {
+        let (Some(grants), Ok(url)) = (&self.extensions, url::Url::parse(target)) else {
+            return false;
+        };
+        navigation::extension_document_id(&url)
+            .is_some_and(|id| grants.lock().is_ok_and(|grants| grants.contains(id)))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn grants_extension(&self, _target: &str) -> bool {
+        false
     }
 
     #[cfg(any(not(all(unix, not(target_os = "macos"))), test))]
