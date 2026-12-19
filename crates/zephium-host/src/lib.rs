@@ -20,7 +20,7 @@ pub enum ShutdownOutcome {
     Unclean,
 }
 
-// The window still owns the product worker until it moves into this host.
+pub mod contract;
 pub mod product {
     pub use zephium_core::product::*;
     pub use zephium_product::{sites::site_name, CanvasEdit, Learning, ProductService, Proposal};

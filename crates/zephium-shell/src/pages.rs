@@ -90,7 +90,7 @@ pub struct DownloadProgress(pub zephium_core::downloads::DownloadResponse);
 impl gpui::EventEmitter<DownloadProgress> for crate::Shell {}
 
 pub trait Pages {
-    fn bind_cards(&self, _: runs::Window) {}
+    fn bind_cards(&self, _: std::sync::Arc<runs::Window>) {}
     fn bind_positions(&mut self, _: &crate::model::Product) {}
     fn save_positions(&mut self) {}
 

@@ -1,0 +1,342 @@
+use super::*;
+use std::sync::Arc;
+use zephium_host::contract::{CanvasView, Content};
+
+impl Shell {
+    pub(super) fn sync(
+        &mut self,
+        old: Option<&CanvasView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.store.state.canvas.clone();
+        if old.is_some_and(|o| {
+            Arc::ptr_eq(&o.cards, &view.cards)
+                && Arc::ptr_eq(&o.groups, &view.groups)
+                && Arc::ptr_eq(&o.run_cards, &view.run_cards)
+        }) {
+            return;
+        }
+        self.link_search(cx);
+        let mut removed = Vec::new();
+        let mut changed = Vec::new();
+        let mut refresh = Vec::new();
+        let mut shapes = old.is_none_or(|o| !Arc::ptr_eq(&o.groups, &view.groups));
+        let switched = old.is_some_and(|o| o.scope != view.scope);
+        let mut board = self.board.borrow_mut();
+        if let Some(old) = old {
+            for (i, c) in old.cards.iter().enumerate() {
+                if switched
+                    || (view.cards.get(i).is_none_or(|next| next.id != c.id)
+                        && !view.bindings.cards.contains_key(&c.id))
+                {
+                    removed.push(canvas_id(c.id));
+                    self.reads.remove(&c.id);
+                    self.notes.remove(&c.id);
+                    board.notes.remove(&c.id);
+                    board.crashed.remove(&c.id);
+                    board.faces.remove(&c.id);
+                    board.media.forget(c.id, cx);
+                    if self.focus_note == Some(c.id) {
+                        self.focus_note = None
+                    }
+                }
+            }
+        }
+        let before = old
+            .filter(|_| !switched)
+            .map_or(&[][..], |v| v.cards.as_ref());
+        for (previous, c) in changed_cards(before, &view.cards) {
+            if previous.is_none_or(|p| p.bounds != c.bounds) {
+                changed.push((canvas_id(c.id), c.bounds.rect()))
+            }
+            if previous.is_some_and(|p| p.changed == c.changed) {
+                continue;
+            }
+            shapes |= previous.is_none_or(|p| p.group != c.group || p.title != c.title);
+            if old.and_then(|v| v.pieces.get(&c.id)).map(|p| p.picture)
+                != view.pieces.get(&c.id).map(|p| p.picture)
+            {
+                board.media.forget(c.id, cx);
+            }
+            let kind = match c.kind {
+                CardKind::Page(_) => Kind::Page,
+                CardKind::Note(_) => Kind::Note,
+                CardKind::Image(_) | CardKind::Piece(_) => Kind::Image,
+                CardKind::File(_) => Kind::File {
+                    size: view
+                        .files
+                        .get(&c.id)
+                        .map(|n| human_size(*n))
+                        .unwrap_or_default()
+                        .into(),
+                },
+                CardKind::Search(_)
+                | CardKind::Answer(_)
+                | CardKind::Table(_)
+                | CardKind::AgentSession(_)
+                | CardKind::WorkflowBoard(_)
+                | CardKind::Objective(_)
+                | CardKind::Artifact { .. } => continue,
+            };
+            let url = view.addresses.get(&c.id).cloned();
+            let site = url.as_deref().and_then(media::site);
+            let body = board.faces.get(&c.id).and_then(|f| f.body.clone());
+            let title = c.title.clone().into();
+            board.faces.insert(
+                c.id,
+                Face {
+                    title,
+                    kind,
+                    body,
+                    url,
+                    site,
+                },
+            );
+            self.reads.remove(&c.id);
+            if self.visible.contains(&c.id) || self.focus_note == Some(c.id) {
+                refresh.push(c.id)
+            }
+        }
+        drop(board);
+        self.recent
+            .retain(|id| view.bindings.cards.contains_key(id));
+        if self
+            .place
+            .card()
+            .is_some_and(|id| !view.bindings.cards.contains_key(&id))
+        {
+            self.place = Place::Canvas;
+            self.board.borrow_mut().open = None;
+            self.top.set(0., true);
+        }
+        self.dock.set(
+            if view.cards.is_empty() && self.place == Place::Canvas && self.run_cards().is_empty() {
+                0.
+            } else {
+                1.
+            },
+            self.reduce(),
+        );
+        if shapes || !changed.is_empty() || !removed.is_empty() {
+            self.update_shapes(&changed, &removed, cx)
+        } else {
+            self.canvas.update(cx, |_, cx| cx.notify())
+        }
+        for id in refresh {
+            self.read_card(id, window, cx)
+        }
+        cx.notify();
+    }
+
+    pub(super) fn visible_cards(
+        &mut self,
+        _: &Entity<Canvas>,
+        shown: &zephium_canvas::Visible,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = std::mem::replace(
+            &mut self.visible,
+            shown.0.iter().copied().map(CardId::from).collect(),
+        );
+        let previous: std::collections::HashSet<_> = previous.into_iter().collect();
+        self.reads
+            .retain(|id, _| self.visible.contains(id) || self.focus_note == Some(*id));
+        for id in self.visible.clone() {
+            if !previous.contains(&id) {
+                self.read_card(id, window, cx)
+            }
+        }
+    }
+
+    pub(super) fn read_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reads.contains_key(&id) {
+            return;
+        }
+        let Some(card) = self.card(id) else { return };
+        let revision = card.changed;
+        let note = match card.kind {
+            CardKind::Note(n) => Some(n),
+            CardKind::Image(_) | CardKind::Piece(_)
+                if self.board.borrow().media.picture(id).is_none() =>
+            {
+                None
+            }
+            _ => return,
+        };
+        let read = self.store.link.content(id);
+        enum Loaded {
+            Note(Arc<str>),
+            Picture(gpui::RenderImage),
+        }
+        let limit = self.read_limit.clone();
+        let task = cx.background_executor().spawn(async move {
+            let _permit = limit.acquire().await.ok()?;
+            match read.await {
+                Ok(Content::Note(text)) => Some(Loaded::Note(text)),
+                Ok(Content::Media(bytes)) => media::decode(&bytes, 1600).map(Loaded::Picture),
+                Err(_) => None,
+            }
+        });
+        self.reads.insert(
+            id,
+            cx.spawn_in(window, async move |this, cx| {
+                let value = task.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.reads.remove(&id);
+                    if this.card(id).is_none_or(|c| c.changed != revision) {
+                        return;
+                    }
+                    match value {
+                        Some(Loaded::Picture(picture)) => {
+                            this.board
+                                .borrow_mut()
+                                .media
+                                .set_picture(id, Arc::new(picture), cx);
+                            this.project_pieces(cx);
+                            cx.notify()
+                        }
+                        Some(Loaded::Note(text)) => {
+                            let Some(note) = note else { return };
+                            let body = gpui::SharedString::from(text);
+                            if let Some(face) = this.board.borrow_mut().faces.get_mut(&id) {
+                                face.title = note_title(&body).into();
+                                face.body = Some(body.clone());
+                            }
+                            let replace = this.notes.get(&id).is_none_or(|(view, _)| {
+                                !this.store.state.pending.entries.iter().any(|entry| {
+                                    entry.target == zephium_host::contract::Target::Note(note)
+                                }) && view.read(cx).state.read(cx).text() != body.as_ref()
+                            });
+                            if replace {
+                                let view = cx.new(|cx| NoteView::new(body, window, cx));
+                                let sub =
+                                    cx.subscribe(&view, move |this, _, e: &note::Edited, cx| {
+                                        this.reads.remove(&id);
+                                        this.enqueue(m::Ask::Note {
+                                            note: Some(note),
+                                            text: e.0.clone(),
+                                        });
+                                        cx.notify();
+                                    });
+                                this.board
+                                    .borrow_mut()
+                                    .notes
+                                    .insert(id, view.clone().into());
+                                this.notes.insert(id, (view, sub));
+                            }
+                            if this.focus_note == Some(id) {
+                                this.focus_note = None;
+                                if let Some((view, _)) = this.notes.get(&id) {
+                                    view.update(cx, |v, cx| v.focus(window, cx));
+                                }
+                            }
+                            this.canvas
+                                .update(cx, |v, cx| v.refresh_view(canvas_id(id), cx));
+                            cx.notify();
+                        }
+                        None => {
+                            if this.focus_note == Some(id) {
+                                this.focus_note = None;
+                                this.notice("Couldn’t open this item. Try again.", cx);
+                            }
+                        }
+                    }
+                });
+            }),
+        );
+    }
+}
+
+// Match in place on the common path. Only a removal or reorder needs a lookup.
+fn changed_cards<'a>(
+    previous: &'a [Arc<m::Card>],
+    current: &'a [Arc<m::Card>],
+) -> impl Iterator<Item = (Option<&'a m::Card>, &'a m::Card)> {
+    let mut by_id = None;
+    current.iter().enumerate().filter_map(move |(i, card)| {
+        let old = match previous.get(i) {
+            Some(c) if c.id == card.id => Some(c.as_ref()),
+            None if previous.len() <= i && by_id.is_none() => None,
+            _ => by_id
+                .get_or_insert_with(|| {
+                    previous
+                        .iter()
+                        .map(|c| (c.id, c.as_ref()))
+                        .collect::<HashMap<_, _>>()
+                })
+                .get(&card.id)
+                .copied(),
+        };
+        old.is_none_or(|p| p.changed != card.changed || p.bounds != card.bounds)
+            .then_some((old, card.as_ref()))
+    })
+}
+
+#[test]
+fn one_move_cost() {
+    use std::time::Instant;
+    use zephium_canvas_model::SpatialIndex;
+    for count in [500, 5000] {
+        let mut cards: Vec<_> = (0..count)
+            .map(|i| {
+                Arc::new(m::Card {
+                    id: CardId::generate(),
+                    kind: CardKind::Note(m::ResourceId::generate()),
+                    title: "A sample note".into(),
+                    origin: Origin::Field,
+                    group: m::GroupId::generate(),
+                    bounds: Bounds {
+                        x: i % 100 * 400,
+                        y: i / 100 * 300,
+                        width: 320,
+                        height: 240,
+                    },
+                    placed_by: m::PlacedBy::System,
+                    open: false,
+                    changed: 1,
+                })
+            })
+            .collect();
+        let rebuild = |cards: &[Arc<m::Card>]| {
+            let mut index = SpatialIndex::default();
+            for c in cards {
+                index.set(canvas_id(c.id), c.bounds.rect());
+            }
+            index
+        };
+        let mut index = rebuild(&cards);
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for x in 1..=21 {
+            let previous = cards.clone();
+            let c = Arc::make_mut(&mut cards[0]);
+            c.bounds.x = x;
+            c.changed += 1;
+            let start = Instant::now();
+            for (old, c) in changed_cards(&previous, &cards) {
+                if old.is_none_or(|o| o.bounds != c.bounds) {
+                    index.set(canvas_id(c.id), c.bounds.rect());
+                }
+            }
+            drop(previous);
+            after.push(start.elapsed());
+            let start = Instant::now();
+            let full = rebuild(&cards);
+            std::hint::black_box(&full);
+            drop(full);
+            before.push(start.elapsed());
+            assert_eq!(
+                index.rect(canvas_id(cards[0].id)),
+                Some(cards[0].bounds.rect())
+            );
+        }
+        before.sort();
+        after.sort();
+        eprintln!(
+            "{count} cards, median index rebuild {:?}, incremental {:?}",
+            before[10], after[10]
+        );
+    }
+}
