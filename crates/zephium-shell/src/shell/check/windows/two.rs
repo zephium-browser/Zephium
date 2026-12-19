@@ -173,6 +173,22 @@ impl Walk<'_> {
         Ok(())
     }
 
+    async fn move_live(
+        &mut self,
+        page: CardId,
+        shared: WorkspaceId,
+        from: usize,
+        to: usize,
+    ) -> Result<()> {
+        self.front(to).await?;
+        let there = self.at(to).update(|s, _, _| s.workspace())?;
+        ensure!(there == Some(shared));
+        ensure!(self.at(to).open(page).await?);
+        let left = |s: &Shell| s.place == Place::Canvas && !s.pages.borrow().exists(page);
+        self.at(from).wait("page left the other", left).await?;
+        Ok(())
+    }
+
     async fn carried(&mut self, page: CardId, shared: WorkspaceId) -> Result<()> {
         self.front(0).await?;
         ensure!(self.at(0).open(page).await?);
@@ -189,25 +205,22 @@ impl Walk<'_> {
         let scrolled = |s: &Shell| said(&title(s, page), "at") == "900";
         ensure!(self.at(0).wait("scrolled before move", scrolled).await?);
         self.press(0, page, WORDS)?;
-        self.pause(100).await;
-        for letter in "por".chars() {
-            self.letter(0, page, letter)?;
-        }
+        let caret = |s: &Shell| said(&title(s, page), "caret") == "1";
+        self.at(0).wait("form has the caret", caret).await?;
+        // A keyboard failure must not prevent the independent scroll readings.
+        let typed = "por".chars().try_for_each(|ch| self.letter(0, page, ch));
+        scene("typing before move", typed);
         let filled = |s: &Shell| said(&title(s, page), "words") == "por";
-        ensure!(self.at(0).wait("words in the form", filled).await?);
-        self.press(0, page, ASK)?;
-        let asks = |s: &Shell| s.asking.iter().any(|q| q.card == page);
-        ensure!(self.at(0).wait("page asks", asks).await?);
+        if !self.at(0).wait("words in the form", filled).await? {
+            let state = self.title(0, page).await?;
+            let counts = ["caret", "keys", "edits"].map(|k| said(&state, k).parse::<u32>().ok());
+            let dom = self.told("form").await?;
+            println!("SEEN title caret, keys, edits {counts:?}, page keys, edits, matched {dom}");
+        }
         let before = self.title(0, page).await?;
-        self.at(0).picture("30-page-asks", Some(page)).await?;
 
         for (from, to) in [(0, 1), (1, 0)] {
-            self.front(to).await?;
-            let there = self.at(to).update(|s, _, _| s.workspace())?;
-            ensure!(there == Some(shared));
-            ensure!(self.at(to).open(page).await?);
-            let left = |s: &Shell| s.place == Place::Canvas && !s.pages.borrow().exists(page);
-            self.at(from).wait("page left the other", left).await?;
+            self.move_live(page, shared, from, to).await?;
             // The transferred host carries a cached title. Require a fresh input
             // event from the document in its new window before comparing it.
             let (letter, expected) = if to == 1 {
@@ -216,7 +229,7 @@ impl Walk<'_> {
                 ('o', "porto")
             };
             // No second click to put the caret back after the move.
-            self.letter(to, page, letter)?;
+            scene("typing after move", self.letter(to, page, letter));
             let changed = |s: &Shell| said(&title(s, page), "words") == expected;
             self.at(to).wait("form edited after move", changed).await?;
             let after = self.title(to, page).await?;
@@ -247,14 +260,33 @@ impl Walk<'_> {
             );
             let back = move |s: &Shell| s.page_state(page).is_some_and(|p| p.back);
             self.at(to).wait("kept history", back).await?;
-            self.at(to).wait("asks where it is", asks).await?;
-            let quiet = self.at(from).update(move |s, _, _| !asks(s))?;
-            observed("no longer asks where it was", quiet, from);
         }
-        // The keyboard is still in the form.
         self.letter(0, page, 's')?;
         let kept = |s: &Shell| said(&title(s, page), "words") == "portos";
         self.at(0).wait("kept the keyboard", kept).await?;
+
+        // A permission sheet must own the keyboard. Carry it on a separate
+        // round trip so the check never types through a security question.
+        self.press(0, page, ASK)?;
+        let asks = |s: &Shell| s.asking.iter().any(|q| q.card == page);
+        ensure!(self.at(0).wait("page asks", asks).await?);
+        self.at(0).picture("30-page-asks", Some(page)).await?;
+        for (from, to) in [(0, 1), (1, 0)] {
+            self.move_live(page, shared, from, to).await?;
+            self.at(to).wait("asks where it is", asks).await?;
+            let quiet = self.at(from).update(move |s, _, _| !asks(s))?;
+            observed("no longer asks where it was", quiet, from);
+            let current = self.title(to, page).await?;
+            let same = ["born", "at", "words", "answers"].map(|key| said(&current, key));
+            observed(
+                "form and question intact",
+                same[0] == said(&before, "born")
+                    && same[1] == "900"
+                    && same[2] == "portos"
+                    && same[3] == "0",
+                same.map(|v| v.len()),
+            );
+        }
         self.at(0).update(|s, _, cx| s.answer(Answer::Deny, cx))?;
         let once = |s: &Shell| said(&title(s, page), "answers") == "1" && !asks(s);
         self.at(0).wait("answered", once).await?;

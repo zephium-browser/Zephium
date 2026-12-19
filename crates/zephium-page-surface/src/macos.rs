@@ -310,12 +310,30 @@ impl Host {
         use objc2_app_kit::{NSEvent, NSEventType};
         use objc2_foundation::{NSProcessInfo, NSString};
         let window = self.scaler.window().context("missing window")?;
+        ensure!(window.isKeyWindow(), "page window is not key");
+        ensure!(
+            window.firstResponder().is_some_and(|r| r
+                .downcast_ref::<NSView>()
+                .is_some_and(|v| v.isDescendantOf(&self.scaler))),
+            "page does not have the keyboard"
+        );
+        // HIToolbox Events.h, kVK_ANSI_* for the fixture's keys.
+        let code = match letter {
+            'a' => 0x00,
+            's' => 0x01,
+            'b' => 0x0b,
+            'r' => 0x0f,
+            't' => 0x11,
+            'o' => 0x1f,
+            'p' => 0x23,
+            _ => anyhow::bail!("unknown fixture key"),
+        };
         let text = NSString::from_str(&letter.to_string());
         let event = |kind| {
             NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                 kind, NSPoint::new(0., 0.), objc2_app_kit::NSEventModifierFlags::empty(),
                 NSProcessInfo::processInfo().systemUptime(), window.windowNumber(), None,
-                &text, &text, false, 0,
+                &text, &text, false, code,
             )
             .context("missing event")
         };

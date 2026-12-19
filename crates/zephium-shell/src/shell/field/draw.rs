@@ -373,6 +373,7 @@ impl Shell {
         )
         .on_change(move |choice, window, cx| {
             let _ = shell.update(cx, |this, cx| {
+                this.field.suggestions = None;
                 this.field.agent = Some(choice == 1);
                 this.field.focus(window, cx);
                 this.suggest(cx);
