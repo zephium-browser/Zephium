@@ -35,7 +35,7 @@ picture_line = 0.08
 # Links, and nothing else.
 accent = { solid = "#4d9ff5", text = "#78b7fa", wash = 0.16 }
 # The ring of keyboard focus, and the ground of marked words.
-focus = "grey 168"
+focus = "grey 120"
 marked = "white 0.2"
 # The light on the main button.
 main_edge = { near = 1, far = 0, base = 0 }

@@ -43,7 +43,7 @@ macro_rules! signs {
 
 signs! {
     Add => "add",
-    Agent => "cursor",
+    Agent => "agent",
     Answer => "document-text",
     Backspace => "backspace",
     Canvas => "widget-5",
@@ -56,7 +56,7 @@ signs! {
     Headphones => "headphones-round",
     Minus => "minus",
     More => "more",
-    NeedsYou => "bell",
+    NeedsYou => "needs-you",
     Next => "alt-arrow-right",
     Note => "sticker-square",
     Open => "maximize",
