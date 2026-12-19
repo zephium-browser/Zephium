@@ -1,17 +1,35 @@
 import { IS_WINDOWS } from "$shared/platform";
-import { fields } from "./catalog";
+import { preferences } from "$domain/preferences";
+import { fields, type FieldId } from "./catalog";
 import { extensionLink, showPreviews, shownSections } from "./settings-sections";
 
 export { groups, sections, type SettingsSection } from "./settings-sections";
 export { showPreviews, shownSections };
 export const EXTENSIONS_TARGET = "browser:extensions";
 
+/** Rows that are mounted only after the parent setting is changed. */
+export const parentSetting: ReadonlyMap<string, FieldId> = new Map<FieldId, FieldId>([
+  ["general.startup-pages", "general.startup"],
+  ["network.proxy-address", "network.proxy"],
+  ["ntp.dim", "ntp.background"],
+  ["appearance.tint", "appearance.material"],
+]);
+
+function availableFields() {
+  return Object.entries(fields).filter(([id]) => {
+    if (id === "appearance.tint") return !IS_WINDOWS;
+    if (id === "ntp.focus") return preferences.enabled("time");
+    if (id === "ntp.tasks") return preferences.enabled("tasks");
+    return true;
+  });
+}
+
 export function searchSettings(query: string) {
   const words = query.trim().toLocaleLowerCase().split(/\s+/u);
   const matches = (text: string) => words.every((word) => text.toLocaleLowerCase().includes(word));
   const offered = shownSections();
   const shown = new Set<string>(offered.map((section) => section.id));
-  const preferences = Object.entries(fields)
+  const results = availableFields()
     .filter(
       ([, field]) =>
         shown.has(field.section) &&
@@ -29,7 +47,7 @@ export function searchSettings(query: string) {
   const destinations = offered
     .filter(
       (section) =>
-        matches(section.title()) && !preferences.some((field) => field.section === section.id),
+        matches(section.title()) && !results.some((field) => field.section === section.id),
     )
     .map((section) => ({
       id: `section:${section.id}`,
@@ -49,16 +67,17 @@ export function searchSettings(query: string) {
         },
       ]
     : [];
-  return [...destinations, ...links, ...preferences];
+  return [...destinations, ...links, ...results];
 }
 export function searchSections(query: string) {
   const words = query.trim().toLocaleLowerCase().split(/\s+/u);
+  const available = availableFields().map(([, field]) => field);
   return shownSections().filter((section) =>
     words.every((word) =>
       [
         section.title(),
         section.description(),
-        ...Object.values(fields)
+        ...available
           .filter(
             (f) =>
               f.section === section.id &&
