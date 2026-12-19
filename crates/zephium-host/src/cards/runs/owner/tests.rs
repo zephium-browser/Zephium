@@ -8,7 +8,7 @@ use p::{Intent, TaskState};
 use w::Checkpoints;
 
 // Exercise the real run journal and writer without a native engine or account.
-struct Offline(ProductService);
+struct Offline(Product);
 impl Checkpoints for Offline {
     async fn load(&self, k: Key) -> Result<Vec<u8>> {
         self.0.load(k).await
@@ -26,7 +26,7 @@ impl w::Host for Offline {
     }
 }
 fn service(profile: &Profile) -> w::RunService<Offline> {
-    w::RunService::new(profile.product(), Arc::new(Offline(profile.product())))
+    profile.product().runs(Arc::new(Offline(profile.product())))
 }
 async fn edit(link: &mut Window, ask: Ask) {
     let result = link.ask(ask).settled.await.unwrap();

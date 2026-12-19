@@ -57,10 +57,23 @@ impl Server {
         &self,
         id: Identity,
         app_version: String,
-        mut profiles: watch::Receiver<Vec<RegularProfile>>,
+        profiles: watch::Receiver<Vec<RegularProfile>>,
         shutdown: impl Future<Output = ()>,
     ) -> io::Result<()> {
+        self.run_with(id, app_version, profiles, shutdown, |_| Ok(()))
+            .await
+    }
+    /// Only the owner of the endpoint may initialize session credentials.
+    pub async fn run_with(
+        &self,
+        id: Identity,
+        app_version: String,
+        mut profiles: watch::Receiver<Vec<RegularProfile>>,
+        shutdown: impl Future<Output = ()>,
+        ready: impl FnOnce(&ControlFiles) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut listener = Listener::bind(id).await?;
+        ready(&self.files)?;
         let mut d = Discovery {
             protocol: PROTOCOL,
             endpoint: listener.endpoint().into(),
@@ -177,9 +190,10 @@ impl Server {
                     .as_deref()
                     .map(|id| self.registry.regular_profile(id))
                     .transpose()?;
+                let id = ulid::Ulid::new().to_string();
                 let approval = match timeout(
                     DECISION,
-                    self.pairing.decide(pid, &pair, profile.as_ref()),
+                    self.pairing.decide(pid, &id, &pair, profile.as_ref()),
                 )
                 .await
                 {
@@ -190,36 +204,40 @@ impl Server {
                     }
                     Ok(r) => r?,
                 };
-                if profile.is_some_and(|p| p.id != approval.profile.id) {
-                    return Err(Error::Bound);
-                }
-                let approved_profile = self.registry.regular_profile(&approval.profile.id)?;
-                let token = Token::generate()?;
-                let id = ulid::Ulid::new().to_string();
-                let key = ControlFiles::key(
-                    (kind == ClientKind::Mcp).then_some(pair.name.as_str()),
-                    &approval.profile.id,
-                );
-                let caller = Caller {
-                    client: id.clone(),
-                    profile: approved_profile,
-                    kind,
-                    label: pair.name,
-                    scopes: approval.scopes,
-                    permission_tool: false,
-                    task: None,
-                    session: None,
-                    space: None,
+                let register = || {
+                    if profile.is_some_and(|p| p.id != approval.profile.id) {
+                        return Err(Error::Bound);
+                    }
+                    let approved_profile = self.registry.regular_profile(&approval.profile.id)?;
+                    let token = Token::generate()?;
+                    let key = ControlFiles::key(
+                        (kind == ClientKind::Mcp).then_some(pair.name.as_str()),
+                        &approval.profile.id,
+                    );
+                    let caller = Caller {
+                        client: id.clone(),
+                        profile: approved_profile,
+                        kind,
+                        label: pair.name,
+                        scopes: approval.scopes,
+                        permission_tool: false,
+                        task: None,
+                        session: None,
+                        space: None,
+                    };
+                    let access = self.registry.register(caller, token.digest())?;
+                    if let Err(e) = self
+                        .files
+                        .write_token(self.registry.as_ref(), key, &id, &token)
+                    {
+                        self.registry.revoke(&id)?;
+                        return Err(e);
+                    }
+                    Ok(access)
                 };
-                let access = self.registry.register(caller, token.digest())?;
-                if let Err(e) = self
-                    .files
-                    .write_token(self.registry.as_ref(), key, &id, &token)
-                {
-                    self.registry.revoke(&id)?;
-                    return Err(e);
-                }
-                Ok(access)
+                let result = register();
+                self.pairing.finished(&id, result.is_ok());
+                result
             }
             _ => Err(Error::Unauthorized),
         }

@@ -10,6 +10,7 @@ mod issuer;
 mod limits;
 pub mod mcp;
 pub mod ports;
+pub mod registry;
 pub mod server;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

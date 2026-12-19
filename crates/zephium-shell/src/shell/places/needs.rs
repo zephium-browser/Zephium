@@ -150,7 +150,41 @@ impl Shell {
                 waits: false,
             });
         }
+        for (key, card) in &self.store.state.runs.waiting {
+            let here = key.scope().workspace == self.workspace();
+            let task = self.places.tasks.tasks.iter().find(|t| t.id == key.run);
+            let title = here
+                .then(|| self.board.borrow().faces.get(card)?.title.clone().into())
+                .flatten();
+            needs.push(Need {
+                key: format!("run-{}", key.run).into(),
+                sign: Sign::Show,
+                tone: Tone::Wait,
+                over: task.map(|t| t.title.clone()),
+                asks: title.map_or_else(
+                    || "The agent needs a page that is not open".into(),
+                    |t: SharedString| format!("Show the agent “{t}”").into(),
+                ),
+                means: "It goes on as soon as you can see the page.".into(),
+                facts: vec![],
+                aside: None,
+                answers: vec![(
+                    "Show the page".into(),
+                    ButtonKind::Usual,
+                    if here {
+                        Act::Page(*card)
+                    } else {
+                        Act::Open(key.run)
+                    },
+                )],
+                waits: false,
+            });
+        }
         for task in &self.places.tasks.tasks {
+            let waits = self.store.state.runs.waiting.iter();
+            if waits.into_iter().any(|(key, _)| key.run == task.id) {
+                continue;
+            }
             let failed = task.state == TaskState::Failed;
             if !failed && task.state != TaskState::Waiting || self.answers_here(task.id) {
                 continue;

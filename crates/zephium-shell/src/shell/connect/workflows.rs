@@ -38,12 +38,13 @@ impl Workflow {
 fn why(e: wf::Error) -> Why {
     use wf::{Error as E, Reason as R};
     match e {
+        E::IncompleteReceipt => Why::Unknown,
         E::Conflict => Why::ChangedElsewhere,
         E::Step { why, .. } | E::Refused(why) => match why {
             R::SignIn => Why::SignIn,
             R::Challenge => Why::ProveHuman,
             R::DocumentChanged => Why::PageChanged,
-            R::DocumentUnavailable => Why::PageClosed,
+            R::DocumentUnavailable | R::Invisible => Why::PageClosed,
             R::PrivateWindow => Why::PrivateWindow,
             R::PickerClosed => Why::PointingClosed,
             R::InvalidName => Why::BadName,

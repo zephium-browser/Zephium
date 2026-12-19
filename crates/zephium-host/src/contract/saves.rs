@@ -28,6 +28,7 @@ struct State {
 }
 #[derive(Clone)]
 pub(super) struct Queue {
+    pub id: zephium_core::ids::WindowId,
     pub runs: watch::Sender<Arc<RunsView>>,
     pub pages: watch::Sender<Arc<PagesView>>,
     state: Arc<Mutex<State>>,
@@ -133,6 +134,7 @@ impl Ask {
 impl Queue {
     pub fn new(revision: Revision) -> Self {
         Self {
+            id: crate::door::window_id(),
             state: Arc::new(Mutex::new(State {
                 revision,
                 ..Default::default()
@@ -185,6 +187,7 @@ impl Queue {
     pub fn frame(&self, feeds: &Feeds) -> Arc<Frame> {
         let q = self.lock();
         Arc::new(Frame {
+            window: self.id,
             runs: feeds.runs.borrow().clone(),
             pages: feeds.pages.borrow().clone(),
             revision: q.revision,
@@ -485,6 +488,7 @@ impl Queue {
                 _ => false,
             };
             if same
+                && old.waiting == entries.waiting
                 && old.entries.len() == entries.entries.len()
                 && old
                     .entries

@@ -129,7 +129,8 @@ type Index = ((i64, u64, u64), Arc<Field>, SearchEngine, bool);
 #[derive(Clone)]
 pub struct Search {
     store: Arc<SqliteStore>,
-    product: ProductService,
+    product: Product,
+    visible: runs::Presentation,
     partition: Partition,
     hidden: HiddenReads,
     engine: Arc<WebviewEngine>,
@@ -143,6 +144,7 @@ impl Search {
     pub(super) fn new(
         profile: &Profile,
         hidden: HiddenReads,
+        visible: runs::Presentation,
         engine: Arc<WebviewEngine>,
         ready: Arc<AtomicBool>,
     ) -> Self {
@@ -151,6 +153,7 @@ impl Search {
             product: profile.product(),
             partition: profile.partition,
             hidden,
+            visible,
             engine,
             ready,
             index: Default::default(),
@@ -219,7 +222,10 @@ impl Search {
     ) -> zephium_search::Result<()> {
         use zephium_search::Error;
         let profile = self.partition.profile();
-        if profile != scope.profile || input.len() > 2048 {
+        if self.visible.window_scope() != Some(scope)
+            || profile != scope.profile
+            || input.len() > 2048
+        {
             return Err(Error::Refused);
         }
         let mut cache = self.index.lock().await;
@@ -327,7 +333,10 @@ impl Search {
         mut publish: impl FnMut(SearchView<'_>) + Send,
     ) -> zephium_search::Result<product::CardId> {
         use zephium_search::Error;
-        if scope.profile != self.partition.profile() || scope.workspace.is_none() {
+        if self.visible.window_scope() != Some(scope)
+            || scope.profile != self.partition.profile()
+            || scope.workspace.is_none()
+        {
             return Err(Error::Refused);
         }
         request.check()?;
@@ -354,7 +363,14 @@ impl Search {
                 }
             })
             .ok_or(Error::Unavailable)?;
-        let mut update = |subject: &Subject| publish(SearchView { card, subject });
+        let places = SearchPlaces::default();
+        let mut update = |subject: &Subject| {
+            publish(SearchView {
+                card,
+                subject,
+                places: places.clone(),
+            })
+        };
         let subject = self.results(request, &mut update).await?;
         self.product
             .submit(scope, op.revision, subject.archive(card)?)
@@ -377,7 +393,10 @@ pub struct WorkspaceSearch {
 pub struct SearchView<'a> {
     pub card: product::CardId,
     pub subject: &'a Subject,
+    pub places: SearchPlaces,
 }
+
+pub use zephium_search::SearchPlaces;
 
 impl WorkspaceSearch {
     pub async fn suggest(

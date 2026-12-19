@@ -210,6 +210,39 @@ impl Shell {
             }
         }
 
+        if let Some(host) = self.connected.outside.clone() {
+            let on = host.enabled();
+            let detail = if host.failed() {
+                "Couldn’t start listening. Turn access off and on to try again."
+            } else if on {
+                "Local agents can ask for access. Turning this off cuts their access."
+            } else {
+                "Let local agents ask for access to a space."
+            };
+            page = page.child(
+                FactRow::new("outside-setting", "Outside agents")
+                    .from(detail)
+                    .answer(
+                        Button::new("outside-toggle", if on { "Turn off" } else { "Turn on" })
+                            .size(ButtonSize::Small)
+                            .disabled(self.connected.setting.is_some())
+                            .on_press(act(cx, move |this, _, cx| {
+                                let host = host.clone();
+                                this.connected.setting = Some(cx.spawn(async move |this, cx| {
+                                    let result = host.enable(!on).await;
+                                    let _ = this.update(cx, |s, cx| {
+                                        s.connected.setting = None;
+                                        if result.is_err() {
+                                            s.notice("Couldn’t save access settings", cx)
+                                        }
+                                        cx.notify();
+                                    });
+                                }));
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
         let outside = self.places.tasks.outside.clone();
         if !outside.is_empty() {
             page = page.child(GroupHead::new(

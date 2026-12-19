@@ -86,7 +86,7 @@ impl Surfaces {
             }
             main.bind(link);
             self.surfaces
-                .retain(|id, (stage, _)| main.resident(*id).is_some_and(|p| p.stage == *stage));
+                .retain(|id, (stage, _)| main.holds(*id, *stage));
         }
     }
     pub fn visibility(&mut self, visible: bool) {
@@ -352,7 +352,7 @@ impl Surfaces {
                 }
             }
             m.placed();
-            self.surfaces.retain(|id, _| m.exists(*id));
+            self.surfaces.retain(|id, (stage, _)| m.holds(*id, *stage));
         }
     }
     pub fn end_frame(&mut self, window: &mut Window, _: &mut App) {

@@ -179,7 +179,7 @@ async fn compare(runs: Runs) -> Result<()> {
         workflows: vec![],
     };
     let mut session = runs
-        .launch(Ok(request), model(script.clone()), HashMap::new())
+        .launch(Ok((request, 0)), model(script.clone()), HashMap::new())
         .await?;
     let mut answer = None;
     let mut allowed = false;
@@ -275,7 +275,11 @@ impl Scripted {
             Err,
         );
         Ok(runs
-            .launch(input, model(self.0.clone()), HashMap::new())
+            .launch(
+                input.map(|request| (request, 0)),
+                model(self.0.clone()),
+                HashMap::new(),
+            )
             .await?)
     }
 }

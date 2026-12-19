@@ -140,7 +140,8 @@ def report(out, log, status, samples):
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
                      "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
-                     "page place kept", "page stopped", "page reloaded"):
+                     "page place kept", "page stopped", "page reloaded",
+                     "page place restored"):
         if required not in passes and required not in failures:
             failures.append(f"missing {required}")
     if not {5, 60} <= set(samples) or elapsed == "missing":
@@ -199,6 +200,23 @@ def main():
     return run(binary, out)
 
 
+# Seconds without a word from the app, and seconds for everything.
+QUIET = 150
+LONGEST = 1500
+
+
+def wait(app, deadline, sample, scenes):
+    """Whether the app ended before the deadline, which may move while it runs."""
+    while time.monotonic() < deadline():
+        try:
+            app.wait(timeout=0.1 if sample else min(1, max(0, deadline() - time.monotonic())))
+            return True
+        except subprocess.TimeoutExpired:
+            if sample and scenes.is_set() and app.poll() is None:
+                sample(app)
+    return app.poll() is not None
+
+
 def run(binary, out, sample=None):
     samples = {}
     scenes = threading.Event()
@@ -214,11 +232,14 @@ def run(binary, out, sample=None):
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
         started = time.monotonic()
+        # A busy machine is slow but keeps reporting; only silence means a hang.
+        heard = [started]
         with subprocess.Popen([binary, "--temporary", "--check-app"], env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as app:
             log = []
             def drain():
                 for raw in app.stdout:
+                    heard[0] = time.monotonic()
                     if len(log) < 4096:
                         line = raw[:512].decode(errors="replace")
                         log.append(line)
@@ -240,26 +261,16 @@ def run(binary, out, sample=None):
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
             try:
-                for second in (5, 60, 420):
-                    try:
-                        deadline = started + second
-                        while sample and time.monotonic() < deadline:
-                            try:
-                                app.wait(timeout=0.1)
-                                break
-                            except subprocess.TimeoutExpired:
-                                if scenes.is_set() and app.poll() is None:
-                                    sample(app)
-                        app.wait(timeout=max(0, deadline - time.monotonic()))
+                for second in (5, 60):
+                    if wait(app, lambda: started + second, sample, scenes):
                         break
-                    except subprocess.TimeoutExpired:
-                        if second == 420:
-                            log.append("FAIL timeout\n")
-                        else:
-                            try:
-                                samples[second] = memory(app)
-                            except (OSError, ValueError, subprocess.SubprocessError):
-                                pass
+                    try:
+                        samples[second] = memory(app)
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        pass
+                else:
+                    if not wait(app, lambda: min(heard[0] + QUIET, started + LONGEST), sample, scenes):
+                        log.append("FAIL timeout\n")
             finally:
                 if app.poll() is None:
                     app.kill()

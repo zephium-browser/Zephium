@@ -581,6 +581,15 @@ impl State {
                     });
                 match prepared {
                     Ok(prepared) => {
+                        // This handoff is synchronous. On macOS the equivalent
+                        // guard runs later, when the page pulls the recipe.
+                        if (self.committed_now)() != Some(epoch)
+                            || !crate::page_reader::planned_read(self.tab(), read)
+                                .is_some_and(|p| p.epoch() == epoch && p.admitted())
+                        {
+                            done(Err(PageActFailure::Refused));
+                            return;
+                        }
                         self.current = Some(Current {
                             id: current.id,
                             epoch,

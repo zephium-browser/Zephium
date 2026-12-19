@@ -250,7 +250,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.status(TaskState::Running).await?;
                 if allow {
                     self.log(Activity::Approved);
-                    self.use_action(offer).await?;
+                    self.use_action(offer, true).await?;
                 } else {
                     self.log(Activity::Declined);
                 }
@@ -268,7 +268,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.work.clear();
     }
 
-    async fn use_action(&mut self, offer: Offer) -> Result<()> {
+    async fn use_action(&mut self, offer: Offer, approved: bool) -> Result<()> {
         let source = self.source(offer.source)?;
         let item = card(&self.product, self.key().scope(), source.card).await?;
         if item.kind != source.kind || item.changed != source.changed {
@@ -279,6 +279,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             card: item.id,
             changed: item.changed,
             action: offer.action,
+            approved,
         };
         if self.perform(job).await?.is_some() {
             self.log(Activity::Used(item.id, effect));
@@ -381,11 +382,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.events.push(Event::Plan(steps));
             }
             Tool::WebFetch { url, parent } => {
-                require(
-                    safe(&url, 4096)
-                        && valid_url(&url)
-                        && parent.is_none_or(|c| self.state.admits(c)),
-                )?;
+                require(safe(&url, 4096) && valid_url(&url))?;
+                if let Some(id) = parent {
+                    require(
+                        self.state
+                            .admits(&card(&self.product, key.scope(), id).await?),
+                    )?;
+                }
                 let target = zephium_agentic::ContextNavigationTarget::parse(&url)
                     .map_err(|_| Error::Invalid)?;
                 require(
@@ -520,17 +523,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.queue(item);
             }
             Tool::Read { card: id } => {
-                require(self.state.admits(id))?;
                 let item = card(&self.product, key.scope(), id).await?;
+                require(self.state.admits(&item))?;
                 if let Some(selected) = self.state.request.selected.iter().find(|s| s.card == id) {
                     require(selected.quote.is_none() && selected.changed == item.changed)?;
                 }
                 self.queue(item);
             }
             Tool::Arrange { card: id, bounds } => {
-                require(self.state.admits(id) && bounds.valid())?;
                 let item = card(&self.product, key.scope(), id).await?;
-                require(item.placed_by == PlacedBy::System)?;
+                require(
+                    self.state.admits(&item)
+                        && bounds.valid()
+                        && item.placed_by == PlacedBy::System,
+                )?;
                 self.submit(Intent::Place {
                     card: id,
                     bounds,
@@ -592,24 +598,33 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 require(self.actions.get(index).is_some_and(|a| a.source == source))?;
                 let offer = self.actions.remove(index);
                 self.actions.clear();
-                if offer.action.effect == Effect::Local {
-                    self.use_action(offer).await?;
-                } else {
-                    let id = ResourceId::generate();
-                    let card = self.state.source(source)?.card;
-                    let effect = offer.action.effect;
-                    let preview = offer.action.preview.clone();
-                    let target = offer.action.target.clone();
-                    self.status(TaskState::NeedsYou).await?;
-                    self.pending = Some((id, offer));
-                    self.events.push(Event::Permission(Permission {
-                        id,
-                        card,
-                        effect,
-                        target,
-                        preview,
-                    }));
-                    self.log(Activity::Asked(card, effect));
+                use crate::authority::{self, Ask, Caller, Decision};
+                match authority::admit(
+                    Caller::Agent(key),
+                    &Ask::Act {
+                        owner: key.run,
+                        effect: offer.action.effect,
+                        approved: false,
+                    },
+                ) {
+                    Decision::Refused(_) => return Err(Error::Invalid),
+                    Decision::Allowed => self.use_action(offer, false).await?,
+                    Decision::NeedsYou(effect) => {
+                        let id = ResourceId::generate();
+                        let card = self.state.source(source)?.card;
+                        let preview = offer.action.preview.clone();
+                        let target = offer.action.target.clone();
+                        self.status(TaskState::NeedsYou).await?;
+                        self.pending = Some((id, offer));
+                        self.events.push(Event::Permission(Permission {
+                            id,
+                            card,
+                            effect,
+                            target,
+                            preview,
+                        }));
+                        self.log(Activity::Asked(card, effect));
+                    }
                 }
             }
             Tool::Learned { what, source } => {

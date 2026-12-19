@@ -15,6 +15,8 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) edit: Option<Ticket>,
     pub(in crate::shell) load: Option<Ticket>,
     pub(in crate::shell) projected: Option<Arc<runs::RunView>>,
+    /// The page of the run the view last went to.
+    shown: Option<CardId>,
     words: String,
     serial: u64,
     stop_after_start: Option<bool>,
@@ -70,6 +72,7 @@ impl Shell {
         a.key = resume;
         a.stop_after_start = None;
         a.projected = None;
+        a.shown = None;
         self.set_run(
             Some(RunView {
                 id: self.question_serial,
@@ -205,6 +208,7 @@ impl Shell {
         let agent = &mut self.connected.agent;
         agent.key = Some(key);
         agent.projected = None;
+        agent.shown = None;
         agent.document = None;
         agent.edit = None;
         self.question_serial += 1;
@@ -222,7 +226,26 @@ impl Shell {
             self.restore_agent(w, cx)
         }
     }
+    /// Keeps the page a run is at live, also when the view is elsewhere. A
+    /// page with the person's sign-in is never read unseen, so it is not kept.
+    fn keep_needed(&self, cx: &mut Context<Self>) {
+        let state = &self.store.state;
+        let needed = state
+            .runs
+            .entries
+            .values()
+            .rev()
+            .filter(|r| r.live)
+            .find_map(|r| r.needs_page.or(r.show))
+            .filter(|id| state.canvas.bindings.anonymous.contains(id));
+        if self.board.borrow().needed != needed {
+            self.board.borrow_mut().needed = needed;
+            self.canvas.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     pub(super) fn restore_agent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.keep_needed(cx);
         if self.connected.agent.start.is_some() {
             return;
         }
@@ -268,7 +291,7 @@ impl Shell {
             && row.document.is_some()
             && (agent.document.is_none() || (!agent.done && row.state == p::TaskState::Done));
         if changed {
-            let previous = agent.projected.replace(row.clone());
+            agent.projected.replace(row.clone());
             agent.words = row.words.clone();
             agent.live = row.live;
             agent.done = row.state == p::TaskState::Done && row.error.is_none();
@@ -333,12 +356,16 @@ impl Shell {
                     cx,
                 );
             }
-            if row.show != previous.as_ref().and_then(|r| r.show)
-                && let Some(id) = row.show
-                && self.place == Place::Canvas
-                && let Some(card) = self.card(id)
-            {
-                self.follow_card(card.bounds.rect(), cx)
+        }
+        // The run may name a page before its card is on the canvas.
+        if row.show != self.connected.agent.shown
+            && let Some(id) = row.show
+            && let Some(card) = self.card(id)
+        {
+            let at = card.bounds.rect();
+            self.connected.agent.shown = Some(id);
+            if self.place == Place::Canvas {
+                self.follow_card(at, cx)
             }
         }
         let Some(parent) = cards
@@ -442,7 +469,8 @@ impl Shell {
             done: agent.done,
         };
         let first = self.answer_layer.read(cx).question.is_none();
-        if first && agent.live && self.place == Place::Canvas {
+        // Once the run is at a page, that is what there is to see.
+        if first && agent.live && agent.shown.is_none() && self.place == Place::Canvas {
             self.follow(Rect::new(question.at.x, question.at.y, 360., 240.), 0.8, cx);
         }
         let reader = self.pages.borrow().search_pictures();

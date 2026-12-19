@@ -12,7 +12,7 @@ use image::{Rgba, RgbaImage};
 use zephium_canvas_model::Rect;
 use zephium_host::cards::Profile;
 use zephium_host::product::{
-    CanvasEdit, CardId, Change, Intent, Open, Origin, ProductService, Scope, WorkspaceId,
+    CanvasEdit, CardId, Change, Fixture, Intent, Open, Origin, Scope, WorkspaceId,
 };
 use zephium_shell::ask::{Access, Question};
 use zephium_shell::model::Product;
@@ -419,7 +419,9 @@ async fn prepare(
     drop(product);
     anyhow::ensure!(writer.finish().await, "could not finish setup");
     let mut seed = Seed {
-        service: profile.product(),
+        service: profile
+            .fixture()
+            .ok_or_else(|| anyhow::anyhow!("throwaway profile required"))?,
         scope,
         revision,
         sample: Sample::default(),
@@ -430,7 +432,7 @@ async fn prepare(
 }
 
 struct Seed {
-    service: ProductService,
+    service: Fixture,
     scope: Scope,
     revision: i64,
     sample: Sample,
@@ -2339,7 +2341,8 @@ async fn sample_reopens_the_seeded_workspace_and_leaves_no_profile() -> anyhow::
     let (scope, _) = product.scope();
     assert_eq!(scope.workspace, sample.other);
     let snap = profile
-        .product()
+        .fixture()
+        .ok_or_else(|| anyhow::anyhow!("throwaway profile required"))?
         .snapshot(scope)
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;

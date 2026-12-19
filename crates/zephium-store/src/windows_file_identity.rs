@@ -29,7 +29,7 @@ pub(crate) fn publish_file(temporary: &Path, destination: &Path) -> std::io::Res
     .map_err(|_| std::io::Error::last_os_error())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct WindowsFileIdentity {
     volume_serial_number: u64,
     file_id: [u8; 16],
@@ -43,20 +43,28 @@ pub(crate) struct WindowsFileIdentity {
 /// attributes and link count because its 64-bit identifier is not guaranteed
 /// unique on ReFS.
 pub(crate) fn verified_file_identity(path: &Path) -> Option<WindowsFileIdentity> {
+    verified_identity(path, false)
+}
+
+pub(crate) fn verified_identity(path: &Path, directory: bool) -> Option<WindowsFileIdentity> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
         FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
+    let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+    if directory {
+        flags |= FILE_FLAG_BACKUP_SEMANTICS;
+    }
     let file = std::fs::OpenOptions::new()
         .read(true)
         .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .custom_flags(flags.0)
         .open(path)
         .ok()?;
     let handle = HANDLE(file.as_raw_handle());
@@ -64,9 +72,9 @@ pub(crate) fn verified_file_identity(path: &Path) -> Option<WindowsFileIdentity>
     unsafe {
         GetFileInformationByHandle(handle, &mut information).ok()?;
     }
-    if information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+    if (information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0) != directory
         || information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-        || information.nNumberOfLinks != 1
+        || (!directory && information.nNumberOfLinks != 1)
     {
         return None;
     }
