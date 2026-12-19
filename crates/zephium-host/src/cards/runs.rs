@@ -237,6 +237,11 @@ impl Visible {
             shown.changed().await.map_err(|_| Error::Stale)?;
         }
     }
+    fn knows(&self, scope: Scope, card: CardId) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|s| s.window.scope == Some(scope) && s.window.cards.contains_key(&card))
+    }
     pub(super) fn active_scope(&self, scope: Scope) -> bool {
         self.0
             .lock()

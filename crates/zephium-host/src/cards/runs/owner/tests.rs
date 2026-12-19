@@ -168,3 +168,24 @@ async fn streaming_across_workspaces_and_recovery() {
     assert!(profile.close().await);
     assert!(marker.finish().await);
 }
+
+/// The window acts only when the card to show changes; a page asked for
+/// before the window had it must be askable again.
+#[test]
+fn asking_again_to_show_a_page_is_a_change_the_window_sees() {
+    let key = Key {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: 3.into(),
+        run: ResourceId::generate(),
+    };
+    let card = CardId::generate();
+    let mut row = RunView::new(key, "Kettles".into());
+    let seen: Vec<_> = (0..3)
+        .map(|_| {
+            row.fold(Update::Show(card));
+            row.show
+        })
+        .collect();
+    assert_eq!(seen, [Some(card), None, Some(card)]);
+}

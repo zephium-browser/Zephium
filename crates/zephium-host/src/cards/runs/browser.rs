@@ -145,8 +145,12 @@ impl Host {
                     break page;
                 }
             }
-            // Ask again if the person looked elsewhere meanwhile.
-            if current().is_none() && asked.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
+            // Asked once the window has the card, and again if the person
+            // looked elsewhere meanwhile.
+            if current().is_none()
+                && visible.knows(key.scope(), s.card)
+                && asked.is_none_or(|t| t.elapsed() > Duration::from_secs(2))
+            {
                 let _ = self.events.try_send(Update::Show(s.card));
                 asked = Some(Instant::now());
             }

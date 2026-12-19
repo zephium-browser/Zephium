@@ -509,7 +509,9 @@ impl RunView {
     fn fold(&mut self, update: Update) {
         match update {
             Update::Responding => self.status = "Preparing the next step".into(),
-            Update::Show(id) => self.show = Some(id),
+            // The window acts when this changes, so asking again for the same
+            // card lets go of it first and the next time asks anew.
+            Update::Show(id) => self.show = (self.show != Some(id)).then_some(id),
             Update::NeedsPage(card, needs) => {
                 self.waiting.retain(|c| *c != card);
                 if needs {
