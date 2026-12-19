@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import * as m from "$shared/i18n/messages";
   import { tabs } from "$domain/tabs";
   import { favicons } from "$domain/favicons";
@@ -12,15 +13,18 @@
   import Globe02Icon from "@hugeicons/core-free-icons/Globe02Icon";
 
   const profile = $derived(tabs.profile()?.id ?? null);
-  let session = $state.raw<ZoomLevelsSession | null>(null);
+  const session = $derived(profile ? new ZoomLevelsSession(profile) : null);
+
+  async function load(owner: ZoomLevelsSession) {
+    if (!(await owner.load()) || session !== owner) return;
+    const origins = owner.levels.map((level) => `https://${level.site}`);
+    if (origins.length) void commands.faviconProbe(owner.profile, origins).catch(() => {});
+  }
+
   $effect(() => {
-    if (!profile) return;
-    const owner = new ZoomLevelsSession(profile);
-    session = owner;
-    void owner.load().then(() => {
-      const origins = owner.levels.map((level) => `https://${level.site}`);
-      if (origins.length) void commands.faviconProbe(profile, origins).catch(() => {});
-    });
+    const owner = session;
+    if (!owner) return;
+    untrack(() => void load(owner));
     return () => owner.dispose();
   });
 </script>
@@ -32,12 +36,18 @@
 >
   <Button
     size="compact"
-    disabled={!session?.levels.length || session.busy}
+    disabled={!session?.levels.length || session.busy || session.failure === "load"}
     onclick={() => void session?.forgetAll()}>{m.zoom_levels_forget_all()}</Button
   >
 </SettingsRow>
 {#if session?.unavailable}
-  <p class="note" role="alert">{m.zoom_levels_unavailable()}</p>
+  {@const owner = session}
+  <div class="note failure" role="alert">
+    {owner.failure === "reset" ? m.settings_save_error() : m.zoom_levels_unavailable()}
+    <Button size="compact" pending={owner.busy} onclick={() => void load(owner)}
+      >{m.ui_reload()}</Button
+    >
+  </div>
 {:else if session?.loaded && session.levels.length === 0}
   <p class="note">{m.zoom_levels_empty()}</p>
 {/if}
@@ -59,7 +69,7 @@
       size={14}
       buttonSize={26}
       label={m.zoom_levels_forget({ site: level.site })}
-      disabled={session?.busy}
+      disabled={session?.busy || session?.failure === "load"}
       onclick={() => void session?.forget(level.site)}
     />
   </div>
@@ -119,6 +129,13 @@
     color: var(--color-muted);
     font-size: var(--text-label);
     line-height: 1.5;
+  }
+
+  .failure {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   .note::before {
