@@ -8,6 +8,7 @@ import type {
   DownloadView,
 } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
+import { observe } from "$shared/lib/observe";
 
 const TERMINAL = new Set(["completed", "cancelled", "interrupted", "failed"]);
 const MAX_HISTORY_ENTRIES = 2000;
@@ -39,6 +40,8 @@ export class DownloadSession {
   private generation = 0;
   private active = false;
   private stopListening: (() => void) | null = null;
+  private reads = new AbortController();
+  private retryMore = false;
   private refreshAgain = false;
   private reconcileAgain = false;
   private updating = false;
@@ -85,9 +88,16 @@ export class DownloadSession {
   }
 
   async retry() {
-    if (!this.active) await this.start();
-    else if (!this.requestError && this.updateError) await this.reconcileHistory();
-    else await this.reload();
+    if (!this.active) return this.start();
+    if (!this.requestError && this.updateError) return this.reconcileHistory();
+    if (this.loading) return;
+    if (this.retryMore && !this.canLoadMore) {
+      // A live update filled the last slot. Keep the cursor for when space opens up.
+      this.retryMore = false;
+      this.requestError = null;
+      return;
+    }
+    await this.reload(this.retryMore);
   }
 
   stop() {
@@ -104,6 +114,9 @@ export class DownloadSession {
     this.removedDuringLoad.clear();
     this.updatedDuringLoad.clear();
     this.next = null;
+    this.reads.abort();
+    this.reads = new AbortController();
+    this.retryMore = false;
     this.loading = false;
     this.refreshAgain = false;
     this.reconcileAgain = false;
@@ -180,6 +193,28 @@ export class DownloadSession {
     }
   }
 
+  // Native gives these reads 15 seconds. Bound a lost transport reply too,
+  // without timing out the interactive folder picker or replaying a write.
+  private async read(call: Extract<DownloadCall, { kind: "list" | "preferences" }>) {
+    const reply = await observe(
+      commands.downloadCall(this.profile, call),
+      16_000,
+      this.reads.signal,
+    );
+    const value = reply.state === "received" ? reply.value : null;
+    if (value?.kind === "error" && value.error && value.error !== "cancelled") return value;
+    if (value?.kind === "page" && call.kind === "list" && Array.isArray(value.entries))
+      return value;
+    if (
+      value?.kind === "preferences" &&
+      call.kind === "preferences" &&
+      typeof value.preferences?.ask_destination === "boolean" &&
+      (value.preferences.directory === null || typeof value.preferences.directory === "string")
+    )
+      return value;
+    return { kind: "error", error: "unavailable" } as const;
+  }
+
   private async reconcileHistory() {
     if (this.loading) {
       this.reconcileAgain = true;
@@ -194,7 +229,7 @@ export class DownloadSession {
     try {
       // Live removals are bounded. Re-read through the oldest loaded row to find missed deletions.
       do {
-        const response = await commands.downloadCall(this.profile, {
+        const response = await this.read({
           kind: "list",
           before,
           limit: 50,
@@ -242,7 +277,7 @@ export class DownloadSession {
     const generation = this.generation;
     this.loading = true;
     try {
-      const response = await commands.downloadCall(this.profile, {
+      const response = await this.read({
         kind: "list",
         before: more ? this.next : null,
         limit: 50,
@@ -283,12 +318,17 @@ export class DownloadSession {
             this.next = oldestRetained;
           }
         }
+        this.retryMore = false;
         this.requestError = null;
-      } else if (response.kind === "error") {
-        this.requestError = response.error;
+      } else {
+        this.retryMore = more;
+        this.requestError = response.kind === "error" ? response.error : "unavailable";
       }
     } catch {
-      if (generation === this.generation) this.requestError = "unavailable";
+      if (generation === this.generation) {
+        this.retryMore = more;
+        this.requestError = "unavailable";
+      }
     } finally {
       if (generation === this.generation) this.finishHistoryLoad();
     }
@@ -303,13 +343,18 @@ export class DownloadSession {
     if (this.busy) return;
     const generation = this.generation;
     this.busy = true;
-    this.requestError = null;
+    this.retryMore = false;
+    if (call.kind !== "preferences") this.requestError = null;
     try {
-      const response = await commands.downloadCall(this.profile, call);
+      const response =
+        call.kind === "preferences"
+          ? await this.read(call)
+          : await commands.downloadCall(this.profile, call);
       if (generation !== this.generation) return;
       if (response.kind === "error") {
         if (response.error !== "cancelled") this.requestError = response.error;
       } else if (response.kind === "preferences") {
+        this.requestError = null;
         this.preferences = response.preferences;
         this.siteDownloadsRequireConfirmation = response.site_downloads_require_confirmation;
         this.supported = response.supported;
