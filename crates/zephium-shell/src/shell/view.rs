@@ -281,10 +281,19 @@ impl Render for Shell {
                 cx.listener(|this, _: &Downloads, w, cx| this.command(Command::Downloads, w, cx)),
             )
             .on_action(cx.listener(|this, _: &Reload, w, cx| this.command(Command::Reload, w, cx)))
-            .on_action(cx.listener(|this, _: &GoBack, w, cx| this.command(Command::Back, w, cx)))
-            .on_action(
-                cx.listener(|this, _: &GoForward, w, cx| this.command(Command::Forward, w, cx)),
-            )
+            // Their keys are the canvas's own while no page is in front.
+            .on_action(cx.listener(|this, _: &GoBack, w, cx| {
+                if this.open_page_id().is_none() {
+                    return cx.propagate();
+                }
+                this.command(Command::Back, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, w, cx| {
+                if this.open_page_id().is_none() {
+                    return cx.propagate();
+                }
+                this.command(Command::Forward, w, cx);
+            }))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.command(Command::Escape, w, cx)))
             .on_action(cx.listener(|this, _: &GroupSelected, _, cx| {
                 let selection = &this.canvas.read(cx).selection.ids;
