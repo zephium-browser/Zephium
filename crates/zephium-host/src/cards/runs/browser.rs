@@ -109,7 +109,7 @@ impl Host {
         let url = page_url(&url);
         // Pages the run opened are brought into view one after another.
         let _turn = match mode {
-            ReadMode::Public => Some(self.web.watched.lock().await),
+            ReadMode::Public => Some(self.web.turn().await),
             ReadMode::Workspace => None,
         };
         let visible = &self.runs.visible;
@@ -447,10 +447,10 @@ impl w::Host for Host {
     }
     fn present(&self, key: Key, card: CardId) {
         let (runs, events) = (self.runs.clone(), self.events.clone());
-        let watched = self.web.watched.clone();
+        let (watched, wanted) = (self.web.watched.clone(), self.web.wanted.clone());
         tokio::spawn(async move {
             let _turn = watched.lock().await;
-            runs.show(key, card, &events).await;
+            runs.show(key, card, &events, &wanted).await;
         });
     }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {

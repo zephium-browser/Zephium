@@ -2,6 +2,7 @@
 //! banners in front of them.
 use super::*;
 use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use w::{Found, Passage};
 use zephium_page_assist::{
     actions::Verb,
@@ -21,9 +22,25 @@ pub(super) struct Web {
     reader: tokio::sync::OnceCell<PublicReader>,
     /// Held while one opened page is brought into view and read.
     pub watched: Arc<tokio::sync::Mutex<()>>,
+    /// Reads waiting for that; showing a page gives way to them.
+    pub wanted: Arc<AtomicUsize>,
+}
+
+/// Counts a waiting read, also when it is dropped while it waits.
+struct Waiting<'a>(&'a AtomicUsize);
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Web {
+    pub async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.wanted.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Waiting(&self.wanted);
+        self.watched.lock().await
+    }
+
     async fn reader(&self) -> &PublicReader {
         self.reader
             .get_or_init(|| async {
@@ -211,11 +228,17 @@ fn offers(records: &[String]) -> Vec<String> {
 impl Runs {
     /// Brings a page the run opened into view and clears its cookie banner,
     /// so the person sees the page and not the banner.
-    pub(super) async fn show(&self, key: Key, card: CardId, events: &mpsc::Sender<Update>) {
+    pub(super) async fn show(
+        &self,
+        key: Key,
+        card: CardId,
+        events: &mpsc::Sender<Update>,
+        wanted: &AtomicUsize,
+    ) {
         let started = Instant::now();
-        let mut asked = false;
+        let mut asked = None::<Instant>;
         while started.elapsed() < Duration::from_secs(8) {
-            if self.check(key).is_err() || events.is_closed() {
+            if self.check(key).is_err() || events.is_closed() || wanted.load(Ordering::SeqCst) > 0 {
                 return;
             }
             match self.visible.page(key.scope(), card, None) {
@@ -228,8 +251,9 @@ impl Runs {
                     return;
                 }
                 Some(_) => {}
-                None if !asked => {
-                    asked = true;
+                // The card may not be on the canvas yet when first asked for.
+                None if asked.is_none_or(|t| t.elapsed() > Duration::from_millis(900)) => {
+                    asked = Some(Instant::now());
                     let _ = events.try_send(Update::Show(card));
                 }
                 None => {}
