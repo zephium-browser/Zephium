@@ -5,40 +5,16 @@
 // `node scripts/render-installer-art.mjs` after changing the sky or the
 // wordmark (needs ffmpeg and sips).
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { webkit } from "playwright";
+import { WORDMARK } from "../src/shared/lib/wordmark.ts";
+import { placeSky } from "../src/shared/sky/place.ts";
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const out = (name) => at(`../../desktop/installer/${name}`);
-
-const source = readFileSync(at("../src/shared/lib/wordmark.ts"), "utf8");
-const number = (text, key) => Number(new RegExp(`${key}: ([\\d.]+)`).exec(text)[1]);
-const WORDMARK = {
-  x: number(source, "x"),
-  y: number(source, "y"),
-  width: number(source, "width"),
-  height: number(source, "height"),
-  scaleX: number(source, "scaleX"),
-  scaleY: number(source, "scaleY"),
-  d: /d: "([^"]+)"/.exec(source)[1],
-};
-
-/** The baked sky's size and horizon, so the art is framed like the new tab. */
-const place = readFileSync(at("../src/shared/sky/place.ts"), "utf8");
-const PICTURE = {
-  width: number(place, "width"),
-  height: number(place, "height"),
-  horizon: number(place, "horizon"),
-};
-function placeSky(width, horizon) {
-  const scale = Math.max(width / PICTURE.width, horizon / (PICTURE.horizon * PICTURE.height));
-  const w = PICTURE.width * scale;
-  const h = PICTURE.height * scale;
-  return { x: (width - w) / 2, y: horizon - PICTURE.horizon * h, w, h };
-}
 
 const sky = pathToFileURL(at("../src/shared/sky/assets/sky-day.avif")).href;
 
