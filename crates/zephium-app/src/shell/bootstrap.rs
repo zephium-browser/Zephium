@@ -276,13 +276,13 @@ impl Shell {
         }
         // A new tab or startup list leaves restored tabs in place. A link
         // that launched the browser is its own new tab, and a stand-in left
-        // in front can already serve as the new tab.
+        // in front can already serve as the new tab. A browser-owned page is
+        // a page, not a stand-in, so it is never reused as the new tab.
         let pages = self.tab_preferences.opens_pages() && self.pending_external.is_empty();
         let mut start_fresh = (self.tab_preferences.start_with_new_tab || pages)
             && self.pending_external.is_empty()
             && (self.tab_preferences.new_page.is_some()
-                || active_item
-                    .is_none_or(|id| self.items.tab(id).is_some_and(|tab| tab.url.is_some())));
+                || active_item.is_none_or(|id| !self.is_untouched_new_tab(id)));
         if !self.incognito_profile(profile) {
             let matching_tab = active_item.and_then(|id| {
                 let item = self.items.get(id)?;
