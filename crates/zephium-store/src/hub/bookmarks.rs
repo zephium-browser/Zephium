@@ -649,9 +649,6 @@ struct Import<'a> {
     added: u32,
     partial: bool,
     now: i64,
-    /// Each folder's links as they were before this import first reached it.
-    /// Revisiting a folder skips those again, while a duplicate the import
-    /// itself brings stays a duplicate.
     before: HashMap<i64, HashSet<String>>,
 }
 
@@ -698,7 +695,7 @@ impl Import<'_> {
     /// `depth` is the level of `parent`, the top level being one. Folders that
     /// would nest past the limit are opened into the deepest allowed one.
     fn merge(&mut self, parent: i64, depth: usize, nodes: &[ImportNode]) -> rusqlite::Result<()> {
-        if !self.before.contains_key(&parent) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.before.entry(parent) {
             let kept: HashSet<String> = self
                 .tx
                 .prepare_cached(
@@ -706,7 +703,7 @@ impl Import<'_> {
                 )?
                 .query_map([parent], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            self.before.insert(parent, kept);
+            slot.insert(kept);
         }
         for node in nodes {
             if self.budget == 0 {
@@ -715,8 +712,6 @@ impl Import<'_> {
             }
             match node {
                 ImportNode::Link { title, url } => {
-                    // Only what the folder held before the import is skipped;
-                    // the same address twice in the import stays twice.
                     if !storable_url(url)
                         || self
                             .before
@@ -1575,8 +1570,6 @@ mod tests {
                 partial: false
             }
         );
-        // The address the folder already holds is skipped, but the same
-        // address twice in this import is intentional and kept twice.
         assert_eq!(
             import(
                 &mut hub,
