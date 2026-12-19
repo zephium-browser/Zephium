@@ -26,7 +26,7 @@ pub(super) fn register(page: &Rc<Page>) -> Result<()> {
         unsafe {
             SetWindowSubclass(page.hwnd, Some(messages), 1, 0).ok()?;
         }
-        if let Err(e) = drag::install(page.hwnd) {
+        if let Err(e) = drag::install(page.hwnd, page.window.clone()) {
             unsafe {
                 let _ = RemoveWindowSubclass(page.hwnd, Some(messages), 1);
             }
