@@ -98,7 +98,13 @@ fn host_access(pattern: &str) -> Option<HostAccess> {
         return Some(HostAccess::All);
     }
     let (scheme, rest) = pattern.split_once("://")?;
-    if !matches!(scheme, "*" | "http" | "https" | "ws" | "wss" | "ftp") {
+    // Chrome canonicalizes match patterns, so a scheme written in another case
+    // still grants access and must still be described here.
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(
+        scheme.as_str(),
+        "*" | "http" | "https" | "ws" | "wss" | "ftp"
+    ) {
         return None;
     }
     let authority = rest.split('/').next()?;
@@ -243,6 +249,14 @@ mod tests {
                 "Read and change your browsing history"
             ]
         );
+    }
+
+    #[test]
+    fn a_scheme_in_another_case_still_names_its_access() {
+        let named = super::access_warnings(&[], &["HTTPS://Example.COM/*".into()]);
+        assert_eq!(named, ["Read and change your data on example.com"]);
+        let all = super::access_warnings(&[], &["HTTPS://*/*".into()]);
+        assert_eq!(all, [ALL_SITES]);
     }
 
     #[test]
