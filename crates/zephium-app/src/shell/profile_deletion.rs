@@ -178,7 +178,14 @@ impl Shell {
         profile: ProfileId,
     ) -> Option<session::SessionState> {
         let candidate = self.profiles.get(profile)?;
+        // Returning from private browsing restores this scope directly. Its
+        // profile is still active even while the private window has focus.
+        let regular = self
+            .private
+            .as_ref()
+            .and_then(|session| session.regular_scope());
         if !self.bootstrapped
+            || regular.is_some_and(|(owner, _)| owner == profile)
             || candidate.kind != ProfileKind::Named
             || self
                 .windows
