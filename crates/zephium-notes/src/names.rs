@@ -46,10 +46,13 @@ pub fn stem_for(title: &str) -> String {
 }
 
 fn reserved_on_windows(stem: &str) -> bool {
+    // Windows resolves a DOS device name after dropping the spaces that
+    // precede the first extension, so `NUL .txt` still names the NUL device.
     let base = stem
         .split('.')
         .next()
         .unwrap_or_default()
+        .trim_end_matches([' ', '.'])
         .to_ascii_uppercase();
     matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((base.starts_with("COM") || base.starts_with("LPT"))
@@ -130,6 +133,8 @@ mod tests {
             ("COM1.txt", "COM1 note.txt"),
             ("aux.backup", "aux note.backup"),
             ("NUL.folder.part", "NUL note.folder.part"),
+            ("CON .txt", "CON note.txt"),
+            ("COM1 .backup", "COM1 note.backup"),
         ] {
             let stem = stem_for(title);
             assert_eq!(stem, expected);
