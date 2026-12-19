@@ -281,8 +281,24 @@ impl SearchLayer {
         let mut sides = now.sides.clone();
         let mut ends = [0f32; 2];
         let looking = now.looking();
+        // Pictures stand under what there is to read, so they wait for it.
+        let early = looking
+            && mode != Mode::Pictures
+            && !now
+                .story
+                .branches
+                .iter()
+                .any(|b| !b.topic.far() && !matches!(b.topic, Topic::Pictures | Topic::Other));
+        let first = |pictures: &[zephium_search::Picture]| {
+            let there = pictures.iter().find(|p| !self.reads.failed(p));
+            there.map(|p| p.url.clone())
+        };
+        let portrait = first(&now.story.about.pictures);
         for branch in &now.story.branches {
             let topic = branch.topic;
+            if topic == Topic::Pictures && early {
+                continue;
+            }
             let grid =
                 topic == Topic::Products || topic == Topic::Pictures && mode == Mode::Pictures;
             // A picture that can't be had is not there at all.
@@ -292,7 +308,8 @@ impl SearchLayer {
                         return true;
                     }
                     let seen = self.entry_seen(&branch.entries[*i]);
-                    let again = seen != Seen::Coming && seen == subject_seen;
+                    let same = first(&branch.entries[*i].pictures) == portrait;
+                    let again = same || seen != Seen::Coming && seen == subject_seen;
                     seen != Seen::None && !again
                 })
                 .take(MOST)

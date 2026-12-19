@@ -1,7 +1,7 @@
 //! The subject: which result is the thing itself, and what is worth saying
 //! about it.
 
-use super::sort::{is_listing, is_shop, same, Sorted};
+use super::sort::{is_film, is_listing, is_shop, same, Sorted};
 use super::words::{self, describes, head, host, joined, label, names};
 use super::About;
 use crate::{Detail, Hit, Item, Kind, Mode, Money, Picture, Value};
@@ -89,7 +89,10 @@ fn facts(table: &[(String, String)], name: &str) -> Vec<(String, String)> {
             continue;
         };
         let label = WANTED[at].1;
-        let value = plain(value);
+        let value = match raw.as_str() {
+            "born" | "died" => words::day(value).unwrap_or_else(|| plain(value)),
+            _ => plain(value),
+        };
         if value.is_empty()
             || joined(&value) == joined(name)
             || found.iter().any(|(_, l, _)| l == label)
@@ -208,10 +211,19 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
             .max_by_key(|(score, _)| *score)
             .map(|(_, h)| h)
     };
-    let own = best(|i| !reference(&i.url));
-    let told = best(|i| reference(&i.url));
+    // Someone's film about a thing is not the thing.
+    let own = best(|i| !reference(&i.url) && !is_film(&i.url));
+    let whole = sorted.query.concat();
+    // The encyclopedia's page may only have come with its picture.
+    let told = best(|i| reference(&i.url)).or_else(|| {
+        sorted.images.iter().copied().find(|h| {
+            let item = &h.first.item;
+            let title = words::title(&item.title, &item.url, None);
+            reference(&item.url) && joined(head(&title)) == whole
+        })
+    });
     // A maker's page among the pictures stands in for a product's own page.
-    let maker = (own.is_none() && sorted.is_product())
+    let maker = (own.is_none() && (sorted.is_product() || told.is_none()))
         .then(|| {
             sorted.images.iter().copied().find(|h| {
                 sorted.query.contains(&joined(label(&h.first.item.url)))
@@ -253,13 +265,20 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         .iter()
         .find(|t| describes(t, &about.name))
         .or_else(|| tells.iter().find(|t| names(t, &sorted.query)))
-        .map(|t| words::brief(&words::unspoken(&capital(&started(t, &about.name))), 210))
+        // An article may call a person by a longer name.
+        .or_else(|| tells.first().filter(|_| told.is_some()))
+        .map(|t| {
+            words::brief(
+                &words::unspoken(&capital(&started(&words::tidy(t), &about.name))),
+                210,
+            )
+        })
         .or_else(|| overheard(sorted));
 
     if let Some(d) = told_detail {
         about.facts = facts(&d.facts, &about.name);
     }
-    if sorted.is_product() {
+    if sorted.is_product() || maker.is_some() {
         product(sorted, own_detail, &mut about);
     }
     about.parts = own_detail
@@ -271,6 +290,19 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
 
     for hit in [own, told].into_iter().flatten() {
         sorted.taken.insert(hit.first.item.id.clone());
+    }
+    if told.is_some() {
+        // The same article in another language tells nothing more.
+        for hit in &sorted.pages {
+            let item = &hit.first.item;
+            let same = item
+                .text
+                .as_deref()
+                .is_some_and(|t| names(t, &sorted.query));
+            if reference(&item.url) && same {
+                sorted.taken.insert(item.id.clone());
+            }
+        }
     }
     for (id, place) in places {
         if !same(&place.url, about.url.as_ref().unwrap_or(&place.url)) {
@@ -372,7 +404,8 @@ fn pictures(
     if !reference(&item.url) {
         // A large picture of the maker's own, wherever on its site it stands.
         for hit in &sorted.images {
-            if label(&hit.first.item.url) == label(&item.url) {
+            let page = &hit.first.item;
+            if label(&page.url) == label(&item.url) && names(&page.title, &sorted.query) {
                 add(hit.first.item.picture.clone());
             }
         }
@@ -381,10 +414,12 @@ fn pictures(
     add(told.and_then(|d| d.picture.clone()));
     // Its place is wide, so a tall picture would lose what it shows.
     let tall = |p: &Picture| p.width.zip(p.height).is_some_and(|(w, h)| h > w);
-    for only in [false, true] {
+    for (named, only) in [(true, false), (true, true), (false, false), (false, true)] {
         for hit in &sorted.images {
-            let picture = hit.first.item.picture.as_ref();
-            add(picture.filter(|p| tall(p) == only).cloned());
+            let page = &hit.first.item;
+            let fits = names(&page.title, &sorted.query) == named;
+            let picture = page.picture.as_ref().filter(|p| fits && tall(p) == only);
+            add(picture.cloned());
         }
     }
     out
@@ -406,6 +441,7 @@ fn product(sorted: &Sorted, own: Option<&Detail>, about: &mut About) {
                 detail.price.clone()
             })
         })
+        .chain(own.and_then(|d| d.price.clone()))
         .filter_map(|m| Some((m.amount.parse().ok()?, m)))
         .collect();
     prices.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -443,6 +479,7 @@ fn answer(sorted: &Sorted, about: &mut About) {
     let Some(hit) = sorted
         .pages
         .iter()
+        .filter(|h| !is_film(&h.first.item.url))
         .find(|h| h.first.item.text.as_ref().is_some_and(|t| t.len() > 60))
         .filter(|_| !matches!(sorted.mode(), Mode::Shopping))
     else {

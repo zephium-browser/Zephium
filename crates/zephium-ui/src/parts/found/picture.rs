@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, img, App, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage, RenderOnce,
-    Styled, StyledImage as _, Window,
+    canvas, div, img, point, px, size, App, Bounds, Hsla, IntoElement, ObjectFit, ParentElement,
+    Pixels, RenderImage, RenderOnce, Styled, StyledImage as _, Window,
 };
 
 use super::Scale;
@@ -44,6 +44,36 @@ pub fn ground_for(dark_mark: bool) -> Hsla {
     }
 }
 
+/// How much of what a tall picture loses is lost above: faces are up there.
+const ABOVE: f32 = 0.15;
+
+/// Fills its place with the picture. What does not fit is cut evenly at the
+/// sides, but mostly below.
+fn cover(image: Arc<RenderImage>, corner: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |place, _, window, _| {
+            let real = image.size(0);
+            let (w, h) = (real.width.0 as f32, real.height.0 as f32);
+            if w < 1. || h < 1. {
+                return;
+            }
+            let by = (f32::from(place.size.width) / w).max(f32::from(place.size.height) / h);
+            let whole = size(px(w * by), px(h * by));
+            let over = place.size - whole;
+            let above = if h >= w { ABOVE } else { 0.5 };
+            let from = point(over.width * 0.5, over.height * above);
+            let bounds = Bounds::new(place.origin + from, whole);
+            // A picture the window cannot hold now is tried again when drawn.
+            let _ = window.paint_image(place, bounds, corner.into(), image, 0, false);
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// A picture in a place of its own size.
 #[derive(IntoElement)]
 pub struct Pane {
@@ -70,15 +100,16 @@ impl RenderOnce for Pane {
                 ground,
                 seen,
             } => {
-                let shown = img(image)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .rounded(corner);
                 let shown = match ground {
-                    Some(_) => shown.object_fit(ObjectFit::Contain),
-                    None => shown.object_fit(ObjectFit::Cover),
+                    Some(_) => img(image)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(corner)
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    None => cover(image, corner).into_any_element(),
                 };
                 place
                     .bg(look.ink.primary.opacity(0.035))

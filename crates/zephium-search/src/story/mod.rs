@@ -203,6 +203,12 @@ impl Story {
                 None => branches.push(new),
             }
         }
+        // What there is to read comes first, however late it came in.
+        branches.sort_by_key(|b| match b.topic {
+            Topic::Other => 2,
+            Topic::Pictures => 1,
+            _ => 0,
+        });
         self.branches = branches;
     }
 

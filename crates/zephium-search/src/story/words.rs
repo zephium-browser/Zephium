@@ -189,6 +189,30 @@ pub fn introduced(text: &str, name: &str) -> Option<String> {
     })
 }
 
+/// The day in a line that also says a name and a place: "27 February 1967" of
+/// "Jonathan Paul Ive 27 February 1967 (age 59) London".
+pub fn day(text: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(['(', ')', ',', ';']))
+        .collect();
+    let number = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+    let month = |w: &str| {
+        let w = w.to_lowercase();
+        w.len() >= 3 && MONTHS.iter().any(|m| w.starts_with(m))
+    };
+    let year = words.iter().position(|w| w.len() == 4 && number(w))?;
+    let from = year.saturating_sub(2);
+    let start = (from..year).find(|i| number(words[*i]) || month(words[*i]))?;
+    words[start..year]
+        .iter()
+        .any(|w| month(w))
+        .then(|| words[start..=year].join(" "))
+}
+
 /// Leaves out how a name is spoken: "Lisbon (/ˈlɪzbən/; Lisboa) is the…".
 pub fn unspoken(text: &str) -> String {
     let Some(open) = text.find(" (").filter(|at| *at < 60) else {
@@ -205,7 +229,8 @@ pub fn unspoken(text: &str) -> String {
     });
     match close {
         Some(close) if text[open..close].contains(['/', '[', ';', ':']) => {
-            format!("{}{}", &text[..open], &text[close + 1..])
+            // Another may follow it: "Kyoto (…), officially Kyoto City (…), is".
+            unspoken(&format!("{}{}", &text[..open], &text[close + 1..]))
         }
         _ => text.to_owned(),
     }
@@ -241,9 +266,12 @@ fn sentences(text: &str) -> Vec<&str> {
     out
 }
 
-fn tidy(text: &str) -> String {
+pub fn tidy(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    text.replace(" ,", ",").replace(" .", ".")
+    let text = text.replace(" ,", ",").replace(" .", ".");
+    // Marks that led to a note, and a space a link left behind.
+    let text = text.replace("**", "").replace("*.", ".");
+    text.replace(" 's ", "'s ").replace(" ’s ", "’s ")
 }
 
 /// As many whole sentences as fit in `limit` letters, at least one.

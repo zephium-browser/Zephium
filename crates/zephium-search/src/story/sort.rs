@@ -80,7 +80,7 @@ fn film(url: &Url) -> Option<Picture> {
     })
 }
 
-fn is_film(url: &Url) -> bool {
+pub(super) fn is_film(url: &Url) -> bool {
     film(url).is_some()
         || host(url) == "vimeo.com"
             && url
@@ -499,7 +499,8 @@ impl<'a> Sorted<'a> {
     fn mosaic(&self, about: &About) -> Vec<Entry> {
         let mut pages: HashMap<&str, usize> = HashMap::new();
         let shown = about.pictures.first().map(|p| &p.url);
-        self.images
+        let mut all: Vec<Entry> = self
+            .images
             .iter()
             .filter(|h| {
                 let picture = h.first.item.picture.as_ref();
@@ -517,7 +518,10 @@ impl<'a> Sorted<'a> {
                 waiting: false,
                 ..self.entry(h)
             })
-            .collect()
+            .collect();
+        // Those of the thing itself first.
+        all.sort_by_key(|e: &Entry| !names(&e.title, &self.query));
+        all
     }
 
     /// What is worth reading, the subject first.

@@ -120,8 +120,9 @@ impl SearchLayer {
         }
         if wanted == self.subject_key() {
             let to = self.world(map.subject);
-            let x = (card.end().x - ASIDE).min(to.end().x - ASIDE);
-            return (x > card.origin.x.max(to.origin.x))
+            // Between the first two earlier searches.
+            let x = to.origin.x + zephium_canvas::model::search::PAST.x + ASIDE / 2. - 4.;
+            return (card.origin.x < x && x < card.end().x)
                 .then(|| vec![Point::new(x, card.end().y), Point::new(x, to.origin.y)]);
         }
         let spot = self
