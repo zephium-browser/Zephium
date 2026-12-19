@@ -58,7 +58,7 @@ pub(super) fn admits(target: &str) -> bool {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     if super::workflow::CHECK_PAGE
         .get()
-        .is_some_and(|(_, url)| super::workflow::fixture_url(url, target))
+        .is_some_and(|(_, url)| url == target)
     {
         return enabled();
     }

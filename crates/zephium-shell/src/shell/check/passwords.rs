@@ -251,7 +251,7 @@ impl<H: Capture> Check<'_, H> {
                         && s.front.tools.reading.is_none())
                     .await?
         );
-        self.submit_form(page, "signin").await?;
+        self.submit_form(page, "workflow").await?;
         self.outcome(page, "Welcome").await?;
         self.quiet_form(page, "saved password ignored").await?;
         self.back().await?;
