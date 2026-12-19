@@ -56,7 +56,7 @@ impl Shell {
 
     pub(super) fn pane_in_scope(&self, tree: &Pane, profile: ProfileId, space: SpaceId) -> bool {
         let tabs = tree.tabs();
-        tabs.len() <= MAX_VISIBLE_PANES
+        tabs.len() <= zephium_core::split::MAX_SPLIT_PANES
             && tabs.into_iter().all(|id| {
                 self.item_in_scope(id, profile, space)
                     && self
@@ -139,7 +139,7 @@ impl Shell {
         })
     }
 
-    fn placement_tabs(&self, placement: Placement) -> Vec<ItemId> {
+    pub(super) fn placement_tabs(&self, placement: Placement) -> Vec<ItemId> {
         let mut ordered = Vec::new();
         let mut pending: Vec<ItemId> = self.items.roots(placement).iter().rev().copied().collect();
         while let Some(id) = pending.pop() {

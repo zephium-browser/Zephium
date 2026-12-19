@@ -50,7 +50,11 @@
   class:bg-fill={!holdsActive}
   class:shadow-raised={holdsActive}
 >
-  <ul class="grid grid-cols-2" role="list" aria-label="Split group">
+  <ul
+    class={tabs.length >= 3 ? "grid grid-cols-3" : "grid grid-cols-2"}
+    role="list"
+    aria-label="Split group"
+  >
     {#each tabs as tab, index (tab.id)}
       <TabRow
         {tab}

@@ -87,8 +87,8 @@ mod semantic_screenshot;
 mod stage;
 pub(crate) use stage::effective_scale;
 pub use stage::{
-    chrome_text_scale, forget_window_caption_offset, set_chrome_text_scale,
-    set_window_caption_offset,
+    chrome_text_scale, forget_window_caption_offset, set_chrome_text_scale, set_reduce_motion,
+    set_window_caption_offset, IndicatorCut,
 };
 #[cfg(feature = "agentic-browser")]
 mod work_rendering;
@@ -174,7 +174,7 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, BasicAuthenticationRequestedEventHandler,
     BrowserProcessExitedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
     ClearBrowsingDataCompletedHandler, ClientCertificateRequestedEventHandler,
-    ExecuteScriptCompletedHandler, HistoryChangedEventHandler,
+    ExecuteScriptCompletedHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
     LaunchingExternalUriSchemeEventHandler, NavigationStartingEventHandler,
     NewBrowserVersionAvailableEventHandler, ProcessFailedEventHandler,
     ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
@@ -2311,6 +2311,32 @@ pub fn install_zoom_listener(
     let mut token = Default::default();
     unsafe { controller.add_ZoomFactorChanged(&handler, &mut token)? };
     Ok(ZoomRegistration { controller, token })
+}
+
+/// Tells the shell which split pane gained keyboard focus. Dropping the
+/// registration removes the handler before the controller closes.
+pub struct FocusRegistration {
+    controller: ICoreWebView2Controller,
+    token: i64,
+}
+impl Drop for FocusRegistration {
+    fn drop(&mut self) {
+        let _ = unsafe { self.controller.remove_GotFocus(self.token) };
+    }
+}
+pub fn install_focus_listener(
+    view: &wry::WebView,
+    sink: Arc<dyn Fn(EngineEvent) + Send + Sync>,
+    item: impl Fn() -> zephium_core::ids::ItemId + 'static,
+) -> windows_core::Result<FocusRegistration> {
+    let controller = view.controller();
+    let handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
+        sink(EngineEvent::PaneFocused { id: item() });
+        Ok(())
+    }));
+    let mut token = Default::default();
+    unsafe { controller.add_GotFocus(&handler, &mut token)? };
+    Ok(FocusRegistration { controller, token })
 }
 
 // Edge's sleeping-tabs primitive: a suspended view frees most of its

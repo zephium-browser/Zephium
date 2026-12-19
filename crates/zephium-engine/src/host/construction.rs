@@ -2687,6 +2687,27 @@ impl EngineHost {
                 }
             }
         };
+        #[cfg(target_os = "windows")]
+        let focus_registration = {
+            let focus_item = id.clone();
+            let focus_permit = event_permit.clone();
+            let focus_sink = self.sink.clone();
+            match crate::platform::imp::install_focus_listener(
+                &view,
+                Arc::new(move |event| focus_permit.emit(&focus_sink, event)),
+                move || focus_item.get(),
+            ) {
+                Ok(registration) => registration,
+                Err(error) => {
+                    eprintln!("engine: required focus registration failed: {error}");
+                    if report_failure {
+                        event_permit
+                            .emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+                    }
+                    return None;
+                }
+            }
+        };
         #[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
         for script in scripts
             .iter()
@@ -2960,6 +2981,8 @@ impl EngineHost {
             _accelerator_registration: accelerator_registration,
             #[cfg(target_os = "windows")]
             _zoom_registration: zoom_registration,
+            #[cfg(target_os = "windows")]
+            _focus_registration: focus_registration,
             #[cfg(target_os = "windows")]
             _security_policy: security_policy,
             content_policy_registration: Some(content_policy_registration),

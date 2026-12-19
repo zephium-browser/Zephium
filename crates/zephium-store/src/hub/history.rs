@@ -8,7 +8,8 @@ use zephium_core::extension_data::{
 };
 use zephium_core::item::sanitize_page_title;
 use zephium_core::ports::store::{
-    HistoryHit, HistoryPageError, HistoryVisit, ImportedVisit, MAX_IMPORTED_VISITS,
+    CompletionHit, CompletionLookup, HistoryHit, HistoryPageError, HistoryVisit, ImportedVisit,
+    MAX_IMPORTED_VISITS,
 };
 
 pub(crate) const MAX_HISTORY_QUERY_BYTES: usize = 4 * 1024;
@@ -757,6 +758,112 @@ impl Hub {
             &mut origins,
         );
         (origins, history && icons && pages)
+    }
+
+    /// Inline address completion candidates for one prefix. Visited addresses
+    /// are grouped by exact URL and ranked by the same frecency buckets as the
+    /// launcher, but carry their visit count so the shared completion policy
+    /// can compare them with open tabs, bookmarks and submitted searches.
+    pub(crate) fn completion_lookup(
+        &mut self,
+        profile: ProfileId,
+        query: &str,
+        limit: u32,
+    ) -> CompletionLookup {
+        let mut lookup = CompletionLookup::default();
+        if !self.knows(profile)
+            || self.degraded_profiles.contains(&profile)
+            || self.recovery_required.is_some()
+            || query.is_empty()
+            || query.len() > MAX_HISTORY_QUERY_BYTES
+            || limit == 0
+        {
+            return lookup;
+        }
+        let limit = limit.min(MAX_HISTORY_RESULTS);
+        let Some(fts) = fts_query(query) else {
+            return lookup;
+        };
+        let Ok(conn) = self.profile_conn(profile) else {
+            return lookup;
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs() as i64);
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "WITH recent AS (
+                 SELECT h.id, h.url, h.visited_at
+                 FROM history_fts f JOIN history h ON h.id = f.rowid
+                 WHERE history_fts MATCH ?1
+                   AND length(CAST(h.url AS BLOB)) <= ?3
+                 ORDER BY h.id DESC
+                 LIMIT ?4
+             )
+             SELECT url, MAX(visited_at) AS last, COUNT(*) AS visits
+             FROM recent
+             GROUP BY url
+             ORDER BY visits * CASE
+                     WHEN last >= ?5 - 86400 THEN 100
+                     WHEN last >= ?5 - 604800 THEN 70
+                     WHEN last >= ?5 - 2592000 THEN 50
+                     WHEN last >= ?5 - 7776000 THEN 30
+                     ELSE 10
+                 END DESC,
+                 last DESC,
+                 url
+             LIMIT ?2",
+        ) {
+            if let Ok(rows) = stmt.query_map(
+                params![
+                    fts,
+                    limit,
+                    MAX_URL_BYTES as i64,
+                    MAX_HISTORY_SEARCH_ROWS,
+                    now
+                ],
+                |row| {
+                    let url: String = row.get(0)?;
+                    let last: i64 = row.get(1)?;
+                    let visits: i64 = row.get(2)?;
+                    Ok(CompletionHit {
+                        value: url,
+                        count: u32::try_from(visits).unwrap_or(u32::MAX).max(1),
+                        last_used: last,
+                    })
+                },
+            ) {
+                lookup.history = rows
+                    .filter_map(Result::ok)
+                    .filter(|hit| navigation::is_allowed_str(&hit.value))
+                    .take(limit as usize)
+                    .collect();
+            }
+        }
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT query, use_count, last_used FROM search_queries
+             WHERE query_key >= ?1 AND query_key < ?2
+             ORDER BY use_count DESC, last_used DESC
+             LIMIT ?3",
+        ) {
+            let prefix = query.to_lowercase();
+            let query_limit = limit.min(8) as i64;
+            if let Ok(rows) = stmt.query_map(
+                params![prefix, format!("{prefix}\u{10ffff}"), query_limit],
+                |row| {
+                    let value: String = row.get(0)?;
+                    let count: i64 = row.get(1)?;
+                    let last: i64 = row.get(2)?;
+                    Ok(CompletionHit {
+                        value,
+                        count: u32::try_from(count).unwrap_or(u32::MAX).max(1),
+                        last_used: last,
+                    })
+                },
+            ) {
+                lookup.searches = rows.filter_map(Result::ok).collect();
+            }
+        }
+        lookup
     }
 
     pub(crate) fn record_search(&mut self, profile: ProfileId, query: &str, url: &str) {

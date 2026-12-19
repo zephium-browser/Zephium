@@ -4,7 +4,13 @@ import WorkWorkspace from "../WorkWorkspace.svelte";
 const native = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  return mockBindings({ resourceCall: native.call, workCall: native.call });
+  return mockBindings({
+    captionReplay: async () => {},
+    downloadIndicatorRects: async () => false,
+    airspaceCuts: async () => false,
+    resourceCall: native.call,
+    workCall: native.call,
+  });
 });
 test("without a regular profile Work explains itself and issues no queries", async () => {
   const screen = await render(WorkWorkspace);

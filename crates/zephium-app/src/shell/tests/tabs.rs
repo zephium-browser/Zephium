@@ -178,7 +178,7 @@ fn forged_runtime_ids_cannot_cross_the_focused_space_or_profile() {
         .content
         .unwrap();
     let (drop_x, drop_y) = (region.x + 1.0, region.y + region.height / 2.0);
-    assert!(shell.resolve_drop(drop_x, drop_y).is_some());
+    assert!(shell.resolve_drop(None, drop_x, drop_y).is_some());
 
     for (attacker, attacker_space) in [(sibling, sibling_space), (foreign, foreign_space)] {
         let calls_before = engine.calls();
@@ -285,6 +285,7 @@ fn dragging_over_a_pane_edge_previews_the_split_and_dropping_clears_it() {
         .unwrap();
     let (x, y) = (region.x + 2.0, region.y + region.height / 2.0);
     shell.handle(Command::DragOver {
+        dragged: Some(second),
         point: Some((x, y)),
     });
     let preview = engine.previews().pop().flatten().expect("a preview");
@@ -294,7 +295,10 @@ fn dragging_over_a_pane_edge_previews_the_split_and_dropping_clears_it() {
     assert_eq!(preview.zone, Rect::new(0.0, 0.0, half, region.height));
     assert_eq!(preview.shift, (half + gap, 0.0));
 
-    shell.handle(Command::DragOver { point: None });
+    shell.handle(Command::DragOver {
+        dragged: None,
+        point: None,
+    });
     assert_eq!(engine.previews().pop(), Some(None));
 
     shell.handle(Command::DropTab { id: second, x, y });
@@ -1340,4 +1344,29 @@ fn closing_a_split_pane_passes_its_successor_as_active_layout_target() {
         engine.layout_actives.lock().unwrap().last().copied(),
         Some(Some(third))
     );
+}
+
+#[test]
+fn tab_layout_preference_switches_every_window_and_keeps_tabs_and_invalid_values_are_rejected() {
+    let (mut shell, _engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let tab = active_id(&screen);
+    assert_eq!(shell.layout_mode(), layout::Mode::Sidebar);
+    assert_eq!(shell.windows.focused().unwrap().mode, layout::Mode::Sidebar);
+
+    shell.operation_set_app_setting("ui.tab-layout".into(), "horizontal".into());
+    assert_eq!(shell.layout_mode(), layout::Mode::TopBar);
+    assert_eq!(shell.windows.focused().unwrap().mode, layout::Mode::TopBar);
+    assert_eq!(active_id(&screen), tab);
+    assert!(!shell.windows.focused().unwrap().sidebar_peek);
+
+    // Unknown values are rejected before touching the layout or stored choice.
+    shell.operation_set_app_setting("ui.tab-layout".into(), "diagonal".into());
+    assert_eq!(shell.layout_mode(), layout::Mode::TopBar);
+    assert_eq!(shell.windows.focused().unwrap().mode, layout::Mode::TopBar);
+
+    shell.operation_set_app_setting("ui.tab-layout".into(), "vertical".into());
+    assert_eq!(shell.layout_mode(), layout::Mode::Sidebar);
+    assert_eq!(shell.windows.focused().unwrap().mode, layout::Mode::Sidebar);
+    assert_eq!(active_id(&screen), tab);
 }

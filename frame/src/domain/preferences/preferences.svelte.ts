@@ -27,6 +27,7 @@ const defaults = {
   "ui.newtab-trackers": "true",
   "ui.newtab-focus": "true",
   "ui.tab-layout": "vertical",
+  "ui.bookmarks-bar": "false",
   "ai.enabled": "true",
   "work.enabled": "true",
   "work.screenshots": "true",
@@ -34,6 +35,7 @@ const defaults = {
   "ui.density": "comfortable",
   "ui.contrast": "false",
   "search.history": "true",
+  "search.autocomplete": "true",
   "tabs.new-position": "end",
   "tabs.after-close": "next",
   "tabs.switch-to-open": "true",
@@ -71,6 +73,12 @@ const defaults = {
   "work.favourite-models": "",
   "zoom.default": "100",
   "privacy.smartscreen": "true",
+  "download-indicator.visibility": "activity",
+  "download-indicator.completion": "3",
+  "download-indicator.show-percentage": "true",
+  "download-indicator.show-speed": "true",
+  "download-indicator.style": "detailed",
+  "download-indicator.position": "top-right",
 } as const;
 export type PreferenceKey = keyof typeof defaults;
 // WebKitGTK admits 32 requests per context; lazy modules must not lose that race.
@@ -306,6 +314,12 @@ async function reset(keys: PreferenceKey[]): Promise<boolean> {
 /** Every preference back to how Zephium ships, one validated write at a time. */
 export function resetAll(): Promise<boolean> {
   return reset(Object.keys(defaults) as PreferenceKey[]);
+}
+
+/** The floating download indicator back to how Zephium ships. */
+export function resetDownloadIndicator(): Promise<boolean> {
+  const keys = Object.keys(defaults) as PreferenceKey[];
+  return reset(keys.filter((key) => key.startsWith("download-indicator.")));
 }
 
 /** Reset just this page, including choices whose feature is currently off. */

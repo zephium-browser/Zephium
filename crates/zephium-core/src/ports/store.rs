@@ -19,6 +19,24 @@ pub struct HistoryHit {
     pub last_visit: i64,
 }
 
+/// One candidate for inline address completion, carrying the usage evidence
+/// the offline ranking policy needs. `value` is an absolute URL for history
+/// and a submitted search phrase for queries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionHit {
+    pub value: String,
+    pub count: u32,
+    pub last_used: i64,
+}
+
+/// History and submitted-search candidates read together for one prefix.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompletionLookup {
+    pub history: Vec<CompletionHit>,
+    pub searches: Vec<CompletionHit>,
+    pub bookmarks: Vec<CompletionHit>,
+}
+
 /// A visit from another browser's history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportedVisit {
@@ -545,6 +563,18 @@ pub trait Store {
     /// Prefix search over the profile's history FTS index, deduped by url,
     /// most recent first.
     fn search_history(&self, profile: ProfileId, query: &str, limit: u32) -> Vec<HistoryHit>;
+    /// Offline inline address completion candidates for one profile prefix:
+    /// visited addresses with visit counts and submitted search phrases with
+    /// use counts, each ranked by frecency. Adapters without an index return
+    /// nothing, leaving the shell's open tabs and popular fallback to answer.
+    fn completion_lookup(
+        &self,
+        _profile: ProfileId,
+        _query: &str,
+        _limit: u32,
+    ) -> CompletionLookup {
+        CompletionLookup::default()
+    }
     /// One page of visits, newest first, optionally narrowed by a query and by
     /// `since`. `before` is the id of the last visit already seen.
     fn history_page(

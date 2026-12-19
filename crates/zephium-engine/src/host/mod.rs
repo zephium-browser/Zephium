@@ -294,6 +294,8 @@ struct ObservedView {
     #[cfg(target_os = "windows")]
     _zoom_registration: crate::platform::imp::ZoomRegistration,
     #[cfg(target_os = "windows")]
+    _focus_registration: crate::platform::imp::FocusRegistration,
+    #[cfg(target_os = "windows")]
     _security_policy: crate::platform::imp::SecurityPolicy,
     // `AllowAll` also has an explicit no-op registration. An absent field is
     // never used to authorize browsing. `Option` exists solely so teardown

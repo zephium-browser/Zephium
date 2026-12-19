@@ -161,11 +161,16 @@ impl Shell {
                     BookmarkSurfaceReply::Saved(Some(id)) => format!("bookmark.added={id}"),
                     _ => "bookmark.failed".to_owned(),
                 };
+                let added = command.starts_with("bookmark.added=");
                 (self.emit)(Projection::UiCommand(command));
+                if added {
+                    (self.emit)(Projection::UiCommand("bookmarks.changed".to_owned()));
+                }
                 return;
             }
             Pending::Surface(done) => done,
         };
+        let wrote = matches!(reply, BookmarkSurfaceReply::Saved(_));
         let response = match reply {
             BookmarkSurfaceReply::Listing {
                 folder,
@@ -192,6 +197,9 @@ impl Shell {
                 error: error(failure),
             },
         };
+        if wrote {
+            (self.emit)(Projection::UiCommand("bookmarks.changed".to_owned()));
+        }
         self.publish_icons();
         done.finish(response);
     }
@@ -332,6 +340,9 @@ impl Shell {
 
     pub(super) fn on_import_read(&mut self, token: u64, added: Option<(u32, bool)>) {
         if let Some(done) = self.bookmarks.imports.remove(&token) {
+            if added.is_some_and(|(count, _)| count > 0) {
+                (self.emit)(Projection::UiCommand("bookmarks.changed".to_owned()));
+            }
             done.finish(added);
         }
         // Imported Essentials are unloaded tabs that read their icons from the

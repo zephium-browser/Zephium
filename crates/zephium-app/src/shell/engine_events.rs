@@ -369,6 +369,7 @@ impl Shell {
                     }
                 }
             },
+            EngineEvent::PaneFocused { id } => self.on_pane_focused(id),
             EngineEvent::SplitChanged { window, tree } => {
                 // Native divider drags may update ratios only. Never let a
                 // stale or malformed callback mutate topology, swap tabs, or
@@ -875,6 +876,7 @@ impl Shell {
             | EngineEvent::NavigationFailureReported { id, .. }
             | EngineEvent::ZoomSettled { id, .. }
             | EngineEvent::ZoomGesture { id, .. }
+            | EngineEvent::PaneFocused { id }
             | EngineEvent::NativeActionFailed { id, .. }
             | EngineEvent::LoadingChanged { id, .. }
             | EngineEvent::ContentProtectionChanged { id, .. }
@@ -989,6 +991,38 @@ impl Shell {
         self.last_visits.insert(id, (url.to_owned(), now));
         self.pending_visit_titles.remove(&id);
         true
+    }
+
+    /// A pane's WebView2 gained keyboard focus inside the split group: make
+    /// that pane's tab active so address field, star and shortcuts follow it.
+    fn on_pane_focused(&mut self, id: ItemId) {
+        let Some((active, profile, space)) = self
+            .windows
+            .focused()
+            .and_then(|win| win.active.map(|active| (active, win.profile, win.space)))
+        else {
+            return;
+        };
+        if active == id || !self.item_in_scope(id, profile, space) {
+            return;
+        }
+        let in_split = self
+            .windows
+            .focused()
+            .and_then(|win| win.splits.as_ref())
+            .is_some_and(|tree| tree.contains(id) && self.pane_in_scope(tree, profile, space));
+        if !in_split {
+            return;
+        }
+        if self
+            .items
+            .tab(id)
+            .is_some_and(|tab| tab.content == zephium_core::item::TabContent::Web && tab.has_view())
+        {
+            let effects = self.focus_tab(id);
+            let _ = self.apply(effects);
+            self.commit(Vec::new());
+        }
     }
 }
 

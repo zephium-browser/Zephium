@@ -68,6 +68,18 @@ export const fields = {
     description: m.settings_sidebar_desc,
     initial: "default",
   },
+  "appearance.tab-layout": {
+    section: "appearance",
+    label: m.settings_tab_layout,
+    description: m.settings_tab_layout_desc,
+    initial: "vertical",
+  },
+  "appearance.bookmarks-bar": {
+    section: "appearance",
+    label: m.settings_bookmarks_bar,
+    description: m.settings_bookmarks_bar_desc,
+    initial: false,
+  },
   "appearance.material": {
     section: "appearance",
     label: m.settings_material,
@@ -373,6 +385,12 @@ export const fields = {
     description: m.pref_search_history_help,
     initial: true,
   },
+  "search.autocomplete": {
+    section: "search",
+    label: m.pref_search_autocomplete,
+    description: m.pref_search_autocomplete_help,
+    initial: true,
+  },
   "search.engines": {
     section: "search",
     label: m.pref_search_engines,
@@ -466,6 +484,64 @@ export const fields = {
     label: m.pref_downloads_ask,
     description: m.pref_downloads_ask_help,
     initial: false,
+  },
+  "downloads.indicator.visibility": {
+    section: "general",
+    label: m.pref_download_indicator_visibility,
+    description: m.pref_download_indicator_visibility_help,
+    initial: "Only when downloading",
+    options: [
+      { value: "activity", label: m.pref_download_indicator_visibility_activity },
+      { value: "always", label: m.pref_download_indicator_visibility_always },
+      { value: "off", label: m.pref_download_indicator_visibility_off },
+    ],
+  },
+  "downloads.indicator.completion": {
+    section: "general",
+    label: m.pref_download_indicator_completion,
+    description: m.pref_download_indicator_completion_help,
+    initial: "3 seconds",
+    options: [
+      { value: "2", label: m.pref_download_indicator_completion_2 },
+      { value: "3", label: m.pref_download_indicator_completion_3 },
+      { value: "5", label: m.pref_download_indicator_completion_5 },
+      { value: "10", label: m.pref_download_indicator_completion_10 },
+      { value: "manual", label: m.pref_download_indicator_completion_manual },
+    ],
+  },
+  "downloads.indicator.percentage": {
+    section: "general",
+    label: m.pref_download_indicator_percentage,
+    description: m.pref_download_indicator_percentage_help,
+    initial: false,
+  },
+  "downloads.indicator.speed": {
+    section: "general",
+    label: m.pref_download_indicator_speed,
+    description: m.pref_download_indicator_speed_help,
+    initial: false,
+  },
+  "downloads.indicator.style": {
+    section: "general",
+    label: m.pref_download_indicator_style,
+    description: m.pref_download_indicator_style_help,
+    initial: "Detailed",
+    options: [
+      { value: "detailed", label: m.pref_download_indicator_style_detailed },
+      { value: "compact", label: m.pref_download_indicator_style_compact },
+    ],
+  },
+  "downloads.indicator.position": {
+    section: "general",
+    label: m.pref_download_indicator_position,
+    description: m.pref_download_indicator_position_help,
+    initial: "Top right",
+    options: [
+      { value: "top-right", label: m.pref_download_indicator_position_top_right },
+      { value: "top-left", label: m.pref_download_indicator_position_top_left },
+      { value: "bottom-right", label: m.pref_download_indicator_position_bottom_right },
+      { value: "bottom-left", label: m.pref_download_indicator_position_bottom_left },
+    ],
   },
   "accessibility.contrast": {
     section: "shortcuts",

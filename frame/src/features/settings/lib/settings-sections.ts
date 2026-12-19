@@ -21,6 +21,7 @@ import {
   Brain01Icon,
   Plug01Icon,
   DashboardSquare02Icon,
+  Bookmark02Icon,
 } from "@hugeicons/core-free-icons";
 /** Navigation order: groups in `groups` order, sections within a group as
  *  listed here. Ids are deep-link targets, so a rename changes titles only. */
@@ -45,6 +46,13 @@ const allSections = [
     title: m.section_tabs,
     description: m.section_tabs_description,
     icon: Layers01Icon,
+  },
+  {
+    id: "bookmarks",
+    group: "browser",
+    title: m.settings_bookmarks_title,
+    description: m.settings_bookmarks_desc,
+    icon: Bookmark02Icon,
   },
   {
     id: "newtab",

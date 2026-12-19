@@ -49,6 +49,11 @@ pub(super) fn progress(native: &Native) -> Option<(u64, Option<u64>)> {
             .filter(|value| *value > 0),
     ))
 }
+/// WebKit answers cancellation through its callback; there is no pollable
+/// state, so the watchdog settles it if that callback never arrives.
+pub(super) fn probe_cancel(_native: &Native) -> CancelObservation {
+    CancelObservation::Unknown
+}
 pub(super) fn completion_bytes(_native: &Native) -> Result<Option<u64>, DownloadError> {
     // NSProgress reports work units; WebKit does not promise decoded file bytes.
     Ok(None)
@@ -507,6 +512,7 @@ impl Downloads {
                     .and_then(|context| context.on_started.take()),
                 authorized: false,
                 cancelling: false,
+                cancelling_since: None,
                 persisting_terminal: false,
                 kept: false,
                 user_pausing: false,
@@ -788,16 +794,13 @@ impl Downloads {
         });
         panel.beginSheetModalForWindow_completionHandler(&window, &callback);
     }
-    pub(super) fn cancel(&self, id: DownloadId, error: Option<DownloadError>) {
-        let native = {
+    pub(super) fn cancel(self: &Rc<Self>, id: DownloadId, error: Option<DownloadError>) {
+        let (profile, native, reply, panel) = {
             let mut active = self.active.borrow_mut();
             let Some(transfer) = active.get_mut(&id) else {
                 return;
             };
-            if transfer.record.state.terminal()
-                || transfer.record.state == DownloadState::Finalizing
-                || transfer.cancelling
-            {
+            if !may_begin_cancel(transfer.record.state, transfer.cancelling) {
                 return;
             }
             // A held file is complete and a paused one has stopped: neither
@@ -811,24 +814,28 @@ impl Downloads {
                 return;
             }
             transfer.cancelling = true;
+            transfer.cancelling_since = Some(Instant::now());
             transfer.record.state = DownloadState::Cancelling;
             transfer.record.revision += 1;
             transfer.record.error = error;
-            self.changed(transfer.partition.profile());
             (
+                transfer.partition.profile(),
                 transfer.native.clone(),
                 transfer.destination_reply.take(),
                 transfer.panel.take(),
             )
         };
-        if let Some(panel) = native.2 {
+        // No RefCell borrow crosses the notification or native calls.
+        self.changed(profile);
+        self.ensure_timer();
+        if let Some(panel) = panel {
             unsafe { panel.cancel(None) };
             panel.orderOut(None);
         }
         if let Some(transfer) = self.active.borrow_mut().get_mut(&id) {
             transfer.panel_lease.take();
         }
-        if let Some(reply) = native.1 {
+        if let Some(reply) = reply {
             reply.finish(None);
         }
         let sender = self.sender.clone();
@@ -836,7 +843,7 @@ impl Downloads {
             let _ = sender.send(Message::Cancelled(id));
         });
         unsafe {
-            native.0.cancel(Some(&cancelled));
+            native.cancel(Some(&cancelled));
         }
     }
     pub(super) fn choose_directory(

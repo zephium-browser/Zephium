@@ -53,7 +53,7 @@ mod platform;
 #[cfg(target_os = "windows")]
 pub use platform::windows::{
     bridge_caption_keys, chrome_text_scale, forget_window_caption_offset, record_middle_click,
-    set_chrome_text_scale, set_window_caption_offset, watch_middle_clicks,
+    set_chrome_text_scale, set_reduce_motion, set_window_caption_offset, watch_middle_clicks,
 };
 /// Other platforms keep layout and WebView pixels on the same scale.
 #[cfg(not(target_os = "windows"))]
@@ -62,6 +62,53 @@ pub fn chrome_text_scale() -> f64 {
 }
 #[cfg(not(target_os = "windows"))]
 pub fn set_chrome_text_scale(_scale: f64) {}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_reduce_motion(_reduce: bool) {}
+
+/// A chrome rectangle (logical CSS pixels) that must render above page views,
+/// such as the floating download indicator or its open list.
+#[derive(Clone, Copy, Debug)]
+pub struct DownloadIndicatorRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub radius: f64,
+}
+
+/// Replaces the indicator rectangles that stay above the main window's pages.
+/// Call on the native main thread; an empty list clears the cut.
+pub fn set_download_indicator_rects(rects: Vec<DownloadIndicatorRect>) {
+    set_airspace_cuts("download", rects);
+}
+
+/// Replaces one source's chrome-above-page rectangles (for example the
+/// download indicator or open popovers). Other sources keep their cuts; an
+/// empty list removes only this source. Call on the native main thread.
+pub fn set_airspace_cuts(key: &str, rects: Vec<DownloadIndicatorRect>) {
+    #[cfg(target_os = "windows")]
+    {
+        let cuts = rects
+            .into_iter()
+            .filter_map(|rect| {
+                platform::windows::IndicatorCut::new(
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                    rect.radius,
+                )
+            })
+            .collect();
+        let key = key.to_owned();
+        let _ = host::try_with(move |host| host.set_airspace_cuts(&key, cuts));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (key, rects);
+    }
+}
 #[cfg(all(feature = "agentic-browser", any(target_os = "windows", test)))]
 mod work_site_session;
 #[cfg(any(
@@ -1195,6 +1242,7 @@ impl RetirementGate {
             | event @ EngineEvent::NativeNavigationRefused { id, .. }
             | event @ EngineEvent::ZoomSettled { id, .. }
             | event @ EngineEvent::ZoomGesture { id, .. }
+            | event @ EngineEvent::PaneFocused { id }
             | event @ EngineEvent::NativeActionFailed { id, .. }
             | event @ EngineEvent::LoadingChanged { id, .. }
             | event @ EngineEvent::ContentProtectionChanged { id, .. }

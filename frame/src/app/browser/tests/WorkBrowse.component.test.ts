@@ -18,6 +18,9 @@ const host = vi.hoisted(() => ({
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    captionReplay: async () => {},
+    downloadIndicatorRects: async () => false,
+    airspaceCuts: async () => false,
     tabsBootstrap: async () => {},
     tabsOpen: host.open,
     tabsActivate: host.activate,

@@ -394,6 +394,33 @@
   --shadow-overlay: 0 12px 36px rgb(0 0 0 / 0.3), 0 0 0 0.5px rgb(255 255 255 / 0.08);
   --shadow-popover: var(--shadow-float);
 
+  /* Floating download indicator. Its surface is a fixed dark sheet over any
+     page — light or dark — so it never takes the theme's tonal ladder. */
+  --indicator-surface: rgb(27 31 39 / 96%);
+  --indicator-panel: rgb(24 27 34 / 98%);
+  --indicator-border: rgb(255 255 255 / 10%);
+  --indicator-border-active: rgb(74 222 128 / 28%);
+  --indicator-border-complete: rgb(96 165 250 / 34%);
+  --indicator-border-warning: rgb(251 191 36 / 28%);
+  --indicator-border-danger: rgb(248 113 113 / 30%);
+  --indicator-highlight: inset 0 1px 0 rgb(255 255 255 / 6%);
+  --indicator-text: #f1f5f9;
+  --indicator-muted: #94a3b8;
+  --indicator-faint: #64748b;
+  --indicator-green: #4ade80;
+  --indicator-green-fill: rgb(34 197 94 / 12%);
+  --indicator-blue: #60a5fa;
+  --indicator-blue-fill: rgb(59 130 246 / 14%);
+  --indicator-amber: #e2b56b;
+  --indicator-amber-fill: rgb(234 179 8 / 12%);
+  --indicator-red: #f87171;
+  --indicator-red-fill: rgb(239 68 68 / 12%);
+  --indicator-track: rgb(255 255 255 / 12%);
+  --indicator-ring-focus: rgb(148 163 184 / 55%);
+  --indicator-hover: rgb(255 255 255 / 6%);
+  --indicator-separator: rgb(255 255 255 / 12%);
+  --indicator-inset: 14px;
+
   /* The hidden sidebar's card's own edge, out over the page. */
   --sidebar-card-edge: rgb(255 255 255 / 0.14);
   --sidebar-card: var(--color-chrome);
@@ -504,6 +531,15 @@
   --motion-base: 200ms;
   --motion-slow: 300ms;
   --motion-page: 400ms;
+
+  /* The sidebar gliding open over the page or tucking away: a calm, evenly
+     paced ease-out with asymmetric durations. The same values live in
+     crates/zephium-engine/src/motion_curve.rs so the panel and the native
+     content pane travel on one clock. */
+  --motion-sidebar-open: 350ms;
+  --motion-sidebar-close: 290ms;
+  --motion-sidebar-reduced: 90ms;
+  --ease-sidebar: cubic-bezier(0.25, 0.46, 0.45, 0.94);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-smooth: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);

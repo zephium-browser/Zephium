@@ -32,7 +32,7 @@ export function end() {
   id = null;
   over = false;
   if (active)
-    void commands.tabDragOver(null, null).catch(() => {
+    void commands.tabDragOver(null, null, null).catch(() => {
       if (generation === gesture) failed = true;
     });
 }

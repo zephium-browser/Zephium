@@ -1247,6 +1247,7 @@ impl CommandQueue {
 /// may replace an older value only inside the trailing engine-only burst. It
 /// can never cross a UI command, crash/result event, or shutdown barrier, so
 /// a newer callback cannot make an older state appear after navigation.
+#[allow(clippy::result_large_err)]
 fn enqueue(
     commands: &mut VecDeque<Command>,
     command: Command,

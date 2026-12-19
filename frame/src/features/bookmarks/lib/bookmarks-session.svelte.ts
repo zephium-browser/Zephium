@@ -171,9 +171,9 @@ export class BookmarksSession {
     return this.write({ kind: "rename", id, title });
   }
 
-  remove(id: string) {
+  remove(id: string, recursive = false) {
     if (this.highlighted === id) this.highlighted = null;
-    return this.write({ kind: "remove", id });
+    return this.write({ kind: "remove", id, recursive });
   }
 
   async addFolder(title: string) {

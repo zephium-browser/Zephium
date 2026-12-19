@@ -16,7 +16,7 @@
   import "$shared/ui/Shine/shine.css";
 
   /** The profile's name until the window's own profile is known. */
-  let { name = "" }: { name?: string } = $props();
+  let { name = "", direction = "up" }: { name?: string; direction?: "up" | "down" } = $props();
 
   onMount(() => {
     void accountSession.retain();
@@ -72,7 +72,7 @@
   label={m.account_menu()}
   menu
   triggerClass="work-case"
-  panelClass="work-menu ui-shine-sheet sidebar-softens"
+  panelClass={`work-menu ${direction === "down" ? "work-menu-down" : ""} ui-shine-sheet sidebar-softens`}
 >
   {#snippet trigger()}{#if foot.face}<ProfileAvatar view={foot.face} size={36} />{:else}<Icon
         icon={UserIcon}
@@ -153,6 +153,20 @@
   }
 
   :global(.work-menu.ui-disclosure-panel[data-open="true"]) {
+    translate: 0 0;
+  }
+
+  /* In the top bar the profile sits in the toolbar, so its menu opens down
+     from the avatar, right-aligned to the window's edge. */
+  :global(.work-menu-down.ui-disclosure-panel) {
+    top: calc(100% + 12px);
+    bottom: auto;
+    inset-inline: auto 0;
+    transform-origin: top right;
+    translate: 0 -6px;
+  }
+
+  :global(.work-menu-down.ui-disclosure-panel[data-open="true"]) {
     translate: 0 0;
   }
 

@@ -17,7 +17,7 @@ use zephium_core::extension_data::{
 };
 use zephium_core::ids::{ItemId, ProfileId, SpaceId};
 use zephium_core::item::sanitize_page_title;
-use zephium_core::ports::store::HistoryHit;
+use zephium_core::ports::store::{CompletionHit, CompletionLookup, HistoryHit};
 use zephium_core::{icon, navigation};
 
 use crate::{CallbackHandle, Command, SharedStore};
@@ -118,6 +118,14 @@ pub enum StoreReadResult {
         query: String,
         hits: Vec<HistoryHit>,
         bookmarks: Vec<BookmarkHit>,
+    },
+    /// Offline candidates for inline address completion: visited addresses,
+    /// submitted searches and bookmarks for one profile prefix.
+    Completion {
+        request_id: u32,
+        profile: ProfileId,
+        query: String,
+        lookup: CompletionLookup,
     },
     Favicon {
         generation: u64,
@@ -255,6 +263,11 @@ enum Request {
         profile: ProfileId,
         origins: Vec<String>,
     },
+    Completion {
+        request_id: u32,
+        profile: ProfileId,
+        query: String,
+    },
     HistorySurface {
         token: u64,
         profile: ProfileId,
@@ -287,6 +300,7 @@ struct State {
     stopped: bool,
     in_flight: bool,
     history: Option<Request>,
+    completion_calls: VecDeque<Request>,
     surface_calls: VecDeque<Request>,
     favicon_batch: Option<Request>,
     favicons: HashMap<ItemId, Request>,
@@ -303,6 +317,7 @@ impl Default for State {
             stopped: false,
             in_flight: false,
             history: None,
+            completion_calls: VecDeque::new(),
             surface_calls: VecDeque::new(),
             favicon_batch: None,
             favicons: HashMap::new(),
@@ -362,6 +377,36 @@ impl StoreReadQueue {
             profile,
             query,
             sources,
+        });
+        self.inner.ready.notify_one();
+        true
+    }
+
+    /// Queues one inline address-completion lookup. Each request carries a
+    /// completion the caller awaits, so they are bounded FIFO rather than
+    /// latest-value; the shell keeps the newest query and ignores stale
+    /// answers. Completion is cheap and jumps ahead of bulk surface calls.
+    pub(crate) fn request_completion(
+        &self,
+        request_id: u32,
+        profile: ProfileId,
+        query: String,
+    ) -> bool {
+        if query.is_empty() || query.len() > 256 {
+            return false;
+        }
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.stopped || !state.accepting || state.completion_calls.len() >= 16 {
+            return false;
+        }
+        state.completion_calls.push_back(Request::Completion {
+            request_id,
+            profile,
+            query,
         });
         self.inner.ready.notify_one();
         true
@@ -683,6 +728,7 @@ impl StoreReadQueue {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.accepting = false;
         state.history = None;
+        state.completion_calls.clear();
         state.surface_calls.clear();
         state.extension_calls.clear();
         state.favicon_batch = None;
@@ -716,6 +762,7 @@ impl StoreReadQueue {
         state.stopped = true;
         state.accepting = false;
         state.history = None;
+        state.completion_calls.clear();
         state.surface_calls.clear();
         state.extension_calls.clear();
         state.favicon_batch = None;
@@ -730,6 +777,7 @@ fn pop_browser_read(state: &mut State) -> Option<Request> {
     state
         .history
         .take()
+        .or_else(|| state.completion_calls.pop_front())
         .or_else(|| state.surface_calls.pop_front())
         .or_else(|| state.extension_calls.pop_front())
         .or_else(|| state.favicon_batch.take())
@@ -794,6 +842,46 @@ const BOOKMARK_READ_LIMIT: usize = 10;
 
 /// Visited pages and saved pages for the launcher, vetted before they leave
 /// the worker: only allowed addresses, titles with their controls stripped.
+/// History entries, submitted searches and bookmarks one inline completion
+/// lookup may weigh. Bounded so a single keystroke stays cheap.
+pub(crate) const COMPLETION_READ_LIMIT: u32 = 40;
+
+/// Reads every store-held candidate for one inline completion prefix. URLs
+/// and queries are validated at this boundary before reaching the shell.
+pub(crate) fn read_completion(
+    store: &dyn zephium_core::ports::store::Store,
+    profile: ProfileId,
+    query: &str,
+    limit: u32,
+) -> CompletionLookup {
+    let mut lookup = store.completion_lookup(profile, query, limit);
+    lookup
+        .history
+        .retain(|hit| navigation::is_allowed_str(&hit.value));
+    lookup.history.truncate(limit as usize);
+    lookup.searches.truncate(8);
+    if let BookmarkReply::Nodes(nodes) = store.bookmarks(
+        profile,
+        BookmarkRequest::Search {
+            query: query.to_owned(),
+        },
+    ) {
+        lookup.bookmarks = nodes
+            .into_iter()
+            .filter_map(|node| {
+                let value = node.url?;
+                navigation::is_allowed_str(&value).then_some(CompletionHit {
+                    value,
+                    count: 1,
+                    last_used: 0,
+                })
+            })
+            .take(10)
+            .collect();
+    }
+    lookup
+}
+
 pub(crate) fn read_suggestions(
     store: &dyn zephium_core::ports::store::Store,
     profile: ProfileId,
@@ -838,6 +926,16 @@ pub(crate) fn read_suggestions(
         Vec::new()
     };
     (hits, bookmarks)
+}
+
+fn bookmark_entry_node(entry: zephium_core::bookmarks::BookmarkEntry) -> BookmarkNode {
+    BookmarkNode {
+        id: entry.id,
+        parent: entry.parent,
+        url: entry.url,
+        title: entry.title,
+        children: 0,
+    }
 }
 
 fn bookmark_work(
@@ -923,6 +1021,30 @@ fn bookmark_work(
             nodes(store.bookmarks(profile, BookmarkRequest::Search { query }))
                 .map(BookmarkSurfaceReply::Results)
         }
+        BookmarkCall::All => {
+            nodes(store.bookmarks(profile, BookmarkRequest::All)).map(BookmarkSurfaceReply::Results)
+        }
+        BookmarkCall::Lookup { url } => {
+            let Some(url) = zephium_core::navigation::web_address(&url).map(|url| url.to_string())
+            else {
+                return (BookmarkSurfaceReply::Results(Vec::new()), None);
+            };
+            let reply = store.bookmarks(
+                profile,
+                BookmarkRequest::Find {
+                    query: None,
+                    url: Some(url),
+                    title: None,
+                },
+            );
+            match reply {
+                BookmarkReply::Entries(entries) => Ok(BookmarkSurfaceReply::Results(
+                    entries.into_iter().map(bookmark_entry_node).collect(),
+                )),
+                BookmarkReply::Failed(failure) => Err(failure),
+                _ => Err(BookmarkFailure::Unavailable),
+            }
+        }
         BookmarkCall::AddFolder { parent: at, title } => {
             parent(at).map(|parent| saved(write(BookmarkRequest::AddFolder { parent, title })))
         }
@@ -933,21 +1055,78 @@ fn bookmark_work(
         } => parent(at).and_then(|parent| {
             let url =
                 zephium_core::navigation::web_address(&url).ok_or(BookmarkFailure::Invalid)?;
+            let url = url.to_string();
             let title = if title.trim().is_empty() {
-                url.host_str().unwrap_or_default().to_owned()
+                zephium_core::navigation::web_address(&url)
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .unwrap_or_default()
             } else {
                 title
             };
+            // An address already kept is updated in place rather than added
+            // twice, so the same page never holds two entries.
+            let existing = match store.bookmarks(
+                profile,
+                BookmarkRequest::Find {
+                    query: None,
+                    url: Some(url.clone()),
+                    title: None,
+                },
+            ) {
+                BookmarkReply::Entries(entries) => entries.into_iter().next(),
+                BookmarkReply::Failed(failure) => return Err(failure),
+                _ => None,
+            };
+            if let Some(existing) = existing {
+                let cleaned = zephium_core::bookmarks::clean_title(&title);
+                if !cleaned.is_empty() && cleaned != existing.title {
+                    if let BookmarkReply::Failed(failure) = write(BookmarkRequest::Update {
+                        id: existing.id,
+                        title: Some(cleaned),
+                        url: None,
+                    }) {
+                        return Err(failure);
+                    }
+                }
+                return Ok(BookmarkSurfaceReply::Saved(Some(existing.id)));
+            }
             Ok(saved(write(BookmarkRequest::AddLink {
                 parent,
                 title,
-                url: url.to_string(),
-                if_absent: false,
+                url,
+                if_absent: true,
             })))
         }),
         BookmarkCall::Rename { id: target, title } => {
             id(target).map(|id| saved(write(BookmarkRequest::Rename { id, title })))
         }
+        BookmarkCall::Update {
+            id: target,
+            title,
+            url,
+        } => id(target).and_then(|id| {
+            let url = match url {
+                Some(url) => Some(
+                    zephium_core::navigation::web_address(&url)
+                        .ok_or(BookmarkFailure::Invalid)?
+                        .to_string(),
+                ),
+                None => None,
+            };
+            let title = zephium_core::bookmarks::clean_title(&title);
+            if title.is_empty() {
+                return Err(BookmarkFailure::Invalid);
+            }
+            match write(BookmarkRequest::Update {
+                id,
+                title: Some(title),
+                url,
+            }) {
+                BookmarkReply::Entries(_) => Ok(BookmarkSurfaceReply::Saved(Some(id))),
+                BookmarkReply::Failed(failure) => Err(failure),
+                _ => Err(BookmarkFailure::Unavailable),
+            }
+        }),
         BookmarkCall::Move {
             id: target,
             parent: at,
@@ -955,9 +1134,10 @@ fn bookmark_work(
         } => id(target).and_then(|id| {
             parent(at).map(|parent| saved(write(BookmarkRequest::Move { id, parent, index })))
         }),
-        BookmarkCall::Remove { id: target } => {
-            id(target).map(|id| saved(write(BookmarkRequest::Remove { id })))
-        }
+        BookmarkCall::Remove {
+            id: target,
+            recursive,
+        } => id(target).map(|id| saved(write(BookmarkRequest::Delete { id, recursive }))),
     };
     (
         result.unwrap_or_else(BookmarkSurfaceReply::Failed),
@@ -1045,6 +1225,16 @@ fn run_with(
                     bookmarks,
                 }
             }
+            Request::Completion {
+                request_id,
+                profile,
+                query,
+            } => StoreReadResult::Completion {
+                request_id,
+                profile,
+                query: query.clone(),
+                lookup: read_completion(&*store, profile, &query, COMPLETION_READ_LIMIT),
+            },
             Request::HistorySurface {
                 token,
                 profile,

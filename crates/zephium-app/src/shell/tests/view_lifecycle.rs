@@ -647,7 +647,7 @@ fn multi_leaf_process_recovery_accounts_for_the_whole_optimistic_batch() {
     let first = active_id(&screen);
     navigate_and_commit(&mut shell, first, "recovery0.example");
     let mut ids = vec![first];
-    for index in 1..MAX_VISIBLE_PANES {
+    for index in 1..zephium_core::split::MAX_SPLIT_PANES {
         shell.handle(Command::Open);
         let id = active_id(&screen);
         navigate_and_commit(&mut shell, id, &format!("recovery{index}.example"));
@@ -674,19 +674,25 @@ fn multi_leaf_process_recovery_accounts_for_the_whole_optimistic_batch() {
         ids: ids.clone(),
     }));
 
-    assert_eq!(shell.items.view_ids().len(), MAX_VISIBLE_PANES);
+    assert_eq!(
+        shell.items.view_ids().len(),
+        zephium_core::split::MAX_SPLIT_PANES
+    );
     assert!(shell.items.view_ids().len() <= LIVE_VIEW_ABSOLUTE_LIMIT);
     assert!(ids
         .iter()
         .all(|id| shell.items.tab(*id).is_some_and(TabState::has_view)));
-    assert_eq!(engine.last_layout().len(), MAX_VISIBLE_PANES);
+    assert_eq!(
+        engine.last_layout().len(),
+        zephium_core::split::MAX_SPLIT_PANES
+    );
     assert_eq!(
         engine
             .calls()
             .iter()
             .filter(|call| call.starts_with("create "))
             .count(),
-        creates_before + MAX_VISIBLE_PANES,
+        creates_before + zephium_core::split::MAX_SPLIT_PANES,
         "later optimistic leaves must not make the first recovery create appear over budget"
     );
 }

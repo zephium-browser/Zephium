@@ -629,7 +629,19 @@
    what it holds keeps its final width, so the morph's measured positions
    stay true and only the space beside the column moves. */
 .browser-sidebar[data-reshaping="true"] {
-  transition: width var(--motion-page) var(--ease-emphasized);
+  transition: width var(--motion-sidebar-open) var(--ease-sidebar);
+}
+/* Tucking toward the rail is slightly brisker, matching native's close. */
+.browser-sidebar[data-reshaping="true"][data-collapsing] {
+  transition-duration: var(--motion-sidebar-close);
+}
+@media (prefers-reduced-motion: reduce) {
+  .browser-sidebar[data-reshaping="true"] {
+    transition-duration: var(--motion-sidebar-reduced);
+  }
+}
+:root[data-reduce-motion="true"] .browser-sidebar[data-reshaping="true"] {
+  transition-duration: var(--motion-sidebar-reduced);
 }
 /* Width only: the column still fills the sidebar's height, or the dock at
    its foot rides up under the tabs for the length of the change. */

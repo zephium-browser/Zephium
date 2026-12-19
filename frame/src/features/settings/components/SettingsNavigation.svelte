@@ -11,6 +11,8 @@
   import { IS_MAC } from "$shared/platform";
   import { fullscreen } from "$shared/lib/fullscreen.svelte";
 
+  let { lights = true }: { lights?: boolean } = $props();
+
   // The account mirror stays out of the browser's startup graph.
   const identity = import("./SettingsIdentity.svelte");
 
@@ -44,7 +46,10 @@
 >
   <!-- Its name and the way out share the window's own row, beside the lights
        where the system draws them. -->
-  <header class="settings-panel-header" data-lights={(IS_MAC && !fullscreen()) || undefined}>
+  <header
+    class="settings-panel-header"
+    data-lights={(lights && IS_MAC && !fullscreen()) || undefined}
+  >
     <h2>{m.settings_title()}</h2>
     <IconButton
       icon={Cancel01Icon}

@@ -15,7 +15,7 @@
   import { tabs } from "$domain/tabs";
   import { surface } from "$domain/surface";
   import { uiCommands as ui } from "$domain/ui-commands";
-  import { commands } from "$shared/ipc/bindings";
+  import { commands, type AddressCompletion } from "$shared/ipc/bindings";
   import Icon from "$shared/ui/Icon";
   import Button from "$shared/ui/Button";
   import IconButton from "$shared/ui/IconButton";
@@ -31,6 +31,12 @@
     restingAddress,
     type SitePage,
   } from "../lib/address-model";
+  import {
+    createCompletionGate,
+    isAcceptRight,
+    isForwardInsertion,
+    shouldRequestCompletion,
+  } from "../lib/autocomplete";
 
   let {
     compact = false,
@@ -70,8 +76,20 @@
   let failed = $state(false);
   // What hangs from the field (its tray) is as wide as the field.
   let fieldWidth = $state(0);
+  // Measured width of whatever rides the field's trailing edge (star, tray),
+  // so the resting address stays centred on the field itself.
+  let trailingWidth = $state(0);
   let composing = false;
   let draft = $state("");
+  // Inline completion: `suggestion` is the validated answer for the current
+  // draft; `ghostSuffix` is what the mirror draws ahead of the caret.
+  let suggestion = $state.raw<AddressCompletion | null>(null);
+  let ghostScroll = $state(0);
+  const completionGate = createCompletionGate();
+  let autocompleteEnabled = $derived(preferences.value("search.autocomplete") !== "false");
+  let ghostSuffix = $derived(
+    editing && autocompleteEnabled && !compact && !finding && suggestion ? suggestion.suffix : "",
+  );
   let activeShortcut = $derived(
     editing ? (shortcutPrefix(draft, preferences.searchShortcuts())?.shortcut ?? null) : null,
   );
@@ -205,13 +223,67 @@
     }
   });
 
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    if (composing || pending || !value.trim()) return;
+  function clearSuggestion() {
+    completionGate.cancel();
+    suggestion = null;
+  }
+
+  async function requestCompletion(query: string) {
+    if (compact || !autocompleteEnabled || !shouldRequestCompletion(query)) {
+      clearSuggestion();
+      return;
+    }
+    const ticket = completionGate.begin(query);
+    // The previous suffix belonged to the previous prefix; drop it before
+    // awaiting so the ghost can never show a mixed string while typing on.
+    suggestion = null;
+    try {
+      const reply = await commands.addressComplete(ticket.id, query);
+      if (!editing) return;
+      if (reply.status !== "ok") {
+        if (completionGate.isCurrent(ticket)) suggestion = null;
+        return;
+      }
+      const accepted = completionGate.accept(ticket, draft, reply.data);
+      // Undefined means a newer keystroke, blur or dismissal retired this
+      // ticket; a late answer for "in" can never overwrite "insta".
+      if (accepted === undefined) return;
+      if (accepted && input && input.value === query) {
+        suggestion = accepted;
+        ghostScroll = input.scrollLeft;
+      } else {
+        suggestion = null;
+      }
+    } catch {
+      if (completionGate.isCurrent(ticket)) suggestion = null;
+    }
+  }
+
+  function acceptSuggestion() {
+    const accepted = suggestion;
+    if (!accepted) return;
+    const next = accepted.completion_text;
+    clearSuggestion();
+    draft = next;
+    flushSync();
+    input.value = next;
+    input.setSelectionRange(next.length, next.length);
+    ghostScroll = input.scrollLeft;
+  }
+
+  function submitSuggestion() {
+    const accepted = suggestion;
+    if (!accepted || pending) return;
+    const target = accepted.target;
+    clearSuggestion();
+    void navigate(target, true);
+  }
+
+  async function navigate(submitted: string, blurOnSuccess = false) {
+    if (composing || pending || !submitted.trim()) return;
     const id = tabs.activeId();
     const profile = tabs.profile()?.id;
     const opensNewTab = activeContent !== "web";
-    const submitted = value;
     pending = true;
     failed = false;
     try {
@@ -227,7 +299,7 @@
         return;
       }
       if (result.outcome === "failed" || result.outcome === "rejected") failed = true;
-      else if (value === submitted) input.blur();
+      else if (blurOnSuccess || value === submitted) input.blur();
     } catch {
       if (tabs.activeId() === id) failed = true;
     } finally {
@@ -235,17 +307,132 @@
     }
   }
 
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    const submitted = value;
+    clearSuggestion();
+    await navigate(submitted);
+  }
+
   function handleInput(event: Event) {
     const target = event.currentTarget;
     if (!(target instanceof HTMLInputElement)) return;
     failed = false;
-    draft = target.value;
+    const previous = draft;
+    const next = target.value;
+    const inputType = event instanceof InputEvent ? event.inputType : "";
+    const composingNow = composing || (event instanceof InputEvent && event.isComposing);
+    draft = next;
+    ghostScroll = target.scrollLeft;
+    if (composingNow || finding) {
+      clearSuggestion();
+      return;
+    }
+    const committedComposition =
+      inputType === "insertCompositionText" &&
+      next.length > previous.length &&
+      target.selectionStart === next.length &&
+      target.selectionEnd === next.length;
+    if (
+      isForwardInsertion(inputType, previous, next, target.selectionStart, target.selectionEnd) ||
+      committedComposition
+    ) {
+      void requestCompletion(next);
+    } else {
+      // Backspace, Delete, Cut, Undo, paste and any non-forward edit retire the
+      // suggestion; no loop can re-fill what the user just removed.
+      clearSuggestion();
+    }
+  }
+
+  function handleCompositionStart() {
+    composing = true;
+    clearSuggestion();
+  }
+
+  function handleCompositionEnd() {
+    composing = false;
+    if (!input || finding || compact) return;
+    draft = input.value;
+    if (input.selectionStart === input.value.length && input.selectionEnd === input.value.length) {
+      void requestCompletion(input.value);
+    }
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (isComposing(event)) return;
+    const active = suggestion !== null && ghostSuffix !== "";
+    if (event.key === "Backspace" || event.key === "Delete") clearSuggestion();
+    if (active) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (event.shiftKey) {
+          const literal = draft;
+          clearSuggestion();
+          void navigate(literal);
+        } else {
+          submitSuggestion();
+        }
+        return;
+      }
+      if (
+        event.key === "Tab" &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey
+      ) {
+        event.preventDefault();
+        acceptSuggestion();
+        return;
+      }
+      if (isAcceptRight(event.key, event, input.selectionStart, input.selectionEnd, draft.length)) {
+        event.preventDefault();
+        acceptSuggestion();
+        return;
+      }
+      if (event.key === "Escape") {
+        // First Escape dismisses the suggestion and keeps editing; a second
+        // Escape reaches the existing revert/blur below.
+        event.preventDefault();
+        clearSuggestion();
+        return;
+      }
+    }
+    if (
+      event.key === "ArrowLeft" ||
+      event.key === "Home" ||
+      event.key === "ArrowRight" ||
+      event.key === "ArrowUp" ||
+      event.key === "ArrowDown"
+    ) {
+      clearSuggestion();
+    }
+    if (
+      event.key === "Backspace" &&
+      !composing &&
+      !event.isComposing &&
+      event.keyCode !== 229 &&
+      emptyShortcutBackspace(draft, preferences.searchShortcuts()) !== null
+    ) {
+      event.preventDefault();
+      draft = "";
+      clearSuggestion();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      failed = false;
+      input.blur();
+    }
   }
 
   function beginEditing() {
     // Keep the resting chrome quiet while preserving the complete location
     // when the user explicitly enters edit mode.
     const from = textStart();
+    clearSuggestion();
+    ghostScroll = 0;
     draft = editingAddress(failedUrl ?? activeUrl) || value;
     editing = true;
     flushSync();
@@ -255,10 +442,17 @@
 
   function endEditing() {
     const from = textStart();
+    clearSuggestion();
+    ghostScroll = 0;
     editing = false;
     flushSync();
     slide(from);
   }
+
+  // Turning the setting off removes any visible suggestion at once.
+  $effect(() => {
+    if (!autocompleteEnabled) clearSuggestion();
+  });
 
   let ruler: CanvasRenderingContext2D | null = null;
 
@@ -344,6 +538,7 @@
     class:flex={!compact}
     bind:clientWidth={fieldWidth}
     style:--address-width={fieldWidth ? `${fieldWidth}px` : undefined}
+    style:--address-centering={compact ? "20px" : `${Math.max(0, trailingWidth - 6)}px`}
     class:shadow-[inset_0_0_0_1px_var(--color-danger)]={failed}
     class="address-field h-[34px] items-center gap-2 rounded-row bg-address ps-2.5 pe-1 shadow-[var(--shadow-tile)] transition-[background-color,box-shadow] duration-[var(--motion-fast)] ease-[var(--ease-out)] [--address-centering:20px] focus-within:bg-address-hover focus-within:shadow-[var(--shadow-field-focus)] hover:bg-address-hover"
   >
@@ -366,55 +561,59 @@
       the start, where a long URL has to begin.
     -->
     <span class="address-clip">
-      <!-- Stays mounted and correct while find borrows the field: native
-           verifies the page's address through it before showing the page.
-           At rest a host too long to fit loses its start, not its end, so
-           the site that owns it stays visible: right-to-left only clips. -->
-      <input
-        bind:this={input}
-        class:sr-only={finding}
-        tabindex={finding ? -1 : undefined}
-        aria-hidden={finding || undefined}
-        data-zephium-address
-        type="text"
-        aria-label={activeShortcut
-          ? m.search_shortcut_label({ name: activeShortcut.name })
-          : m.ui_address_and_search()}
-        autocomplete="off"
-        autocapitalize="off"
-        enterkeyhint="go"
-        {placeholder}
-        spellcheck="false"
-        {value}
-        oninput={handleInput}
-        oncompositionstart={() => (composing = true)}
-        oncompositionend={() => (composing = false)}
-        onkeydown={(event) => {
-          if (
-            event.key === "Backspace" &&
-            !composing &&
-            !event.isComposing &&
-            event.keyCode !== 229 &&
-            emptyShortcutBackspace(draft, preferences.searchShortcuts()) !== null
-          ) {
-            event.preventDefault();
-            draft = "";
-          }
-          if (event.key === "Escape" && !isComposing(event)) {
-            event.preventDefault();
-            failed = false;
-            input.blur();
-          }
-        }}
-        aria-invalid={failed || undefined}
-        aria-describedby={failed ? "address-error" : undefined}
-        onfocus={beginEditing}
-        onblur={endEditing}
-        style:text-align={editing ? "start" : "center"}
-        style:direction={editing ? null : "rtl"}
-        style:padding-left={editing ? "0" : "var(--address-centering)"}
-        class="min-w-0 flex-1 bg-transparent text-[13.5px] text-ellipsis text-label-secondary outline-none placeholder:text-faint focus:text-text"
-      />
+      <span class="address-edit" class:address-edit-finding={finding}>
+        <!-- Stays mounted and correct while find borrows the field: native
+             verifies the page's address through it before showing the page.
+             At rest a host too long to fit loses its start, not its end, so
+             the site that owns it stays visible: right-to-left only clips. -->
+        <input
+          bind:this={input}
+          class:sr-only={finding}
+          tabindex={finding ? -1 : undefined}
+          aria-hidden={finding || undefined}
+          data-zephium-address
+          type="text"
+          aria-label={activeShortcut
+            ? m.search_shortcut_label({ name: activeShortcut.name })
+            : m.ui_address_and_search()}
+          autocomplete="off"
+          autocapitalize="off"
+          enterkeyhint="go"
+          {placeholder}
+          spellcheck="false"
+          {value}
+          oninput={handleInput}
+          oncompositionstart={handleCompositionStart}
+          oncompositionend={handleCompositionEnd}
+          onkeydown={handleKeydown}
+          onpointerdown={() => clearSuggestion()}
+          onscroll={(event) => (ghostScroll = event.currentTarget.scrollLeft)}
+          aria-invalid={failed || undefined}
+          aria-describedby={failed ? "address-error" : undefined}
+          onfocus={beginEditing}
+          onblur={endEditing}
+          style:text-align={editing ? "start" : "center"}
+          style:direction={editing ? null : "rtl"}
+          style:padding-left={editing ? "0" : "var(--address-centering)"}
+          class="address-input min-w-0 flex-1 bg-transparent text-[13.5px] text-ellipsis text-label-secondary outline-none placeholder:text-faint focus:text-text"
+        />
+        {#if ghostSuffix}
+          <!-- Ghost mirror: identical metrics to the input above, translated
+               by its horizontal scroll so the suffix sits exactly after the
+               caret. Pointer events pass through; the clip keeps it inside
+               the address area and never over the trailing tray. -->
+          <span
+            class="address-ghost"
+            aria-hidden="true"
+            data-address-ghost
+            style:transform={`translateX(${-ghostScroll}px)`}
+          >
+            <span class="address-ghost-prefix">{draft}</span><span class="address-ghost-suffix"
+              >{ghostSuffix}</span
+            >
+          </span>
+        {/if}
+      </span>
       {#if finding}
         <span class="find-glyph" aria-hidden="true"><Icon icon={Search01Icon} size={14} /></span>
         <input
@@ -475,7 +674,9 @@
         onclick={() => find.hide()}
       />
     {:else if !compact}
-      {#if trailing}{@render trailing(sitePage)}{/if}
+      {#if trailing}<span class="address-trailing" bind:clientWidth={trailingWidth}
+          >{@render trailing(sitePage)}</span
+        >{/if}
     {/if}
   </div>
   {#if !compact && listedInstalled}
@@ -611,5 +812,66 @@
     min-width: 0;
     align-self: stretch;
     overflow: clip;
+  }
+
+  .address-edit {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-self: stretch;
+    overflow: clip;
+  }
+
+  .address-trailing {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+  }
+
+  /* Find borrows the field: the wrapper stops taking space so the search
+     input and glyph lay out exactly as before while the address input stays
+     mounted but visually hidden. */
+  .address-edit-finding {
+    display: contents;
+  }
+
+  /* Both the field and its ghost mirror share one explicit font contract so
+     the suffix can never drift at any DPI or text scale. */
+  .address-input {
+    font-family: inherit;
+    font-size: 13.5px;
+    font-style: inherit;
+    font-weight: inherit;
+    letter-spacing: inherit;
+    line-height: normal;
+  }
+
+  .address-ghost {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    pointer-events: none;
+    user-select: none;
+    white-space: pre;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-style: inherit;
+    font-weight: inherit;
+    letter-spacing: inherit;
+    line-height: normal;
+    color: var(--color-faint);
+    will-change: transform;
+  }
+
+  .address-ghost-prefix {
+    visibility: hidden;
+  }
+
+  .address-ghost-suffix {
+    color: var(--color-faint);
   }
 </style>

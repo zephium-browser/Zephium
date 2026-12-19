@@ -184,7 +184,8 @@ export const forwardActive = onActive((id) => void commands.tabsForward(id));
 export const split = (other: string) => void commands.tabsSplit(other);
 export const unsplit = () => void commands.tabsUnsplit();
 export const inSplit = (id: string) => state.split_group?.members.includes(id) ?? false;
-export const dragOver = (x: number | null, y: number | null) => void commands.tabDragOver(x, y);
+export const dragOver = (dragged: string | null, x: number | null, y: number | null) =>
+  void commands.tabDragOver(dragged, x, y);
 export const dropTab = (id: string, x: number, y: number) => void commands.tabDrop(id, x, y);
 /** Keeps one of onboarding's catalog sites in Essentials, named by its id;
  *  native owns the address. Settles on native's answer, never assumed. */
@@ -194,8 +195,28 @@ export const releaseSite = (site: string) => settle(commands.essentialsRelease(s
 /** Names the focused profile, which is who the browser greets. */
 export const renameProfile = (name: string) => settle(commands.profileRename(name));
 
-/** Native `MAX_VISIBLE_PANES`: the most panes one split can hold. */
-const MAX_VISIBLE_PANES = 8;
+/** Native `MAX_SPLIT_PANES`: the strict ceiling of three split panes. */
+export const MAX_SPLIT_PANES = 3;
+
+/** Icon-only split state of one tab, absent unless it is a split pane. */
+export type SplitMembership = {
+  groupId: string | null;
+  index: number;
+  count: number;
+  focused: boolean;
+};
+
+export const splitMembership = (tab: TabView | undefined): SplitMembership | null => {
+  const count = tab?.split_count ?? 0;
+  const index = tab?.split_index;
+  if (tab === undefined || count < 2 || index === null || index === undefined) return null;
+  return {
+    groupId: tab.split_group_id ?? null,
+    index,
+    count,
+    focused: tab.is_split_focused ?? false,
+  };
+};
 
 /** A browser-owned page (Settings, Extensions, page source) is no split pane. */
 const browserOwned = (tab: TabView | undefined) =>
@@ -212,7 +233,7 @@ export const canSplitWith = (id: string) => {
   if (current === undefined || target === undefined) return false;
   if (browserOwned(current) || browserOwned(target)) return false;
   const panes = state.split_group?.members ?? [];
-  return !panes.includes(id) && panes.length < MAX_VISIBLE_PANES;
+  return !panes.includes(id) && panes.length < MAX_SPLIT_PANES;
 };
 
 /** A new tab has nothing to pair, so split stays unavailable until it loads. */
@@ -241,6 +262,9 @@ function tabMenuContext(id: string, mediaOnly = false): TabMenuContext {
     muted: tab?.audio?.muted ?? false,
     capture: tab?.capture?.navigation_id ?? null,
     media_only: mediaOnly,
+    in_split: state.split_group?.members.includes(id) ?? false,
+    split_count: state.split_group?.members.length ?? 0,
+    can_unsplit: state.split_group !== null,
   };
 }
 

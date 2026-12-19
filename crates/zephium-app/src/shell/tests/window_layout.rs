@@ -39,7 +39,7 @@ fn split_layout_enforces_native_renderer_ceiling() {
         input: "anchor.example".into(),
     });
 
-    for n in 0..MAX_VISIBLE_PANES {
+    for n in 0..zephium_core::split::MAX_SPLIT_PANES {
         shell.handle(Command::Open);
         let other = active_id(&screen);
         shell.handle(Command::Navigate {
@@ -53,15 +53,37 @@ fn split_layout_enforces_native_renderer_ceiling() {
         });
     }
 
-    assert_eq!(engine.last_layout().len(), MAX_VISIBLE_PANES);
+    let limit = zephium_core::split::MAX_SPLIT_PANES;
+    assert_eq!(engine.last_layout().len(), limit);
     assert_eq!(
         shell
             .windows
             .focused()
             .and_then(|window| window.splits.as_ref())
             .map(|tree| tree.tabs().len()),
-        Some(MAX_VISIBLE_PANES)
+        Some(limit)
     );
+    // A fourth tab is rejected: the group stays at three panes and its
+    // ratios and focus are untouched.
+    shell.handle(Command::Open);
+    let fourth = active_id(&screen);
+    shell.handle(Command::Navigate {
+        id: fourth,
+        input: "fourth.example".into(),
+    });
+    shell.handle(Command::Activate(anchor));
+    let before = shell.windows.focused().unwrap().splits.clone().unwrap();
+    let focus_before = shell.windows.focused().unwrap().active;
+    shell.handle(Command::SplitWith {
+        other: fourth,
+        axis: Axis::Row,
+    });
+    let after = shell.windows.focused().unwrap().splits.clone().unwrap();
+    assert_eq!(after, before);
+    assert_eq!(after.tabs().len(), limit);
+    assert!(!after.contains(fourth));
+    assert_eq!(shell.windows.focused().unwrap().active, focus_before);
+    assert_eq!(engine.last_layout().len(), limit);
 }
 
 #[test]
@@ -287,7 +309,16 @@ fn synchronous_create_refusal_never_commits_split_or_drop_topology() {
     assert!(shell.windows.focused().unwrap().splits.is_none());
     assert_eq!(engine.last_layout(), vec![first.to_string()]);
 
-    let drop = shell.apply_drop(first, failed, Edge::Right);
+    let drop = shell.apply_drop(
+        zephium_core::split::Drop {
+            tab: first,
+            edge: zephium_core::split::Edge::Right,
+            zone: Rect::default(),
+            shift: (0.0, 0.0),
+            kind: zephium_core::split::DropKind::Insert { index: 1 },
+        },
+        failed,
+    );
     assert_eq!(drop.outcome, OperationOutcome::NativeAdmissionFailed);
     assert!(shell.windows.focused().unwrap().splits.is_none());
     assert_eq!(engine.last_layout(), vec![first.to_string()]);
@@ -566,4 +597,169 @@ fn a_tab_leaving_a_split_keeps_the_rest_paired() {
     shell.handle_operation(Command::LeaveSplit(second));
     assert!(last(&screen).split_group.is_none());
     assert_eq!(active_id(&screen), third);
+}
+
+fn split_ui_setup() -> (Shell, Arc<FakeEngine>, Screen, Arc<Mutex<Vec<String>>>) {
+    let engine = Arc::new(FakeEngine::default());
+    let screen: Screen = Arc::new(Mutex::new(ItemsState {
+        projection_revision: String::new(),
+        profile: None,
+        spaces: Vec::new(),
+        active_space_id: None,
+        nodes: Vec::new(),
+        tabs: Vec::new(),
+        active: None,
+        split_group: None,
+    }));
+    let ui: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = screen.clone();
+    let ui_sink = ui.clone();
+    let mut shell = Shell::new(
+        engine.clone(),
+        Arc::new(FakeStore::default()),
+        Arc::new(FakeChrome),
+        Box::new(move |projection| {
+            if let Projection::UiCommand(id) = &projection {
+                ui_sink.lock().unwrap().push(id.clone());
+            }
+            apply_projection(&mut sink.lock().unwrap(), projection);
+        }),
+    );
+    shell.handle(Command::SetWindowSize(Size::new(1400.0, 900.0)));
+    shell.handle(Command::Bootstrap);
+    (shell, engine, screen, ui)
+}
+
+fn open_navigated(shell: &mut Shell, screen: &Screen, url: &str) -> ItemId {
+    shell.handle(Command::Open);
+    let id = active_id(screen);
+    navigate_and_commit(shell, id, url);
+    id
+}
+
+#[test]
+fn fourth_tab_drop_is_rejected_with_notice_and_leaves_three_panes_untouched() {
+    let (mut shell, engine, screen, ui) = split_ui_setup();
+    let anchor = active_id(&screen);
+    navigate_and_commit(&mut shell, anchor, "anchor.example");
+    let p1 = open_navigated(&mut shell, &screen, "one.example");
+    let p2 = open_navigated(&mut shell, &screen, "two.example");
+    let fourth = open_navigated(&mut shell, &screen, "fourth.example");
+
+    shell.handle(Command::Activate(anchor));
+    shell.handle(Command::SplitWith {
+        other: p1,
+        axis: Axis::Row,
+    });
+    shell.handle(Command::SplitWith {
+        other: p2,
+        axis: Axis::Row,
+    });
+    let before = shell.windows.focused().unwrap().splits.clone().unwrap();
+    assert_eq!(before.tabs(), vec![anchor, p1, p2]);
+    let ratios_before = before.clone();
+    let focus_before = shell.windows.focused().unwrap().active;
+    assert_eq!(focus_before, Some(anchor));
+
+    let win = shell.windows.focused().unwrap();
+    let region = layout::compute(win.size, win.mode, win.metrics, true)
+        .content
+        .unwrap();
+    let (x, y) = (
+        region.x + region.width / 2.0,
+        region.y + region.height / 2.0,
+    );
+
+    // Hovering the fourth tab shows the non-destructive rejected state.
+    shell.handle(Command::DragOver {
+        dragged: Some(fourth),
+        point: Some((x, y)),
+    });
+    let preview = engine
+        .previews()
+        .pop()
+        .flatten()
+        .expect("a rejected preview");
+    assert_eq!(
+        preview.kind,
+        zephium_core::ports::engine::DropPreviewKind::Reject
+    );
+    assert_eq!(
+        preview.zone,
+        Rect::new(0.0, 0.0, region.width, region.height)
+    );
+    assert_eq!(preview.shift, (0.0, 0.0));
+
+    // Releasing cancels cleanly: group, ratios and focus stay untouched and
+    // one concise notice is announced.
+    ui.lock().unwrap().clear();
+    shell.handle(Command::DropTab { id: fourth, x, y });
+    assert_eq!(ui.lock().unwrap().as_slice(), ["split.max"]);
+    let after = shell.windows.focused().unwrap().splits.clone().unwrap();
+    assert_eq!(after, ratios_before);
+    assert_eq!(after.tabs().len(), 3);
+    assert!(!after.contains(fourth));
+    assert_eq!(shell.windows.focused().unwrap().active, Some(anchor));
+    assert_eq!(engine.last_layout().len(), 3);
+    assert!(shell.items.tab(fourth).is_some());
+    assert!(shell.items.tab(fourth).is_some_and(|tab| {
+        !shell
+            .windows
+            .focused()
+            .unwrap()
+            .splits
+            .as_ref()
+            .unwrap()
+            .contains(fourth)
+            && tab.title == tab.title
+    }));
+}
+
+#[test]
+fn swapping_inside_a_three_split_succeeds_and_keeps_focus_on_its_tab() {
+    let (mut shell, engine, screen, _ui) = split_ui_setup();
+    let anchor = active_id(&screen);
+    navigate_and_commit(&mut shell, anchor, "anchor.example");
+    let p1 = open_navigated(&mut shell, &screen, "one.example");
+    let p2 = open_navigated(&mut shell, &screen, "two.example");
+
+    shell.handle(Command::Activate(anchor));
+    shell.handle(Command::SplitWith {
+        other: p1,
+        axis: Axis::Row,
+    });
+    shell.handle(Command::SplitWith {
+        other: p2,
+        axis: Axis::Row,
+    });
+    let before = shell.windows.focused().unwrap().splits.clone().unwrap();
+    assert_eq!(before.tabs(), vec![anchor, p1, p2]);
+
+    let win = shell.windows.focused().unwrap();
+    let region = layout::compute(win.size, win.mode, win.metrics, true)
+        .content
+        .unwrap();
+    // Drag pane 3 onto the leftmost pane.
+    let (x, y) = (region.x + 8.0, region.y + region.height / 2.0);
+    shell.handle(Command::DragOver {
+        dragged: Some(p2),
+        point: Some((x, y)),
+    });
+    let preview = engine.previews().pop().flatten().expect("a swap preview");
+    assert_eq!(
+        preview.kind,
+        zephium_core::ports::engine::DropPreviewKind::Swap
+    );
+
+    shell.handle(Command::DropTab { id: p2, x, y });
+    let after = shell.windows.focused().unwrap().splits.clone().unwrap();
+    assert_eq!(after.tabs(), vec![p2, p1, anchor]);
+    assert_eq!(after.tabs().len(), 3);
+    // Focus follows the tab, which is now the rightmost pane.
+    assert_eq!(shell.windows.focused().unwrap().active, Some(anchor));
+    assert_eq!(engine.last_layout().len(), 3);
+    // Ratios survive the swap.
+    for (_, rect) in zephium_core::split::layout(&after, Rect::new(0.0, 0.0, 1000.0, 600.0), 8.0) {
+        assert!((rect.width - (984.0 / 3.0)).abs() < 1e-6);
+    }
 }

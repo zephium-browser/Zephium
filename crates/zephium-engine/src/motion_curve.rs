@@ -10,9 +10,20 @@ pub(crate) struct CubicBezier {
     y2: f64,
 }
 
-/// `--ease-emphasized`: a surface arriving, and the page sliding beside the
-/// sidebar. It must stay the curve the chrome's CSS uses for the same move.
-pub(crate) const EMPHASIZED: CubicBezier = CubicBezier::new(0.16, 1.0, 0.3, 1.0);
+/// `--ease-sidebar`: a calm, evenly paced ease-out that lets the sidebar and
+/// the page beside it glide together. Kept in lockstep with `--ease-sidebar`
+/// in `frame/src/styles/tokens.css` so the panel and the content share one
+/// timing curve.
+pub(crate) const SIDEBAR: CubicBezier = CubicBezier::new(0.25, 0.46, 0.45, 0.94);
+
+/// `--motion-sidebar-open`: the sidebar opening or a card coming in.
+pub(crate) const SIDEBAR_OPEN: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// `--motion-sidebar-close`: the sidebar tucking away or a card leaving.
+pub(crate) const SIDEBAR_CLOSE: std::time::Duration = std::time::Duration::from_millis(290);
+
+/// Reduced-motion travels in a brief micro-fade instead of a long glide.
+pub(crate) const SIDEBAR_REDUCED: std::time::Duration = std::time::Duration::from_millis(90);
 
 impl CubicBezier {
     pub(crate) const fn new(x1: f64, y1: f64, x2: f64, y2: f64) -> Self {
@@ -75,24 +86,32 @@ mod tests {
 
     #[test]
     fn the_ends_are_exact_and_the_curve_never_turns_back() {
-        assert_eq!(EMPHASIZED.at(0.0), 0.0);
-        assert_eq!(EMPHASIZED.at(1.0), 1.0);
-        assert_eq!(EMPHASIZED.at(-1.0), 0.0);
-        assert_eq!(EMPHASIZED.at(f64::NAN), 0.0);
+        assert_eq!(SIDEBAR.at(0.0), 0.0);
+        assert_eq!(SIDEBAR.at(1.0), 1.0);
+        assert_eq!(SIDEBAR.at(-1.0), 0.0);
+        assert_eq!(SIDEBAR.at(f64::NAN), 0.0);
         let mut last = 0.0;
         for step in 1..=100 {
-            let value = EMPHASIZED.at(f64::from(step) / 100.0);
+            let value = SIDEBAR.at(f64::from(step) / 100.0);
             assert!(value >= last, "progress must not reverse at step {step}");
             last = value;
         }
     }
 
     #[test]
-    fn it_matches_the_decelerating_shape_the_chrome_draws() {
-        // Most of the distance is covered early: that is what makes a long
-        // duration read as soft rather than slow.
-        assert!(EMPHASIZED.at(0.2) > 0.6);
-        assert!(EMPHASIZED.at(0.5) > 0.9);
+    fn the_sidebar_curve_glides_evenly_and_is_never_front_loaded() {
+        // Half the time covers about half the distance, unlike the old
+        // strongly front-loaded curve that was all but done by the midpoint.
+        let half = SIDEBAR.at(0.5);
+        assert!((0.6..=0.85).contains(&half), "halfway progress was {half}");
+        let early = SIDEBAR.at(0.2);
+        assert!(early < 0.4, "too much distance early: {early}");
+        assert!(SIDEBAR.at(0.25) < SIDEBAR.at(0.5));
+        assert!(SIDEBAR.at(0.75) < SIDEBAR.at(1.0));
+        // The directional durations live in the requested calm ranges.
+        assert!((340..=360).contains(&SIDEBAR_OPEN.as_millis()));
+        assert!((280..=300).contains(&SIDEBAR_CLOSE.as_millis()));
+        assert!(SIDEBAR_REDUCED.as_millis() <= 100);
         let linear = CubicBezier::new(0.0, 0.0, 1.0, 1.0);
         for t in [0.1, 0.25, 0.5, 0.75, 0.9] {
             assert!((linear.at(t) - t).abs() < 1e-4);

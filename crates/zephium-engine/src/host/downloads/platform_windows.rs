@@ -6,7 +6,7 @@ mod timer;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::StateChangedEventHandler;
+use webview2_com::{BytesReceivedChangedEventHandler, StateChangedEventHandler};
 use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
@@ -30,11 +30,13 @@ pub(super) struct Native {
 pub(super) struct Delegate {
     operation: ICoreWebView2DownloadOperation,
     token: i64,
+    bytes_token: i64,
 }
 impl Drop for Delegate {
     fn drop(&mut self) {
         unsafe {
             let _ = self.operation.remove_StateChanged(self.token);
+            let _ = self.operation.remove_BytesReceivedChanged(self.bytes_token);
         }
     }
 }
@@ -223,6 +225,19 @@ fn shell_path(path: &Path) -> Result<Vec<u16>, DownloadError> {
         .map_err(|_| DownloadError::Destination)?;
     wide(&ordinary)
 }
+/// The system's Downloads folder, falling back to the profile's own when the
+/// known-folder lookup fails. It is created if missing so a first download
+/// never fails on a fresh account.
+fn default_download_directory() -> Option<PathBuf> {
+    let directory = dirs::download_dir().or_else(|| {
+        std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads"))
+    })?;
+    if !directory.is_dir() {
+        let _ = std::fs::create_dir_all(&directory);
+    }
+    directory.is_dir().then_some(directory)
+}
+
 fn dialog(
     folder: bool,
     title: &str,
@@ -352,6 +367,38 @@ fn automatically_restarting(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> b
             | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_HASH_MISMATCH
             | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT
     )
+}
+
+/// Reads the native download's current state without letting a COM failure
+/// escape; an unreadable state is settled by the watchdog.
+fn observe_operation(operation: &ICoreWebView2DownloadOperation) -> CancelObservation {
+    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+    if unsafe { operation.State(&mut state) }.is_err() {
+        return CancelObservation::Unknown;
+    }
+    if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+        CancelObservation::Completed
+    } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+        if unsafe { operation.InterruptReason(&mut reason) }.is_err() {
+            CancelObservation::Interrupted
+        } else if automatically_restarting(reason) {
+            CancelObservation::Restarting
+        } else {
+            CancelObservation::Interrupted
+        }
+    } else if state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+        CancelObservation::Running
+    } else {
+        CancelObservation::Unknown
+    }
+}
+
+/// The watchdog gives an unresponsive operation one more Cancel on the UI
+/// thread, then reports what it observes.
+pub(super) fn probe_cancel(native: &Native) -> CancelObservation {
+    let _ = unsafe { native.operation.Cancel() };
+    observe_operation(&native.operation)
 }
 
 impl Downloads {
@@ -527,15 +574,17 @@ impl Downloads {
                     }
                 }
                 if automatically_restarting(reason) {
-                    if manager
+                    let cancelling = manager
                         .active
                         .borrow()
                         .get(&id)
-                        .is_some_and(|transfer| transfer.cancelling)
-                    {
+                        .is_some_and(|transfer| transfer.cancelling);
+                    if cancelling {
                         unsafe {
                             let _ = operation.Cancel();
                         }
+                        let observation = observe_operation(&operation);
+                        manager.reconcile_cancel(id, observation, false);
                     }
                     return Ok(());
                 }
@@ -557,7 +606,24 @@ impl Downloads {
             }
             Ok(())
         }));
+        // Progress is pushed on every chunk WebView2 writes, so the overlay
+        // leaves "Starting…" at the first byte instead of waiting for a poll.
+        let weak_bytes = Rc::downgrade(self);
+        let mut bytes_token = 0;
+        let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |_, _| {
+            if let Some(manager) = weak_bytes.upgrade() {
+                manager.native_progress(id);
+            }
+            Ok(())
+        }));
+        if unsafe { operation.add_BytesReceivedChanged(&bytes_handler, &mut bytes_token) }.is_err()
+        {
+            return;
+        }
         if unsafe { operation.add_StateChanged(&handler, &mut token) }.is_err() {
+            unsafe {
+                let _ = operation.remove_BytesReceivedChanged(bytes_token);
+            }
             return;
         }
         let mut suggested = PWSTR::null();
@@ -594,6 +660,13 @@ impl Downloads {
             writer_released: false,
             insecure,
         };
+        self.indicator.borrow_mut().started(
+            partition.profile(),
+            &id.to_string(),
+            &record.filename,
+            record.total,
+            Instant::now(),
+        );
         self.active.borrow_mut().insert(
             id,
             Transfer {
@@ -603,7 +676,11 @@ impl Downloads {
                     operation: operation.clone(),
                     permit,
                 },
-                _delegate: Delegate { operation, token },
+                _delegate: Delegate {
+                    operation,
+                    token,
+                    bytes_token,
+                },
                 source: Some(source),
                 destination_reply: Some(reply),
                 destination: None,
@@ -615,6 +692,7 @@ impl Downloads {
                     .and_then(|context| context.on_started.take()),
                 authorized: false,
                 cancelling: false,
+                cancelling_since: None,
                 persisting_terminal: false,
                 kept: false,
                 user_pausing: false,
@@ -691,7 +769,7 @@ impl Downloads {
             .directory
             .clone()
             .map(PathBuf::from)
-            .or_else(dirs::download_dir);
+            .or_else(default_download_directory);
         // Admission pins the live document; a page's further automatic
         // downloads ask through WebView2's own prompt first.
         if !ask_destination
@@ -742,10 +820,19 @@ impl Downloads {
                 return;
             }
         }
-        if let Some(transfer) = self.active.borrow_mut().get_mut(&id) {
-            transfer.panel = Some(dialog.clone());
-            transfer.panel_lease = Some(lease);
-            transfer.deadline = transfer.deadline.waiting_for_picker(Instant::now());
+        let waiting = {
+            let mut active = self.active.borrow_mut();
+            active.get_mut(&id).map(|transfer| {
+                transfer.panel = Some(dialog.clone());
+                transfer.panel_lease = Some(lease);
+                transfer.deadline = transfer.deadline.waiting_for_picker(Instant::now());
+                transfer.partition.profile()
+            })
+        };
+        if let Some(profile) = waiting {
+            self.indicator
+                .borrow_mut()
+                .waiting(profile, &id.to_string());
         }
         self.ensure_timer();
         let result = unsafe { dialog.Show(Some(window)) };
@@ -760,16 +847,13 @@ impl Downloads {
         }
     }
 
-    pub(super) fn cancel(&self, id: DownloadId, error: Option<DownloadError>) {
-        let entry = {
+    pub(super) fn cancel(self: &Rc<Self>, id: DownloadId, error: Option<DownloadError>) {
+        let (profile, native, reply, panel, lease) = {
             let mut active = self.active.borrow_mut();
             let Some(transfer) = active.get_mut(&id) else {
                 return;
             };
-            if transfer.record.state.terminal()
-                || transfer.record.state == DownloadState::Finalizing
-                || transfer.cancelling
-            {
+            if !may_begin_cancel(transfer.record.state, transfer.cancelling) {
                 return;
             }
             // A held file is complete: no native operation is left to cancel.
@@ -779,48 +863,40 @@ impl Downloads {
                 return;
             }
             transfer.cancelling = true;
+            transfer.cancelling_since = Some(Instant::now());
             transfer.record.state = DownloadState::Cancelling;
             transfer.record.revision += 1;
             transfer.record.error = error;
-            self.changed(transfer.partition.profile());
             (
+                transfer.partition.profile(),
                 transfer.native.clone(),
                 transfer.destination_reply.take(),
                 transfer.panel.take(),
                 transfer.panel_lease.take(),
             )
         };
-        if let Some(panel) = entry.2 {
+        // No RefCell borrow crosses the notification, a COM call or a native
+        // callback pumped by one: the listener can re-enter this coordinator.
+        if let Some(panel) = panel {
             cancel_directory(&panel);
         }
-        drop(entry.3);
-        if let Some(reply) = entry.1 {
+        drop(lease);
+        self.changed(profile);
+        self.ensure_timer();
+        if let Some(reply) = reply {
             // The deferred event was never admitted to a destination; cancelling
             // it proves that no native writer was started, even without an event.
             reply.finish(None);
             self.terminal(id, DownloadState::Cancelled, None);
             return;
         }
-        unsafe {
-            let _ = entry.0.operation.Cancel();
+        if unsafe { native.operation.Cancel() }.is_err() {
+            log_warning(format_args!(
+                "downloads: native Cancel failed for {id}; watchdog armed"
+            ));
         }
-        let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
-        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
-        if unsafe {
-            entry
-                .0
-                .operation
-                .State(&mut state)
-                .and_then(|_| entry.0.operation.InterruptReason(&mut reason))
-        }
-        .is_ok()
-            && state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED
-            && !automatically_restarting(reason)
-        {
-            self.native_failed(id);
-        } else if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
-            self.terminal(id, DownloadState::Cancelled, None);
-        }
+        let observation = observe_operation(&native.operation);
+        self.reconcile_cancel(id, observation, false);
     }
 
     /// The person paused a download. WebView2 stops the transfer and reports
@@ -879,6 +955,7 @@ impl Downloads {
             transfer.record.revision += 1;
             transfer.partition.profile()
         };
+        self.indicator.borrow_mut().paused(profile, &id.to_string());
         self.persist(id);
         self.changed(profile);
         true
@@ -1019,7 +1096,7 @@ impl Downloads {
 
 impl Downloads {
     pub(in crate::host) fn retain_closed_view(
-        &self,
+        self: &Rc<Self>,
         view: super::super::ObservedView,
     ) -> Option<super::super::ObservedView> {
         let paused: Vec<_> = self

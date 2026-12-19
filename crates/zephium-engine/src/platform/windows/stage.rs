@@ -47,7 +47,7 @@ use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::{DropPreview, StageMotion};
 use zephium_core::split::{self, Pane};
 
-use crate::motion_curve::EMPHASIZED;
+use crate::motion_curve::{SIDEBAR, SIDEBAR_CLOSE, SIDEBAR_OPEN, SIDEBAR_REDUCED};
 use std::time::{Duration, Instant};
 
 use crate::pane_geometry::rounded_native_size;
@@ -64,6 +64,21 @@ const DROP_DWELL_MS: u32 = 450;
 // may be white under a dark window or black under a light one.
 const GUIDE_ON_DARK: (u8, u8, u8) = (0xa1, 0xa1, 0xa6);
 const GUIDE_ON_LIGHT: (u8, u8, u8) = (0x8e, 0x8e, 0x93);
+// Swap and rejected-drop states: accent and warning tones, faint.
+const ACCENT_ON_DARK: (u8, u8, u8) = (0x7c, 0x9c, 0xff);
+const ACCENT_ON_LIGHT: (u8, u8, u8) = (0x3b, 0x6f, 0xe8);
+const WARN_ON_DARK: (u8, u8, u8) = (0xe0, 0x9a, 0x4a);
+const WARN_ON_LIGHT: (u8, u8, u8) = (0xb0, 0x6a, 0x1f);
+
+/// What the layered indicator is drawing: an insertion slot, the resize
+/// guide, a sibling swap highlight, or the rejected fourth-tab border.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IndicatorMode {
+    Insert,
+    Resize,
+    Swap,
+    Reject,
+}
 const MAX_NATIVE_RETRIES: u8 = 2;
 
 type PhysicalRect = (i32, i32, i32, i32);
@@ -171,7 +186,7 @@ struct State {
     layout_timer: Option<usize>,
     indicator: Option<HWND>,
     indicator_size: (i32, i32),
-    indicator_resize: bool,
+    indicator_mode: IndicatorMode,
     /// A drop target the pointer has reached but not yet rested on, and the
     /// timer that shows it.
     armed: Option<DropPreview>,
@@ -192,7 +207,10 @@ struct State {
     /// Where the hidden sidebar's card stands over the page, while the
     /// chrome is up for it, and what has been cut to for it.
     card: Option<Rect>,
-    card_clip: Option<(PhysicalRect, i32, Vec<PhysicalRect>)>,
+    card_clip: Option<ChromeCut>,
+    /// Frontend-reported rectangles (logical chrome pixels) that must stay
+    /// above the page while the chrome is cut to them, keyed by source.
+    indicator_cuts: AirspaceCuts,
     /// The card on its way in or out, and the timer that steps the cut.
     card_motion: Option<CardMotion>,
     card_tick: Option<super::ContentPolicyTimeout>,
@@ -267,6 +285,70 @@ unsafe extern "system" fn focus_handoff_proc(
     unsafe { DefSubclassProc(parent, msg, wparam, lparam) }
 }
 
+/// A rectangle of chrome that must show above the pages, in logical chrome
+/// pixels (CSS pixels), with its corner radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorCut {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub radius: f64,
+}
+
+impl IndicatorCut {
+    pub fn new(x: f64, y: f64, width: f64, height: f64, radius: f64) -> Option<Self> {
+        let finite = [x, y, width, height, radius]
+            .into_iter()
+            .all(f64::is_finite);
+        (finite && width > 0.0 && height > 0.0).then(|| Self {
+            x,
+            y,
+            width,
+            height,
+            radius: radius.clamp(0.0, 128.0),
+        })
+    }
+}
+
+/// Keyed chrome-above-page rectangles: each source (the download indicator,
+/// open popovers, the omnibox) replaces only its own slot, so closing a menu
+/// can never wipe out the indicator's cut or the other way round.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct AirspaceCuts {
+    by_key: std::collections::BTreeMap<String, Vec<IndicatorCut>>,
+}
+
+impl AirspaceCuts {
+    fn replace(&mut self, key: &str, cuts: Vec<IndicatorCut>) -> bool {
+        let previous = self.by_key.get(key);
+        if cuts.is_empty() {
+            return self.by_key.remove(key).is_some();
+        }
+        if previous == Some(&cuts) {
+            return false;
+        }
+        self.by_key.insert(key.to_owned(), cuts);
+        true
+    }
+
+    fn flattened(&self) -> Vec<IndicatorCut> {
+        self.by_key.values().flatten().copied().collect()
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.by_key.is_empty()
+    }
+}
+
+/// The last chrome cut applied, so an unchanged cut is not recomputed.
+#[derive(Clone, PartialEq)]
+struct ChromeCut {
+    rects: Vec<(PhysicalRect, i32)>,
+    pages: Vec<PhysicalRect>,
+}
+
 /// A hidden sidebar's card sliding in or out, as the share of its slide that
 /// lies between it and its place: 0 over the page, 1 out of sight beside the
 /// window. The frame slides the card; the chrome's cut follows it there.
@@ -282,13 +364,24 @@ struct CardMotion {
 const CARD_AWAY: f64 = 24.0;
 
 impl CardMotion {
-    /// The share still to go, and whether the card has arrived.
+    /// The share still to go, and whether the card has arrived. Opening
+    /// (away shrinking toward 0) takes the calm open duration; tucking back
+    /// out takes the brisker close duration. Both share `--ease-sidebar`.
     fn at(&self, now: Instant) -> (f64, bool) {
+        let opening = self.to < self.from;
+        let duration = if reduced_motion() {
+            SIDEBAR_REDUCED
+        } else if opening {
+            SIDEBAR_OPEN
+        } else {
+            SIDEBAR_CLOSE
+        };
         let elapsed = now.saturating_duration_since(self.started);
-        if elapsed >= SLIDE {
+        if elapsed >= duration {
             return (self.to, true);
         }
-        let progress = EMPHASIZED.at(elapsed.as_secs_f64() / SLIDE.as_secs_f64());
+        let t = elapsed.as_secs_f64() / duration.as_secs_f64();
+        let progress = if reduced_motion() { t } else { SIDEBAR.at(t) };
         (self.from + (self.to - self.from) * progress, false)
     }
 }
@@ -312,17 +405,26 @@ struct Slide {
     beside: bool,
 }
 
-/// The chrome's --motion-page, so the page and the sidebar travel together.
-const SLIDE: Duration = Duration::from_millis(400);
-
 impl Slide {
+    /// Where the journey has got to, or `None` once it has arrived. A slide
+    /// opening the sidebar (`to > from`) uses the calm open duration; a
+    /// closing one uses the brisker close duration, matching the panel.
     /// Where the journey has got to, or `None` once it has arrived.
     fn offset(&self, now: Instant) -> Option<f64> {
+        let opening = self.to > self.from;
+        let duration = if reduced_motion() {
+            SIDEBAR_REDUCED
+        } else if opening {
+            SIDEBAR_OPEN
+        } else {
+            SIDEBAR_CLOSE
+        };
         let elapsed = now.saturating_duration_since(self.started);
-        if elapsed >= SLIDE {
+        if elapsed >= duration {
             return None;
         }
-        let progress = EMPHASIZED.at(elapsed.as_secs_f64() / SLIDE.as_secs_f64());
+        let t = elapsed.as_secs_f64() / duration.as_secs_f64();
+        let progress = if reduced_motion() { t } else { SIDEBAR.at(t) };
         Some(self.from + (self.to - self.from) * progress)
     }
 }
@@ -341,15 +443,15 @@ struct PreviewMove {
 
 impl PreviewMove {
     fn arrived(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.started) >= SLIDE
+        now.saturating_duration_since(self.started) >= SIDEBAR_OPEN
     }
 
     fn at(&self, now: Instant) -> (f64, f64) {
         let elapsed = now.saturating_duration_since(self.started);
-        let progress = if elapsed >= SLIDE {
+        let progress = if elapsed >= SIDEBAR_OPEN {
             1.0
         } else {
-            EMPHASIZED.at(elapsed.as_secs_f64() / SLIDE.as_secs_f64())
+            SIDEBAR.at(elapsed.as_secs_f64() / SIDEBAR_OPEN.as_secs_f64())
         };
         (
             self.from.0 + (self.to.0 - self.from.0) * progress,
@@ -490,7 +592,7 @@ impl Stage {
             layout_timer: None,
             indicator: None,
             indicator_size: (0, 0),
-            indicator_resize: false,
+            indicator_mode: IndicatorMode::Insert,
             armed: None,
             dwell_timer: None,
             preview: None,
@@ -504,6 +606,7 @@ impl Stage {
             chrome: None,
             card: None,
             card_clip: None,
+            indicator_cuts: AirspaceCuts::default(),
             card_motion: None,
             card_tick: None,
             active: None,
@@ -846,6 +949,36 @@ impl Stage {
         settle_card(&self.state);
     }
 
+    /// Replaces one source's rectangles that must render above the pages.
+    /// Coordinates are logical chrome pixels, the same space as layout and
+    /// the chrome DOM. Other sources keep their cuts; an empty list removes
+    /// this source only.
+    pub fn set_airspace_cuts(&self, key: &str, cuts: Vec<IndicatorCut>) {
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return;
+        };
+        let cleaned: Vec<IndicatorCut> = cuts
+            .into_iter()
+            .filter(|cut| {
+                [cut.x, cut.y, cut.width, cut.height, cut.radius]
+                    .into_iter()
+                    .all(f64::is_finite)
+                    && cut.width > 0.0
+                    && cut.height > 0.0
+            })
+            .take(8)
+            .map(|cut| IndicatorCut {
+                radius: cut.radius.clamp(0.0, 128.0),
+                ..cut
+            })
+            .collect();
+        if !state.indicator_cuts.replace(key, cleaned) {
+            return;
+        }
+        drop(state);
+        settle_card(&self.state);
+    }
+
     /// Stacks an opaque child in the page ground over the WebView2 inside its
     /// container. Installed while the container is still hidden, so the reveal
     /// shows the ground instead of WebView2's white default; the container's
@@ -997,13 +1130,22 @@ impl Stage {
         let Ok(mut s) = self.state.try_borrow_mut() else {
             return;
         };
-        let shown = s
-            .preview
-            .is_some_and(|m| m.id == preview.tab && !m.release && m.to == preview.shift);
+        let mode = indicator_mode_of(preview.kind);
+        let shown = s.indicator_mode == mode
+            && s.preview
+                .is_some_and(|m| m.id == preview.tab && !m.release && m.to == preview.shift);
         let waiting = s
             .armed
             .is_some_and(|armed| armed.tab == preview.tab && armed.zone == preview.zone);
         if shown || waiting {
+            return;
+        }
+        if preview.kind == zephium_core::ports::engine::DropPreviewKind::Reject {
+            // A rejected fourth tab answers at once: a muted warning border
+            // with no insertion slot and no page movement.
+            s.armed = None;
+            drop(s);
+            self.show_preview(Some(preview));
             return;
         }
         s.armed = Some(preview);
@@ -1042,7 +1184,11 @@ impl Stage {
     }
 
     fn show_preview(&self, preview: Option<DropPreview>) {
-        self.set_indicator(preview.map(|preview| preview.zone), false);
+        let (zone, mode) = match preview {
+            Some(preview) => (Some(preview.zone), indicator_mode_of(preview.kind)),
+            None => (None, IndicatorMode::Insert),
+        };
+        self.set_indicator(zone, mode);
         self.move_page(preview);
     }
 
@@ -1093,10 +1239,11 @@ impl Stage {
     }
 
     pub fn set_resize_guide(&self, zone: Option<Rect>) {
-        self.set_indicator(zone, true);
+        self.set_indicator(zone, IndicatorMode::Resize);
     }
 
-    fn set_indicator(&self, zone: Option<Rect>, resize: bool) {
+    fn set_indicator(&self, zone: Option<Rect>, mode: IndicatorMode) {
+        let resize = mode == IndicatorMode::Resize;
         let Ok(mut s) = self.state.try_borrow_mut() else {
             return;
         };
@@ -1126,19 +1273,45 @@ impl Stage {
                         created
                     }
                 };
-                let resized = s.indicator_size != (w, h) || s.indicator_resize != resize;
+                let resized = s.indicator_size != (w, h) || s.indicator_mode != mode;
                 s.indicator_size = (w, h);
-                s.indicator_resize = resize;
+                s.indicator_mode = mode;
                 let parent = s.parent;
                 drop(s);
                 unsafe {
                     if resized {
-                        let guide = if dark_theme(parent) {
-                            GUIDE_ON_DARK
-                        } else {
-                            GUIDE_ON_LIGHT
+                        let dark = dark_theme(parent);
+                        let guide = match mode {
+                            IndicatorMode::Resize => {
+                                if dark {
+                                    GUIDE_ON_DARK
+                                } else {
+                                    GUIDE_ON_LIGHT
+                                }
+                            }
+                            IndicatorMode::Reject => {
+                                if dark {
+                                    WARN_ON_DARK
+                                } else {
+                                    WARN_ON_LIGHT
+                                }
+                            }
+                            IndicatorMode::Swap => {
+                                if dark {
+                                    ACCENT_ON_DARK
+                                } else {
+                                    ACCENT_ON_LIGHT
+                                }
+                            }
+                            IndicatorMode::Insert => {
+                                if dark {
+                                    GUIDE_ON_DARK
+                                } else {
+                                    GUIDE_ON_LIGHT
+                                }
+                            }
                         };
-                        draw_indicator(hwnd, top_left.x, top_left.y, w, h, scale, resize, guide);
+                        draw_indicator(hwnd, top_left.x, top_left.y, w, h, scale, mode, guide);
                     }
                     let _ = SetWindowPos(
                         hwnd,
@@ -1160,6 +1333,18 @@ impl Stage {
 /// scale together; Win32's DPI APIs report only the former. Layout logical
 /// pixels are chrome CSS pixels, so native placement must include both.
 static CHROME_TEXT_SCALE: AtomicU64 = AtomicU64::new(0);
+
+/// The in-app reduced-motion preference, so native card and page motion can
+/// take the same brief micro-fade the chrome's CSS does.
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+pub fn set_reduce_motion(reduce: bool) {
+    REDUCE_MOTION.store(reduce, Ordering::Release);
+}
+
+fn reduced_motion() -> bool {
+    REDUCE_MOTION.load(Ordering::Acquire)
+}
 
 /// Records the text-scale part of the chrome WebView's rasterization scale.
 /// Zero (the unset sentinel) and malformed values fall back to no scaling.
@@ -1973,7 +2158,7 @@ fn sync(state: &Rc<RefCell<State>>) {
 /// the card's shadow on the pages, for as long as the card is out; and puts
 /// it back as it was when it is not. A fullscreen page stays above all.
 fn settle_card(state: &Rc<RefCell<State>>) {
-    let (parent, card, chrome, clip, pages, away, moving) = {
+    let (parent, card, cuts, chrome, clip, pages, away, moving) = {
         let Ok(mut state) = state.try_borrow_mut() else {
             return;
         };
@@ -1999,9 +2184,15 @@ fn settle_card(state: &Rc<RefCell<State>>) {
                 (view.container, applied.container_rect.filter(|_| shown))
             })
             .collect();
+        let fullscreen = state.fullscreen.is_some();
         (
             state.parent,
-            state.card.filter(|_| state.fullscreen.is_none()),
+            state.card.filter(|_| !fullscreen),
+            if fullscreen {
+                Vec::new()
+            } else {
+                state.indicator_cuts.flattened()
+            },
             state.chrome,
             state.card_clip.clone(),
             pages,
@@ -2012,7 +2203,7 @@ fn settle_card(state: &Rc<RefCell<State>>) {
     if moving {
         step_card(state);
     }
-    let Some(card) = card else {
+    let lower = |clip: &Option<ChromeCut>, chrome: Option<HWND>| {
         if clip.is_some() {
             let lowered = chrome.is_none_or(|chrome| {
                 super::sidebar_card::is_live(chrome)
@@ -2025,20 +2216,45 @@ fn settle_card(state: &Rc<RefCell<State>>) {
             }
         }
         super::sidebar_card::lift();
-        return;
     };
+    if card.is_none() && cuts.is_empty() {
+        lower(&clip, chrome);
+        return;
+    }
     let scale = scale_of(parent);
     let mut client = RECT::default();
     if unsafe { GetClientRect(parent, &mut client) }.is_err() {
         return;
     }
-    let Some(placed) =
-        crate::card_geometry::card_pixels(card, (client.right, client.bottom), scale)
-    else {
+    let shown: Vec<PhysicalRect> = pages.iter().filter_map(|(_, rect)| *rect).collect();
+    let mut rects: Vec<(PhysicalRect, i32)> = Vec::new();
+    let mut card_rect: Option<PhysicalRect> = None;
+    if let Some(card) = card {
+        if let Some(placed) =
+            crate::card_geometry::card_pixels(card, (client.right, client.bottom), scale)
+        {
+            let travel = ((card.width + CARD_AWAY) * scale * away).round() as i32;
+            let rect = (placed.0 - travel, placed.1, placed.2, placed.3);
+            let diameter = ((RADIUS * scale * 2.0).round() as i32).max(1);
+            rects.push((rect, diameter));
+            card_rect = Some(rect);
+        }
+    }
+    for cut in &cuts {
+        let Some((rect, diameter)) = cut_pixels(cut, (client.right, client.bottom), scale) else {
+            continue;
+        };
+        // A cut only needs the chrome raised where a visible page covers it;
+        // elsewhere the chrome is already on screen in its own right.
+        if !shown.iter().any(|page| overlaps(page, &rect)) {
+            continue;
+        }
+        rects.push((rect, diameter));
+    }
+    if rects.is_empty() {
+        lower(&clip, chrome);
         return;
-    };
-    let travel = ((card.width + CARD_AWAY) * scale * away).round() as i32;
-    let rect = (placed.0 - travel, placed.1, placed.2, placed.3);
+    }
     let chrome = match chrome.filter(|chrome| super::sidebar_card::is_live(*chrome)) {
         Some(chrome) => chrome,
         None => {
@@ -2052,17 +2268,12 @@ fn settle_card(state: &Rc<RefCell<State>>) {
             found
         }
     };
-    let diameter = ((RADIUS * scale * 2.0).round() as i32).max(1);
-    let shown: Vec<PhysicalRect> = pages.iter().filter_map(|(_, rect)| *rect).collect();
-    let key = (rect, diameter, shown);
+    let key = ChromeCut {
+        rects: rects.clone(),
+        pages: shown.clone(),
+    };
     if clip.as_ref() != Some(&key)
-        && super::sidebar_card::clip_chrome(
-            parent,
-            chrome,
-            (client.right, client.bottom),
-            rect,
-            diameter,
-        )
+        && super::sidebar_card::clip_chrome(parent, chrome, (client.right, client.bottom), &rects)
     {
         if let Ok(mut state) = state.try_borrow_mut() {
             state.card_clip = Some(key);
@@ -2071,16 +2282,45 @@ fn settle_card(state: &Rc<RefCell<State>>) {
     if !super::sidebar_card::is_on_top(parent, chrome) {
         super::sidebar_card::stack_chrome(chrome, true);
     }
-    let placements: Vec<super::sidebar_card::Placement> = pages
-        .into_iter()
-        .filter_map(|(container, rect)| {
-            Some(super::sidebar_card::Placement {
-                container,
-                rect: rect?,
+    if let Some(card_rect) = card_rect {
+        let placements: Vec<super::sidebar_card::Placement> = pages
+            .into_iter()
+            .filter_map(|(container, rect)| {
+                Some(super::sidebar_card::Placement {
+                    container,
+                    rect: rect?,
+                })
             })
-        })
-        .collect();
-    super::sidebar_card::cast(&placements, rect, scale, dark_theme(parent));
+            .collect();
+        super::sidebar_card::cast(&placements, card_rect, scale, dark_theme(parent));
+    } else {
+        super::sidebar_card::lift();
+    }
+}
+
+/// Converts an indicator cut from logical chrome pixels to a clamped physical
+/// rectangle and its rounded-corner diameter.
+fn cut_pixels(cut: &IndicatorCut, client: (i32, i32), scale: f64) -> Option<(PhysicalRect, i32)> {
+    let x = (cut.x * scale).round() as i32;
+    let y = (cut.y * scale).round() as i32;
+    let width = (cut.width * scale).round() as i32;
+    let height = (cut.height * scale).round() as i32;
+    let left = x.clamp(0, client.0.max(0));
+    let top = y.clamp(0, client.1.max(0));
+    let right = x.saturating_add(width).clamp(0, client.0.max(0));
+    let bottom = y.saturating_add(height).clamp(0, client.1.max(0));
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let diameter = ((cut.radius * 2.0 * scale).round() as i32).max(1);
+    Some(((left, top, right - left, bottom - top), diameter))
+}
+
+fn overlaps(left: &PhysicalRect, right: &PhysicalRect) -> bool {
+    left.0 < right.0 + right.2
+        && right.0 < left.0 + left.2
+        && left.1 < right.1 + right.3
+        && right.1 < left.1 + left.3
 }
 
 /// Moves the card's cut on by a display frame's worth, on the stage's own
@@ -2481,6 +2721,15 @@ fn finish_native_placement(
     }
 }
 
+fn indicator_mode_of(kind: zephium_core::ports::engine::DropPreviewKind) -> IndicatorMode {
+    use zephium_core::ports::engine::DropPreviewKind;
+    match kind {
+        DropPreviewKind::Insert => IndicatorMode::Insert,
+        DropPreviewKind::Swap => IndicatorMode::Swap,
+        DropPreviewKind::Reject => IndicatorMode::Reject,
+    }
+}
+
 /// Premultiplied BGRA rounded rect pushed through UpdateLayeredWindow:
 /// a faint wash in the label colour with a finer edge, signed-distance antialiasing.
 #[allow(clippy::too_many_arguments)]
@@ -2491,7 +2740,7 @@ fn draw_indicator(
     w: i32,
     h: i32,
     scale: f64,
-    resize: bool,
+    mode: IndicatorMode,
     guide: (u8, u8, u8),
 ) {
     let header = BITMAPINFOHEADER {
@@ -2527,10 +2776,13 @@ fn draw_indicator(
                 let d = dx.max(dy).min(0.0) + outside - radius;
                 let outer = (0.5 - d).clamp(0.0, 1.0);
                 let inner = (0.5 - (d + border)).clamp(0.0, 1.0);
-                let alpha = if resize {
-                    0.9 * outer
-                } else {
-                    INDICATOR_STROKE * (outer - inner) + INDICATOR_FILL * inner
+                let alpha = match mode {
+                    IndicatorMode::Resize => 0.9 * outer,
+                    IndicatorMode::Insert => {
+                        INDICATOR_STROKE * (outer - inner) + INDICATOR_FILL * inner
+                    }
+                    IndicatorMode::Swap => 0.7 * (outer - inner) + 0.14 * inner,
+                    IndicatorMode::Reject => 0.85 * (outer - inner),
                 };
                 let v = (alpha * 255.0).round() as u32;
                 let red = (f64::from(guide.0) * alpha).round() as u32;
@@ -2573,7 +2825,10 @@ mod focus_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{effective_scale, placement_delta, AppliedPlacement, PlacementDelta};
+    use super::{
+        effective_scale, placement_delta, AirspaceCuts, AppliedPlacement, IndicatorCut,
+        PlacementDelta,
+    };
 
     #[test]
     fn native_scale_combines_monitor_dpi_and_text_scale() {
@@ -2877,5 +3132,32 @@ mod tests {
                 ..PlacementDelta::default()
             }
         );
+    }
+
+    #[test]
+    fn keyed_airspace_cuts_merge_without_clobbering_each_other() {
+        let cut = |x: f64| IndicatorCut {
+            x,
+            y: 10.0,
+            width: 100.0,
+            height: 30.0,
+            radius: 12.0,
+        };
+        let mut cuts = AirspaceCuts::default();
+        assert!(cuts.is_empty());
+        assert!(cuts.replace("download", vec![cut(1.0)]));
+        assert!(cuts.replace("popovers", vec![cut(2.0), cut(3.0)]));
+        assert_eq!(cuts.flattened().len(), 3);
+        // Replacing a popover cut leaves the download cut alone.
+        assert!(cuts.replace("popovers", Vec::new()));
+        let left = cuts.flattened();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].x, 1.0);
+        // An unchanged or already absent source does not dirty the cut.
+        assert!(!cuts.replace("popovers", Vec::new()));
+        assert!(!cuts.replace("download", vec![cut(1.0)]));
+        // Removing the download source clears everything.
+        assert!(cuts.replace("download", Vec::new()));
+        assert!(cuts.is_empty());
     }
 }

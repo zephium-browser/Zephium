@@ -20,6 +20,8 @@ pub use linux as imp;
 
 #[cfg(target_os = "windows")]
 pub(crate) use windows::set_window_fullscreen;
+#[cfg(target_os = "windows")]
+pub use windows::{bookmarks_bar_active, top_bar_active};
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn set_window_fullscreen(
@@ -27,4 +29,14 @@ pub(crate) fn set_window_fullscreen(
     enter: bool,
 ) -> tauri::Result<()> {
     window.set_fullscreen(enter)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn top_bar_active() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn bookmarks_bar_active() -> bool {
+    false
 }

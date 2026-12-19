@@ -21,6 +21,7 @@
     appearance: () => import("./sections/AppearancePage.svelte"),
     general: () => import("./sections/GeneralPage.svelte"),
     tabs: () => import("./sections/TabsPage.svelte"),
+    bookmarks: () => import("./sections/BookmarksPage.svelte"),
     profiles: () => import("./sections/ProfilesPage.svelte"),
     search: () => import("./sections/SearchPage.svelte"),
     privacy: () => import("./sections/PrivacyPage.svelte"),

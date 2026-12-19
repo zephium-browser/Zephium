@@ -4627,6 +4627,53 @@ fn clearing_a_range_leaves_older_visits_and_drops_recorded_searches() {
 }
 
 #[test]
+fn completion_lookup_returns_visit_counts_and_submitted_queries() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&sample()).unwrap();
+    let profile = ProfileId::from(1);
+    hub.record_visit(profile, "https://instagram.com/", "Instagram");
+    hub.record_visit(profile, "https://instagram.com/", "Instagram");
+    hub.record_visit(profile, "https://www.instagram.com/", "Instagram");
+    hub.record_search(
+        profile,
+        "instagram login",
+        "https://duckduckgo.com/?q=instagram+login",
+    );
+    hub.record_search(
+        profile,
+        "instagram login",
+        "https://duckduckgo.com/?q=instagram+login",
+    );
+
+    let lookup = hub.completion_lookup(profile, "ins", 10);
+    let apex = lookup
+        .history
+        .iter()
+        .find(|hit| hit.value == "https://instagram.com/")
+        .expect("apex visit");
+    assert_eq!(apex.count, 2);
+    assert!(apex.last_used > 0);
+    let www = lookup
+        .history
+        .iter()
+        .find(|hit| hit.value == "https://www.instagram.com/")
+        .expect("www visit");
+    assert_eq!(www.count, 1);
+    let query = lookup
+        .searches
+        .iter()
+        .find(|hit| hit.value == "instagram login")
+        .expect("submitted query");
+    assert_eq!(query.count, 2);
+    assert!(lookup
+        .searches
+        .iter()
+        .all(|hit| hit.value.to_lowercase().starts_with("ins")));
+    assert!(hub.completion_lookup(profile, "", 10).history.is_empty());
+    assert!(hub.completion_lookup(profile, "ins", 0).history.is_empty());
+}
+
+#[test]
 fn a_title_published_after_the_url_commits_replaces_the_placeholder() {
     let mut hub = Hub::in_memory().unwrap();
     hub.save(&sample()).unwrap();

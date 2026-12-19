@@ -476,7 +476,17 @@ fn valid_split_tree(tree: &Pane, items: &Items, spaces: &Spaces, space: SpaceId)
         }
     }
 
-    walk(tree, items, spaces, space, 0, &mut HashSet::new())
+    fn horizontal(tree: &Pane) -> bool {
+        match tree {
+            Pane::Leaf(_) => true,
+            Pane::Branch { axis, a, b, .. } => {
+                *axis == crate::split::Axis::Row && horizontal(a) && horizontal(b)
+            }
+        }
+    }
+    horizontal(tree)
+        && tree.tabs().len() <= crate::split::MAX_SPLIT_PANES
+        && walk(tree, items, spaces, space, 0, &mut HashSet::new())
 }
 
 pub(crate) fn bounded_name(value: &str, fallback: &str) -> String {

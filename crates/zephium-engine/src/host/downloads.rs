@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use zephium_core::download_indicator::{IndicatorOutcome, IndicatorTracker};
 use zephium_core::downloads::*;
 use zephium_core::ids::{DownloadId, ProfileId};
 use zephium_core::permissions::PageOrigin;
@@ -67,6 +68,9 @@ const RECENT_LIMIT: usize = 64;
 const MOVING_TICK: std::time::Duration = std::time::Duration::from_millis(200);
 /// How often transfers that only wait are looked at.
 const WAITING_TICK: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a cancel may wait for its native stop before the watchdog
+/// settles it as cancelled.
+const CANCEL_WATCHDOG: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DecisionPhase {
@@ -173,6 +177,9 @@ struct Transfer {
     on_started: Option<Box<dyn FnOnce()>>,
     authorized: bool,
     cancelling: bool,
+    /// When the cancel request began; the watchdog settles a cancel the
+    /// native operation never reports back.
+    cancelling_since: Option<Instant>,
     persisting_terminal: bool,
     /// The person was shown this file's type and chose to keep it.
     kept: bool,
@@ -266,6 +273,8 @@ pub(crate) struct Downloads {
     sites: RefCell<HashMap<ProfileId, HashMap<PageOrigin, bool>>>,
     prompts: RefCell<HashMap<u32, site::Prompt>>,
     next_prompt: Cell<u32>,
+    /// Live state for the floating indicator; independent of durable history.
+    indicator: RefCell<IndicatorTracker>,
 }
 
 impl Downloads {
@@ -351,6 +360,7 @@ impl Downloads {
             sites: RefCell::new(HashMap::new()),
             prompts: RefCell::new(HashMap::new()),
             next_prompt: Cell::new(1),
+            indicator: RefCell::new(IndicatorTracker::new()),
         });
         manager.initialize_recovery();
         manager
@@ -392,8 +402,13 @@ impl Downloads {
         let Some(transfer) = active.get_mut(&id) else {
             return;
         };
+        let profile = transfer.partition.profile();
         transfer.picker_preferences = Some(preferences);
         transfer.deadline = transfer.deadline.waiting_for_picker(Instant::now());
+        drop(active);
+        self.indicator
+            .borrow_mut()
+            .waiting(profile, &id.to_string());
     }
 
     /// Foreground/capacity refusal remains visible without holding a native
@@ -496,6 +511,7 @@ impl Downloads {
                     DecisionDeadline::new(DecisionPhase::KeepDecision, Instant::now());
                 let profile = transfer.partition.profile();
                 drop(active);
+                self.indicator.borrow_mut().held(profile, &id.to_string());
                 self.persist(id);
                 self.changed(profile);
                 return;
@@ -543,9 +559,38 @@ impl Downloads {
         }
     }
 
+    /// Reads progress straight from the native operation. Called from the
+    /// BytesReceivedChanged callback so the first byte and every later chunk
+    /// update the record and overlay without waiting for a sampling tick.
     #[cfg(target_os = "windows")]
-    fn native_failed(&self, id: DownloadId) {
-        self.native_failed_with_error(id, DownloadError::Network);
+    fn native_progress(&self, id: DownloadId) {
+        let native = match self.active.borrow().get(&id) {
+            Some(transfer)
+                if !transfer.cancelling && transfer.record.state == DownloadState::Receiving =>
+            {
+                transfer.native.clone()
+            }
+            _ => return,
+        };
+        let Some((received, total)) = platform::progress(&native) else {
+            return;
+        };
+        let now = Instant::now();
+        let mut active = self.active.borrow_mut();
+        let Some(transfer) = active.get_mut(&id) else {
+            return;
+        };
+        if transfer.cancelling || transfer.record.state != DownloadState::Receiving {
+            return;
+        }
+        if transfer.record.update_progress(received, total) {
+            let profile = transfer.partition.profile();
+            drop(active);
+            self.indicator
+                .borrow_mut()
+                .progress(profile, &id.to_string(), received, total, now);
+            self.changed(profile);
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -617,14 +662,30 @@ impl Downloads {
         }
     }
 
+    /// Settles a cancel from what the native operation reports, or leaves it
+    /// for the watchdog; after the deadline even an unresponsive operation is
+    /// settled as cancelled so the row cannot stay on "Cancelling".
+    fn reconcile_cancel(&self, id: DownloadId, observation: CancelObservation, timed_out: bool) {
+        match decide_cancel(observation, timed_out) {
+            CancelDecision::Finish => self.terminal(id, DownloadState::Cancelled, None),
+            CancelDecision::Force => {
+                log_warning(format_args!(
+                    "downloads: cancel watchdog expired for {id}; forcing cancellation"
+                ));
+                self.terminal(id, DownloadState::Cancelled, None);
+            }
+            CancelDecision::Wait => {}
+        }
+    }
+
     fn terminal(&self, id: DownloadId, state: DownloadState, error: Option<DownloadError>) {
         self.release_site(id);
-        let (destination, on_started) = {
+        let (destination, on_started, indicator) = {
             let mut active = self.active.borrow_mut();
             let Some(transfer) = active.get_mut(&id) else {
                 return;
             };
-            if transfer.persisting_terminal {
+            if !may_settle(transfer.record.state, transfer.persisting_terminal) {
                 return;
             }
             transfer.record.writer_released = true;
@@ -632,8 +693,36 @@ impl Downloads {
                 terminal_outcome(state, transfer.record.error, error);
             transfer.record.revision += 1;
             transfer.persisting_terminal = true;
-            (transfer.destination.take(), transfer.on_started.take())
+            let outcome = match transfer.record.state {
+                DownloadState::Completed => IndicatorOutcome::Completed,
+                DownloadState::Cancelled => IndicatorOutcome::Cancelled,
+                _ => IndicatorOutcome::Failed,
+            };
+            let indicator = (
+                transfer.partition.profile(),
+                transfer.record.filename.clone(),
+                outcome,
+                transfer.record.destination.is_some(),
+                transfer.record.received,
+                transfer.record.total,
+            );
+            (
+                transfer.destination.take(),
+                transfer.on_started.take(),
+                indicator,
+            )
         };
+        let (profile, filename, outcome, has_destination, received, total) = indicator;
+        self.indicator.borrow_mut().finished(
+            profile,
+            &id.to_string(),
+            &filename,
+            outcome,
+            has_destination,
+            received,
+            total,
+            Instant::now(),
+        );
         if let Some(started) = on_started {
             started();
         }
@@ -737,6 +826,22 @@ impl Downloads {
             let Some(message) = message else { break };
             self.message(message);
         }
+        let now = Instant::now();
+        let watchdogs: Vec<(DownloadId, Native)> = self
+            .active
+            .borrow()
+            .iter()
+            .filter(|(_, transfer)| {
+                transfer.cancelling
+                    && !transfer.persisting_terminal
+                    && cancel_watchdog_due(transfer.cancelling_since, now)
+            })
+            .map(|(id, transfer)| (*id, transfer.native.clone()))
+            .collect();
+        for (id, native) in watchdogs {
+            let observation = platform::probe_cancel(&native);
+            self.reconcile_cancel(id, observation, true);
+        }
         let mut cancel = Vec::new();
         let mut changed = Vec::new();
         let samples: Vec<_> = self
@@ -750,11 +855,31 @@ impl Downloads {
             let Some((received, total)) = platform::progress(&native) else {
                 continue;
             };
-            if let Some(transfer) = self.active.borrow_mut().get_mut(&id) {
+            let now = Instant::now();
+            let mut active = self.active.borrow_mut();
+            if let Some(transfer) = active.get_mut(&id) {
                 if !transfer.cancelling && transfer.record.update_progress(received, total) {
                     changed.push(transfer.partition.profile());
+                    self.indicator.borrow_mut().progress(
+                        transfer.partition.profile(),
+                        &id.to_string(),
+                        received,
+                        total,
+                        now,
+                    );
                 }
             }
+        }
+        // Paused transfers keep their row but report no speed.
+        let paused: Vec<(ProfileId, String)> = self
+            .active
+            .borrow()
+            .iter()
+            .filter(|(_, transfer)| transfer.record.state == DownloadState::Paused)
+            .map(|(id, transfer)| (transfer.partition.profile(), id.to_string()))
+            .collect();
+        for (profile, id) in paused {
+            self.indicator.borrow_mut().paused(profile, &id);
         }
         for (id, transfer) in self.active.borrow().iter() {
             if Self::waits_for_site(transfer) {
@@ -863,6 +988,7 @@ impl Downloads {
                 if clean {
                     if let Some(profile) = profile {
                         self.drained_profiles.borrow_mut().insert(profile);
+                        self.indicator.borrow_mut().forget(profile);
                     }
                 }
                 done(clean);
@@ -1001,7 +1127,10 @@ impl Downloads {
                         let mut active = self.active.borrow_mut();
                         active
                             .get_mut(&id)
-                            .filter(|transfer| !transfer.cancelling)
+                            .filter(|transfer| {
+                                transfer.record.state == DownloadState::Pending
+                                    && may_become_active(transfer.record.state, transfer.cancelling)
+                            })
                             .and_then(|transfer| {
                                 let destination = transfer.destination.as_ref()?;
                                 let path = destination.payload();
@@ -1012,12 +1141,22 @@ impl Downloads {
                                     reply,
                                     path,
                                     transfer.partition.profile(),
+                                    transfer.record.total,
                                     transfer.on_started.take(),
                                 ))
                             })
                     };
-                    if let Some((reply, path, profile, on_started)) = start {
+                    if let Some((reply, path, profile, total, on_started)) = start {
                         reply.finish(Some(path));
+                        // The deferral is released: bytes can flow now. Until the
+                        // first one arrives the overlay reads as starting.
+                        self.indicator.borrow_mut().progress(
+                            profile,
+                            &id.to_string(),
+                            0,
+                            total,
+                            Instant::now(),
+                        );
                         if let Some(started) = on_started {
                             started();
                         }
@@ -1164,6 +1303,71 @@ fn native_terminal_transition(
     } else {
         DownloadState::Failed
     })
+}
+
+/// What the native operation reports about a cancel in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+enum CancelObservation {
+    Running,
+    Restarting,
+    Interrupted,
+    Completed,
+    Unknown,
+}
+
+/// What to do with a cancel request from the native observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CancelDecision {
+    Finish,
+    Wait,
+    Force,
+}
+
+fn decide_cancel(observation: CancelObservation, timed_out: bool) -> CancelDecision {
+    match observation {
+        CancelObservation::Interrupted | CancelObservation::Completed => CancelDecision::Finish,
+        CancelObservation::Running | CancelObservation::Restarting | CancelObservation::Unknown => {
+            if timed_out {
+                CancelDecision::Force
+            } else {
+                CancelDecision::Wait
+            }
+        }
+    }
+}
+
+fn cancel_watchdog_due(since: Option<Instant>, now: Instant) -> bool {
+    since.is_some_and(|since| now.saturating_duration_since(since) >= CANCEL_WATCHDOG)
+}
+
+/// A cancel may begin once: a transfer already stopping or settled ignores
+/// another request.
+fn may_begin_cancel(state: DownloadState, cancelling: bool) -> bool {
+    may_become_active(state, cancelling)
+}
+
+/// A transfer that is stopping, finalizing or settled never moves back to an
+/// active state (Pending, Receiving, Paused, Held).
+fn may_become_active(state: DownloadState, cancelling: bool) -> bool {
+    !cancelling
+        && !state.terminal()
+        && !matches!(state, DownloadState::Cancelling | DownloadState::Finalizing)
+}
+
+/// Once a transfer has settled or begun persisting its outcome, no later
+/// callback may replace that outcome.
+fn may_settle(state: DownloadState, persisting_terminal: bool) -> bool {
+    !persisting_terminal && !state.terminal()
+}
+
+/// Best-effort warning for native control flow; a failed write is ignored.
+fn log_warning(arguments: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let stderr = std::io::stderr();
+    let mut stderr = stderr.lock();
+    let _ = stderr.write_fmt(arguments);
+    let _ = stderr.write_all(b"\n");
 }
 
 #[cfg(test)]
@@ -1483,5 +1687,103 @@ mod state_tests {
             native_terminal_transition(DownloadState::Receiving, false, true),
             Some(DownloadState::Finalizing)
         );
+    }
+
+    #[test]
+    fn cancel_observations_resolve_or_wait_for_the_watchdog() {
+        for observation in [CancelObservation::Interrupted, CancelObservation::Completed] {
+            assert_eq!(decide_cancel(observation, false), CancelDecision::Finish);
+            assert_eq!(decide_cancel(observation, true), CancelDecision::Finish);
+        }
+        for observation in [
+            CancelObservation::Running,
+            CancelObservation::Restarting,
+            CancelObservation::Unknown,
+        ] {
+            assert_eq!(decide_cancel(observation, false), CancelDecision::Wait);
+            assert_eq!(decide_cancel(observation, true), CancelDecision::Force);
+        }
+    }
+
+    #[test]
+    fn cancel_watchdog_expires_after_a_short_bound() {
+        let started = Instant::now();
+        assert!(!cancel_watchdog_due(
+            None,
+            started + Duration::from_secs(10)
+        ));
+        assert!(!cancel_watchdog_due(
+            Some(started),
+            started + Duration::from_millis(1499)
+        ));
+        assert!(cancel_watchdog_due(
+            Some(started),
+            started + Duration::from_millis(1500)
+        ));
+        assert!(cancel_watchdog_due(
+            Some(started),
+            started + Duration::from_secs(3)
+        ));
+    }
+
+    #[test]
+    fn a_cancel_begins_once_and_never_regresses_to_an_active_state() {
+        assert!(may_begin_cancel(DownloadState::Pending, false));
+        assert!(may_begin_cancel(DownloadState::Receiving, false));
+        assert!(may_begin_cancel(DownloadState::Paused, false));
+        assert!(may_begin_cancel(DownloadState::Held, false));
+        assert!(!may_begin_cancel(DownloadState::Receiving, true));
+        assert!(!may_begin_cancel(DownloadState::Cancelling, true));
+        assert!(!may_begin_cancel(DownloadState::Cancelling, false));
+        assert!(!may_begin_cancel(DownloadState::Finalizing, false));
+        for state in [
+            DownloadState::Completed,
+            DownloadState::Cancelled,
+            DownloadState::Interrupted,
+            DownloadState::Failed,
+        ] {
+            assert!(!may_begin_cancel(state, false));
+            assert!(!may_become_active(state, false));
+        }
+        for state in [
+            DownloadState::Cancelling,
+            DownloadState::Finalizing,
+            DownloadState::Completed,
+            DownloadState::Cancelled,
+            DownloadState::Interrupted,
+            DownloadState::Failed,
+        ] {
+            assert!(!may_become_active(state, false), "{state:?}");
+        }
+        for state in [
+            DownloadState::Pending,
+            DownloadState::Receiving,
+            DownloadState::Paused,
+            DownloadState::Held,
+        ] {
+            assert!(may_become_active(state, false), "{state:?}");
+            assert!(!may_become_active(state, true), "{state:?}");
+        }
+        // A cancel from any active state settles as cancelled.
+        for state in [
+            DownloadState::Pending,
+            DownloadState::Receiving,
+            DownloadState::Paused,
+            DownloadState::Held,
+            DownloadState::Cancelling,
+        ] {
+            assert_eq!(
+                native_terminal_transition(state, true, false),
+                Some(DownloadState::Cancelled)
+            );
+        }
+        // Unknown ids and repeated terminal callbacks leave outcomes untouched.
+        assert!(!may_settle(DownloadState::Cancelled, false));
+        assert!(!may_settle(DownloadState::Completed, false));
+        assert!(!may_settle(DownloadState::Interrupted, false));
+        assert!(!may_settle(DownloadState::Failed, false));
+        assert!(!may_settle(DownloadState::Cancelling, true));
+        assert!(may_settle(DownloadState::Cancelling, false));
+        assert!(may_settle(DownloadState::Receiving, false));
     }
 }

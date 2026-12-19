@@ -37,6 +37,7 @@
     rangeOrder,
     onVisibleOrder,
     selectionEscapeBlocked = false,
+    axis = "y",
   }: {
     /** Lay the tiles out in rows of this many even columns, filling upwards. */
     columns?: number;
@@ -44,6 +45,8 @@
     rangeOrder?: readonly string[];
     onVisibleOrder?: (order: string[]) => void;
     selectionEscapeBlocked?: boolean;
+    /** Lay rows out horizontally (top tab bar) or vertically (sidebar). */
+    axis?: "x" | "y";
     /** Where this list's first row falls in the launch cascade. */
     cascadeFrom?: number;
     entries: SidebarEntry[];
@@ -113,6 +116,7 @@
     // Only open tabs reorder in place; native places anything dropped in
     // this list among them.
     reorder: () => (variant === "list" && section === "today" ? { essential: false } : null),
+    axis: () => axis,
     drop: ({ id, x, y, over, before, page }) => {
       // A split's tabs share one row, so they never reorder in place; let go
       // anywhere in the sidebar and the tab leaves its split for there.
@@ -225,15 +229,18 @@
   hidden={entries.length === 0}
   data-close-buttons={preferences.value("tabs.close-button")}
   data-tab-list-background={variant === "list" || undefined}
+  data-axis={axis}
 >
   <ul
     bind:this={list}
-    class:flex={variant === "list"}
+    class:flex={variant === "list" && axis === "y"}
     class:dock-row={variant === "essentials" && columns === undefined}
     class:dock-stack={variant === "essentials" && columns !== undefined}
     style:--dock-columns={columns}
-    class:flex-col={variant === "list"}
-    class:tab-list-rows={variant === "list"}
+    class:flex-col={variant === "list" && axis === "y"}
+    class:tab-list-rows={variant === "list" && axis === "y"}
+    class:tab-list-horizontal={variant === "list" && axis === "x"}
+    data-horizontal={axis === "x" || undefined}
     data-tab-list-background={variant === "list" || undefined}
     role="list"
   >
@@ -355,5 +362,26 @@
   /* One pixel between rows read as a stack of stripes rather than a list. */
   .tab-list-rows {
     gap: var(--sidebar-row-gap);
+  }
+
+  /* Top tab bar: one horizontal row that scrolls in its host when it runs
+     past the room, with comfortable widths that shrink before scrolling. */
+  .tab-list[data-axis="horizontal"] {
+    padding: 0;
+    min-width: 0;
+  }
+
+  .tab-list-horizontal {
+    display: flex;
+    flex-flow: row nowrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .tab-list-horizontal > :global(li) {
+    flex: 0 1 172px;
+    min-width: 92px;
+    max-width: 188px;
   }
 </style>

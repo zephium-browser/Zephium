@@ -6,6 +6,9 @@ import SidebarLook from "./SidebarLook.svelte";
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    captionReplay: async () => {},
+    downloadIndicatorRects: async () => false,
+    airspaceCuts: async () => false,
     runCommand: vi.fn(async () => ({ accepted: true, operation_id: null })),
     sidebarSetHidden: async () => {},
     sidebarPeek: async () => {},

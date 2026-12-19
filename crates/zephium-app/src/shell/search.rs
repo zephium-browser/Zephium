@@ -28,6 +28,9 @@ pub(super) struct SearchState {
     /// Pages visited before are offered as places to go. An explicit
     /// history search still reads them.
     pub(super) include_history: bool,
+    /// Inline address-field completion (history, searches, tabs, bookmarks and
+    /// the offline popular fallback). Off leaves the field plain.
+    pub(super) autocomplete: bool,
     pub(super) context: Option<zephium_ipc::SearchContext>,
     /// The bound launcher is choosing a page for a mini window.
     pub(super) mini: bool,
@@ -52,6 +55,9 @@ impl SearchState {
                 .unwrap_or_default(),
             include_history: store
                 .app_setting("search.history")
+                .is_none_or(|value| value != "false"),
+            autocomplete: store
+                .app_setting("search.autocomplete")
                 .is_none_or(|value| value != "false"),
             ..Self::default()
         }

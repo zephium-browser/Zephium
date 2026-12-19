@@ -28,8 +28,8 @@ use zephium_core::navigation;
 use zephium_core::permissions::{PagePermissionCatalogRevision, PagePermissionPatch};
 use zephium_core::ports::store::{
     BlockerConfigLoadOutcome, BlockerConfigUpdateOutcome, BlockerSiteLoadOutcome,
-    BlockerSiteUpdateOutcome, ChatSummary, HistoryHit, HistoryPageError, HistoryVisit,
-    PagePermissionCatalogLoadOutcome, PagePermissionCatalogMutationOutcome,
+    BlockerSiteUpdateOutcome, ChatSummary, CompletionLookup, HistoryHit, HistoryPageError,
+    HistoryVisit, PagePermissionCatalogLoadOutcome, PagePermissionCatalogMutationOutcome,
     ProfileDeletionAuthorizeOutcome, ProfileDeletionFinalizeOutcome, ProfileDeletionLoad,
     SessionLoad, Store, StoreShutdownOutcome, UserscriptCatalogLoadOutcome,
     UserscriptCatalogMutationOutcome, MAX_CHATS, MAX_FAVICON_BATCH_ORIGINS,
@@ -387,6 +387,7 @@ enum Cmd {
         Sender<zephium_core::ports::store::AppSettingReadback>,
     ),
     SearchHistory(ProfileId, String, u32, Sender<Vec<HistoryHit>>),
+    CompletionLookup(ProfileId, String, u32, Sender<CompletionLookup>),
     RecordSearch(ProfileId, String, String),
     // Two adjacent Option<i64> bounds mean different things; name them.
     HistoryPage {
@@ -1392,6 +1393,26 @@ impl Store for SqliteStore {
         rx.recv_timeout(STORE_RPC_TIMEOUT).unwrap_or_default()
     }
 
+    fn completion_lookup(&self, profile: ProfileId, query: &str, limit: u32) -> CompletionLookup {
+        if query.is_empty() || query.len() > 256 || limit == 0 {
+            return CompletionLookup::default();
+        }
+        let (tx, rx) = mpsc::channel();
+        if self
+            .tx
+            .try_send(Cmd::CompletionLookup(
+                profile,
+                query.into(),
+                limit.min(MAX_HISTORY_RESULTS),
+                tx,
+            ))
+            .is_err()
+        {
+            return CompletionLookup::default();
+        }
+        rx.recv_timeout(STORE_RPC_TIMEOUT).unwrap_or_default()
+    }
+
     fn download_recovery_profiles(&self, done: Box<dyn FnOnce(DownloadStoreReply) + Send>) -> bool {
         self.tx
             .try_send(Cmd::DownloadRecoveryProfiles(done))
@@ -2191,6 +2212,9 @@ fn actor(
                 hits.retain(|hit| seen.insert(hit.url.clone()));
                 hits.truncate(limit as usize);
                 let _ = reply.send(hits);
+            }
+            Some(Cmd::CompletionLookup(profile, query, limit, reply)) => {
+                let _ = reply.send(hub.completion_lookup(profile, &query, limit));
             }
             Some(Cmd::HistoryPage {
                 profile,

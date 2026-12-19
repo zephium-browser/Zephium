@@ -14,6 +14,9 @@ vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    captionReplay: async () => {},
+    downloadIndicatorRects: async () => false,
+    airspaceCuts: async () => false,
     accountGet: async () => ({
       account: accountFixture(),
       fault: null,

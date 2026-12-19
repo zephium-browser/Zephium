@@ -15,6 +15,17 @@ pub(super) struct GrabbedDivider {
 }
 
 impl Shell {
+    /// The chrome layout mode shared by every browser window, derived from
+    /// the persisted `ui.tab-layout` preference. Mini windows keep their
+    /// own geometry and never use this.
+    pub(super) fn layout_mode(&self) -> layout::Mode {
+        if self.tab_preferences.tab_layout == tabs::TabLayout::Horizontal {
+            layout::Mode::TopBar
+        } else {
+            layout::Mode::Sidebar
+        }
+    }
+
     pub(super) fn peek_sidebar(&mut self, peek: bool, slide: bool) {
         let Some(win) = self.windows.focused() else {
             return;
@@ -50,7 +61,12 @@ impl Shell {
         }
     }
 
-    pub(super) fn resolve_drop(&self, x: f64, y: f64) -> Option<split::Drop> {
+    pub(super) fn resolve_drop(
+        &self,
+        dragged: Option<ItemId>,
+        x: f64,
+        y: f64,
+    ) -> Option<split::Drop> {
         if self.active_browser_page().is_some() {
             return None;
         }
@@ -58,8 +74,24 @@ impl Shell {
         let tree = self.pane_tree()?;
         let region =
             layout::compute(win.size, win.mode, win.metrics, self.present(&tree)).content?;
+        // Only the outer viewport accepts a split drop; a pointer still over
+        // the tab strip or sidebar is never a drop zone.
+        if x < region.x
+            || x > region.x + region.width
+            || y < region.y
+            || y > region.y + region.height
+        {
+            return None;
+        }
         let local = Rect::new(0.0, 0.0, region.width, region.height);
-        split::drop_target(&tree, local, win.metrics.gap, x - region.x, y - region.y)
+        split::drop_target_for(
+            &tree,
+            local,
+            win.metrics.gap,
+            dragged,
+            x - region.x,
+            y - region.y,
+        )
     }
 
     pub(super) fn relayout(&self) -> NativeDispatch {
@@ -161,6 +193,7 @@ impl Shell {
             rect: chrome_layout.chrome,
             fill_width: chrome_layout.content.is_none(),
             travel,
+            top_bar: win.mode == layout::Mode::TopBar,
         }) {
             return NativeDispatch::Rejected;
         }
@@ -298,6 +331,8 @@ impl Shell {
             x - region.x - anchor_x,
             y - region.y - anchor_y,
         );
+        // Keep every pane at its readable minimum while dragging.
+        let ratio = split::clamp_ratio_for_width(tree, &grabbed_path, ratio, local.width, gap);
         let mut preview = tree.clone();
         preview.set_ratio(&grabbed_path, ratio);
         let Some(target) = split::divider_at_path(&preview, local, gap, &grabbed_path) else {

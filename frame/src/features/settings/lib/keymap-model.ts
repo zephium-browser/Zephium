@@ -63,6 +63,7 @@ const TITLES: Record<string, () => string> = {
   "profile.previous": m.command_profile_previous,
   "tool.downloads": m.command_tool_downloads,
   "bookmark.add": m.command_bookmark_add,
+  "bookmarks.toggleBar": m.command_bookmarks_toggle_bar,
   "tool.bookmarks": m.command_tool_bookmarks,
   "browser.tasks": m.command_browser_tasks,
   "browser.notes": m.command_browser_notes,

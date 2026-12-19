@@ -34,6 +34,9 @@ vi.mock("$shared/sky", async (original) => {
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    captionReplay: async () => {},
+    downloadIndicatorRects: async () => false,
+    airspaceCuts: async () => false,
     settingGet: async () => null,
     timeCall: async () => ({ kind: "focus_days" as const, days: [] }),
     blockerStats: async () => ({

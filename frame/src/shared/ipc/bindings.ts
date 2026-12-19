@@ -271,6 +271,23 @@ export const commands = {
 	 */
 	onboardingFinish: () => __TAURI_INVOKE<boolean>("onboarding_finish"),
 	tabsNavigate: (id: string, input: string) => __TAURI_INVOKE<OperationAdmission>("tabs_navigate", { id, input }),
+	/**
+	 *  Offline inline completion for the address field. Bounded in both time and
+	 *  input size; the field keeps only the newest answer, so a late reply for an
+	 *  older prefix is harmless.
+	 */
+	addressComplete: (requestId: number, query: string) => typedError<{
+	kind: CompletionKind,
+	/**  The whole field text when the suggestion is accepted. */
+	completion_text: string,
+	/**  Only the appended part after the typed text. */
+	suffix: string,
+	/**
+	 *  Canonical navigation target: an absolute URL for `Url`, the search
+	 *  phrase for `Search`.
+	 */
+	target: string,
+} | null, null>(__TAURI_INVOKE("address_complete", { requestId, query })),
 	tabsReload: (id: string) => __TAURI_INVOKE<OperationAdmission>("tabs_reload", { id }),
 	tabsAnswerPageRequest: (id: string, request: number, answer: PageRequestAnswer) => __TAURI_INVOKE<OperationAdmission>("tabs_answer_page_request", { id, request, answer }),
 	/**
@@ -569,7 +586,7 @@ export const commands = {
 	sidebarPeek: (peek: boolean, lights: boolean, slide: boolean) => __TAURI_INVOKE<void>("sidebar_peek", { peek, lights, slide }),
 	sidebarResize: (width: number | null, enabled: boolean, revision: number | null) => __TAURI_INVOKE<boolean>("sidebar_resize", { width, enabled, revision }),
 	sidebarResizeGuide: (width: number | null) => __TAURI_INVOKE<boolean>("sidebar_resize_guide", { width }),
-	tabDragOver: (x: number | null, y: number | null) => __TAURI_INVOKE<void>("tab_drag_over", { x, y }),
+	tabDragOver: (dragged: string | null, x: number | null, y: number | null) => __TAURI_INVOKE<void>("tab_drag_over", { dragged, x, y }),
 	resourceCall: (expectedProfile: string, call: ResourceCall_Deserialize) => __TAURI_INVOKE<ResourceReply_Serialize>("resource_call", { expectedProfile, call }),
 	noteCall: (expectedProfile: string, call: NoteCall) => __TAURI_INVOKE<NoteReply>("note_call", { expectedProfile, call }),
 	historyCall: (expectedProfile: string, call: HistoryCall) => __TAURI_INVOKE<HistoryResponse>("history_call", { expectedProfile, call }),
@@ -586,6 +603,18 @@ export const commands = {
 	 */
 	faviconProbe: (expectedProfile: string, origins: string[]) => __TAURI_INVOKE<boolean>("favicon_probe", { expectedProfile, origins }),
 	downloadCall: (expectedProfile: string, call: DownloadCall) => __TAURI_INVOKE<DownloadResponse>("download_call", { expectedProfile, call }),
+	/**
+	 *  Replaces the logical-pixel rectangles the main window keeps above its
+	 *  pages. The chrome reports these whenever the indicator's layout changes;
+	 *  an empty list clears the cut.
+	 */
+	downloadIndicatorRects: (rects: DownloadIndicatorRectInput[]) => __TAURI_INVOKE<boolean>("download_indicator_rects", { rects }),
+	/**
+	 *  Replaces one source's logical-pixel rectangles that must render above the
+	 *  main window's native pages (the download indicator, an open popover, the
+	 *  omnibox). Each source is keyed so closing one never clears another.
+	 */
+	airspaceCuts: (key: string, rects: DownloadIndicatorRectInput[]) => __TAURI_INVOKE<boolean>("airspace_cuts", { key, rects }),
 	/**
 	 *  Opens the system pane that grants folder access after a download was
 	 *  refused by the platform (macOS Files and Folders). Elsewhere there is no
@@ -698,6 +727,7 @@ export const commands = {
 	dividerGrab: (x: number | null, y: number | null) => __TAURI_INVOKE<void>("divider_grab", { x, y }),
 	dividerDrag: (x: number | null, y: number | null) => __TAURI_INVOKE<void>("divider_drag", { x, y }),
 	dividerRelease: (x: number | null, y: number | null) => __TAURI_INVOKE<OperationAdmission>("divider_release", { x, y }),
+	dividerEqualize: () => __TAURI_INVOKE<void>("divider_equalize"),
 	/**
 	 *  Where the sidebar column stands, or `null` when swipes should not be read.
 	 *  Resolves whether the native stream is live; when it is not, the frame reads
@@ -1030,6 +1060,23 @@ export type AccountV1 = {
 };
 
 /**
+ *  One inline completion: the typed prefix stays exactly as typed, the suffix
+ *  is what the field draws ahead of the caret.
+ */
+export type AddressCompletion = {
+	kind: CompletionKind,
+	/**  The whole field text when the suggestion is accepted. */
+	completion_text: string,
+	/**  Only the appended part after the typed text. */
+	suffix: string,
+	/**
+	 *  Canonical navigation target: an absolute URL for `Url`, the search
+	 *  phrase for `Search`.
+	 */
+	target: string,
+};
+
+/**
  *  Stable diagnostics classification. Native/parser text and filter content
  *  never cross the privileged IPC boundary.
  */
@@ -1212,13 +1259,28 @@ export type BookmarkCall =
  */
 { kind: "list"; folder: string | null } |
 /**  The listing of whichever folder holds `id`, so it can be shown in place. */
-{ kind: "reveal"; id: string } | { kind: "search"; query: string } | { kind: "add_folder"; parent: string | null; title: string } |
-/**  A page added by hand; an empty `title` takes the page's site. */
+{ kind: "reveal"; id: string } | { kind: "search"; query: string } |
+/**
+ *  Every folder and link, for the quick list, the bookmarks bar and the
+ *  management view.
+ */
+{ kind: "all" } |
+/**  The bookmark holding `url` when one does; `results` holds zero or one. */
+{ kind: "lookup"; url: string } | { kind: "add_folder"; parent: string | null; title: string } |
+/**
+ *  A page added by hand; an empty `title` takes the page's site. An
+ *  address already kept is updated instead of added twice.
+ */
 { kind: "add_link"; parent: string | null; title: string; url: string } | { kind: "rename"; id: string; title: string } |
+/**  Changes a link's title and, when given, its address. */
+{ kind: "update"; id: string; title: string; url: string | null } |
 /**  Moves `id` into `parent` at `index` among its new siblings. */
 { kind: "move"; id: string; parent: string | null; index: number } |
-/**  Removes a bookmark, or a folder with everything in it. */
-{ kind: "remove"; id: string };
+/**
+ *  Removes a bookmark, or a folder; a folder that still holds anything is
+ *  refused unless `recursive`, so deleting a folder never wipes it silently.
+ */
+{ kind: "remove"; id: string; recursive?: boolean };
 
 export type BookmarkCrumb = {
 	id: string,
@@ -1319,6 +1381,12 @@ export type ClosedTabView = {
 	icon: IconRef | null,
 };
 
+/**
+ *  What accepting a completion means: go to a canonical address or search for
+ *  the completed phrase.
+ */
+export type CompletionKind = "url" | "search";
+
 export type DefaultBrowserStatus = {
 	is_default: boolean,
 	/**
@@ -1412,7 +1480,9 @@ export type DocumentNode_Serialize = {
 
 export type DoubleTap = "off" | "command" | "option";
 
-export type DownloadCall = { kind: "updates" } | { kind: "retry_cleanup" } | { kind: "list"; before: string | null; limit: number } | { kind: "cancel"; id: string } |
+export type DownloadCall = { kind: "updates" } |
+/**  Bounded live snapshot for the floating download indicator. */
+{ kind: "indicator" } | { kind: "retry_cleanup" } | { kind: "list"; before: string | null; limit: number } | { kind: "cancel"; id: string } |
 /**  Stops receiving and keeps what was received for `Resume`. */
 { kind: "pause"; id: string } | { kind: "resume"; id: string } |
 /**  Publishes a finished download that was held for its type. */
@@ -1427,6 +1497,51 @@ export type DownloadCleanup = {
 
 export type DownloadError = "invalid" | "unavailable" | "unsupported" | "capacity" | "storage" | "destination" | "permission" | "network" | "connection_lost" | "timeout" | "authentication" | "certificate" | "server" | "source" | "file_busy" | "file_too_large" | "integrity" | "runtime" | "disk_full" | "protection" | "missing_file" | "changed_file" | "cancelled";
 
+export type DownloadIndicatorEntry = {
+	id: string,
+	filename: string,
+	state: IndicatorEntryState,
+	received: number | null,
+	total: number | null,
+	/**  Whole percent, only when the total is known and positive. */
+	percent: number | null,
+	speed_bps: number | null,
+	speed_text: string,
+	can_cancel: boolean,
+	can_open: boolean,
+	can_reveal: boolean,
+};
+
+/**
+ *  One logical-pixel rectangle the chrome WebView needs drawn above native
+ *  page views: the floating download indicator pill or its open list.
+ */
+export type DownloadIndicatorRectInput = {
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+	radius: number | null,
+};
+
+export type DownloadIndicatorSnapshot = {
+	phase: IndicatorPhase,
+	active_count: number,
+	total_speed_bps: number | null,
+	total_speed_text: string,
+	received_total: number | null,
+	received_text: string,
+	/**  Present only when every active transfer reports a positive total. */
+	total: number | null,
+	/**  Combined percent, only when every active transfer has a known total. */
+	percent: number | null,
+	entries: DownloadIndicatorEntry[],
+	/**  Milliseconds since the most recent transfer settled, for the hold timer. */
+	settled_ago_ms: number | null,
+	/**  Whether that settle was a successful completion. */
+	settled_ok: boolean,
+};
+
 /**
  *  The default saves straight to the system Downloads folder, as other
  *  browsers do; asking first is a choice people opt into.
@@ -1439,7 +1554,7 @@ export type DownloadPreferences = {
 	directory_identity?: string | null,
 };
 
-export type DownloadResponse = { kind: "updates"; entries: DownloadView[]; removed: string[]; cleanup: DownloadCleanup } | { kind: "page"; entries: DownloadView[]; next: string | null; supported: boolean; cleanup: DownloadCleanup } | { kind: "preferences"; preferences: DownloadPreferences; supported: boolean; site_downloads_require_confirmation: boolean } | { kind: "accepted" } | { kind: "applied" } | { kind: "error"; error: DownloadError };
+export type DownloadResponse = { kind: "updates"; entries: DownloadView[]; removed: string[]; cleanup: DownloadCleanup } | { kind: "indicator"; snapshot: DownloadIndicatorSnapshot } | { kind: "page"; entries: DownloadView[]; next: string | null; supported: boolean; cleanup: DownloadCleanup } | { kind: "preferences"; preferences: DownloadPreferences; supported: boolean; site_downloads_require_confirmation: boolean } | { kind: "accepted" } | { kind: "applied" } | { kind: "error"; error: DownloadError };
 
 export type DownloadState = "pending" | "receiving" | "paused" | "held" | "cancelling" | "finalizing" | "completed" | "cancelled" | "interrupted" | "failed";
 
@@ -1751,6 +1866,16 @@ export type ImportSourceView = {
 };
 
 export type ImportStateView = "queued" | "running" | "done" | "partial" | "failed" | "skipped";
+
+export type IndicatorEntryState =
+/**  Admitted; waiting for its destination before bytes can flow. */
+"starting" |
+/**  Held back by a site permission question or a native save dialog. */
+"waiting" | "downloading" | "paused" |
+/**  Received in full and waiting for the person to keep or delete it. */
+"held" | "completed" | "failed" | "cancelled";
+
+export type IndicatorPhase = "idle" | "downloading" | "completed" | "failed";
 
 export type ItemId = string;
 
@@ -3389,6 +3514,12 @@ export type TabMenuContext = {
 	 *  in-use indicator.
 	 */
 	media_only: boolean,
+	/**  This tab is a pane of the focused split group. */
+	in_split?: boolean,
+	/**  How many panes the focused split group holds; three is the ceiling. */
+	split_count?: number,
+	/**  A split group exists that "Unsplit All" can dissolve. */
+	can_unsplit?: boolean,
 };
 
 export type TabSwitcherAction = { type: "step"; reverse: boolean } | { type: "select"; index: number } | { type: "commit" } | { type: "cancel" } | { type: "close" } |
@@ -3460,6 +3591,15 @@ export type TabView = {
 	zoom?: number | null,
 	/**  Present while the page plays sound, and for as long as it is muted. */
 	audio?: TabAudioView | null,
+	/**
+	 *  Present while this tab is one pane of the focused window's split
+	 *  group: a stable group key, its zero-based slot, the pane count and
+	 *  whether this pane currently holds focus.
+	 */
+	split_group_id?: string | null,
+	split_index?: number | null,
+	split_count?: number | null,
+	is_split_focused?: boolean,
 };
 
 /**

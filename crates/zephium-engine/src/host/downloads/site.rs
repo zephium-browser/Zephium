@@ -106,11 +106,14 @@ impl Downloads {
         }
     }
 
-    fn hold_for_site(&self, id: DownloadId, preferences: DownloadPreferences) -> bool {
+    fn hold_for_site(self: &Rc<Self>, id: DownloadId, preferences: DownloadPreferences) -> bool {
         let mut active = self.active.borrow_mut();
         let Some(transfer) = active.get_mut(&id) else {
             return false;
         };
+        if !may_become_active(transfer.record.state, transfer.cancelling) {
+            return false;
+        }
         let filename = transfer.record.filename.clone();
         let profile = transfer.partition.profile();
         let Some(hold) = transfer.site.as_mut() else {
@@ -138,6 +141,9 @@ impl Downloads {
             drop(prompts);
             drop(active);
             // The list shows the file's own name while it waits.
+            self.indicator
+                .borrow_mut()
+                .waiting(profile, &id.to_string());
             self.changed(profile);
             return true;
         }
@@ -176,6 +182,9 @@ impl Downloads {
         let (permit, sink) = (hold.ask.permit.clone(), hold.ask.sink.clone());
         drop(prompts);
         drop(active);
+        self.indicator
+            .borrow_mut()
+            .waiting(profile, &id.to_string());
         self.changed(profile);
         permit.emit(
             &sink,

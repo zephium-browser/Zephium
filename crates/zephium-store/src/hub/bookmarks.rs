@@ -2182,4 +2182,70 @@ mod tests {
             vec![page]
         );
     }
+
+    #[test]
+    fn deleting_a_non_empty_folder_needs_explicit_recursion() {
+        let (mut hub, profile) = hub();
+        let folder = added(hub.bookmarks(
+            profile,
+            BookmarkRequest::AddFolder {
+                parent: None,
+                title: "Reading".into(),
+            },
+        ));
+        let page =
+            added(hub.bookmarks(profile, link(Some(folder), "Rust", "https://rust.example/")));
+        assert!(matches!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::Delete {
+                    id: folder,
+                    recursive: false,
+                }
+            ),
+            BookmarkReply::Failed(BookmarkFailure::Invalid)
+        ));
+        // Nothing went with the refusal.
+        assert_eq!(
+            titles(hub.bookmarks(
+                profile,
+                BookmarkRequest::Children {
+                    parent: Some(folder)
+                }
+            )),
+            vec!["Rust".to_owned()]
+        );
+        assert!(matches!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::Delete {
+                    id: folder,
+                    recursive: true,
+                }
+            ),
+            BookmarkReply::Done
+        ));
+        assert!(matches!(
+            hub.bookmarks(profile, BookmarkRequest::Entries { ids: vec![page] }),
+            BookmarkReply::Failed(BookmarkFailure::Missing)
+        ));
+        // An empty folder goes without recursion.
+        let empty = added(hub.bookmarks(
+            profile,
+            BookmarkRequest::AddFolder {
+                parent: None,
+                title: "Empty".into(),
+            },
+        ));
+        assert!(matches!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::Delete {
+                    id: empty,
+                    recursive: false,
+                }
+            ),
+            BookmarkReply::Done
+        ));
+    }
 }

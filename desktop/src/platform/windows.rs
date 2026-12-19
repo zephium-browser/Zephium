@@ -957,6 +957,21 @@ pub fn sidebar_column_width(window: &WebviewWindow, width: f64) {
     let _ = window.run_on_main_thread(move || sidebar_edge::column_width(&owner, width));
 }
 
+/// Whether the top tab bar layout is active, so the launcher can anchor
+/// beneath the centered URL bar instead of its default top fraction.
+static TOP_BAR: AtomicBool = AtomicBool::new(false);
+/// Whether the slim bookmarks strip under the top tab bar is shown, so the
+/// launcher anchors below it too.
+static BOOKMARKS_BAR: AtomicBool = AtomicBool::new(false);
+
+pub fn top_bar_active() -> bool {
+    TOP_BAR.load(Ordering::Acquire)
+}
+
+pub fn bookmarks_bar_active() -> bool {
+    BOOKMARKS_BAR.load(Ordering::Acquire)
+}
+
 pub fn make_chrome(window: &WebviewWindow, _dispatch: MainThreadDispatch) -> SharedChrome {
     Arc::new(ChromeAdapter {
         window: window.clone(),
@@ -979,9 +994,24 @@ impl Chrome for ChromeAdapter {
         } else {
             frame.rect.width
         };
-        let page_left = (!frame.fill_width).then_some(frame.rect.x + edge);
+        let top_bar = frame.top_bar;
+        TOP_BAR.store(top_bar, Ordering::Release);
+        BOOKMARKS_BAR.store(
+            top_bar && frame.rect.height > zephium_core::layout::TOP_BAR_HEIGHT + 1.0,
+            Ordering::Release,
+        );
+        // The top bar keeps its own toolbar row for the caption; the page is
+        // never shifted or covered by the hover overlay there.
+        let page_left = if top_bar {
+            None
+        } else {
+            (!frame.fill_width).then_some(frame.rect.x + edge)
+        };
         self.window
-            .run_on_main_thread(move || caption::set_page_left(&window, page_left))
+            .run_on_main_thread(move || {
+                caption::set_persistent(&window, top_bar);
+                caption::set_page_left(&window, page_left);
+            })
             .is_ok()
     }
 }

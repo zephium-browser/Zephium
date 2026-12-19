@@ -58,6 +58,7 @@ it("groups sections as Browser, Work and App with stable ids", async () => {
     "general",
     "appearance",
     "tabs",
+    "bookmarks",
     "newtab",
     "search",
     "privacy",

@@ -5,6 +5,7 @@ pub const KEYS: &[&str] = &[
     "search.shortcuts",
     "search.custom-url",
     "search.suggestions",
+    "search.autocomplete",
     "sidebar.mode",
     "sidebar.width",
     "ui.accent",
@@ -22,6 +23,7 @@ pub const KEYS: &[&str] = &[
     "ui.newtab-trackers",
     "ui.newtab-focus",
     "ui.tab-layout",
+    "ui.bookmarks-bar",
     "onboarding",
     "ai.enabled",
     "work.enabled",
@@ -70,6 +72,12 @@ pub const KEYS: &[&str] = &[
     "work.favourite-models",
     "zoom.default",
     "privacy.smartscreen",
+    "download-indicator.visibility",
+    "download-indicator.completion",
+    "download-indicator.show-percentage",
+    "download-indicator.show-speed",
+    "download-indicator.style",
+    "download-indicator.position",
 ];
 
 /// SmartScreen ships on. Only an explicit persisted false disables the
@@ -321,7 +329,20 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-'))
         }
+        "download-indicator.visibility" => matches!(value, "activity" | "always" | "off"),
+        "download-indicator.completion" => matches!(value, "2" | "3" | "5" | "10" | "manual"),
+        "download-indicator.show-percentage" | "download-indicator.show-speed" => {
+            matches!(value, "true" | "false")
+        }
+        "download-indicator.style" => matches!(value, "detailed" | "compact"),
+        "download-indicator.position" => {
+            matches!(
+                value,
+                "top-right" | "top-left" | "bottom-right" | "bottom-left"
+            )
+        }
         "search.suggestions"
+        | "search.autocomplete"
         | "ui.reduce-motion"
         | "ui.newtab-greeting"
         | "ui.newtab-name"
@@ -339,6 +360,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         | "work.screenshots"
         | "ui.contrast"
         | "search.history"
+        | "ui.bookmarks-bar"
         | "tabs.switch-to-open"
         | "tabs.automatic-pip"
         | "time.track"
@@ -355,6 +377,26 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tab_layout_accepts_only_the_two_supported_layouts() {
+        assert!(KEYS.contains(&"ui.tab-layout"));
+        assert!(value_allowed("ui.tab-layout", "vertical"));
+        assert!(value_allowed("ui.tab-layout", "horizontal"));
+        for value in ["", "top", "left", "horizontal ", "Vertical", "sidebar"] {
+            assert!(!value_allowed("ui.tab-layout", value));
+        }
+    }
+
+    #[test]
+    fn bookmarks_bar_is_an_opt_in_boolean() {
+        assert!(KEYS.contains(&"ui.bookmarks-bar"));
+        assert!(value_allowed("ui.bookmarks-bar", "true"));
+        assert!(value_allowed("ui.bookmarks-bar", "false"));
+        for value in ["", "1", "0", "yes", "True"] {
+            assert!(!value_allowed("ui.bookmarks-bar", value));
+        }
+    }
+
     #[test]
     fn newtab_customization_accepts_only_local_images_and_closed_choices() {
         for key in [
@@ -859,6 +901,38 @@ mod tests {
             "tabs.new-page",
             &format!("https://example.com/{}", "a".repeat(2048))
         ));
+    }
+
+    #[test]
+    fn download_indicator_preferences_are_registered_and_closed() {
+        for key in crate::download_indicator::PREFERENCE_KEYS {
+            assert!(KEYS.contains(key), "{key}");
+        }
+        for value in ["activity", "always", "off"] {
+            assert!(value_allowed("download-indicator.visibility", value));
+        }
+        for value in ["2", "3", "5", "10", "manual"] {
+            assert!(value_allowed("download-indicator.completion", value));
+        }
+        for value in ["true", "false"] {
+            assert!(value_allowed("download-indicator.show-percentage", value));
+            assert!(value_allowed("download-indicator.show-speed", value));
+        }
+        for value in ["detailed", "compact"] {
+            assert!(value_allowed("download-indicator.style", value));
+        }
+        for value in ["top-right", "top-left", "bottom-right", "bottom-left"] {
+            assert!(value_allowed("download-indicator.position", value));
+        }
+        for (key, value) in [
+            ("download-indicator.visibility", "sometimes"),
+            ("download-indicator.completion", "0"),
+            ("download-indicator.show-percentage", "1"),
+            ("download-indicator.style", "minimal"),
+            ("download-indicator.position", "center"),
+        ] {
+            assert!(!value_allowed(key, value), "{key}={value}");
+        }
     }
 
     #[test]

@@ -696,11 +696,22 @@ pub enum StageMotion {
 /// page slides aside by `shift` without being resized and the tint marks where
 /// the new pane will stand. Rects are relative to the content region; nothing
 /// is laid out until the drop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropPreviewKind {
+    /// A new pane inserts at this slot; the page slides aside by `shift`.
+    Insert,
+    /// An existing pane reorders over a sibling; the zone outlines it.
+    Swap,
+    /// The group already holds three panes; no slot is offered.
+    Reject,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DropPreview {
     pub tab: ItemId,
     pub zone: Rect,
     pub shift: (f64, f64),
+    pub kind: DropPreviewKind,
 }
 
 /// Where page content goes when it enters element fullscreen.
@@ -2054,6 +2065,10 @@ pub enum EngineEvent {
     SplitChanged {
         window: WindowId,
         tree: Pane,
+    },
+    /// A pane's WebView2 gained keyboard focus inside a split group.
+    PaneFocused {
+        id: ItemId,
     },
     ShortcutPressed {
         item: ItemId,

@@ -8,7 +8,10 @@ import { tabs } from "$domain/tabs";
 import { preferences } from "$domain/preferences";
 import { uiCommands } from "$domain/ui-commands";
 import * as attention from "$session/attention.svelte";
+import type { AddressCompletion } from "$shared/ipc/bindings";
 import AddressFieldHost from "./AddressFieldHost.svelte";
+
+type CompletionReply = { status: "ok"; data: AddressCompletion | null };
 
 const native = vi.hoisted(() => ({
   defaultZoom: "100",
@@ -16,6 +19,14 @@ const native = vi.hoisted(() => ({
   edit: vi.fn(async () => true),
   run: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
   answer: vi.fn(async () => ({ accepted: true, operation_id: null })),
+  navigate: vi.fn(async (_id: string, _input: string) => ({
+    accepted: true,
+    operation_id: null,
+  })),
+  complete: vi.fn(async (_requestId: number, _query: string): Promise<CompletionReply> => ({
+    status: "ok",
+    data: null,
+  })),
 }));
 
 vi.mock("$domain/surface", () => ({ surface: { currentPage: () => native.page } }));
@@ -48,6 +59,8 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsBootstrap: async () => {},
     runCommand: native.run,
     launcherEdit: native.edit,
+    tabsNavigate: native.navigate,
+    addressComplete: native.complete,
     tabsAnswerPageRequest: native.answer as never,
     settingGet: async (key: string) => (key === "zoom.default" ? native.defaultZoom : null),
   });
@@ -67,6 +80,9 @@ afterEach(() => {
   native.page = null;
   native.edit.mockClear();
   native.run.mockClear();
+  native.navigate.mockClear();
+  native.complete.mockReset();
+  native.complete.mockImplementation(async () => ({ status: "ok", data: null }));
 });
 
 async function field(
@@ -367,4 +383,204 @@ test("address shortcut activates on Space and deactivates on empty Backspace", a
   await userEvent.keyboard("{Backspace}");
   await expect.poll(() => input.value).toBe("");
   expect(screen.container.querySelector("[data-shortcut]")).toBeNull();
+});
+
+const instagram: AddressCompletion = {
+  kind: "url",
+  completion_text: "instagram.com",
+  suffix: "tagram.com",
+  target: "https://instagram.com",
+};
+
+function ghostOf(screen: { container: Element }) {
+  return screen.container.querySelector<HTMLElement>("[data-address-ghost]");
+}
+
+function ghostSuffixOf(screen: { container: Element }) {
+  return screen.container.querySelector<HTMLElement>(".address-ghost-suffix");
+}
+
+async function editing(input: HTMLInputElement) {
+  input.focus();
+  await expect.poll(() => input.value).toContain("https://");
+  input.select();
+}
+
+function answerInstagram() {
+  native.complete.mockImplementation(async (_requestId, query): Promise<CompletionReply> => {
+    if (query === "ins") return { status: "ok", data: instagram };
+    if (query === "in") {
+      return {
+        status: "ok",
+        data: {
+          kind: "url",
+          completion_text: "instagram.com",
+          suffix: "stagram.com",
+          target: "https://instagram.com",
+        },
+      };
+    }
+    return { status: "ok", data: null };
+  });
+}
+
+test("typing a prefix shows an aligned ghost suffix and Enter opens the completed URL", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostSuffixOf(screen)?.textContent).toBe("tagram.com");
+  expect(input.value).toBe("ins");
+  expect(ghostOf(screen)?.querySelector(".address-ghost-prefix")?.textContent).toBe("ins");
+
+  const ghost = ghostOf(screen)!;
+  const ghostStyle = getComputedStyle(ghost);
+  const inputStyle = getComputedStyle(input);
+  expect(ghostStyle.fontFamily).toBe(inputStyle.fontFamily);
+  expect(ghostStyle.fontSize).toBe(inputStyle.fontSize);
+  expect(ghostStyle.fontWeight).toBe(inputStyle.fontWeight);
+  expect(ghostStyle.letterSpacing).toBe(inputStyle.letterSpacing);
+  expect(ghostStyle.lineHeight).toBe(inputStyle.lineHeight);
+  expect(ghostStyle.pointerEvents).toBe("none");
+  const edit = screen.container.querySelector<HTMLElement>(".address-edit")!;
+  expect(getComputedStyle(edit).overflow).toBe("clip");
+  expect(ghost.getBoundingClientRect().right).toBeLessThanOrEqual(
+    edit.getBoundingClientRect().right + 0.5,
+  );
+
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => native.navigate.mock.calls.length).toBe(1);
+  expect(native.navigate).toHaveBeenCalledWith(tabs.activeId(), "https://instagram.com");
+});
+
+test("Tab and ArrowRight accept the completion into the field without submitting", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  await userEvent.keyboard("{Tab}");
+  await expect.poll(() => input.value).toBe("instagram.com");
+  expect(ghostOf(screen)).toBeNull();
+  expect(native.navigate).not.toHaveBeenCalled();
+  expect(input.selectionStart).toBe("instagram.com".length);
+
+  await userEvent.keyboard("/reels");
+  await expect.poll(() => input.value).toBe("instagram.com/reels");
+
+  // ArrowRight accepts only with the caret collapsed at the end.
+  input.select();
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(() => input.value).toBe("instagram.com");
+  expect(native.navigate).not.toHaveBeenCalled();
+});
+
+test("Backspace clears the suggestion and does not re-request until a new character is typed", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  const callsBefore = native.complete.mock.calls.length;
+
+  await userEvent.keyboard("{Backspace}");
+  await expect.poll(() => input.value).toBe("in");
+  expect(ghostOf(screen)).toBeNull();
+  await tick();
+  expect(native.complete.mock.calls.length).toBe(callsBefore);
+});
+
+test("Shift+Enter submits the literal text, and Escape dismisses the suggestion before blurring", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+  await expect.poll(() => native.navigate.mock.calls.length).toBe(1);
+  expect(native.navigate).toHaveBeenLastCalledWith(tabs.activeId(), "ins");
+
+  native.navigate.mockClear();
+  native.complete.mockReset();
+  answerInstagram();
+  input.focus();
+  await expect.poll(() => input.value).toContain("https://");
+  input.select();
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => ghostOf(screen)).toBeNull();
+  expect(document.activeElement).toBe(input);
+  expect(native.navigate).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => native.navigate.mock.calls.length).toBe(1);
+  expect(native.navigate).toHaveBeenLastCalledWith(tabs.activeId(), "ins");
+});
+
+test("moving the caret into the middle clears the suffix immediately", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => ghostOf(screen)).not.toBeNull();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(() => ghostOf(screen)).toBeNull();
+  expect(input.value).toBe("ins");
+  await userEvent.keyboard("{ArrowRight}");
+  expect(input.value).toBe("ins");
+  expect(ghostOf(screen)).toBeNull();
+});
+
+test("a late answer for an older prefix never overwrites the newer suggestion", async () => {
+  let resolveOlder!: (value: CompletionReply) => void;
+  let resolveNewer!: (value: CompletionReply) => void;
+  native.complete.mockImplementation((_requestId, query) => {
+    if (query === "in") return new Promise<CompletionReply>((resolve) => (resolveOlder = resolve));
+    if (query === "ins") return new Promise<CompletionReply>((resolve) => (resolveNewer = resolve));
+    return Promise.resolve({ status: "ok" as const, data: null });
+  });
+  const { screen, input } = await field();
+  await editing(input);
+  await userEvent.keyboard("ins");
+  await expect.poll(() => typeof resolveNewer).toBe("function");
+
+  resolveNewer({ status: "ok", data: instagram });
+  await expect.poll(() => ghostSuffixOf(screen)?.textContent).toBe("tagram.com");
+  resolveOlder({
+    status: "ok",
+    data: {
+      kind: "url",
+      completion_text: "instagram.com",
+      suffix: "stagram.com",
+      target: "https://instagram.com",
+    },
+  });
+  await tick();
+  expect(ghostSuffixOf(screen)?.textContent).toBe("tagram.com");
+  expect(input.value).toBe("ins");
+});
+
+test("IME composition suspends suggestions until the text is committed", async () => {
+  answerInstagram();
+  const { screen, input } = await field();
+  await editing(input);
+  input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  input.value = "in";
+  input.dispatchEvent(
+    new InputEvent("input", {
+      bubbles: true,
+      inputType: "insertText",
+      data: "n",
+      isComposing: true,
+    }),
+  );
+  await tick();
+  expect(native.complete).not.toHaveBeenCalled();
+  expect(ghostOf(screen)).toBeNull();
+
+  input.value = "ins";
+  input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "ins" }));
+  await expect.poll(() => ghostSuffixOf(screen)?.textContent).toBe("tagram.com");
 });

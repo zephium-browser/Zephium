@@ -757,6 +757,24 @@ fn win32_parent(parent: &ParentHandle) -> Option<HWND> {
 
 #[cfg(target_os = "windows")]
 impl EngineHost {
+    /// Applies indicator rectangles to the main window's stage. Other windows
+    /// (mini windows) share the host but not this coordinate space.
+    pub(crate) fn set_airspace_cuts(
+        &mut self,
+        key: &str,
+        cuts: Vec<crate::platform::imp::IndicatorCut>,
+    ) {
+        let main = match self.parent.0 {
+            RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+            _ => None,
+        };
+        for stage in self.stages.values() {
+            if stage.parent_window().is_some() && stage.parent_window() == main {
+                stage.set_airspace_cuts(key, cuts.clone());
+            }
+        }
+    }
+
     /// Takes `id` off every other window's stage and puts its native window
     /// under `stage`'s window. False when the move was refused natively; the
     /// page then stays where it was and the layout is not applied.

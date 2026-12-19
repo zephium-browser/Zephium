@@ -115,3 +115,85 @@ test("a middle-click leaves a pinned row open", async () => {
   });
   expect(props.onClose).not.toHaveBeenCalled();
 });
+
+test("a split pane shows only a compact icon glyph with its slot and focus state", async () => {
+  const focused = tabFixture({
+    title: "Docs",
+    split_group_id: "split:a:b",
+    split_index: 0,
+    split_count: 2,
+    is_split_focused: true,
+  });
+  const screen = await render(TabRow, {
+    tab: focused,
+    active: true,
+    splitCandidate: false,
+    onSelect: vi.fn(),
+    onClose: vi.fn(),
+    onContextMenu: vi.fn(),
+    onPointerDown: vi.fn(),
+    onPointerMove: vi.fn(),
+    onPointerUp: vi.fn(),
+    onPointerCancel: vi.fn(),
+  });
+  const row = screen.container.querySelector("[data-zephium-tab-id]")!;
+  const glyph = row.querySelector<HTMLElement>(".tab-split")!;
+  expect(glyph).not.toBeNull();
+  expect(glyph.getAttribute("aria-label")).toBe("Split view (1 of 2)");
+  expect(glyph.getAttribute("title")).toBe("Split view (1 of 2)");
+  expect(glyph.textContent?.trim()).toBe("");
+  expect(glyph.getAttribute("data-split-focused")).toBe("true");
+  expect(glyph.getAttribute("data-split-index")).toBe("0");
+  expect(glyph.getAttribute("data-split-count")).toBe("2");
+  expect(glyph.querySelectorAll(".tab-split-cell").length).toBe(2);
+  expect(glyph.querySelectorAll(".tab-split-cell")[0]!.getAttribute("data-active")).toBe("true");
+  expect(glyph.querySelectorAll(".tab-split-cell")[1]!.getAttribute("data-active")).toBe("false");
+  // The row still exposes its own title label alongside the glyph.
+  expect(row.querySelector("[data-zephium-tab-label]")?.textContent).toBe("Docs");
+  screen.unmount();
+
+  const sibling = tabFixture({
+    title: "Notes",
+    split_group_id: "split:a:b:c",
+    split_index: 1,
+    split_count: 3,
+    is_split_focused: false,
+  });
+  const other = await render(TabRow, {
+    tab: sibling,
+    active: false,
+    splitCandidate: false,
+    onSelect: vi.fn(),
+    onClose: vi.fn(),
+    onContextMenu: vi.fn(),
+    onPointerDown: vi.fn(),
+    onPointerMove: vi.fn(),
+    onPointerUp: vi.fn(),
+    onPointerCancel: vi.fn(),
+  });
+  const otherRow = other.container.querySelector("[data-zephium-tab-id]")!;
+  const three = otherRow.querySelector<HTMLElement>(".tab-split")!;
+  expect(three.getAttribute("aria-label")).toBe("Split view (2 of 3)");
+  expect(three.getAttribute("data-split-focused")).toBe("false");
+  expect(otherRow.getAttribute("data-split-sibling")).toBe("true");
+  expect(three.querySelectorAll(".tab-split-cell").length).toBe(3);
+  expect(three.querySelectorAll(".tab-split-cell")[1]!.getAttribute("data-active")).toBe("true");
+  other.unmount();
+});
+
+test("a tab outside any split group renders no split glyph", async () => {
+  const screen = await render(TabRow, {
+    tab: tabFixture({ title: "Plain" }),
+    active: false,
+    splitCandidate: false,
+    onSelect: vi.fn(),
+    onClose: vi.fn(),
+    onContextMenu: vi.fn(),
+    onPointerDown: vi.fn(),
+    onPointerMove: vi.fn(),
+    onPointerUp: vi.fn(),
+    onPointerCancel: vi.fn(),
+  });
+  expect(screen.container.querySelector(".tab-split")).toBeNull();
+  screen.unmount();
+});

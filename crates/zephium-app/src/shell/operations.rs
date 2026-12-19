@@ -60,12 +60,14 @@ impl Shell {
                 self.operation_go_to_history_entry(id, offset, url)
             }
             Command::SplitWith { other, axis } => self.operation_split(other, axis),
+            Command::SplitLeft { other } => self.operation_split_left(other),
             Command::Unsplit => self.operation_unsplit(),
             Command::LeaveSplit(id) => self.operation_leave_split(id),
             Command::TabAction { id, action } => self.operation_tab_action(id, action),
             Command::Space(command) => self.operation_space(*command),
             Command::DropTab { id, x, y } => self.operation_drop_tab(id, x, y),
             Command::DividerRelease { x, y } => self.operation_divider_release(x.zip(y)),
+            Command::DividerEqualize => self.operation_divider_equalize(),
             Command::Run(id) => self.operation_run_command(&id),
             Command::RunSearchAction {
                 context,
@@ -677,6 +679,12 @@ impl Shell {
             // principal into an ordinary site. Navigate in a fresh web tab.
             return self.operation_open_url(input, true);
         }
+        // An inline search is a deliberate submission, so remember the
+        // phrase for future completion. Shortcut-prefixed searches keep their
+        // own meaning and are not folded into plain query history.
+        let searched = (zephium_core::navigation::is_query(&input)
+            && self.search.shortcuts.parse(&input).shortcut.is_none())
+        .then(|| input.trim().to_owned());
         let Some(input) = self
             .search
             .shortcuts
@@ -685,6 +693,20 @@ impl Shell {
         else {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         };
+        if let Some(query) = searched {
+            if let Some(profile) = self
+                .profile_of_item(id)
+                .or_else(|| self.windows.focused().map(|window| window.profile))
+            {
+                if self
+                    .profiles
+                    .get(profile)
+                    .is_none_or(|profile| profile.kind != ProfileKind::Incognito)
+                {
+                    self.store.record_search(profile, query, input.clone());
+                }
+            }
+        }
         if let Some(context) = self
             .search
             .context
@@ -796,7 +818,25 @@ impl Shell {
         mutation_result(native)
     }
 
-    pub(super) fn operation_split(&mut self, other: ItemId, axis: Axis) -> OperationDisposition {
+    pub(super) fn operation_split(&mut self, other: ItemId, _axis: Axis) -> OperationDisposition {
+        self.operation_split_at(other, split::SplitPosition::Right)
+    }
+
+    pub(super) fn operation_split_left(&mut self, other: ItemId) -> OperationDisposition {
+        self.operation_split_at(other, split::SplitPosition::Left)
+    }
+
+    /// Announces the strict three-pane ceiling to chrome, which shows one
+    /// concise sentence; the existing group is never touched.
+    pub(super) fn notify_split_full(&self) {
+        (self.emit)(Projection::UiCommand("split.max".to_owned()));
+    }
+
+    fn operation_split_at(
+        &mut self,
+        other: ItemId,
+        position: split::SplitPosition,
+    ) -> OperationDisposition {
         let Some((active, profile, space)) = self
             .windows
             .focused()
@@ -821,13 +861,13 @@ impl Shell {
         if active == other {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         }
-        let Some(mut tree) = self.pane_tree() else {
+        let Some(tree) = self.pane_tree() else {
             return operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::LayoutUnavailable,
             );
         };
-        if !self.pane_in_scope(&tree, profile, space) || tree.tabs().len() >= MAX_VISIBLE_PANES {
+        if !self.pane_in_scope(&tree, profile, space) {
             return operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::LayoutUnavailable,
@@ -836,6 +876,25 @@ impl Shell {
         if tree.contains(other) {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         }
+        let count = tree.tabs().len();
+        if count >= split::MAX_SPLIT_PANES {
+            self.notify_split_full();
+            return operation_result(
+                OperationOutcome::Rejected,
+                OperationReason::LayoutUnavailable,
+            );
+        }
+        let index = match position {
+            split::SplitPosition::Left => 0,
+            split::SplitPosition::Center => count.min(1),
+            split::SplitPosition::Right => count,
+        };
+        let Some(next) = split::insert_tab(&tree, other, index) else {
+            return operation_result(
+                OperationOutcome::Rejected,
+                OperationReason::LayoutUnavailable,
+            );
+        };
         let closing = [active, other].into_iter().any(|id| {
             matches!(
                 self.residency.discard_probes.get(&id),
@@ -851,11 +910,8 @@ impl Shell {
             return mutation_result(native);
         }
         self.touch(other);
-        if !tree.split(active, other, axis, false) {
-            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
-        }
         if let Some(win) = self.windows.focused_mut() {
-            win.splits = Some(tree);
+            win.splits = Some(next);
         }
         native.merge(self.commit(Vec::new()));
         if closing && !native.rejected {
@@ -890,13 +946,39 @@ impl Shell {
         let Some(window) = self.windows.focused().map(|window| window.id) else {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
         };
-        let Some(drop) = self.resolve_drop(x, y) else {
+        let Some(drop) = self.resolve_drop(Some(id), x, y) else {
             let _ = self.engine.set_drop_indicator(window, None);
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         };
-        let result = self.apply_drop(drop.tab, id, drop.edge);
+        if drop.kind == split::DropKind::Reject {
+            // Strict three-pane ceiling: a fourth tab is never swapped in or
+            // replaced; the existing group, ratios and focus stay untouched.
+            let _ = self.engine.set_drop_indicator(window, None);
+            self.notify_split_full();
+            return operation_result(
+                OperationOutcome::Rejected,
+                OperationReason::LayoutUnavailable,
+            );
+        }
+        let result = self.apply_drop(drop, id);
         let _ = self.engine.set_drop_indicator(window, None);
         result
+    }
+
+    pub(super) fn operation_divider_equalize(&mut self) -> OperationDisposition {
+        let Some(win) = self.windows.focused_mut() else {
+            return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
+        };
+        let Some(tree) = win.splits.clone() else {
+            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        };
+        let Some(equal) = split::equalize_tree(&tree) else {
+            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        };
+        win.splits = Some(equal);
+        self.drop_divider();
+        self.schedule_persist();
+        mutation_result(self.commit(Vec::new()))
     }
 
     pub(super) fn operation_divider_release(
@@ -967,7 +1049,38 @@ impl Shell {
         if key == "search.history" {
             self.search.include_history = value == "true";
         }
+        if key == "search.autocomplete" {
+            self.search.autocomplete = value == "true";
+            if !self.search.autocomplete {
+                self.fail_pending_address_completions();
+            }
+        }
         self.tab_preferences.apply(&key, &value);
+        if key == "ui.tab-layout" {
+            // A live switch between the left sidebar and the top tab bar
+            // changes every window's layout mode and relayouts atomically;
+            // tabs, Spaces, pinned sites, downloads and extensions are state
+            // outside the chrome shape and stay untouched.
+            let mode = self.layout_mode();
+            for win in self.windows.iter_mut() {
+                win.mode = mode;
+                if mode == layout::Mode::TopBar {
+                    win.sidebar_peek = false;
+                }
+            }
+            if mode == layout::Mode::TopBar {
+                self.peek_sidebar(false, false);
+            }
+            let _ = self.relayout();
+        }
+        if key == "ui.bookmarks-bar" {
+            let shown = value == "true";
+            self.pending_metrics.bookmarks_bar = shown;
+            for win in self.windows.iter_mut() {
+                win.metrics.bookmarks_bar = shown;
+            }
+            let _ = self.relayout();
+        }
         if self.proxy.apply(&key, &value) {
             let server = self.proxy.server();
             let enabled = server.is_some();
@@ -1145,7 +1258,14 @@ impl Shell {
                     },
                     |position| self.operation_select_tab(Some(position)),
                 ),
-            "bookmark.add" => self.operation_bookmark_page(None),
+            "bookmark.add" => {
+                (self.emit)(Projection::UiCommand("bookmarks.save".into()));
+                operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
+            }
+            "bookmarks.toggleBar" => self.operation_set_app_setting(
+                "ui.bookmarks-bar".to_owned(),
+                (!self.tab_preferences.bookmarks_bar).to_string(),
+            ),
             "page.print" => active.map_or_else(
                 || operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow),
                 |id| {

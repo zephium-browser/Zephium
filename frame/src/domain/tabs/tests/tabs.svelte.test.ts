@@ -305,4 +305,57 @@ describe("Svelte tab state lifecycle", () => {
       vi.useRealTimers();
     }
   });
+
+  it("caps split groups at three panes and exposes typed split membership", async () => {
+    const state = await import("../tabs.svelte");
+    await state.init();
+    const pane = (id: string, index: number, focused: boolean): TabView => ({
+      ...tab(id, 7),
+      split_group_id: "split:a:b:c",
+      split_index: index,
+      split_count: 3,
+      is_split_focused: focused,
+    });
+    const three = [pane("a", 0, false), pane("b", 1, true), pane("c", 2, false)];
+    harness.listeners.items?.({
+      payload: {
+        projection_revision: revision(7),
+        profile: { id: "profile-a", name: "Personal", kind: "default" },
+        spaces: [spaceFixture("space-a", "Main")],
+        active_space_id: "space-a",
+        nodes: [],
+        tabs: [...three, tab("x", 7)],
+        active: "b",
+        split_group: { members: ["a", "b", "c"] },
+      },
+    });
+    expect(state.MAX_SPLIT_PANES).toBe(3);
+    expect(state.splitMembership(three[1])).toEqual({
+      groupId: "split:a:b:c",
+      index: 1,
+      count: 3,
+      focused: true,
+    });
+    expect(state.splitMembership(three[0])?.focused).toBe(false);
+    expect(state.splitMembership(tab("x", 7))).toBeNull();
+    // A full three-pane group admits no fourth tab.
+    expect(state.canSplitWith("x")).toBe(false);
+    expect(state.canSplitActive()).toBe(false);
+
+    harness.listeners.items?.({
+      payload: {
+        projection_revision: revision(8),
+        profile: { id: "profile-a", name: "Personal", kind: "default" },
+        spaces: [spaceFixture("space-a", "Main")],
+        active_space_id: "space-a",
+        nodes: [],
+        tabs: [tab("a", 8), tab("b", 8), tab("c", 8)],
+        active: "a",
+        split_group: { members: ["a", "b"] },
+      },
+    });
+    // With room for one more pane the third tab is admitted.
+    expect(state.canSplitWith("c")).toBe(true);
+    state.dispose();
+  });
 });

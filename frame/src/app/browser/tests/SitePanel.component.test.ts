@@ -45,6 +45,9 @@ vi.mock("$domain/blocker", async (original) => ({
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    captionReplay: async () => {},
+    downloadIndicatorRects: async () => false,
+    airspaceCuts: async () => false,
     tabsBootstrap: async () => {},
     pagePermissionCardHost: async () => {},
     runCommand: async () => ({ accepted: true, operation_id: null }),

@@ -16,10 +16,16 @@
   import RenderBoundary from "$shared/ui/RenderBoundary";
   import { loadClearSiteData, loadSettings } from "$features/settings";
   import { EssentialTile } from "$features/essentials";
-  import { AddressField, SiteDetails, SiteHead, findInPage } from "$features/address";
+  import {
+    AddressField,
+    SiteDetails,
+    SiteHead,
+    findInPage,
+    loadDownloadRequestOverlay,
+  } from "$features/address";
   import { SidebarPagePermission } from "$features/permissions";
   import { Dock } from "$features/dock";
-  import { DownloadPulse, DownloadStatus } from "$features/downloads";
+  import { DownloadIndicator, DownloadPulse, DownloadStatus } from "$features/downloads";
   import { loadMediaPlayer } from "$features/media";
   import { mediaPlayer } from "$domain/media-player";
   import { UpdateNotice } from "$features/updates";
@@ -28,6 +34,7 @@
   import { loadWebExtensionManager, StoreInstallRail } from "$features/webext";
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
+  import { SpaceBar } from "$features/tabs";
   import { TabList } from "$features/tabs";
   import { TabRail } from "$features/tabs";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
@@ -36,6 +43,7 @@
   import { requestTab } from "$session/work-tab.svelte";
   import { expanded as sidebarWidth, expandBriefly } from "$session/sidebar-mode.svelte";
   import { uiCommands as ui } from "$domain/ui-commands";
+  import { airspaceCut } from "$session/airspace.svelte";
   import { untrack, type Component, type Snippet } from "svelte";
   import { clearRequest } from "$domain/site-data";
   import { BlockerShield, HidingBar, hideElements, toggleSiteProtection } from "$features/blocker";
@@ -53,7 +61,17 @@
   import { loadLibraryPage } from "$features/library";
   import { loadHistoryPage } from "$features/history";
   import { loadSourcePage } from "$features/source";
-  import { bookmarkReveal } from "$features/bookmarks";
+  import {
+    bookmarkReveal,
+    BookmarksBar,
+    BookmarksMenuButton,
+    BookmarksMenuPanel,
+    BookmarksSidebarSection,
+    BookmarkSavePopover,
+    StarButton,
+    bookmarksChrome,
+    bookmarkSave,
+  } from "$features/bookmarks";
   import { loadTasksPage } from "$features/tasks";
   import { loadFocusCover, loadTimePage } from "$features/time";
   import { focus } from "$domain/time";
@@ -70,6 +88,17 @@
   } from "$features/sidebar";
   import { IS_WINDOWS } from "$shared/platform";
   import { installChromeMenu } from "$shared/lib/chrome-menu";
+  import { installAirspaceCuts } from "$session/airspace.svelte";
+  import IconButton from "$shared/ui/IconButton";
+  import Icon from "$shared/ui/Icon";
+  import FavIcon from "$shared/ui/FavIcon";
+  import { favicons } from "$domain/favicons";
+  import {
+    Add01Icon,
+    ArrowLeft02Icon,
+    ArrowRight02Icon,
+    Refresh01Icon,
+  } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
   import { preferences } from "$domain/preferences";
   /** The new tab field's menu, kept out of the graph the launcher shares. */
@@ -102,6 +131,7 @@
     void browserPage.open("settings");
   }
   // The sidebar's own menu stands where the engine would offer Reload.
+  onMount(() => installAirspaceCuts());
   onMount(() =>
     installChromeMenu((event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".browser-sidebar")) return;
@@ -143,6 +173,16 @@
     };
   });
   let splitting = $state(false);
+  let splitMaxNotice = $state(false);
+  let splitMaxTimer: ReturnType<typeof setTimeout> | undefined;
+  function showSplitMax() {
+    splitMaxNotice = true;
+    if (splitMaxTimer !== undefined) clearTimeout(splitMaxTimer);
+    splitMaxTimer = setTimeout(() => {
+      splitMaxTimer = undefined;
+      splitMaxNotice = false;
+    }, 2600);
+  }
   let splitCancel = $state<HTMLButtonElement>();
   let releaseSplit: (() => void) | null = null;
   let splitOrigin: HTMLElement | null = null;
@@ -359,6 +399,7 @@
     handledCommand = command.seq;
     untrack(() => {
       if (command.id === "split.choose") chooseSplit();
+      if (command.id === "split.max") showSplitMax();
       if (command.id === "tab.copyLink") void tabs.copyMenuTargetLink().then(linkCopied);
       if (command.id === "page.copyLink") void tabs.copyActiveLink().then(linkCopied);
       if (command.id === "tab.clearSiteData") clearRequest.ask(tabs.takeMenuTargetUrl());
@@ -370,6 +411,23 @@
         bookmarkReveal.request(command.id.slice("bookmark.added=".length));
         toolHost.open("bookmarks");
       }
+      if (command.id === "bookmarks.save") {
+        const tab = tabs.activeTab();
+        if (
+          browserPage.currentPage() === null &&
+          tabs.profile()?.kind !== "incognito" &&
+          tab?.url &&
+          (tab.content ?? "web") === "web" &&
+          /^https?:\/\//iu.test(tab.url)
+        ) {
+          const star = document.querySelector<HTMLElement>(".bookmark-star");
+          void bookmarkSave.openPage(star?.getBoundingClientRect() ?? null, {
+            url: tab.url,
+            title: tab.title || tab.url,
+          });
+        }
+      }
+      if (command.id === "bookmarks.changed") bookmarksChrome.changed();
       if (command.id === "extensions.manage") void browserPage.open("extensions");
       chooseFromButtonMenu(command.id, () => void browserPage.open("extensions"));
       if (command.id === "protection.site") void toggleSiteProtection();
@@ -447,6 +505,9 @@
     sidebarBody?.clearSelection();
     selectTab(id);
   }
+  function openNewTab() {
+    tabs.open();
+  }
   function selectTab(id: string) {
     if (splitting) {
       if (id === tabs.activeId()) return;
@@ -457,6 +518,36 @@
     // In Work a tab opens over the canvas; the work stays where it is.
     if (inWork) requestTab(id);
     else tabs.activate(id);
+  }
+
+  // The optional top tab bar: the same chrome state and tab store laid out
+  // across the top instead of down the left. Sidebar stays the default.
+  let topBar = $derived(preferences.value("ui.tab-layout") === "horizontal");
+  // Settings keeps its own navigation rail under the top bar; it never rides
+  // the browsing sidebar's hide/show state machine.
+  let settingsOpen = $derived(browserPage.currentPage() === "settings");
+  let bookmarksBar = $derived(preferences.value("ui.bookmarks-bar") === "true");
+
+  // The chrome's bookmark reads follow the focused profile; private profiles
+  // keep nothing, so their star stays empty and their menu says so.
+  $effect(() => {
+    const profile = tabs.profile();
+    bookmarksChrome.setProfile(profile && profile.kind !== "incognito" ? profile.id : null);
+  });
+  let topPinned = $derived.by(() =>
+    tree.pinned.flatMap((entry) => (entry.kind === "tab" ? [entry.tab] : [])),
+  );
+  function openHistoryMenu(forward: boolean, anchor: DOMRect) {
+    const id = tabs.activeId();
+    if (id) void commands.historyMenuPopup(id, forward, anchor.left, anchor.bottom);
+  }
+  function wheelTabs(event: WheelEvent) {
+    const target = event.currentTarget;
+    if (!(target instanceof HTMLElement) || event.ctrlKey) return;
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+    const before = target.scrollLeft;
+    target.scrollLeft += event.deltaY;
+    if (target.scrollLeft !== before) event.preventDefault();
   }
 </script>
 
@@ -470,179 +561,15 @@
         {compact}
       />{/await}{/if}{/snippet}
 
-<!-- The chrome view starts at the window's corner in every shape and draws
-     the gutter itself, which stays a place to drag the window by. -->
-<div
-  class="shell flex h-screen w-screen p-2"
-  data-tauri-drag-region
-  class:pb-0={inWork}
-  data-caption={IS_WINDOWS || undefined}
-  data-zephium-active-tab={tabs.activeId() ?? ""}
-  data-zephium-surface={browserPage.currentPage() ?? "browse"}
-  data-private={incognito || undefined}
->
-  {#if !newTabImage()}<SkyLight shown={skyShown} />{/if}
-  <Sidebar
-    >{#snippet browserBody(compact, sidebarVisible)}
-      {#if compact && (inWork || besideRail)}
-        {#if !inWork && !(toolPage && !paneled)}<AddressField {compact} /><StoreInstallRail />{/if}
-        {#if paneled && IS_WINDOWS}
-          {#if browserPage.currentPage() === "settings"}<ModeTabs compact standalone />{/if}
-          <div class="rail-search"><SidebarSearch /></div>
-        {:else if paneled}<ModeTabs compact standalone />{/if}
-      {:else if compact}<AddressField {compact} /><StoreInstallRail />
-      {:else if !incognito && preferences.enabled("work")}<div class="sidebar-head">
-          <ModeTabs />
-        </div>{/if}
-      <!-- One column in both environments: only what it lists changes, and the
-           new list settles in where the old one was. -->
-      {#key inWork}<div class="sidebar-mode-body" data-arriving={modeSwitched}>
-          {#if compact}
-            <TabRail
-              entries={besideRail && !inWork ? railCurrent : railTabs}
-              closable={railClosable}
-              onSelect={selectTab}
-              switcher={besideRail && !inWork ? openSwitcher : undefined}
-              spaces={!inWork}
-              roomy={besideRail || inWork}
-            />
-          {:else}
-            <!--
-            The switch sits above the address field because it governs the
-            whole column, field included; the tray rides the field itself,
-            because everything in it acts on the page the field names.
-          -->
-            <AddressField {compact} {sidebarVisible}>
-              {#snippet trailing(page)}
-                <UtilityTray
-                  label={page === null
-                    ? m.utilities()
-                    : page.warning
-                      ? m.site_info_label_status({ status: page.warning })
-                      : m.site_info_label()}
-                  warning={page?.warning}
-                >
-                  {#snippet children(open)}
-                    {#snippet siteHead(name: string | null, control?: Snippet)}
-                      <SiteHead {page} label={name}>{@render control?.()}</SiteHead>
-                    {/snippet}
-                    <BlockerShield {open} head={page ? siteHead : undefined} />
-                    <ExtensionsSection />
-                    <SiteDetails {page} {open} />
-                  {/snippet}
-                </UtilityTray>
-              {/snippet}
-            </AddressField>
-            <!-- Work floats its page over the whole window, sidebar included. -->
-            {#if !inWork}<SidebarPagePermission />{/if}
-
-            <HidingBar />
-            {#if splitting}<div class="flex shrink-0 items-center gap-1 px-3 pb-1">
-                <p class="flex-1 text-[12px] text-accent" aria-live="polite">{m.choose_split()}</p>
-                <Button variant="ghost" bind:ref={splitCancel} onclick={() => finishSplit()}
-                  >{m.action_cancel()}</Button
-                >
-              </div>{/if}
-            <SidebarBody
-              bind:this={sidebarBody}
-              pinned={tree.pinned}
-              today={tree.today}
-              {splitting}
-              onSelect={selectTab}
-            >
-              {#snippet extras()}<PinnedExtensions />{/snippet}
-            </SidebarBody>
-            <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
-            <SidebarNotice />
-            {#if tabs.profile()?.id}<DownloadStatus
-                profile={tabs.profile()!.id}
-                onopen={() => toolHost.open("downloads")}
-              />{/if}
-            <UpdateNotice view="cards" />
-            <PrivateReturn />
-            {@render player(false)}
-          {/if}
-        </div>{/key}
-    {/snippet}{#snippet dock(
-      compact,
-    )}{#snippet accountFoot()}{#await loadAccountButton() then { default: AccountButton }}<AccountButton
-            name={tabs.profile()?.name ?? ""}
-          />{/await}{/snippet}{#if compact && incognito}{@render player(true)}<PrivateBar
-          compact
-        />{:else if compact}{@render player(true)}{#if tabs.profile()?.id && !inWork}<DownloadPulse
-            profile={tabs.profile()?.id ?? ""}
-          />{/if}<PrivateReturn compact /><UpdateNotice view="glyph" onabout={openAbout} /><Dock
-          compact
-          roomy={besideRail}
-          tools={!inWork}
-          foot={inWork ? accountFoot : undefined}
-        >
-          {#snippet sites()}<EssentialsRail
-              entries={railEssentials}
-              onSelect={selectTab}
-            />{/snippet}
-        </Dock>{:else if incognito}
-        <!-- A private window keeps nothing, so it has no tools or kept sites;
-             its foot names the scope and closes it. -->
-        <PrivateBar />{:else}<Dock>
-          {#snippet above()}
-            <div
-              class="dock-sites"
-              data-essentials-drop
-              data-over={tabDrag.overEssentials()}
-              hidden={keptAbove.length === 0}
-            >
-              <TabList
-                entries={keptAbove}
-                section="favorites"
-                variant="essentials"
-                columns={dockColumns}
-                label={m.essentials()}
-                {splitting}
-                onSelect={selectEssential}
-                >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
-              >
-            </div>
-          {/snippet}
-          {#snippet sites()}
-            <div
-              class="dock-sites"
-              bind:clientWidth={sitesWidth}
-              data-essentials-drop
-              data-over={tabDrag.overEssentials()}
-              data-empty={tree.favorites.length === 0}
-            >
-              {#if tree.favorites.length === 0}<span class="dock-sites-hint"
-                  >{m.essential_drop_hint()}</span
-                >{/if}
-              <TabList
-                entries={keptBeside}
-                section="favorites"
-                variant="essentials"
-                label={m.essentials()}
-                {splitting}
-                onSelect={selectEssential}
-                >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
-              >
-            </div>
-            {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
-                {m.essential_move_failed()}
-              </p>{/if}
-          {/snippet}
-        </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
-      />{/snippet}{#snippet toolPanel(kind)}<LazyView
-        loader={loadToolSlot}
-        loadingLabel={m.surface_loading()}
-        failureLabel={m.surface_render_failed()}
-        retryLabel={m.surface_retry()}
-        >{#snippet children(View)}<View
-            tool={kind}
-            profile={tabs.profile()?.id ?? "unbound"}
-            onclose={toolHost.close}
-          />{/snippet}</LazyView
-      >{/snippet}</Sidebar
-  >
-  <div class="stage-column">
+<!-- The webpage stage, shared by both chrome shapes: the sidebar tucks it
+     beside the column; the top bar puts it beneath the two toolbar rows. -->
+{#snippet stage()}
+  <div class="stage-column" class:settings-stage={topBar && settingsOpen}>
+    {#if topBar && settingsOpen}
+      <aside class="settings-rail" aria-label={m.settings_title()}>
+        <SettingsNavigation lights={false} />
+      </aside>
+    {/if}
     {#if browserPage.navigationFailed()}<div class="navigation-error" role="alert">
         {m.browser_nav_failed()}
       </div>{/if}
@@ -814,10 +741,389 @@
       </main>
     {/if}
   </div>
+{/snippet}
+
+<!-- The chrome view starts at the window's corner in every shape and draws
+     the gutter itself, which stays a place to drag the window by. -->
+<div
+  class="shell flex h-screen w-screen p-2"
+  data-tauri-drag-region
+  data-layout={topBar ? "top" : "sidebar"}
+  class:pb-0={inWork && !topBar}
+  data-caption={IS_WINDOWS || undefined}
+  data-zephium-active-tab={tabs.activeId() ?? ""}
+  data-zephium-surface={browserPage.currentPage() ?? "browse"}
+  data-private={incognito || undefined}
+>
+  {#if !newTabImage()}<SkyLight shown={skyShown} />{/if}
+  {#if topBar}
+    <div class="top-chrome" class:has-bookmarks-bar={bookmarksBar} data-tauri-drag-region="deep">
+      <header class="top-toolbar" data-tauri-drag-region>
+        <div class="toolbar-left">
+          <div class="top-nav" role="group" aria-label={m.ui_navigation()}>
+            <IconButton
+              icon={ArrowLeft02Icon}
+              label={m.ui_back()}
+              shape="rounded"
+              buttonSize={28}
+              size={16}
+              disabled={tabs.activeTab()?.can_go_back !== true}
+              onclick={tabs.backActive}
+              onmenu={(anchor) => openHistoryMenu(false, anchor)}
+            />
+            <IconButton
+              icon={ArrowRight02Icon}
+              label={m.ui_forward()}
+              shape="rounded"
+              buttonSize={28}
+              size={16}
+              disabled={tabs.activeTab()?.can_go_forward !== true}
+              onclick={tabs.forwardActive}
+              onmenu={(anchor) => openHistoryMenu(true, anchor)}
+            />
+            <IconButton
+              icon={Refresh01Icon}
+              label={m.ui_reload()}
+              shape="rounded"
+              buttonSize={28}
+              size={16}
+              disabled={tabs.activeTab() === undefined}
+              onclick={tabs.reloadActive}
+            />
+          </div>
+          <div class="top-space"><SpaceBar /></div>
+          {#if !incognito && preferences.enabled("work")}<div class="top-modes">
+              <ModeTabs compact standalone />
+            </div>{/if}
+        </div>
+        <div class="toolbar-center">
+          <AddressField compact={false} sidebarVisible={true}>
+            {#snippet trailing(page)}
+              <StarButton />
+              <UtilityTray
+                label={page === null
+                  ? m.utilities()
+                  : page.warning
+                    ? m.site_info_label_status({ status: page.warning })
+                    : m.site_info_label()}
+                warning={page?.warning}
+              >
+                {#snippet children(open)}
+                  {#snippet siteHead(name: string | null, control?: Snippet)}
+                    <SiteHead {page} label={name}>{@render control?.()}</SiteHead>
+                  {/snippet}
+                  <BlockerShield {open} head={page ? siteHead : undefined} />
+                  <ExtensionsSection />
+                  <SiteDetails {page} {open} />
+                {/snippet}
+              </UtilityTray>
+            {/snippet}
+          </AddressField>
+        </div>
+        <div class="toolbar-right">
+          <div class="top-extensions"><PinnedExtensions /></div>
+          <div class="top-bookmarks"><BookmarksMenuButton /></div>
+          <IconButton
+            icon={Add01Icon}
+            label={m.new_tab()}
+            shape="rounded"
+            buttonSize={28}
+            size={16}
+            onclick={openNewTab}
+          />
+          {#await loadAccountButton() then { default: AccountButton }}<AccountButton
+              name={tabs.profile()?.name ?? ""}
+              direction="down"
+            />{/await}
+          {#if IS_WINDOWS}<span class="caption-reserve" aria-hidden="true"></span>{/if}
+        </div>
+      </header>
+      <div class="top-tabs" data-tauri-drag-region>
+        {#if topPinned.length > 0}
+          <div class="top-pins" aria-label={m.pinned_tabs()}>
+            {#each topPinned as tab (tab.id)}
+              <button
+                type="button"
+                class="top-pin"
+                class:active={tab.id === tabs.shownActiveId()}
+                title={tab.title}
+                aria-label={tab.title}
+                aria-current={tab.id === tabs.shownActiveId() ? "page" : undefined}
+                onclick={() => selectTab(tab.id)}
+                oncontextmenu={(event) => {
+                  event.preventDefault();
+                  tabs.openTabMenu(tab.id, event.clientX, event.clientY);
+                }}
+              >
+                <FavIcon
+                  image={favicons.image(tab.icon)}
+                  tone={favicons.tone(tab.icon)}
+                  loading={tab.loading}
+                  size={16}
+                  lit={tab.id === tabs.shownActiveId()}
+                />
+                <span class="top-pin-dot" aria-hidden="true"></span>
+              </button>
+            {/each}
+          </div>
+          <span class="top-tabs-rule" aria-hidden="true"></span>
+        {/if}
+        <div class="top-tabs-scroll" data-tabs-drop onwheel={wheelTabs}>
+          <TabList
+            entries={tree.today}
+            section="today"
+            label={m.open_tabs()}
+            {splitting}
+            onSelect={selectTab}
+            axis="x"
+          />
+        </div>
+        <button
+          type="button"
+          class="top-new-tab"
+          title={m.new_tab()}
+          aria-label={m.new_tab()}
+          onclick={openNewTab}
+        >
+          <Icon icon={Add01Icon} size={16} />
+        </button>
+      </div>
+      {#if bookmarksBar}<BookmarksBar />{/if}
+    </div>
+  {:else}
+    <Sidebar
+      >{#snippet browserBody(compact, sidebarVisible)}
+        {#if compact && (inWork || besideRail)}
+          {#if !inWork && !(toolPage && !paneled)}<AddressField {compact} /><StoreInstallRail
+            />{/if}
+          {#if paneled && IS_WINDOWS}
+            {#if browserPage.currentPage() === "settings"}<ModeTabs compact standalone />{/if}
+            <div class="rail-search"><SidebarSearch /></div>
+          {:else if paneled}<ModeTabs compact standalone />{/if}
+        {:else if compact}<AddressField {compact} /><StoreInstallRail />
+        {:else}<div class="sidebar-head">
+            {#if !incognito && preferences.enabled("work")}<ModeTabs />{/if}
+            <span class="sidebar-head-spacer"></span>
+            {#if !incognito}<BookmarksMenuButton compact />{/if}
+          </div>{/if}
+        <!-- One column in both environments: only what it lists changes, and the
+           new list settles in where the old one was. -->
+        {#key inWork}<div class="sidebar-mode-body" data-arriving={modeSwitched}>
+            {#if compact}
+              <TabRail
+                entries={besideRail && !inWork ? railCurrent : railTabs}
+                closable={railClosable}
+                onSelect={selectTab}
+                switcher={besideRail && !inWork ? openSwitcher : undefined}
+                spaces={!inWork}
+                roomy={besideRail || inWork}
+              />
+            {:else}
+              <!--
+            The switch sits above the address field because it governs the
+            whole column, field included; the tray rides the field itself,
+            because everything in it acts on the page the field names.
+          -->
+              <AddressField {compact} {sidebarVisible}>
+                {#snippet trailing(page)}
+                  <StarButton />
+                  <UtilityTray
+                    label={page === null
+                      ? m.utilities()
+                      : page.warning
+                        ? m.site_info_label_status({ status: page.warning })
+                        : m.site_info_label()}
+                    warning={page?.warning}
+                  >
+                    {#snippet children(open)}
+                      {#snippet siteHead(name: string | null, control?: Snippet)}
+                        <SiteHead {page} label={name}>{@render control?.()}</SiteHead>
+                      {/snippet}
+                      <BlockerShield {open} head={page ? siteHead : undefined} />
+                      <ExtensionsSection />
+                      <SiteDetails {page} {open} />
+                    {/snippet}
+                  </UtilityTray>
+                {/snippet}
+              </AddressField>
+              <!-- Work floats its page over the whole window, sidebar included. -->
+              {#if !inWork}<SidebarPagePermission />{/if}
+              {#if bookmarksBar && !inWork && !incognito}<BookmarksSidebarSection />{/if}
+
+              <HidingBar />
+              {#if splitting}<div class="flex shrink-0 items-center gap-1 px-3 pb-1">
+                  <p class="flex-1 text-[12px] text-accent" aria-live="polite">
+                    {m.choose_split()}
+                  </p>
+                  <Button variant="ghost" bind:ref={splitCancel} onclick={() => finishSplit()}
+                    >{m.action_cancel()}</Button
+                  >
+                </div>{/if}
+              <SidebarBody
+                bind:this={sidebarBody}
+                pinned={tree.pinned}
+                today={tree.today}
+                {splitting}
+                onSelect={selectTab}
+              >
+                {#snippet extras()}<PinnedExtensions />{/snippet}
+              </SidebarBody>
+              <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
+              <SidebarNotice />
+              {#if tabs.profile()?.id}<DownloadStatus
+                  profile={tabs.profile()!.id}
+                  onopen={() => toolHost.open("downloads")}
+                />{/if}
+              <UpdateNotice view="cards" />
+              <PrivateReturn />
+              {@render player(false)}
+            {/if}
+          </div>{/key}
+      {/snippet}{#snippet dock(
+        compact,
+      )}{#snippet accountFoot()}{#await loadAccountButton() then { default: AccountButton }}<AccountButton
+              name={tabs.profile()?.name ?? ""}
+            />{/await}{/snippet}{#if compact && incognito}{@render player(true)}<PrivateBar
+            compact
+          />{:else if compact}{@render player(
+            true,
+          )}{#if tabs.profile()?.id && !inWork}<DownloadPulse
+              profile={tabs.profile()?.id ?? ""}
+            />{/if}<PrivateReturn compact /><UpdateNotice view="glyph" onabout={openAbout} /><Dock
+            compact
+            roomy={besideRail}
+            tools={!inWork}
+            foot={inWork ? accountFoot : undefined}
+          >
+            {#snippet sites()}<EssentialsRail
+                entries={railEssentials}
+                onSelect={selectTab}
+              />{/snippet}
+          </Dock>{:else if incognito}
+          <!-- A private window keeps nothing, so it has no tools or kept sites;
+             its foot names the scope and closes it. -->
+          <PrivateBar />{:else}<Dock>
+            {#snippet above()}
+              <div
+                class="dock-sites"
+                data-essentials-drop
+                data-over={tabDrag.overEssentials()}
+                hidden={keptAbove.length === 0}
+              >
+                <TabList
+                  entries={keptAbove}
+                  section="favorites"
+                  variant="essentials"
+                  columns={dockColumns}
+                  label={m.essentials()}
+                  {splitting}
+                  onSelect={selectEssential}
+                  >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
+                >
+              </div>
+            {/snippet}
+            {#snippet sites()}
+              <div
+                class="dock-sites"
+                bind:clientWidth={sitesWidth}
+                data-essentials-drop
+                data-over={tabDrag.overEssentials()}
+                data-empty={tree.favorites.length === 0}
+              >
+                {#if tree.favorites.length === 0}<span class="dock-sites-hint"
+                    >{m.essential_drop_hint()}</span
+                  >{/if}
+                <TabList
+                  entries={keptBeside}
+                  section="favorites"
+                  variant="essentials"
+                  label={m.essentials()}
+                  {splitting}
+                  onSelect={selectEssential}
+                  >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
+                >
+              </div>
+              {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
+                  {m.essential_move_failed()}
+                </p>{/if}
+            {/snippet}
+          </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
+        />{/snippet}{#snippet toolPanel(kind)}<LazyView
+          loader={loadToolSlot}
+          loadingLabel={m.surface_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+          >{#snippet children(View)}<View
+              tool={kind}
+              profile={tabs.profile()?.id ?? "unbound"}
+              onclose={toolHost.close}
+            />{/snippet}</LazyView
+        >{/snippet}</Sidebar
+    >
+  {/if}
+  {@render stage()}
 </div>
+{#if splitMaxNotice}
+  <div
+    class="split-max-toast"
+    role="status"
+    aria-live="polite"
+    use:airspaceCut={{ key: "split-toast", active: splitMaxNotice }}
+  >
+    Maximum 3 split tabs at a time.
+  </div>
+{/if}
+<BookmarkSavePopover />
+<BookmarksMenuPanel />
+{#if tabs.profile()?.id}
+  <DownloadIndicator profile={tabs.profile()!.id}>
+    {#snippet prompt()}
+      {#if tabs.activeTab()?.page_request?.kind === "download"}
+        {#await loadDownloadRequestOverlay() then { default: DownloadRequestOverlay }}
+          <DownloadRequestOverlay />
+        {/await}
+      {/if}
+    {/snippet}
+  </DownloadIndicator>
+{/if}
 {#if ClearSiteData}<ClearSiteData />{/if}
 
 <style>
+  .split-max-toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    z-index: 60;
+    padding: 8px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-capsule);
+    background: var(--color-raised, var(--row-active));
+    box-shadow: var(--row-rim);
+    color: var(--color-text);
+    font-size: 12px;
+    pointer-events: none;
+    transform: translateX(-50%);
+    animation: split-toast-in var(--motion-fast) var(--ease-out);
+  }
+
+  @keyframes split-toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 4px);
+    }
+
+    to {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .split-max-toast {
+      animation: none;
+    }
+  }
+
   .stage-column {
     display: flex;
     flex: 1;
@@ -829,6 +1135,28 @@
   .stage-column > :global(main) {
     flex: 1;
     min-height: 0;
+  }
+
+  .stage-column.settings-stage {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .stage-column.settings-stage > :global(main) {
+    min-width: 0;
+  }
+
+  .settings-rail {
+    display: flex;
+    flex: 0 0 clamp(176px, 22vw, 232px);
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding-block: 8px 4px;
+    overflow: hidden;
+    border-radius: var(--content-radius);
+    background: var(--color-page);
   }
 
   .rail-search {
@@ -853,6 +1181,300 @@
     from {
       opacity: 0;
       translate: 0 6px;
+    }
+  }
+
+  /* ---- Top tab bar layout (optional; the left sidebar stays the default) ---- */
+  .shell[data-layout="top"] {
+    flex-direction: column;
+    padding: 0;
+  }
+
+  .top-chrome {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    height: 78px;
+    min-width: 0;
+    background: var(--color-chrome);
+  }
+
+  .top-chrome.has-bookmarks-bar {
+    height: 106px;
+  }
+
+  .top-bookmarks {
+    display: flex;
+    flex: none;
+    align-items: center;
+  }
+
+  .sidebar-head-spacer {
+    flex: 1;
+  }
+
+  .top-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 560px) minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    height: 44px;
+    min-width: 0;
+    padding-inline: 8px;
+  }
+
+  .toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    justify-self: start;
+  }
+
+  .toolbar-center {
+    width: 100%;
+    min-width: 0;
+    justify-self: center;
+  }
+
+  .toolbar-center :global(form) {
+    width: 100%;
+    padding-bottom: 0;
+  }
+
+  .toolbar-center :global(.address-field) {
+    width: 100%;
+  }
+
+  .toolbar-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
+    justify-self: end;
+  }
+
+  .top-nav {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .top-space {
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 168px;
+  }
+
+  .top-space :global(.space-bar) {
+    padding: 0;
+    min-width: 0;
+  }
+
+  .top-space :global(.space-chip) {
+    height: 28px;
+    min-width: 0;
+  }
+
+  .top-space :global(.space-name) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The switcher hangs from a compact pill, so it cannot inherit the pill's
+     width: give it its own readable column, anchored to the pill's start and
+     clamped so a long Space name still truncates inside the window. */
+  .top-space :global(.space-panel) {
+    inset-inline: 0 auto;
+    width: max-content;
+    min-width: 224px;
+    max-width: min(312px, calc(100vw - 120px));
+  }
+
+  .top-modes {
+    display: flex;
+    flex: none;
+    align-items: center;
+  }
+
+  .top-extensions {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .top-toolbar :global(.pins) {
+    opacity: 1;
+    transition-duration: 0ms;
+    transition-delay: 0ms;
+  }
+
+  .caption-reserve {
+    flex: none;
+    width: 138px;
+    height: 32px;
+  }
+
+  .top-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    min-width: 0;
+    padding-inline: 8px;
+    border-top: 0.5px solid var(--color-border);
+  }
+
+  .top-pins {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    max-width: 40%;
+    overflow-x: auto;
+  }
+
+  .top-pin {
+    position: relative;
+    display: grid;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-control-compact);
+    background: transparent;
+    color: var(--color-label-secondary);
+    cursor: default;
+    place-items: center;
+  }
+
+  .top-pin:hover {
+    background: var(--row-hover);
+  }
+
+  .top-pin.active {
+    background: var(--row-active);
+    box-shadow: var(--row-rim);
+  }
+
+  .top-pin:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: -2px;
+  }
+
+  .top-pin-dot {
+    position: absolute;
+    bottom: 2px;
+    left: 50%;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: var(--color-accent);
+    opacity: 0;
+    translate: -50% 0;
+  }
+
+  .top-pin.active .top-pin-dot {
+    opacity: 1;
+  }
+
+  .top-tabs-rule {
+    flex: none;
+    width: 1px;
+    height: 16px;
+    background: var(--color-border-strong);
+  }
+
+  .top-tabs-scroll {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    min-width: 0;
+    overflow: auto hidden;
+    scrollbar-width: none;
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black 10px,
+      black calc(100% - 10px),
+      transparent
+    );
+  }
+
+  .top-tabs-scroll :global(.tab-list) {
+    min-width: 0;
+  }
+
+  .top-tabs :global(.browse-tab) {
+    height: 28px;
+  }
+
+  .top-new-tab {
+    display: grid;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-control-compact);
+    background: transparent;
+    color: var(--color-label-secondary);
+    cursor: default;
+    place-items: center;
+  }
+
+  .top-new-tab:hover {
+    background: var(--row-hover);
+    color: var(--color-text);
+  }
+
+  .top-new-tab:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: -2px;
+  }
+
+  .shell[data-layout="top"] .stage-column {
+    padding: 0 8px 8px;
+  }
+
+  .shell[data-layout="top"] .stage-column > :global(main) {
+    padding-inline-start: 0;
+  }
+
+  .shell[data-layout="top"] .stage-column > :global(.internal-stage) {
+    padding-inline-start: 0;
+  }
+
+  /* Narrow windows: drop the Space label and tighten gaps before anything
+     can overlap the centered URL bar or the native caption controls. */
+  @media (width <= 900px) {
+    .top-toolbar {
+      gap: 4px;
+      padding-inline: 6px;
+    }
+
+    .toolbar-left {
+      gap: 3px;
+    }
+
+    .top-space :global(.space-name),
+    .top-space :global(.space-chevron) {
+      display: none;
+    }
+  }
+
+  /* Below this the right cluster (extensions, favorites, new tab, account,
+     caption) would squeeze the centered URL column: favorites fold away and
+     stay reachable from the Bookmarks tool and Ctrl+Shift+O. */
+  @media (width <= 860px) {
+    .top-bookmarks {
+      display: none;
     }
   }
 </style>

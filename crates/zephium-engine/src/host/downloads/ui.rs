@@ -51,6 +51,14 @@ impl Downloads {
             });
             return;
         }
+        if matches!(call, DownloadCall::Indicator) {
+            let snapshot = self
+                .indicator
+                .borrow()
+                .snapshot(partition.profile(), Instant::now());
+            done.finish(DownloadResponse::Indicator { snapshot });
+            return;
+        }
         if self.calls.borrow().len() >= MAX_UI_CALLS {
             done.finish(DownloadResponse::Error {
                 error: DownloadError::Capacity,
@@ -230,6 +238,7 @@ impl Downloads {
             | DownloadCall::Keep { .. }
             | DownloadCall::Discard { .. }
             | DownloadCall::Updates
+            | DownloadCall::Indicator
             | DownloadCall::RetryCleanup => {
                 unreachable!()
             }

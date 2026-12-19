@@ -227,6 +227,8 @@ impl DownloadPreferences {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DownloadCall {
     Updates,
+    /// Bounded live snapshot for the floating download indicator.
+    Indicator,
     RetryCleanup,
     List {
         before: Option<String>,
@@ -548,6 +550,9 @@ pub enum DownloadResponse {
         removed: Vec<String>,
         cleanup: DownloadCleanup,
     },
+    Indicator {
+        snapshot: crate::download_indicator::DownloadIndicatorSnapshot,
+    },
     Page {
         entries: Vec<DownloadView>,
         next: Option<String>,
@@ -804,6 +809,21 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn collision_suffixes_follow_the_windows_numbering() {
+        assert_eq!(collision_filename("file.exe", 0), "file.exe");
+        assert_eq!(collision_filename("file.exe", 1), "file (1).exe");
+        assert_eq!(collision_filename("file.exe", 2), "file (2).exe");
+        assert_eq!(
+            collision_filename("Zephium-Windows-x64-setup.exe", 1),
+            "Zephium-Windows-x64-setup (1).exe"
+        );
+        assert_eq!(
+            collision_filename("archive.tar.gz", 1),
+            "archive.tar (1).gz"
+        );
+        assert_eq!(collision_filename("no-extension", 1), "no-extension (1)");
     }
     #[test]
     fn console_device_names_are_reserved_like_the_other_windows_names() {

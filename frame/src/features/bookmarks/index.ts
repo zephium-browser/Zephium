@@ -1,3 +1,11 @@
 export const loadBookmarksPanel = () => import("./components/BookmarksPanel.svelte");
 export * as bookmarkReveal from "./lib/reveal.svelte";
 export * as bookmarkCompose from "./lib/compose.svelte";
+export { default as StarButton } from "./components/StarButton.svelte";
+export { default as BookmarkSavePopover } from "./components/BookmarkSavePopover.svelte";
+export { default as BookmarksMenuButton } from "./components/BookmarksMenuButton.svelte";
+export { default as BookmarksMenuPanel } from "./components/BookmarksMenuPanel.svelte";
+export { default as BookmarksBar } from "./components/BookmarksBar.svelte";
+export { default as BookmarksSidebarSection } from "./components/BookmarksSidebarSection.svelte";
+export { bookmarksChrome } from "./lib/chrome.svelte";
+export { bookmarkSave } from "./lib/save.svelte";

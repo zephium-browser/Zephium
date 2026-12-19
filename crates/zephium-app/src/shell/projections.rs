@@ -318,7 +318,7 @@ impl Shell {
         let split_group = splits.and_then(|tree| {
             let members = tree.tabs();
             let mut unique = HashSet::with_capacity(members.len());
-            let valid = (2..=MAX_VISIBLE_PANES).contains(&members.len())
+            let valid = (2..=zephium_core::split::MAX_SPLIT_PANES).contains(&members.len())
                 && members
                     .iter()
                     .all(|id| unique.insert(*id) && sidebar.tab_ids.contains(id));
@@ -560,7 +560,36 @@ impl Shell {
                 && tab.content == zephium_core::item::TabContent::Web)
                 .then_some(zephium_ipc::TabAvailability::Sleeping)
         });
+        self.apply_split_state(id, &mut view);
         view
+    }
+
+    /// Stamps the focused window's split membership onto a tab projection so
+    /// chrome can draw the slot glyph and highlight the focused pane.
+    fn apply_split_state(&self, id: ItemId, view: &mut TabView) {
+        let Some(win) = self.windows.focused() else {
+            return;
+        };
+        let Some(tree) = win.splits.as_ref() else {
+            return;
+        };
+        if !tree.contains(id) || !self.pane_in_scope(tree, win.profile, win.space) {
+            return;
+        }
+        let tabs = tree.tabs();
+        let Some(index) = tabs.iter().position(|tab| *tab == id) else {
+            return;
+        };
+        view.split_group_id = Some(format!(
+            "split:{}",
+            tabs.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(":")
+        ));
+        view.split_index = Some(index as u32);
+        view.split_count = Some(tabs.len() as u32);
+        view.is_split_focused = win.active == Some(id);
     }
 
     pub(super) fn next_projection_revision(&self) -> u128 {
@@ -874,5 +903,9 @@ fn tab_view(
         ),
         zoom: None,
         audio: None,
+        split_group_id: None,
+        split_index: None,
+        split_count: None,
+        is_split_focused: false,
     }
 }

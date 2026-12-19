@@ -92,6 +92,9 @@ struct State {
     // under a pointer that has not moved.
     reveal_block: Option<POINT>,
     page_left: Option<f64>,
+    /// The top tab bar keeps the caption out permanently in its toolbar row:
+    /// no hover reveal, no page displacement.
+    persistent: bool,
     dark: bool,
     previous_focus: HWND,
     reactivation_focus: HWND,
@@ -208,6 +211,7 @@ pub fn install(window: &WebviewWindow) -> bool {
             named: None,
             reveal_block: None,
             page_left: None,
+            persistent: false,
             dark: true,
             previous_focus: HWND::default(),
             reactivation_focus: HWND::default(),
@@ -306,6 +310,30 @@ pub fn set_page_left(window: &WebviewWindow, page_left: Option<f64>) {
         if let Some(state) = state_of(window) {
             if (*state).page_left != page_left {
                 (*state).page_left = page_left;
+                layout(state);
+            }
+        }
+    }
+}
+
+/// Keeps the caption controls out in the toolbar while the top tab bar is
+/// active, or returns them to the hover-revealed overlay of the sidebar.
+pub fn set_persistent(window: &WebviewWindow, persistent: bool) {
+    // SAFETY: see `state_of`.
+    unsafe {
+        if let Some(state) = state_of(window) {
+            if (*state).persistent != persistent {
+                (*state).persistent = persistent;
+                if persistent {
+                    (*state).expanded = true;
+                    (*state).opacity = 255;
+                    cancel_reveal(state);
+                    stop_motion(state);
+                    let _ = KillTimer(Some((*state).strip), HIDE);
+                } else {
+                    (*state).expanded = false;
+                    (*state).opacity = 0;
+                }
                 layout(state);
             }
         }
@@ -497,6 +525,12 @@ unsafe fn layout(p: *mut State) {
         && IsWindowVisible(owner).as_bool()
         && IsWindowEnabled(owner).as_bool()
         && !IsIconic(owner).as_bool();
+    if (*p).persistent && show {
+        // Always out in the toolbar row: full opacity, no fade in progress.
+        (*p).expanded = true;
+        (*p).opacity = 255;
+        stop_motion(p);
+    }
     if !show {
         (*p).expanded = false;
         (*p).opacity = 0;
@@ -514,15 +548,20 @@ unsafe fn layout(p: *mut State) {
         announce(p, false, 0);
     }
     let progress = f64::from((*p).opacity) / 255.0;
-    let displacement = (height as f64 * progress).round() as i32;
+    let displacement = if (*p).persistent {
+        height
+    } else {
+        (height as f64 * progress).round() as i32
+    };
+    let shift_page = !(*p).persistent && (*p).page_left.is_some();
     zephium_engine::set_window_caption_offset(
         owner.0 as isize,
-        if (*p).page_left.is_some() {
+        if shift_page {
             displacement as f64 / scale
         } else {
             0.0
         },
-        (*p).page_left.is_some() && (*p).opacity > 0 && (*p).opacity < 255,
+        shift_page && (*p).opacity > 0 && (*p).opacity < 255,
     );
     let geometry = (origin.x, origin.y, rect.right, left, displacement, dpi);
     if (*p).geometry != Some(geometry) {
@@ -735,6 +774,14 @@ unsafe fn transition(p: *mut State, expanded: bool) {
     transition_in(p, expanded, animates());
 }
 unsafe fn transition_in(p: *mut State, expanded: bool, animate: bool) {
+    if (*p).persistent {
+        // The top bar's caption never retreats on hover or focus changes.
+        (*p).expanded = true;
+        (*p).opacity = 255;
+        stop_motion(p);
+        layout(p);
+        return;
+    }
     let target = if expanded { 255 } else { 0 };
     if (*p).expanded == expanded {
         if !animate && (*p).opacity != target {
@@ -832,7 +879,7 @@ unsafe fn step_motion(p: *mut State) {
     }
 }
 unsafe fn reveal(p: *mut State) {
-    if (*p).suppressed || (*p).changing_state || (*p).sizing {
+    if (*p).suppressed || (*p).changing_state || (*p).sizing || (*p).persistent {
         return;
     }
     let _ = KillTimer(Some((*p).strip), HIDE);
@@ -871,7 +918,12 @@ unsafe fn pointer_moved_on(p: *mut State) -> bool {
 /// pointer where the controls stand, or on Maximize (the shell's Snap flyout
 /// opens from it), hovering holds it without waiting.
 unsafe fn hover_reveal(p: *mut State, hot: HWND) {
-    if (*p).suppressed || (*p).changing_state || (*p).sizing || !pointer_moved_on(p) {
+    if (*p).persistent
+        || (*p).suppressed
+        || (*p).changing_state
+        || (*p).sizing
+        || !pointer_moved_on(p)
+    {
         return;
     }
     if (*p).expanded || hot == (*p).buttons[1] || ((*p).opacity > 0 && at_controls(p)) {
@@ -890,7 +942,7 @@ unsafe fn in_front(owner: HWND) -> bool {
 /// controls are there to be used, not reached past.
 unsafe fn near_top(p: *mut State) -> bool {
     let owner = (*p).owner;
-    if !in_front(owner) {
+    if (*p).persistent || !in_front(owner) {
         return false;
     }
     let mut cursor = POINT::default();
@@ -918,6 +970,9 @@ fn pointer_moved(owner: HWND) {
         let Some(p) = installed_state(owner) else {
             return;
         };
+        if (*p).persistent {
+            return;
+        }
         let strip = (*p).strip;
         let near = near_top(p);
         let on_caption = !caption_part_at_cursor(p).0.is_null();

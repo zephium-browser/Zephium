@@ -232,7 +232,7 @@ impl Shell {
         self.profile_deletion.batch_deadline = None;
         if splits
             .as_ref()
-            .is_some_and(|tree| tree.tabs().len() > MAX_VISIBLE_PANES)
+            .is_some_and(|tree| tree.tabs().len() > zephium_core::split::MAX_SPLIT_PANES)
         {
             crate::diagnostic!("session: discarded oversized split layout");
             splits = None;
@@ -268,11 +268,14 @@ impl Shell {
         splits = splits.filter(|tree| self.pane_in_scope(tree, profile, space));
 
         self.load_profile_avatars();
+        let mode = self.layout_mode();
         let window = self
             .windows
             .create(WindowKind::Main, profile, space, self.pending_size);
         if let Some(win) = self.windows.get_mut(window) {
             win.metrics = self.pending_metrics;
+            win.metrics.bookmarks_bar = self.tab_preferences.bookmarks_bar;
+            win.mode = mode;
         }
         // A new tab or startup list leaves restored tabs in place. A link
         // that launched the browser is its own new tab, and a stand-in left

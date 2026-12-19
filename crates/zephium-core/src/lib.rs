@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod accelerator;
+/// Offline inline completion for the address field.
+pub mod address_completion;
 /// Whether a tab is making sound, and whether the person muted it.
 pub mod audio;
 pub mod blocker;
@@ -8,6 +10,7 @@ pub mod bookmarks;
 pub mod browsing_data;
 pub mod certificates;
 pub mod commands;
+pub mod download_indicator;
 pub mod downloads;
 pub mod export;
 pub mod extension_data;

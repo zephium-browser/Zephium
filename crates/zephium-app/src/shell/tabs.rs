@@ -69,9 +69,21 @@ impl ArchiveAfter {
     }
 }
 
+/// Where the tab strip lives: the default left sidebar, or the optional top
+/// tab bar. Stored under the existing `ui.tab-layout` preference key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum TabLayout {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
 /// The person's choices about how tabs open and close.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TabPreferences {
+    pub(super) tab_layout: TabLayout,
+    /// The optional slim bookmarks strip under the top tab bar.
+    pub(super) bookmarks_bar: bool,
     pub(super) new_position: NewTabPosition,
     /// Where a link handed over by another application opens; none
     /// follows `new_position`.
@@ -98,6 +110,8 @@ pub(super) struct TabPreferences {
 impl Default for TabPreferences {
     fn default() -> Self {
         Self {
+            tab_layout: TabLayout::Vertical,
+            bookmarks_bar: false,
             new_position: NewTabPosition::default(),
             external_position: None,
             external_mini: true,
@@ -123,6 +137,8 @@ impl TabPreferences {
     pub(super) fn load(store: &dyn zephium_core::ports::store::Store) -> Self {
         let mut preferences = Self::default();
         for key in [
+            "ui.tab-layout",
+            "ui.bookmarks-bar",
             "tabs.new-position",
             "tabs.after-close",
             "tabs.switch-to-open",
@@ -144,6 +160,9 @@ impl TabPreferences {
     /// Takes a validated value; anything else leaves the choice as it was.
     pub(super) fn apply(&mut self, key: &str, value: &str) {
         match (key, value) {
+            ("ui.tab-layout", "vertical") => self.tab_layout = TabLayout::Vertical,
+            ("ui.tab-layout", "horizontal") => self.tab_layout = TabLayout::Horizontal,
+            ("ui.bookmarks-bar", value) => self.bookmarks_bar = value == "true",
             ("tabs.new-position", "end") => self.new_position = NewTabPosition::End,
             ("tabs.new-position", "after-current") => {
                 self.new_position = NewTabPosition::AfterCurrent
@@ -829,10 +848,10 @@ impl Shell {
 
     pub(super) fn apply_drop(
         &mut self,
-        target: ItemId,
+        drop: split::Drop,
         dropped: ItemId,
-        edge: Edge,
     ) -> OperationDisposition {
+        let target = drop.tab;
         let Some((profile, space)) = self.windows.focused().map(|win| (win.profile, win.space))
         else {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
@@ -855,37 +874,75 @@ impl Shell {
         if target == dropped {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         }
-        let Some(mut tree) = self.pane_tree() else {
+        let Some(tree) = self.pane_tree() else {
             return operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::LayoutUnavailable,
             );
         };
-        if !self.pane_in_scope(&tree, profile, space) || tree.tabs().len() >= MAX_VISIBLE_PANES {
+        if !self.pane_in_scope(&tree, profile, space) {
             return operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::LayoutUnavailable,
             );
         }
-        if tree.contains(dropped) {
-            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        match drop.kind {
+            split::DropKind::Reject => {
+                self.notify_split_full();
+                operation_result(
+                    OperationOutcome::Rejected,
+                    OperationReason::LayoutUnavailable,
+                )
+            }
+            split::DropKind::Swap { with } => {
+                // Reordering inside the same group keeps the pane count and
+                // the ratios; only the tabs trade places.
+                let Some(swapped) = split::swap_panes(&tree, dropped, with) else {
+                    return operation_result(
+                        OperationOutcome::NoOp,
+                        OperationReason::StateUnchanged,
+                    );
+                };
+                if let Some(win) = self.windows.focused_mut() {
+                    win.splits = Some(swapped);
+                }
+                mutation_result(self.commit(Vec::new()))
+            }
+            split::DropKind::Insert { index } => {
+                if tree.contains(dropped) {
+                    return operation_result(
+                        OperationOutcome::NoOp,
+                        OperationReason::StateUnchanged,
+                    );
+                }
+                if tree.tabs().len() >= split::MAX_SPLIT_PANES {
+                    self.notify_split_full();
+                    return operation_result(
+                        OperationOutcome::Rejected,
+                        OperationReason::LayoutUnavailable,
+                    );
+                }
+                let Some(next) = split::insert_tab(&tree, dropped, index) else {
+                    return operation_result(
+                        OperationOutcome::Rejected,
+                        OperationReason::LayoutUnavailable,
+                    );
+                };
+                let effects = self.items.ensure_view(dropped);
+                let mut native = self.apply(effects);
+                if !self.items.tab(dropped).is_some_and(TabState::has_view) {
+                    // Match `operation_split`: synchronous native refusal must
+                    // leave the previously rendered topology authoritative.
+                    return mutation_result(native);
+                }
+                self.touch(dropped);
+                if let Some(win) = self.windows.focused_mut() {
+                    win.splits = Some(next);
+                }
+                native.merge(self.commit(Vec::new()));
+                mutation_result(native)
+            }
         }
-        let effects = self.items.ensure_view(dropped);
-        let mut native = self.apply(effects);
-        if !self.items.tab(dropped).is_some_and(TabState::has_view) {
-            // Match `operation_split`: synchronous native refusal must leave
-            // the previously rendered topology authoritative.
-            return mutation_result(native);
-        }
-        self.touch(dropped);
-        if !tree.split(target, dropped, edge.axis(), edge.before()) {
-            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
-        }
-        if let Some(win) = self.windows.focused_mut() {
-            win.splits = Some(tree);
-        }
-        native.merge(self.commit(Vec::new()));
-        mutation_result(native)
     }
 
     pub(super) fn adopt_linked_native_tab(

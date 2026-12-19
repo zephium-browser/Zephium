@@ -23,7 +23,7 @@ it("clears an active drag exactly once", async () => {
   drag.end();
   drag.end();
   expect(drag.draggedId()).toBeNull();
-  expect(host.dragOver).toHaveBeenCalledExactlyOnceWith(null, null);
+  expect(host.dragOver).toHaveBeenCalledExactlyOnceWith(null, null, null);
 });
 
 it("handles reset rejection without an unhandled promise", async () => {

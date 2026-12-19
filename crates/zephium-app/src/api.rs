@@ -363,6 +363,14 @@ pub enum Command {
         id: ItemId,
         done: HistoryListCompletion,
     },
+    /// Offline inline address completion for the focused profile. The answer
+    /// is `None` when autocomplete is off, the profile is private (no personal
+    /// candidates), or nothing extends the typed text.
+    AddressComplete {
+        request_id: u32,
+        query: String,
+        done: AddressCompletionCompletion,
+    },
     GoToHistoryEntry {
         id: ItemId,
         offset: i32,
@@ -512,6 +520,10 @@ pub enum Command {
         other: ItemId,
         axis: Axis,
     },
+    /// Splits `other` into the group on its left side.
+    SplitLeft {
+        other: ItemId,
+    },
     Unsplit,
     /// Takes one tab out of the focused split, leaving the rest paired.
     LeaveSplit(ItemId),
@@ -584,6 +596,9 @@ pub enum Command {
         applied: bool,
     },
     DragOver {
+        /// The tab being dragged, when known, so the preview can tell an
+        /// insertion from a pane swap or a rejected fourth tab.
+        dragged: Option<ItemId>,
         point: Option<(f64, f64)>,
     },
     DropTab {
@@ -605,6 +620,8 @@ pub enum Command {
         x: Option<f64>,
         y: Option<f64>,
     },
+    /// Double-click on a divider restores equal pane widths.
+    DividerEqualize,
     Run(String),
     /// Trusted browser-chrome toolbar intent. The Shell derives the active tab
     /// and exact browser-surface generation; callers can only echo one action
@@ -1236,6 +1253,32 @@ impl SourceCompletion {
 impl fmt::Debug for SourceCompletion {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("SourceCompletion")
+    }
+}
+#[derive(Clone)]
+pub struct AddressCompletionCompletion(
+    Completion<Option<zephium_core::address_completion::AddressCompletion>>,
+);
+impl AddressCompletionCompletion {
+    pub fn new(
+        done: impl FnOnce(Option<zephium_core::address_completion::AddressCompletion>) + Send + 'static,
+    ) -> Self {
+        Self(Arc::new(Mutex::new(Some(Box::new(done)))))
+    }
+    pub fn finish(self, completion: Option<zephium_core::address_completion::AddressCompletion>) {
+        let done = self
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(done) = done {
+            done(completion);
+        }
+    }
+}
+impl fmt::Debug for AddressCompletionCompletion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("AddressCompletionCompletion")
     }
 }
 #[derive(Clone)]

@@ -26,17 +26,30 @@ type Options = {
   region?: () => HTMLElement | undefined;
   /** A drop anywhere but back into the list's own order. */
   drop: (drop: Drop) => void;
+  /** Which way the list lays its rows out; vertical by default. */
+  axis?: () => "x" | "y";
 };
+
+/** Whether the pointer is past the midpoint of a row on the given axis. */
+function pastMidpoint(axis: "x" | "y", rect: DOMRect, x: number, y: number): boolean {
+  return axis === "x" ? x > rect.left + rect.width / 2 : y > rect.top + rect.height / 2;
+}
 
 /** The tab a drop goes before: the one under the pointer, or the one after it
  *  when the pointer is past its middle, so the end of a row or a list can be
  *  chosen by dropping on the last tab's far half. */
-function placeBefore(over: Element | null, x: number, y: number, dragged: string): string | null {
+function placeBefore(
+  over: Element | null,
+  x: number,
+  y: number,
+  dragged: string,
+  axis: "x" | "y" = "y",
+): string | null {
   const row = over?.closest<HTMLElement>("[data-zephium-tab-id]");
   if (!row) return null;
   const rect = row.getBoundingClientRect();
-  const sideways = !!over?.closest("[data-essentials-drop]");
-  const after = sideways ? x > rect.left + rect.width / 2 : y > rect.top + rect.height / 2;
+  const sideways = axis === "x" || !!over?.closest("[data-essentials-drop]");
+  const after = pastMidpoint(sideways ? "x" : "y", rect, x, y);
   if (!after && row.dataset.zephiumTabId !== dragged) return row.dataset.zephiumTabId ?? null;
   const rows = [
     ...(row.closest("ul")?.querySelectorAll<HTMLElement>("[data-zephium-tab-id]") ?? []),
@@ -80,6 +93,7 @@ export class RowDrag {
   #native = false;
   #slot = -1;
   #page = false;
+  #axis: "x" | "y" = "y";
 
   constructor(options: Options) {
     this.#options = options;
@@ -178,14 +192,16 @@ export class RowDrag {
       this.#native = false;
       this.#slot = -1;
       this.#page = false;
+      this.#axis = this.#options.axis?.() ?? "y";
       const reorder = this.#options.reorder();
       this.#essential = reorder?.essential ?? false;
       this.#reorder = reorder
         ? Reorder.begin(
             this.#options.list(),
             `tab:${this.#id}`,
-            event.clientY,
+            this.#axis === "x" ? event.clientX : event.clientY,
             this.#options.region?.(),
+            this.#axis,
           )
         : null;
     }
@@ -197,15 +213,15 @@ export class RowDrag {
       this.#frame = 0;
       const { x, y } = this.#pointer;
       const inPlace = this.#reorder?.update(x, y) ?? false;
-      this.#feel(inPlace, x);
+      this.#feel(inPlace, x, y);
       this.ghost = { id: this.#id, x, y };
       tabDrag.hover(x, y);
       if (this.#onPage(x, y)) {
         this.#native = true;
-        tabs.dragOver(x, y);
+        tabs.dragOver(this.#id, x, y);
       } else if (this.#native) {
         this.#native = false;
-        tabs.dragOver(null, null);
+        tabs.dragOver(null, null, null);
       }
     });
   }
@@ -213,7 +229,7 @@ export class RowDrag {
   up(event: PointerEvent) {
     if (event.pointerId !== this.#pointerId) return;
     const over = document.elementFromPoint(event.clientX, event.clientY);
-    const before = placeBefore(over, event.clientX, event.clientY, this.#id);
+    const before = placeBefore(over, event.clientX, event.clientY, this.#id, this.#axis);
     const dragged = this.#dragging;
     const id = this.#id;
     const reorder = this.#reorder;
@@ -287,13 +303,16 @@ export class RowDrag {
   }
 
   /** A tick as the row snaps into a new slot, and a firmer one on reaching the page. */
-  #feel(inPlace: boolean, x: number) {
+  #feel(inPlace: boolean, x: number, y: number) {
     const slot = this.#reorder?.slot ?? -1;
     if (inPlace && slot !== this.#slot) {
       if (this.#slot !== -1) haptic("align");
       this.#slot = slot;
     } else if (!inPlace) this.#slot = -1;
-    const page = !inPlace && this.#bounds !== null && x > this.#bounds.right;
+    const page =
+      !inPlace &&
+      this.#bounds !== null &&
+      (this.#axis === "x" ? y > this.#bounds.bottom : x > this.#bounds.right);
     if (page && !this.#page) haptic("level");
     this.#page = page;
   }
