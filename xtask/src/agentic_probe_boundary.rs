@@ -1939,13 +1939,12 @@ fn validate_engine_windows_agent_context_boundary(
     }
 
     let adapter = compact(adapter);
-    // The owned view is allowed exactly one page-world script: the fixed
-    // print denial guard every tab gets. Requiring the exact call and
-    // removing it before the generic refusal below keeps every other
-    // initialization script rejected.
     let page_print_guard =
         ".with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT,false)";
-    if adapter.matches(page_print_guard).count() != 1 {
+    let guarded_builder = format!(
+        ".with_browser_accelerator_keys(false){page_print_guard}.with_default_context_menus(false)"
+    );
+    if !adapter.contains(&guarded_builder) || adapter.matches(page_print_guard).count() != 1 {
         return Err(
             "production Windows agent-context adapter must install the page print guard exactly once"
                 .to_owned(),
@@ -15096,6 +15095,10 @@ mod tests {
             ),
             format!(
                 "{adapter}\n.with_initialization_script_for_main_only(\"window.print = () => {{}};\", false);"
+            ),
+            adapter.replace(
+                ".with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)",
+                "// .with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)",
             ),
             format!("{adapter}\nsuper::extensions::add();"),
             format!("{adapter}\nwith_browser_extension_startup_gate();"),
