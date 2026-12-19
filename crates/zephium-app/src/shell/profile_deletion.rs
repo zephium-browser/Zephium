@@ -194,14 +194,16 @@ impl Shell {
             return None;
         }
 
-        let window = self.windows.focused();
+        // The durable session names the regular scope even while a private one
+        // is shown; the private window is never restored.
+        let (space, active, splits) = self.persisted_scope();
         let mut filtered = session::snapshot_with_recently_closed(
             &self.profiles,
             &self.spaces,
             &self.items,
-            window.map(|window| window.space),
-            window.and_then(|window| window.active),
-            window.and_then(|window| window.splits.as_ref()),
+            space,
+            active,
+            splits,
             &self.recently_closed,
         );
         if !filtered
