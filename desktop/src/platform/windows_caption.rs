@@ -1,4 +1,5 @@
-//! A native caption revealed by translating page containers without reflow.
+//! A native caption that reveals the buttons alone in the window's corner
+//! or translates the page without reflow for a full-width drag strip.
 //! A cached alpha surface exposes the owner's backdrop material. Native buttons
 //! retain keyboard/accessibility behavior on a separate, nearly transparent
 //! input host.
@@ -73,6 +74,34 @@ pub enum Suppression {
     /// The person made the window itself fullscreen.
     Window = 2,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CaptionMode {
+    Strip,
+    Corner,
+}
+
+impl CaptionMode {
+    // Choose once per reveal. Crossing the controls or reversing a fade
+    // must not move the page under the pointer.
+    fn hover(self, expanded: bool, opacity: u8, at_controls: impl FnOnce() -> bool) -> Self {
+        if expanded || opacity != 0 {
+            self
+        } else if at_controls() {
+            Self::Corner
+        } else {
+            Self::Strip
+        }
+    }
+
+    fn keyboard(self, opacity: u8) -> Self {
+        if opacity == 0 {
+            Self::Strip
+        } else {
+            self
+        }
+    }
+}
+
 struct State {
     // The chrome told when the caption comes and goes.
     window: Option<WebviewWindow>,
@@ -81,6 +110,7 @@ struct State {
     edge: HWND,
     buttons: [HWND; 3],
     expanded: bool,
+    mode: CaptionMode,
     suppressed: bool,
     suppressions: u8,
     reveal_armed: bool,
@@ -201,6 +231,7 @@ pub fn install(window: &WebviewWindow) -> bool {
             edge,
             buttons,
             expanded: false,
+            mode: CaptionMode::Strip,
             suppressed: false,
             suppressions: 0,
             reveal_armed: false,
@@ -299,7 +330,7 @@ pub fn set_suppressed(window: &WebviewWindow, cause: Suppression, suppressed: bo
 }
 
 /// The shell's admitted chrome boundary, in logical coordinates. Internal
-/// pages need only the corner controls; web pages get a band over the page.
+/// pages need only the corner controls; a web page can also reveal a drag strip.
 pub fn set_page_left(window: &WebviewWindow, page_left: Option<f64>) {
     // SAFETY: see `state_of`.
     unsafe {
@@ -429,6 +460,8 @@ unsafe fn render(p: *mut State) -> bool {
     let appearance = paint::Appearance {
         dpi,
         dark: (*p).dark,
+        backing: ((*p).mode == CaptionMode::Corner && (*p).page_left.is_some())
+            .then(|| super::menus::background((*p).dark).0),
         active: foreground == (*p).owner || foreground == (*p).edge,
         maximized: IsZoomed((*p).owner).as_bool(),
         hot: index((*p).hot_button),
@@ -465,6 +498,23 @@ unsafe fn render(p: *mut State) -> bool {
     }
     ok
 }
+/// The left edge of the input region and the logical offset of the page, if it moves.
+fn caption_placement(
+    page_left: Option<f64>,
+    mode: CaptionMode,
+    controls_left: i32,
+    scale: f64,
+    displacement: i32,
+) -> (i32, Option<f64>) {
+    let rightmost = controls_left.max(0);
+    match page_left {
+        Some(left) if mode == CaptionMode::Strip => (
+            ((left * scale).round() as i32).clamp(0, rightmost),
+            Some(f64::from(displacement) / scale),
+        ),
+        _ => (rightmost, None),
+    }
+}
 unsafe fn layout(p: *mut State) {
     if (*p).laying_out {
         return;
@@ -477,11 +527,6 @@ unsafe fn layout(p: *mut State) {
     let button_height = height - padding * 2;
     let mut rect = RECT::default();
     let _ = GetClientRect(owner, &mut rect);
-    let left = (*p)
-        .page_left
-        .map(|left| (left * scale).round() as i32)
-        .unwrap_or(rect.right - controls_width)
-        .clamp(0, (rect.right - controls_width).max(0));
     let mut origin = POINT::default();
     let _ = ClientToScreen(owner, &mut origin);
     // Owned popup z-order follows the owner. Hover may reveal an inactive
@@ -509,14 +554,17 @@ unsafe fn layout(p: *mut State) {
     }
     let progress = f64::from((*p).opacity) / 255.0;
     let displacement = (height as f64 * progress).round() as i32;
+    let (left, page_offset) = caption_placement(
+        (*p).page_left,
+        (*p).mode,
+        rect.right - controls_width,
+        scale,
+        displacement,
+    );
     zephium_engine::set_window_caption_offset(
         owner.0 as isize,
-        if (*p).page_left.is_some() {
-            displacement as f64 / scale
-        } else {
-            0.0
-        },
-        (*p).page_left.is_some() && (*p).opacity > 0 && (*p).opacity < 255,
+        page_offset.unwrap_or_default(),
+        page_offset.is_some() && (*p).opacity > 0 && (*p).opacity < 255,
     );
     let geometry = (origin.x, origin.y, rect.right, left, displacement, dpi);
     if (*p).geometry != Some(geometry) {
@@ -829,6 +877,9 @@ unsafe fn reveal(p: *mut State) {
     if (*p).suppressed || (*p).changing_state || (*p).sizing {
         return;
     }
+    (*p).mode = (*p)
+        .mode
+        .hover((*p).expanded, (*p).opacity, || at_controls(p));
     let _ = KillTimer(Some((*p).strip), HIDE);
     transition(p, true);
 }
@@ -1435,6 +1486,7 @@ unsafe extern "system" fn owner_proc(
     {
         let _ = KillTimer(Some((*p).strip), HIDE);
         // Keyboard focus requires a fully visible native target immediately.
+        (*p).mode = (*p).mode.keyboard((*p).opacity);
         transition_in(p, true, false);
         let first = enabled_buttons(hwnd).iter().position(|enabled| *enabled);
         let _ = SetFocus(Some((*p).buttons[first.unwrap_or(2)]));
@@ -1870,6 +1922,57 @@ mod focus_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use CaptionMode::{Corner, Strip};
+
+    #[test]
+    fn a_reveal_keeps_its_mode_until_the_caption_disappears() {
+        let mode = Strip.hover(false, 0, || true);
+        assert_eq!(mode, Corner);
+        // A second hover before the first frame and a reversal during fade-out.
+        assert_eq!(mode.hover(true, 0, || false), Corner);
+        assert_eq!(mode.hover(false, 90, || false), Corner);
+        let next = mode.hover(false, 0, || false);
+        assert_eq!(next, Strip);
+        assert_eq!(next.hover(true, 255, || true), Strip);
+        assert_eq!(next.hover(false, 1, || true), Strip);
+        assert_eq!(next.hover(false, 0, || true), Corner);
+    }
+
+    #[test]
+    fn alt_f10_opens_the_strip_but_never_moves_visible_buttons() {
+        assert_eq!(Corner.keyboard(0), Strip);
+        assert_eq!(Corner.keyboard(1), Corner);
+        assert_eq!(Corner.keyboard(255), Corner);
+        assert_eq!(Strip.keyboard(255), Strip);
+    }
+
+    #[test]
+    fn corner_reveals_leave_the_page_and_its_input_region_in_place() {
+        for dpi in [96, 120, 144, 192] {
+            let (width, height, _, _) = paint::dimensions(dpi);
+            let scale = f64::from(dpi) / 96.0;
+            let left = 1600 - width;
+            for shown in [0, height / 2, height] {
+                assert_eq!(
+                    caption_placement(Some(240.0), Corner, left, scale, shown),
+                    (left, None)
+                );
+                assert_eq!(
+                    caption_placement(None, Strip, left, scale, shown),
+                    (left, None)
+                );
+                assert_eq!(
+                    caption_placement(Some(240.0), Strip, left, scale, shown),
+                    ((240.0 * scale) as i32, Some(f64::from(shown) / scale))
+                );
+            }
+        }
+        assert_eq!(
+            caption_placement(Some(160.0), Corner, -2, 1.0, 32),
+            (0, None)
+        );
+    }
+
     #[test]
     fn failed_step_post_releases_queue_and_pacer_ownership() {
         let pacer = Pacer {
