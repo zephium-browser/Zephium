@@ -714,6 +714,39 @@ fn profile_deletion_policy_rejects_default_active_private_and_last_profile() {
         .is_none());
 }
 
+#[test]
+fn deleting_a_profile_while_private_is_shown_keeps_the_regular_active_space() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, _engine, _screen, _operations) = setup_with_operation_log(store);
+    shell.handle(Command::Bootstrap);
+    let regular = shell.windows.focused().unwrap().space;
+    let profile = add_inactive_named_profile(&mut shell, 26_200);
+    shell.handle(Command::Run("window.newPrivate".into()));
+    assert!(shell.private_shown());
+
+    let filtered = shell
+        .filtered_session_for_profile_deletion(profile)
+        .expect("the named profile is not the one in front, so it is deletable");
+
+    assert_eq!(filtered.active_space, Some(regular));
+}
+
+#[test]
+fn private_browsing_does_not_make_the_return_profile_deletable() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, _engine, _screen, _operations) = setup_with_operation_log(store);
+    shell.handle(Command::Bootstrap);
+    let profile = add_inactive_named_profile(&mut shell, 26_300);
+    shell.handle(Command::SwitchProfile(profile));
+    assert_eq!(shell.windows.focused().unwrap().profile, profile);
+    shell.handle(Command::Run("window.newPrivate".into()));
+    assert!(shell.private_shown());
+
+    assert!(shell
+        .filtered_session_for_profile_deletion(profile)
+        .is_none());
+}
+
 #[derive(Default)]
 struct DelayedDeletionNotes {
     release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
