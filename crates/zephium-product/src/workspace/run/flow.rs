@@ -133,6 +133,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             if std::mem::take(&mut self.closing) && self.execute(Tool::Finish {}).await.is_ok() {
                 return Ok(());
             }
+            // Nothing came back of the searches: there is nothing to answer
+            // from, and asking again at once would not change it.
+            if self.host.reads_results() && self.searches() > 0 && self.state.sources.is_empty() {
+                return Err(Error::Unavailable);
+            }
             self.budget()?;
             // Three turns in a row that changed nothing: what was already
             // checked and published stands as the answer.
@@ -355,6 +360,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 && let Ok(Ok(found)) =
                     tokio::time::timeout(Duration::from_secs(10), host.read_result(key, from, url))
                         .await
+                // A page that shows its words only when it runs is read live.
+                && found.passages.iter().map(|p| p.text.len()).sum::<usize>() >= PAGE_LEAST
             {
                 return Landed::Page(s, Box::new(item), found);
             }
@@ -392,15 +399,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let CardKind::Page(id) = item.kind else {
                     return Err(Error::Invalid);
                 };
-                let View::Page { url, .. } = self
-                    .product
-                    .read(self.key().scope(), Query::Page(id))
-                    .await?
+                // A page the person closed meanwhile is not read after all.
+                let scope = self.key().scope();
+                let Ok(View::Page { url, .. }) = self.product.read(scope, Query::Page(id)).await
                 else {
-                    return Err(Error::Missing);
+                    return Ok(());
                 };
                 // The card as it is now is what the source names.
-                let item = card(&self.product, self.key().scope(), s.card).await?;
+                let Ok(item) = card(&self.product, scope, s.card).await else {
+                    return Ok(());
+                };
                 self.log(Activity::Read(
                     item.id,
                     self.state.sources.len() as Citation + 1,
@@ -419,7 +427,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Landed::Result(search, url, found) => {
                 self.state.fetches.retain(|(_, u)| *u != url);
                 self.work.urls.remove(&url);
-                let item = card(&self.product, self.key().scope(), search).await?;
+                let Ok(item) = card(&self.product, self.key().scope(), search).await else {
+                    return Ok(());
+                };
                 let kept = match found {
                     Ok(found) => self.keep(item, url.clone(), found),
                     Err(e) => Err(e),
