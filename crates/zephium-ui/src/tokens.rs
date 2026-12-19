@@ -455,6 +455,8 @@ numbers! {
         reading: Step,
         title: Step,
         heading: Step,
+        display: Step,
+        lead: Step,
         family: &'static str,
     }
     space: Spaces {
@@ -520,6 +522,8 @@ numbers! {
         window_button: Pixels,
         window_buttons: Pixels,
         rim: Pixels,
+        app: Pixels,
+        app_icon: Pixels,
         place: Pixels,
         ask: Pixels,
         field_closed: Pixels,
@@ -560,6 +564,7 @@ numbers! {
         words_come: f32,
         rows_from: f32,
         rows_by: f32,
+        letter: Duration,
         ink_comes: f32,
     }
     glint: Lights {

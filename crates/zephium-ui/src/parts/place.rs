@@ -281,6 +281,7 @@ pub struct PlaceRow {
     editor: Option<AnyElement>,
     /// Where it belongs, before its time.
     home: Option<SharedString>,
+    before_end: Option<AnyElement>,
     signs: Vec<Sign>,
     end: Option<(SharedString, Tone)>,
     actions: Vec<AnyElement>,
@@ -303,6 +304,7 @@ impl PlaceRow {
             detail: None,
             editor: None,
             home: None,
+            before_end: None,
             signs: Vec::new(),
             end: None,
             actions: Vec::new(),
@@ -333,6 +335,11 @@ impl PlaceRow {
     }
     pub fn home(mut self, home: impl Into<SharedString>) -> Self {
         self.home = Some(home.into());
+        self
+    }
+    /// A button about its time, which stays there.
+    pub fn before_end(mut self, el: impl IntoElement) -> Self {
+        self.before_end = Some(el.into_any_element());
         self
     }
     pub fn sign(mut self, sign: Sign) -> Self {
@@ -489,6 +496,7 @@ impl RenderOnce for PlaceRow {
                     .size(size::icon_s())
                     .color(look.ink.tertiary)
             }))
+            .children(self.before_end.map(|el| apart(div().flex_none()).child(el)))
             .when_some(self.end, |el, (end, tone)| {
                 let ink = match tone {
                     Tone::Plain => look.ink.tertiary,
