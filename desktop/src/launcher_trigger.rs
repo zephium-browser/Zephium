@@ -4,6 +4,7 @@
 //! belongs to the person, and the settings page reports whether it holds.
 use std::str::FromStr;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -78,6 +79,9 @@ struct State {
     registered: Option<Shortcut>,
     recording: bool,
     double_tap: DoubleTap,
+    /// Identifies the pending retry, so a change to the shortcut or a
+    /// recording session retires it instead of letting it take one back.
+    retry: u64,
 }
 
 /// Checks a recorded accelerator before anything is unregistered, so a bad
@@ -182,22 +186,99 @@ fn system(mods: Modifiers, key: Code) -> bool {
     }
 }
 
-fn register(app: &AppHandle, shortcut: &Shortcut) -> bool {
-    let registered = app
-        .global_shortcut()
+fn register(app: &AppHandle, shortcut: &Shortcut) -> Result<(), String> {
+    app.global_shortcut()
         .on_shortcut(*shortcut, |app, _shortcut, event| {
             if event.state() == ShortcutState::Pressed {
                 let _ = crate::execute_command(app, "launcher.toggle");
             }
-        });
-    if let Err(error) = &registered {
-        crate::write_diagnostic(format_args!("launcher: shortcut unavailable: {error}"));
-    }
-    registered.is_ok()
+        })
+        .map_err(|error| error.to_string())
 }
 
 fn unregister(app: &AppHandle, shortcut: &Shortcut) {
     let _ = app.global_shortcut().unregister(*shortcut);
+}
+
+/// A global shortcut is one system-wide resource. A second Zephium instance,
+/// started from another data directory, can hold it first, so keep trying
+/// while this instance runs and take it back once that one exits.
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+
+fn schedule_retry(app: &AppHandle) {
+    let Some(trigger) = app.try_state::<Trigger>() else {
+        return;
+    };
+    let generation = {
+        let mut state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.registered.is_some()
+            || state.recording
+            || Shortcut::from_str(&state.shortcut).is_err()
+        {
+            return;
+        }
+        state.retry = state.retry.wrapping_add(1);
+        state.retry
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut delay = RETRY_FIRST;
+        loop {
+            tokio::time::sleep(delay).await;
+            let retry_app = app.clone();
+            if app
+                .run_on_main_thread(move || reconcile(&retry_app, generation))
+                .is_err()
+            {
+                return;
+            }
+            let Some(trigger) = app.try_state::<Trigger>() else {
+                return;
+            };
+            let waiting = {
+                let state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
+                state.retry == generation
+                    && state.registered.is_none()
+                    && !state.recording
+                    && Shortcut::from_str(&state.shortcut).is_ok()
+            };
+            if !waiting {
+                return;
+            }
+            delay = (delay * 2).min(RETRY_MAX);
+        }
+    });
+}
+
+/// Runs on the main thread, so a shortcut the person just changed or released
+/// for recording is never taken back by an older retry.
+fn reconcile(app: &AppHandle, generation: u64) {
+    let Some(trigger) = app.try_state::<Trigger>() else {
+        return;
+    };
+    let shortcut = {
+        let state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.retry != generation || state.registered.is_some() || state.recording {
+            return;
+        }
+        Shortcut::from_str(&state.shortcut).ok()
+    };
+    let Some(shortcut) = shortcut else { return };
+    if register(app, &shortcut).is_err() {
+        return;
+    }
+    let mut state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
+    if state.retry == generation && state.registered.is_none() && !state.recording {
+        state.registered = Some(shortcut);
+        drop(state);
+        crate::write_diagnostic(format_args!("launcher: shortcut reclaimed"));
+    } else if state.registered.map(|registered| registered.id()) != Some(shortcut.id()) {
+        // A newer choice settled while this registration ran; it does not
+        // belong to the person anymore.
+        drop(state);
+        unregister(app, &shortcut);
+    }
 }
 
 fn setting(key: &str) -> Option<String> {
@@ -222,7 +303,13 @@ pub fn install(app: &AppHandle, keymap_override: Option<String>) {
     let parsed = Shortcut::from_str(&shortcut)
         .ok()
         .or_else(|| Shortcut::from_str(DEFAULT).ok());
-    let registered = parsed.filter(|parsed| register(app, parsed));
+    let registered = parsed.filter(|parsed| {
+        let registered = register(app, parsed);
+        if let Err(error) = &registered {
+            crate::write_diagnostic(format_args!("launcher: shortcut unavailable: {error}"));
+        }
+        registered.is_ok()
+    });
     let double_tap = match setting(DOUBLE_TAP_KEY).as_deref() {
         Some("command") => DoubleTap::Command,
         Some("option") => DoubleTap::Option,
@@ -234,6 +321,7 @@ pub fn install(app: &AppHandle, keymap_override: Option<String>) {
         state.registered = registered;
         state.double_tap = double_tap;
     }
+    schedule_retry(app);
     #[cfg(target_os = "macos")]
     double_tap::apply(app, double_tap);
 }
@@ -289,19 +377,21 @@ pub fn set_shortcut(app: &AppHandle, accelerator: &str) -> TriggerChange {
     let previous = {
         let mut state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
         state.recording = false;
+        state.retry = state.retry.wrapping_add(1);
         state.registered.take()
     };
     if let Some(previous) = &previous {
         unregister(app, previous);
     }
-    if !register(app, &shortcut) {
+    if register(app, &shortcut).is_err() {
         // Put back what worked rather than leave the launcher unreachable.
-        let restored = previous.filter(|previous| register(app, previous));
+        let restored = previous.filter(|previous| register(app, previous).is_ok());
         trigger
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .registered = restored;
+        schedule_retry(app);
         return rejected(Rejection::Unavailable);
     }
     {
@@ -326,6 +416,7 @@ pub fn recording(app: &AppHandle, active: bool) {
         return;
     }
     state.recording = active;
+    state.retry = state.retry.wrapping_add(1);
     let current = state.registered.take();
     let shortcut = state.shortcut.clone();
     drop(state);
@@ -342,12 +433,13 @@ pub fn recording(app: &AppHandle, active: bool) {
     }
     let restored = Shortcut::from_str(&shortcut)
         .ok()
-        .filter(|shortcut| register(app, shortcut));
+        .filter(|shortcut| register(app, shortcut).is_ok());
     trigger
         .0
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .registered = restored;
+    schedule_retry(app);
 }
 
 pub fn set_double_tap(app: &AppHandle, mode: DoubleTap) -> LauncherTrigger {
