@@ -398,7 +398,7 @@ impl Shell {
         let mut recent: Vec<_> = active
             .iter()
             .filter(|w| Some(w.id) != self.workspace())
-            .filter(|w| w.day.is_some() || side::chosen(&w.name).is_some())
+            .filter(|w| w.day.is_some() || side::chosen(w.title()).is_some())
             .collect();
         recent.sort_by_key(|w| std::cmp::Reverse(w.changed));
         rows.extend(recent.into_iter().take(FOUND).map(workspace_row));

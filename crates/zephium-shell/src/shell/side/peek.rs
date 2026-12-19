@@ -30,8 +30,6 @@ pub(in crate::shell) struct PeekCard {
 pub(in crate::shell) struct Peek {
     pub name: SharedString,
     pub cards: Vec<PeekCard>,
-    /// Whether what is in it has been read yet.
-    known: bool,
 }
 
 impl Shell {
@@ -40,7 +38,6 @@ impl Shell {
         let board = self.board.borrow();
         // Asked for the first time, it is still on its way.
         let shown = self.preview(w);
-        let known = self.store.previews.contains_key(&w);
         let mut active = self.store.state.places.active.iter();
         let name = active
             .find(|row| row.id == w)
@@ -68,7 +65,7 @@ impl Shell {
                     .collect()
             })
             .unwrap_or_default();
-        Peek { name, cards, known }
+        Peek { name, cards }
     }
 }
 
@@ -76,22 +73,13 @@ impl Shell {
 const PICTURE: f32 = 0.58;
 
 impl Peek {
-    fn count(&self) -> SharedString {
-        match self.cards.len() {
-            0 if !self.known => SharedString::default(),
-            0 => "Empty".into(),
-            1 => "1 card".into(),
-            n => format!("{n} cards").into(),
-        }
-    }
-
     /// The height of [`Self::tile`] this wide, on a canvas at its own size.
     pub(in crate::shell) fn height(width: Pixels) -> Pixels {
         ((width - frame() * 2.) * PICTURE).round() + size::control_m() + frame() * 2.
     }
 
     /// The workspace as a piece `width` wide: everything in it where it lies,
-    /// its name, and at the end how much is in it or what `about` says.
+    /// its name and the optional description.
     pub(in crate::shell) fn tile(
         &self,
         width: Pixels,
@@ -135,7 +123,7 @@ impl Peek {
                     .one_line()
                     .step(near.step(text::small()))
                     .text_color(look.ink.tertiary)
-                    .child(about.unwrap_or_else(|| self.count())),
+                    .child(about.unwrap_or_default()),
             );
         let tile = piece_at(hold, near, look)
             .w(near.of(width))

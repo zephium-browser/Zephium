@@ -101,7 +101,7 @@ impl Shell {
         self.project_places(cx);
         self.project_pieces(cx);
         self.restore_agent(window, cx);
-        self.restore_map(cx);
+        self.restore_map(window, cx);
         self.project_workflow(window, cx);
         if let Some(id) = self.connected.open_task
             && {

@@ -291,6 +291,20 @@ impl Document {
     pub fn request(&self) -> &str {
         &self.request
     }
+    /// Text as read, with the current case, amounts and units.
+    pub fn paragraphs(&self) -> impl Iterator<Item = String> + '_ {
+        self.answer.blocks().iter().filter_map(|block| {
+            if !matches!(block.part, Part::Text { .. }) {
+                return None;
+            }
+            answer::plain(
+                &block.part,
+                self.outputs.get(&block.id)?,
+                self.answer.language(),
+            )
+        })
+    }
+
     /// Local preview for a moving control, including during a model turn.
     /// Only Run::adjust commits the final value.
     pub fn recalculate(&mut self, id: u16, value: i64) -> Result<Vec<Event>> {
@@ -857,17 +871,40 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     async fn status(&mut self, state: TaskState) -> Result<()> {
         let result = (state == TaskState::Done).then(|| {
             let blocks = self.answer().blocks();
-            let heading = blocks.iter().find_map(|block| match &block.part {
-                Part::Text { title, .. }
-                | Part::Plan { title, .. }
-                | Part::Table { title, .. }
-                | Part::Chart { title, .. }
-                | Part::Diagram { title, .. }
-                    if !title.trim().is_empty() =>
-                {
-                    Some(title.as_str())
-                }
-                _ => None,
+            let outputs = self.outputs().ok();
+            let mut first = None;
+            let heading = blocks.iter().find_map(|block| {
+                let title = match &block.part {
+                    Part::Text { .. } => {
+                        let text = answer::plain(
+                            &block.part,
+                            outputs.as_ref()?.get(&block.id)?,
+                            self.answer().language(),
+                        )?;
+                        if let Some((title, _)) = text.split_once('\n') {
+                            title.to_owned()
+                        } else {
+                            first.get_or_insert(text);
+                            return None;
+                        }
+                    }
+                    Part::Plan { title, .. }
+                    | Part::Table { title, .. }
+                    | Part::Chart { title, .. }
+                    | Part::Diagram { title, .. } => title.clone(),
+                    Part::Image { alt: name, .. }
+                    | Part::Product { name, .. }
+                    | Part::Stay { name, .. }
+                    | Part::Place { name, .. }
+                    | Part::Flight { carrier: name, .. }
+                    | Part::DayPlan { date: name, .. }
+                    | Part::MessageDraft { body: name, .. } => {
+                        first.get_or_insert_with(|| name.clone());
+                        return None;
+                    }
+                    _ => return None,
+                };
+                (!title.trim().is_empty()).then_some(title)
             });
             let picture = blocks.iter().find_map(|block| {
                 let Part::Image { source, .. } = block.part else {
@@ -879,28 +916,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 Some(id)
             });
             let computed = blocks.first().and_then(|b| match b.part {
-                Part::Time { .. } | Part::Conversion { .. } => {
-                    let outputs = self.outputs().ok()?;
-                    answer::plain(&b.part, outputs.get(&b.id)?, self.answer().language())
-                }
+                Part::Time { .. } | Part::Conversion { .. } => answer::plain(
+                    &b.part,
+                    outputs.as_ref()?.get(&b.id)?,
+                    self.answer().language(),
+                ),
                 _ => None,
             });
             let line = heading
-                .or(computed.as_deref())
-                .or_else(|| {
-                    blocks.iter().find_map(|block| match &block.part {
-                        Part::Text { text, .. } => Some(text.as_str()),
-                        Part::Image { alt, .. } => Some(alt.as_str()),
-                        Part::Product { name, .. }
-                        | Part::Stay { name, .. }
-                        | Part::Place { name, .. } => Some(name.as_str()),
-                        Part::Flight { carrier, .. } => Some(carrier.as_str()),
-                        Part::DayPlan { date, .. } => Some(date.as_str()),
-                        Part::MessageDraft { body, .. } => Some(body.as_str()),
-                        _ => None,
-                    })
-                })
-                .unwrap_or(&self.state.request.words);
+                .or(computed)
+                .or(first)
+                .unwrap_or_else(|| self.state.request.words.clone());
             ResultBoard {
                 summary: line.chars().take(240).collect(),
                 picture,

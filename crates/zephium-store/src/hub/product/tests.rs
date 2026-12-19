@@ -1116,6 +1116,31 @@ fn external_pages_need_an_explicit_current_visit_to_use_sign_ins() {
 }
 
 #[test]
+fn a_save_waits_while_someone_else_writes() {
+    let (dir, mut store, s) = setup();
+    let View::Snapshot(snap) = store.read(s, day(), Query::Snapshot).unwrap() else {
+        panic!()
+    };
+    let path = dir.path().join(format!("product-{}.sqlite", s.profile));
+    let (held, ready) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        held.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        db.execute_batch("ROLLBACK").unwrap();
+    });
+    ready.recv().unwrap();
+    let note = CanvasEdit::Note {
+        note: None,
+        text: "kept".into(),
+    };
+    let saved = store.edit(s, snap.revision, day(), 2, note);
+    other.join().unwrap();
+    assert!(saved.is_ok(), "{:?}", saved.err());
+}
+
+#[test]
 fn malformed_detail_rolls_back_the_canvas_change() {
     let (_dir, mut store, s) = setup();
     let before = store.read(s, day(), Query::Snapshot).unwrap();

@@ -753,23 +753,24 @@ impl Shell {
         }
     }
 
-    /// An app opens its page in this workspace, once.
+    /// An app owns its page across workspaces.
     pub(super) fn open_app(
         &mut self,
         app: ResourceId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let existing = self
-            .cards()
-            .iter()
-            .find(|c| c.origin == Origin::App(app))
-            .map(|c| c.id);
-        if let Some(id) = existing {
-            self.open_card(id, window, cx);
-        } else if let Some(app) = self.store.state.places.apps.iter().find(|a| a.id == app) {
-            self.open_page(app.url.clone(), Origin::App(app.id));
-        }
+        self.field.close(window, cx);
+        self.then(
+            crate::model::Ask::App(zephium_core::product::AppAction::Show(app)),
+            |this, d, w, cx| {
+                if let Some(id) = d.and_then(|d| d.card)
+                    && this.store.state.canvas.front() == Some(id)
+                {
+                    this.show_page(id, w, cx);
+                }
+            },
+        );
     }
 
     /// Escape in the field: first the suggestions go, the words and the focus

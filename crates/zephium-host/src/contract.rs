@@ -72,6 +72,7 @@ pub struct Places {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceRow {
+    pub hint: Option<Arc<str>>,
     pub id: WorkspaceId,
     pub space: SpaceId,
     pub name: String,
@@ -84,6 +85,7 @@ impl From<&Workspace> for WorkspaceRow {
             id: w.id,
             space: w.space,
             name: w.name.clone(),
+            hint: w.hint.clone(),
             day: w.day,
             changed: w.changed,
         }
@@ -197,6 +199,7 @@ pub enum Ask {
     KeepAnswer(CardId, bool),
     /// Issued cards whose full content the window currently needs.
     Visible(Vec<CardId>),
+    DropText(String, Bounds),
     Note {
         note: Option<ResourceId>,
         text: ropey::Rope,
@@ -387,6 +390,11 @@ impl Window {
         }
     }
 
+    pub fn follow_search(&self, id: ResourceId) -> Option<crate::cards::SearchTicket> {
+        let ticket = self.searches.upgrade()?.ticket(id)?;
+        let here = ticket.borrow().scope == self.issued.canvas.scope;
+        here.then_some(ticket)
+    }
     pub fn stop_search(&self, id: ResourceId) -> bool {
         let issued = self
             .feeds
@@ -410,6 +418,7 @@ impl Window {
     pub fn latest(&self) -> Arc<Frame> {
         self.queue.frame(&self.feeds)
     }
+
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.queue.changed.subscribe()
     }
@@ -439,6 +448,8 @@ impl Window {
                     | Ask::Draft(..)
                     | Ask::Download(_)
                     | Ask::Note { .. }
+                    | Ask::DropText(..)
+                    | Ask::ReorderRow { .. }
                     | Ask::Place(_)
                     | Ask::Remove(_)
                     | Ask::Undo
@@ -450,8 +461,7 @@ impl Window {
         let mut scope = frame.canvas.scope;
         if matches!(
             ask,
-            Ask::Reorder { .. }
-                | Ask::RemoveWorkspace(_)
+            Ask::RemoveWorkspace(_)
                 | Ask::RestoreWorkspace(_)
                 | Ask::Edit(Intent::CreateWorkspace(_))
         ) {

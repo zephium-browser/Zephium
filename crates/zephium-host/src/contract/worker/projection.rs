@@ -82,7 +82,7 @@ impl Worker {
             spaces: snap.spaces,
             apps: snap.apps,
             sidebar_scroll: snap.home.sidebar_scroll,
-            active: snap.active.iter().map(WorkspaceRow::from).collect(),
+            active: rows(&snap.active, scope.workspace),
             removed_workspace: snap.removed_workspace,
         };
         let mut canvas = CanvasView {
@@ -500,7 +500,8 @@ impl Worker {
                         }
                         attention |= state.canvas.workspace.name != ws.name;
                         if let Some(i) = state.places.active.iter().position(|w| w.id == id)
-                            && state.places.active[i].name != ws.name
+                            && (state.places.active[i].name != ws.name
+                                || state.places.active[i].hint != ws.hint)
                         {
                             let places = Arc::make_mut(&mut state.places);
                             places.active[i] = WorkspaceRow::from(&ws);
@@ -558,7 +559,7 @@ impl Worker {
             revision: state.places.revision,
             space: self.sidebar,
             spaces: snap.spaces,
-            active: snap.active.iter().map(WorkspaceRow::from).collect(),
+            active: rows(&snap.active, state.canvas.scope.workspace),
             removed_workspace: snap.removed_workspace,
             apps: snap.apps,
             sidebar_scroll: snap.home.sidebar_scroll,
@@ -616,6 +617,18 @@ impl CanvasView {
         }
         self.app_views = Arc::new(views);
     }
+}
+
+// An abandoned blank has no row. Keep its identity for a window still
+// using it, delayed writes, undo and the next request for an empty workspace.
+fn rows(active: &[Workspace], current: Option<WorkspaceId>) -> Vec<WorkspaceRow> {
+    active
+        .iter()
+        .filter(|w| {
+            Some(w.id) == current || w.day.is_some() || !w.name.is_empty() || w.hint.is_some()
+        })
+        .map(WorkspaceRow::from)
+        .collect()
 }
 
 impl Worker {

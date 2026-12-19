@@ -194,7 +194,7 @@ impl<H: Capture> Check<'_, H> {
         })?;
         self.wait("five groups", |s| {
             let c = &s.store.state.canvas;
-            c.outline()
+            c.canvas_groups()
                 .iter()
                 .filter(|(_, cards)| cards.len() > 1)
                 .count()
@@ -217,41 +217,39 @@ impl<H: Capture> Check<'_, H> {
         self.pause(400).await;
 
         // More than one space, with the switcher open.
-        let first = self.update(|s, _, _| s.store.state.places.space)?;
-        self.update(|s, w, cx| s.create_space(w, cx))?;
-        ensure!(
-            self.wait("second space", |s| s.store.state.places.spaces.len() >= 2)
-                .await?
-        );
-        self.update(|s, w, cx| {
-            if let Some(space) = s
-                .store
-                .state
-                .places
-                .spaces
-                .iter()
-                .find(|x| x.id != first)
-                .cloned()
-            {
-                s.enqueue(m::Ask::Edit(Intent::SaveSpace(
-                    zephium_core::product::Space {
-                        name: "Making videos".into(),
-                        ..space
-                    },
-                )));
-            }
-            s.side.renaming = None;
-            s.escape(w, cx);
+        let (first, count) = self.update(|s, _, _| {
+            (
+                s.store.state.places.space,
+                s.store.state.places.spaces.len(),
+            )
         })?;
-        self.wait("space named", |s| {
-            s.store
-                .state
-                .places
-                .spaces
-                .iter()
-                .any(|x| x.name == "Making videos")
-        })
-        .await?;
+        self.update(Shell::create_space)?;
+        ensure!(self.wait("second space", |s| {
+            let places = &s.store.state.places;
+            places.spaces.len() == count + 1
+                && places.space != first
+                && matches!(&s.side.renaming, Some((side::Renaming::Space(id), ..)) if *id == places.space)
+        }).await?);
+        let created = self.update(|s, w, cx| {
+            if let Some((_, input, _)) = &s.side.renaming {
+                input.update(cx, |input, cx| {
+                    input.replace_all("Making videos".to_owned(), w, cx)
+                });
+            }
+            s.commit_rename(cx);
+            s.store.state.places.space
+        })?;
+        ensure!(
+            self.wait("space named", |s| {
+                s.store
+                    .state
+                    .places
+                    .spaces
+                    .iter()
+                    .any(|x| x.id == created && x.name == "Making videos")
+            })
+            .await?
+        );
         self.click(point(px(40.), px(119.)))?;
         self.picture("24-spaces", None).await?;
         self.update(|s, w, cx| {

@@ -50,7 +50,7 @@ use zephium_ui::tokens::{motion, size, text};
 
 use crate::media;
 use crate::model::{
-    self as m, Bounds, CanvasBounds, CardId, CardKind, Intent, Open, Origin, Outline, Product,
+    self as m, Bounds, CanvasBounds, CanvasGroups, CardId, CardKind, Intent, Open, Origin, Product,
     WorkspaceId,
 };
 use crate::motion::Spring;
@@ -116,6 +116,17 @@ pub mod actions {
             Profiles,
         ]
     );
+
+    #[derive(Clone, Debug, PartialEq, gpui::Action)]
+    #[action(namespace = shell, no_json)]
+    pub struct Home(pub HomeKey);
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum HomeKey {
+        App(usize),
+        LastApp,
+        Space(usize),
+        Step(isize),
+    }
 
     /// The window of one profile.
     #[derive(Clone, Debug, PartialEq, gpui::Action)]
@@ -337,6 +348,8 @@ pub struct Shell {
     captures: HashMap<CardId, Task<()>>,
     decoding: HashMap<CardId, Task<()>>,
     visible: Vec<CardId>,
+    details_at_rest: Option<gpui::Subscription>,
+    details: Vec<CardId>,
     focus_note: Option<CardId>,
     /// The workspace the person just came from.
     left: Option<WorkspaceId>,
@@ -583,6 +596,8 @@ impl Shell {
             captures: Default::default(),
             decoding: Default::default(),
             visible: Vec::new(),
+            details_at_rest: None,
+            details: Vec::new(),
             focus_note: None,
             left: None,
             updates: None,
@@ -903,7 +918,7 @@ impl Shell {
     /// Each group of more than one card: where it begins and what it is called.
     fn shapes(&self) -> Vec<Shape> {
         let board = self.board.borrow();
-        let groups = self.store.state.canvas.outline().into_iter();
+        let groups = self.store.state.canvas.canvas_groups().into_iter();
         groups
             .filter(|(_, cards)| cards.len() > 1 && !cards.iter().any(|c| self.is_run_card(c)))
             .filter_map(|(group, cards)| {
@@ -948,16 +963,25 @@ impl Shell {
 
     // Workspaces --------------------------------------------------------------
 
-    fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    // A space changes as one frame. Keep the current surface until its
+    // replacement has arrived, so the canvas underneath never flashes.
+    fn leave_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
+        self.save_scroll();
         self.pages.borrow_mut().save_positions();
         if let Some(id) = self.place.card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
+        self.save_camera(cx);
+        self.left = None;
+    }
+
+    fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_space(window, cx);
         self.place = Place::Canvas;
         self.drop_sides();
         self.board.borrow_mut().open = None;
         self.top.set(0., true);
-        self.save_camera(cx);
         self.left = self.workspace();
     }
 
@@ -976,11 +1000,11 @@ impl Shell {
         self.focus_canvas(window, cx);
     }
 
-    /// A new workspace, unnamed until the person names it or its first card does.
+    /// A new workspace, unnamed until the person names it or the host names it.
     fn create_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // One that was never used is as good as a new one.
-        if let Some(unused) = self.unused_workspace() {
-            self.switch_workspace(unused, window, cx);
+        let ws = &self.store.state.canvas.workspace;
+        if ws.day.is_none() && ws.name.is_empty() && ws.hint.is_none() {
+            self.switch_workspace(ws.id, window, cx);
             return;
         }
         let name = String::new();
@@ -991,12 +1015,12 @@ impl Shell {
         if space == self.store.state.places.space {
             return;
         }
-        self.leave_workspace(window, cx);
+        self.leave_space(window, cx);
         self.then(m::Ask::Today(space), Self::switched);
     }
     fn create_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = format!("Space {}", self.store.state.places.spaces.len() + 1);
-        self.leave_workspace(window, cx);
+        self.leave_space(window, cx);
         self.then(m::Ask::NewSpace(name), |this, done, w, cx| {
             if done
                 .as_ref()
@@ -1049,13 +1073,58 @@ impl Shell {
         self.enter_card(id, window, cx);
     }
 
+    // The canvas keeps its camera. An app has no rectangle to travel to.
+    fn show_page(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .card(id)
+            .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
+        {
+            return self.enter_card(id, window, cx);
+        }
+        if let Some(old) = self.place.card().filter(|old| *old != id) {
+            self.pages.borrow_mut().blur(old, &self.focus, window, cx);
+        }
+        self.drop_sides();
+        self.show_panel(None, cx);
+        self.field.close(window, cx);
+        self.focus_note = None;
+        self.touch(id);
+        self.leave_map(cx);
+        self.save_camera(cx);
+        self.canvas
+            .update(cx, |c, cx| c.enter_now(canvas_id(id), cx));
+        self.place = Place::Opening(id);
+        self.top.set(1., true);
+        {
+            let mut pages = self.pages.borrow_mut();
+            pages.claim(id);
+            pages.focus_on_arrival(id, window, cx);
+            if window.is_visible()
+                && let Some((_, at)) = self.opening_page(window)
+            {
+                pages.open_early(&self.store.link, id, at, window, cx);
+            }
+        }
+        self.arrived(Some(id), window, cx);
+    }
+
     fn enter_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.state.canvas.app(id).is_some() {
+            return self.show_page(id, window, cx);
+        }
+
         let Some(card) = self.card(id).cloned() else {
             return;
         };
         self.focus_note = None;
         self.save_camera(cx);
         self.touch(id);
+        if matches!(
+            card.kind,
+            CardKind::Note(_) | CardKind::File(_) | CardKind::Search(_)
+        ) {
+            self.leave_card(true, window, cx);
+        }
         if self.enter_side(id, window, cx) {
             return;
         }
@@ -1120,10 +1189,14 @@ impl Shell {
     }
 
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_card(false, window, cx);
+    }
+
+    fn leave_card(&mut self, immediately: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.place.card() else {
             return;
         };
-        if matches!(self.place, Place::Closing(_)) {
+        if !immediately && matches!(self.place, Place::Closing(_)) {
             return;
         }
         self.field.close(window, cx);
@@ -1131,6 +1204,13 @@ impl Shell {
         if let Some(beside) = self.front.beside.take() {
             let mut pages = self.pages.borrow_mut();
             pages.blur(beside.card, &self.focus, window, cx);
+        }
+        if immediately || self.store.state.canvas.app(id).is_some() {
+            self.canvas
+                .update(cx, |c, cx| c.set_camera(c.home().unwrap_or(c.camera()), cx));
+            self.top.set(0., true);
+            self.arrived(None, window, cx);
+            return;
         }
         self.top.set(0., self.reduce());
         self.place = Place::Closing(id);
@@ -1140,7 +1220,13 @@ impl Shell {
             self.pages.borrow_mut().capture(id);
         }
         self.carry(id, cx);
-        self.land(id, cx);
+        // The canvas stands where it was left, unless the page would be lost
+        // from sight there, as one opened by its address can be.
+        if self.in_sight_at_home(id, cx) {
+            self.canvas.update(cx, |c, cx| c.back(cx));
+        } else {
+            self.land(id, cx);
+        }
         cx.notify();
     }
 
@@ -1162,7 +1248,9 @@ impl Shell {
                         pages.focus(id, window, cx);
                     }
                 }
-                self.submit(Intent::SetOpen(id, true), window, cx);
+                if self.store.state.canvas.front() != Some(id) {
+                    self.submit(Intent::SetOpen(id, true), window, cx);
+                }
                 self.picture_soon(id, Duration::from_millis(1200), cx);
             }
             None => {
@@ -1286,7 +1374,12 @@ impl Shell {
                 }
             }
             CanvasIntent::Arrived { entered } => {
-                self.arrived(entered.map(CardId::from), window, cx)
+                let id = entered.map(CardId::from);
+                if matches!((self.place, id), (Place::Opening(a), Some(b)) if a == b)
+                    || (id.is_none() && matches!(self.place, Place::Closing(_) | Place::Canvas))
+                {
+                    self.arrived(id, window, cx);
+                }
             }
         }
     }
@@ -1335,7 +1428,7 @@ impl Shell {
                     return;
                 }
                 let mut b = self.board.borrow_mut();
-                let site = b.faces.get(&id).and_then(|f| f.site.clone());
+                let site = media::site(&url);
                 b.media
                     .set_icon(id, site, std::sync::Arc::new(media::render(icon)), cx);
             }
@@ -1512,8 +1605,10 @@ impl Shell {
     /// How much is still seen of what lies on the canvas beside its cards
     /// while one of them opens over it.
     fn beside_card(&self, cx: &Context<Self>) -> f32 {
-        if self.place == Place::Canvas {
-            return 1.;
+        match self.place {
+            Place::Canvas => return 1.,
+            Place::Open(_) => return 0.,
+            Place::Opening(_) | Place::Closing(_) => {}
         }
         (1. - self.canvas.read(cx).opening() / motion::beside_gone()).clamp(0., 1.)
     }
@@ -1524,6 +1619,10 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.stop_active_drag(window) {
+            cx.notify();
+            return;
+        }
         if self.leave_screen(cx) {
             return;
         }
@@ -1647,7 +1746,7 @@ impl Shell {
             .collect();
         {
             let c = &self.store.state.canvas;
-            for (_, cards) in c.outline() {
+            for (_, cards) in c.canvas_groups() {
                 for card in cards {
                     if !list.contains(&card.id) {
                         list.push(card.id);
@@ -1680,18 +1779,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let world = {
-            let c = self.canvas.read(cx);
-            let origin = self.content_origin(window);
-            let viewport = Rect::new(
-                origin.0,
-                origin.1,
-                f32::from(window.viewport_size().width) - origin.0,
-                f32::from(window.viewport_size().height) - origin.1,
-            );
-            c.camera()
-                .world(Point::new(f32::from(at.x), f32::from(at.y)), viewport)
-        };
+        let world = self.drop_world(at, cx);
         let scope = self.store.scope().0;
         let read = cx.background_executor().spawn(async move {
             use std::io::Read;
@@ -1741,10 +1829,65 @@ impl Shell {
         .detach();
     }
 
-    /// Left and top of the content area, in window pixels.
-    fn content_origin(&self, _: &Window) -> (f32, f32) {
-        let at = self.well().origin;
-        (f32::from(at.x), f32::from(at.y))
+    fn drop_world(&self, at: gpui::Point<gpui::Pixels>, cx: &gpui::App) -> Point {
+        let canvas = self.canvas.read(cx);
+        canvas
+            .camera()
+            .world(Point::new(at.x.into(), at.y.into()), canvas.viewport())
+    }
+
+    fn drop_row(
+        &mut self,
+        carry: &zephium_ui::parts::sidebar::Carry,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use zephium_ui::parts::sidebar::Carry;
+        if let Carry::Row { id, .. } = *carry
+            && let Some(card) = self.card(id.into())
+            && self.place == Place::Canvas
+            && self.places.open.is_none()
+        {
+            let at = self.drop_world(w.mouse_position(), cx);
+            let mut bounds = card.bounds;
+            bounds.x = (at.x - f32::from(bounds.width) / 2.).round() as i32;
+            bounds.y = (at.y - f32::from(bounds.height) / 2.).round() as i32;
+            self.enqueue(m::Ask::Place(vec![(card.id, bounds)]));
+            self.focus_canvas(w, cx);
+            cx.notify();
+        }
+    }
+
+    fn drop_text(
+        &mut self,
+        text: &str,
+        at: gpui::Point<gpui::Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.place != Place::Canvas
+            || self.places.open.is_some()
+            || text.trim().is_empty()
+            || text.len() > 65536
+        {
+            return;
+        }
+        let world = self.drop_world(at, cx);
+        let (width, height) = if zephium_core::product::valid_url(text.trim()) {
+            (480., 394.)
+        } else {
+            (320., 220.)
+        };
+        let bounds = Bounds::from_rect(Rect::new(
+            world.x - width / 2.,
+            world.y - height / 2.,
+            width,
+            height,
+        ));
+        self.enqueue(m::Ask::DropText(text.to_owned(), bounds));
+        self.field.close(w, cx);
+        self.focus_canvas(w, cx);
+        cx.notify();
     }
 }
 

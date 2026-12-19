@@ -62,6 +62,8 @@ impl Default for Camera {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
+    /// Display only, derived from content while the workspace is unnamed.
+    pub hint: Option<std::sync::Arc<str>>,
     pub id: WorkspaceId,
     pub space: SpaceId,
     pub name: String,
@@ -198,6 +200,7 @@ pub struct Home {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppAction {
     Show(ResourceId),
+    Home(ResourceId),
     Hide(ResourceId),
     Close(ResourceId),
     Mute(ResourceId, bool),

@@ -136,6 +136,8 @@ pub fn bundled_mark(site: &str) -> Option<RenderImage> {
         };
     }
     let bytes: &[u8] = match site {
+        "google.com" => mark!("google.png"),
+        "apple.com" => mark!("apple.png"),
         "youtube.com" | "m.youtube.com" => mark!("youtube.png"),
         "github.com" => mark!("github.png"),
         "mail.google.com" => mark!("gmail.png"),
