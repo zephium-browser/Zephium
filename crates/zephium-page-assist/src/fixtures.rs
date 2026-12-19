@@ -301,6 +301,11 @@ footer.site-footer{background-color:#1d1d20!important;color:#a3a3ab!important}\n
 }
 
 pub(crate) fn observed(nodes: &str) -> (SemanticObservation, SemanticFrameJoin) {
+    observed_at(nodes, "https://shop.example.com/cart")
+}
+
+/// The same page at another address.
+pub(crate) fn observed_at(nodes: &str, origin: &str) -> (SemanticObservation, SemanticFrameJoin) {
     let identity = ContextIdentity::new(
         ContextId::generate(),
         ContextRunId::generate(),
@@ -329,7 +334,7 @@ pub(crate) fn observed(nodes: &str) -> (SemanticObservation, SemanticFrameJoin) 
         context,
         FrameId::MAIN,
         context.frame_generation(),
-        SemanticOrigin::parse("https://shop.example.com/cart").expect("origin"),
+        SemanticOrigin::parse(origin).expect("origin"),
         SemanticFrameTrust::SameOrigin,
     )
     .expect("frame");
