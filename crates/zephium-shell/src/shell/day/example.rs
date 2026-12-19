@@ -121,7 +121,15 @@ impl Pen<'_> {
         );
     }
     /// Words around the line at `y`. Says how wide they came out.
-    fn words(&mut self, x: f32, y: f32, max: f32, size: f32, words: &str, ink: Hsla) -> f32 {
+    fn words(
+        &mut self,
+        x: f32,
+        y: f32,
+        max: f32,
+        size: f32,
+        words: &'static str,
+        ink: Hsla,
+    ) -> f32 {
         let weight = if size == HEADING {
             FontWeight::SEMIBOLD
         } else if size == NAME {
@@ -136,9 +144,9 @@ impl Pen<'_> {
             color: ink,
             max: max * self.scale,
         };
-        paint::line(self.window, self.cx, words, origin, style) / self.scale
+        paint::line(self.window, self.cx, words.into(), origin, style) / self.scale
     }
-    fn centred(&mut self, x: f32, y: f32, size: f32, words: &str, ink: Hsla) {
+    fn centred(&mut self, x: f32, y: f32, size: f32, words: &'static str, ink: Hsla) {
         // Measured out of sight first, then set around its middle.
         let wide = self.words(x, y, ROOM.0, size, words, gpui::transparent_black());
         self.words(x - wide / 2., y, ROOM.0, size, words, ink);

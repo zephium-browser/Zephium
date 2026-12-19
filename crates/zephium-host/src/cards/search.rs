@@ -1,3 +1,5 @@
+mod owner;
+pub use owner::*;
 mod tiles;
 use super::*;
 use std::collections::HashMap;
@@ -272,9 +274,10 @@ async fn dispatch(
 
 type Index = ((Scope, i64, u64, u64), Arc<Field>, SearchEngine, bool);
 
-/// A subject is a durable card. Drop a running future to cancel its read.
+/// Profile search facilities shared by every window.
 #[derive(Clone)]
 pub struct Search {
+    owner: Weak<Searches>,
     store: Arc<SqliteStore>,
     product: Product,
     visible: runs::Presentation,
@@ -300,6 +303,7 @@ impl Search {
         ready: Arc<AtomicBool>,
     ) -> Self {
         Self {
+            owner: Arc::downgrade(&profile.searches),
             store: profile.store.clone(),
             product: profile.product(),
             partition: profile.partition,
@@ -515,68 +519,6 @@ impl Search {
         }
         Ok(())
     }
-
-    async fn run(
-        &self,
-        scope: Scope,
-        revision: i64,
-        request: Request,
-        mut publish: impl FnMut(SearchView<'_>) + Send,
-    ) -> zephium_search::Result<product::CardId> {
-        use zephium_search::Error;
-        if self.visible.window_scope() != Some(scope)
-            || scope.profile != self.partition.profile()
-            || scope.workspace.is_none()
-        {
-            return Err(Error::Refused);
-        }
-        request.check()?;
-        let op = self
-            .product
-            .submit(
-                scope,
-                revision,
-                Intent::Open {
-                    content: Open::Search(request.query.clone()),
-                    origin: Origin::Field,
-                },
-            )
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        let card = op
-            .changes
-            .iter()
-            .find_map(|c| {
-                if let Change::Card(_, id) = c {
-                    Some(*id)
-                } else {
-                    None
-                }
-            })
-            .ok_or(Error::Unavailable)?;
-        let places = SearchPlaces::default();
-        let mut update = |subject: &Subject| {
-            publish(SearchView {
-                card,
-                subject,
-                places: places.clone(),
-            })
-        };
-        // The DOM arrives as one page. Publish its layout once, before storage.
-        let (subject, _) = self
-            .results(request, |s| {
-                if s.engine().is_none() || s.hits().is_empty() {
-                    update(s);
-                }
-            })
-            .await?;
-        update(&subject);
-        self.product
-            .submit(scope, op.revision, subject.archive(card)?)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        Ok(card)
-    }
 }
 
 #[derive(Clone)]
@@ -626,14 +568,59 @@ impl WorkspaceSearch {
             .suggest(self.scope, self.revision, input, publish)
             .await
     }
+    /// Admission is synchronous. Dropping this subscription only stops drawing.
+    pub fn start(&self, request: Request) -> zephium_search::Result<SearchTicket> {
+        use zephium_search::Error;
+        if self.search.visible.window_scope() != Some(self.scope)
+            || self.scope.profile != self.search.partition.profile()
+            || self.scope.workspace.is_none()
+            || (self.search.private && request.depth != Depth::Engine)
+        {
+            return Err(Error::Refused);
+        }
+        let search = self.search.clone();
+        let owner = search.owner.upgrade().ok_or(Error::Unavailable)?;
+        owner.start(
+            search.product.clone(),
+            self.scope,
+            self.revision,
+            request,
+            move |request, update| async move {
+                search
+                    .results(request, update)
+                    .await
+                    .map(|(subject, _)| subject)
+            },
+        )
+    }
+
     pub async fn run(
         &self,
         request: Request,
-        publish: impl FnMut(SearchView<'_>) + Send,
+        mut publish: impl FnMut(SearchView<'_>) + Send,
     ) -> zephium_search::Result<product::CardId> {
-        self.search
-            .run(self.scope, self.revision, request, publish)
-            .await
+        use zephium_search::Error;
+        let mut ticket = self.start(request)?;
+        let mut last = None;
+        loop {
+            let row = ticket.borrow_and_update().clone();
+            if let (Some(card), Some(subject)) = (row.card, row.subject)
+                && !last.as_ref().is_some_and(|s| Arc::ptr_eq(s, &subject))
+            {
+                publish(SearchView {
+                    card,
+                    subject: &subject,
+                    places: row.places,
+                });
+                last = Some(subject);
+            }
+            match row.state {
+                SearchState::Finished(card) => return Ok(card),
+                SearchState::Failed(e) => return Err(e),
+                SearchState::Stopped => return Err(Error::Refused),
+                _ => ticket.changed().await.map_err(|_| Error::Unavailable)?,
+            }
+        }
     }
 }
 
@@ -778,5 +765,128 @@ mod tests {
             .await,
             Err(Error::Refused)
         ));
+    }
+}
+
+#[cfg(test)]
+mod lifetime {
+    use super::*;
+    use crate::contract::Window;
+    use zephium_search::Mode;
+
+    fn start(
+        profile: &Profile,
+        window: &Window,
+        wait: oneshot::Receiver<()>,
+    ) -> zephium_search::Result<SearchTicket> {
+        let frame = window.current();
+        profile.searches.start(profile.product(),frame.canvas.scope,frame.revision,Request::new("orchards",Mode::Everything),
+            move |request,update|async move{
+                let _=wait.await;
+                let data=br#"event: start
+data: {"search":"one","expect":["web"]}
+
+event: items
+data: {"part":"web","items":[{"kind":"web","id":"a","title":"Fruit","url":"https://fruit.example.org","site":{"name":"Fruit"},"facts":[],"keep":"session"}]}
+
+event: done
+data: {"cost":{}}
+
+"#;
+                zephium_search::replay(request,[data.as_slice()],update)
+            })
+    }
+
+    #[tokio::test]
+    async fn leaving_a_window_keeps_its_search_and_leaving_private_mode_ends_it() {
+        let (dir, _root) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (mut window, writer) = Window::connect(&profile).await.unwrap();
+        let scope = window.current().canvas.scope;
+        let mut feed = window.feeds().searches.clone();
+        let (release, wait) = oneshot::channel();
+        let mut ticket = start(&profile, &window, wait).unwrap();
+        let card = ticket
+            .wait_for(|row| row.card.is_some())
+            .await
+            .unwrap()
+            .card
+            .unwrap();
+        let (_hold, wait) = oneshot::channel();
+        let mut second = start(&profile, &window, wait).unwrap();
+        let id = second.borrow().id;
+        assert!(matches!(
+            start(&profile, &window, oneshot::channel().1),
+            Err(zephium_search::Error::Limit)
+        ));
+        assert!(window.stop_search(id));
+        drop(
+            second
+                .wait_for(|v| v.state == SearchState::Stopped)
+                .await
+                .unwrap(),
+        );
+        // Layout edits while reading must not discard the result.
+        let mut canvas = window.feeds().canvas.clone();
+        drop(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                canvas.wait_for(|v| v.card(card).is_some()),
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+        );
+        window.advance();
+        let moved = window.ask(crate::contract::Ask::Place(vec![(
+            card,
+            product::Bounds {
+                x: 44,
+                y: 28,
+                width: 360,
+                height: 200,
+            },
+        )]));
+        assert!(matches!(
+            moved.settled.await.unwrap(),
+            crate::contract::Outcome::Done(_)
+        ));
+        drop((ticket, window));
+        assert!(writer.finish().await);
+        release.send(()).unwrap();
+        drop(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                feed.wait_for(|rows| rows.iter().any(|v| v.state == SearchState::Finished(card))),
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+        );
+        let (mut link, writer) = Window::connect(&profile).await.unwrap();
+        assert_eq!(link.current().canvas.scope, scope);
+        assert!(link.current().canvas.searches.is_empty());
+        assert!(matches!(
+            link.ask(crate::contract::Ask::Visible(vec![card]))
+                .settled
+                .await
+                .unwrap(),
+            crate::contract::Outcome::Done(_)
+        ));
+        assert!(link.advance().canvas.search(card).is_some());
+        let (dir, _private) = ProfileDirectory::throwaway().unwrap();
+        let private = profile.private(dir).await.unwrap();
+        let (other, other_writer) = Window::connect(&private).await.unwrap();
+        assert!(other.feeds().searches.borrow().is_empty());
+        let (_hold, wait) = oneshot::channel();
+        let mut incognito = start(&private, &other, wait).unwrap();
+        drop(incognito.wait_for(|r| r.card.is_some()).await.unwrap());
+        assert!(!link.stop_search(incognito.borrow().id));
+        drop(other);
+        assert!(other_writer.finish().await);
+        assert!(private.close().await);
+        assert!(incognito.has_changed().is_err());
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
     }
 }

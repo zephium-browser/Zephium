@@ -2885,8 +2885,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast-apple"
 version = "0.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f02857bf7e02597504f9439e4c2ee462140eccd5a30cbfcb4cdfff572373286e"
 dependencies = [
  "anyhow",
  "async-task",

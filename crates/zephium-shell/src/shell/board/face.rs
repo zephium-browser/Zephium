@@ -32,6 +32,32 @@ const NAMED: (f32, f32) = (3.2, 2.6);
 /// The most lines of a note that are drawn from afar.
 const LINES: usize = 6;
 
+/// Only the lines a closed card can show. A long pasted line must not
+/// allocate the whole note again on every frame.
+#[derive(Clone, Debug)]
+pub struct NotePreview {
+    lines: Arc<[SharedString]>,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub text: SharedString,
+}
+
+impl From<&SharedString> for NotePreview {
+    fn from(text: &SharedString) -> Self {
+        let lines = text
+            .lines()
+            .skip(1)
+            .filter(|l| !l.trim().is_empty())
+            .take(LINES)
+            .map(|line| SharedString::new(&line[..line.floor_char_boundary(2048)]))
+            .collect();
+        Self {
+            lines,
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            text: text.clone(),
+        }
+    }
+}
+
 /// Where the parts of a card lie, on its way from the canvas to the whole view.
 pub(super) struct Plan {
     /// How near it is, and how far it is open.
@@ -127,8 +153,8 @@ impl Plan {
 }
 
 /// Text on one line around `middle`.
-struct Words<'a> {
-    words: &'a str,
+struct Words {
+    words: SharedString,
     at: (Pixels, Pixels),
     size: Pixels,
     weight: FontWeight,
@@ -136,7 +162,7 @@ struct Words<'a> {
     room: Pixels,
 }
 
-impl Words<'_> {
+impl Words {
     fn paint(self, window: &mut Window, cx: &mut App) {
         self.paint_wide(window, cx);
     }
@@ -235,7 +261,7 @@ fn name(
         let room = size * words.len() as f32 * 0.6;
         right -= room;
         Words {
-            words,
+            words: words.into(),
             at: (right, middle),
             size,
             weight: FontWeight::NORMAL,
@@ -246,7 +272,7 @@ fn name(
         right -= space::s8();
     }
     Words {
-        words: &face.title,
+        words: face.title.clone(),
         at: (x, middle),
         size,
         weight: FontWeight::NORMAL,
@@ -286,7 +312,7 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
     let size = plan.text(title);
     let mut y = plan.card.top() + pad + title.line * (size / title.size) / 2.;
     Words {
-        words: &face.title,
+        words: face.title.clone(),
         at: (x, y),
         size,
         weight: FontWeight::SEMIBOLD,
@@ -297,15 +323,14 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
     y += title.line * (size / title.size) / 2. + space::s6() * plan.near;
     let body = text::body();
     let (size, high) = (body.size * plan.near, body.line * plan.near);
-    let lines = face.body.as_deref().unwrap_or("").lines().skip(1);
-    for words in lines.filter(|l| !l.trim().is_empty()).take(LINES) {
+    for words in face.body.iter().flat_map(|preview| preview.lines.iter()) {
         if y + high > foot {
             break;
         }
         let middle = y + high / 2.;
         if size >= least_line() {
             Words {
-                words,
+                words: words.clone(),
                 at: (x, middle),
                 size,
                 weight: FontWeight::NORMAL,
@@ -322,7 +347,14 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
     }
 }
 
-fn file(plan: &Plan, face: &Face, about: &str, look: &Look, window: &mut Window, cx: &mut App) {
+fn file(
+    plan: &Plan,
+    face: &Face,
+    about: &SharedString,
+    look: &Look,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let near = plan.near;
     let pad = (space::s12() * near).max(space::s6());
     let tile = (size::control_l() * near).min(plan.card.size.height - pad);
@@ -347,7 +379,7 @@ fn file(plan: &Plan, face: &Face, about: &str, look: &Look, window: &mut Window,
     let middle = plan.card.center().y;
     let rise = if two { size * 0.7 } else { px(0.) };
     Words {
-        words: &face.title,
+        words: face.title.clone(),
         at: (x, middle - rise),
         size,
         weight: FontWeight::MEDIUM,
@@ -357,7 +389,7 @@ fn file(plan: &Plan, face: &Face, about: &str, look: &Look, window: &mut Window,
     .paint(window, cx);
     if two {
         Words {
-            words: about,
+            words: about.clone(),
             at: (x, middle + size * 0.75),
             size: size * (small.size / text::label().size),
             weight: FontWeight::NORMAL,
@@ -510,13 +542,20 @@ pub(super) fn group(shape: &Shape, at: Rect, near: f32, window: &mut Window, cx:
     let size = (step.size * near.sqrt()).clamp(least_text(), step.size);
     let side = size * (size::icon_m() / step.size);
     let middle = at.top() - (space::s8() + step.line / 2.) * near.sqrt().max(0.7);
+    let label = Bounds::new(
+        point(at.left(), middle - side),
+        area(at.size.width, side * 2.),
+    );
+    if !window.content_mask().bounds.intersects(&label) {
+        return;
+    }
     let mut x = at.left() + space::s4();
     Sign::Folder.paint(x, middle, side, look.ink.secondary, window, cx);
     x += side + space::s6();
     let count: SharedString = shape.count.to_string().into();
     let tail = size * (count.len() as f32 + 1.);
     let words = Words {
-        words: &shape.name,
+        words: shape.name.clone(),
         at: (x, middle),
         size,
         weight: FontWeight::MEDIUM,
@@ -525,7 +564,7 @@ pub(super) fn group(shape: &Shape, at: Rect, near: f32, window: &mut Window, cx:
     };
     let wide = words.paint_wide(window, cx);
     Words {
-        words: &count,
+        words: count,
         at: (x + wide + space::s6(), middle),
         size,
         weight: FontWeight::MEDIUM,

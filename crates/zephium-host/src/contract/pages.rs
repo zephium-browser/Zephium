@@ -128,7 +128,59 @@ pub struct PageHandle {
 /// Probe hidden pages for safe discard above this soft limit.
 const VIEW_LIMIT: usize = 10;
 
+pub(crate) type AppViews =
+    tokio::sync::watch::Sender<Arc<super::BTreeMap<super::ResourceId, bool>>>;
+
+struct AppLease(AppViews, super::ResourceId);
+
+impl AppLease {
+    fn acquire(views: &AppViews, id: super::ResourceId) -> Option<Self> {
+        views
+            .send_if_modified(|live| {
+                if live.contains_key(&id) {
+                    return false;
+                }
+                Arc::make_mut(live).insert(id, false);
+                true
+            })
+            .then(|| Self(views.clone(), id))
+    }
+    fn sound(&self, audible: bool) {
+        self.0.send_if_modified(|live| {
+            if live.get(&self.1) == Some(&audible) {
+                return false;
+            }
+            Arc::make_mut(live).insert(self.1, audible);
+            true
+        });
+    }
+}
+impl Drop for AppLease {
+    fn drop(&mut self) {
+        self.0.send_modify(|live| {
+            Arc::make_mut(live).remove(&self.1);
+        });
+    }
+}
+
+#[test]
+fn one_native_app_per_profile_until_the_view_retires() {
+    let views = AppViews::default();
+    let id = super::ResourceId::generate();
+    let lease = AppLease::acquire(&views, id).unwrap();
+    lease.sound(true);
+    assert_eq!(views.borrow().get(&id), Some(&true));
+    assert!(AppLease::acquire(&views, id).is_none());
+    let private = AppViews::default();
+    let _other = AppLease::acquire(&private, id).unwrap();
+    assert_eq!(private.borrow().get(&id), Some(&false));
+    drop(lease);
+    assert!(views.borrow().is_empty());
+    assert!(AppLease::acquire(&views, id).is_some());
+}
+
 pub struct Page {
+    app: Option<AppLease>,
     scope: zephium_core::product::Scope,
     state: Arc<PageState>,
     pub item: ItemId,
@@ -196,6 +248,7 @@ pub struct MainThread {
     pub engine: Arc<WebviewEngine>,
     pub core: CardPages,
     search: Search,
+    app_views: AppViews,
     pub covered: bool,
     /// The check acts as the person in front of the window, whether or not
     /// the system brought it forward.
@@ -230,6 +283,7 @@ impl MainThread {
             engine: core.engine(),
             core,
             search,
+            app_views: window.app_views.clone(),
             covered: false,
             held: false,
             positions: Default::default(),
@@ -345,6 +399,11 @@ impl MainThread {
         // A moved card keeps its native document only within the same partition.
         for (&id, p) in &mut self.pages {
             if canvas.bindings.pages.contains(&id) {
+                if let Some(app) = canvas.app(id)
+                    && self.canvas.app(id).is_none_or(|old| old.muted != app.muted)
+                {
+                    let _ = self.engine.set_muted(p.item, app.muted);
+                }
                 p.scope = canvas.scope;
             }
         }
@@ -364,7 +423,7 @@ impl MainThread {
             .pages
             .iter()
             .filter_map(|(&id, p)| {
-                (p.scope == canvas.scope
+                ((p.scope == canvas.scope || p.app.is_some())
                     && (!canvas.bindings.pages.contains(&id)
                         || self.core.anonymous(id) != canvas.bindings.anonymous.contains(&id)))
                 .then_some(id)
@@ -576,14 +635,26 @@ impl MainThread {
             return false;
         }
 
+        let app = if let Some(page) = self.canvas.app(id) {
+            let Some(lease) = AppLease::acquire(&self.app_views, page.app) else {
+                return false;
+            };
+            Some(lease)
+        } else {
+            None
+        };
         let Some(item) = self.core.open(id, url, viewport) else {
             return false;
         };
+        if self.canvas.app(id).is_some_and(|p| p.muted) {
+            let _ = self.engine.set_muted(item, true);
+        }
         let stage = self.stage();
         self.items.insert(item, id);
         self.pages.insert(
             id,
             Page {
+                app,
                 item,
                 stage,
                 scope: self.canvas.scope,
@@ -616,7 +687,9 @@ impl MainThread {
     }
 
     pub fn adopt(&mut self, child: Child, id: CardId) -> bool {
-        if !self.canvas.bindings.pages.contains(&id) {
+        if !self.canvas.bindings.cards.contains_key(&id)
+            || !self.canvas.bindings.pages.contains(&id)
+        {
             self.reject(child);
             return false;
         }
@@ -639,6 +712,7 @@ impl MainThread {
         self.pages.insert(
             id,
             Page {
+                app: None,
                 item,
                 stage,
                 scope: self.canvas.scope,
@@ -835,6 +909,11 @@ impl MainThread {
         self.pages.get(&id).is_some_and(|p| {
             p.shown && p.frames >= 2 && p.presented.is_some() && p.pending.is_none()
         })
+    }
+
+    /// Keep positioning existing surfaces without requesting new captures.
+    pub fn begin_motion(&mut self) {
+        self.frame.clear();
     }
 
     pub fn begin_place(&mut self) {
@@ -1089,6 +1168,7 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
     let mut a = HashMap::from([(
         id,
         Page {
+            app: None,
             scope,
             item,
             stage,

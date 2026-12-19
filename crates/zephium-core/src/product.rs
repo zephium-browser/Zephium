@@ -169,7 +169,48 @@ pub struct Group {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageMetadata {
+    pub url: String,
+    pub position: PagePosition,
+    pub anonymous: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppPage {
+    pub app: ResourceId,
+    /// Handle for the native page machinery. Never a placement or a card grant.
+    pub view: CardId,
+    pub page: ItemId,
+    pub title: String,
+    pub saved: PageMetadata,
+    pub open: bool,
+    pub muted: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Home {
+    pub workspace: Option<WorkspaceId>,
+    pub app: Option<ResourceId>,
+    pub sidebar_scroll: u32,
+    pub pages: Vec<AppPage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppAction {
+    Show(ResourceId),
+    Hide(ResourceId),
+    Close(ResourceId),
+    Mute(ResourceId, bool),
+    Reorder(ResourceId, usize),
+    Remove(ResourceId),
+    Make(CardId),
+    Keep(ResourceId, WorkspaceId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Canvas {
+    pub pages: std::collections::BTreeMap<CardId, PageMetadata>,
+    pub outline: Vec<CardId>,
     pub workspace: Workspace,
     pub cards: Vec<Card>,
     pub groups: Vec<Group>,
@@ -195,6 +236,7 @@ pub struct Snapshot {
     /// Most recently removed ordinary workspace in the requested space.
     pub removed_workspace: Option<WorkspaceId>,
     pub apps: Vec<App>,
+    pub home: Box<Home>,
     pub canvas: Option<Canvas>,
 }
 
@@ -550,6 +592,7 @@ pub struct WindowTask {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Query {
+    Outline,
     WindowTasks,
     Visits,
     Snapshot,
@@ -572,6 +615,7 @@ pub enum Query {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
+    Outline(Vec<CardId>),
     WindowTasks(Vec<WindowTask>),
     Visits(Vec<(WorkspaceId, i64)>),
     Snapshot(Snapshot),

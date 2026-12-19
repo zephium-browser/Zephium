@@ -2433,3 +2433,14 @@ mod tests {
         });
     }
 }
+
+#[cfg(feature = "profiler")]
+thread_local! {
+    pub(crate) static VIEW_RENDERS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Cumulative entity renders on this thread, excluding replayed views.
+#[cfg(feature = "profiler")]
+pub fn view_renders() -> u64 {
+    VIEW_RENDERS.with(std::cell::Cell::get)
+}

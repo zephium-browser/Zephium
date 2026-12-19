@@ -2,12 +2,11 @@
 //! with its dots, and the lines between cards.
 
 use gpui::{
-    canvas, div, fill, linear_color_stop, linear_gradient, point, px, size as area, AnyElement,
-    App, Bounds, ContentMask, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point, Size,
-    Styled, TransformationMatrix, Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, pattern_dots, point, AnyElement, App,
+    Bounds, ContentMask, IntoElement, ParentElement, PathBuilder, Pixels, Point, Size, Styled,
+    Window,
 };
 
-use crate::sign;
 use crate::tokens::{line, radius, size, space, ActiveLook, Look};
 
 /// The canvas inside a window, beside as much of the sidebar as shows, from 0
@@ -87,55 +86,18 @@ pub fn paint_dots(
     while step * near < CLOSEST {
         near *= 2.;
     }
-    if near != 1. {
-        return paint_near_dots(well, pan, near, ink, window);
-    }
-    let side = sign::dots_side();
-    let first = |pan: Pixels| px(f32::from(pan).rem_euclid(f32::from(side))) - side;
-    // The rim of the canvas stays free.
+    let pitch = step * near;
+    let scale = window.scale_factor();
+    let radius = f32::from(line::dot()) / 2.;
+    // Keep parity across a wrap, so the surviving dots never change places.
+    let phase = [pan.x, pan.y].map(|p| (f32::from(p).rem_euclid(2. * pitch) + radius) * scale);
+    let detail = ((pitch - CLOSEST) / (step - CLOSEST)).clamp(0., 1.);
+    let dots = pattern_dots(ink, pitch * scale, radius * scale, phase, detail);
     let rim = point(line::dot(), line::dot());
     let mask = Bounds::from_corners(well.origin + rim, well.bottom_right());
     window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
-        let mut y = well.top() + first(pan.y);
-        while y < well.bottom() {
-            let mut x = well.left() + first(pan.x);
-            while x < well.right() {
-                // A drawing that can't be read leaves its place empty.
-                let _ = window.paint_svg(
-                    Bounds::new(point(x, y), area(side, side)),
-                    sign::dots(),
-                    None,
-                    TransformationMatrix::default(),
-                    ink,
-                    cx,
-                );
-                x += side;
-            }
-            y += side;
-        }
+        window.paint_quad(fill(well, dots));
     });
-}
-
-/// The dots one by one, for a canvas on its way between two sizes: a drawing
-/// for every size it passes would never be used again.
-fn paint_near_dots(
-    well: Bounds<Pixels>,
-    pan: Point<Pixels>,
-    near: f32,
-    ink: Hsla,
-    window: &mut Window,
-) {
-    let step = size::grid() * near;
-    let side = line::dot();
-    let first = |pan: Pixels| px(f32::from(pan).rem_euclid(f32::from(step)));
-    let (left, top) = (well.left() + first(pan.x), well.top() + first(pan.y));
-    let many = |room: Pixels| (room / step).ceil().max(0.) as usize;
-    for down in 0..many(well.bottom() - top) {
-        for along in 0..many(well.right() - left) {
-            let at = point(left + step * along as f32, top + step * down as f32);
-            window.paint_quad(fill(Bounds::new(at, area(side, side)), ink).corner_radii(side / 2.));
-        }
-    }
 }
 
 /// A line from one card to the next: straight out, one soft bend each way.

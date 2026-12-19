@@ -380,7 +380,7 @@ impl Near {
     }
     pub fn step(self, step: Step) -> Step {
         Step {
-            size: self.of(step.size),
+            size: (self.of(step.size) * 2.).round() / 2.,
             line: self.of(step.line),
             weight: step.weight,
         }

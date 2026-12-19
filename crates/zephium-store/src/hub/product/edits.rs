@@ -197,7 +197,7 @@ impl Edit<'_> {
         // A space restores only the workspaces removed by that same operation.
         // If a replacement Today exists, the restored day remains searchable as history.
         let mut update=db.prepare_cached("UPDATE workspaces AS w SET removed=?1,changed=?2,
-            archived=archived OR (?1=0 AND EXISTS(SELECT 1 FROM live_workspaces a WHERE a.day=w.day AND a.archived=0))
+            archived=archived OR (?1=0 AND EXISTS(SELECT 1 FROM live_workspaces a WHERE a.day=w.day AND a.space_id=w.space_id AND a.archived=0))
             WHERE space_id=?3 AND ((?4 IS NULL AND removed=?5) OR (?4=id AND (removed<>0)=?6))
             RETURNING id")?;
         for id in update.query_map(

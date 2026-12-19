@@ -699,7 +699,11 @@ impl ProductService {
 
     pub async fn proposals(&self, scope: Scope) -> Result<Vec<Pending>, Error> {
         self.on_worker(move |w| {
-            w.snapshot(scope)?;
+            if let Some(id) = scope.workspace {
+                w.read(scope, Query::Workspace(id))?;
+            } else {
+                w.snapshot(scope)?;
+            }
             Ok(w.records
                 .proposals
                 .values()
@@ -714,7 +718,11 @@ impl ProductService {
     /// workspace they look at. Each is decided in the scope it came from.
     pub async fn proposals_in_space(&self, scope: Scope) -> Result<Vec<Pending>, Error> {
         self.on_worker(move |w| {
-            w.snapshot(scope)?;
+            if let Some(id) = scope.workspace {
+                w.read(scope, Query::Workspace(id))?;
+            } else {
+                w.snapshot(scope)?;
+            }
             Ok(w.records
                 .proposals
                 .values()

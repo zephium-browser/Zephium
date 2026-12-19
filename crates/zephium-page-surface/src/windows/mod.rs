@@ -109,7 +109,7 @@ impl Target {
         }
     }
 
-    fn place(&self, p: Placement, dpi: f64) -> Result<()> {
+    fn place(&self, p: Placement, dpi: f64, old: Option<(Placement, f64)>) -> Result<()> {
         let Some(c) = p.visible() else {
             return Ok(());
         };
@@ -124,13 +124,32 @@ impl Target {
         // The GPUI portal clips to the visible intersection. Round the full
         // document inside it, so panning never rounds a freshly cut edge.
         unsafe {
-            self.child.SetTransform2(&Matrix3x2 {
-                M11: stretch as f32,
-                M22: stretch as f32,
-                M31: ((p.bounds.x - c.x) * dpi) as f32,
-                M32: ((p.bounds.y - c.y) * dpi) as f32,
-                ..Default::default()
-            })?;
+            if old.is_none_or(|(q, scale)| {
+                scale != dpi
+                    || q.stretch() != stretch
+                    || q.visible().is_none_or(|v| {
+                        q.bounds.x - v.x != p.bounds.x - c.x || q.bounds.y - v.y != p.bounds.y - c.y
+                    })
+            }) {
+                self.child.SetTransform2(&Matrix3x2 {
+                    M11: stretch as f32,
+                    M22: stretch as f32,
+                    M31: ((p.bounds.x - c.x) * dpi) as f32,
+                    M32: ((p.bounds.y - c.y) * dpi) as f32,
+                    ..Default::default()
+                })?;
+            }
+            if old.is_some_and(|(q, scale)| {
+                q.visible().is_some()
+                    && scale == dpi
+                    && q.stretch() == stretch
+                    && q.bounds.width == p.bounds.width
+                    && q.bounds.height == p.bounds.height
+                    && q.radius == p.radius
+                    && q.round == p.round
+            }) {
+                return Ok(());
+            }
             self.clip.SetLeft2(0.)?;
             self.clip.SetTop2(0.)?;
             self.clip.SetRight2((p.bounds.width * cut) as f32)?;
@@ -328,7 +347,7 @@ impl Page {
         }
         self.binding.replace(Some(Rc::new(binding)));
         if let Some((placement, dpi)) = self.geometry.get() {
-            self.configure(placement, dpi)?;
+            self.configure(placement, dpi, None)?;
             if let Some(binding) = self.binding() {
                 unsafe { binding.target.try_borrow()?.device.Commit()? };
             }
@@ -423,25 +442,34 @@ impl Page {
             })));
     }
 
-    fn configure(&self, p: Placement, dpi: f64) -> Result<()> {
+    fn configure(&self, p: Placement, dpi: f64, old: Option<(Placement, f64)>) -> Result<()> {
         if let Some(binding) = self.binding() {
-            let viewport = p.native_frame();
-            let left = (p.bounds.x * dpi).round() as i32;
-            let top = (p.bounds.y * dpi).round() as i32;
-            // Bounds also anchors browser-owned IME candidates and popups.
-            let rect = RECT {
-                left,
-                top,
-                right: left + (viewport.width * dpi).ceil() as i32,
-                bottom: top + (viewport.height * dpi).ceil() as i32,
+            let bounds = |p: Placement, dpi: f64| {
+                let viewport = p.native_frame();
+                let left = (p.bounds.x * dpi).round() as i32;
+                let top = (p.bounds.y * dpi).round() as i32;
+                // Bounds also anchors browser-owned IME candidates and popups.
+                RECT {
+                    left,
+                    top,
+                    right: left + (viewport.width * dpi).ceil() as i32,
+                    bottom: top + (viewport.height * dpi).ceil() as i32,
+                }
             };
-            binding.target.try_borrow()?.place(p, dpi)?;
+            let rect = bounds(p, dpi);
+            binding.target.try_borrow()?.place(p, dpi, old)?;
             unsafe {
-                binding.controller.SetRasterizationScale(dpi * p.scale)?;
-                binding.controller.SetBounds(rect)?;
-                binding.controller.NotifyParentWindowPositionChanged()?;
+                if old.is_none_or(|(q, scale)| scale * q.scale != dpi * p.scale) {
+                    binding.controller.SetRasterizationScale(dpi * p.scale)?;
+                }
+                if old.is_none_or(|(q, scale)| bounds(q, scale) != rect) {
+                    binding.controller.SetBounds(rect)?;
+                    binding.controller.NotifyParentWindowPositionChanged()?;
+                }
             }
-            binding.accessibility.place(p.visible(), dpi)?;
+            if old.is_none_or(|(q, scale)| q.visible() != p.visible() || scale != dpi) {
+                binding.accessibility.place(p.visible(), dpi)?;
+            }
         }
         Ok(())
     }
@@ -576,7 +604,7 @@ impl Host {
                 {
                     let target = Target::new(handle)?;
                     if let Some((p, dpi)) = page.geometry.get() {
-                        target.place(p, dpi)?;
+                        target.place(p, dpi, None)?;
                     }
                     unsafe {
                         binding.visual.SetRootVisualTarget(&target.child)?;
@@ -607,7 +635,12 @@ impl Host {
         if page.geometry.get() == Some((p, dpi as f64)) {
             return Ok(());
         }
-        if let Some(c) = p.visible() {
+        if let Some(c) = p.visible()
+            && page
+                .geometry
+                .get()
+                .is_none_or(|(q, scale)| q.visible() != Some(c) || scale != dpi as f64)
+        {
             let bounds = Bounds::new(
                 point(px(c.x as f32), px(c.y as f32)),
                 size(px(c.width as f32), px(c.height as f32)),
@@ -617,7 +650,7 @@ impl Host {
                 .set_bounds(bounds.to_device_pixels(dpi))?;
         }
         let geometry = (p, dpi as f64);
-        page.configure(p, dpi as f64)?;
+        page.configure(p, dpi as f64, page.geometry.get())?;
         let reorder = page
             .geometry
             .get()

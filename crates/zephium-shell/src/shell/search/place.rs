@@ -39,6 +39,7 @@ struct Glide {
 pub(super) struct Laid {
     /// Around the subject, whose top left corner is the origin.
     pub map: Arc<SearchMap>,
+    pub spots: Arc<[Spot]>,
     pub arms: Vec<LaidArm>,
     glide: Option<Glide>,
 }
@@ -557,6 +558,7 @@ impl SearchLayer {
             return;
         };
         let changed = self.laid.map.bounds() != map.bounds() || self.laid.map.past != map.past;
+        self.laid.spots = Self::map_spots(&map).into();
         self.laid.map = map;
         if changed {
             cx.emit(LaidOut);
@@ -585,8 +587,12 @@ impl SearchLayer {
         cx.notify();
     }
 
-    pub(super) fn spots(&self) -> Vec<Spot> {
-        let map = &self.laid.map;
+    pub(super) fn spots(&self) -> impl Iterator<Item = Spot> + use<> {
+        let spots = self.laid.spots.clone();
+        (0..spots.len()).map(move |i| spots[i])
+    }
+
+    fn map_spots(map: &SearchMap) -> Vec<Spot> {
         let mut out = vec![Spot::Subject];
         out.extend((0..map.parts.len()).map(Spot::Part));
         out.extend((0..map.past.len()).map(Spot::Past));
@@ -599,7 +605,6 @@ impl SearchLayer {
 
     fn here(&self) -> HashMap<u64, Rect> {
         self.spots()
-            .into_iter()
             .filter_map(|spot| Some((self.spot_key(spot)?, self.rect(spot)?)))
             // Nothing comes from where nothing was.
             .filter(|(_, rect)| rect.size.x > 0.)
@@ -712,10 +717,7 @@ impl SearchLayer {
         if wanted == self.subject_key() {
             return Some(self.world(self.laid.map.subject));
         }
-        let spot = self
-            .spots()
-            .into_iter()
-            .find(|s| self.spot_key(*s) == Some(wanted))?;
+        let spot = self.spots().find(|s| self.spot_key(*s) == Some(wanted))?;
         Some(self.world(self.laid.map.rect(spot)?))
     }
 }

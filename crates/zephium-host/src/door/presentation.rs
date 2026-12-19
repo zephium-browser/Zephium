@@ -98,11 +98,11 @@ impl Presentation {
             if s.window.scope != window.scope {
                 s.shown.clear()
             }
-            s.held.retain(|card| window.cards.contains_key(card));
-            s.stopped.retain(|card| window.cards.contains_key(card));
-            s.outdated.retain(|card| window.cards.contains_key(card));
+            s.held.retain(|card| window.pages.contains(card));
+            s.stopped.retain(|card| window.pages.contains(card));
+            s.outdated.retain(|card| window.pages.contains(card));
             s.shown.retain(|card, p| {
-                window.cards.contains_key(card) && window.anonymous.contains(card) == p.anonymous
+                window.pages.contains(card) && window.anonymous.contains(card) == p.anonymous
             });
             s.window = window;
         }
@@ -117,14 +117,12 @@ impl Presentation {
     }
     pub(crate) fn history_scope(&self, card: CardId) -> Option<Scope> {
         let s = self.0.lock().ok()?;
-        (s.window.cards.contains_key(&card)
-            && s.window.pages.contains(&card)
-            && !s.window.anonymous.contains(&card))
-        .then_some(s.window.scope)?
+        (s.window.pages.contains(&card) && !s.window.anonymous.contains(&card))
+            .then_some(s.window.scope)?
     }
     pub fn anonymous(&self, card: CardId) -> bool {
         self.0.lock().map_or(true, |s| {
-            !s.window.cards.contains_key(&card) || s.window.anonymous.contains(&card)
+            !s.window.pages.contains(&card) || s.window.anonymous.contains(&card)
         })
     }
     pub fn active(&self, active: bool) {

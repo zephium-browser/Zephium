@@ -58,7 +58,7 @@ pub fn words(
     ink: Hsla,
     scale: Scale,
 ) -> Div {
-    let (size, line) = (scale.of(step.size), scale.of(step.line));
+    let Step { size, line, .. } = scale.step(step);
     let words = words.into();
     if !reads(step, scale) {
         let long = words.chars().count() as f32 * f32::from(size) * 0.5;
@@ -260,7 +260,7 @@ pub fn site_mark(
             place.bg(look.fill.quiet_on).child(
                 div()
                     .font_family(text::family())
-                    .text_size(at * 0.64)
+                    .text_size((at * 0.64 * 2.).round() / 2.)
                     .line_height(at)
                     .font_weight(gpui::FontWeight(text::label().weight))
                     .text_color(look.ink.secondary)

@@ -1,0 +1,400 @@
+use super::*;
+
+pub(super) fn page(row: &Row<'_>, i: usize) -> Result<PageMetadata> {
+    let url: String = row.get(i)?;
+    require(valid_url(&url))?;
+    Ok(PageMetadata {
+        url,
+        position: PagePosition {
+            scroll: row.get::<_, i64>(i + 1)?.clamp(0, i32::MAX as i64) as i32,
+            zoom_percent: zephium_core::zoom::percent(row.get(i + 2)?),
+        },
+        anonymous: row.get(i + 3)?,
+    })
+}
+
+pub(super) fn load(db: &Connection, space: SpaceId) -> Result<Home> {
+    let mut home = db
+        .query_row(
+            "SELECT w.id,h.app,h.scroll FROM space_home h
+        LEFT JOIN live_workspaces w ON w.id=h.workspace AND w.space_id=h.space AND w.archived=0
+        WHERE h.space=?1",
+            [space.to_string()],
+            |r| {
+                Ok(Home {
+                    workspace: r.get::<_, Option<String>>(0)?.map(parse).transpose()?,
+                    app: r.get::<_, Option<String>>(1)?.map(parse).transpose()?,
+                    sidebar_scroll: r.get(2)?,
+                    pages: vec![],
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default();
+    home.pages = db
+        .prepare_cached(
+            "SELECT a.app,a.view_id,p.id,p.title,a.opened,a.muted,p.url,p.scroll,p.zoom,p.anonymous
+        FROM app_pages a JOIN pages p ON p.id=a.page ORDER BY a.app",
+        )?
+        .query_map([], |r| {
+            Ok(AppPage {
+                app: parse(r.get(0)?)?,
+                view: parse(r.get(1)?)?,
+                page: parse(r.get(2)?)?,
+                title: r.get(3)?,
+                open: r.get(4)?,
+                muted: r.get(5)?,
+                saved: page(r, 6)?,
+            })
+        })?
+        .collect::<Result<_>>()?;
+    Ok(home)
+}
+
+pub(super) fn ensure_page(db: &Connection, a: &App) -> Result<()> {
+    require(valid_url(&a.url))?;
+    if contains(db, "SELECT 1 FROM app_pages WHERE app=?1", a.id)? {
+        return Ok(());
+    }
+    let id = ItemId::generate().to_string();
+    db.execute(
+        "INSERT INTO pages(id,url,title) VALUES(?1,?2,?3)",
+        params![id, a.url, a.title],
+    )?;
+    db.execute(
+        "INSERT INTO app_pages(app,page,view_id,opened) VALUES(?1,?2,?3,0)",
+        params![a.id.to_string(), id, CardId::generate().to_string()],
+    )?;
+    Ok(())
+}
+
+pub(super) fn remove(db: &Connection, id: ResourceId) -> Result<()> {
+    let page: String = db.query_row(
+        "SELECT page FROM app_pages WHERE app=?1",
+        [id.to_string()],
+        |r| r.get(0),
+    )?;
+    found(db.execute("DELETE FROM apps WHERE id=?1", [id.to_string()])? == 1)?;
+    db.execute("DELETE FROM pages WHERE id=?1", [page])?;
+    Ok(())
+}
+
+pub(super) fn release_addresses(db: &Connection) -> Result<()> {
+    let mut tiles = db.prepare(
+        "SELECT id,title,url,position FROM apps WHERE id NOT IN (SELECT app FROM app_pages)",
+    )?;
+    for a in tiles.query_map([], |r| {
+        Ok(App {
+            id: parse(r.get(0)?)?,
+            title: r.get(1)?,
+            url: r.get(2)?,
+            order: r.get(3)?,
+        })
+    })? {
+        ensure_page(db, &a?)?;
+    }
+    let mut names = db.prepare("SELECT id,name FROM workspaces WHERE day IS NULL AND name<>''")?;
+    for row in names.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, name) = row?;
+        if address(&name) {
+            db.execute("UPDATE workspaces SET name='' WHERE id=?1", [id])?;
+        }
+    }
+    Ok(())
+}
+
+fn address(s: &str) -> bool {
+    !s.contains(char::is_whitespace)
+        && !zephium_core::navigation::is_query(s)
+        && zephium_core::navigation::classify(s).is_some()
+}
+
+// One predicate for both the outline and the threshold for a name.
+pub(super) const KEPT: &str = "(c.kind ->> '$.Note' IS NOT NULL OR c.kind ->> '$.File' IS NOT NULL
+    OR p.kept=1)";
+pub(super) const RUN:&str = "EXISTS (SELECT 1 FROM runs r WHERE r.id=c.kind ->> '$.AgentSession'
+    AND (r.state IN ('running','waiting','needs_you') OR r.review=1))
+    OR EXISTS (SELECT 1 FROM agent_sessions a WHERE a.id=c.kind ->> '$.AgentSession'
+    AND (a.attention IS NOT NULL OR a.state ->> '$.kind' IN ('working','starting','stopping','needs_you')))";
+
+pub(super) fn outline(db: &Connection, w: WorkspaceId) -> Result<Vec<CardId>> {
+    db.prepare_cached(&format!(
+        "SELECT c.id FROM placements p JOIN cards c ON p.card=c.id
+        WHERE p.workspace=?1 AND p.removed=0 AND ({KEPT} OR {RUN}) ORDER BY p.ordinal,c.id"
+    ))?
+    .query_map([w.to_string()], |r| parse(r.get(0)?))?
+    .collect()
+}
+
+pub(super) fn name(db: &Connection, w: WorkspaceId, hint: Option<&str>) -> Result<()> {
+    if !contains(
+        db,
+        "SELECT 1 FROM workspaces WHERE id=?1 AND day IS NULL AND name=''",
+        w,
+    )? {
+        return Ok(());
+    }
+    let mut stmt = db.prepare_cached(&format!(
+        "SELECT c.title FROM placements p JOIN cards c ON c.id=p.card
+        WHERE p.workspace=?1 AND p.removed=0 AND {KEPT} ORDER BY p.ordinal,c.id"
+    ))?;
+    let mut names = stmt.query_map([w.to_string()], |r| r.get::<_, String>(0))?;
+    let Some(first) = names.next().transpose()? else {
+        return Ok(());
+    };
+    let Some(second) = names.next().transpose()? else {
+        return Ok(());
+    };
+    let candidates = hint
+        .map(str::to_owned)
+        .into_iter()
+        .chain([first, second])
+        .map(Ok)
+        .chain(names);
+    for label in candidates {
+        let label = label?;
+        let label = label.trim();
+        if !label.is_empty() && label != "Untitled" && !address(label) && !label.contains("://") {
+            let (title, _) = zephium_core::work::context::truncate(label, 1024);
+            db.execute(
+                "UPDATE workspaces SET name=?2 WHERE id=?1 AND name=''",
+                params![w.to_string(), title],
+            )?;
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn reserve(
+    db: &Connection,
+    w: WorkspaceId,
+    parent: Option<CardId>,
+    count: usize,
+) -> Result<i64> {
+    let key = w.to_string();
+    if let Some(parent) = parent {
+        let after: i64 = db.query_row(
+            "SELECT ordinal FROM placements WHERE workspace=?1 AND card=?2 AND removed=0",
+            params![key, parent.to_string()],
+            |r| r.get(0),
+        )?;
+        db.execute(
+            "UPDATE placements SET ordinal=ordinal+?3 WHERE workspace=?1 AND ordinal>?2",
+            params![key, after, count],
+        )?;
+        Ok(after + 1)
+    } else {
+        db.query_row(
+            "SELECT coalesce(max(ordinal),0)+1 FROM placements WHERE workspace=?1 AND removed=0",
+            [key],
+            |r| r.get(0),
+        )
+    }
+}
+
+impl Edit<'_> {
+    pub(super) fn hide_app(&mut self, only: Option<ResourceId>) -> Result<()> {
+        let space = self.scope.space.to_string();
+        let app: Option<ResourceId> = self
+            .db
+            .query_row(
+                "SELECT app FROM space_home WHERE space=?1 AND app IS NOT NULL",
+                [&space],
+                |r| parse(r.get(0)?),
+            )
+            .optional()?;
+        if let Some(app) = app.filter(|a| only.is_none_or(|id| id == *a)) {
+            self.db
+                .execute("UPDATE space_home SET app=NULL WHERE space=?1", [space])?;
+            self.changes.push(Change::App(app));
+        }
+        Ok(())
+    }
+
+    pub(super) fn app(&mut self, w: WorkspaceId, action: AppAction) -> Result<()> {
+        let db = self.db;
+        let space = self.scope.space.to_string();
+        match action {
+            AppAction::Make(card) => {
+                let c = canvas::card(db, w, card)?.ok_or(DbError::QueryReturnedNoRows)?;
+                let CardKind::Page(page) = c.kind else {
+                    return Err(DbError::InvalidQuery);
+                };
+                let (url, title): (String, String) = db.query_row(
+                    "SELECT url,title FROM pages WHERE id=?1 AND anonymous=0",
+                    [page.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let title = if title.trim().is_empty() {
+                    &c.title
+                } else {
+                    &title
+                };
+                let app = ResourceId::generate();
+                self.apply(Intent::SaveApp(App {
+                    id: app,
+                    url,
+                    title: zephium_core::work::context::truncate(title, 1024).0,
+                    order: db.query_row(
+                        "SELECT coalesce(max(position),-1)+1 FROM apps",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                }))?;
+                db.execute(
+                    "UPDATE pages SET (scroll,zoom)=(SELECT scroll,zoom FROM pages WHERE id=?1)
+                    WHERE id=(SELECT page FROM app_pages WHERE app=?2)",
+                    params![page.to_string(), app.to_string()],
+                )?;
+                found(db.execute("UPDATE placements SET removed=3,changed=?3 WHERE card=?1 AND workspace=?2 AND removed=0",
+                    params![card.to_string(),w.to_string(),self.next])?==1)?;
+                self.changes.push(Change::Card(w, card));
+                self.changes.push(Change::Groups(w));
+                self.touch(w)?;
+                self.remember(w, window::Step::MadeApp(app, card))?;
+                self.app(w, AppAction::Show(app))?;
+            }
+            AppAction::Keep(app, destination) => {
+                let (url,title,scroll,zoom):(String,String,i64,f64)=db.query_row(
+                    "SELECT p.url,p.title,p.scroll,p.zoom FROM app_pages a JOIN pages p ON p.id=a.page
+                    WHERE a.app=?1 AND a.opened=1 AND p.anonymous=0",[app.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+                let ws = canvas::workspace(db, destination, Some(self.scope.space))?;
+                self.scope.workspace = Some(ws.id);
+                self.workspace = Some(ws.id);
+                self.open(Open::Page { url, title }, Origin::Field)?;
+                db.execute(
+                    "UPDATE pages SET scroll=?2,zoom=?3 WHERE id=(SELECT c.kind ->> '$.Page'
+                    FROM opened_cards o JOIN cards c ON c.id=o.card WHERE o.revision=?1)",
+                    params![self.next, scroll, zoom],
+                )?;
+                self.remember(ws.id, window::Step::Opened)?;
+            }
+            AppAction::Show(id) => {
+                found(
+                    db.execute(
+                        "UPDATE app_pages SET opened=1 WHERE app=?1",
+                        [id.to_string()],
+                    )? == 1,
+                )?;
+                db.execute(
+                    "INSERT INTO space_home(space,workspace,app) VALUES(?1,?2,?3)
+                    ON CONFLICT(space) DO UPDATE SET workspace=excluded.workspace,app=excluded.app",
+                    params![space, w.to_string(), id.to_string()],
+                )?;
+                self.changes.push(Change::App(id));
+            }
+            AppAction::Hide(id) => self.hide_app(Some(id))?,
+            AppAction::Close(id) => {
+                found(
+                    db.execute(
+                        "UPDATE app_pages SET opened=0 WHERE app=?1",
+                        [id.to_string()],
+                    )? == 1,
+                )?;
+                db.execute(
+                    "UPDATE space_home SET app=NULL WHERE app=?1",
+                    [id.to_string()],
+                )?;
+                self.changes.push(Change::App(id));
+            }
+            AppAction::Mute(id, muted) => {
+                found(
+                    db.execute(
+                        "UPDATE app_pages SET muted=?2 WHERE app=?1",
+                        params![id.to_string(), muted],
+                    )? == 1,
+                )?;
+                self.changes.push(Change::App(id));
+            }
+            AppAction::Reorder(id, to) => {
+                let mut ids = db
+                    .prepare_cached("SELECT id FROM apps ORDER BY position,id")?
+                    .query_map([], |r| parse(r.get(0)?))?
+                    .collect::<Result<Vec<ResourceId>>>()?;
+                let old = ids
+                    .iter()
+                    .position(|v| *v == id)
+                    .ok_or(DbError::QueryReturnedNoRows)?;
+                ids.remove(old);
+                ids.insert(to.min(ids.len()), id);
+                let mut update =
+                    db.prepare_cached("UPDATE apps SET position=?2 WHERE id=?1 AND position<>?2")?;
+                for (i, key) in ids.into_iter().enumerate() {
+                    if update.execute(params![key.to_string(), i])? != 0 {
+                        self.changes.push(Change::App(key));
+                    }
+                }
+            }
+            AppAction::Remove(id) => self.apply(Intent::RemoveApp(id))?,
+        }
+        Ok(())
+    }
+
+    pub(super) fn undo_app(&mut self, w: WorkspaceId, app: ResourceId, card: CardId) -> Result<()> {
+        let db = self.db;
+        found(db.execute("UPDATE placements SET removed=0,changed=?3 WHERE workspace=?1 AND card=?2 AND removed=3",
+            params![w.to_string(),card.to_string(),self.next])?==1)?;
+        if contains(db, "SELECT 1 FROM apps WHERE id=?1", app)? {
+            self.apply(Intent::RemoveApp(app))?;
+        }
+        self.changes.push(Change::Card(w, card));
+        self.changes.push(Change::Groups(w));
+        self.touch(w)
+    }
+
+    pub(super) fn keep_answer(
+        &mut self,
+        w: WorkspaceId,
+        card: CardId,
+        kept: bool,
+        remember: bool,
+    ) -> Result<()> {
+        found(self.db.execute("UPDATE placements SET kept=?3 WHERE workspace=?1 AND card=?2 AND removed=0 AND kept<>?3
+            AND EXISTS(SELECT 1 FROM cards WHERE id=?2 AND kind ->> '$.Answer' IS NOT NULL)",
+            params![w.to_string(),card.to_string(),kept])?==1)?;
+        if remember {
+            self.remember(w, window::Step::KeptAnswer(card, !kept))?;
+        }
+        name(self.db, w, None)?;
+        self.changes.push(Change::Groups(w));
+        self.touch(w)
+    }
+
+    pub(super) fn reorder_row(
+        &mut self,
+        w: WorkspaceId,
+        card: CardId,
+        after: Option<CardId>,
+        remember: bool,
+    ) -> Result<()> {
+        let rows = outline(self.db, w)?;
+        let old = rows
+            .iter()
+            .position(|id| *id == card)
+            .ok_or(DbError::QueryReturnedNoRows)?;
+        require(after.is_none_or(|id| id != card && rows.contains(&id)))?;
+        if remember {
+            self.remember(
+                w,
+                window::Step::Order(card, old.checked_sub(1).map(|i| rows[i])),
+            )?;
+        }
+        let key = w.to_string();
+        let ordinal = if after.is_some() {
+            reserve(self.db, w, after, 1)?
+        } else {
+            self.db.execute(
+                "UPDATE placements SET ordinal=ordinal+1 WHERE workspace=?1",
+                [&key],
+            )?;
+            1
+        };
+        self.db.execute(
+            "UPDATE placements SET ordinal=?3 WHERE workspace=?1 AND card=?2",
+            params![key, card.to_string(), ordinal],
+        )?;
+        self.changes.push(Change::Groups(w));
+        self.touch(w)
+    }
+}

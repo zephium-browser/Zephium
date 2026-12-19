@@ -337,9 +337,11 @@ impl Window {
         let records = &self.rendered_frame.retained.records;
         let record = &records[previous];
         let layout = record.layout.as_ref()?;
-        // A rebuilt gap can change an offset after gap selection. Let
-        // ordinary drawing check each view's reads when it tries to reuse it.
-        if read_an_offset(&record.dependencies)
+        // A scroll read during layout (e.g. a sidebar fade) is stable if
+        // its version still matches after rebuilding the gaps. Later reads
+        // may see a change made during a gap's prepaint: keep the full path.
+        if record.late_offset
+            || crate::fast::layers::invalidate::offset_read_changed(self, &record.own_dependencies)
             || layout.rem_size != self.rem_size()
             || layout.text_style != self.text_style()
             || cx.dependencies_changed(&record.own_dependencies, self.inside_notified_view())
@@ -374,6 +376,14 @@ impl Window {
                     return None;
                 }
                 gaps.push(index);
+            } else if read_an_offset(&nested.dependencies)
+                && records[index..=index + nested.nested]
+                    .iter()
+                    .any(|r| r.late_offset)
+            {
+                // Reads inside a gap will run again. Reads in a retained
+                // sibling could see a different offset during prepaint.
+                return None;
             }
             index += nested.nested + 1;
         }
@@ -445,7 +455,13 @@ impl Window {
                 }
             }
         }
-        if !same_roots || self.fonts_stale() {
+        if !same_roots
+            || self.fonts_stale()
+            || crate::fast::layers::invalidate::offset_read_changed(
+                self,
+                &self.rendered_frame.retained.records[previous].dependencies,
+            )
+        {
             // The view around them is built after all; the views built so
             // far are taken over by their elements there, not built twice.
             self.layout_engine.as_mut().unwrap().release_kept(&kept);
@@ -1284,6 +1300,7 @@ fn copy_record(
         context: record.context.clone(),
         dependencies: record.dependencies.clone(),
         own_dependencies: record.own_dependencies.clone(),
+        late_offset: record.late_offset,
         render_offset_reads: record.render_offset_reads.clone(),
         render_dependencies: record.render_dependencies.clone(),
         hover_dependencies: record.hover_dependencies.clone(),

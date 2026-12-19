@@ -1,5 +1,6 @@
 [package]
 name = "zephium-shell"
+default-run = "zephium-shell"
 version = "2.0.0"
 edition = "2024"
 license.workspace = true
@@ -13,8 +14,8 @@ name = "zephium-shell"
 path = "src/main.rs"
 
 [features]
-# A page sequence driven from standard input, for memory measurement.
-measure = ["gpui/profiler"]
+# Headless canvas costs and real-window memory and presentation measurements.
+measure = ["gpui/profiler", "gpui/test-support", "gpui_platform/text-system"]
 check-app = [
     "dep:serde", "dep:serde_json",
     "zephium-page-surface/check-app",
@@ -63,3 +64,9 @@ gpui_platform = { workspace = true, features = ["headless-renderer", "text-syste
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "=3.0.12"
+
+[[bin]]
+name = "canvas-cost"
+path = "src/canvas_cost.rs"
+required-features = ["measure"]
+test = false

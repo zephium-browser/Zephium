@@ -773,8 +773,12 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
     let (temp, profile, mut link, writer) = open().await;
     let home = link.current().canvas.scope;
     done(&mut link, Ask::NewSpace("Studio".into())).await;
-    assert_eq!(link.current().canvas.scope.workspace, home.workspace);
-    assert!(link.current().places.visits.is_empty());
+    assert_ne!(link.current().canvas.scope.workspace, home.workspace);
+    assert!(link
+        .current()
+        .places
+        .visits
+        .contains_key(&home.workspace.unwrap()));
     done(
         &mut link,
         Ask::Edit(Intent::CreateWorkspace("Report".into())),
@@ -1223,4 +1227,141 @@ async fn watching_is_personal_and_sign_in_is_bound_to_one_watch() {
         assert!(writer.finish().await);
         assert!(profile.close().await);
     }
+}
+
+#[tokio::test]
+async fn a_new_space_leaves_the_open_page_and_each_space_remembers_its_own_front() {
+    let (temp, profile, mut link, writer) = open().await;
+    let original = link.current().canvas.scope;
+    let card = done(&mut link, page()).await.card.unwrap();
+    assert_eq!(link.current().canvas.front(), Some(card));
+    done(&mut link, Ask::SidebarScroll(73)).await;
+    done(&mut link, Ask::NewSpace("Studio".into())).await;
+    let studio = link.current().canvas.scope;
+    assert_ne!(studio.space, original.space);
+    assert_ne!(studio.workspace, original.workspace);
+    assert_eq!(link.current().canvas.front(), None);
+    assert!(!link.current().canvas.bindings.pages.contains(&card));
+    assert_eq!(link.current().places.sidebar_scroll, 0);
+    assert!(link.current().canvas.workspace.day.is_some());
+    done(&mut link, Ask::Edit(Intent::CreateWorkspace(String::new()))).await;
+    let project = link.current().canvas.scope;
+    let app = link.current().places.apps[0].clone();
+    let view = done(
+        &mut link,
+        Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: app.url,
+                title: String::new(),
+            },
+            origin: Origin::App(app.id),
+        }),
+    )
+    .await
+    .card
+    .unwrap();
+    let url = "https://example.org/article".to_string();
+    done(
+        &mut link,
+        Ask::Edit(Intent::PageChanged {
+            card: view,
+            url: url.clone(),
+            title: "Article".into(),
+        }),
+    )
+    .await;
+    let page = link.current().canvas.positions[&view].0;
+    let at = PagePosition {
+        scroll: 721,
+        zoom_percent: 125,
+    };
+    done(&mut link, Ask::Position(page, url.clone(), at)).await;
+    done(&mut link, Ask::App(AppAction::Mute(app.id, true))).await;
+    assert!(link.current().canvas.cards.is_empty());
+    assert!(link.current().canvas.groups.is_empty());
+    assert_eq!(link.current().canvas.front(), Some(view));
+    assert!(!link.current().canvas.bindings.cards.contains_key(&view));
+    assert!(matches!(
+        link.ask(Ask::Place(vec![(
+            view,
+            Bounds {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1
+            }
+        )]))
+        .settled
+        .await
+        .unwrap(),
+        Outcome::Refused(Refusal::Scope)
+    ));
+    done(&mut link, Ask::Today(original.space)).await;
+    assert_eq!(link.current().canvas.scope, original);
+    assert_eq!(link.current().canvas.front(), Some(card));
+    assert_eq!(link.current().places.sidebar_scroll, 73);
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, mut link, writer) = reopen(&temp).await;
+    done(&mut link, Ask::Today(studio.space)).await;
+    let v = &link.current().canvas;
+    assert_eq!(v.scope, project);
+    assert_eq!(v.front(), Some(view));
+    assert!(v.workspace.name.is_empty());
+    assert!(v.app(view).unwrap().muted);
+    assert_eq!(v.positions[&view], (page, at));
+    assert_eq!(v.addresses[&view], url);
+    let child = done(
+        &mut link,
+        Ask::Edit(Intent::Open {
+            origin: Origin::Card(view),
+            content: Open::Page {
+                url: "https://other.example/".into(),
+                title: "Child".into(),
+            },
+        }),
+    )
+    .await
+    .card
+    .unwrap();
+    assert_eq!(link.current().canvas.outline.as_ref(), [child]);
+    done(&mut link, Ask::Remove(vec![view])).await;
+    assert!(!link.current().canvas.bindings.pages.contains(&view));
+    assert!(link.current().places.apps.iter().any(|a| a.id == app.id));
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn app_and_workspace_edits_are_separate_and_each_conversion_undoes_in_one_step() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let card = done(&mut link, page()).await.card.unwrap();
+    let old = link.current().canvas.card(card).unwrap().clone();
+    let workspace = link.current().canvas.workspace.id;
+    let made = done(&mut link, Ask::App(AppAction::Make(card))).await;
+    assert_eq!(made.card, link.current().canvas.front());
+    assert!(link.current().canvas.groups.is_empty());
+    let app = link.current().canvas.front_app.unwrap();
+    assert!(link.current().canvas.outline.is_empty());
+    assert!(link.current().canvas.cards.is_empty());
+    done(&mut link, Ask::App(AppAction::Reorder(app, 0))).await;
+    assert_eq!(link.current().places.apps[0].id, app);
+    let kept = done(&mut link, Ask::App(AppAction::Keep(app, workspace)))
+        .await
+        .card
+        .unwrap();
+    assert_ne!(kept, card);
+    assert_eq!(link.current().canvas.outline.as_ref(), [kept]);
+    done(&mut link, Ask::Undo).await;
+    assert!(link.current().canvas.cards.is_empty());
+    done(&mut link, Ask::Undo).await;
+    assert!(!link.current().places.apps.iter().any(|a| a.id == app));
+    let restored = link.current().canvas.card(card).unwrap();
+    assert_eq!(
+        (restored.group, restored.bounds, &restored.kind),
+        (old.group, old.bounds, &old.kind)
+    );
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
 }

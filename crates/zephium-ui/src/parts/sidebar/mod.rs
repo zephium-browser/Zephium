@@ -41,6 +41,7 @@ pub enum Band {
 #[derive(IntoElement)]
 pub struct Sidebar {
     model: SidebarModel,
+    outline: Option<Outline>,
     actions: SidebarActions,
     editor: Option<AnyElement>,
     space_editor: Option<AnyElement>,
@@ -57,6 +58,7 @@ impl Sidebar {
     pub fn new(model: SidebarModel, actions: SidebarActions) -> Self {
         Self {
             model,
+            outline: None,
             actions,
             editor: None,
             space_editor: None,
@@ -69,6 +71,13 @@ impl Sidebar {
             band: Band::default(),
         }
     }
+    /// Recompute just the workspace tree and its selection slip when a
+    /// projection changes which item is in view.
+    pub fn outline(mut self, update: impl Fn(&mut SidebarModel, &App) + 'static) -> Self {
+        self.outline = Some(Box::new(update));
+        self
+    }
+
     /// The editor drawn in place of the renamed row's name.
     pub fn editor(mut self, editor: Option<AnyElement>) -> Self {
         self.editor = editor;
@@ -510,10 +519,36 @@ impl Walk {
 /// As many rows as the tallest window shows.
 const FIRST_ROWS: usize = 80;
 
-impl RenderOnce for Sidebar {
-    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+type Outline = Box<dyn Fn(&mut SidebarModel, &App)>;
+
+struct WorkspaceTree {
+    model: SidebarModel,
+    actions: SidebarActions,
+    list: ScrollHandle,
+    update: Outline,
+    margin: bool,
+}
+
+impl gpui::Render for WorkspaceTree {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let mut model = self.model.clone();
+        (self.update)(&mut model, cx);
+        let mut tree = Sidebar::new(model, self.actions.clone()).list(&self.list);
         let place = Place::default();
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(Slip::new("places", &place, radius::groove()).ground(Ground::Sidebar))
+            .child(tree.tree(&place, self.margin, cx))
+    }
+}
+
+impl Sidebar {
+    fn tree(&mut self, place: &Place, margin: bool, cx: &App) -> AnyElement {
+        let side = space::s8();
         let rows = std::mem::take(&mut self.model.rows);
         let current = self.model.current;
         let mut walk = Walk {
@@ -523,9 +558,6 @@ impl RenderOnce for Sidebar {
             offset: -self.list.offset().y / size::row(),
             high: self.list.bounds().size.height / size::row(),
         };
-        let top = self.top(&look).into_any_element();
-        let tiles = self.tiles();
-        let space = self.space();
         let names = names(rows.iter().map(|row| (row.name.as_ref(), row.kind)));
         // Each row asks where in the list it is, to say where it is dropped.
         self.model.rows = rows.iter().map(SidebarRow::bare).collect();
@@ -533,6 +565,44 @@ impl RenderOnce for Sidebar {
         for (row, spoken) in rows.iter().zip(names) {
             list.extend(self.row(row, spoken, 0, &mut walk, cx));
         }
+        div()
+            .id("places-list")
+            .role(Role::Tree)
+            .aria_label("Workspaces")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .mx(-side)
+            .px(side)
+            .overflow_y_scroll()
+            .track_scroll(&self.list)
+            .when(margin, |el| el.mb(space::s8()))
+            .children(list)
+            .into_any_element()
+    }
+}
+
+impl RenderOnce for Sidebar {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let place = Place::default();
+        let top = self.top(&look).into_any_element();
+        let tiles = self.tiles();
+        let space = self.space();
+        let margin = self.over_foot.is_none();
+        let list = if let Some(update) = self.outline.take() {
+            cx.new(|_| WorkspaceTree {
+                model: self.model.clone(),
+                actions: self.actions.clone(),
+                list: self.list.clone(),
+                update,
+                margin,
+            })
+            .into_any_element()
+        } else {
+            self.tree(&place, margin, cx)
+        };
         let foot = self.foot(&place);
         // The ring around a row and its slip reach past the list's sides.
         let side = space::s8();
@@ -557,22 +627,7 @@ impl RenderOnce for Sidebar {
             .child(top)
             .children(tiles)
             .child(space)
-            .child(
-                div()
-                    .id("places-list")
-                    .role(Role::Tree)
-                    .aria_label("Workspaces")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .mx(-side)
-                    .px(side)
-                    .overflow_y_scroll()
-                    .track_scroll(&self.list)
-                    .when(self.over_foot.is_none(), |el| el.mb(space::s8()))
-                    .children(list),
-            )
+            .child(list)
             .children(
                 self.over_foot
                     .map(|line| div().flex_none().py(space::s8()).child(line)),

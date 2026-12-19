@@ -203,12 +203,9 @@ impl Shell {
         if start.is_some() {
             overlays.push(gpui::Bounds::new(point(px(0.), px(0.)), whole));
         }
-        let (pages, covered) = (self.pages.clone(), self.pages.clone());
+        let covered = self.pages.clone();
         let frame_end = canvas(
-            move |_, window, cx| {
-                pages.borrow_mut().end_frame(window, cx);
-                overlays
-            },
+            move |_, _, _| overlays,
             move |_, mut overlays, _, _| {
                 // Menus are placed last of all.
                 overlays.extend(zephium_ui::parts::flyouts());
@@ -310,12 +307,11 @@ impl Shell {
                                     .w(self.first_width(well.size.width))
                                     .child(self.canvas.clone()),
                             )
-                            .child(super::board::unseen(self.board.clone()))
                     })
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);
-                        if self.shows_day() {
-                            layers = layers.child(self.day_layer.clone());
+                        if let Some(day) = self.day_sheet(window, cx) {
+                            layers = layers.child(day);
                         }
                         if self.search.read(cx).is_shown() {
                             layers = layers.child(self.search.clone());
@@ -324,7 +320,10 @@ impl Shell {
                             layers = layers.child(self.flow_layer.clone());
                         }
                         if !self.answer_layer.read(cx).is_empty() {
-                            layers = layers.child(self.answer_layer.clone());
+                            layers =
+                                layers.child(self.answer_layer.clone().cached(
+                                    gpui::StyleRefinement::default().absolute().size_full(),
+                                ));
                         }
                         el.child(layers)
                     })
@@ -370,6 +369,8 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "measure")]
+        crate::shell::measure::SHELL.with(|n| n.set(n.get() + 1));
         let parts = match self.follow_screen(window, cx) {
             Some(id) => self.render_screen(id, window, cx),
             None => self.parts(window, cx),
@@ -463,24 +464,23 @@ impl Render for Shell {
 
 impl Shell {
     /// What can be done on the canvas, or with what is chosen on it.
-    pub(super) fn canvas_menu(&self, cx: &mut Context<Self>) -> Option<Menu> {
+    pub(super) fn canvas_menu(&self, selected: &[CardId], cx: &mut Context<Self>) -> Option<Menu> {
         if self.place != Place::Canvas {
             return None;
         }
-        let selected = &self.canvas.read(cx).selection.ids;
         let (first, many) = (selected.first().copied(), selected.len());
         let mut with = Vec::new();
         if many == 1
             && let Some(id) = first
         {
             let open = self.item("open", "Open", cx, move |this, window, cx| {
-                this.open_card(id.into(), window, cx)
+                this.open_card(id, window, cx)
             });
             with.push(open.sign(Sign::Open).keys("↩"));
         }
         let pages = selected
             .iter()
-            .map(|id| CardId::from(*id))
+            .copied()
             .filter(|id| matches!(self.card(*id).map(|c| &c.kind), Some(CardKind::Page(_))));
         if let ([a, b], 2) = (pages.collect::<Vec<_>>().as_slice(), many) {
             let (a, b) = (*a, *b);

@@ -29,7 +29,8 @@ const READS: f32 = 0.7;
 /// Draws the day over the canvas, at the canvas's zoom.
 pub(super) struct DayLayer {
     shell: WeakEntity<Shell>,
-    canvas: Entity<Canvas>,
+    frame: Entity<(Camera, Rect)>,
+    sheet: Option<std::rc::Rc<SheetData>>,
     /// What the pointer is on or the arrow keys have reached.
     here: Option<Item>,
     by_keys: bool,
@@ -42,10 +43,10 @@ pub(super) type Sight = Option<Camera>;
 
 impl DayLayer {
     pub fn new(shell: WeakEntity<Shell>, canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&canvas, |_, _, cx| cx.notify()).detach();
         Self {
             shell,
-            canvas,
+            frame: canvas.read(cx).projection.frame.clone(),
+            sheet: None,
             here: None,
             by_keys: false,
             album: None,
@@ -63,7 +64,41 @@ impl DayLayer {
     }
 }
 
+struct SheetData {
+    day: gather::Day,
+    plan: Plan,
+    corner: Point,
+    today: zephium_core::tasks::Date,
+}
+
 impl Shell {
+    pub(super) fn day_sheet(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<DayLayer>> {
+        let sheet = self
+            .is_today()
+            .then(|| self.day())
+            .filter(|day| self.cards().is_empty() || !day.is_first())
+            .map(|day| {
+                std::rc::Rc::new(SheetData {
+                    plan: day.plan(self.day_width()),
+                    day,
+                    corner: self.day_corner(),
+                    today: self.today(),
+                })
+            });
+        let shown = sheet.is_some();
+        self.day_layer.update(cx, |layer, cx| {
+            if !shown {
+                layer.keep_album(false, window, cx);
+            }
+            layer.sheet = sheet;
+        });
+        shown.then(|| self.day_layer.clone())
+    }
+
     /// A private window has no days: nothing in it is there tomorrow.
     pub(super) fn is_day(&self, day: bool) -> bool {
         day && !self.store.link.private
