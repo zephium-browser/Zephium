@@ -1220,10 +1220,9 @@ impl Shell {
             self.pages.borrow_mut().capture(id);
         }
         self.carry(id, cx);
-        if self
-            .card(id)
-            .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
-        {
+        // The canvas stands where it was left, unless the page would be lost
+        // from sight there, as one opened by its address can be.
+        if self.in_sight_at_home(id, cx) {
             self.canvas.update(cx, |c, cx| c.back(cx));
         } else {
             self.land(id, cx);

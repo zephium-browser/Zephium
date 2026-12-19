@@ -526,6 +526,19 @@ impl<H: Capture> Check<'_, H> {
             .update(|s, _, _| s.cards().first().map(|c| c.id))?
             .context("missing page")?;
         ensure!(self.open(page).await?);
+        // Until its first paint a cover keeps input from the page.
+        let start = std::time::Instant::now();
+        while self.host()?.borrow().press(page, 280.)?.is_none() {
+            ensure!(
+                start.elapsed() < std::time::Duration::from_secs(3),
+                "the page stayed covered"
+            );
+            self.pause(20).await;
+        }
+        println!(
+            "SEEN page takes input after {} ms",
+            start.elapsed().as_millis()
+        );
         self.host()?.borrow().click(page, &url, 280.)?;
         ensure!(
             self.wait("download permission", |s| s.asking.iter().any(|a| a.card

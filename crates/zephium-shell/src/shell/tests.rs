@@ -1018,6 +1018,28 @@ fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
             s.go_back(w, cx);
         })?;
         b.settle(|_| true, |s| s.place == Place::Canvas)?;
-        b.update(|s, _, cx| assert_eq!(s.canvas.read(cx).camera(), before))
+        // Far from where the person was, the page must not be lost from sight.
+        let near = b.update(|s, w, cx| {
+            let card = s
+                .cards()
+                .iter()
+                .find(|c| matches!(c.kind, crate::model::CardKind::Page(_)))
+                .cloned()
+                .unwrap();
+            let rect = card.bounds.rect();
+            let now = s.canvas.read(cx).camera();
+            assert!(camera::shows(now, rect, s.area()));
+            assert_eq!(now.zoom(), before.zoom());
+            // In sight, the view stays as it is, to the point.
+            let near = Camera::new(rect.center() + Point::new(31., -17.), 0.53);
+            s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
+            assert!(camera::shows(near, rect, s.area()));
+            s.open(card.id, w, cx);
+            near
+        })?;
+        b.settle(|_| true, |s| matches!(s.place, Place::Open(_)))?;
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        b.update(|s, _, cx| assert_eq!(s.canvas.read(cx).camera(), near))
     })
 }

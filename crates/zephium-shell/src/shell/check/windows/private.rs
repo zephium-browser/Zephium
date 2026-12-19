@@ -198,13 +198,7 @@ impl Walk<'_> {
             .await?;
         let routes = self.told("routes").await?;
         let counts = routes
-            .lines()
-            .filter(|name| {
-                name.len() <= 253
-                    && name
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
-            })
+            .split_whitespace()
             .map(str::parse::<u32>)
             .collect::<Result<Vec<_>, _>>()?;
         observed(
@@ -442,13 +436,7 @@ impl Walk<'_> {
         {
             let past = self.told("past").await?;
             let [works, looks, seen] = past
-                .lines()
-                .filter(|name| {
-                    name.len() <= 253
-                        && name
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
-                })
+                .split_whitespace()
                 .map(|n| n.parse::<u32>())
                 .collect::<Result<Vec<_>, _>>()?[..]
             else {

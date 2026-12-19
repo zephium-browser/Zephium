@@ -320,12 +320,27 @@ impl Shell {
         });
     }
 
-    /// Leaves the open card for a view that shows it among its neighbours.
+    /// Whether the open page can be seen from the view it was opened from.
+    pub(super) fn in_sight_at_home(&self, id: CardId, cx: &Context<Self>) -> bool {
+        self.card(id).is_some_and(|card| {
+            matches!(card.kind, crate::model::CardKind::Page(_))
+                && self
+                    .canvas
+                    .read(cx)
+                    .home()
+                    .is_some_and(|home| camera::shows(home, card.bounds.rect(), self.area()))
+        })
+    }
+
+    /// Leaves the open card for a view that shows it among its neighbours,
+    /// or beside the day when it is the first one there.
     pub(super) fn land(&mut self, id: CardId, cx: &mut Context<Self>) {
         let area = self.area();
+        let alone = self.cards().len() == 1;
         let target = self.surroundings(id).and_then(|(card, near)| {
             let before = self.canvas.read(cx).home()?;
-            Some(camera::landing(before, card, near, area))
+            let beside = self.beside_day(card).filter(|_| alone);
+            Some(beside.unwrap_or_else(|| camera::landing(before, card, near, area)))
         });
         self.canvas.update(cx, |c, cx| match target {
             Some(to) => c.back_to(to, cx),
