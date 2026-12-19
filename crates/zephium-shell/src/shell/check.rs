@@ -491,7 +491,7 @@ impl<H: Capture> Check<'_, H> {
                 Question::SignIn {
                     accounts: vec!["Local reader".into()],
                 },
-                Answer::Deny,
+                Answer::Cancel,
                 Some(Answer::Account(0)),
             ),
         ];

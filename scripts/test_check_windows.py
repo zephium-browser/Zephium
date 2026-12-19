@@ -27,13 +27,14 @@ class Witness(unittest.TestCase):
         self.addCleanup(self.site.shutdown)
         threading.Thread(target=self.site.serve_forever, args=(0.02,), daemon=True).start()
 
-    def get(self, path, proxy=None, tunnel=False, control=False):
+    def get(self, path, proxy=None, tunnel=False, control=False, host=None):
         port = self.site.server_port
         with closing(http.client.HTTPConnection("127.0.0.1", proxy or port, timeout=3)) as client:
             if tunnel:
-                client.set_tunnel("127.0.0.1", port)
+                client.set_tunnel(host or "127.0.0.1", 80 if host else port)
             elif proxy:
-                path = f"http://127.0.0.1:{port}{path}"
+                authority = host or f"127.0.0.1:{port}"
+                path = f"http://{authority}{path}"
             client.request("GET", path, headers={"X-Check": self.world.token} if control else {})
             response = client.getresponse()
             self.assertEqual(response.status, 200)
@@ -61,6 +62,29 @@ class Witness(unittest.TestCase):
             for server in world.proxies:
                 server.shutdown()
                 server.server_close()
+
+    def test_named_resources_and_separate_https_attempts(self):
+        proxy = check.proxy(self.world, 0, self.site.server_port)
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        for i, name in enumerate(check.RESOURCES):
+            self.get("/quiet123/" + name, proxy.server_port, tunnel=i == 1, host="private.check.test")
+        self.assertEqual(self.get("/check/routes", control=True), b"1 0 0 1 0 0 1 0 0")
+        self.get("/state", proxy.server_port, tunnel=True, host="192.0.2.1")
+        for host in ("engine.example.com", "engine.example.com", "public.check.test"):
+            self.get("/check/forget", control=True)
+            self.assertEqual(self.get("/check/heard?proxy=0", control=True), b"")
+            with closing(http.client.HTTPConnection("127.0.0.1", proxy.server_port, timeout=3)) as client:
+                client.set_tunnel(host, 443)
+                with self.assertRaisesRegex(OSError, "502"):
+                    client.connect()
+            self.assertEqual(self.get("/check/heard?proxy=0", control=True), host.encode())
+
+    def test_form_reports_can_arrive_out_of_order(self):
+        self.get("/form/3/3/1")
+        self.get("/form/3/2/0")
+        self.assertEqual(self.get("/check/form", control=True), b"(3, 3, 1)")
+        self.assertEqual(self.get("/check/routes", control=True), b"0 0 0 0 0 0 0 0 0")
 
     def test_write_waits_until_drain(self):
         world = self.world

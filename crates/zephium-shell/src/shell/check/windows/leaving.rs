@@ -108,6 +108,9 @@ impl Walk<'_> {
         );
         self.front(hidden).await?;
         let mark = std::env::var("ZEPHIUM_CHECK_MARK")?;
+        #[cfg(target_os = "macos")]
+        let url = private::private_page(&mark);
+        #[cfg(windows)]
         let url = format!("{}{mark}/private", self.url);
         let id = self.at(hidden).enter(&url).await?;
         ensure!(
@@ -118,6 +121,17 @@ impl Walk<'_> {
         );
         let mut stood = vec![];
         for n in [0, 1, other] {
+            let start = Instant::now();
+            while self
+                .at(n)
+                .update(|s, _, cx| s.canvas.read(cx).travelling())?
+            {
+                ensure!(
+                    start.elapsed() < Duration::from_secs(8),
+                    "view still moving"
+                );
+                self.pause(35).await;
+            }
             stood.push(self.stood(n)?);
         }
         // Typed and left at once.

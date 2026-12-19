@@ -251,6 +251,8 @@ The window request carries the originating window id. A private window opened fr
 | Downloads | Separate library. Explicit downloads survive closing. |
 | Credentials, history, extensions, migration, updates, jobs, runs | Local empty owners with private access restrictions. No saved fills, visit recording, extension restore, imports, update session, schedules, run service or outside bridge. |
 
+On macOS, WebKit connects to loopback on the person’s own computer directly, even with a manual proxy. Network.framework’s match and exclusion lists filter hostname suffixes and do not override this behavior. Failover remains off. WebView2 sends loopback through the configured proxy.
+
 The primary process retains the shared store lock. Dropping a failed profile releases its registry reservation. A failed second open drains its writer, releases its slot and shuts down any newly joined profile. A new marker is removed after a clean drain or refusal before joining. A pre-existing interruption marker and an unconfirmed drain keep the recovery signal. Errors go to the requesting window, falling back to the last surviving window. With one profile the shortcut dispatches `ShowPersonMenu`. The sidebar still needs to handle it and offer explicit profile creation.
 
 ## 9. The case against this design

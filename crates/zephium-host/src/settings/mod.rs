@@ -66,6 +66,14 @@ impl Settings {
             .cloned()
             .unwrap_or_else(|| key.spec().default_value())
     }
+    pub fn search_engine(&self) -> zephium_core::search::SearchEngine {
+        use zephium_core::search::SearchEngine;
+        match self.value(Preference::Engine) {
+            PreferenceValue::Text(name) => SearchEngine::from_id(&name).unwrap_or_default(),
+            _ => SearchEngine::default(),
+        }
+    }
+
     pub fn enabled(&self, key: Preference) -> bool {
         matches!(self.value(key), PreferenceValue::Switch(true))
     }

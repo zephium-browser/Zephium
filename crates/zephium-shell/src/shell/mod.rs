@@ -454,6 +454,7 @@ impl Shell {
                 let active = window.is_window_active();
                 zephium_ui::theme::set_caret_live(active, cx);
                 if !active {
+                    this.field.suggestions = None;
                     this.picture_live(cx);
                 }
                 // Live marks hold still behind other windows and pick up
@@ -1118,7 +1119,9 @@ impl Shell {
                 self.place = Place::Open(id);
                 self.board.borrow_mut().open = Some(id);
                 self.top.set(1., self.reduce());
-                self.pages.borrow_mut().focus(id, window, cx);
+                if !self.asking.iter().any(|q| q.card == id) {
+                    self.pages.borrow_mut().focus(id, window, cx);
+                }
                 self.submit(Intent::SetOpen(id, true), window, cx);
                 self.picture_soon(id, Duration::from_millis(1200), cx);
             }

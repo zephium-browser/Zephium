@@ -226,12 +226,9 @@ impl Search {
         self
     }
     fn engine_choice(&self) -> SearchEngine {
-        use zephium_core::preferences::{Preference, PreferenceValue};
-        match self.settings.borrow().value.value(Preference::Engine) {
-            PreferenceValue::Text(name) => SearchEngine::from_id(&name).unwrap_or_default(),
-            _ => SearchEngine::default(),
-        }
+        self.settings.borrow().value.search_engine()
     }
+
     pub fn field_target(&self, words: &str) -> Option<url::Url> {
         use zephium_core::preferences::{Preference, PreferenceValue};
         let PreferenceValue::Text(template) =
@@ -336,8 +333,8 @@ impl Search {
                 };
                 let store = self.store.clone();
                 use zephium_core::preferences::Preference;
-                let engine = self.engine_choice();
                 let settings = self.settings.borrow().value.clone();
+                let engine = settings.search_engine();
                 let enabled = settings.enabled(Preference::Suggestions);
                 let (entry, bytes) = tokio::task::spawn_blocking(move || {
                     if !settings.enabled(Preference::History) {
@@ -389,7 +386,10 @@ impl Search {
             return Ok(());
         };
         tokio::time::sleep(Duration::from_millis(180)).await;
-        if generation != current() {
+        if generation != current()
+            || !self.visible.active_scope(scope)
+            || !self.ready.load(Ordering::Acquire)
+        {
             return Ok(());
         }
         let client = reqwest::Client::builder()

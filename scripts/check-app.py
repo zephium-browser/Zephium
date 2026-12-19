@@ -56,7 +56,7 @@ def sign_in(title, user="ana", secret="", *, split=False, same=False):
 
 MEMBER = b"""<!doctype html><title>Welcome</title>
 <button style="position:absolute;top:200px;left:40px;width:210px;height:40px"
-onclick="location.href='/out'">Sign out</button>"""
+onclick="location.href='/workflow'">Sign out</button>"""
 NAME = b"""<!doctype html><title>Account name</title>
 <form action="/next" method="post">
 <input id="who" autocomplete="username" value="bea">
@@ -64,10 +64,6 @@ NAME = b"""<!doctype html><title>Account name</title>
 
 
 class Site(http.server.BaseHTTPRequestHandler):
-    # Signing out leads to the form at the one address that readers and
-    # recorders may look at here, until someone is signed in again.
-    signed_out = False
-
     def log_message(self, *args):
         pass
 
@@ -85,7 +81,6 @@ class Site(http.server.BaseHTTPRequestHandler):
             return self.html(sign_in("Password only", secret="fixture-one", split=True))
         if self.path == "/try" and 0 < length <= 128:
             if self.rfile.read(length) in (b"check=fixture-one", b"check=fixture-two"):
-                Site.signed_out = False
                 return self.html(MEMBER)
             return self.html(sign_in("Try again", secret="fixture-one"))
         if self.path != "/v1/search" or not 0 < length <= 8192:
@@ -101,14 +96,10 @@ class Site(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         title = {"/link": "Coastal journal", "/window": "Walking map"}.get(self.path)
-        if self.path == "/out":
-            Site.signed_out = True
-            self.send_response(303)
-            self.send_header("Location", "/workflow")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        if self.path == "/signin" or self.path == "/workflow" and Site.signed_out:
+        # Signing out leads to the form at the one address that readers and
+        # recorders may look at here.
+        left = self.path == "/workflow" and self.headers.get("Referer", "").endswith("/try")
+        if self.path == "/signin" or left:
             data = sign_in("Sign in", user="")
         elif self.path == "/change":
             data = sign_in("New password", secret="fixture-two")
