@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
   import Icon from "$shared/ui/Icon";
-  import { duration, easing, reducedMotion } from "$shared/lib/motion";
+  import { cloneForMotion, duration, easing, reducedMotion } from "$shared/lib/motion";
+  import { IS_WINDOWS } from "$shared/platform";
   import { provideSiteMarks } from "$shared/ui/data/Artifact/site-marks";
   import { siteMark } from "./cards/HostGlyph.svelte";
   import { Cancel01Icon } from "../lib/icons";
@@ -75,6 +76,7 @@
   /** Hidden until the morph's first frame has been taken from the card. */
   let shown = $state(false);
   let closing = false;
+  let gone = false;
   let card: HTMLElement | null = null;
   let ghost: HTMLElement | null = null;
   const MORPH = "work-lift-morph";
@@ -100,14 +102,17 @@
     return best;
   }
 
-  const morphs = () => typeof document.startViewTransition === "function";
+  // Capturing the whole Work canvas can terminate Chromium on Windows.
+  // Keep the motion local to the card and the lift there, in both directions.
+  const morphs = () => !IS_WINDOWS && typeof document.startViewTransition === "function";
   /** A frame a lift's box takes to sit exactly on a rect. */
   const onto = (rect: DOMRect) =>
     `translate(${rect.left - left}px, ${rect.top - top}px) scale(${rect.width / width}, ${rect.height / height})`;
   /** A copy of the card at a rect, drawn at its own layout size and scaled there. */
   function copy(of: HTMLElement): HTMLElement {
-    const clone = of.cloneNode(true) as HTMLElement;
+    const clone = cloneForMotion(of);
     clone.removeAttribute("data-card-id");
+    clone.inert = true;
     clone.setAttribute("aria-hidden", "true");
     Object.assign(clone.style, {
       position: "fixed",
@@ -138,6 +143,13 @@
     document.documentElement.classList.remove(MORPH, RETURN, OPEN);
   }
 
+  function morph(update: () => Promise<void>, finish: () => void) {
+    const transition = document.startViewTransition(update);
+    // A resize can skip the animation while the DOM update still goes ahead.
+    void transition.ready.catch(() => undefined);
+    void transition.finished.then(finish, finish);
+  }
+
   /** Grows out of its card; the card hides while the lift stands for it. */
   function arrive() {
     card = findCard();
@@ -161,24 +173,33 @@
       const root = document.documentElement;
       root.classList.add(MORPH);
       from.style.viewTransitionName = "work-lift";
-      const transition = document.startViewTransition(async () => {
-        from.style.viewTransitionName = "";
-        from.style.visibility = "hidden";
-        shown = true;
-        await tick();
-      });
-      void transition.finished.finally(() => {
+      try {
+        morph(
+          async () => {
+            if (gone || closing) return;
+            from.style.viewTransitionName = "";
+            from.style.visibility = "hidden";
+            shown = true;
+            await tick();
+          },
+          () => {
+            if (gone || closing) return;
+            root.classList.remove(MORPH);
+            panel?.focus({ preventScroll: true });
+          },
+        );
+        return;
+      } catch {
         root.classList.remove(MORPH);
-        panel?.focus({ preventScroll: true });
-      });
-      return;
+        from.style.viewTransitionName = "";
+      }
     }
     // Without it, the lift's own box travels from the card while a copy of the card fades.
     const rect = from.getBoundingClientRect();
     from.style.visibility = "hidden";
     shown = true;
     void tick().then(() => {
-      if (!panel || !face) return;
+      if (gone || closing || !panel || !face) return;
       panel.focus({ preventScroll: true });
       const page = duration("page");
       const curve = easing("emphasized");
@@ -193,19 +214,19 @@
         duration: page,
         easing: curve,
       });
+      const remove = () => {
+        clone.remove();
+        if (ghost === clone) ghost = null;
+      };
       void clone
         .animate([{ opacity: 1 }, { opacity: 0 }], { duration: page / 3, fill: "forwards" })
-        .finished.then(() => {
-          clone.remove();
-          if (ghost === clone) ghost = null;
-        });
+        .finished.then(remove, remove);
     });
   }
 
   /** Where focus was when the lift opened; it goes back there when the lift is gone. */
   const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   onMount(() => {
-    let gone = false;
     const root = document.documentElement;
     root.classList.add(OPEN);
     void measured().then(() => {
@@ -213,7 +234,6 @@
     });
     return () => {
       gone = true;
-      root.classList.remove(OPEN);
       release();
       const lost = !document.activeElement || document.activeElement === document.body;
       if (lost && returnTo?.isConnected) returnTo.focus({ preventScroll: true });
@@ -239,11 +259,11 @@
 
   /** Back into the card, wherever it sits now. */
   export function close() {
-    if (closing) return;
+    if (gone || closing) return;
     closing = true;
     let done = false;
     const finish = () => {
-      if (done) return;
+      if (gone || done) return;
       done = true;
       release();
       onclose();
@@ -269,13 +289,13 @@
       const root = document.documentElement;
       root.classList.add(RETURN);
       try {
-        const transition = document.startViewTransition(async () => {
+        morph(async () => {
+          if (gone || done) return;
           shown = false;
           target.style.visibility = "";
           target.style.viewTransitionName = "work-lift";
           await tick();
-        });
-        void transition.finished.finally(finish);
+        }, finish);
       } catch {
         finish();
       }
