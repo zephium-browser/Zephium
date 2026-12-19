@@ -245,6 +245,7 @@ test("a row is a name, with the icons of its first tabs and a count of the rest,
 test("holding Control names the keys on every row", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await expect.element(screen.getByRole("menuitemradio").first()).toBeVisible();
   const list = screen.container.querySelector<HTMLElement>(".switcher")!;
   expect(list.dataset.keys).toBeUndefined();
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));
@@ -264,10 +265,16 @@ test("a right-click on a row opens its name to be typed over", async () => {
   await expect.element(name).toHaveFocus();
 });
 
-test("a space changes as it is edited, and Done keeps it", async () => {
+async function editStudio() {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitemradio", { name: "Studio" }).hover();
   await screen.getByRole("button", { name: "Edit Studio" }).click();
+  return screen;
+}
+
+test("a space changes as it is edited, and Done keeps it", async () => {
+  const screen = await editStudio();
   const look = {
     icon: { kind: "emoji", text: "🎨" },
     color: 4,
@@ -293,9 +300,7 @@ test("a space changes as it is edited, and Done keeps it", async () => {
 });
 
 test("Escape puts the space back as it was", async () => {
-  const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  const screen = await editStudio();
   await screen.getByRole("radio", { name: "Color 7" }).click();
   await screen.getByRole("radio", { name: "No icon" }).click();
   await userEvent.keyboard("{Escape}");
@@ -347,9 +352,7 @@ test("an IME Escape leaves the space editor open", async () => {
 });
 
 test("a space deleted under its editor closes the flow and gives focus back", async () => {
-  const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  const screen = await editStudio();
   await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Studio");
   // Another surface deleted the space being edited: the editor has no space
   // left to save to, so the flow leaves and the chip takes the focus back.
@@ -360,9 +363,7 @@ test("a space deleted under its editor closes the flow and gives focus back", as
 });
 
 test("deleting asks first and says how many tabs will close", async () => {
-  const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  const screen = await editStudio();
   await screen.getByRole("button", { name: "Delete…" }).click();
   await expect.element(screen.getByText("Its 3 tabs will close.")).toBeVisible();
   expect(native.remove).not.toHaveBeenCalled();
@@ -388,6 +389,70 @@ test("New Space makes one at once, with no icon, and opens it to be named", asyn
   emitNativeEvent("uiCommand", "space.edit");
   await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Space 3");
 });
+
+test("New Space waits for the active addition instead of editing the first new row", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  const added = spaceFixture("elsewhere", "Elsewhere");
+  const made = spaceFixture("mine", "Space 4");
+  project({ spaces: [HOME, STUDIO, added, made], active_space_id: made.id });
+  await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Space 4");
+});
+
+test("a profile change cancels a pending rename before the next space list arrives", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  project({
+    profile: { id: "other", name: "Work", kind: "default" },
+    spaces: [spaceFixture("work", "Office")],
+    active_space_id: "work",
+  });
+  const button = screen.getByRole("button", { name: "Spaces — Office" });
+  await expect.element(button).toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.querySelector(".editor")).toBeNull();
+  expect(native.update).not.toHaveBeenCalled();
+});
+
+test("the space being edited keeps its draft when a previous creation arrives", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  await screen.getByRole("menuitemradio", { name: "Studio" }).hover();
+  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  const name = screen.getByRole("textbox", { name: "Name" });
+  await name.fill("Atelier");
+  project({ spaces: [HOME, STUDIO, spaceFixture("made", "Space 3")], active_space_id: "made" });
+  await expect.element(screen.getByRole("button", { name: "Spaces — Space 3" })).toBeVisible();
+  expect(name.element()).toHaveValue("Atelier");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => native.update.mock.calls.at(-1)?.slice(0, 2))
+    .toEqual(["studio", "Atelier"]);
+});
+
+test.each([true, false])(
+  "a list arriving before creation settles waits for acceptance (%s)",
+  async (accepted) => {
+    let answer!: (result: { accepted: boolean; operation_id: null }) => void;
+    native.create.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const screen = await mount();
+    await screen.getByRole("button", { name: "Spaces — Home" }).click();
+    await screen.getByRole("menuitem", { name: "New Space" }).click();
+    project({ spaces: [HOME, STUDIO, spaceFixture("other", "Other")], active_space_id: "other" });
+    await expect.element(screen.getByRole("button", { name: "Spaces — Other" })).toBeVisible();
+    expect(screen.container.querySelector(".editor")).toBeNull();
+    answer({ accepted, operation_id: null });
+    if (accepted) {
+      await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Other");
+    } else {
+      await expect.element(screen.getByRole("alert")).toBeVisible();
+      expect(screen.container.querySelector(".editor")).toBeNull();
+    }
+    expect(native.create).toHaveBeenCalledOnce();
+  },
+);
 
 test("a make that fails after the switcher was put away leaves no error behind", async () => {
   let answer!: (value: { accepted: boolean; operation_id: string | null }) => void;
@@ -649,7 +714,10 @@ async function mountPrivate() {
   await page.viewport(420, 760);
   await tabs.init();
   await uiCommands.init();
-  const open = ["a", "b", "c"].map((id) => tabFixture({ id, title: `Tab ${id}` }));
+  // The projection reuses a tab while its ID and revision stay the same.
+  const open = ["private-a", "private-b", "private-c"].map((id) =>
+    tabFixture({ id, title: `Tab ${id}` }),
+  );
   const node = (id: string, section: "pinned" | "today"): SidebarNodeView => ({
     id,
     parent_id: null,
@@ -660,9 +728,9 @@ async function mountPrivate() {
     profile: { id: "x", name: "Private", kind: "incognito" },
     spaces: [],
     active_space_id: null,
-    nodes: [node("a", "pinned"), node("b", "today"), node("c", "today")],
+    nodes: [node("private-a", "pinned"), node("private-b", "today"), node("private-c", "today")],
     tabs: open,
-    active: "b",
+    active: "private-b",
   });
   flushSync();
   const tree = sidebarTree(tabs.sidebarNodes(), tabs.tabs());
@@ -692,7 +760,11 @@ test("without spaces New tab follows the last row, with pinned tabs still above 
     );
   expect(sections).toEqual(["Pinned tabs", "divider", "Open tabs"]);
   const rows = [...scroller.querySelectorAll<HTMLElement>("[data-zephium-tab-id]")];
-  expect(rows.map((row) => row.dataset.zephiumTabId)).toEqual(["a", "b", "c"]);
+  expect(rows.map((row) => row.dataset.zephiumTabId)).toEqual([
+    "private-a",
+    "private-b",
+    "private-c",
+  ]);
   expect(button.getBoundingClientRect().top).toBeGreaterThanOrEqual(
     rows.at(-1)!.getBoundingClientRect().bottom,
   );
@@ -705,9 +777,7 @@ test("dropping a tab in the room below the last row appends it in a private wind
   const screen = await mountPrivate();
   screen.container.style.cssText = "display:flex;flex-direction:column;block-size:600px";
   const scroller = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
-  const handle = screen.container.querySelector<HTMLElement>(
-    '.browse-tab[data-zephium-tab-id="b"] .tab-open',
-  )!;
+  const handle = screen.getByRole("button", { name: "Tab private-b", exact: true }).element();
   const from = handle.getBoundingClientRect();
   const init = { bubbles: true, pointerId: 1, button: 0, isPrimary: true };
   const start = { x: from.left + 20, y: from.top + from.height / 2 };
@@ -723,6 +793,6 @@ test("dropping a tab in the room below the last row appends it in a private wind
   await frame();
   handle.dispatchEvent(new PointerEvent("pointerup", { ...init, clientX: to.x, clientY: to.y }));
   await expect.poll(() => native.setEssential.mock.calls.length).toBe(1);
-  expect(native.setEssential).toHaveBeenCalledExactlyOnceWith("b", false, null);
+  expect(native.setEssential).toHaveBeenCalledExactlyOnceWith("private-b", false, null);
   expect(screen.container.querySelectorAll(".tab-divider")).toHaveLength(1);
 });

@@ -15,8 +15,7 @@ export class SpaceFlow {
   editingId = $state<string | null>(null);
   /** Made a moment ago, so its name waits to be typed over. */
   fresh = $state(false);
-  /** The spaces there were before one was asked for, until it appears. */
-  making = $state.raw<string[] | null>(null);
+  making = $state.raw<{ profile: string; before: string[]; accepted: boolean } | null>(null);
   makeFailed = $state(false);
   /** The editor was opened from the list, so going back returns to it. */
   fromList = false;
@@ -34,16 +33,34 @@ export class SpaceFlow {
     this.#closed = closed;
 
     $effect(() => {
-      const before = this.making;
-      if (!before) return;
-      const made = this.spaces.find((space) => !before.includes(space.id));
-      if (!made) return;
+      const request = this.making;
+      if (!request) return;
+      if (request.profile !== tabs.profile()?.id) {
+        untrack(() => this.dismiss());
+        return;
+      }
+      // Create switches to the new space. Another window may have added a row too.
+      const made = this.active;
+      if (!request.accepted || !made || request.before.includes(made.id)) return;
       untrack(() => {
         this.making = null;
         this.editingId = made.id;
         this.fresh = true;
         this.fromList = false;
       });
+    });
+
+    // The operation can settle before the list arrives. Don't leave New Space
+    // disabled if that update never comes, or repeat the write on a timeout.
+    $effect(() => {
+      const request = this.making;
+      if (!request?.accepted) return;
+      const timer = setTimeout(() => {
+        if (this.making !== request) return;
+        this.making = null;
+        this.makeFailed = true;
+      }, 5000);
+      return () => clearTimeout(timer);
     });
 
     // A space deleted from under its editor leaves the flow, giving the
@@ -55,6 +72,7 @@ export class SpaceFlow {
 
     // A menu asked for this before there was room for it.
     $effect(() => {
+      requests.discardStale();
       const request = requests.pending();
       if (!request || !this.active) return;
       untrack(() => {
@@ -74,6 +92,7 @@ export class SpaceFlow {
   }
 
   show(id: string | null = null) {
+    if (id !== null) this.making = null;
     this.editingId = id;
     this.fresh = false;
     this.fromList = false;
@@ -82,6 +101,8 @@ export class SpaceFlow {
   }
 
   edit(id: string, rename = false) {
+    this.making = null;
+    this.makeFailed = false;
     this.editingId = id;
     this.fresh = rename;
     this.fromList = true;
@@ -109,16 +130,22 @@ export class SpaceFlow {
   /** A new space is made at once, named in order, and its editor opens on it
    *  with the name ready to be typed over. */
   async make() {
-    if (this.making) return;
+    const profile = tabs.profile()?.id;
+    if (!profile || this.making) return;
     this.open = true;
     this.makeFailed = false;
-    const making = this.spaces.map((space) => space.id);
-    this.making = making;
-    const result = await tabs.createSpace("", FRESH_LOOK);
-    // The flow was put away while native was making it: the answer belongs to
-    // the request that was abandoned, not to whatever is open now.
-    if (this.making !== making) return;
-    if (result.outcome === "failed" || result.outcome === "rejected") {
+    const request = { profile, before: this.spaces.map((space) => space.id), accepted: false };
+    this.making = request;
+    let outcome;
+    try {
+      outcome = (await tabs.createSpace("", FRESH_LOOK)).outcome;
+    } catch {
+      outcome = "failed";
+    }
+    if (this.making !== request) return;
+    if (outcome === "applied" || outcome === "deferred") {
+      this.making = { ...request, accepted: true };
+    } else {
       this.making = null;
       this.makeFailed = true;
     }

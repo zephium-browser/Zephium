@@ -3705,7 +3705,7 @@
   "space_theme_none": "Ninguno",
   "space_emoji_short": "Emoji",
   "space_done": "Listo",
-  "space_new_failed": "No se pudo crear el espacio nuevo. Inténtalo de nuevo.",
+  "space_new_failed": "No se pudo confirmar la creación del espacio. Revisa la lista antes de volver a intentarlo.",
   "browse_profile_settings": "Ajustes de perfil",
   "browse_incognito_window": "Nueva ventana de incógnito",
   "model_effort_low_hint": "Responde más rápido",
