@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyFeedback } from "$shared/lib/copy-feedback.svelte";
   import type { Snippet } from "svelte";
   import { duration, reducedMotion } from "$shared/lib/motion";
   import * as m from "$shared/i18n/messages";
@@ -141,15 +142,9 @@
     return { value: formatValue(shape.total, spec.y), label: m.chart_total() };
   });
 
-  let copied = $state(false);
+  const clipboard = copyFeedback(() => spec);
   function copy() {
-    void navigator.clipboard.writeText(valuesCsv(spec)).then(
-      () => {
-        copied = true;
-        setTimeout(() => (copied = false), 1600);
-      },
-      () => (copied = false),
-    );
+    void clipboard.write(valuesCsv(spec));
   }
 </script>
 
@@ -225,8 +220,15 @@
         <summary>{exact ? m.chart_exact_values() : m.chart_values()}</summary>
         {#if exact}<p class="caption">{m.chart_precision()}</p>{/if}
         {#if !compact}
-          <button type="button" class="copy" onclick={copy}
-            >{copied ? m.chart_copied() : m.chart_copy_values()}</button
+          {#if clipboard.state() === "failed"}<p role="alert" class="caption">
+              {m.work_code_copy_failed()}
+            </p>{/if}
+          <button
+            type="button"
+            class="copy"
+            aria-busy={clipboard.state() === "pending"}
+            onclick={copy}
+            >{clipboard.state() === "copied" ? m.chart_copied() : m.chart_copy_values()}</button
           >
         {/if}
         <div class="values">

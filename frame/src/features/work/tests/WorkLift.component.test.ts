@@ -1,5 +1,6 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
+import { tick } from "svelte";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import { WorkSession } from "$domain/work";
@@ -84,6 +85,39 @@ test("a result lifts in reading mode with one collapsed sources rail and no chip
   expect(onopen).toHaveBeenCalledExactlyOnceWith("https://b.example/page");
   await screen.unmount();
   session.dispose();
+});
+
+test("copying from a result cannot confirm its replacement", async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((done) => (finish = done));
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue()
+    .mockReturnValueOnce(pending);
+  const first = state({ kind: "code", language: "text", text: "First", notes: [] });
+  const second = state({ kind: "code", language: "text", text: "Second", notes: [] });
+  const screen = await render(WorkResultInspector, { session: first, reference, source: null });
+  try {
+    const button = screen.getByRole("button", { name: "Copy", exact: true });
+    const target = button.element() as HTMLButtonElement;
+    target.click();
+    target.click();
+    expect(write).toHaveBeenCalledExactlyOnceWith("First");
+    await screen.rerender({ session: second });
+    finish();
+    await pending;
+    await tick();
+    expect(button.element()).toBeEnabled();
+    await button.click();
+    expect(write).toHaveBeenLastCalledWith("Second");
+    await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+  } finally {
+    finish();
+    write.mockRestore();
+    await screen.unmount();
+    first.dispose();
+    second.dispose();
+  }
 });
 
 test("code lifts whole with its notes as a rail and copies through the clipboard", async () => {

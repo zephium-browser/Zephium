@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyFeedback } from "$shared/lib/copy-feedback.svelte";
   import { bestCells, sortedRows, tableColumns, tableCsv, type TableSort } from "./table";
   import * as m from "$shared/i18n/messages";
   let {
@@ -26,16 +27,13 @@
   }
   const direction = (column: number) =>
     sort?.column === column ? (sort.descending ? "descending" : "ascending") : "none";
-  let copied = $state<"idle" | "copied" | "failed">("idle");
+  const clipboard = copyFeedback(() => order);
   function copy() {
     const text = tableCsv(
       columns,
       order.map((index) => rows[index]!),
     );
-    void navigator.clipboard.writeText(text).then(
-      () => (copied = "copied"),
-      () => (copied = "failed"),
-    );
+    void clipboard.write(text);
   }
 </script>
 
@@ -93,10 +91,11 @@
         ? m.work_table_count_one()
         : m.work_table_count({ count: rows.length })}</span
     >
-    {#if copied === "failed"}<span class="failed" role="alert">{m.work_code_copy_failed()}</span
+    {#if clipboard.state() === "failed"}<span class="failed" role="alert"
+        >{m.work_code_copy_failed()}</span
       >{/if}
-    <button type="button" class="copy" onclick={copy}
-      >{copied === "copied" ? m.work_code_copied() : m.work_table_copy_csv()}</button
+    <button type="button" class="copy" aria-busy={clipboard.state() === "pending"} onclick={copy}
+      >{clipboard.state() === "copied" ? m.work_code_copied() : m.work_table_copy_csv()}</button
     >
   </footer>
 </div>

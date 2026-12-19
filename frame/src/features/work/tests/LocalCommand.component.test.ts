@@ -99,4 +99,9 @@ test("command record shows failure and copies only the recorded output", async (
   await screen.getByRole("button", { name: "Copy output" }).click();
   expect(copy).toHaveBeenCalledExactlyOnceWith(record.command.text);
   await expect.element(screen.getByRole("status")).toHaveTextContent("Copied");
+  await screen.rerender({
+    record: { ...record, id: "another", command: { ...record.command, text: "Next output" } },
+  });
+  expect(screen.getByRole("status").element()).not.toHaveTextContent("Copied");
+  copy.mockRestore();
 });

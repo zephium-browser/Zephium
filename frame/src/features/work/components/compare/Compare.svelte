@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyFeedback } from "$shared/lib/copy-feedback.svelte";
   import { isComposing } from "$shared/lib/keyboard";
   import SubjectPicture from "../cards/SubjectPicture.svelte";
   import type { EvidenceReference } from "$shared/ui/data/Artifact";
@@ -30,12 +31,9 @@
   }
   /** The price row is taken into the headers, but it is still a row of the table. */
   const rowCount = $derived(model.rows.length + (model.priceLabel ? 1 : 0));
-  let copied = $state<"idle" | "copied" | "failed">("idle");
+  const clipboard = copyFeedback(() => model);
   function copy() {
-    void navigator.clipboard.writeText(compareCsv(model, m.work_yes(), m.work_no())).then(
-      () => (copied = "copied"),
-      () => (copied = "failed"),
-    );
+    void clipboard.write(compareCsv(model, m.work_yes(), m.work_no()));
   }
   function commit(cell: CompareCell) {
     const text = draft;
@@ -176,9 +174,11 @@
   <span class="count"
     >{rowCount === 1 ? m.work_table_count_one() : m.work_table_count({ count: rowCount })}</span
   >
-  {#if copied === "failed"}<span class="failed" role="alert">{m.work_code_copy_failed()}</span>{/if}
-  <button type="button" class="copy" onclick={copy}
-    >{copied === "copied" ? m.work_code_copied() : m.work_table_copy_csv()}</button
+  {#if clipboard.state() === "failed"}<span class="failed" role="alert"
+      >{m.work_code_copy_failed()}</span
+    >{/if}
+  <button type="button" class="copy" aria-busy={clipboard.state() === "pending"} onclick={copy}
+    >{clipboard.state() === "copied" ? m.work_code_copied() : m.work_table_copy_csv()}</button
   >
 </footer>
 
