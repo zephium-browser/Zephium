@@ -1555,12 +1555,12 @@ fn attest_profile(
 
 /// Builds one initially hidden selected-profile or automation WebView2.
 ///
-/// The only initial document is `about:blank`. No page-world script, IPC
-/// handler, popup callback, generic native bridge, selector, or model-facing
-/// program is installed. The semantic program is installed lazily only in a
-/// native-proven non-universal isolated world. Network navigation remains
-/// denied until the host arms one exact operation and attaches its native
-/// content policy.
+/// The only initial document is `about:blank`. The page-world script is the
+/// same print denial guard every tab gets; no IPC handler, popup callback,
+/// generic native bridge, selector, or model-facing program is installed. The
+/// semantic program is installed lazily only in a native-proven non-universal
+/// isolated world. Network navigation remains denied until the host arms one
+/// exact operation and attaches its native content policy.
 #[expect(
     clippy::too_many_arguments,
     reason = "Native construction independently attests parent, viewport, environment, profile, storage, deadline and callbacks."
@@ -1889,6 +1889,9 @@ where
         .with_page_close_policy(PageClosePolicy::Ignore)
         .with_additional_browser_args(crate::network::browser_arguments())
         .with_browser_accelerator_keys(false)
+        // The accelerator above removes Ctrl+P; this removes the page's own
+        // scripted print surface, as in every tab and privileged view.
+        .with_initialization_script_for_main_only(crate::PAGE_PRINT_DENY_SCRIPT, false)
         .with_default_context_menus(false)
         .with_environment(environment.clone());
     if work_navigation.is_none() {
@@ -2070,6 +2073,23 @@ mod tests {
     use super::{expected_physical_extent, owned_profile_name_is_canonical, AgentOwnedProfile};
     use zephium_core::ids::ProfileId;
 
+    #[test]
+    fn owned_web_views_install_the_page_print_guard_before_they_build() {
+        let source = include_str!("agent_context.rs");
+        let builder = source
+            .find("let mut builder = WebViewBuilder::new()")
+            .expect("owned view builder");
+        let guard = [
+            ".with_initialization_script_for_main_only(",
+            "crate::PAGE_PRINT_DENY_SCRIPT, false)",
+        ]
+        .concat();
+        let guard = source.find(&guard).expect("print guard");
+        let build = source
+            .find(".build_as_child(parent)")
+            .expect("owned view build");
+        assert!(builder < guard && guard < build);
+    }
     #[test]
     fn viewport_extent_uses_the_same_positive_half_up_dpi_rounding_as_wry() {
         assert_eq!(expected_physical_extent(1_280, 96), Some(1_280));
