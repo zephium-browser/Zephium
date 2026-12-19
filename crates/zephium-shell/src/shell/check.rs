@@ -50,6 +50,7 @@ pub trait Capture {
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
     /// A press as the window gets it, which also moves the keyboard.
+    #[cfg(target_os = "macos")]
     fn press(&self, id: CardId, y: f64) -> Result<()>;
     fn product(&self) -> Result<zephium_host::product::Fixture>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
@@ -281,6 +282,9 @@ impl<H: Capture> Check<'_, H> {
     }
     async fn open(&mut self, id: CardId) -> Result<bool> {
         self.update(|s, w, cx| s.open(id, w, cx))?;
+        self.wait_open(id).await
+    }
+    async fn wait_open(&self, id: CardId) -> Result<bool> {
         self.wait("open page", |s| {
             s.place == Place::Open(id)
                 && s.top.value() == 1.
@@ -457,7 +461,7 @@ impl<H: Capture> Check<'_, H> {
                 if accept == 0 {
                     // That one stands in the page's place, so none of it shows.
                     let covered = matches!(q, Question::Certificate { .. });
-                    self.picture(name, Some(page).filter(|_| !covered)).await?;
+                    self.picture(name, (!covered).then_some(page)).await?;
                 }
                 let reverse = matches!(q, Question::Certificate { .. } | Question::Stuck);
                 let button = if matches!(expected, Answer::Account(0)) {

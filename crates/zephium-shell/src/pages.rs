@@ -51,6 +51,11 @@ pub struct Surfaces {
     faults: HashMap<CardId, String>,
     frame: HashSet<CardId>,
     requested: HashSet<CardId>,
+    /// The page that takes the keyboard once it is there, while whoever had it
+    /// when that was asked still has it.
+    wants: Option<(CardId, Option<FocusHandle>)>,
+    #[cfg(test)]
+    stand_ins: HashMap<CardId, FocusHandle>,
     pub(crate) drawn: Arc<zephium_host::contract::PagesView>,
     shell: Option<gpui::WeakEntity<crate::Shell>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -91,10 +96,13 @@ impl Surfaces {
     pub(crate) fn bind(&mut self, link: &Link, shell: gpui::WeakEntity<crate::Shell>) {
         self.shell = Some(shell);
         self.requested.clear();
+        let bound = &link.current().canvas.bindings.pages;
+        self.wants.take_if(|(id, _)| !bound.contains(id));
+        self.frame.retain(|id| bound.contains(id));
         if let Some(main) = &self.main {
             let mut main = main.borrow_mut();
             for (id, (_, surface)) in &mut self.surfaces {
-                if !link.current().canvas.bindings.pages.contains(id) {
+                if !bound.contains(id) {
                     let _ = surface.hide();
                 }
             }
@@ -188,6 +196,11 @@ impl Surfaces {
             m.borrow_mut().reload(id)
         }
     }
+    pub fn leave_screen(&self, id: CardId, request: u64) {
+        if let Some(m) = &self.main {
+            m.borrow().leave_screen(id, request)
+        }
+    }
     pub fn stop(&mut self, id: CardId) {
         if let Some(m) = &self.main {
             m.borrow_mut().stop(id)
@@ -208,6 +221,10 @@ impl Surfaces {
     }
     /// The keyboard is in this page.
     pub fn has_keyboard(&self, id: CardId, window: &Window, cx: &App) -> bool {
+        #[cfg(test)]
+        if let Some(handle) = self.stand_ins.get(&id) {
+            return handle.is_focused(window);
+        }
         self.surfaces
             .get(&id)
             .is_some_and(|(_, s)| s.has_keyboard(window, cx))
@@ -274,11 +291,13 @@ impl Surfaces {
         let Some(main) = &self.main else { return };
         let mut main = main.borrow_mut();
         if !main.core.ready() || main.covered {
+            self.requested.clear();
             return;
         }
         link.visible(&mut main, wanted);
         for &id in wanted {
             let Some(page) = link.page(&main, id) else {
+                self.wants.take_if(|(wanted, _)| *wanted == id);
                 continue;
             };
             if self
@@ -292,6 +311,7 @@ impl Surfaces {
                 Ok(surface) => surface,
                 Err(error) => {
                     fail(&mut self.faults, id, "attach", &error);
+                    self.wants.take_if(|(wanted, _)| *wanted == id);
                     continue;
                 }
             };
@@ -333,6 +353,7 @@ impl Surfaces {
     }
     pub fn begin_place(&mut self, wanted: Vec<CardId>, window: &mut Window) {
         self.frame.clear();
+        self.wants.take_if(|(id, _)| !wanted.contains(id));
         let Some(main) = &self.main else { return };
         main.borrow_mut().begin_place();
         self.requested
@@ -360,8 +381,19 @@ impl Surfaces {
         _cx: &mut App,
     ) -> Option<AnyElement> {
         let Some(main) = &self.main else {
+            #[cfg(test)]
+            self.stand_ins
+                .entry(id)
+                .or_insert_with(|| _cx.focus_handle());
             self.frame.insert(id);
-            return Some(picture_element(live, self.pictures.get(&id)));
+            let page = picture_div(live, self.pictures.get(&id));
+            // Give the picture the same blocking hitbox as a Windows page.
+            #[cfg(all(test, windows))]
+            let page = {
+                use gpui::InteractiveElement as _;
+                page.occlude().track_focus(&self.stand_ins[&id])
+            };
+            return Some(page.into_any_element());
         };
         let mut main = main.borrow_mut();
         let (stage, surface) = self.surfaces.get_mut(&id)?;
@@ -420,11 +452,24 @@ impl Surfaces {
             self.faults.retain(|id, _| m.exists(*id));
         }
     }
-    pub fn end_frame(&mut self, window: &mut Window, _: &mut App) {
-        let Some(main) = &self.main else { return };
+    pub fn end_frame(&mut self, window: &mut Window, cx: &mut App) {
         if !window.is_visible() {
             return;
         }
+        self.wants.take_if(|(id, had)| {
+            window.focused(cx) != *had
+                || self.faults.contains_key(id)
+                || self.drawn.cards.get(id).is_some_and(|p| p.gone || p.failed)
+        });
+        if let Some((id, _)) = &self.wants
+            && self.frame.contains(id)
+            && let Some(shell) = self.shell.clone()
+        {
+            window.on_next_frame(move |w, cx| {
+                let _ = shell.update(cx, |s, cx| s.give_keyboard(w, cx));
+            });
+        }
+        let Some(main) = &self.main else { return };
         let mut drawn = vec![];
         let refresh = main.borrow_mut().frame(&mut drawn);
         drawn.retain(|(id, nav)| {
@@ -449,8 +494,34 @@ impl Surfaces {
         }
     }
     pub fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App) {
+        // Opening a page asks for this before the page is made.
+        if !self.frame.contains(&id) {
+            self.wants = Some((id, window.focused(cx)));
+            return;
+        }
+        self.wants = None;
         if let Some(s) = self.surfaces.get(&id).map(|(_, s)| s) {
             s.focus(window, cx);
+        }
+        #[cfg(test)]
+        if let Some(handle) = self.stand_ins.get(&id) {
+            handle.focus(window, cx);
+        }
+    }
+
+    /// Gives the keyboard to the page that was to have it and is there now.
+    pub(crate) fn give_keyboard(
+        &mut self,
+        front: Option<CardId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some((id, had)) = self.wants.take_if(|(id, _)| self.frame.contains(id))
+            && front == Some(id)
+            && window.is_visible()
+            && window.focused(cx) == had
+        {
+            self.focus(id, window, cx);
         }
     }
 
@@ -460,6 +531,7 @@ impl Surfaces {
     }
 
     pub fn blur(&mut self, id: CardId, to: &FocusHandle, window: &mut Window, cx: &mut App) {
+        self.wants = None;
         match self.surfaces.get(&id).map(|(_, s)| s) {
             Some(s) => s.blur(to, window, cx),
             None => to.focus(window, cx),
@@ -511,6 +583,10 @@ pub fn undo_in_page(redo: bool) -> bool {
 }
 
 pub fn picture_element(live: Live, picture: Option<&Arc<RenderImage>>) -> AnyElement {
+    picture_div(live, picture).into_any_element()
+}
+
+fn picture_div(live: Live, picture: Option<&Arc<RenderImage>>) -> gpui::Div {
     let b = live.bounds;
     let c = live.clip;
     let mut page = div()
@@ -533,5 +609,4 @@ pub fn picture_element(live: Live, picture: Option<&Arc<RenderImage>>) -> AnyEle
         .rounded(px(live.radius))
         .when(live.foot, |el| el.rounded_t(px(0.)))
         .child(page)
-        .into_any_element()
 }

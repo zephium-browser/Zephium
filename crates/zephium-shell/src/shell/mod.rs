@@ -326,6 +326,7 @@ pub struct Shell {
     top: Spring,
     place: Place,
     front: page::Front,
+    screen: page::screen::Screen,
     remove_after: Option<CardId>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
@@ -547,6 +548,7 @@ impl Shell {
             top: Spring::new(0.),
             place: Place::Canvas,
             front: Default::default(),
+            screen: Default::default(),
             remove_after: None,
 
             notes: HashMap::new(),
@@ -1065,7 +1067,9 @@ impl Shell {
                 self.place = Place::Open(id);
                 self.board.borrow_mut().open = Some(id);
                 self.top.set(1., self.reduce());
-                self.pages.borrow_mut().focus(id, window, cx);
+                if self.open_page_id() == Some(id) && !self.field.open {
+                    self.pages.borrow_mut().focus(id, window, cx);
+                }
                 self.submit(Intent::SetOpen(id, true), window, cx);
                 self.picture_soon(id, Duration::from_millis(1200), cx);
             }
@@ -1200,6 +1204,14 @@ impl Shell {
         self.pages
             .borrow_mut()
             .prepare(&self.store.link, wanted, w, cx)
+    }
+    pub(crate) fn give_keyboard(&self, w: &mut Window, cx: &mut gpui::App) {
+        let front = self.open_page_id().filter(|id| {
+            matches!(self.place, Place::Open(_))
+                && self.screen.card().is_none_or(|shown| shown == *id)
+                && !self.field.open
+        });
+        self.pages.borrow_mut().give_keyboard(front, w, cx)
     }
     pub(crate) fn ack_pages(
         &self,
@@ -1390,6 +1402,9 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave_screen(cx) {
+            return;
+        }
         if self.start_escape(window, cx) {
             return;
         }
@@ -1437,16 +1452,17 @@ impl Shell {
     }
 
     fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.place {
-            Place::Open(id) => {
-                let id = self.front_card().unwrap_or(id);
-                self.pages.borrow_mut().focus(id, window, cx)
-            }
-            _ => self.focus_canvas(window, cx),
+        if matches!(self.place, Place::Open(_))
+            && let Some(id) = self.open_page_id()
+        {
+            self.pages.borrow_mut().focus(id, window, cx)
+        } else {
+            self.focus_canvas(window, cx)
         }
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.leave_screen(cx);
         if self.side_aside {
             self.side_aside = false;
             self.sidebar.set(1., self.reduce());

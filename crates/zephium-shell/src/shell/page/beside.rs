@@ -17,6 +17,14 @@ use crate::shell::{head, Place, Shell};
 /// How far one press of an arrow moves the divider.
 const STEP: f32 = 0.05;
 
+#[cfg(test)]
+impl Beside {
+    /// Its page still waits for the keyboard.
+    pub(in crate::shell) fn arrives(&self) -> bool {
+        self.arrives.is_some()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::shell) struct Beside {
     pub card: CardId,
@@ -24,8 +32,9 @@ pub(in crate::shell) struct Beside {
     part: f32,
     /// The person is in the second one.
     pub there: bool,
-    /// The page that takes the keyboard once it is on screen.
-    arrives: Option<CardId>,
+    /// The page that takes the keyboard once it is on screen, unless the
+    /// person went elsewhere meanwhile.
+    pub(super) arrives: Option<CardId>,
     held: bool,
 }
 
@@ -160,7 +169,20 @@ impl Shell {
         }
         {
             let mut pages = self.pages.borrow_mut();
-            if let Some(id) = beside.arrives.filter(|id| pages.presented(*id)) {
+            let other = if beside.there { first } else { beside.card };
+            if pages.has_keyboard(other, window, cx)
+                || self.side.focus.is_focused(window)
+                || beside.arrives.is_some_and(|id| {
+                    self.page_state(id).is_some_and(|p| p.gone || p.failed)
+                        || self.asking.iter().any(|a| a.card == id)
+                })
+            {
+                beside.arrives = None;
+            }
+            // Whoever writes in the field keeps the keyboard until they leave it.
+            let writes = self.field.open && self.field.focused(window, cx);
+            let here = beside.arrives.filter(|id| pages.presented(*id));
+            if let Some(id) = here.filter(|_| !writes) {
                 pages.focus(id, window, cx);
                 beside.arrives = None;
             } else if pages.has_keyboard(beside.card, window, cx) {
@@ -172,7 +194,18 @@ impl Shell {
         self.front.beside = Some(beside);
     }
 
-    pub(in crate::shell) fn put_beside(&mut self, card: CardId, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn put_beside(
+        &mut self,
+        card: CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The page they leave would otherwise seem to be where they went.
+        if let Some(was) = self.front_card().filter(|was| *was != card)
+            && !self.field.focused(window, cx)
+        {
+            self.pages.borrow_mut().blur(was, &self.focus, window, cx);
+        }
         self.touch(card);
         self.front.beside = Some(Beside {
             card,
@@ -210,7 +243,7 @@ impl Shell {
         }
         match self.other_pages().first().copied() {
             _ if self.open_page_id().is_none() => self.notice("Open a page first.", cx),
-            Some(id) => self.put_beside(id, cx),
+            Some(id) => self.put_beside(id, window, cx),
             None => self.notice("Open a second page here, then put them side by side.", cx),
         }
     }
@@ -224,7 +257,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.open_card(first, window, cx);
-        self.put_beside(second, cx);
+        self.put_beside(second, window, cx);
         if let Some(beside) = &mut self.front.beside {
             (beside.there, beside.arrives) = (false, None);
         }
@@ -301,8 +334,9 @@ impl Shell {
         }
         let rows = others.into_iter().enumerate().map(|(n, id)| {
             let name = self.card(id).map(|c| c.title.clone()).unwrap_or_default();
-            MenuItem::new(("beside", n), name)
-                .on_press(self.on_shell(cx, move |this, _, cx| this.put_beside(id, cx)))
+            MenuItem::new(("beside", n), name).on_press(
+                self.on_shell(cx, move |this, window, cx| this.put_beside(id, window, cx)),
+            )
         });
         item.opens(Menu::new("beside-menu", size::peek()).group(rows.collect()))
     }

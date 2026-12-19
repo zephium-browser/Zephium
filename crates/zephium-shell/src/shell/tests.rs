@@ -2,6 +2,7 @@
 use super::*;
 use crate::pages::StandIn;
 use gpui::{size, AnyWindowHandle, HeadlessAppContext};
+use std::sync::Arc;
 use zephium_host::{cards::Profile, ProfileDirectory};
 
 struct Bench {
@@ -253,7 +254,7 @@ fn each_of_two_pages_answers_its_own_question() -> anyhow::Result<()> {
         let (first, second) = (CardId::generate(), CardId::generate());
         bench.update(|s, w, cx| {
             s.place = Place::Open(first);
-            s.put_beside(second, cx);
+            s.put_beside(second, w, cx);
             for (card, id) in [(first, 1), (second, 2)] {
                 s.ask(card, id, "a.example".into(), Question::Stuck, w, cx);
             }
@@ -266,6 +267,312 @@ fn each_of_two_pages_answers_its_own_question() -> anyhow::Result<()> {
             assert_eq!(left(s), [1]);
             // Only the other one still asks, and it is not left unseen.
             assert_eq!(s.asked_page(), Some(first));
+            s.place = Place::Canvas;
+        })
+    })
+}
+
+fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
+    b.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        for url in ["https://a.example/", "https://b.example/"] {
+            s.open_page(url.into(), Origin::Field);
+        }
+    })?;
+    b.settle(|_| true, |s| s.cards().len() == 2)?;
+    Ok(b.read(|s| (s.cards()[0].id, s.cards()[1].id)))
+}
+
+#[cfg(windows)]
+#[test]
+fn a_press_reaches_either_page_side_by_side() -> anyhow::Result<()> {
+    use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+    run(|b| {
+        let (first, second) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.open_both(first, second, w, cx);
+            s.top.jump(1.);
+        })?;
+        b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+        b.settle(|_| true, |s| s.place == Place::Open(first))?;
+        b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+        let (origin, sides) = b.update(|s, w, cx| {
+            s.focus.focus(w, cx);
+            let well = s.well();
+            (
+                well.origin,
+                s.sides(well.size.width.into(), well.size.height.into()),
+            )
+        })?;
+        assert_eq!(sides.len(), 2);
+        for (id, room) in sides {
+            let position = origin + room.center();
+            b.cx.update_window(b.window, |_, w, cx| {
+                let down = MouseDownEvent {
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                let up = MouseUpEvent {
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                w.dispatch_event(PlatformInput::MouseDown(down), cx);
+                w.dispatch_event(PlatformInput::MouseUp(up), cx);
+            })?;
+            assert!(
+                b.update(|s, w, cx| s.pages.borrow().has_keyboard(id, w, cx))?,
+                "press missed the page at {position:?}"
+            );
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_second_request_keeps_the_screen_and_the_window_it_started_with() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.place = Place::Open(first);
+            s.put_beside(second, w, cx);
+            w.toggle_fullscreen();
+            for (id, request) in [(first, 1), (second, 1), (second, 2)] {
+                let pages = &mut Arc::make_mut(&mut s.store.state).pages;
+                let cards = &mut Arc::make_mut(pages).cards;
+                cards.clear();
+                cards.insert(
+                    id,
+                    Arc::new(zephium_host::contract::PageState {
+                        fills_screen: true,
+                        screen_request: request,
+                        ..Default::default()
+                    }),
+                );
+                assert_eq!(s.follow_screen(w, cx), Some(id));
+                assert!(!s.screen.is_leaving());
+                assert!(s.leave_screen(cx));
+            }
+            Arc::make_mut(&mut s.store.state).pages = Default::default();
+            assert_eq!(s.follow_screen(w, cx), None);
+            assert!(w.is_fullscreen());
+        })
+    })
+}
+
+#[test]
+fn the_window_never_draws_a_departed_page_fullscreen() -> anyhow::Result<()> {
+    run(|b| {
+        let (id, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.place = Place::Open(id);
+            let pages = &mut Arc::make_mut(&mut s.store.state).pages;
+            Arc::make_mut(pages).cards.insert(
+                id,
+                Arc::new(zephium_host::contract::PageState {
+                    fills_screen: true,
+                    ..Default::default()
+                }),
+            );
+            assert_eq!(s.follow_screen(w, cx), Some(id));
+            s.leave_workspace(w, cx);
+            assert_eq!(s.follow_screen(w, cx), None);
+            assert!(!w.is_fullscreen());
+        })
+    })
+}
+
+#[test]
+fn a_page_has_the_screen_until_it_or_the_person_ends_it() -> anyhow::Result<()> {
+    use super::ask::Question;
+    use zephium_host::contract::PageState;
+    run(|bench| {
+        let (first, second) = pages(bench)?;
+        // What the page says of itself, and what the window makes of it.
+        let frame = |b: &mut Bench, asks: Option<CardId>| {
+            b.update(|s, _, cx| {
+                let pages = &mut Arc::make_mut(&mut s.store.state).pages;
+                let cards = &mut Arc::make_mut(pages).cards;
+                for id in [first, second] {
+                    let page = PageState {
+                        fills_screen: asks == Some(id),
+                        ..Default::default()
+                    };
+                    cards.insert(id, Arc::new(page));
+                }
+                cx.notify();
+            })?;
+            let full = b.cx.update_window(b.window, |_, w, cx| {
+                w.draw(cx).clear(cx);
+                w.is_fullscreen()
+            })?;
+            anyhow::Ok((b.read(|s| s.screen.card()), full))
+        };
+        bench.update(|s, w, cx| {
+            s.place = Place::Open(first);
+            s.put_beside(second, w, cx);
+        })?;
+        let sidebar = bench.read(|s| s.sidebar.target());
+        assert_eq!(frame(bench, None)?, (None, false));
+        // Either of two pages, and the other is still beside it afterwards.
+        for id in [first, second] {
+            let other = if id == first { second } else { first };
+            bench.update(|s, _, _| s.board.borrow_mut().needed = Some(other))?;
+            assert_eq!(frame(bench, Some(id))?, (Some(id), true));
+            assert_eq!(bench.read(Shell::front_card), Some(id));
+            assert!(bench.read(|s| s.pages.borrow().presented(other)));
+            bench.update(|s, _, _| s.board.borrow_mut().needed = None)?;
+            assert_eq!(frame(bench, Some(id))?, (Some(id), true));
+            assert!(!bench.read(|s| s.pages.borrow().presented(other)));
+            frame(bench, None)?;
+            assert_eq!(frame(bench, None)?, (None, false));
+            assert!(bench.read(|s| s.front.beside.is_some()));
+        }
+        // Escape asks the page, which need not answer at all.
+        frame(bench, Some(first))?;
+        assert!(bench.update(|s, _, cx| s.leave_screen(cx))?);
+        assert_eq!(frame(bench, Some(first))?, (Some(first), true));
+        bench.cx.run_until_parked();
+        bench.cx.advance_clock(Duration::from_secs(2));
+        bench.cx.run_until_parked();
+        for _ in 0..3 {
+            frame(bench, Some(first))?;
+        }
+        assert_eq!(frame(bench, Some(first))?, (None, false));
+        frame(bench, None)?;
+        // The window's own things over the page end it: here, the field.
+        assert_eq!(frame(bench, Some(first))?, (Some(first), true));
+        bench.update(|s, w, cx| s.command(Command::Field, w, cx))?;
+        frame(bench, Some(first))?;
+        assert!(bench.read(|s| s.screen.is_leaving()));
+        frame(bench, None)?;
+        assert_eq!(frame(bench, None)?, (None, false));
+        // A page that waits for an answer doesn't get it, nor one out of sight.
+        bench.update(|s, w, cx| s.field.close(w, cx))?;
+        bench.update(|s, w, cx| s.ask(first, 1, "a.example".into(), Question::Stuck, w, cx))?;
+        assert_eq!(frame(bench, Some(first))?, (None, false));
+        frame(bench, None)?;
+        bench.update(|s, _, _| {
+            s.asking.clear();
+            s.place = Place::Canvas;
+            s.front.beside = None;
+        })?;
+        assert_eq!(frame(bench, Some(second))?, (None, false));
+        assert_eq!(bench.read(|s| s.sidebar.target()), sidebar);
+        Ok(())
+    })
+}
+
+fn place(s: &Shell, id: CardId, w: &mut Window, cx: &mut Context<Shell>) {
+    let at = s.well();
+    let live = crate::pages::Live {
+        bounds: at,
+        clip: at,
+        radius: 0.,
+        foot: true,
+        scale: 1.,
+        laid: None,
+        order: 0,
+    };
+    s.pages.borrow_mut().place(id, live, w, cx);
+}
+
+#[test]
+fn a_new_page_takes_the_keyboard_on_its_first_frame() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, _| s.open_page("https://a.example/".into(), Origin::Field))?;
+        b.settle(|_| true, |s| s.cards().len() == 1)?;
+        let id = b.read(|s| s.cards()[0].id);
+        b.update(|s, w, cx| {
+            s.pages.borrow_mut().begin_place(vec![id], w);
+            s.arrived(Some(id), w, cx);
+            place(s, id, w, cx);
+            s.pages.borrow_mut().end_frame(w, cx);
+        })?;
+        b.cx.update_window(b.window, |_, w, cx| w.simulate_next_frame(cx))?;
+        b.update(|s, w, cx| assert!(s.pages.borrow().has_keyboard(id, w, cx)))
+    })
+}
+
+#[test]
+fn a_late_page_cannot_take_the_keyboard_back() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        b.update(|s, w, cx| {
+            for next in [Place::Canvas, Place::Open(second), Place::Open(first)] {
+                s.place = Place::Open(first);
+                s.focus.focus(w, cx);
+                s.pages.borrow_mut().begin_place(vec![first], w);
+                s.pages.borrow_mut().focus(first, w, cx);
+                place(s, first, w, cx);
+                s.place = next;
+                if next == Place::Open(first) {
+                    s.side.focus.focus(w, cx);
+                }
+                let before = w.focused(cx);
+                s.give_keyboard(w, cx);
+                assert!(w.focused(cx) == before);
+            }
+        })
+    })
+}
+
+#[test]
+fn a_page_no_longer_wanted_cannot_take_the_keyboard_when_it_returns() -> anyhow::Result<()> {
+    run(|b| {
+        let (id, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.place = Place::Open(id);
+            s.focus.focus(w, cx);
+            s.pages.borrow_mut().begin_place(vec![id], w);
+            s.pages.borrow_mut().focus(id, w, cx);
+            s.pages.borrow_mut().begin_place(vec![], w);
+            s.pages.borrow_mut().begin_place(vec![id], w);
+            place(s, id, w, cx);
+            s.give_keyboard(w, cx);
+            assert!(s.focus.is_focused(w));
+        })
+    })
+}
+
+#[test]
+fn a_slow_second_page_leaves_the_keyboard_to_who_writes_in_the_field() -> anyhow::Result<()> {
+    run(|bench| {
+        let (first, second) = pages(bench)?;
+        // The second page is on screen, and the window follows.
+        let there = |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {
+            place(s, second, w, cx);
+            s.follow_sides(w, cx);
+            s.front.beside.as_ref().is_some_and(|b| b.arrives())
+        };
+        bench.update(|s, w, cx| {
+            s.place = Place::Open(first);
+            s.put_beside(second, w, cx);
+            s.command(Command::Field, w, cx);
+            assert!(s.field.focused(w, cx));
+            assert!(there(s, w, cx), "it took the keyboard");
+            assert!(s.field.focused(w, cx));
+            // The field was put away: now the page may have it.
+            s.field.close(w, cx);
+            assert!(!there(s, w, cx));
+            // Nobody writes: it has the keyboard as soon as it is there.
+            s.put_beside(second, w, cx);
+            assert!(!there(s, w, cx));
+            // Going to the other page or the sidebar cancels the hand-off.
+            for sidebar in [false, true] {
+                s.put_beside(second, w, cx);
+                if sidebar {
+                    s.side.focus.focus(w, cx);
+                } else {
+                    place(s, first, w, cx);
+                    s.pages.borrow_mut().focus(first, w, cx);
+                }
+                let before = w.focused(cx);
+                assert!(!there(s, w, cx));
+                assert!(w.focused(cx) == before);
+            }
+            s.front.beside = None;
             s.place = Place::Canvas;
         })
     })

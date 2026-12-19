@@ -20,7 +20,14 @@ impl<H: Capture> Check<'_, H> {
         ensure!(self.wait("front card", |s| there(s).is_some()).await?);
         let id = self.shell.read_with(self.cx, |s, _| there(s))?;
         let id = id.context("missing card")?;
-        ensure!(self.open(id).await?);
+        if self
+            .shell
+            .read_with(self.cx, |s, _| s.place.card() == Some(id))?
+        {
+            ensure!(self.wait_open(id).await?);
+        } else {
+            ensure!(self.open(id).await?);
+        }
         self.wait("front loaded", |s| {
             s.page_state(id)
                 .is_some_and(|p| !p.loading && !p.url.is_empty())
@@ -75,7 +82,11 @@ impl<H: Capture> Check<'_, H> {
     async fn walk_front(&mut self) -> Result<()> {
         let (home, long) = (self.url.clone(), format!("{}long", self.url));
         let first = self.enter(&home).await?;
+        #[cfg(windows)]
+        self.fullscreen(first).await?;
         let second = self.enter(&long).await?;
+        let held = self.update(|s, w, cx| s.pages.borrow().has_keyboard(second, w, cx))?;
+        record("new page has the keyboard before a press", held);
         self.picture("20-front", Some(second)).await?;
 
         self.update(|s, w, cx| s.find_in_page("Mile", w, cx))?;
@@ -125,6 +136,48 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
+    #[cfg(windows)]
+    async fn fullscreen(&mut self, id: CardId) -> Result<()> {
+        let before = self.update(|s, w, _| (s.place, s.sidebar.target(), w.is_fullscreen()))?;
+        self.host()?.borrow().click(id, &self.url, 464.)?;
+        // The page measures its own viewport after the window changes size.
+        ensure!(
+            self.wait("page fills the screen", |s| {
+                s.screen.card() == Some(id)
+                    && s.page_state(id).is_some_and(|p| p.title == "Full walk")
+            })
+            .await?
+        );
+        record(
+            "window fills the screen",
+            self.update(|_, w, _| w.is_fullscreen())?,
+        );
+        self.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+        ensure!(
+            self.wait("page gives the screen back", |s| {
+                s.screen.card().is_none()
+                    && s.page_state(id)
+                        .is_some_and(|p| !p.fills_screen && p.title == "Field notes")
+            })
+            .await?
+        );
+        let after = self.update(|s, w, _| (s.place, s.sidebar.target(), w.is_fullscreen()))?;
+        record("same page, sidebar and window", before == after);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn press_page(&mut self, id: CardId) -> Result<()> {
+        let position = self.shell.read_with(self.cx, |s, _| {
+            let well = s.well();
+            let sides = s.sides(well.size.width.into(), well.size.height.into());
+            let (_, room) = sides.iter().find(|(card, _)| *card == id)?;
+            // Stay above the links and buttons on the local page.
+            Some(well.origin + gpui::point(room.center().x, room.top() + head::bar()))
+        })?;
+        self.click(position.context("missing page beside")?)
+    }
+
     async fn beside(&mut self, first: CardId, second: CardId) -> Result<()> {
         self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
         let both = |s: &Shell| {
@@ -138,19 +191,26 @@ impl<H: Capture> Check<'_, H> {
         // A page that has just come back has no picture yet.
         self.pause(1200).await;
         self.picture("24-beside", Some(first)).await?;
-        // A press in the other page takes the field there.
-        let host = self.host.upgrade().context("missing host")?;
-        let pressed = host.borrow().press(second, 420.);
-        if let Err(why) = &pressed {
-            eprintln!("press in the second page: {why}");
+        // The last page opened is on the left. The first is now on the right.
+        #[cfg(windows)]
+        self.press_page(second)?;
+        #[cfg(target_os = "macos")]
+        {
+            let pressed = self.host()?.borrow().press(second, 420.);
+            if let Err(why) = &pressed {
+                eprintln!("press in the second page: {why}");
+            }
+            record("press in the second page", pressed.is_ok());
         }
-        record("press in the second page", pressed.is_ok());
         self.wait("a press moves the field", |s| {
             s.front_card() == Some(second) && s.field_side() == -1.
         })
         .await?;
         self.pause(600).await;
         self.picture("24-beside-pressed", Some(second)).await?;
+        #[cfg(windows)]
+        self.press_page(first)?;
+        #[cfg(target_os = "macos")]
         self.update(|s, w, cx| s.enter_side(first, w, cx))?;
         self.wait("the field comes back", |s| s.field_side() == 1.)
             .await?;

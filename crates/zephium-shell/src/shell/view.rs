@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, point, px, Context, ExternalPaths, InteractiveElement, IntoElement,
+    canvas, div, point, px, AnyElement, Context, ExternalPaths, InteractiveElement, IntoElement,
     ModifiersChangedEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
     Window,
 };
@@ -20,8 +20,9 @@ use crate::model::{CardId, CardKind};
 /// Below this width the sidebar steps aside for the canvas.
 const NARROW: f32 = 880.;
 
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Shell {
+    /// Everything in the window, from the back to the front.
+    fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut moving = false;
         let now = cx.background_executor().now();
         for spring in [&mut self.sidebar, &mut self.dock, &mut self.top] {
@@ -304,6 +305,28 @@ impl Render for Shell {
             .children(said)
             .children(permission);
 
+        // A real window has its own corners.
+        let mut parts = vec![ground::material(whole, well, px(0.), &look).into_any_element()];
+        parts.push(content.into_any_element());
+        parts.push(drawn.outline.into_any_element());
+        parts.push(drawn.field.into_any_element());
+        parts.push(sidebar.into_any_element());
+        parts.push(head::rim(self.chrome).into_any_element());
+        parts.extend(caption);
+        parts.push(over.into_any_element());
+        parts.extend(menu.map(IntoElement::into_any_element));
+        parts.extend(start.map(IntoElement::into_any_element));
+        parts.push(frame_end.into_any_element());
+        parts
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let parts = match self.follow_screen(window, cx) {
+            Some(id) => self.render_screen(id, window, cx),
+            None => self.parts(window, cx),
+        };
         div()
             .id("shell")
             .key_context("Shell")
@@ -311,7 +334,7 @@ impl Render for Shell {
             .size_full()
             .relative()
             .font_family(tokens::text::family())
-            .text_color(look.ink.primary)
+            .text_color(cx.look().ink.primary)
             .on_action(
                 cx.listener(|this, _: &FocusField, w, cx| this.command(Command::Field, w, cx)),
             )
@@ -352,7 +375,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Redo, _, _| this.redo()))
             .map(|el| super::places::keys::wire(el, cx))
             .on_action(|_: &Minimize, w, _| w.minimize_window())
-            .on_action(|_: &FullScreen, w, _| w.toggle_fullscreen())
+            .on_action(cx.listener(|this, _: &FullScreen, w, cx| {
+                // The window comes back with the page that has the screen.
+                if !this.leave_screen(cx) {
+                    w.toggle_fullscreen();
+                }
+            }))
             .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.zoom_keys(None, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_keys(Some(true), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_keys(Some(false), cx)))
@@ -374,18 +402,7 @@ impl Render for Shell {
                     this.commit_switcher(window, cx);
                 }
             }))
-            // A real window has its own corners.
-            .child(ground::material(whole, well, px(0.), &look))
-            .child(content)
-            .child(drawn.outline)
-            .child(drawn.field)
-            .child(sidebar)
-            .child(head::rim(self.chrome))
-            .children(caption)
-            .child(over)
-            .children(menu)
-            .children(start)
-            .child(frame_end)
+            .children(parts)
     }
 }
 
