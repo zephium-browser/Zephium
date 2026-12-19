@@ -278,5 +278,9 @@ fn freshness_becomes_each_engines_own_parameter() {
         url(SearchEngine::Custom, "rust release (past week)"),
         "https://search.example.net/?q=rust+release"
     );
+    assert_eq!(
+        url(SearchEngine::Kagi, "rust release (past week)"),
+        "https://kagi.com/search?q=rust+release+%28past+week%29"
+    );
     assert!(BrowserSearch::try_new(SearchEngine::Custom, "").is_err());
 }
