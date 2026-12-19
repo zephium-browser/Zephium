@@ -449,9 +449,10 @@ impl<H: Capture> Check<'_, H> {
         ensure!(self.press(ticket, 1).await?);
         ensure!(
             self.wait("download refused", |s| s
-                .pages
-                .borrow()
-                .questions()
+                .store
+                .state
+                .prompts
+                .entries
                 .is_empty()
                 && s.downloads
                     .iter()

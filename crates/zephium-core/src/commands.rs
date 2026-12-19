@@ -262,6 +262,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Keys::same("CmdOrCtrl+Shift+S"),
         Group::View,
     ),
+    alternate(
+        "sidebar.toggle.alt",
+        "Toggle Sidebar (Alternate)",
+        Keys::same("CmdOrCtrl+\\"),
+        "sidebar.toggleCompact",
+    ),
     command(
         "nav.reload",
         "Reload Page",

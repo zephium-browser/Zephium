@@ -724,3 +724,57 @@ async fn kept_results_survive_navigation_and_identical_addresses() {
     drop(window);
     assert!(profile.close().await);
 }
+
+#[tokio::test]
+async fn settings_are_shared_between_windows_and_only_confirmed_changes_survive() {
+    use zephium_core::preferences::{Preference, PreferenceValue};
+    let (temp, profile, mut a, writer) = open().await;
+    let (mut b, other) = Window::connect(&profile).await.unwrap();
+    let zoom = |n| {
+        Ask::Set(SettingChange::Set(
+            Preference::Zoom,
+            PreferenceValue::Number(n),
+        ))
+    };
+    let keys = a.current().settings.value.keymap.clone();
+    let mut changes = b.changes();
+    done(&mut a, zoom(125)).await;
+    tokio::time::timeout(Duration::from_secs(3), changes.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(b.advance().settings.value.zoom(), 125);
+    done(&mut b, zoom(150)).await;
+    let frame = a.advance();
+    assert_eq!(frame.settings.value.zoom(), 150);
+    assert!(Arc::ptr_eq(&frame.settings, &b.current().settings));
+    assert!(Arc::ptr_eq(&keys, &frame.settings.value.keymap));
+    let mut invalid = vec![
+        zoom(0),
+        Ask::Set(SettingChange::Bind {
+            command: "tab.new".into(),
+            accelerator: Some("CmdOrCtrl+W".into()),
+        }),
+    ];
+    if !Preference::Protection.spec().available {
+        invalid.push(Ask::Set(SettingChange::Set(
+            Preference::Protection,
+            PreferenceValue::Switch(false),
+        )));
+    }
+    for ask in invalid {
+        assert!(matches!(
+            a.ask(ask).settled.await.unwrap(),
+            Outcome::Refused(Refusal::Invalid)
+        ));
+        assert!(Arc::ptr_eq(
+            &frame.settings.value,
+            &b.advance().settings.value
+        ));
+    }
+    assert!(writer.finish().await && other.finish().await);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert_eq!(link.current().settings.value.zoom(), 150);
+    assert!(writer.finish().await && profile.close().await);
+}
