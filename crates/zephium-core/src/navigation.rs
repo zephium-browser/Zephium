@@ -248,9 +248,10 @@ fn embedded_web_targets_allowed(value: &str) -> bool {
 }
 
 fn looks_like_local_path(s: &str) -> bool {
-    // Explorer's "Copy as path" wraps the path in quotes. The quoted text is
-    // still a local path, so it must not reach a search provider either.
-    let s = s.trim_matches(|ch: char| ch == '"' || ch == '\'');
+    let s = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| s.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(s);
     s.starts_with('/')
         || s.starts_with("~/")
         || s.starts_with("./")
@@ -921,7 +922,6 @@ mod tests {
 
     #[test]
     fn quoted_local_paths_never_reach_the_search_provider() {
-        // Explorer's "Copy as path" wraps the path in quotes.
         for input in [
             r#""C:\Users\alice\private.txt""#,
             r#""C:/Users/alice/private.txt""#,
@@ -934,7 +934,11 @@ mod tests {
             assert!(!is_query(input), "searched {input}");
             assert!(search_query(input).is_none(), "sent {input}");
         }
-        for input in [r#""hello world""#, r#"'quoted phrase'"#] {
+        for input in [
+            r#""/home/alice" permissions"#,
+            r#""hello world""#,
+            r#"'quoted phrase'"#,
+        ] {
             assert!(is_query(input), "{input}");
             assert_eq!(
                 classify(input).unwrap().host_str(),
