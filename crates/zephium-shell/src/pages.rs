@@ -50,6 +50,7 @@ pub struct Surfaces {
     peers: Vec<std::rc::Weak<RefCell<Surfaces>>>,
     window: Option<gpui::AnyWindowHandle>,
     claim: Option<CardId>,
+    focus_on_show: Option<(CardId, Option<FocusHandle>)>,
     main: Option<Rc<RefCell<MainThread>>>,
     surfaces: HashMap<CardId, (u64, Surface)>,
     frame: HashSet<CardId>,
@@ -89,6 +90,7 @@ impl Surfaces {
         }
     }
     pub(crate) fn claim(&mut self, id: CardId) {
+        self.focus_on_show = None;
         self.claim = Some(id);
         self.requested.remove(&id);
     }
@@ -314,6 +316,7 @@ impl Surfaces {
                 }
                 peer.frame.remove(&id);
                 peer.claim = None;
+                peer.cancel_focus(id);
                 if let (Some(handle), Some(shell)) = (peer.window, peer.shell.clone()) {
                     cx.defer(move |cx| {
                         let _ = handle.update(cx, |_, window, cx| {
@@ -470,10 +473,24 @@ impl Surfaces {
             self.surfaces.retain(|id, (stage, _)| m.holds(*id, *stage));
         }
     }
-    pub fn end_frame(&mut self, window: &mut Window, _: &mut App) {
+    pub fn end_frame(&mut self, window: &mut Window, cx: &mut App) {
         let Some(main) = &self.main else { return };
         if !window.is_visible() {
             return;
+        }
+        // Arrival can precede the destination's first placement. Honor the
+        // request once, provided nothing else has taken the keyboard.
+        if let Some((id, prior)) = self.focus_on_show.take()
+            && window.focused(cx) == prior
+            && window.is_window_active()
+        {
+            if self.frame.contains(&id) && !main.borrow().covered {
+                if let Some((_, surface)) = self.surfaces.get(&id) {
+                    surface.focus(window, cx);
+                }
+            } else if self.claim == Some(id) || main.borrow().exists(id) {
+                self.focus_on_show = Some((id, prior));
+            }
         }
         let mut drawn = vec![];
         let refresh = main.borrow_mut().frame(&mut drawn);
@@ -499,8 +516,24 @@ impl Surfaces {
         }
     }
     pub fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App) {
-        if let Some(s) = self.surfaces.get(&id).map(|(_, s)| s) {
-            s.focus(window, cx);
+        self.focus_on_show = None;
+        if self.frame.contains(&id)
+            && self.main.as_ref().is_some_and(|m| !m.borrow().covered)
+            && let Some((_, surface)) = self.surfaces.get(&id)
+        {
+            surface.focus(window, cx);
+        } else if self.main.is_some() {
+            self.focus_on_show = Some((id, window.focused(cx)));
+        }
+    }
+
+    fn cancel_focus(&mut self, id: CardId) {
+        if self
+            .focus_on_show
+            .as_ref()
+            .is_some_and(|(card, _)| *card == id)
+        {
+            self.focus_on_show = None;
         }
     }
 
@@ -510,6 +543,7 @@ impl Surfaces {
     }
 
     pub fn blur(&mut self, id: CardId, to: &FocusHandle, window: &mut Window, cx: &mut App) {
+        self.cancel_focus(id);
         match self.surfaces.get(&id).map(|(_, s)| s) {
             Some(s) => s.blur(to, window, cx),
             None => to.focus(window, cx),

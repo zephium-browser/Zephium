@@ -4,6 +4,12 @@ use super::*;
 use zephium_core::product::Origin;
 use zephium_search::{Mode, Request};
 
+pub(super) fn private_page(mark: &str) -> String {
+    format!("http://private.check.test/{mark}/private")
+}
+
+const QUERY: &str = "walking boots";
+
 impl Walk<'_> {
     fn proxies(&self) -> Result<Vec<String>> {
         let named = std::env::var("ZEPHIUM_CHECK_PROXIES")?;
@@ -116,7 +122,7 @@ impl Walk<'_> {
     async fn searches(&mut self, window: usize) -> Result<()> {
         let source = self.at(window).update(|s, _, _| s.search_source())?;
         let source = source.context("no search")?;
-        let request = Request::new("walking boots", Mode::Everything);
+        let request = Request::new(QUERY, Mode::Everything);
         let run = source.run(request, |_| ());
         // The proxy lets no search engine through, so nothing is found.
         let _ = tokio::time::timeout(Duration::from_secs(10), run).await;
@@ -137,14 +143,21 @@ impl Walk<'_> {
             .await?;
         self.told("forget").await?;
         self.at(0).back().await?;
-        self.at(0).update(|s, w, cx| {
-            s.new_field(w, cx);
-            s.type_in_field("walking boots", w, cx);
+        let engine = self.at(0).update(|s, w, cx| {
+            draft(s, QUERY, w, cx);
+            s.store.state.settings.value.search_engine()
         })?;
-        let engine = "www.google.com";
-        self.heard("suggestions by the proxy", 0, engine).await?;
+        let suggestions = engine
+            .suggestions(QUERY)
+            .context("no suggestion endpoint")?;
+        self.heard(
+            "suggestions by the proxy",
+            0,
+            suggestions.host_str().context("missing suggestion host")?,
+        )
+        .await?;
         self.at(0).update(|s, w, cx| {
-            s.type_in_field("", w, cx);
+            draft(s, "", w, cx);
             s.command(Command::Escape, w, cx);
         })?;
         self.told("forget").await?;
@@ -157,7 +170,7 @@ impl Walk<'_> {
         self.at(window).picture("31-private", None).await?;
         let mark = std::env::var("ZEPHIUM_CHECK_MARK")?;
         ensure!(mark.len() == 21 && mark.bytes().all(|b| b.is_ascii_alphanumeric()));
-        let first = format!("{}{mark}/private", self.url);
+        let first = private_page(&mark);
         let page = self.at(window).enter(&first).await?;
         self.at(window)
             .wait("private resources loaded", |s| {
@@ -187,7 +200,7 @@ impl Walk<'_> {
         self.at(window)
             .picture("31-private-page", Some(page))
             .await?;
-        self.heard("private page by the proxy", 0, "127.0.0.1")
+        self.heard("private page by the proxy", 0, "private.check.test")
             .await?;
         let visits = self.visits(window).await?;
         observed("own cookies in private", visits == (1, None), visits);
@@ -229,13 +242,47 @@ impl Walk<'_> {
             .fetch_icon("https://icons.example.com/");
         self.heard("icon by the proxy", 0, "icons.example.com")
             .await?;
+        self.told("forget").await?;
+        let search = engine.search(QUERY).context("no results endpoint")?;
         self.searches(window).await?;
-        self.heard("search by the proxy", 0, engine).await?;
-        let public = "http://public.check.test/state".to_owned();
+        self.heard(
+            "search by the proxy",
+            0,
+            search.host_str().context("missing results host")?,
+        )
+        .await?;
+
+        // Visiting a card promotes it to the person's own partition. Keep it
+        // live on the canvas instead, under the anonymous HTTPS-only policy.
+        self.told("forget").await?;
+        let public = "https://public.check.test/state";
         self.at(window)
-            .update(move |s, _, _| s.open_page(public, Origin::External))?;
-        let anonymous = |s: &Shell| !s.store.state.canvas.bindings.anonymous.is_empty();
-        self.at(window).wait("public card", anonymous).await?;
+            .update(move |s, _, _| s.open_page(public.into(), Origin::External))?;
+        let card = |s: &Shell| {
+            s.store
+                .state
+                .canvas
+                .bindings
+                .anonymous
+                .iter()
+                .copied()
+                .find(|&id| s.store.address(id) == Some(public))
+        };
+        ensure!(
+            self.at(window)
+                .wait("public card", |s| card(s).is_some())
+                .await?
+        );
+        self.at(window).update(|s, _, cx| {
+            if let Some(id) = card(s) {
+                s.go_to(id, cx);
+            }
+        })?;
+        self.at(window)
+            .wait("public page live", |s| {
+                card(s).is_some_and(|id| s.pages.borrow().exists(id))
+            })
+            .await?;
         self.heard("public card by the proxy", 0, "public.check.test")
             .await?;
 
@@ -280,6 +327,19 @@ impl Walk<'_> {
             observed("live proxy switch refused", refused, refused);
             0
         };
+        // The proxy maps this documentation address to the fixture. Verify it
+        // works first, so an address blocked by policy cannot pass the outage.
+        #[cfg(target_os = "macos")]
+        {
+            let id = self.at(window).enter("http://192.0.2.1/state").await?;
+            self.at(window)
+                .wait("address reached through proxy", |s| {
+                    !said(&title(s, id), "born").is_empty()
+                })
+                .await?;
+            self.heard("address by the proxy", active, "192.0.2.1")
+                .await?;
+        }
         ensure!(self.told(&format!("stop?proxy={active}")).await? == "stopped");
         let failure = self.outage(window).await;
         ensure!(self.told(&format!("resume?proxy={active}")).await? == "ready");
@@ -302,7 +362,10 @@ impl Walk<'_> {
     }
 
     async fn outage(&mut self, window: usize) -> Result<()> {
+        #[cfg(windows)]
         let here = format!("{}broken", self.url);
+        #[cfg(target_os = "macos")]
+        let here = String::from("http://192.0.2.1/broken");
         for (n, at) in [(window, "private"), (0, "ordinary")] {
             self.front(n).await?;
             for (what, url) in [

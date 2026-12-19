@@ -33,15 +33,26 @@ border-radius:8px;background:white;color:#174c42;font:18px/48px system-ui;text-a
 <script>
 const born = Math.random().toString(36).slice(2, 8)
 const part = location.search.includes('part=two') ? 'two' : 'one'
-let answers = 0
+let answers = 0, keys = 0, edits = 0
 const words = document.getElementById('words')
 const say = () => document.title = `born ${born} part ${part} at ${Math.round(scrollY)}`
   + ` words ${words.value || 'none'} answers ${answers}`
+  + ` caret ${Number(document.activeElement === words)} keys ${keys} edits ${edits}`
 const answered = () => { answers += 1; say() }
 document.getElementById('ask').onclick = () =>
   navigator.geolocation.getCurrentPosition(answered, answered)
 document.getElementById('ask').onmousedown = e => e.preventDefault()
-words.oninput = say
+// A second witness if the window never receives the new title. No field text.
+const report = () => {
+    say()
+    if (part === 'two' && keys <= 6 && edits <= 6) {
+        new Image().src = `/form/${keys}/${edits}/${Number(words.value === 'por')}`
+    }
+}
+words.onfocus = report
+words.onblur = say
+words.onkeydown = () => { keys += 1; report() }
+words.oninput = () => { edits += 1; report() }
 onscroll = say
 onpageshow = say
 say()
@@ -78,6 +89,7 @@ class World:
         self.release = threading.Event()
         self.expired = threading.Event()
         self.direct = 0
+        self.form = None
         self.token = token
         self.root = folder / f"zephium-check-{token}"
         self.heard = [[], []]
@@ -97,7 +109,7 @@ class World:
             for name in ("DARWIN_USER_CACHE_DIR", "DARWIN_USER_TEMP_DIR"):
                 place = subprocess.check_output(["getconf", name], text=True).strip()
                 places.append((name.split("_")[2].lower(), Path(place)))
-        marks = [text.encode(codec) for text in (self.mark, "after.check.test", "public.check.test")
+        marks = [text.encode(codec) for text in (self.mark, "private.check.test", "after.check.test", "public.check.test")
                  for codec in ("ascii", "utf-16-le", "utf-16-be")]
         overlap = max(map(len, marks))
         for kind, place in places:
@@ -157,6 +169,12 @@ def pages(site, world):
                 if self.headers.get("X-Check") != world.token:
                     return self.send_error(403)
                 return self.told(at.path[7:], parse_qs(at.query))
+            if match := re.fullmatch(r"/form/([0-6])/([0-6])/([01])", at.path):
+                # The requests may arrive in a different order.
+                counts = tuple(map(int, match.groups()))
+                with world.lock:
+                    world.form = max(world.form or counts, counts)
+                return self.page(b"")
             with world.lock:
                 route = world.tunnels.get(self.client_address[1], 2)
                 if route == 2 and at.path == "/broken":
@@ -211,6 +229,9 @@ def pages(site, world):
             elif what == "direct":
                 with world.lock:
                     text = str(world.direct)
+            elif what == "form":
+                with world.lock:
+                    text = str(world.form)
             elif what == "forget":
                 with world.lock:
                     world.heard[0].clear()
@@ -278,7 +299,9 @@ def proxy(world, number, port, address=("127.0.0.1", 0)):
             with world.lock:
                 if host not in world.heard[number] and len(world.heard[number]) < 128:
                     world.heard[number].append(host)
-            if not (OWN.fullmatch(host) or host == "127.0.0.1" and to == port):
+            # HTTPS targets prove CONNECT only. Never feed TLS to the HTTP site.
+            if not (to == 80 and (OWN.fullmatch(host) or host == "192.0.2.1")
+                    or host == "127.0.0.1" and to == port):
                 self.send_error(502)
                 return None
             stream = socket.create_connection(("127.0.0.1", port), timeout=10)
@@ -481,6 +504,10 @@ def run(binary, out, site):
 # Require positive evidence even when a scene ends early or a child exits silently.
 NEEDED = (
     "own workspace", "own words in the field", "own view of it", "note in both",
+    "form has the caret", "words in the form", "kept the keyboard", "page asks", "answered",
+    "suggestions by the proxy", "search by the proxy", "public card", "public page live", "public card by the proxy",
+    "private page by the proxy", "no page without the proxy ordinary address",
+    "no page without the proxy private name", "no page without the proxy ordinary name",
     "kept words 1", "kept words 0", "kept at 1", "kept at 0", "answered once",
     "private resources loaded", "private favicon decoded", "page picture and favicon only through proxy",
     "no page without the proxy private address", "nothing sent directly", "nothing left on the disk",
@@ -492,14 +519,16 @@ NEEDED = (
       for field in ("workspace", "page", "view", "place", "words", "cards")),
 )
 if sys.platform == "darwin":
-    NEEDED += ("windows before the system leaves", "system quit received", "words of the closed window")
+    NEEDED += ("address reached through proxy", "address by the proxy",
+               "windows before the system leaves", "system quit received", "words of the closed window")
 
 
 def verdict(log):
     passes = [line[5:] for line in log if line.startswith("PASS ")]
     failures = [line[5:] for line in log if line.startswith("FAIL ")]
     for need, count in [(key, 1) for key in NEEDED] + [
-        ("first window", 3), ("live scroll after move", 2), ("surviving window intact", 2),
+        ("form and question intact", 2), ("form edited after move", 2), ("kept history", 2), ("asks where it is", 2),
+        ("no longer asks where it was", 2), ("first window", 3), ("live scroll after move", 2), ("surviving window intact", 2),
         ("surviving page editable", 2), ("clean quit", 3)
     ]:
         seen = passes.count(need)

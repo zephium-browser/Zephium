@@ -77,6 +77,7 @@ pub struct FieldState {
     pub input: Entity<InputState>,
     pub target: Target,
     pub rows: Vec<Row>,
+    pub(super) suggestions: Option<gpui::Task<()>>,
     pub highlight: usize,
     /// The keyboard chose the row, not the pointer.
     by_keys: bool,
@@ -134,6 +135,7 @@ impl FieldState {
             input,
             target: Target::New,
             rows: Vec::new(),
+            suggestions: None,
             highlight: 0,
             by_keys: false,
             other: None,
@@ -194,6 +196,7 @@ impl FieldState {
     /// was typed; an open page's own address is not a draft.
     pub fn close(&mut self, _: &mut Window, _: &mut gpui::App) {
         // What it found is drawn until it has closed.
+        self.suggestions = None;
         self.open = false;
         self.highlight = 0;
         self.tile = None;
@@ -245,6 +248,7 @@ impl FieldState {
             }
         }
         let next = self.take(at);
+        self.suggestions = None;
         self.rows.clear();
         self.highlight = 0;
         self.folded = false;
@@ -312,7 +316,8 @@ impl Shell {
                 self.save_field(cx);
                 self.field.folded = false;
                 self.field.open |= self.field.focused(window, cx);
-                self.suggest(cx)
+                self.suggest(cx);
+                self.suggest_web(window, cx);
             }
             // Cmd/Ctrl+Return gives the words to the agent.
             InputEvent::PressEnter {
@@ -330,6 +335,7 @@ impl Shell {
             }
             InputEvent::PressEnter { .. } => self.accept_field(window, cx),
             InputEvent::Blur => {
+                self.field.suggestions = None;
                 // One of the field's own menus may have the keyboard now. It
                 // is known once the menu has been drawn.
                 cx.notify();
@@ -740,6 +746,7 @@ impl Shell {
     /// stay; then the field closes and the focus goes back where it was.
     pub(super) fn field_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.field.open && !self.field.folded && self.field.typed(cx) {
+            self.field.suggestions = None;
             self.field.folded = true;
         } else {
             self.field.close(window, cx);
@@ -769,6 +776,7 @@ impl Shell {
         }
         if key == "tab" && self.can_turn() && !self.field.folded {
             // Tab switches between searching and the agent.
+            self.field.suggestions = None;
             self.field.agent = Some(!self.agent_first());
             self.suggest(cx);
             cx.stop_propagation();
