@@ -9,7 +9,13 @@ vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({ tabSwitcherAction: native.action });
 });
-afterEach(() => vi.clearAllMocks());
+const { innerWidth, innerHeight } = window;
+afterEach(async () => {
+  vi.clearAllMocks();
+  if (window.innerWidth !== innerWidth || window.innerHeight !== innerHeight)
+    await page.viewport(innerWidth, innerHeight);
+});
+
 const state: TabSwitcherState = {
   session_id: "7",
   window_id: "1",
@@ -75,23 +81,26 @@ test("Ctrl release commits only keyboard sessions and failures are visible", asy
   await expect.element(screen.getByRole("alert")).toBeVisible();
 });
 
-test("unmount removes previews and keyboard listeners", async () => {
-  const screen = await render(TabSwitcher, {
-    snapshot: {
-      ...state,
-      entries: state.entries.map((entry) => ({
-        ...entry,
-        preview_url:
-          "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
-      })),
-    },
-  });
-  await vi.waitFor(() => {
-    const count = screen.container.querySelectorAll("img").length;
-    expect(count).toBeGreaterThan(0);
-    expect(count).toBeLessThanOrEqual(7);
-  });
-  screen.unmount();
+test("only visible tabs keep previews and unmount removes keyboard listeners", async () => {
+  // Native fits two columns and three rows here, with a peek at the fourth row.
+  await page.viewport(436, 540);
+  const snapshot = {
+    ...state,
+    entries: state.entries.map((entry) => ({
+      ...entry,
+      preview_url: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+    })),
+  };
+  const screen = await render(TabSwitcher, { snapshot });
+  const previews = () =>
+    [...screen.container.querySelectorAll<HTMLElement>(".card:has(img)")].map((card) =>
+      Number(card.dataset.index),
+    );
+  await vi.waitFor(() => expect(previews()).toEqual([0, 1, 2, 3, 4, 5]));
+  await screen.rerender({ snapshot: { ...snapshot, selected: 11 } });
+  await vi.waitFor(() => expect(previews()).toEqual([6, 7, 8, 9, 10, 11]));
+
+  await screen.unmount();
   await userEvent.keyboard("{Tab}{Enter}{Escape}");
   expect(native.action).not.toHaveBeenCalled();
   expect(screen.container.querySelectorAll("img")).toHaveLength(0);
@@ -187,6 +196,7 @@ test("the new tab card after the tabs leaves for a new tab", async () => {
 });
 
 test("the explicit switcher exposes New Tab as the selected keyboard grid option", async () => {
+  await page.viewport(852, 540);
   const screen = await render(TabSwitcher, {
     snapshot: { ...state, keyboard: false, selected: state.entries.length },
   });
