@@ -248,6 +248,10 @@ fn embedded_web_targets_allowed(value: &str) -> bool {
 }
 
 fn looks_like_local_path(s: &str) -> bool {
+    let s = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| s.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(s);
     s.starts_with('/')
         || s.starts_with("~/")
         || s.starts_with("./")
@@ -913,6 +917,34 @@ mod tests {
         ] {
             assert!(classify(input).is_none(), "accepted {input}");
             assert!(!is_query(input), "searched {input}");
+        }
+    }
+
+    #[test]
+    fn quoted_local_paths_never_reach_the_search_provider() {
+        for input in [
+            r#""C:\Users\alice\private.txt""#,
+            r#""C:/Users/alice/private.txt""#,
+            r#"'C:\Users\alice\private.txt'"#,
+            r#""\\server\share\private.txt""#,
+            r#""file:///C:/Users/alice/notes.md""#,
+            r#""/home/alice/private.txt""#,
+        ] {
+            assert!(classify(input).is_none(), "accepted {input}");
+            assert!(!is_query(input), "searched {input}");
+            assert!(search_query(input).is_none(), "sent {input}");
+        }
+        for input in [
+            r#""/home/alice" permissions"#,
+            r#""hello world""#,
+            r#"'quoted phrase'"#,
+        ] {
+            assert!(is_query(input), "{input}");
+            assert_eq!(
+                classify(input).unwrap().host_str(),
+                Some("duckduckgo.com"),
+                "{input}"
+            );
         }
     }
 
