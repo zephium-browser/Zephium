@@ -825,8 +825,8 @@ async fn a_page_under_a_consent_wall_leaves_the_canvas_and_stays_a_source() {
     let (_dir, service, mut run, lead, _script) = run(vec![look()]).await;
     run.host.stands.lock().unwrap().push(Shown::Covered);
     let (mut opened, mut read, mut declined) = (vec![], vec![], false);
-    let until = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < until && !(declined && read.len() + 1 >= opened.len()) {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < until && !(declined && read.len() + 1 >= opened.len()) {
         for event in run.advance(&lead).await.unwrap() {
             match event {
                 Event::Step(Activity::Opened(id)) => opened.push(id),

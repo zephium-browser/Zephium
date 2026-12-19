@@ -266,7 +266,7 @@ impl Runs {
                         if wanted.load(Ordering::SeqCst) > 0 {
                             return None;
                         }
-                        let Ok(View::Page { url, .. }) = self.shown(key, card).await else {
+                        let Ok(View::Page { .. }) = self.shown(key, card).await else {
                             return Some(Shown::Clear);
                         };
                         // Taken anew: the window may have drawn it again.
