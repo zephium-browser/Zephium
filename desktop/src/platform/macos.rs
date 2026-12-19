@@ -919,6 +919,68 @@ fn settle_held_chrome(generation: u64, layout: Arc<Mutex<ChromeLayoutState>>, fr
     });
 }
 
+/// The full-width strip and the raised card share one WKWebView. The mask
+/// must be in place before the native stage can raise that view over the page.
+fn sidebar_bands(size: Size, bands: Size, flipped: bool) -> [zephium_core::geometry::Rect; 2] {
+    use zephium_core::geometry::Rect;
+
+    let top = bands.height.min(size.height);
+    [
+        Rect::new(0.0, 0.0, bands.width.min(size.width), size.height),
+        Rect::new(
+            0.0,
+            if flipped { 0.0 } else { size.height - top },
+            size.width,
+            top,
+        ),
+    ]
+}
+
+fn clip_sidebar_overlay(view: &WKWebView, bands: Option<Size>) {
+    use objc2_app_kit::NSColor;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use objc2_quartz_core::{CALayer, CATransaction};
+
+    if bands.is_some() && view.layer().is_none() {
+        view.setWantsLayer(true);
+    }
+    let Some(layer) = view.layer() else {
+        return;
+    };
+    let name = ns_string!("zephium.sidebar-bands");
+    let previous = layer.mask();
+    // Never replace a mask installed by WebKit or AppKit.
+    if previous
+        .as_ref()
+        .is_some_and(|mask| mask.name().as_deref() != Some(name))
+        || (previous.is_none() && bands.is_none())
+    {
+        return;
+    }
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    let mask = bands.map(|bands| {
+        let mask = CALayer::new();
+        mask.setName(Some(name));
+        let bounds = layer.bounds();
+        mask.setFrame(bounds);
+        let size = Size::new(bounds.size.width, bounds.size.height);
+        for rect in sidebar_bands(size, bands, view.isFlipped()) {
+            let band = CALayer::new();
+            band.setBackgroundColor(Some(&NSColor::blackColor().CGColor()));
+            band.setFrame(NSRect::new(
+                NSPoint::new(rect.x, rect.y),
+                NSSize::new(rect.width, rect.height),
+            ));
+            mask.addSublayer(&band);
+        }
+        mask
+    });
+    // SAFETY: the mask is a fresh, unattached layer or clears our own mask.
+    unsafe { layer.setMask(mask.as_deref()) };
+    CATransaction::commit();
+}
+
 /// Applies `frame`, and reports whether it held the chrome at its current
 /// width because the frame narrows it on a journey.
 fn set_chrome_frame(view: &WKWebView, frame: ChromeFrame) -> bool {
@@ -958,6 +1020,7 @@ fn set_chrome_frame(view: &WKWebView, frame: ChromeFrame) -> bool {
     {
         view.setFrame(f);
     }
+    clip_sidebar_overlay(view, frame.overlay_bands);
     sidebar_resize::refresh();
     hold
 }
@@ -965,6 +1028,26 @@ fn set_chrome_frame(view: &WKWebView, frame: ChromeFrame) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_mask_leaves_the_page_visible_below_the_strip_in_both_coordinate_systems() {
+        use zephium_core::geometry::Rect;
+        let bands = Size::new(264.0, 48.0);
+        let size = Size::new(1200.0, 800.0);
+        let left = Rect::new(0.0, 0.0, 264.0, 800.0);
+        assert_eq!(
+            sidebar_bands(size, bands, true),
+            [left, Rect::new(0.0, 0.0, 1200.0, 48.0)]
+        );
+        assert_eq!(
+            sidebar_bands(size, bands, false),
+            [left, Rect::new(0.0, 752.0, 1200.0, 48.0)]
+        );
+        assert_eq!(
+            sidebar_bands(Size::new(200.0, 28.0), bands, false),
+            [Rect::new(0.0, 0.0, 200.0, 28.0); 2]
+        );
+    }
 
     #[test]
     fn chrome_layout_mailbox_applies_one_latest_frame_per_main_loop_turn() {
@@ -981,6 +1064,7 @@ mod tests {
         let frame = ChromeFrame {
             rect: zephium_core::geometry::Rect::new(8.0, 8.0, 240.0, 700.0),
             fill_width: false,
+            overlay_bands: None,
             travel: false,
         };
         let layout = Arc::new(Mutex::new(ChromeLayoutState {

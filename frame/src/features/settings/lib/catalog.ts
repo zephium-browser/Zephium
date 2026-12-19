@@ -282,6 +282,16 @@ export const fields = {
     description: m.pref_ntp_tasks_help,
     initial: true,
   },
+  "tabs.layout": {
+    section: "tabs",
+    label: m.pref_tabs_layout,
+    description: m.pref_tabs_layout_help,
+    initial: "vertical",
+    options: [
+      { value: "vertical", label: m.pref_tabs_layout_sidebar },
+      { value: "horizontal", label: m.pref_tabs_layout_above },
+    ],
+  },
   "tabs.new-position": {
     section: "tabs",
     label: m.pref_tabs_new_position,

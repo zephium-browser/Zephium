@@ -19,9 +19,10 @@
   ><Select
     label={field.label()}
     labelHidden
-    value={preferences.value(preference)}
+    bind:value={
+      () => preferences.value(preference), (next) => void preferences.set(preference, next)
+    }
     disabled={preferences.saving()}
     {options}
-    onchange={(value) => void preferences.set(preference, value)}
   /></SettingsRow
 >
