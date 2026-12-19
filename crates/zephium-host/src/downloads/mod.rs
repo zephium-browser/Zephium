@@ -90,7 +90,7 @@ impl Library {
                     next.next = cursor;
                     next.loaded = true;
                     let update = next.merge(entries, Vec::new(), cleanup, first);
-                    super::cards::emit(events, Event::Downloads(update));
+                    super::cards::emit(events, Event::Downloads(partition.profile(), update));
                     DownloadResponse::Applied
                 }
                 DownloadResponse::Updates {
@@ -99,7 +99,7 @@ impl Library {
                     cleanup,
                 } => {
                     let update = next.merge(entries, removed, cleanup, false);
-                    super::cards::emit(events, Event::Downloads(update));
+                    super::cards::emit(events, Event::Downloads(partition.profile(), update));
                     DownloadResponse::Applied
                 }
                 r @ DownloadResponse::Preferences { .. } => {

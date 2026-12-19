@@ -570,6 +570,8 @@ struct ProfileContentPolicy {
 pub(crate) struct EngineHost {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     parent: ParentHandle,
+    #[cfg(target_os = "macos")]
+    parent_view: Option<objc2::rc::Retained<objc2_app_kit::NSView>>,
     // Content web data never shares a directory or WebContext with the
     // privileged Tauri chrome. A context is further partitioned per profile.
     #[cfg(not(target_os = "macos"))]
@@ -579,7 +581,7 @@ pub(crate) struct EngineHost {
     #[cfg(target_os = "windows")]
     private_runtime: zephium_core::webview2::RuntimeGeneration,
     #[cfg(feature = "agentic-browser")]
-    pub(crate) public_cards: Option<ProfileId>,
+    pub(crate) public_cards: std::collections::HashSet<ProfileId>,
     views: HashMap<ItemId, ObservedView>,
     // Run-owned agent pages are intentionally absent from ordinary tab,
     // session, stage, navigation-snapshot, and extension-principal maps. The

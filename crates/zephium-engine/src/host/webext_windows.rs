@@ -705,6 +705,7 @@ impl super::EngineHost {
         action: Rc<RefCell<Action>>,
         runtime: ExtensionRuntimeInstance,
     ) -> Result<ExtensionView, String> {
+        crate::network::for_profile(profile)?;
         let resource = self
             .native_resources
             .try_acquire(NativeResourceClass::Extension)
@@ -1269,6 +1270,8 @@ impl super::EngineHost {
             self.close_windows_extension_popup();
             return Ok(ExtensionActionSettlement::PopupDismissed);
         }
+        crate::network::for_profile(profile)
+            .map_err(|_| ExtensionActionRejection::RuntimeUnavailable)?;
         self.close_windows_extension_popup();
         if self
             .windows_extensions

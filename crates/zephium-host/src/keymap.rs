@@ -58,6 +58,7 @@ pub const IN_USE: &[&str] = &[
 
 #[derive(Default)]
 pub struct Keymap {
+    prefix: String,
     overrides: RwLock<HashMap<String, String>>,
     work_pane_shown: AtomicBool,
     /// A page opened from a desk map is in front: Escape returns to its moment.
@@ -84,24 +85,33 @@ pub struct Keymap {
 
 impl Keymap {
     pub fn load(store: &SqliteStore) -> Self {
-        let keymap = Self::default();
+        Self::scoped(store, String::new())
+    }
+    pub(crate) fn scoped(store: &SqliteStore, prefix: String) -> Self {
+        let keymap = Self {
+            prefix,
+            ..Default::default()
+        };
         keymap.reload(store);
         keymap
     }
 
     pub(crate) fn reload(&self, store: &SqliteStore) {
-        if let Some(home) = store.app_setting("tabs.home") {
+        if let Some(home) = store.app_setting(&format!("{}tabs.home", self.prefix)) {
             self.follow_preference("tabs.home", &home);
         }
         for (flag, feature) in self.off.iter().zip(FEATURES) {
             let key = format!("{feature}.enabled");
             flag.store(
-                store.app_setting(&key).as_deref() == Some("false"),
+                store
+                    .app_setting(&format!("{}{key}", self.prefix))
+                    .as_deref()
+                    == Some("false"),
                 Ordering::Release,
             );
         }
         let stored = store
-            .app_setting(SETTING)
+            .app_setting(&format!("{}{SETTING}", self.prefix))
             .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
             .unwrap_or_default();
         *write(&self.overrides) = stored
@@ -172,7 +182,7 @@ impl Keymap {
         self.key_table.clone()
     }
 
-    fn refresh_tables(&self) {
+    pub(crate) fn refresh_tables(&self) {
         if let Some(apply) = self.engine.get() {
             apply(self.engine_table());
         }
@@ -312,9 +322,9 @@ impl Keymap {
         change: impl FnOnce(&mut HashMap<String, String>),
     ) -> bool {
         if !self.try_update(change, |text| {
-            store.set_app_setting(SETTING.into(), text.clone())
+            store.set_app_setting(format!("{}{SETTING}", self.prefix), text.clone())
                 && store.flush()
-                && store.app_setting(SETTING) == Some(text)
+                && store.app_setting(&format!("{}{SETTING}", self.prefix)) == Some(text)
         }) {
             eprintln!("keymap: change was not queued");
             return false;

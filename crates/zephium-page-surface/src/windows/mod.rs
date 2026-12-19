@@ -210,7 +210,12 @@ impl Page {
         let provider = unsafe {
             let mut parent = HWND::default();
             controller.ParentWindow(&mut parent)?;
-            ensure!(parent == self.hwnd, "wrong controller parent");
+            if parent != self.hwnd {
+                controller.SetIsVisible(false)?;
+                controller.SetParentWindow(self.hwnd)?;
+                controller.ParentWindow(&mut parent)?;
+                ensure!(parent == self.hwnd, "wrong controller parent");
+            }
             controller.SetShouldDetectMonitorScaleChanges(false)?;
             controller.SetBoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS)?;
             visual
@@ -427,7 +432,7 @@ impl Page {
 impl Host {
     pub fn new(
         engine: &WebviewEngine,
-        _: WindowId,
+        stage: WindowId,
         item: ItemId,
         window: &mut Window,
         cx: &mut App,
@@ -435,6 +440,10 @@ impl Host {
         let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
             bail!("Win32 window required")
         };
+        ensure!(
+            engine.attach_window(stage, RawWindowHandle::Win32(handle)),
+            "stage registration refused"
+        );
         let hwnd = HWND(handle.hwnd.get() as _);
         let focus = cx.focus_handle().tab_stop(true);
         if std::env::var_os("ZEPHIUM_PAGE_HOST").as_deref() == Some(std::ffi::OsStr::new("child")) {

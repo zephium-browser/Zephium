@@ -12,7 +12,7 @@ use zephium_ui::tokens::{space, ActiveLook as _};
 
 use super::act;
 use crate::model::CardId;
-use crate::shell::ask::{Answer, Question};
+use crate::shell::ask::{Answer, Asking, Question};
 use crate::shell::{Command, Shell};
 
 /// A stopped page the person went back from, while the page before it is
@@ -127,6 +127,56 @@ fn told(why: Option<Why>, host: &str) -> Told {
     }
 }
 
+/// The page asks whether to go on past a certificate that doesn't hold.
+fn certificate(a: &Asking, cx: &Context<Shell>) -> Option<Halt> {
+    let Question::Certificate {
+        problem,
+        can_continue,
+    } = &a.question
+    else {
+        return None;
+    };
+    let (card, ticket) = (a.card, a.id);
+    let button = |id: &'static str, name: &'static str, kind: ButtonKind, answer: Answer| {
+        // Two pages may stand side by side: each answers its own question.
+        let button = Button::new(id, name)
+            .kind(kind)
+            .on_press(act(cx, move |this, _, cx| {
+                this.answer_at(card, ticket, answer.clone(), cx)
+            }));
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let button =
+            crate::shell::check::locate(button, a.buttons[usize::from(id == "halt-then")].clone());
+        button
+    };
+    let halt = Halt::new(
+        "halt",
+        Sign::Lock,
+        format!("{} can’t prove who it is", a.site),
+        format!(
+            "{problem} Someone could be reading or changing what you send. Go back, unless you \
+             know why this happens."
+        ),
+    )
+    .tone(Tone::Bad)
+    .action(button(
+        "halt-first",
+        "Go back",
+        ButtonKind::Main,
+        Answer::Back,
+    ));
+    Some(if *can_continue {
+        halt.aside(button(
+            "halt-then",
+            "Continue anyway",
+            ButtonKind::Bare,
+            Answer::Proceed,
+        ))
+    } else {
+        halt
+    })
+}
+
 impl Shell {
     /// Over the place of a page that has nothing to show, and the room it
     /// takes from the page.
@@ -142,43 +192,12 @@ impl Shell {
         let page = self.store.state.pages.cards.get(&id).cloned();
         let page = page.unwrap_or_default();
         let crashed = self.board.borrow().crashed.contains(&id);
-        let certificate = self.asking.iter().find(|a| a.card == id).and_then(|a| {
-            let Question::Certificate {
-                problem,
-                can_continue,
-            } = &a.question
-            else {
-                return None;
-            };
-            Some((a.site.clone(), problem.clone(), *can_continue))
-        });
+        let asked = self.asking.iter().find(|a| a.card == id);
+        let certificate = asked.and_then(|a| certificate(a, cx));
         let address = page.refused.clone().unwrap_or_else(|| page.url.clone());
         let host = crate::media::site(&address).unwrap_or_default();
-        let halt = if let Some((site, problem, can_continue)) = certificate {
-            let halt = Halt::new(
-                "halt",
-                Sign::Lock,
-                format!("{site} can’t prove who it is"),
-                format!(
-                    "{problem} Someone could be reading or changing what you send. Go back, \
-                     unless you know why this happens."
-                ),
-            )
-            .tone(Tone::Bad)
-            .action(
-                Button::new("halt-first", "Go back")
-                    .kind(ButtonKind::Main)
-                    .on_press(act(cx, |this, _, cx| this.answer(Answer::Back, cx))),
-            );
-            if can_continue {
-                halt.aside(
-                    Button::new("halt-then", "Continue anyway")
-                        .kind(ButtonKind::Bare)
-                        .on_press(act(cx, |this, _, cx| this.answer(Answer::Proceed, cx))),
-                )
-            } else {
-                halt
-            }
+        let halt = if let Some(halt) = certificate {
+            halt
         } else if crashed {
             Halt::new(
                 "halt",
@@ -215,6 +234,12 @@ impl Shell {
             .w(room.size.width)
             .h(room.size.height)
             .occlude()
+            // Of two pages, this is now the one the person is in.
+            .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                if this.front_card() != Some(id) {
+                    this.enter_side(id, window, cx);
+                }
+            }))
             .flex()
             .items_center()
             .justify_center()

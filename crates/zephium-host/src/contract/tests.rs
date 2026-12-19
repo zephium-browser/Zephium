@@ -868,3 +868,337 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
     assert!(!link.current().attention.outcomes.contains_key(&run));
     assert!(writer.finish().await && profile.close().await);
 }
+
+#[tokio::test]
+async fn windows_share_cards_and_keep_separate_drafts_even_when_the_queue_is_full() {
+    let (temp, profile, mut a, wa) = open().await;
+    let (mut b, wb) = Window::connect(&profile).await.unwrap();
+    let scope = a.current().canvas.scope;
+    assert!(!a.queue.receives(scope) && b.queue.receives(scope));
+    a.queue.locate(scope, true);
+    assert!(a.queue.receives(scope) && !b.queue.receives(scope));
+    let (card, _) = note(&mut a, "shared").await;
+    let mut canvas = b.feeds().canvas.clone();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        canvas.wait_for(|v| v.card(card).is_some()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    b.advance();
+    assert_eq!(&*text(&b, card).await, "shared");
+    let place = FieldPlace {
+        workspace: a.current().canvas.workspace.id,
+        page: None,
+    };
+    let camera = Camera {
+        x: -123,
+        y: 36,
+        zoom_milli: 850,
+    };
+    done(&mut b, Ask::Edit(Intent::Camera(camera))).await;
+    assert_ne!(a.advance().canvas.workspace.camera, camera);
+    assert_eq!(b.current().canvas.workspace.camera, camera);
+    let invalid = Camera {
+        zoom_milli: 0,
+        ..camera
+    };
+    assert!(matches!(
+        b.ask(Ask::Edit(Intent::Camera(invalid)))
+            .settled
+            .await
+            .unwrap(),
+        Outcome::Refused(_)
+    ));
+    assert_eq!(b.advance().canvas.workspace.camera, camera);
+    done(&mut b, Ask::Edit(Intent::Camera(camera))).await;
+    let saved = crate::cards::SavedWindow {
+        slot: b.slot(),
+        scope,
+        camera,
+        front: Some(card),
+        frame: [18., 42., 900., 540.],
+        screen: "removed".into(),
+        maximized: false,
+    };
+    assert!(profile.save_windows(vec![saved]).await.unwrap());
+    // Saturate the ordered lane without giving the worker a turn.
+    for _ in 0..256 {
+        a.ask(Ask::Peek(place.workspace));
+    }
+    let mut busy = a.ask(Ask::Peek(place.workspace));
+    assert!(matches!(
+        busy.settled.try_recv(),
+        Ok(Outcome::Refused(Refusal::Busy))
+    ));
+    a.ask(Ask::Draft(place, "first".into()));
+    b.ask(Ask::Draft(place, "second".into()));
+    let (left, right) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(wa.finish(), wb.finish())
+    })
+    .await
+    .unwrap();
+    assert!(left && right && profile.close().await);
+    let (profile, a, wa) = reopen(&temp).await;
+    let saved = crate::cards::Profile::saved_windows(
+        &profile.fixture_store(),
+        &profile.profiles.latest().value.profiles,
+    );
+    assert_eq!(saved.len(), 1);
+    let row = &saved[0];
+    assert_eq!(row.front, Some(card));
+    let (b, wb) = Window::restore(&profile, Some(row.slot), Some(row.scope), Some(row.camera))
+        .await
+        .unwrap();
+    assert_eq!(b.current().canvas.workspace.camera, camera);
+    assert_eq!(a.drafts, [(place, "first".into())]);
+    assert_eq!(b.drafts, [(place, "second".into())]);
+    assert!(wa.finish().await && wb.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn private_pages_and_typing_never_reach_disk_or_the_regular_window() {
+    let (temp, regular, mut ordinary, w) = open().await;
+    let (dir, private) = ProfileDirectory::throwaway().unwrap();
+    let profile = regular.private(dir).await.unwrap();
+    let (mut link, writer) = Window::connect(&profile).await.unwrap();
+    let card = done(&mut link, page()).await.card.unwrap();
+    let place = FieldPlace {
+        workspace: link.current().canvas.workspace.id,
+        page: Some(card),
+    };
+    done(&mut link, Ask::Draft(place, "not for history".into())).await;
+    assert!(matches!(
+        link.ask(Ask::Remember("private".into()))
+            .settled
+            .await
+            .unwrap(),
+        Outcome::Refused(Refusal::Scope)
+    ));
+    assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
+    assert!(writer.finish().await && profile.close().await);
+    assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
+    assert!(ordinary.advance().canvas.cards.is_empty());
+    assert!(w.finish().await && regular.close().await);
+    let (regular, ordinary, w) = reopen(&temp).await;
+    assert!(ordinary.drafts.is_empty() && ordinary.current().canvas.cards.is_empty());
+    assert!(
+        ordinary.current().attention.tasks.is_empty()
+            && ordinary.current().attention.facts.is_empty()
+    );
+    assert!(w.finish().await && regular.close().await);
+}
+
+#[tokio::test]
+async fn simultaneous_profiles_isolate_settings_workspaces_and_runs() {
+    use zephium_core::preferences::{Preference, PreferenceValue};
+    let (_temp, primary, mut a, wa) = open().await;
+    primary
+        .profiles
+        .ask(crate::profiles::ProfileAsk::Create("Work".into()))
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    let id = primary.profiles.latest().value.profiles[1].id;
+    let other = primary.named(id).await.unwrap();
+    assert!(primary.named(id).await.is_err());
+    assert!(primary
+        .profiles
+        .ask(crate::profiles::ProfileAsk::Remove(id))
+        .unwrap()
+        .await
+        .unwrap()
+        .is_err());
+    let (mut b, wb) = Window::connect(&other).await.unwrap();
+    assert!(!Arc::ptr_eq(&a.runs, &b.runs));
+    let (private, _) = note(&mut a, "personal").await;
+    done(
+        &mut b,
+        Ask::Set(SettingChange::Set(
+            Preference::Zoom,
+            PreferenceValue::Number(150),
+        )),
+    )
+    .await;
+    assert_ne!(a.advance().settings.value.zoom(), 150);
+    assert!(b.content(private).await.is_err());
+    assert!(matches!(
+        a.ask(Ask::Enter(b.current().canvas.workspace.id))
+            .settled
+            .await
+            .unwrap(),
+        Outcome::Refused(Refusal::Scope)
+    ));
+    assert!(wb.finish().await && other.close().await);
+    assert!(wa.finish().await && primary.close().await);
+}
+
+#[tokio::test]
+async fn private_settings_follow_the_named_owner_and_refuse_writes() {
+    use zephium_core::preferences::{Preference::*, PreferenceValue::*};
+    let (_temp, primary, _a, wa) = open().await;
+    primary
+        .profiles
+        .ask(crate::profiles::ProfileAsk::Create("Second".into()))
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    let owner = primary
+        .named(primary.profiles.latest().value.profiles[1].id)
+        .await
+        .unwrap();
+    let (mut b, wb) = Window::connect(&owner).await.unwrap();
+    let set = |key, value| Ask::Set(SettingChange::Set(key, value));
+    done(&mut b, set(Proxy, Text("http".into()))).await;
+    let (dir, _empty) = ProfileDirectory::throwaway().unwrap();
+    assert!(owner.private(dir).await.is_err());
+    done(&mut b, set(ProxyAddress, Text("127.0.0.1:8080".into()))).await;
+    done(&mut b, set(Zoom, Number(125))).await;
+    let (dir, _private) = ProfileDirectory::throwaway().unwrap();
+    let private = owner.private(dir).await.unwrap();
+    let (mut link, writer) = Window::connect(&private).await.unwrap();
+    let first = &link.current().settings.value;
+    assert_eq!(first.proxy().unwrap().port, 8080);
+    assert_eq!(first.zoom(), 125);
+    assert!(!first.enabled(Suggestions) && !first.enabled(History));
+    assert!(matches!(
+        link.ask(set(Proxy, Text("system".into())))
+            .settled
+            .await
+            .unwrap(),
+        Outcome::Refused(Refusal::Scope)
+    ));
+    let mut changes = link.changes();
+    done(&mut b, set(ProxyAddress, Text("127.0.0.1:8282".into()))).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while link.advance().settings.value.proxy().unwrap().port != 8282 {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(primary.settings.latest().value.proxy().is_none());
+    assert!(writer.finish().await && private.close().await);
+    assert!(wb.finish().await && owner.close().await);
+    assert!(wa.finish().await && primary.close().await);
+}
+
+#[tokio::test]
+async fn refused_second_window_leaves_the_first_writer_and_marker_intact() {
+    let (temp, profile, mut first, writer) = open().await;
+    let (marker, interrupted) = profile.begin_session().await.unwrap();
+    assert!(!interrupted);
+    let (card, resource) = note(&mut first, "first edit").await;
+    assert!(Window::restore(&profile, Some(first.slot()), None, None)
+        .await
+        .is_err());
+    done(&mut first, change(resource, "still editing")).await;
+    assert_eq!(&*text(&first, card).await, "still editing");
+    let (second, w2) = Window::connect(&profile).await.unwrap();
+    assert_ne!(first.slot(), second.slot());
+    assert!(
+        w2.finish().await
+            && writer.finish().await
+            && profile.close().await
+            && marker.finish().await
+    );
+    let (profile, first, writer) = reopen(&temp).await;
+    let (marker, interrupted) = profile.begin_session().await.unwrap();
+    assert!(!interrupted);
+    assert_eq!(&*text(&first, card).await, "still editing");
+    assert!(writer.finish().await && profile.close().await && marker.finish().await);
+}
+
+#[tokio::test]
+async fn watching_is_personal_and_sign_in_is_bound_to_one_watch() {
+    use crate::watching::{Start, Target, WatchAsk};
+    use zephium_product::authority::{Ask as Access, Caller, Decision, Grant};
+    for private in [true, false] {
+        let (temporary, dir) = ProfileDirectory::throwaway().unwrap();
+        let directory = if private {
+            temporary
+        } else {
+            ProfileDirectory::open(dir.path().into()).unwrap()
+        };
+        let profile = Profile::prepare(directory).await.unwrap();
+        let (mut link, writer) = Window::connect(&profile).await.unwrap();
+        let card = done(&mut link, page()).await.card.unwrap();
+        let frame = link.current().clone();
+        let scope = frame.canvas.scope;
+        let watch = Watch {
+            at: PagePlace {
+                url: frame.canvas.addresses[&card].clone(),
+                selector: "#price".into(),
+                quote: "Price".into(),
+            },
+            condition: Condition::Below(50),
+        };
+        let start = Start {
+            card,
+            changed: frame.canvas.card(card).unwrap().changed,
+            target: Target::Place(watch),
+            minutes: None,
+        };
+        let ask = Ask::Watch(WatchAsk::Start(start.clone()));
+        assert!(!crate::door::window(frame.window + 1, &frame, &ask, None));
+        if private {
+            assert!(matches!(
+                link.ask(ask).settled.await.unwrap(),
+                Outcome::Refused(_)
+            ));
+            assert!(link.watches().await.is_err());
+            assert!(profile
+                .product()
+                .propose(scope, zephium_product::Proposal::Watch(start))
+                .await
+                .is_err());
+        } else {
+            let client = "external";
+            let grant = Some(Grant {
+                client,
+                space: scope.space,
+                change: true,
+                pages: true,
+                workflows: &[],
+            });
+            for caller in [
+                Caller::Outside { client, grant },
+                Caller::Agent(runs::Key {
+                    profile: scope.profile,
+                    space: scope.space,
+                    workspace: scope.workspace.unwrap(),
+                    run: ResourceId::generate(),
+                }),
+                Caller::Workflow(ResourceId::generate()),
+            ] {
+                assert!(matches!(
+                    Profile::admit(
+                        caller,
+                        &Access::Window {
+                            issued: frame.window,
+                            in_scope: true
+                        }
+                    ),
+                    Decision::Refused(_)
+                ));
+            }
+            done(&mut link, ask.clone()).await;
+            done(&mut link, ask).await;
+            let rows = link.watches().await.unwrap();
+            assert!(rows.iter().all(|(w, _)| !w.signed_in));
+            let key = rows[0].0.key;
+            done(&mut link, Ask::Watch(WatchAsk::UseSignIn(key, true))).await;
+            let rows = link.watches().await.unwrap();
+            assert_eq!(rows.len(), 2);
+            for (row, _) in rows {
+                assert_eq!(row.signed_in, row.key.task == key.task);
+            }
+        }
+        drop(link);
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
+    }
+}

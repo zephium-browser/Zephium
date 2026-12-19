@@ -40,6 +40,17 @@ use zephium_store::SqliteStore;
 /// confirmed drain removes it. No user text or addresses go into this file.
 pub struct SessionMarker(PathBuf);
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedWindow {
+    pub scope: zephium_core::product::Scope,
+    pub slot: u8,
+    pub camera: zephium_core::product::Camera,
+    pub front: Option<zephium_core::ids::CardId>,
+    pub screen: String,
+    pub frame: [f32; 4],
+    pub maximized: bool,
+}
+
 impl SessionMarker {
     pub async fn finish(self) -> bool {
         tokio::task::spawn_blocking(move || std::fs::remove_file(self.0))
@@ -49,6 +60,15 @@ impl SessionMarker {
 }
 
 pub struct Profile {
+    saved: Vec<SavedWindow>,
+    pub(crate) private: bool,
+    shared_store: bool,
+    owner: Option<ProfileId>,
+    registration: crate::profiles::Registration,
+    pub(crate) slots: Arc<std::sync::atomic::AtomicU32>,
+    pub(crate) windows: tokio::sync::watch::Sender<
+        Vec<(zephium_core::ids::WindowId, zephium_core::product::Scope)>,
+    >,
     pub downloads: Arc<crate::downloads::Library>,
     pub(crate) updates: crate::updates::Control,
     pub migration: crate::migration::MigrationOwner,
@@ -61,20 +81,23 @@ pub struct Profile {
     zoom: Arc<crate::page_tools::Zoom>,
     pub settings: crate::settings::SettingsOwner,
     keys: Arc<crate::keymap::Keymap>,
+    network: Arc<OnceLock<zephium_public_fetch::RouteSource>>,
     pub history: Arc<crate::history::History>,
     dir: ProfileDirectory,
     store: Arc<SqliteStore>,
-    partition: Partition,
+    pub(crate) partition: Partition,
     validator: Arc<OnceLock<Weak<WebviewEngine>>>,
     /// Starts behind the window, once a first launch's cache is compiled.
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
+    blocker_ready: tokio::sync::watch::Sender<bool>,
     seed: Option<tokio::process::Child>,
     /// The binary dispatches the blocker helpers, see [`Profile::prepare_for_shell`].
     helper: bool,
     policy: tokio::sync::watch::Receiver<zephium_core::blocker::ProfileBlockerConfig>,
-    sites: Arc<BlockerSitePreferences>,
+    sites: tokio::sync::watch::Receiver<Arc<BlockerSitePreferences>>,
     pub controls: crate::sites::Sites,
     permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
+    refusals: tokio::sync::watch::Receiver<crate::sites::Catalog>,
     product: Product,
     jobs: Arc<workflows::Jobs>,
     pub(crate) runs: Arc<runs::Book>,
@@ -84,9 +107,10 @@ pub enum Event {
     Page(EngineEvent),
     Outside(outside::Permission),
     Pressure(MemoryPressure),
-    Panel,
+    Panel(zephium_core::ids::ItemId),
     Expire,
-    Downloads(zephium_core::downloads::DownloadResponse),
+    Downloads(ProfileId, zephium_core::downloads::DownloadResponse),
+    ProfileFailed(ProfileId),
     Failed,
 }
 
@@ -165,7 +189,10 @@ pub(crate) fn load_permissions(
     Ok(permissions)
 }
 
-fn registry(store: &SqliteStore) -> Result<PersistedProfile> {
+fn registry(
+    store: &SqliteStore,
+    layout: Option<oneshot::Sender<Option<SavedWindow>>>,
+) -> Result<(PersistedProfile, Vec<SavedWindow>)> {
     let mut load = store.load_session();
     if matches!(load, SessionLoad::Absent) {
         store.save_session(SessionState {
@@ -192,7 +219,23 @@ fn registry(store: &SqliteStore) -> Result<PersistedProfile> {
                 .all(|p| p.kind != ProfileKind::Incognito),
         "foreign session"
     );
-    crate::profiles::selected(store, &state).context("profile unavailable")
+    let selected = crate::profiles::selected(store, &state).context("profile unavailable")?;
+    let Some(layout) = layout else {
+        return Ok((selected, Vec::new()));
+    };
+    let mut saved = Profile::saved_windows(store, &state.profiles);
+    // Keep an explicit profile choice when it has a window. If every
+    // window of it was closed, don't invent one on the next launch.
+    if let Some(i) = saved.iter().position(|w| w.scope.profile == selected.id) {
+        saved[..=i].rotate_right(1);
+    }
+    let initial = saved
+        .first()
+        .and_then(|w| state.profiles.iter().find(|p| p.id == w.scope.profile))
+        .cloned()
+        .unwrap_or(selected);
+    let _ = layout.send(saved.first().cloned());
+    Ok((initial, saved))
 }
 
 #[cfg(test)]
@@ -209,7 +252,10 @@ impl Profile {
     /// A first launch compiles the blocker cache in a helper process while the
     /// profile opens, so the window never waits for it and this process only
     /// reads the result.
-    pub async fn prepare_for_shell(dir: ProfileDirectory) -> Result<Self> {
+    pub async fn prepare_for_shell(
+        dir: ProfileDirectory,
+        layout: oneshot::Sender<Option<SavedWindow>>,
+    ) -> Result<Self> {
         // Cache presence is a hint only. The normal worker still validates
         // the entire record and falls back to authenticated sources.
         let seed = if dir
@@ -232,7 +278,7 @@ impl Profile {
                 .kill_on_drop(true);
             Some(cmd.spawn()?)
         };
-        let mut profile = Self::prepare(dir).await?;
+        let mut profile = Self::prepare_inner(dir, None, None, Some(layout)).await?;
         profile.seed = seed;
         profile.helper = true;
         Ok(profile)
@@ -258,7 +304,8 @@ impl Profile {
         let root = self.dir.path.clone();
         let target = self.validator.clone();
         let started = self.blocker.clone();
-        let sites = self.sites.clone();
+        let ready = self.blocker_ready.clone();
+        let sites = self.sites.borrow().clone();
         let elsewhere = self.helper.then(|| compile_elsewhere(root.clone()));
         move || {
             let blocker = blocker_service::start_with_updates(
@@ -271,6 +318,7 @@ impl Profile {
                 elsewhere,
             )?;
             let _ = started.set(blocker.clone());
+            ready.send_replace(true);
             let sites = blocker
                 .prepare_site_preferences(&sites)
                 .context("site policy")?;
@@ -279,50 +327,160 @@ impl Profile {
     }
 
     pub async fn prepare(dir: ProfileDirectory) -> Result<Self> {
-        let (store, profile, permissions, sites, config) = tokio::task::spawn_blocking({
-            let root = dir.path.clone();
-            move || -> Result<_> {
-                // Each store reconciles its own media tree against its own records.
-                ProfileDirectory::private(root.join("product"))?;
-                let store = Arc::new(SqliteStore::open(&root)?);
-                let profile = registry(&store)?;
-                let permissions = load_permissions(&store, profile.id)?;
-                let (send, recv) = std::sync::mpsc::channel();
-                ensure!(store.load_profile_blocker_sites(
-                    profile.id,
-                    Box::new(move |v| {
-                        let _ = send.send(v);
-                    })
-                ));
-                let BlockerSiteLoadOutcome::Loaded(sites) =
-                    recv.recv_timeout(Duration::from_secs(8))?
-                else {
-                    anyhow::bail!("blocker sites")
-                };
-                let config =
-                    crate::sites::config(&store, profile.id).map_err(anyhow::Error::msg)?;
-                Ok((store, profile, Arc::new(permissions), sites, config))
-            }
-        })
-        .await??;
+        Self::prepare_inner(dir, None, None, None).await
+    }
+
+    pub async fn private(&self, dir: ProfileDirectory) -> Result<Self> {
+        ensure!(dir.temporary && !self.private);
+        self.settings
+            .latest()
+            .value
+            .checked_proxy()
+            .map_err(anyhow::Error::msg)?;
+        Self::prepare_inner(dir, None, Some(self), None).await
+    }
+
+    pub async fn named(&self, id: ProfileId) -> Result<Self> {
+        ensure!(!self.private && id != self.id());
+        Self::prepare_inner(
+            ProfileDirectory {
+                path: self.dir.path.clone(),
+                temporary: self.dir.temporary,
+            },
+            Some((self.store.clone(), id, self.registration.profiles.clone())),
+            None,
+            None,
+        )
+        .await
+    }
+
+    fn from_registry(store: &SqliteStore, id: ProfileId) -> Result<PersistedProfile> {
+        let SessionLoad::Loaded { state, .. } = store.load_session() else {
+            anyhow::bail!("missing registry")
+        };
+        state
+            .profiles
+            .into_iter()
+            .find(|p| p.id == id && p.kind != ProfileKind::Incognito)
+            .context("unknown profile")
+    }
+
+    async fn prepare_inner(
+        dir: ProfileDirectory,
+        sibling: Option<(Arc<SqliteStore>, ProfileId, crate::profiles::OpenProfiles)>,
+        owner: Option<&Self>,
+        layout: Option<oneshot::Sender<Option<SavedWindow>>>,
+    ) -> Result<Self> {
+        let private = owner.is_some();
+        let shared_store = sibling.is_some();
+        let (store, profile, registration, permissions, sites, config, saved) =
+            tokio::task::spawn_blocking({
+                let root = dir.path.clone();
+                move || -> Result<_> {
+                    // Each store reconciles its own media tree against its own records.
+                    let (store, profile, registration, saved) =
+                        if let Some((store, id, open)) = sibling {
+                            let registration = open.register(id).map_err(anyhow::Error::msg)?;
+                            let selected = Self::from_registry(&store, id)?;
+                            (store, selected, registration, Vec::new())
+                        } else {
+                            let store = Arc::new(if private {
+                                SqliteStore::in_memory()?
+                            } else {
+                                ProfileDirectory::private(root.join("product"))?;
+                                SqliteStore::open(&root)?
+                            });
+                            let (profile, saved) = registry(&store, layout)?;
+                            let registration = crate::profiles::OpenProfiles::default()
+                                .register(profile.id)
+                                .map_err(anyhow::Error::msg)?;
+                            (store, profile, registration, saved)
+                        };
+                    let permissions = load_permissions(&store, profile.id)?;
+                    let (send, recv) = std::sync::mpsc::channel();
+                    ensure!(store.load_profile_blocker_sites(
+                        profile.id,
+                        Box::new(move |v| {
+                            let _ = send.send(v);
+                        })
+                    ));
+                    let BlockerSiteLoadOutcome::Loaded(sites) =
+                        recv.recv_timeout(Duration::from_secs(8))?
+                    else {
+                        anyhow::bail!("blocker sites")
+                    };
+                    let config =
+                        crate::sites::config(&store, profile.id).map_err(anyhow::Error::msg)?;
+                    Ok((
+                        store,
+                        profile,
+                        registration,
+                        Arc::new(permissions),
+                        sites,
+                        config,
+                        saved,
+                    ))
+                }
+            })
+            .await??;
         let partition = if dir.temporary {
             Partition::Ephemeral(profile.id)
         } else {
             Partition::Persistent(profile.id)
         };
-        let product = Product::open(dir.path.join("product"), profile)
-            .await
-            .map_err(|_| anyhow::anyhow!("product database"))?;
+        let path = dir.path.join("product");
+        let product = if private {
+            Product::private(path, profile.id).await
+        } else {
+            Product::open(path, profile, matches!(partition, Partition::Persistent(_))).await
+        }
+        .map_err(|_| anyhow::anyhow!("product database"))?;
         let validator = Arc::new(OnceLock::new());
         let retirement = crate::profiles::Native::default();
+        let network = owner.map(|o| o.network.clone()).unwrap_or_default();
+        let inherited = owner.map(|o| {
+            (
+                o.settings.following(crate::settings::Settings::private),
+                o.keys.clone(),
+            )
+        });
         let (settings, keys, zoom, profiles) = tokio::task::spawn_blocking({
             let store = store.clone();
             let validator = validator.clone();
             let retirement = retirement.clone();
+            let open = registration.profiles.clone();
+            let network = network.clone();
             move || {
                 let profiles =
-                    crate::profiles::new(store.clone(), partition.profile(), retirement)?;
-                crate::settings::load(store.clone(), validator).map(|(settings, keys)| {
+                    crate::profiles::new(store.clone(), partition.profile(), retirement, open)?;
+                if let Some((settings, keys)) = inherited {
+                    return Ok((
+                        settings,
+                        keys,
+                        Arc::new(crate::page_tools::levels(store, partition.profile())),
+                        profiles,
+                    ));
+                }
+                let key = "profile.original";
+                if store.app_setting(key).is_none()
+                    && (!store.set_app_setting(key.into(), partition.profile().to_string())
+                        || !store.flush())
+                {
+                    return Err("Couldn’t save settings.");
+                }
+                let prefix = if store.app_setting(key) == Some(partition.profile().to_string()) {
+                    String::new()
+                } else {
+                    format!("{}.", partition.profile())
+                };
+                crate::settings::load_scoped(
+                    store.clone(),
+                    validator,
+                    prefix,
+                    partition.profile(),
+                    network,
+                )
+                .map(|(settings, keys)| {
                     (
                         settings,
                         keys,
@@ -336,8 +494,40 @@ impl Profile {
         .map_err(anyhow::Error::msg)?;
         let blocker = Arc::new(OnceLock::new());
         let (policy_tx, policy) = tokio::sync::watch::channel(config);
-        let (grant, permissions) = tokio::sync::watch::channel(Some(permissions));
+        let grant = crate::sites::Permissions::new(permissions);
+        let refusals = owner.map_or_else(|| grant.feed(true), |o| o.refusals.clone());
+        let (sites_tx, sites) = tokio::sync::watch::channel(sites);
+        let (policy, sites, permissions, controls) = if let Some(owner) = owner {
+            (
+                owner.policy.clone(),
+                owner.sites.clone(),
+                refusals.clone(),
+                owner.controls.following(crate::sites::SiteState::private),
+            )
+        } else {
+            (
+                policy,
+                sites,
+                grant.feed(false),
+                crate::sites::new(
+                    policy_tx,
+                    sites_tx,
+                    store.clone(),
+                    partition,
+                    grant,
+                    blocker.clone(),
+                    validator.clone(),
+                ),
+            )
+        };
         Ok(Self {
+            private,
+            owner: owner.map(Self::id),
+            shared_store,
+            saved,
+            registration,
+            slots: Default::default(),
+            windows: tokio::sync::watch::channel(Vec::new()).0,
             migration: crate::migration::installed(&dir, store.clone(), &profiles, &settings),
             downloads: Arc::new(crate::downloads::Library::new(
                 retirement.clone(),
@@ -352,20 +542,13 @@ impl Profile {
                 dir.temporary,
             ),
             policy,
-            controls: crate::sites::new(
-                policy_tx,
-                &sites,
-                store.clone(),
-                partition,
-                grant,
-                blocker.clone(),
-                validator.clone(),
-            ),
+            controls,
             bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
             memory: crate::memory::new(store.clone(), product.clone()),
             jobs: Arc::new(workflows::Jobs::new(settings.feed())),
             settings,
             keys,
+            network,
             zoom: zoom.clone(),
             profiles,
             credentials: Arc::new(crate::credentials::CredentialOwner::new()),
@@ -382,18 +565,25 @@ impl Profile {
             runs: Default::default(),
             validator,
             blocker,
+            blocker_ready: tokio::sync::watch::channel(false).0,
             seed: None,
             helper: false,
             permissions,
+            refusals,
             sites,
         })
     }
     pub async fn begin_session(&self) -> Result<(SessionMarker, bool)> {
+        ensure!(!self.private);
         let file = self.dir.path.join(format!(".session-{}", self.id()));
         let session = tokio::task::spawn_blocking(move || -> Result<_> {
             let interrupted = match std::fs::File::create_new(&file) {
                 Ok(f) => {
-                    f.sync_all()?;
+                    if let Err(error) = f.sync_all() {
+                        drop(f);
+                        let _ = std::fs::remove_file(&file);
+                        return Err(error.into());
+                    }
                     false
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -475,10 +665,15 @@ impl Profile {
             let blocker = self
                 .blocker
                 .get()
+                .filter(|_| !self.shared_store && !self.private)
                 .map_or(BlockerShutdownOutcome::Clean, |b| {
                     b.shutdown_until(deadline)
                 });
-            let store = self.store.shutdown_until(deadline);
+            let store = if self.shared_store {
+                StoreShutdownOutcome::Clean
+            } else {
+                self.store.shutdown_until(deadline)
+            };
             blocker == BlockerShutdownOutcome::Clean && store == StoreShutdownOutcome::Clean
         })
         .await
@@ -489,6 +684,53 @@ impl Profile {
     pub(crate) fn fixture_store(&self) -> Arc<SqliteStore> {
         self.store.clone()
     }
+    pub(crate) fn saved_windows(
+        store: &SqliteStore,
+        profiles: &[PersistedProfile],
+    ) -> Vec<SavedWindow> {
+        let mut rows: Vec<SavedWindow> = store
+            .app_setting("session.windows")
+            .filter(|v| v.len() <= 64 * 1024)
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        rows.retain(|row| {
+            row.slot < 32
+                && row.screen.len() <= 64
+                && profiles.iter().any(|p| p.id == row.scope.profile)
+                && seen.insert((row.scope.profile, row.slot))
+        });
+        rows.truncate(32);
+        rows
+    }
+    pub fn take_windows(&mut self) -> Vec<SavedWindow> {
+        std::mem::take(&mut self.saved)
+    }
+    pub fn save_windows(&self, windows: Vec<SavedWindow>) -> tokio::task::JoinHandle<bool> {
+        let store = self.store.clone();
+        let allowed = !self.private && windows.len() <= 32;
+        tokio::task::spawn_blocking(move || {
+            allowed
+                && serde_json::to_string(&windows).is_ok_and(|value| {
+                    store.set_app_setting("session.windows".into(), value) && store.flush()
+                })
+        })
+    }
+    fn register_network(&self, engine: &WebviewEngine) -> Result<Partition> {
+        let proxy = self
+            .settings
+            .latest()
+            .value
+            .checked_proxy()
+            .map_err(anyhow::Error::msg)?;
+        engine
+            .public_card_partition(self.id(), self.owner, proxy)
+            .context(crate::settings::PROXY_ERROR)
+    }
+
+    pub fn owner_id(&self) -> ProfileId {
+        self.owner.unwrap_or_else(|| self.id())
+    }
     /// It is thrown away with its window.
     pub fn temporary(&self) -> bool {
         self.dir.temporary
@@ -497,9 +739,7 @@ impl Profile {
         self.partition.profile()
     }
     pub fn fixture(&self) -> Option<crate::door::Fixture> {
-        self.dir
-            .temporary
-            .then(|| crate::door::Fixture(self.product()))
+        (self.dir.temporary && !self.private).then(|| crate::door::Fixture(self.product()))
     }
     pub(crate) fn product(&self) -> Product {
         self.product.clone()
@@ -518,13 +758,35 @@ fn sensitive_page(url: &str) -> bool {
         .is_none_or(|site| zephium_product::sites::is_sensitive(&site))
 }
 
+type SharedBlocker = (
+    Arc<OnceLock<Arc<ManagedBlocker>>>,
+    tokio::sync::watch::Receiver<bool>,
+);
+type ProfileRoute = (
+    runs::Presentation,
+    Weak<crate::downloads::Library>,
+    HiddenReads,
+);
+#[derive(Default)]
+struct Routes {
+    profiles: std::sync::Mutex<std::collections::HashMap<ProfileId, ProfileRoute>>,
+    active: std::sync::Mutex<Option<ProfileId>>,
+    /// What waits in each open profile for the computer to wake.
+    resumes: std::sync::Mutex<Vec<Weak<tokio::sync::Notify>>>,
+}
 pub struct CardHost {
+    admission: tokio::sync::watch::Sender<Option<bool>>,
+    routes: Arc<Routes>,
+    primary: bool,
+    tx: async_channel::Sender<Event>,
+    template: std::cell::RefCell<CardPages>,
     pub downloads: Arc<crate::downloads::Library>,
     profile: Profile,
     engine: Arc<WebviewEngine>,
     outside: Option<outside::Owner>,
-    pressure: tokio::task::JoinHandle<()>,
-    schedules: tokio::task::JoinHandle<()>,
+    pressure: Option<tokio::task::JoinHandle<()>>,
+    schedules: Option<tokio::task::JoinHandle<()>>,
+    watches: Option<tokio::task::JoinHandle<()>>,
     startup: tokio::task::JoinHandle<()>,
     stop: oneshot::Sender<()>,
     search: Search,
@@ -535,16 +797,17 @@ impl CardHost {
         &self.profile
     }
     pub fn start(
-        mut profile: Profile,
+        profile: Profile,
         window: &dyn HasWindowHandle,
         dispatch: MainThreadDispatch,
         advisories: RuntimeSecurityAdvisories,
-    ) -> Result<(Self, CardPages, async_channel::Receiver<Event>)> {
+    ) -> Result<(Self, async_channel::Receiver<Event>)> {
         profile.migration.notice();
         let (tx, rx) = async_channel::bounded(1024);
         let sink = tx.clone();
         let hidden = HiddenReads::default();
-        let reads = hidden.clone();
+        let routes = Arc::new(Routes::default());
+        let reads = routes.clone();
         let mut engine = zephium_engine::install(
             window.window_handle()?.as_raw(),
             dispatch,
@@ -558,7 +821,11 @@ impl CardHost {
                 },
             ),
             move |event| {
-                if !reads.route(&event) {
+                if !reads
+                    .profiles
+                    .lock()
+                    .is_ok_and(|m| m.values().any(|(_, _, h)| h.route(&event)))
+                {
                     emit(&sink, Event::Page(event))
                 }
             },
@@ -578,66 +845,213 @@ impl CardHost {
             )))
             .is_ok());
         let engine = Arc::new(engine);
-        ensure!(profile.validator.set(Arc::downgrade(&engine)).is_ok());
-        engine.set_proxy(profile.settings.latest().value.proxy());
-        ensure!(profile
-            .retirement
-            .set((Arc::downgrade(&engine), tx.clone()))
-            .is_ok());
-        let weak = Arc::downgrade(&engine);
-        profile.keys.attach_engine(Box::new(move |keys| {
-            if let Some(engine) = weak.upgrade() {
-                engine.set_shortcuts(keys)
-            }
-        }));
-        let id = profile.id();
-        let downloads = profile.downloads.clone();
-        let library = Arc::downgrade(&downloads);
+
+        let libraries = routes.clone();
         ensure!(
             engine.initialize_downloads(profile.store.clone(), move |p| {
-                if p == id
-                    && let Some(library) = library.upgrade()
+                if let Some(library) = libraries
+                    .profiles
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&p)?.1.upgrade())
                 {
                     library.changed();
                 }
             })
         );
-        let public = engine
-            .public_card_partition()
-            .context("anonymous card storage")?;
-        let touched = visible.clone();
-        // Install before the first navigation. Open documents cannot be
-        // retrofitted with the isolated reader.
-        engine.set_page_reader(Some({
-            zephium_engine::page_reader::PageReaderPolicy {
-                sensitive: Arc::new(sensitive_page),
-                human_input: Arc::new(move |item| touched.touched(item)),
-            }
+        let touched = routes.clone();
+        engine.set_page_reader(Some(zephium_engine::page_reader::PageReaderPolicy {
+            sensitive: Arc::new(sensitive_page),
+            human_input: Arc::new(move |item| {
+                if let Ok(owners) = touched.profiles.lock() {
+                    for (visible, _, _) in owners.values() {
+                        visible.touched(item)
+                    }
+                }
+            }),
         }));
-        engine.prepare_profile(profile.partition);
         let (send, panels) = async_channel::bounded(1);
         let notify = tx.clone();
         ensure!(zephium_engine::panels::on_panel(move |request| {
+            let item = request.item;
             if send.try_send(request).is_ok() {
-                emit(&notify, Event::Panel)
+                emit(&notify, Event::Panel(item))
             }
         }));
-        let pages = CardPages::new(
+        let public = profile.register_network(&engine)?;
+        let template = CardPages::new(
             engine.clone(),
             &profile,
             panels,
             public,
-            visible.clone(),
-            Arc::downgrade(&downloads),
+            visible,
+            Arc::downgrade(&profile.downloads),
         );
+        Ok((
+            Self::mount(profile, template, hidden, routes, tx, None)?,
+            rx,
+        ))
+    }
+    pub fn join(&self, profile: Profile) -> Result<Self> {
+        let visible = runs::Presentation::default();
+        ensure!(
+            self.primary
+                && !self
+                    .routes
+                    .profiles
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("registry"))?
+                    .contains_key(&profile.id())
+        );
+        if !profile.private {
+            let native = self.profile.jobs.actions.get().context("profile actions")?;
+            ensure!(profile
+                .jobs
+                .actions
+                .set(Arc::new(native.for_profile(visible.clone())))
+                .is_ok());
+        }
+        let public = profile.register_network(&self.engine)?;
+        let template = CardPages::new(
+            self.engine.clone(),
+            &profile,
+            self.template.borrow().panels.clone(),
+            public,
+            visible,
+            Arc::downgrade(&profile.downloads),
+        );
+        Self::mount(
+            profile,
+            template,
+            HiddenReads::default(),
+            self.routes.clone(),
+            self.tx.clone(),
+            Some((
+                self.profile.blocker.clone(),
+                self.profile.blocker_ready.subscribe(),
+            )),
+        )
+    }
+    pub fn pages(&self) -> CardPages {
+        let t = self.template.borrow();
+        let mut pages = CardPages::new(
+            self.engine.clone(),
+            &self.profile,
+            t.panels.clone(),
+            t.public,
+            t.visible.clone(),
+            Arc::downgrade(&self.downloads),
+        );
+        pages.ready = t.ready.clone();
+        pages
+    }
+    pub fn failed(&self) -> bool {
+        *self.admission.borrow() == Some(false)
+    }
+    pub fn fail_partition(&self, id: ProfileId) -> bool {
+        let pages = self.template.borrow();
+        if self.profile.id() != id && pages.public.profile() != id {
+            return false;
+        }
+        pages
+            .ready
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.admission.send_replace(Some(false));
+        true
+    }
+    pub async fn wait_for_policy(&self) -> Result<()> {
+        let mut state = self.admission.subscribe();
+        let admitted =
+            tokio::time::timeout(Duration::from_secs(90), state.wait_for(Option::is_some))
+                .await??;
+        ensure!(*admitted == Some(true), "Page protection unavailable");
+        Ok(())
+    }
+    pub fn policy(
+        &self,
+        profile: ProfileId,
+        requested: ContentPolicyGeneration,
+        settlement: ContentRuleSettlement,
+    ) -> Option<bool> {
+        let mut t = self.template.borrow_mut();
+        if profile != self.profile.id() && profile != t.public.profile() {
+            return None;
+        }
+        let ok = !self.failed() && t.policy(profile, requested, settlement);
+        if !ok || t.ready() {
+            self.admission.send_replace(Some(ok));
+        }
+        Some(ok)
+    }
+    pub fn reject_unowned(&self, event: &EngineEvent) {
+        self.template.borrow_mut().observe(event);
+    }
+    pub fn reject_panel(&self) {
+        self.template.borrow_mut().panel();
+    }
+    pub fn parent(&self, window: &dyn HasWindowHandle) -> bool {
+        self.engine.set_parent(window)
+    }
+    pub fn private(&self) -> bool {
+        self.profile.private
+    }
+    pub fn activate(&self) {
+        if let Ok(mut active) = self.routes.active.lock() {
+            *active = Some(self.profile.owner.unwrap_or_else(|| self.profile.id()));
+        }
+        self.profile.keys.refresh_tables();
+    }
+    fn mount(
+        mut profile: Profile,
+        template: CardPages,
+        hidden: HiddenReads,
+        routes: Arc<Routes>,
+        tx: async_channel::Sender<Event>,
+        shared: Option<SharedBlocker>,
+    ) -> Result<Self> {
+        let primary = shared.is_none();
+        let engine = template.engine();
+        let public = template.public;
+        let visible = template.visible.clone();
+        let id = profile.id();
+        let downloads = profile.downloads.clone();
+        ensure!(profile.validator.set(Arc::downgrade(&engine)).is_ok());
+        ensure!(profile
+            .retirement
+            .set((Arc::downgrade(&engine), tx.clone()))
+            .is_ok());
+        let weak = Arc::downgrade(&engine);
+        let focused = routes.clone();
+        if primary && let Ok(mut active) = routes.active.lock() {
+            *active = Some(id);
+        }
+        if !profile.private {
+            profile.keys.attach_engine(Box::new(move |keys| {
+                if focused.active.lock().is_ok_and(|v| *v == Some(id))
+                    && let Some(engine) = weak.upgrade()
+                {
+                    engine.set_shortcuts(keys)
+                }
+            }));
+        }
+        let mut registry = routes
+            .profiles
+            .lock()
+            .map_err(|_| anyhow::anyhow!("registry"))?;
+        registry.insert(
+            id,
+            (visible.clone(), Arc::downgrade(&downloads), hidden.clone()),
+        );
+        drop(registry);
+        engine.prepare_profile(profile.partition);
         let search = Search::new(
             &profile,
             hidden,
             visible.clone(),
             engine.clone(),
-            pages.ready.clone(),
+            template.ready.clone(),
         );
-        let outside = (!profile.dir.temporary).then(|| {
+        let outside = (primary && !profile.dir.temporary).then(|| {
             outside::Owner::start(
                 &profile,
                 engine.clone(),
@@ -647,49 +1061,95 @@ impl CardHost {
                 tx.clone(),
             )
         });
-        let schedules = schedules::start(&profile, engine.clone(), pages.ready.clone());
-        let pressure = tokio::spawn(pressure::monitor(tx.clone()));
-        let (stop, shutdown) = oneshot::channel();
+        let schedules = (!profile.private)
+            .then(|| schedules::start(&profile, engine.clone(), template.ready.clone()));
+        let resume = Arc::new(tokio::sync::Notify::new());
+        if let Ok(mut resumes) = routes.resumes.lock() {
+            resumes.retain(|r| r.strong_count() > 0);
+            resumes.push(Arc::downgrade(&resume));
+        }
+        let watches = crate::watching::start(
+            &profile,
+            &template,
+            search.clone().anonymous(public),
+            public,
+            resume,
+            profile.jobs.stopping.subscribe(),
+        );
+        let pressure = primary.then(|| tokio::spawn(pressure::monitor(tx.clone(), routes.clone())));
+        let (stop, mut shutdown) = oneshot::channel();
+        let admission = tokio::sync::watch::channel(None).0;
         let startup = tokio::spawn({
+            let admitted = admission.clone();
+            let private = profile.private;
             let store = profile.store.clone();
-            let dir = profile.dir.path.clone();
+            let dir = (!profile.private).then(|| profile.dir.path.clone());
             let engine = engine.clone();
-            let blocker = (
-                profile.seed.take(),
-                profile.blocker_start(),
-                profile.policy.clone(),
-            );
+            let notify = tx.clone();
+            let policy = profile.policy.clone();
+            let mut changes = profile.sites.clone();
+            let sites = changes.borrow_and_update().clone();
+            let seed = profile.seed.take();
+            let start = profile.blocker_start();
+            let mut shared = shared;
+            let local = profile.blocker.clone();
             async move {
+                if let Some((_, ready)) = &mut shared {
+                    tokio::select! {
+                        result=ready.wait_for(|v|*v)=>if result.is_err(){return},
+                        _=&mut shutdown=>return,
+                    }
+                }
+                let blocker = (
+                    seed,
+                    move || {
+                        if let Some((shared, _)) = shared {
+                            let blocker = shared.get().context("policy unavailable")?.clone();
+                            let _ = local.set(blocker.clone());
+                            let sites = blocker
+                                .prepare_site_preferences(&sites)
+                                .context("site policy")?;
+                            Ok((blocker, sites))
+                        } else {
+                            start()
+                        }
+                    },
+                    policy,
+                );
                 if protection::protect(
                     [id, public.profile()],
                     store,
                     dir,
                     engine,
+                    private.then_some(changes),
                     blocker,
                     shutdown,
                 )
                 .await
                 .is_err()
                 {
-                    emit(&tx, Event::Failed)
+                    admitted.send_replace(Some(false));
+                    emit(&notify, Event::ProfileFailed(id))
                 }
             }
         });
-        Ok((
-            Self {
-                downloads,
-                profile,
-                engine,
-                startup,
-                stop,
-                pressure,
-                schedules,
-                outside,
-                search,
-            },
-            pages,
-            rx,
-        ))
+        Ok(Self {
+            admission,
+            primary,
+            tx,
+            template: std::cell::RefCell::new(template),
+            routes,
+            downloads,
+            profile,
+            engine,
+            startup,
+            stop,
+            pressure,
+            schedules,
+            watches,
+            outside,
+            search,
+        })
     }
     pub fn outside(&self) -> Option<outside::Outside> {
         self.outside.as_ref().map(|owner| owner.outside.clone())
@@ -703,8 +1163,21 @@ impl CardHost {
     }
 
     pub async fn shutdown(self, deadline: Instant) -> ShutdownOutcome {
-        self.pressure.abort();
-        self.schedules.abort();
+        if let Some(task) = self.pressure {
+            task.abort();
+        }
+        if let Some(task) = self.schedules {
+            task.abort();
+        }
+        if let Ok(mut routes) = self.routes.profiles.lock() {
+            routes.remove(&self.profile.id());
+        }
+        let public = self.template.borrow().public.profile();
+        drop(self.template);
+        if let Some(task) = self.watches {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = self.stop.send(());
         self.search.stop();
         let jobs = self.profile.jobs.shutdown().await;
@@ -713,11 +1186,33 @@ impl CardHost {
             None => true,
         };
         drop(self.downloads);
-        self.engine.set_page_reader(None);
+        if self.primary {
+            self.engine.set_page_reader(None);
+        }
         let started = self.startup.await.is_ok();
 
-        let stopped = self.profile.close_until(deadline, Some(self.engine)).await;
-        if jobs && outside && started && stopped {
+        self.engine.forget_profile_proxy(self.profile.id(), public);
+        let mut erased = true;
+        if self.profile.private {
+            for id in [self.profile.id(), public] {
+                let (send, receive) = oneshot::channel();
+                self.engine.erase_profile_data(
+                    id,
+                    Box::new(move |result| {
+                        let _ = send.send(result);
+                    }),
+                );
+                erased &= matches!(
+                    tokio::time::timeout_at(deadline.into(), receive).await,
+                    Ok(Ok(ProfileDataErasureOutcome::Verified))
+                );
+            }
+        }
+        let stopped = self
+            .profile
+            .close_until(deadline, self.primary.then_some(self.engine))
+            .await;
+        if erased && jobs && outside && started && stopped {
             ShutdownOutcome::Clean
         } else {
             ShutdownOutcome::Unclean
@@ -773,7 +1268,7 @@ async fn cold_profile_measurement() {
     let profile = if std::env::var_os("ZEPHIUM_MEASURE_IN_PROCESS").is_some() {
         Profile::prepare(dir).await
     } else {
-        Profile::prepare_for_shell(dir).await
+        Profile::prepare_for_shell(dir, oneshot::channel().0).await
     }
     .unwrap();
     let mut profile = profile;

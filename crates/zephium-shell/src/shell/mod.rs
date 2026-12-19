@@ -67,6 +67,10 @@ pub mod actions {
         [
             FocusField,
             NewPage,
+            NewWindow,
+            PrivateWindow,
+            ProfileWindow,
+            ShowPersonMenu,
             CloseCard,
             ToggleSidebar,
             Downloads,
@@ -103,7 +107,6 @@ pub mod actions {
             SavePage,
             PrintPage,
             PageSource,
-            PrivateWindow,
             About,
         ]
     );
@@ -183,9 +186,12 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Quit Zephium", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("New Window", NewWindow),
+            MenuItem::action("New Private Window", PrivateWindow),
+            MenuItem::action("New Window in Another Profile", ProfileWindow),
+            MenuItem::separator(),
             MenuItem::action("New Card", NewPage),
             MenuItem::action("Open Address…", FocusField),
-            MenuItem::action("New Private Window", PrivateWindow),
             MenuItem::separator(),
             MenuItem::action("Save Page…", SavePage),
             MenuItem::action("Print…", PrintPage),
@@ -625,6 +631,10 @@ impl Shell {
         cx.notify();
     }
 
+    pub fn window_failed(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        self.notice(message, cx);
+    }
+
     pub fn interrupted(&mut self, cx: &mut Context<Self>) {
         self.notice(
             "Zephium closed before it could confirm that all changes were saved",
@@ -1014,6 +1024,7 @@ impl Shell {
                 {
                     self.pages.borrow_mut().blur(open, &self.focus, window, cx);
                 }
+                self.pages.borrow_mut().claim(id);
                 self.field.close(window, cx);
                 self.board.borrow_mut().open = None;
                 self.carry(id, cx);
@@ -1452,6 +1463,15 @@ impl Shell {
             }
             _ => self.focus_canvas(window, cx),
         }
+    }
+
+    /// Opens the person's menu by key, with the sidebar it stands in.
+    pub(in crate::shell) fn ask_person(&mut self, cx: &mut Context<Self>) {
+        if self.side_aside || self.sidebar.target() < 0.5 {
+            self.toggle_sidebar(cx);
+        }
+        self.side.person_asked += 1;
+        cx.notify();
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {

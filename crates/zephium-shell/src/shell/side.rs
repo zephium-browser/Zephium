@@ -63,6 +63,8 @@ pub struct SideState {
     revealed: Option<RowKey>,
     /// A workspace to rename once the window has moved into it.
     rename_on_arrival: Option<WorkspaceId>,
+    /// How often the person's menu was asked for by key.
+    pub person_asked: usize,
     /// A name from content already asked of the store.
     named: Option<(WorkspaceId, String)>,
     /// The apps' icons, each made once from its picture.
@@ -78,6 +80,7 @@ impl SideState {
             focus,
             cursor: None,
             list: ScrollHandle::default(),
+            person_asked: 0,
             revealed: None,
             rename_on_arrival: None,
             named: None,
@@ -422,6 +425,7 @@ impl Shell {
             .space_editor(space_editor)
             .space_menu(self.space_menu(cx))
             .person_menu(self.person_menu(cx))
+            .person_asked(self.side.person_asked)
             .list(&self.side.list)
             .focus(&self.side.focus)
             .band(match self.chrome {

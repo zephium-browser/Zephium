@@ -455,7 +455,9 @@ impl<H: Capture> Check<'_, H> {
                 serial -= 1;
                 self.update(|s, w, cx| s.ask(page, serial, "127.0.0.1".into(), q.clone(), w, cx))?;
                 if accept == 0 {
-                    self.picture(name, Some(page)).await?;
+                    // That one stands in the page's place, so none of it shows.
+                    let covered = matches!(q, Question::Certificate { .. });
+                    self.picture(name, (!covered).then_some(page)).await?;
                 }
                 let reverse = matches!(q, Question::Certificate { .. } | Question::Stuck);
                 let button = if matches!(expected, Answer::Account(0)) {

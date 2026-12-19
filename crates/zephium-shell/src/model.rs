@@ -95,6 +95,7 @@ impl Outline for CanvasView {
 }
 
 pub struct Product {
+    pub restore: Option<Option<CardId>>,
     pub link: contract::Window,
     pub(crate) state: Arc<Frame>,
     pub(crate) placing: std::collections::HashMap<(WorkspaceId, CardId), (Ticket, Bounds)>,
@@ -105,9 +106,18 @@ pub struct Product {
 }
 impl Product {
     pub async fn connect(profile: &zephium_host::cards::Profile) -> Result<(Self, Writer), Error> {
-        let (link, writer) = contract::Window::connect(profile).await?;
+        Self::restore(profile, None, None, None).await
+    }
+    pub async fn restore(
+        profile: &zephium_host::cards::Profile,
+        slot: Option<u8>,
+        scope: Option<zephium_core::product::Scope>,
+        camera: Option<Camera>,
+    ) -> Result<(Self, Writer), Error> {
+        let (link, writer) = contract::Window::restore(profile, slot, scope, camera).await?;
         Ok((
             Self {
+                restore: None,
                 state: link.current().clone(),
                 link,
                 placing: Default::default(),

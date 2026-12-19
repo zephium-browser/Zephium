@@ -430,6 +430,7 @@ impl Subject {
             v: 2,
             mode: self.request.mode,
             pictures: self.request.parts == [Kind::Image],
+            request: Some(self.request.clone()),
             records,
         })
         .map_err(|_| Error::Invalid)?;
@@ -450,7 +451,13 @@ impl Subject {
         if saved.v != 2 || saved.records.len() > MAX_ITEMS {
             return Err(Error::Invalid);
         }
-        let mut subject = Self::new(Request::new(query, saved.mode))?;
+        let request = saved
+            .request
+            .unwrap_or_else(|| Request::new(query, saved.mode));
+        if request.query != query || request.mode != saved.mode {
+            return Err(Error::Invalid);
+        }
+        let mut subject = Self::new(request)?;
         let mut records = Vec::new();
         for (i, r) in saved.records.into_iter().enumerate() {
             records.push(match r {
@@ -480,7 +487,17 @@ impl Subject {
                 },
             });
         }
+        // Session links lose their kind on disk. Check full records against
+        // the saved filter, then restore the filter for the next search.
+        if records
+            .iter()
+            .any(|r| r.source != FromSource::SavedLink && !subject.request.accepts(r.item.kind))
+        {
+            return Err(Error::Invalid);
+        }
+        let parts = std::mem::take(&mut subject.request.parts);
         subject.append(records)?;
+        subject.request.parts = parts;
         if saved.pictures {
             subject.request.parts = vec![Kind::Image];
         }
@@ -505,6 +522,8 @@ struct Archive {
     mode: Mode,
     #[serde(default)]
     pictures: bool,
+    #[serde(default)]
+    request: Option<Request>,
     records: Vec<Saved>,
 }
 #[derive(Serialize, Deserialize)]

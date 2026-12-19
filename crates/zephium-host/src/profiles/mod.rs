@@ -13,6 +13,30 @@ use zephium_store::SqliteStore;
 
 pub(crate) type Native = Arc<OnceLock<(Weak<WebviewEngine>, async_channel::Sender<Event>)>>;
 
+#[derive(Default, Clone)]
+pub(crate) struct OpenProfiles(Arc<std::sync::Mutex<std::collections::HashSet<ProfileId>>>);
+pub(crate) struct Registration {
+    pub profiles: OpenProfiles,
+    id: ProfileId,
+}
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Ok(mut ids) = self.profiles.0.lock() {
+            ids.remove(&self.id);
+        }
+    }
+}
+impl OpenProfiles {
+    pub fn register(&self, id: ProfileId) -> Result<Registration> {
+        if !self.0.lock().map_err(|_| STALE)?.insert(id) {
+            return Err("This profile is already open.");
+        }
+        Ok(Registration {
+            profiles: self.clone(),
+            id,
+        })
+    }
+}
 #[derive(Clone)]
 pub enum ProfileAsk {
     Refresh,
@@ -130,9 +154,16 @@ fn settle(
     view(store, id)
 }
 
-pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId, native: Native) -> Result<ProfileOwner> {
+pub(crate) fn new(
+    store: Arc<SqliteStore>,
+    id: ProfileId,
+    native: Native,
+    open: OpenProfiles,
+) -> Result<ProfileOwner> {
     let initial = view(&store, id)?;
     Ok(Owner::new(initial, move |ask, old| {
+        // Serialize registry edits across profile owners and opening a sibling.
+        let open = open.0.lock().map_err(|_| STALE)?;
         let mut state = read(&store)?;
         if state.profiles != old.profiles
             && !matches!(ask, ProfileAsk::Refresh | ProfileAsk::Publish(_))
@@ -290,7 +321,7 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId, native: Native) -> Res
             ProfileAsk::RetryRemoval(target) => return settle(&store, id, target, &native),
             ProfileAsk::Remove(target) => {
                 let i = index(target)?;
-                if target == id
+                if open.contains(&target)
                     || target == old.selected
                     || rows.len() == 1
                     || rows[i].kind == ProfileKind::Default

@@ -422,6 +422,8 @@ pub(crate) fn install(
         *host = Some(EngineHost {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             parent: ParentHandle(parent),
+            #[cfg(target_os="macos")]
+            parent_view:None,
             #[cfg(not(target_os = "macos"))]
             profiles_root,
             #[cfg(not(target_os = "windows"))]
@@ -429,7 +431,7 @@ pub(crate) fn install(
             #[cfg(target_os = "windows")]
             private_runtime,
             #[cfg(feature="agentic-browser")]
-            public_cards:None,
+            public_cards:Default::default(),
             views: HashMap::new(),
             #[cfg(all(
                 feature = "agentic-browser",

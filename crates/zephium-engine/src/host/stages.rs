@@ -650,6 +650,17 @@ impl EngineHost {
         }
     }
 
+    pub(crate) fn set_parent(&mut self, handle: RawWindowHandle) {
+        if !native_window_handle(&handle) {
+            return;
+        }
+        let parent = ParentHandle(handle);
+        #[cfg(target_os = "macos")]
+        {
+            self.parent_view = content_view(&parent);
+        }
+        self.parent = parent;
+    }
     /// Gives `window` its own native window. Its stage is built inside that
     /// window on its first layout. The main window, a window already given
     /// one, and a handle of another platform's kind are refused.
@@ -657,7 +668,7 @@ impl EngineHost {
         if self.window_parents.contains_key(&window)
             || self.stages.contains_key(&window)
             || !native_window_handle(&handle)
-            || same_native_window(&handle, &self.parent.0)
+            || (cfg!(target_os = "macos") && same_native_window(&handle, &self.parent.0))
         {
             return false;
         }
@@ -694,7 +705,9 @@ impl EngineHost {
                     stage.remove_view(id);
                     if let (Some(view), Some(main)) = (self.views.get(&id), main) {
                         let _ = view.set_visible(false);
-                        if view.reparent(main.0 as isize).is_err() {
+                        if view.composition_host().is_none()
+                            && view.reparent(main.0 as isize).is_err()
+                        {
                             eprintln!("engine: a released window's page stayed in place");
                         }
                     }
@@ -770,6 +783,9 @@ impl EngineHost {
         // its UI thread.
         if unsafe { view.controller().ParentWindow(&mut current) }.is_ok() && current == parent {
             return true;
+        }
+        if view.composition_host().is_some() {
+            return false;
         }
         match view.reparent(parent.0 as isize) {
             Ok(()) => true,

@@ -9,7 +9,7 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space};
 
 use super::{act, settings::Group, Panel};
-use crate::shell::Shell;
+use crate::shell::{actions::PrivateWindow, Shell};
 
 impl Shell {
     /// What comes out of the person's row.
@@ -113,7 +113,7 @@ impl Shell {
             Sign::Private,
             "window.newPrivate",
         )
-        .on_press(act(cx, |this, _, cx| this.private_window(cx)))];
+        .on_press(|window, cx| window.dispatch_action(Box::new(PrivateWindow), cx))];
         if !private {
             windows.push(
                 MenuItem::new("person-bring", "Bring from another browser")
@@ -181,24 +181,5 @@ impl Shell {
             }
         });
         Some(Menu::new("person-profiles", size::kept() * 1.8).group(rows.collect()))
-    }
-
-    /// A window of its own that remembers nothing: another copy of Zephium on
-    /// a profile that is deleted when it closes, so nothing of it can reach
-    /// this one.
-    pub(super) fn private_window(&mut self, cx: &mut Context<Self>) {
-        let opened = std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
-                .arg(crate::PRIVATE)
-                .stdin(std::process::Stdio::null())
-                .spawn()
-        });
-        match opened {
-            Ok(mut window) => {
-                // Waits for it to end, so the system keeps no trace of it.
-                std::thread::spawn(move || drop(window.wait()));
-            }
-            Err(_) => self.notice("Couldn’t open a private window. Try again.", cx),
-        }
     }
 }

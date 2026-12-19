@@ -45,6 +45,9 @@ use zephium_page_surface::{PageSurface, Placement, Round, Surface};
 mod check;
 #[derive(Default)]
 pub struct Surfaces {
+    peers: Vec<std::rc::Weak<RefCell<Surfaces>>>,
+    window: Option<gpui::AnyWindowHandle>,
+    claim: Option<CardId>,
     main: Option<Rc<RefCell<MainThread>>>,
     surfaces: HashMap<CardId, (u64, Surface)>,
     frame: HashSet<CardId>,
@@ -69,6 +72,23 @@ fn rect(b: Bounds<Pixels>) -> Rect {
 impl Surfaces {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub fn join(
+        this: &Rc<RefCell<Self>>,
+        others: impl Iterator<Item = Rc<RefCell<Self>>>,
+        window: &Window,
+    ) {
+        this.borrow_mut().window = Some(window.window_handle());
+        for other in others {
+            let mut peer = other.borrow_mut();
+            peer.peers.retain(|p| p.strong_count() > 0);
+            peer.peers.push(Rc::downgrade(this));
+            this.borrow_mut().peers.push(Rc::downgrade(&other));
+        }
+    }
+    pub(crate) fn claim(&mut self, id: CardId) {
+        self.claim = Some(id);
+        self.requested.remove(&id);
     }
     pub fn native(main: Rc<RefCell<MainThread>>) -> Self {
         Self {
@@ -264,8 +284,46 @@ impl Surfaces {
         if !main.core.ready() || main.covered {
             return;
         }
-        link.visible(&mut main, wanted);
-        for &id in wanted {
+        for &id in wanted.iter().take(3) {
+            let claim = self.claim == Some(id);
+            if claim {
+                self.claim = None;
+            }
+            let mut available = true;
+            for peer in self.peers.iter().filter_map(|p| p.upgrade()) {
+                let Ok(mut peer) = peer.try_borrow_mut() else {
+                    available = false;
+                    break;
+                };
+                let Some(other) = peer.main.clone() else {
+                    continue;
+                };
+                let mut other = other.borrow_mut();
+                if !other.has_page(id) {
+                    continue;
+                }
+                if !claim || !other.transfer(id, &mut main) {
+                    available = false;
+                    break;
+                }
+                if let Some((_, mut surface)) = peer.surfaces.remove(&id) {
+                    let _ = surface.hide();
+                }
+                peer.frame.remove(&id);
+                peer.claim = None;
+                if let (Some(handle), Some(shell)) = (peer.window, peer.shell.clone()) {
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let _ = shell.update(cx, |s, cx| s.page_moved(id, window, cx));
+                        });
+                    });
+                }
+                break;
+            }
+            if !available {
+                continue;
+            }
+            link.visible(&mut main, &[id]);
             let Some(page) = link.page(&main, id) else {
                 continue;
             };
@@ -282,6 +340,9 @@ impl Surfaces {
             };
             surface.reserve::<FocusField>();
             surface.reserve::<NewPage>();
+            surface.reserve::<NewWindow>();
+            surface.reserve::<PrivateWindow>();
+            surface.reserve::<ProfileWindow>();
             surface.reserve::<CloseCard>();
             surface.reserve::<ToggleSidebar>();
             surface.reserve::<NextRecent>();
@@ -294,7 +355,6 @@ impl Surfaces {
             surface.reserve::<OpenBookmarks>();
             surface.reserve::<Downloads>();
             surface.reserve::<KeepPage>();
-            surface.reserve::<PrivateWindow>();
             surface.reserve::<FindWords>();
             surface.reserve::<FindNext>();
             surface.reserve::<FindPrevious>();

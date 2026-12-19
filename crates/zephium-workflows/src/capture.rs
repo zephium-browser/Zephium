@@ -80,7 +80,36 @@ fn decimal(s: &str) -> bool {
 }
 
 impl Value {
-    fn parse(tag: &str, s: &str, rows: &[Vec<String>]) -> Option<Self> {
+    pub(crate) fn validate_place(
+        &self,
+        url: &str,
+        at: &PagePlace,
+        got: &Anchor,
+    ) -> Result<(), Error> {
+        let target = Target::read(at)?;
+        let wanted = &target.anchor;
+
+        if at.url != address(url)? || target.kind != self.kind() {
+            return Err(Reason::ValueChanged.into());
+        }
+        if wanted.frames != got.frames
+            || wanted.tag != got.tag
+            || !wanted.id.is_empty() && wanted.id != got.id
+            || !wanted.label.is_empty() && wanted.label != got.label
+            || !wanted.heading.is_empty()
+                && wanted.heading != got.heading
+                && wanted.evidence.as_ref().is_none_or(|ev| ev.item.is_empty())
+            || wanted
+                .evidence
+                .as_ref()
+                .is_some_and(|ev| got.evidence.as_ref() != Some(ev))
+        {
+            return Err(Reason::Changed.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn parse(tag: &str, s: &str, rows: &[Vec<String>]) -> Option<Self> {
         if !bounded(s, 8192) || s.trim() != s || rows.len() > 100 {
             return None;
         }
@@ -224,26 +253,7 @@ impl Grab {
             return Err(Reason::PictureLimit.into());
         }
         let at = if let Some(at) = expected {
-            let target = Target::read(at)?;
-            let wanted = &target.anchor;
-            let got = &r.anchor;
-            if at.url != address(url)? || target.kind != value.kind() {
-                return Err(Reason::ValueChanged.into());
-            }
-            if wanted.frames != got.frames
-                || wanted.tag != got.tag
-                || !wanted.id.is_empty() && wanted.id != got.id
-                || !wanted.label.is_empty() && wanted.label != got.label
-                || !wanted.heading.is_empty()
-                    && wanted.heading != got.heading
-                    && wanted.evidence.as_ref().is_none_or(|ev| ev.item.is_empty())
-                || wanted
-                    .evidence
-                    .as_ref()
-                    .is_some_and(|ev| got.evidence.as_ref() != Some(ev))
-            {
-                return Err(Reason::Changed.into());
-            }
+            value.validate_place(url, at, &r.anchor)?;
             at.clone()
         } else {
             let quote = if r.anchor.label.is_empty() {

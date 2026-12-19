@@ -45,6 +45,7 @@ pub struct Sidebar {
     space_editor: Option<AnyElement>,
     space_menu: Option<Menu>,
     person_menu: Option<Menu>,
+    person_asked: usize,
     over_foot: Option<AnyElement>,
     list: ScrollHandle,
     focus: Option<FocusHandle>,
@@ -60,6 +61,7 @@ impl Sidebar {
             space_editor: None,
             space_menu: None,
             person_menu: None,
+            person_asked: 0,
             over_foot: None,
             list: ScrollHandle::default(),
             focus: None,
@@ -84,6 +86,11 @@ impl Sidebar {
     /// What comes out of the person's row.
     pub fn person_menu(mut self, menu: Menu) -> Self {
         self.person_menu = Some(menu);
+        self
+    }
+    /// How often that menu was asked for by key.
+    pub fn person_asked(mut self, asked: usize) -> Self {
+        self.person_asked = asked;
         self
     }
     /// Something under way that has to do with no workspace, like a download.
@@ -419,6 +426,7 @@ impl Sidebar {
                 Body::Menu(menu),
             )
             .anchor(Anchor::BottomLeft)
+            .asked(self.person_asked)
             .into_any_element(),
             None => PersonRow {
                 name,

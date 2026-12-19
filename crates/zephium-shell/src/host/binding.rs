@@ -205,6 +205,34 @@ impl Shell {
         )
     }
 
+    pub(crate) fn page_moved(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.place.card() == Some(id) && !self.pages.borrow().exists(id) {
+            self.go_back(window, cx);
+        }
+        self.canvas.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+    /// The look and the keys are the app's: they follow the window in front.
+    pub fn activated(&mut self, cx: &mut Context<Self>) {
+        self.settings_changed(cx);
+    }
+    pub fn window_state(&self) -> (u8, zephium_core::product::Scope, m::Camera, Option<CardId>) {
+        let canvas = &self.store.state.canvas;
+        let camera = self
+            .store
+            .camera
+            .get()
+            .filter(|(w, ..)| *w == canvas.workspace.id)
+            .map_or(canvas.workspace.camera, |(_, _, c)| c);
+        (
+            self.store.link.slot(),
+            canvas.scope,
+            camera,
+            self.place
+                .card()
+                .filter(|_| !matches!(self.place, Place::Closing(_))),
+        )
+    }
     pub fn save_camera(&self, cx: &gpui::App) {
         let product = &self.store;
         let canvas = self.canvas.read(cx);
@@ -258,7 +286,13 @@ impl Shell {
                 }
             }
         }));
-        self.restore_open(window, cx);
+        if let Some(front) = self.store.restore.take() {
+            if let Some(id) = front {
+                self.enter_card(id, window, cx);
+            }
+        } else {
+            self.restore_open(window, cx);
+        }
     }
     /// Takes what the host has answered now rather than with the next frame,
     /// for pictures drawn without a window.

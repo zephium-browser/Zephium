@@ -4,24 +4,7 @@ impl MainThread {
     pub fn event(&mut self, event: EngineEvent) -> Vec<PageEvent> {
         use EngineEvent::*;
         let mut out = Vec::new();
-        let item = match &event {
-            UrlChanged { id, .. }
-            | TitleChanged { id, .. }
-            | PresentationPending { id, .. }
-            | PresentationReady { id, .. }
-            | NavState { id, .. }
-            | LoadingChanged { id, .. }
-            | PermissionRequested { id, .. }
-            | HttpAuthRequested { id, .. }
-            | HttpAuthEnded { id, .. }
-            | DownloadPermissionEnded { id, .. }
-            | DownloadPermissionRequested { id, .. }
-            | NativeTabCloseRequested { id }
-            | NavigationFailureReported { id, .. }
-            | Crashed { id }
-            | ViewCreationFailed { id } => Some(*id),
-            _ => None,
-        };
+        let item = Self::event_item(&event);
         if let Some(item) = item
             && let Some(child) = self.children.values_mut().find(|c| c.item == item)
         {
@@ -301,5 +284,49 @@ impl MainThread {
         self.page_of(id)
             .and_then(|card| self.pages.get(&card))
             .is_some_and(|p| p.url == url)
+    }
+}
+
+impl MainThread {
+    pub fn event_item(event: &EngineEvent) -> Option<ItemId> {
+        use EngineEvent::*;
+        match event {
+            UrlChanged { id, .. }
+            | TitleChanged { id, .. }
+            | PresentationPending { id, .. }
+            | PresentationReady { id, .. }
+            | NavState { id, .. }
+            | LoadingChanged { id, .. }
+            | PermissionRequested { id, .. }
+            | HttpAuthRequested { id, .. }
+            | HttpAuthEnded { id, .. }
+            | DownloadPermissionEnded { id, .. }
+            | DownloadPermissionRequested { id, .. }
+            | NativeTabCloseRequested { id }
+            | NavigationFailureReported { id, .. }
+            | Crashed { id }
+            | ViewCreationFailed { id }
+            | NativeTabOpened { id, .. }
+            | NewWindowRequested { id, .. }
+            | NavigationBlocked { id, .. }
+            | NativeNavigationRefused { id, .. }
+            | NavigationFailed { id, .. }
+            | FindResult { id, .. }
+            | ZoomSettled { id, .. }
+            | ZoomGesture { id, .. }
+            | MediaChanged { id, .. }
+            | DocumentRead { id, .. }
+            | MediaCaptureChanged { id, .. }
+            | AudioChanged { id, .. }
+            | DiscardSafety { id, .. }
+            | ViewDiscarded { id, .. }
+            | ViewDiscardRefused { id, .. }
+            | PageResponsiveness { id, .. }
+            | FaviconCandidates { id, .. }
+            | FaviconImage { id, .. }
+            | FaviconPixels { id, .. } => Some(*id),
+            ShortcutPressed { item, .. } => Some(*item),
+            _ => None,
+        }
     }
 }

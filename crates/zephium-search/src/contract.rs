@@ -34,7 +34,7 @@ pub enum Kind {
     Place,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Safe {
     Strict,
@@ -43,14 +43,14 @@ pub enum Safe {
     Off,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refine {
     pub price_max: Option<Money>,
     pub since: Option<String>,
     pub site: Option<String>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub query: String,
     pub mode: Mode,
@@ -138,7 +138,7 @@ pub struct Item {
     pub keep: Keep,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Money {
     pub amount: String,
     pub currency: String,
@@ -152,7 +152,7 @@ fn decimal(s: &str) -> bool {
             .map_or_else(|| digits(v), |(i, f)| digits(i) && digits(f))
 }
 impl Money {
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         decimal(&self.amount)
             && self.currency.len() == 3
             && self.currency.bytes().all(|b| b.is_ascii_uppercase())
