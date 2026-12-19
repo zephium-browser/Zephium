@@ -152,7 +152,7 @@ pub struct Page {
 }
 
 impl Page {
-    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    #[cfg(all(windows, debug_assertions))]
     pub fn presentation_status(&self) -> String {
         format!(
             "shown={} frames={} presented={:?} pending={:?}",
