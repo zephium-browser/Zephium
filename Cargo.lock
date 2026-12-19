@@ -10458,6 +10458,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "embed-resource",
+ "futures-util",
  "gpui-base",
  "gpui-component",
  "gpui-fast",
