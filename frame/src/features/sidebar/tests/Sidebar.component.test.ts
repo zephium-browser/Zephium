@@ -66,6 +66,8 @@ test("a live Essential without a panel does not hold the card open", async () =>
   const aside = await peek();
   expect(aside.querySelector('.essential[data-open="true"]')).not.toBeNull();
   await userEvent.click(aside.querySelector<HTMLButtonElement>(".essential button")!);
+  // Keep the real pointer off the next card when testing synthetic exits.
+  await userEvent.hover(document.documentElement, { position: { x: window.innerWidth - 1, y: 1 } });
   await leave(aside);
   expect(aside.dataset.peek).toBeUndefined();
 });
@@ -85,6 +87,32 @@ test("the card stays while native has the pointer over it, and goes when it leav
   expect(aside.dataset.peek).toBeUndefined();
 });
 
+test("only macOS keeps tracking a visible card after the window blurs", async () => {
+  const aside = await peek();
+  window.dispatchEvent(
+    new CustomEvent("zephium:sidebar-edge", { detail: { near: false, over: true } }),
+  );
+  window.dispatchEvent(new Event("blur"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(aside.dataset.peek).toBe(IS_WINDOWS ? undefined : "true");
+
+  window.dispatchEvent(
+    new CustomEvent("zephium:sidebar-edge", { detail: { near: false, over: false } }),
+  );
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(aside.dataset.peek).toBeUndefined();
+});
+
+test("leaving the window clears the last native hit on the card", async () => {
+  const aside = await peek();
+  window.dispatchEvent(
+    new CustomEvent("zephium:sidebar-edge", { detail: { near: true, over: true } }),
+  );
+  document.documentElement.dispatchEvent(new MouseEvent("mouseleave"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(aside.dataset.peek).toBeUndefined();
+});
+
 test.skipIf(IS_WINDOWS).each(["pointer exit", "blur"])(
   "%s cancels a card raise that has yet to complete",
   async (interruption) => {
@@ -94,7 +122,9 @@ test.skipIf(IS_WINDOWS).each(["pointer exit", "blur"])(
     let finishRaise!: () => void;
     const pending = new Promise<void>((resolve) => (finishRaise = resolve));
     const native = vi.spyOn(commands, "sidebarPeek").mockReturnValueOnce(pending);
-    window.dispatchEvent(new CustomEvent("zephium:sidebar-edge", { detail: { near: true } }));
+    window.dispatchEvent(
+      new CustomEvent("zephium:sidebar-edge", { detail: { near: true, over: true } }),
+    );
     expect(native).toHaveBeenCalledExactlyOnceWith(true, true, false);
 
     if (interruption === "blur") window.dispatchEvent(new Event("blur"));
