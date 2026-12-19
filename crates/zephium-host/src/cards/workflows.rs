@@ -51,15 +51,42 @@ impl Drop for Run {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Jobs {
+    settings: crate::owner::Feed<crate::settings::Settings>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     pub(super) stopping: watch::Sender<bool>,
 }
 impl Jobs {
+    pub(super) fn new(settings: crate::owner::Feed<crate::settings::Settings>) -> Self {
+        Self {
+            settings,
+            tasks: Default::default(),
+            stopping: Default::default(),
+        }
+    }
+    pub(super) fn enabled(&self, agent: bool) -> bool {
+        use zephium_core::preferences::Preference;
+        let settings = self.settings.borrow();
+        settings.value.enabled(Preference::Work)
+            && (!agent || settings.value.enabled(Preference::Agents))
+    }
+    pub(super) fn until_disabled(
+        &self,
+        agent: bool,
+    ) -> impl Future<Output = ()> + Send + 'static + use<> {
+        use zephium_core::preferences::Preference;
+        let mut settings = self.settings.clone();
+        let mut stopping = self.stopping.subscribe();
+        async move {
+            tokio::select! {
+                _=stopping.wait_for(|b|*b)=>{},
+                _=settings.wait_for(|s|!s.value.enabled(Preference::Work) || (agent && !s.value.enabled(Preference::Agents)))=>{},
+            }
+        }
+    }
     pub(super) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> Result<()> {
         let mut jobs = self.tasks.try_lock().map_err(|_| Error::Unavailable)?;
-        if *self.stopping.borrow() {
+        if *self.stopping.borrow() || !self.enabled(false) {
             return Err(Error::Unavailable);
         }
         jobs.retain(|t| !t.is_finished());
@@ -160,7 +187,7 @@ impl Workflows {
         let (updates, steps) = watch::channel(Vec::new());
         let (started, ready) = oneshot::channel();
         let (finish, done) = oneshot::channel();
-        let mut shutdown = self.jobs.stopping.subscribe();
+        let shutdown = self.jobs.until_disabled(false);
         self.jobs.spawn(async move {
             let session = async {
                 recording.choose(item).await?;
@@ -213,7 +240,7 @@ impl Workflows {
             };
             let result = tokio::select! {
                 biased;
-                _=shutdown.changed()=>Err(Reason::Cancelled.into()),
+                _=shutdown=>Err(Reason::Cancelled.into()),
                 _=visible.changed()=>Err(Reason::DocumentChanged.into()),
                 r=session=>r,
             };
@@ -242,10 +269,10 @@ impl Workflows {
         again: Option<(Workflow, ResourceId)>,
     ) -> Result<Recorded> {
         let (item, mut visible, _lease) = self.acquire()?;
-        let mut shutdown = self.jobs.stopping.subscribe();
+        let shutdown = self.jobs.until_disabled(false);
         let grab = tokio::select! {
             biased;
-            _=shutdown.wait_for(|b|*b)=>return Err(Reason::Cancelled.into()),
+            _=shutdown=>return Err(Reason::Cancelled.into()),
             _=visible.changed()=>return Err(Reason::DocumentChanged.into()),
             result=async{let d=self.browser.chosen(item).await?;self.browser.pick_review(&d,picker).await}=>result?,
         };
@@ -272,10 +299,10 @@ impl Workflows {
     /// A standalone pick is a one-read workflow, with no recorded interactions.
     pub async fn pick(&self, name: String) -> Result<Recorded> {
         let (item, mut visible, _lease) = self.acquire()?;
-        let mut shutdown = self.jobs.stopping.subscribe();
+        let shutdown = self.jobs.until_disabled(false);
         let grab = tokio::select! {
             biased;
-            _=shutdown.wait_for(|b|*b)=>return Err(Reason::Cancelled.into()),
+            _=shutdown=>return Err(Reason::Cancelled.into()),
             _=visible.changed()=>return Err(Reason::DocumentChanged.into()),
             result=async {let d=self.browser.chosen(item).await?; self.browser.pick(&d).await}=>result?,
         };
@@ -318,7 +345,7 @@ impl Workflows {
                     step: step.clone(),
                 });
             });
-        let mut shutdown = self.jobs.stopping.subscribe();
+        let shutdown = self.jobs.until_disabled(false);
         let halt = cancel.clone();
         self.jobs.spawn(async move {
             let job = async {
@@ -331,11 +358,11 @@ impl Workflows {
                     }
                 }
             };
-            tokio::pin!(job);
+            tokio::pin!(job, shutdown);
             let result = loop {
                 tokio::select! {
                     biased;
-                    _=shutdown.changed()=>{halt.send_replace(true);break job.await},
+                    _=&mut shutdown=>{halt.send_replace(true);break job.await},
                     result=&mut job=>break result,
                     Some(pause)=waiting.recv()=>{let _=tx.try_send(Progress::Waiting(pause));}
                 }

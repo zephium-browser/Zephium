@@ -2506,6 +2506,34 @@ impl WebviewEngine {
         (self.dispatch)(Box::new(f))
     }
 
+    /// Fingerprint of a refused main-frame certificate, if still available.
+    pub fn refused_leaf(
+        &self,
+        item: ItemId,
+        origin: zephium_core::permissions::PageOrigin,
+        done: Box<dyn FnOnce(Option<[u8; 32]>) + Send>,
+    ) {
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| done(host.refused_leaf(item, &origin)),
+        );
+    }
+
+    /// Current resident views only. An unavailable or ambiguous count stays unknown.
+    pub fn blocked_on_site(
+        &self,
+        profile: zephium_core::ids::ProfileId,
+        site: zephium_core::blocker::BlockerSite,
+        done: Box<dyn FnOnce(Option<u64>) + Send>,
+    ) {
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| done(host.blocked_on_site(profile, &site)),
+        );
+    }
+
     /// Runs `f` on the host with `done`, or answers with `refused` when the
     /// host cannot take it, so a caller is never left waiting.
     fn answer_on_host<D: Send + 'static>(

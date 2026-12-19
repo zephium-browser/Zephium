@@ -1,0 +1,443 @@
+//! A document owns its outstanding reads. Navigation retires their identities.
+use crate::{
+    owner::{Feed, Owner, Result, STALE},
+    settings::Settings,
+};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Weak,
+};
+use tokio::sync::watch;
+use zephium_core::{
+    ids::{ItemId, ProfileId},
+    ports::{engine::*, store::Store},
+    zoom,
+};
+use zephium_engine::{
+    page_reader::{PagePassage, PageRole},
+    WebviewEngine,
+};
+use zephium_store::SqliteStore;
+
+pub enum PageAsk {
+    Find {
+        query: String,
+        forward: bool,
+    },
+    EndFind,
+    Zoom(u16),
+    ResetZoom,
+    Print,
+    Save,
+    Source,
+    Reader,
+    CloseReading,
+    PictureInPicture,
+    /// Only in response to a person's explicit request in the focused page.
+    PasswordSuggestions,
+    Mute(bool),
+}
+#[derive(Clone, Default)]
+pub struct PageState {
+    pub revision: u64,
+    pub query: String,
+    pub refused_leaf_sha256: Option<[u8; 32]>,
+    failure_id: Option<u64>,
+    pub certificate_failure: Option<(
+        zephium_core::permissions::PageOrigin,
+        zephium_core::certificates::CertificateProblem,
+    )>,
+    pub matches: Option<(u32, Option<u32>)>,
+    pub zoom: Option<u16>,
+    pub requested_mute: Option<bool>,
+    pub in_picture: Option<bool>,
+    pub reading: Option<Reading>,
+    pub error: Option<&'static str>,
+    epoch: u64,
+    pending: Option<u64>,
+    zoom_request: Option<(ZoomRequestId, bool)>,
+}
+#[derive(Clone)]
+pub enum Reading {
+    Loading,
+    Source { html: Arc<str>, truncated: bool },
+    Reader(Arc<[PagePassage]>),
+}
+pub type PageFeed = watch::Receiver<Arc<PageState>>;
+type Sender = watch::Sender<Arc<PageState>>;
+type Levels = Vec<zoom::SavedLevel>;
+pub(crate) enum ZoomChange {
+    Save(String, Option<u16>),
+    Reload,
+}
+pub(crate) type Zoom = Owner<ZoomChange, Levels>;
+pub(crate) fn levels(store: Arc<SqliteStore>, id: ProfileId) -> Zoom {
+    Owner::new(store.zoom_levels(id), move |change, _| {
+        let ZoomChange::Save(site, percent) = change else {
+            return Ok(store.zoom_levels(id));
+        };
+        if !store.save_zoom_level(
+            id,
+            site,
+            percent,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "Check the system clock.")?
+                .as_secs() as i64,
+        ) {
+            return Err("Couldn’t save this site’s zoom.");
+        }
+        Ok(store.zoom_levels(id))
+    })
+}
+fn serial() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+fn update(tx: &Sender, change: impl FnOnce(&mut PageState)) {
+    tx.send_modify(|state| {
+        let state = Arc::make_mut(state);
+        state.revision += 1;
+        change(state)
+    })
+}
+fn scheduled(result: NativeDispatch) -> Result<()> {
+    match result {
+        NativeDispatch::Scheduled => Ok(()),
+        NativeDispatch::Unsupported => Err("This action isn’t available on this system."),
+        NativeDispatch::Rejected => Err("The page isn’t ready. Try again."),
+    }
+}
+pub(crate) struct Tools {
+    tx: Sender,
+    item: ItemId,
+    site: Option<String>,
+    epoch: u64,
+    url: String,
+    zoom: Weak<Zoom>,
+    settings: Feed<Settings>,
+    follow: Option<tokio::task::JoinHandle<()>>,
+    timeout: Option<tokio::task::JoinHandle<()>>,
+}
+impl Drop for Tools {
+    fn drop(&mut self) {
+        self.reset()
+    }
+}
+impl Tools {
+    pub(crate) fn new(item: ItemId, zoom: Weak<Zoom>, settings: Feed<Settings>) -> Self {
+        Self {
+            tx: watch::channel(Arc::default()).0,
+            item,
+            site: None,
+            epoch: 0,
+            url: String::new(),
+            zoom,
+            settings,
+            follow: None,
+            timeout: None,
+        }
+    }
+    pub(crate) fn feed(&self) -> PageFeed {
+        self.tx.subscribe()
+    }
+    pub(crate) fn certificate_failed(
+        &self,
+        engine: &WebviewEngine,
+        url: &url::Url,
+        problem: zephium_core::certificates::CertificateProblem,
+    ) {
+        if let Ok(origin) = zephium_core::permissions::PageOrigin::from_url(url) {
+            let failure = serial();
+            update(&self.tx, |s| {
+                s.failure_id = Some(failure);
+                s.refused_leaf_sha256 = None;
+                s.certificate_failure = Some((origin.clone(), problem));
+            });
+            let tx = self.tx.clone();
+            engine.refused_leaf(
+                self.item,
+                origin,
+                Box::new(move |leaf| {
+                    tx.send_if_modified(|state| {
+                        if state.failure_id != Some(failure) || leaf.is_none() {
+                            return false;
+                        }
+                        let state = Arc::make_mut(state);
+                        state.refused_leaf_sha256 = leaf;
+                        state.revision += 1;
+                        true
+                    });
+                }),
+            );
+        }
+    }
+    pub(crate) fn reset(&mut self) {
+        if let Some(task) = self.follow.take() {
+            task.abort()
+        }
+        if let Some(task) = self.timeout.take() {
+            task.abort()
+        }
+        self.epoch = 0;
+        update(&self.tx, |s| {
+            *s = PageState {
+                revision: s.revision,
+                requested_mute: s.requested_mute,
+                ..Default::default()
+            }
+        });
+    }
+    pub(crate) fn document(&mut self, engine: &Arc<WebviewEngine>, epoch: u64, url: &str) {
+        self.reset();
+        self.epoch = epoch;
+        update(&self.tx, |s| s.epoch = epoch);
+        self.url = url.into();
+        self.site = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        let mut levels = self.zoom.upgrade().map(|z| z.feed());
+        let mut settings = self.settings.clone();
+        let site = self.site.clone();
+        let item = self.item;
+        let engine = Arc::downgrade(engine);
+        let tx = self.tx.clone();
+        self.follow = Some(tokio::spawn(async move {
+            let mut last = None;
+            loop {
+                let default = settings.borrow_and_update().value.zoom();
+                let percent = levels
+                    .as_mut()
+                    .and_then(|levels| {
+                        let latest = levels.borrow_and_update();
+                        if let Some(error) = latest.error {
+                            update(&tx, |state| state.error = Some(error));
+                        }
+                        latest
+                            .value
+                            .iter()
+                            .find(|row| Some(&row.site) == site.as_ref())
+                            .map(|r| r.percent)
+                    })
+                    .unwrap_or(default);
+                if last != Some(percent) {
+                    last = Some(percent);
+                    let Some(engine) = engine.upgrade() else {
+                        break;
+                    };
+                    let request = ZoomRequestId(serial());
+                    let apply = tx.send_if_modified(|state| {
+                        if state.epoch != epoch
+                            || state.zoom == Some(percent)
+                            || state.zoom_request.is_some_and(|(_, manual)| manual)
+                        {
+                            return false;
+                        }
+                        let state = Arc::make_mut(state);
+                        state.revision += 1;
+                        state.zoom_request = Some((request, false));
+                        true
+                    });
+                    if apply
+                        && engine.zoom(item, zoom::scale(percent), request)
+                            != NativeDispatch::Scheduled
+                    {
+                        update(&tx, |state| {
+                            if state.zoom_request == Some((request, false)) {
+                                state.zoom_request = None;
+                                state.error = Some("Couldn’t apply page zoom.");
+                            }
+                        });
+                    }
+                }
+                tokio::select! {
+                    r=async {
+                        match &mut levels {
+                            Some(levels)=>levels.changed().await,
+                            None=>std::future::pending().await,
+                        }
+                    }=>if r.is_err(){break},
+                    r=settings.changed()=>if r.is_err(){break},
+                }
+            }
+        }));
+    }
+    pub(crate) fn ask(&mut self, engine: &WebviewEngine, ask: PageAsk) -> Result<()> {
+        if self.epoch == 0 {
+            return Err(STALE);
+        }
+        let id = self.item;
+        match ask {
+            PageAsk::Find { query, forward } if !query.is_empty() && query.len() <= 1024 => {
+                scheduled(engine.find(
+                    id,
+                    Some(FindRequest {
+                        query: query.clone(),
+                        forward,
+                    }),
+                ))?;
+                update(&self.tx, |s| {
+                    s.query = query;
+                    s.matches = None
+                });
+            }
+            PageAsk::EndFind => {
+                scheduled(engine.find(id, None))?;
+                update(&self.tx, |s| {
+                    s.query.clear();
+                    s.matches = None
+                });
+            }
+            PageAsk::Zoom(_) | PageAsk::ResetZoom => {
+                let percent = if let PageAsk::Zoom(n) = ask {
+                    n
+                } else {
+                    self.settings.borrow().value.zoom()
+                };
+                if !zoom::valid_percent(percent) {
+                    return Err("Choose a zoom between 30% and 300%.");
+                }
+                let request = ZoomRequestId(serial());
+                scheduled(engine.zoom(id, zoom::scale(percent), request))?;
+                update(&self.tx, |s| s.zoom_request = Some((request, true)));
+            }
+            PageAsk::PasswordSuggestions => crate::credentials::suggestions(engine, id, &self.url)?,
+            PageAsk::Print => scheduled(engine.print(id))?,
+            PageAsk::Save => scheduled(engine.save_page(id))?,
+            PageAsk::PictureInPicture => {
+                scheduled(engine.watch_media(id))?;
+                scheduled(engine.media_action(id, MediaAction::PictureInPicture))?
+            }
+            PageAsk::Mute(muted) => {
+                scheduled(engine.set_muted(id, muted))?;
+                update(&self.tx, |s| s.requested_mute = Some(muted));
+            }
+            PageAsk::Source | PageAsk::Reader => {
+                if self.tx.borrow().pending.is_some() {
+                    return Err(crate::owner::BUSY);
+                }
+                let token = serial();
+                let epoch = self.epoch;
+                if matches!(ask, PageAsk::Source) {
+                    scheduled(engine.read_document(id, DocumentReadId(token)))?
+                }
+                update(&self.tx, |s| {
+                    s.error = None;
+                    s.pending = Some(token);
+                    s.reading = Some(Reading::Loading)
+                });
+                if matches!(ask, PageAsk::Reader) {
+                    let tx = self.tx.clone();
+                    engine.page_read(id, epoch, move |result| {
+                        let reading = result.ok().filter(|r| r.epoch == epoch).and_then(|r| {
+                            let parts: Vec<_> = r
+                                .passages
+                                .into_iter()
+                                .filter(|p| {
+                                    matches!(
+                                        p.role,
+                                        PageRole::Heading(_)
+                                            | PageRole::Text
+                                            | PageRole::ListItem
+                                            | PageRole::Cell
+                                    )
+                                })
+                                .collect();
+                            (!parts.is_empty()).then(|| Reading::Reader(parts.into()))
+                        });
+                        finish(&tx, token, reading)
+                    });
+                }
+                let tx = self.tx.clone();
+                if let Some(old) = self.timeout.replace(tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    finish(&tx, token, None)
+                })) {
+                    old.abort()
+                }
+            }
+            PageAsk::CloseReading => update(&self.tx, |s| {
+                s.pending = None;
+                s.reading = None
+            }),
+            _ => return Err("Enter a shorter search term."),
+        }
+        Ok(())
+    }
+    pub(crate) fn observe(&mut self, event: &EngineEvent) {
+        use EngineEvent::*;
+        match event {
+            DocumentRead { read, result, .. } if self.tx.borrow().pending == Some(read.0) => {
+                let reading = result
+                    .as_ref()
+                    .ok()
+                    .filter(|doc| doc.url == self.url)
+                    .map(|doc| Reading::Source {
+                        html: Arc::from(doc.html.0.as_str()),
+                        truncated: doc.truncated,
+                    });
+                finish(&self.tx, read.0, reading)
+            }
+            FindResult {
+                query,
+                matches,
+                active,
+                ..
+            } if self.tx.borrow().query == *query => {
+                update(&self.tx, |s| s.matches = Some((*matches, *active)))
+            }
+            MediaChanged { media, .. } => update(&self.tx, |s| {
+                s.in_picture = media.as_ref().map(|m| m.in_pip)
+            }),
+            ZoomSettled {
+                request,
+                applied_scale,
+                succeeded,
+                ..
+            } => {
+                let Some((expected, manual)) = self.tx.borrow().zoom_request else {
+                    return;
+                };
+                if request != &expected {
+                    return;
+                }
+                update(&self.tx, |s| {
+                    s.zoom_request = None;
+                    if !succeeded {
+                        s.error = Some("Couldn’t change page zoom.")
+                    }
+                });
+                if *succeeded {
+                    self.settled(*applied_scale, manual)
+                }
+            }
+            ZoomGesture { scale, .. } if self.epoch != 0 => self.settled(*scale, true),
+            _ => {}
+        }
+    }
+    fn settled(&self, scale: f64, save: bool) {
+        let n = zoom::percent(scale);
+        update(&self.tx, |s| s.zoom = Some(n));
+        if save && let (Some(site), Some(owner)) = (self.site.clone(), self.zoom.upgrade()) {
+            let level = (n != self.settings.borrow().value.zoom()).then_some(n);
+            if let Err(e) = owner.ask(ZoomChange::Save(site, level)) {
+                update(&self.tx, |s| s.error = Some(e))
+            }
+        }
+    }
+}
+fn finish(tx: &Sender, token: u64, reading: Option<Reading>) {
+    tx.send_if_modified(|state| {
+        if state.pending != Some(token) {
+            return false;
+        }
+        let state = Arc::make_mut(state);
+        state.revision += 1;
+        state.pending = None;
+        if reading.is_none() {
+            state.error = Some("Couldn’t read this page.")
+        }
+        state.reading = reading;
+        true
+    });
+}

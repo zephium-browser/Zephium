@@ -27,3 +27,14 @@ pub mod product {
 }
 pub mod launch;
 pub use zephium_updater as updater;
+pub mod bookmarks;
+pub mod credentials;
+pub mod downloads;
+pub mod history;
+pub mod owner;
+pub mod page_tools;
+pub mod profiles;
+pub mod settings;
+pub mod sites;
+pub use webext::management as extensions;
+pub mod migration;
