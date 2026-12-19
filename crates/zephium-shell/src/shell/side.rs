@@ -62,7 +62,7 @@ pub struct SideState {
     cursor: Option<RowKey>,
     list: ScrollHandle,
     /// What was last scrolled into view, so the person can scroll away.
-    revealed: Option<RowKey>,
+    revealed: Rc<std::cell::Cell<Option<RowKey>>>,
     /// A workspace to rename once the window has moved into it.
     rename_on_arrival: Option<WorkspaceId>,
     /// How often the person's menu was asked for by key.
@@ -83,7 +83,7 @@ impl SideState {
             cursor: None,
             list: ScrollHandle::default(),
             person_asked: 0,
-            revealed: None,
+            revealed: Default::default(),
             rename_on_arrival: None,
             named: None,
             icons: RefCell::default(),
@@ -107,11 +107,7 @@ impl Shell {
     /// The canvas keeps its selection when a page closes. Only the
     /// foreground page or the map in view owns the sidebar highlight.
     fn map_in_view(&self, cx: &gpui::App) -> bool {
-        let canvas = self.canvas.read(cx);
-        self.search
-            .read(cx)
-            .bounds()
-            .is_some_and(|map| map.overlaps(canvas.camera().visible(canvas.viewport())))
+        self.projection.watch(self.search.read(cx).bounds(), cx)
     }
 
     fn side_apps(&self) -> Vec<SidebarApp> {
@@ -150,7 +146,7 @@ impl Shell {
         workspace: &WorkspaceRow,
         name: SharedString,
         run: Option<RunState>,
-        cx: &mut Context<Self>,
+        outline: Option<&gpui::App>,
     ) -> SidebarRow {
         let here = Some(workspace.id) == self.workspace();
         let day = workspace.day;
@@ -165,7 +161,9 @@ impl Shell {
         row.run = run;
         row.end = day.and_then(|day| short_day(&day.to_string()));
         if here {
-            row.inside = self.outline_rows(cx);
+            if let Some(cx) = outline {
+                row.inside = self.outline_rows(cx);
+            }
             let cards = self.cards().len();
             if row.end.is_none() && cards > 0 {
                 row.end = Some(cards.to_string().into());
@@ -228,7 +226,7 @@ impl Shell {
 
     /// What is in the open workspace: what the agent was asked, the search,
     /// then groups and cards as they lie on the canvas.
-    fn outline_rows(&self, cx: &mut Context<Self>) -> Vec<SidebarRow> {
+    fn outline_rows(&self, cx: &gpui::App) -> Vec<SidebarRow> {
         let canvas = &self.store.state.canvas;
         let layer = self.search.read(cx);
         // Prefer identity even when two searches asked the same question.
@@ -366,12 +364,16 @@ impl Shell {
     }
 
     /// Everything the sidebar shows, as plain values.
-    pub(super) fn sidebar_model(&self, window: &Window, cx: &mut Context<Self>) -> SidebarModel {
+    pub(super) fn sidebar_model(&self, window: &Window, cx: &gpui::App) -> SidebarModel {
+        self.sidebar_values(window, true, cx)
+    }
+
+    fn sidebar_values(&self, window: &Window, outline: bool, cx: &gpui::App) -> SidebarModel {
         let places = &self.store.state.places;
         let runs = self.workspace_runs();
         let rows = self.workspace_names().map(|(workspace, name)| {
             let run = runs.get(&workspace.id).copied();
-            self.workspace_row(workspace, name, run, cx)
+            self.workspace_row(workspace, name, run, outline.then_some(cx))
         });
         let rows: Vec<_> = rows.collect();
         let space = places
@@ -444,6 +446,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(feature = "measure")]
+        crate::shell::measure::SIDE.with(|n| n.set(n.get() + 1));
         self.name_from_content();
         if let Some(w) = self.side.rename_on_arrival
             && Some(w) == self.workspace()
@@ -461,14 +465,24 @@ impl Shell {
         if self.sidebar.value() <= 0. {
             return slot.into_any_element();
         }
-        let model = self.sidebar_model(window, cx);
-        // What is chosen, or where the keyboard is, is always in view.
-        let seen = model.cursor.or_else(|| model.chosen());
-        if seen != self.side.revealed && self.side.list.bounds().size.height > px(0.) {
-            self.side.revealed = seen;
-            if let Some(key) = seen {
-                model.reveal(key, &self.side.list);
+        let dynamic = self.place == Place::Canvas
+            && self.places.open.is_none()
+            && self.side.renaming.is_none()
+            && self.search.read(cx).is_shown();
+        let model = self.sidebar_values(window, !dynamic, cx);
+        let list = self.side.list.clone();
+        let revealed = self.side.revealed.clone();
+        let reveal = move |model: &SidebarModel| {
+            let seen = model.cursor.or_else(|| model.chosen());
+            if seen != revealed.get() && list.bounds().size.height > px(0.) {
+                revealed.set(seen);
+                if let Some(key) = seen {
+                    model.reveal(key, &list);
+                }
             }
+        };
+        if !dynamic {
+            reveal(&model);
         }
         let editor = model.renaming.and_then(|key| match key {
             RowKey::Workspace(w) => self.editor(Renaming::Workspace(w.into()), cx),
@@ -491,6 +505,23 @@ impl Shell {
                 Chrome::Mac => Band::Mac,
                 Chrome::Windows => Band::Windows,
             });
+        let sidebar = if dynamic {
+            let shell = cx.weak_entity();
+            sidebar.outline(move |model, cx| {
+                let Some(shell) = shell.upgrade() else { return };
+                let Some(key) = model.current.map(RowKey::Workspace) else {
+                    return;
+                };
+                if let Some(i) = model.rows.iter().position(|row| row.key == key) {
+                    model.rows[i].inside = shell.read(cx).outline_rows(cx);
+                    model.rows[i].chosen = false;
+                    model.rows[i].chosen = model.chosen().is_none();
+                }
+                reveal(model);
+            })
+        } else {
+            sidebar
+        };
         let pinned = self.side.pinned.map(|w| {
             let peek = self.peek(w);
             gpui::deferred(

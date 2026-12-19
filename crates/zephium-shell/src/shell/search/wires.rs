@@ -16,32 +16,33 @@ impl SearchLayer {
         // Solid, so lines that share a way do not add up.
         let solid = |ink: gpui::Hsla| look.tone.well.blend(ink);
         let link = solid(look.link);
-        let mut out: Vec<(bool, Cable)> = Vec::new();
-        let on_screen = |points: &[Point]| {
-            points
-                .iter()
-                .map(|p| {
-                    sight.point(
-                        self.world(Rect {
-                            origin: *p,
-                            size: Point::default(),
-                        })
-                        .origin,
-                    )
-                })
-                .collect::<Vec<_>>()
+        let mut out = Vec::new();
+        let mut front = None;
+        let origin = self.world(Rect::default()).origin;
+        let on_screen = |points: &[Point], off: f32| {
+            let path = points.iter().enumerate().map(|(i, p)| {
+                let mut p = *p + origin;
+                if points.len() > 2 && i + 2 >= points.len() {
+                    p.y += off;
+                }
+                p
+            });
+            let span = path
+                .clone()
+                .map(|p| Rect::between(p, p))
+                .reduce(Rect::union)?;
+            sight
+                .seen
+                .overlaps(span.expand(Point::new(ASIDE, ASIDE)))
+                .then(|| path.map(|p| sight.point(p)).collect::<Vec<_>>())
         };
         for (a, arm) in map.arms.iter().enumerate() {
             let t = self.arrived(Spot::Cell(a, 0), look);
             let Some(head) = self.head(a) else { continue };
             let off = head.origin.y - arm.head.origin.y;
-            let mut points = arm.cable.clone();
-            // Its end follows the heading while that glides.
-            if points.len() > 2 {
-                for p in points.iter_mut().rev().take(2) {
-                    p.y += off;
-                }
-            }
+            let Some(points) = on_screen(&arm.cable, off) else {
+                continue;
+            };
             let bright = on == Some(a);
             let ink = if bright {
                 mix(link, solid(look.ink.secondary), self.back.part())
@@ -53,16 +54,17 @@ impl SearchLayer {
                 };
                 solid(look.link.opacity(rest * t))
             };
-            out.push((
-                bright,
-                Cable {
-                    points: on_screen(&points),
-                    ink,
-                    dot: true,
-                },
-            ));
+            let cable = Cable {
+                points,
+                ink,
+                dot: true,
+            };
+            if bright {
+                front = Some(cable);
+            } else {
+                out.push(cable);
+            }
         }
-        out.sort_by_key(|(bright, _)| *bright);
         let quiet = |points: Vec<gpui::Point<Pixels>>| Cable {
             points,
             ink: link,
@@ -75,20 +77,19 @@ impl SearchLayer {
             for rect in map.parts.iter().filter(|r| r.origin.x == left) {
                 let at = Point::new(top.x, rect.center().y);
                 let over = Point::new(left - 2., at.y);
-                all.push(quiet(on_screen(&if at.y == end.y {
-                    vec![top, at, over]
-                } else {
-                    vec![at, over]
-                })));
+                let path = [top, at, over];
+                let start = usize::from(at.y != end.y);
+                all.extend(on_screen(&path[start..], 0.).map(quiet));
             }
         }
         all.extend(
             map.past
                 .iter()
                 .filter(|p| p.1.len() > 1)
-                .map(|(_, c)| quiet(on_screen(c))),
+                .filter_map(|(_, c)| on_screen(c, 0.).map(quiet)),
         );
-        all.extend(out.into_iter().map(|(_, cable)| cable));
+        all.extend(out);
+        all.extend(front);
         // Cards kept from the map stay tied to what they came from.
         for (key, card) in &self.pulled {
             let Some(from) = self.slot_of(*key) else {
@@ -125,10 +126,7 @@ impl SearchLayer {
             return (card.origin.x < x && x < card.end().x)
                 .then(|| vec![Point::new(x, card.end().y), Point::new(x, to.origin.y)]);
         }
-        let spot = self
-            .spots()
-            .into_iter()
-            .find(|s| self.spot_key(*s) == Some(wanted))?;
+        let spot = self.spots().find(|s| self.spot_key(*s) == Some(wanted))?;
         let Spot::Cell(arm, _) = spot else {
             return None;
         };

@@ -719,11 +719,9 @@ impl<H: Capture> Check<'_, H> {
             s.cards()
                 .iter()
                 .find(|c| {
-                    s.board
-                        .borrow()
-                        .faces
-                        .get(&c.id)
-                        .is_some_and(|f| f.body.as_deref() == Some(text))
+                    s.board.borrow().faces.get(&c.id).is_some_and(|f| {
+                        f.body.as_ref().map(|note| note.text.as_str()) == Some(text)
+                    })
                 })
                 .map(|c| c.id)
         };

@@ -22,7 +22,7 @@ pub struct Text {
 pub fn line(
     window: &mut Window,
     cx: &mut App,
-    text: &str,
+    text: SharedString,
     origin: gpui::Point<Pixels>,
     style: Text,
 ) -> f32 {
@@ -45,17 +45,40 @@ pub fn line(
         underline: None,
         strikethrough: None,
     };
-    let font_size = px(size_px);
-    let mut wrapper = cx.text_system().line_wrapper(f.clone(), font_size);
-    let cut: SharedString = match wrapper.truncation_range(text, px(max), "…", TruncateFrom::End)
-    {
-        Some(cut) => format!("{}…", &text[..whole_words(text, cut.start)]).into(),
-        None => text.to_owned().into(),
+    // Reuse GPUI's window line cache for both fitting and painting. A
+    // wrapper would measure every character again at each new size.
+    let font_size = px((size_px * 2.).round() / 2.);
+    let shape = |words: SharedString| {
+        let runs = [run(words.len())];
+        window
+            .text_system()
+            .shape_line(words, font_size, &runs, None)
     };
-    let runs = [run(cut.len())];
-    let shaped = window.text_system().shape_line(cut, font_size, &runs, None);
-    let height = px((size_px * 1.3).round());
-    let _ = shaped.paint(origin, height, TextAlign::Left, None, window, cx);
+    let text = match text.find(['\n', '\r']) {
+        Some(end) => text[..end].to_owned().into(),
+        None => text,
+    };
+    // Avoid shaping a whole long note to find its first visible words.
+    let full = (text.len() <= 1024).then(|| shape(text.clone()));
+    let shaped = match full {
+        Some(line) if line.width <= px(max) => line,
+        Some(line) if text.is_ascii() => {
+            let room = px(max) - shape("…".into()).width;
+            let end = line.index_for_x(room).unwrap_or(text.len());
+            shape(format!("{}…", &text[..whole_words(&text, end)]).into())
+        }
+        _ => {
+            let mut wrapper = cx.text_system().line_wrapper(f.clone(), font_size);
+            match wrapper.truncation_range(&text, px(max), "…", TruncateFrom::End) {
+                Some(cut) => shape(format!("{}…", &text[..whole_words(&text, cut.start)]).into()),
+                None => shape(text),
+            }
+        }
+    };
+    if color.a > 0. {
+        let height = px((size_px * 1.3).round());
+        let _ = shaped.paint(origin, height, TextAlign::Left, None, window, cx);
+    }
     f32::from(shaped.width)
 }
 

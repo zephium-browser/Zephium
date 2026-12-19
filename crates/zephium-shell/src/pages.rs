@@ -604,6 +604,17 @@ impl Surfaces {
             false
         });
     }
+    pub fn cancel_requests(&mut self, wanted: &[CardId]) {
+        self.requested.retain(|id| !wanted.contains(id));
+    }
+
+    pub fn moving(&mut self) {
+        self.frame.clear();
+        if let Some(main) = &self.main {
+            main.borrow_mut().begin_motion();
+        }
+    }
+
     pub fn begin_place(&mut self, wanted: Vec<CardId>, window: &mut Window, cx: &mut App) {
         self.frame.clear();
         self.keep_starts(|id| wanted.contains(id));

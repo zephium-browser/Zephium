@@ -133,6 +133,7 @@ pub(super) struct Host {
     /// Cuts the page off and draws it larger while it is on its way.
     root: Retained<Frame>,
     ground: RefCell<Option<Over>>,
+    previous: Cell<Option<Placement>>,
 }
 
 impl Host {
@@ -159,6 +160,7 @@ impl Host {
             "stage refused"
         );
         Ok(Self {
+            previous: Cell::new(None),
             window: window.to_async(cx),
             over: RefCell::default(),
             ground: RefCell::default(),
@@ -170,7 +172,10 @@ impl Host {
     }
 
     pub fn place(&self, p: Placement, v: Rect, _: &mut Window) -> Result<()> {
-        self.accessibility.place(p);
+        let previous = self.previous.get();
+        if previous != Some(p) {
+            self.accessibility.place(p);
+        }
         let frame = NSRect::new(NSPoint::ZERO, NSSize::new(v.width, v.height));
         if self.scaler.frame() != frame {
             self.scaler.setFrame(frame);
@@ -178,25 +183,42 @@ impl Host {
         let layer = self.root.layer().context("missing page layer")?;
         // Both begin at the foot, the page hangs from its top.
         let (stretch, foot) = (p.stretch(), p.bounds.height - v.height * p.stretch());
-        layer.setSublayerTransform(if p.laid.is_some() {
-            CATransform3D {
-                m11: stretch,
-                m22: stretch,
-                m42: foot,
-                ..unsafe { CATransform3DIdentity }
-            }
-        } else {
-            unsafe { CATransform3DIdentity }
-        });
-        layer.setMasksToBounds(true);
-        layer.setCornerRadius(p.radius);
-        let foot = CACornerMask::LayerMinXMinYCorner | CACornerMask::LayerMaxXMinYCorner;
-        let top = CACornerMask::LayerMinXMaxYCorner | CACornerMask::LayerMaxXMaxYCorner;
-        layer.setMaskedCorners(match p.round {
-            Round::All => foot | top,
-            Round::Foot => foot,
-        });
-        self.ground(&layer, p);
+        if previous.is_none_or(|old| {
+            old.laid != p.laid || old.stretch() != stretch || old.bounds.height != p.bounds.height
+        }) {
+            layer.setSublayerTransform(if p.laid.is_some() {
+                CATransform3D {
+                    m11: stretch,
+                    m22: stretch,
+                    m42: foot,
+                    ..unsafe { CATransform3DIdentity }
+                }
+            } else {
+                unsafe { CATransform3DIdentity }
+            });
+        }
+        if previous.is_none() {
+            layer.setMasksToBounds(true);
+        }
+        if previous.is_none_or(|old| old.radius != p.radius) {
+            layer.setCornerRadius(p.radius);
+        }
+        if previous.is_none_or(|old| old.round != p.round) {
+            let foot = CACornerMask::LayerMinXMinYCorner | CACornerMask::LayerMaxXMinYCorner;
+            let top = CACornerMask::LayerMinXMaxYCorner | CACornerMask::LayerMaxXMaxYCorner;
+            layer.setMaskedCorners(match p.round {
+                Round::All => foot | top,
+                Round::Foot => foot,
+            });
+        }
+        if previous.is_none_or(|old| {
+            old.under != p.under
+                || p.under.is_some()
+                    && (old.bounds.width != p.bounds.width || old.bounds.height != p.bounds.height)
+        }) {
+            self.ground(&layer, p);
+        }
+        self.previous.set(Some(p));
         self.root.settle();
         Ok(())
     }

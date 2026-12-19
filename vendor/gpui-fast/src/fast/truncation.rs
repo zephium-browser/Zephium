@@ -135,7 +135,7 @@ fn last_chars(text: &str, count: usize) -> usize {
 
 /// Whether `text` shaped with `runs` fits in `room`. Text that cannot be
 /// shaped is taken to fit, so it is left as it is.
-fn fits(
+pub(super) fn fits(
     text: &SharedString,
     runs: &[TextRun],
     room: Room,

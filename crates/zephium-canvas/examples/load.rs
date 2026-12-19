@@ -39,9 +39,9 @@ impl Cards for Load {
         };
         format!("{kind}  {:03}", id + 1).into()
     }
-    fn full(&mut self, id: Id, _: &mut Window, cx: &mut App) -> AnyView {
+    fn full(&mut self, id: Id, _: &mut Window, cx: &mut App) -> Option<AnyView> {
         let title = self.label(id);
-        cx.new(|_| Title(title)).into()
+        Some(cx.new(|_| Title(title)).into())
     }
     fn image(&self, id: Id) -> Option<Image> {
         if id.is_multiple_of(10) {

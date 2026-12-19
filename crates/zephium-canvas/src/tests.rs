@@ -22,15 +22,15 @@ impl Cards for Probe {
     fn label(&self, _: Id) -> SharedString {
         "Page".into()
     }
-    fn full(&mut self, id: Id, _: &mut Window, cx: &mut App) -> AnyView {
+    fn full(&mut self, id: Id, _: &mut Window, cx: &mut App) -> Option<AnyView> {
         self.created.borrow_mut().push(id);
-        cx.new(|_| Empty).into()
+        Some(cx.new(|_| Empty).into())
     }
     fn paint(&self, _: &CardFrame, _: &mut Window, _: &mut App) {}
     fn page(&self, card: &CardFrame) -> Option<Rect> {
         Some(card.bounds)
     }
-    fn pages(&mut self, p: &[PagePlacement], _: &mut Window, _: &mut App) {
+    fn pages(&mut self, p: &[PagePlacement], _: bool, _: &mut Window, _: &mut App) {
         self.placements.replace(p.to_vec());
     }
 }
@@ -100,7 +100,18 @@ fn placement_tracks_clipping_capture_zoom_and_return() -> anyhow::Result<()> {
     );
     handle.update(&mut cx, |canvas, _, cx| canvas.back(cx))?;
     assert_eq!(probe.placements.borrow()[0].bounds, zoomed.bounds);
+    // A sibling draws at layout time. Its projection must already match
+    // where the page will be placed, including the first spring step.
+    let projected = handle.update(&mut cx, |canvas, _, cx| {
+        canvas.style.travel = Duration::from_millis(250);
+        canvas.glide(Camera::new(Point::new(200., 100.), 1.), cx);
+        let (camera, view) = *canvas.projection.frame.read(cx);
+        camera.project(Rect::new(-220., -80., 120., 160.), view)
+    })?;
+    assert_ne!(projected, zoomed.bounds);
+    assert_eq!(probe.placements.borrow()[0].bounds, projected);
     handle.update(&mut cx, |canvas, _, cx| {
+        canvas.style.travel = Duration::ZERO;
         canvas.set_scene(Scene::default(), cx)
     })?;
     assert!(probe.placements.borrow().is_empty());

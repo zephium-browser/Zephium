@@ -269,8 +269,9 @@ pub struct SearchLayer {
     #[cfg(feature = "check-app")]
     pub(super) finished_map: Option<Instant>,
     pub(super) offers_deeper: bool,
+    frame: Entity<(Camera, Rect)>,
     canvas: Entity<Canvas>,
-    _subs: [Subscription; 2],
+    _keys: Subscription,
     focus: gpui::FocusHandle,
     now: Option<Now>,
     /// Earlier searches, the oldest first.
@@ -316,16 +317,16 @@ pub(super) fn key(id: &str) -> u64 {
 
 impl SearchLayer {
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
-        let follow = cx.observe(&canvas, |_, _, cx| cx.notify());
         let keys = Self::listen(cx);
         Self {
+            frame: canvas.read(cx).projection.frame.clone(),
             canvas,
             #[cfg(feature = "check-app")]
             first_results: None,
             #[cfg(feature = "check-app")]
             finished_map: None,
             offers_deeper: false,
-            _subs: [follow, keys],
+            _keys: keys,
             focus: cx.focus_handle().tab_stop(true),
             now: None,
             trail: Vec::new(),

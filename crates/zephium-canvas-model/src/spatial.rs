@@ -1,5 +1,5 @@
 use super::{Id, Point, Rect};
-use rstar::{RTree, RTreeObject, AABB};
+use rstar::{Envelope, RTree, RTreeObject, AABB};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,7 +146,9 @@ impl Selection {
         self.focus = Some(id);
     }
     pub fn marquee(&mut self, index: &SpatialIndex, area: Rect, base: &BTreeSet<Id>) {
-        self.ids = base.iter().copied().chain(index.query(area)).collect();
+        self.ids.clone_from(base);
+        let hits = index.tree.locate_in_envelope_intersecting(envelope(area));
+        self.ids.extend(hits.map(|entry| entry.id));
         self.focus = self
             .ids
             .iter()
@@ -180,19 +182,33 @@ impl Detail {
 pub struct Culling {
     pub near: BTreeSet<Id>,
     pub detail: Detail,
+    ordered: Vec<(u64, Id)>,
+    visible: Vec<Id>,
 }
 
 impl Culling {
-    pub fn update(&mut self, index: &SpatialIndex, view: Rect, zoom: f32) -> Vec<Id> {
+    pub fn update(&mut self, index: &SpatialIndex, view: Rect, zoom: f32) -> &[Id] {
         let outer = envelope(view.expand(view.size.scaled(3.)));
         self.near.retain(|id| {
-            index.rect(*id).is_some_and(|r| {
-                use rstar::Envelope;
-                outer.intersects(&envelope(r))
-            })
+            index
+                .rect(*id)
+                .is_some_and(|r| outer.intersects(&envelope(r)))
         });
-        self.near.extend(index.query(view.expand(view.size)));
+        let screen = envelope(view);
+        self.ordered.clear();
+        for entry in index
+            .tree
+            .locate_in_envelope_intersecting(envelope(view.expand(view.size)))
+        {
+            self.near.insert(entry.id);
+            if screen.intersects(&entry.envelope()) {
+                self.ordered.push((entry.order, entry.id));
+            }
+        }
         self.detail = self.detail.at(zoom);
-        index.query(view)
+        self.ordered.sort_unstable_by_key(|e| e.0);
+        self.visible.clear();
+        self.visible.extend(self.ordered.iter().map(|e| e.1));
+        &self.visible
     }
 }

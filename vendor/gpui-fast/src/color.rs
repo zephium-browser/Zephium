@@ -745,6 +745,7 @@ pub(crate) enum BackgroundTag {
     LinearGradient = 1,
     PatternSlash = 2,
     Checkerboard = 3,
+    Dots = 4,
 }
 
 /// A color space for color interpolation.
@@ -798,6 +799,11 @@ impl std::fmt::Debug for Background {
                 "PatternSlash({:?}, {})",
                 self.solid, self.gradient_angle_or_pattern_height
             ),
+            BackgroundTag::Dots => write!(
+                f,
+                "Dots({:?}, {})",
+                self.solid, self.gradient_angle_or_pattern_height
+            ),
             BackgroundTag::Checkerboard => write!(
                 f,
                 "Checkerboard({:?}, {})",
@@ -831,6 +837,31 @@ pub fn pattern_slash(color: impl Into<Hsla>, width: f32, interval: f32) -> Backg
         tag: BackgroundTag::PatternSlash,
         solid: color.into(),
         gradient_angle_or_pattern_height: height,
+        ..Default::default()
+    }
+}
+
+/// Round dots in device pixels, phased from the quad origin. Between
+/// octaves, fade the points outside the coarser lattice by lowering detail.
+pub fn pattern_dots(
+    color: Hsla,
+    period: f32,
+    radius: f32,
+    phase: [f32; 2],
+    detail: f32,
+) -> Background {
+    // Reuse the gradient payload without changing the renderer ABI.
+    let mut colors = phase.map(|percentage| LinearColorStop {
+        percentage,
+        ..Default::default()
+    });
+    colors[0].color.h = radius;
+    colors[0].color.s = detail;
+    Background {
+        tag: BackgroundTag::Dots,
+        solid: color,
+        gradient_angle_or_pattern_height: period,
+        colors,
         ..Default::default()
     }
 }
@@ -940,7 +971,7 @@ impl Background {
             BackgroundTag::Solid => self.solid.is_transparent(),
             BackgroundTag::LinearGradient => self.colors.iter().all(|c| c.color.is_transparent()),
             BackgroundTag::PatternSlash => self.solid.is_transparent(),
-            BackgroundTag::Checkerboard => self.solid.is_transparent(),
+            BackgroundTag::Dots | BackgroundTag::Checkerboard => self.solid.is_transparent(),
         }
     }
 }
