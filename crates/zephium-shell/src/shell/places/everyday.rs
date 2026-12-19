@@ -43,6 +43,8 @@ pub(in crate::shell) struct Everyday {
     /// The next part of a long list is on its way.
     pub(super) more: bool,
     pub(super) at: Option<usize>,
+    /// The one folder all bookmarks are in: the place opens inside it.
+    pub(super) sole: Option<i64>,
     pub(super) editing: Option<(i64, Entity<InputState>, gpui::Subscription)>,
     /// Asking whether all of history should go.
     pub(super) sure: bool,
@@ -88,6 +90,8 @@ impl Shell {
         if !same(|v| std::sync::Arc::as_ptr(&v.bookmarks).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.profiles).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.bringing).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.site).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.extensions).cast())
         {
             cx.notify();
         }
@@ -167,10 +171,14 @@ impl Shell {
         day.asked = None;
         day.more = false;
         day.at = None;
+        day.sole = None;
         day.editing = None;
         day.sure = false;
         day.settings.turn();
         self.unsay(cx);
+        if panel == Some(Panel::Settings) {
+            self.read_settings(cx);
+        }
         if panel == Some(Panel::Bookmarks) {
             self.browse(BrowserAsk::Bookmarks(BookmarkAsk::Discover), cx);
         } else if panel != Some(Panel::History) && self.holds_history() {

@@ -309,7 +309,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows = self.kept_pages();
+        let mut rows = self.kept_pages();
         let (line, words) = self.find_line("Find a bookmark", rows.len(), window, cx);
         if self.everyday.asked.as_deref() != Some(&words) {
             let first = self.everyday.asked.is_none();
@@ -335,7 +335,21 @@ impl Shell {
             .as_ref()
             .map(|v| v.value.path.clone())
             .unwrap_or_default();
-        let read = view.as_ref().is_some_and(|v| v.revision > 0);
+        let mut read = view.as_ref().is_some_and(|v| v.revision > 0);
+        // A lone folder is no choice to make: the place opens in it.
+        if let ([only], true, true) = (&*rows, path.is_empty(), words.is_empty())
+            && only.is_folder()
+        {
+            let id = only.id;
+            if self.everyday.sole != Some(id) {
+                self.everyday.sole = Some(id);
+                self.keep(BookmarkAsk::Folder(Some(id)), cx);
+            }
+            rows = Default::default();
+            read = false;
+        }
+        let sole = self.everyday.sole;
+        let path: Vec<_> = path.iter().filter(|n| Some(n.id) != sole).collect();
         let none = if !rows.is_empty() || !read {
             None
         } else if !words.is_empty() {
@@ -373,7 +387,7 @@ impl Shell {
         let look = cx.look();
         let crumbs = (!path.is_empty()).then(|| {
             let mut crumbs = div().flex().items_center().gap(space::s2());
-            let mut steps = vec![(None, SharedString::from("Bookmarks"))];
+            let mut steps = vec![(sole, SharedString::from("Bookmarks"))];
             let above = &path[..path.len() - 1];
             steps.extend(above.iter().map(|n| (Some(n.id), n.title.clone().into())));
             for (n, (id, name)) in steps.into_iter().enumerate() {

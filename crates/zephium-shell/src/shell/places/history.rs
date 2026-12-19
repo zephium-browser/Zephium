@@ -24,14 +24,23 @@ use crate::shell::Shell;
 #[derive(Clone)]
 pub(super) enum Line {
     Day(SharedString, usize),
-    Visit { at: usize, time: SharedString },
+    /// One page on one day, at its last time, and how often it was open.
+    Visit {
+        at: usize,
+        time: SharedString,
+        times: usize,
+    },
+    /// When else that day, asked for.
+    Again(SharedString),
 }
 
 /// The lines of the visits read so far, made once for each reading.
 #[derive(Default)]
 pub(super) struct Lines {
-    of: Option<(usize, usize, Date)>,
+    of: Option<(usize, usize, Date, Option<i64>)>,
     lines: Rc<[Line]>,
+    /// The visit whose other times are shown.
+    unfolded: Option<i64>,
 }
 
 /// How much of it to clear.
@@ -53,12 +62,23 @@ pub(super) fn clock(minute: u16) -> SharedString {
     format!("{:02}:{:02}", minute / 60, minute % 60).into()
 }
 
-fn pages(n: u32) -> String {
+fn visits(n: u32) -> String {
     if n == 1 {
-        "1 page".into()
+        "1 visit".into()
     } else {
-        format!("{n} pages")
+        format!("{n} visits")
     }
+}
+
+/// Every time but the last one, as a sentence.
+fn again(times: &[u16]) -> SharedString {
+    const SAID: usize = 8;
+    let said: Vec<_> = times.iter().take(SAID).map(|m| clock(*m)).collect();
+    let mut words = format!("Also at {}", said.join(", "));
+    if times.len() > SAID {
+        words.push_str(&format!(" and {} times before", times.len() - SAID));
+    }
+    words.into()
 }
 
 impl Shell {
@@ -72,37 +92,53 @@ impl Shell {
         };
         let visits = &view.history.value.visits;
         let today = self.today();
-        let of = Some((visits.as_ptr() as usize, visits.len(), today));
         let mut kept = self.everyday.lines.borrow_mut();
+        let of = Some((visits.as_ptr() as usize, visits.len(), today, kept.unfolded));
         if kept.of == of {
             return kept.lines.clone();
         }
-        let mut lines: Vec<Line> = Vec::with_capacity(visits.len() + 16);
-        let mut day: Option<(Date, usize)> = None;
+        // By day, and in it by page: the visit it was last open at, and the
+        // minutes of all of them, latest first.
+        type Page = (usize, Vec<u16>);
+        let mut days: Vec<(Date, indexmap::IndexMap<&str, Page>)> = Vec::new();
         for (at, visit) in visits.iter().enumerate() {
             let Some((date, minute)) = crate::pages::workflows::Clock::local_at(visit.visited_at)
             else {
                 continue;
             };
-            match &mut day {
-                Some((current, head)) if *current == date => {
-                    if let Some(Line::Day(_, n)) = lines.get_mut(*head) {
-                        *n += 1;
-                    }
-                }
-                _ => {
-                    day = Some((date, lines.len()));
-                    lines.push(Line::Day(say_day(date, today).into(), 1));
+            if days.last().is_none_or(|(day, _)| *day != date) {
+                days.push((date, indexmap::IndexMap::new()));
+            }
+            if let Some((_, pages)) = days.last_mut() {
+                let page = pages.entry(&visit.url).or_insert((at, Vec::new()));
+                page.1.push(minute);
+            }
+        }
+        let mut lines: Vec<Line> = Vec::with_capacity(visits.len() + 16);
+        for (date, pages) in days {
+            lines.push(Line::Day(say_day(date, today).into(), pages.len()));
+            for (at, times) in pages.into_values() {
+                lines.push(Line::Visit {
+                    at,
+                    time: clock(times[0]),
+                    times: times.len(),
+                });
+                if times.len() > 1 && kept.unfolded == Some(visits[at].id) {
+                    lines.push(Line::Again(again(&times[1..])));
                 }
             }
-            lines.push(Line::Visit {
-                at,
-                time: clock(minute),
-            });
         }
         kept.of = of;
         kept.lines = lines.into();
         kept.lines.clone()
+    }
+
+    fn unfold_times(&mut self, visit: i64, cx: &mut Context<Self>) {
+        let mut kept = self.everyday.lines.borrow_mut();
+        kept.unfolded = (kept.unfolded != Some(visit)).then_some(visit);
+        drop(kept);
+        self.everyday.at = None;
+        cx.notify();
     }
 
     pub(super) fn history_rows(&self) -> Vec<usize> {
@@ -130,7 +166,19 @@ impl Shell {
 
     pub(super) fn remove_visit(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(visit) = self.visit(row) {
-            self.forget_visits(HistoryAsk::Remove(visit.id), "Removed".into(), cx);
+            // The row stands for the whole day of that page, up to its last
+            // visit, also for those not read yet.
+            let Some((_, minute)) = crate::pages::workflows::Clock::local_at(visit.visited_at)
+            else {
+                return;
+            };
+            let into = i64::from(minute) * 60 + visit.visited_at.rem_euclid(60);
+            let ask = HistoryAsk::RemovePage {
+                url: visit.url,
+                start: (visit.visited_at - into).max(0),
+                end: visit.visited_at + 1,
+            };
+            self.forget_visits(ask, "Removed".into(), cx);
         }
     }
 
@@ -158,8 +206,8 @@ impl Shell {
                     });
                 let words = match page.removed {
                     0 => "There was nothing to remove".to_owned(),
-                    1 if words == "Removed" => "Removed 1 page".to_owned(),
-                    n => format!("{words} · {}", pages(n)),
+                    n if words == "Removed" => format!("Removed {}", visits(n)),
+                    n => format!("{words} · {}", visits(n)),
                 };
                 this.say(Sign::Delete, words, undo, cx);
             },
@@ -351,11 +399,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (at, time) = match lines.get(n) {
+        let look = cx.look();
+        let (at, time, times) = match lines.get(n) {
             Some(Line::Day(name, count)) => {
                 return GroupHead::new(("day", n), name.clone(), *count).into_any_element()
             }
-            Some(Line::Visit { at, time }) => (*at, time.clone()),
+            Some(Line::Visit { at, time, times }) => (*at, time.clone(), *times),
+            Some(Line::Again(words)) => {
+                return PlaceRow::new(("again", n), words.clone())
+                    .lead(div().size(size::icon_m()))
+                    .quiet()
+                    .into_any_element()
+            }
             None => return div().into_any_element(),
         };
         let visit = self
@@ -366,7 +421,6 @@ impl Shell {
         let Some(visit) = visit else {
             return div().into_any_element();
         };
-        let look = cx.look();
         let site = crate::media::site(&visit.url);
         let name = if visit.title.trim().is_empty() {
             site.clone().unwrap_or_else(|| visit.url.clone())
@@ -388,6 +442,15 @@ impl Shell {
             .on_press(act(cx, move |this, window, cx| {
                 this.open_visit(n, window, cx)
             }));
+        if times > 1 {
+            let id = visit.id;
+            row = row.before_end(
+                Button::new(("times", id as usize), format!("{times} times"))
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, move |this, _, cx| this.unfold_times(id, cx))),
+            );
+        }
         if let Some(site) = site {
             row = row.detail(site.clone()).action(
                 Button::icon(
@@ -412,6 +475,16 @@ impl Shell {
 
 #[cfg(debug_assertions)]
 impl Shell {
+    /// Shows the other times of the first page that has some.
+    pub fn unfold_in_history(&mut self, cx: &mut Context<Self>) {
+        let lines = self.history_lines();
+        let row = lines
+            .iter()
+            .position(|l| matches!(l, Line::Visit { times, .. } if *times > 1));
+        if let Some(visit) = row.and_then(|row| self.visit(row)) {
+            self.unfold_times(visit.id, cx);
+        }
+    }
     /// Forgets the site of the first page, or asks to clear everything.
     pub fn forget_in_history(&mut self, all: bool, cx: &mut Context<Self>) {
         if all {

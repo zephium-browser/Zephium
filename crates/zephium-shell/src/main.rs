@@ -434,6 +434,15 @@ impl App {
                 }
             })
         });
+        if let Some(updates) = &updates
+            && profile
+                .settings
+                .latest()
+                .value
+                .enabled(zephium_core::preferences::Preference::Updates)
+        {
+            updates.again().notify_one();
+        }
         let (dispatcher, dispatch) = Dispatcher::new(cx);
         let (core, pages, rx) = CardHost::start(profile, window, dispatch, advisories)?;
         let (pictures_tx, pictures_rx) = async_channel::bounded(64);

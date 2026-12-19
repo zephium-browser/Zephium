@@ -34,16 +34,20 @@ pub enum Group {
     Look,
     Search,
     Privacy,
+    Agent,
+    Extensions,
     Keys,
     About,
 }
 
 impl Group {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::General,
         Self::Look,
         Self::Search,
         Self::Privacy,
+        Self::Agent,
+        Self::Extensions,
         Self::Keys,
         Self::About,
     ];
@@ -53,6 +57,8 @@ impl Group {
             Self::Look => "Look",
             Self::Search => "Search",
             Self::Privacy => "Privacy",
+            Self::Agent => "Agent",
+            Self::Extensions => "Extensions",
             Self::Keys => "Shortcuts",
             Self::About => "About",
         }
@@ -63,6 +69,8 @@ impl Group {
             Self::Look => Sign::Moon,
             Self::Search => Sign::Search,
             Self::Privacy => Sign::Shield,
+            Self::Agent => Sign::Agent,
+            Self::Extensions => Sign::Canvas,
             Self::Keys => Sign::Keyboard,
             Self::About => Sign::Info,
         }
@@ -86,8 +94,9 @@ pub(in crate::shell) struct Place {
     /// Why the last keys pressed can't be used.
     refused: Option<(&'static str, &'static str)>,
     /// Addresses being typed, kept until Return.
-    typed: std::collections::BTreeMap<P, (Entity<InputState>, gpui::Subscription)>,
+    typed: std::collections::BTreeMap<&'static str, (Entity<InputState>, gpui::Subscription)>,
     system: System,
+    pub(super) owned: super::settings_owned::Owned,
 }
 
 /// What the system says, asked for when the place opens.
@@ -123,14 +132,14 @@ impl Shell {
         view.settings.value.values.get(&what).cloned()
     }
 
-    fn is_on(&self, what: P, otherwise: bool) -> bool {
+    pub(super) fn is_on(&self, what: P, otherwise: bool) -> bool {
         match self.value(what) {
             Some(V::Switch(on)) => on,
             _ => otherwise,
         }
     }
 
-    fn word(&self, what: P, otherwise: &str) -> String {
+    pub(super) fn word(&self, what: P, otherwise: &str) -> String {
         match self.value(what) {
             Some(V::Text(word)) => word,
             _ => otherwise.to_owned(),
@@ -296,16 +305,16 @@ impl Shell {
     }
 
     /// A line something is typed into; Return or leaving it keeps it.
-    fn typed(
+    pub(super) fn typed(
         &mut self,
-        what: P,
+        what: &'static str,
         placeholder: &'static str,
         start: String,
         keep: fn(&mut Self, String, &mut Context<Self>) -> bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        if let Some((input, _)) = self.everyday.settings.typed.get(&what) {
+        if let Some((input, _)) = self.everyday.settings.typed.get(what) {
             return input.clone();
         }
         let input = cx.new(|cx| {
@@ -367,10 +376,10 @@ impl Shell {
         if login.supported {
             let shell = cx.weak_entity();
             let mut row = SettingRow::new("at-login", "Open when you log in").about(
-                match (login.needs_approval, login.enabled) {
-                    (true, _) => "Allow Zephium in the system’s login items first.",
-                    (_, true) => "Zephium is ready when you are.",
-                    _ => "Zephium starts when you open it.",
+                if login.needs_approval {
+                    "Allow Zephium in the system’s login items first."
+                } else {
+                    "Zephium opens by itself when you log in to this computer."
                 },
             );
             row = if login.needs_approval {
@@ -426,14 +435,12 @@ impl Shell {
                 P::Pip,
                 "Keep videos in view",
                 pip,
-                if pip {
-                    "A playing video moves to a small window when you leave its page."
-                } else {
-                    "A video stays in its page when you leave it."
-                },
+                "A playing video goes on in a small window when you leave its page.",
                 cx,
             ),
         ));
+
+        rows.extend(self.saving_rows(cx));
 
         let sleep = self.is_on(P::Sleep, true);
         let memory = self.word(P::Memory, "balanced");
@@ -514,21 +521,29 @@ impl Shell {
         }
     }
 
+    /// The site somebody wrote, or a word about what a site looks like.
+    pub(super) fn written_site(&mut self, words: &str, cx: &mut Context<Self>) -> Option<String> {
+        let site = crate::media::site(words)
+            .or_else(|| crate::media::site(&format!("https://{words}")))
+            .filter(|s| s.contains('.'));
+        if site.is_none() {
+            self.notice("Write a site like example.com.", cx);
+        }
+        site
+    }
+
     fn awake(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let sites = self.word(P::Exceptions, "");
         let sites: Vec<String> = sites.lines().map(str::to_owned).collect();
         let input = self.typed(
-            P::Exceptions,
+            "exceptions",
             "example.com",
             String::new(),
             |this, words, cx| {
                 if words.is_empty() {
                     return false;
                 }
-                let site = crate::media::site(&words)
-                    .or_else(|| crate::media::site(&format!("https://{words}")));
-                let Some(site) = site.filter(|s| s.contains('.')) else {
-                    this.notice("Write a site like example.com.", cx);
+                let Some(site) = this.written_site(&words, cx) else {
                     return false;
                 };
                 let now = this.word(P::Exceptions, "");
@@ -593,12 +608,10 @@ impl Shell {
                     P::Motion,
                     "Less movement",
                     reduce,
-                    if reduce {
-                        "Nothing slides or grows. Things are simply there."
-                    } else if system {
+                    if system {
                         "Your computer asks for less movement already, and Zephium follows it."
                     } else {
-                        "Things move where they go, so you can follow them."
+                        "Views change at once, without sliding or growing."
                     },
                     cx,
                 ),
@@ -638,14 +651,10 @@ impl Shell {
                     P::Suggestions,
                     "Suggest while you type",
                     suggests,
-                    &if suggests {
-                        format!(
-                            "{} sees what you type and offers the rest of it.",
-                            now.name()
-                        )
-                    } else {
-                        "Nothing you type leaves this computer until you press Return.".into()
-                    },
+                    &format!(
+                        "{} gets what you type, letter by letter, and offers the rest of it.",
+                        now.name()
+                    ),
                     cx,
                 ),
             ),
@@ -655,11 +664,7 @@ impl Shell {
                     P::History,
                     "Offer pages you were on",
                     visited,
-                    if visited {
-                        "The field finds pages from your history. They stay on this computer."
-                    } else {
-                        "The field leaves your history out."
-                    },
+                    "The field finds pages from your history, which stays on this computer.",
                     cx,
                 ),
             ),
@@ -672,12 +677,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<(String, AnyElement)> {
         let private = self.store.link.browser.private;
-        let mut rows = vec![(
-            "ads trackers block tracking".to_owned(),
-            SettingRow::new("blocking", "Ads and trackers")
-                .about("They are blocked on every page you open.")
-                .into_any_element(),
-        )];
+        let mut rows = self.blocking_rows(window, cx);
+        rows.extend(self.given_row(cx));
         let history = SettingRow::new("history-kept", "Pages you were on").about(if private {
             "This window is private. Nothing is kept when it closes."
         } else {
@@ -735,7 +736,7 @@ impl Shell {
         ));
         if chosen > 0 {
             let input = self.typed(
-                P::ProxyAddress,
+                "proxy",
                 "host:port",
                 address,
                 |this, words, cx| {
@@ -968,6 +969,9 @@ impl Shell {
     pub(super) fn update_words(&self, cx: &Context<Self>) -> (&'static str, Option<&'static str>) {
         match cx.try_global::<UpdateStatus>().map(|s| s.0) {
             None => ("This copy doesn’t update itself.", None),
+            Some(Update::Idle) if !self.is_on(P::Updates, true) => {
+                ("You look for newer versions yourself.", Some("Look now"))
+            }
             Some(Update::Idle | Update::Checking) => ("Looking for a newer version…", None),
             Some(Update::Available) => ("A newer version is coming in.", None),
             Some(Update::Current) => ("You have the newest version.", Some("Check again")),
@@ -983,7 +987,7 @@ impl Shell {
         match cx.try_global::<UpdateStatus>().map(|s| s.0) {
             // A clean quit puts the new version in place.
             Some(Update::Ready) => cx.quit(),
-            Some(Update::Current | Update::Failed) => {
+            Some(Update::Idle | Update::Current | Update::Failed) => {
                 if let Some(check) = cx.try_global::<CheckUpdates>() {
                     check.0.notify_one();
                 }
@@ -995,10 +999,8 @@ impl Shell {
     fn about_rows(&mut self, cx: &mut Context<Self>) -> Vec<(String, AnyElement)> {
         let look = cx.look();
         let (words, action) = self.update_words(cx);
-        let turns = matches!(
-            cx.try_global::<UpdateStatus>().map(|s| s.0),
-            Some(Update::Idle | Update::Checking | Update::Available)
-        );
+        let update = cx.try_global::<UpdateStatus>().map(|s| s.0);
+        let turns = action.is_none() && update.is_some();
         let mut version =
             SettingRow::new("version", concat!("Zephium ", env!("CARGO_PKG_VERSION"))).about(words);
         if turns {
@@ -1017,6 +1019,19 @@ impl Shell {
             );
         }
         let mut rows = vec![("version update new".into(), version.into_any_element())];
+        if update.is_some() {
+            rows.push((
+                "look for updates by itself automatic".into(),
+                self.switch(
+                    P::Updates,
+                    "Look for updates",
+                    self.is_on(P::Updates, true),
+                    "Zephium looks for a newer version each time it opens, and puts it in place \
+                     when you quit.",
+                    cx,
+                ),
+            ));
+        }
         let credit = |n: usize, name: &'static str, about: &'static str, url: &'static str| {
             (
                 "credits licence license open source thanks".to_owned(),
@@ -1085,6 +1100,8 @@ impl Shell {
                 Group::Look => self.look_rows(cx),
                 Group::Search => self.search_rows(cx),
                 Group::Privacy => self.privacy_rows(window, cx),
+                Group::Agent => self.agent_rows(cx),
+                Group::Extensions => self.extension_rows(window, cx),
                 Group::Keys => self.key_rows(cx),
                 Group::About => self.about_rows(cx),
             };

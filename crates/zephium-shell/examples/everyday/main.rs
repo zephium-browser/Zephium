@@ -137,11 +137,14 @@ fn make_up(home: &Path) -> anyhow::Result<()> {
 enum Shot {
     Settings(Group),
     SettingsFind(&'static str),
+    /// With an extension that waits to be added.
+    ExtensionReview,
     KeysListen,
     KeysClash,
     History,
     HistoryFind(&'static str),
     HistoryForgot,
+    HistoryTimes,
     HistoryClear,
     HistoryNone,
     Bookmarks,
@@ -155,6 +158,10 @@ enum Shot {
     Start(Step),
     StartBrought,
     StartApps,
+    /// An example written in the field.
+    StartTyped,
+    /// Between two steps, part of the way in hundredths.
+    StartBetween,
     Stopped(&'static str),
 }
 
@@ -163,6 +170,10 @@ impl Shot {
         match self {
             Self::Settings(g) => format!("settings-{g:?}").to_lowercase(),
             Self::SettingsFind(w) => format!("settings-find-{w}"),
+            Self::ExtensionReview => "settings-extensions-review".into(),
+            Self::HistoryTimes => "history-times".into(),
+            Self::StartTyped => "start-try-typed".into(),
+            Self::StartBetween => "start-between".into(),
             Self::KeysListen => "settings-keys-listening".into(),
             Self::KeysClash => "settings-keys-clash".into(),
             Self::History => "history".into(),
@@ -194,6 +205,8 @@ impl Shot {
                 | Self::Start(_)
                 | Self::StartBrought
                 | Self::StartApps
+                | Self::StartTyped
+                | Self::StartBetween
         )
     }
 }
@@ -203,6 +216,9 @@ const ALL: &[Shot] = &[
     Shot::Settings(Group::Look),
     Shot::Settings(Group::Search),
     Shot::Settings(Group::Privacy),
+    Shot::Settings(Group::Agent),
+    Shot::Settings(Group::Extensions),
+    Shot::ExtensionReview,
     Shot::Settings(Group::Keys),
     Shot::Settings(Group::About),
     Shot::SettingsFind("memory"),
@@ -212,6 +228,7 @@ const ALL: &[Shot] = &[
     Shot::History,
     Shot::HistoryFind("lisbon"),
     Shot::HistoryFind("zzz"),
+    Shot::HistoryTimes,
     Shot::HistoryForgot,
     Shot::HistoryClear,
     Shot::HistoryNone,
@@ -228,6 +245,8 @@ const ALL: &[Shot] = &[
     Shot::Start(Step::Try),
     Shot::StartBrought,
     Shot::StartApps,
+    Shot::StartTyped,
+    Shot::StartBetween,
     Shot::Stopped("offline"),
     Shot::Stopped("no-site"),
     Shot::Stopped("silent"),
@@ -315,7 +334,14 @@ async fn prepare(
     drop(product);
     ensure!(writer.finish().await, "could not finish setup");
     let set = async |what, to| settle(profile.settings.ask(SettingChange::Set(what, to))).await;
-    if !matches!(shot, Shot::Start(_) | Shot::StartBrought | Shot::StartApps) {
+    if !matches!(
+        shot,
+        Shot::Start(_)
+            | Shot::StartBrought
+            | Shot::StartApps
+            | Shot::StartTyped
+            | Shot::StartBetween
+    ) {
         set(Preference::FirstStart, PreferenceValue::Text("done".into())).await?;
     }
     let word = match look {
@@ -431,6 +457,86 @@ fn downloads() -> Vec<Downloading> {
     ]
 }
 
+/// What a person has decided for a few sites, and two extensions.
+fn decided(view: &mut zephium_host::contract::BrowserView) {
+    use zephium_core::permissions::{
+        PageOrigin, RememberedPagePermission as Said, SitePermission, SitePermissionKind as Kind,
+    };
+    let one = |site: &str, kind, decision| SitePermission {
+        origin: PageOrigin::parse_exact(site).expect("a made-up site"),
+        kind,
+        decision,
+        scheme: None,
+    };
+    view.site = said(zephium_host::sites::SiteState {
+        blocks: true,
+        everywhere: Arc::new(zephium_host::sites::Everywhere {
+            given: vec![
+                one("https://calendar.example", Kind::Notifications, Said::Allow),
+                one("https://mail.example", Kind::Camera, Said::Allow),
+                one("https://mail.example", Kind::Microphone, Said::Allow),
+                one("https://maps.example", Kind::Geolocation, Said::Allow),
+                one("https://news.example", Kind::Notifications, Said::Deny),
+                one("https://video.example", Kind::Popups, Said::Allow),
+            ],
+            allowed_ads: vec!["news.example".into()],
+        }),
+        ..Default::default()
+    });
+    view.extensions = said(extensions());
+}
+
+fn said<T>(value: T) -> Arc<zephium_host::owner::State<T>> {
+    Arc::new(zephium_host::owner::State {
+        revision: 1,
+        value: Arc::new(value),
+        error: None,
+    })
+}
+
+fn extensions() -> zephium_host::extensions::Extensions {
+    use zephium_host::extensions::{Extension, Extensions, SiteAccess};
+    let one = |name: &str, version: &str, enabled, hosts: &[&str], update| Extension {
+        install: zephium_core::ids::ExtensionInstallId::generate(),
+        name: name.into(),
+        version: version.into(),
+        enabled,
+        pinned: false,
+        access: SiteAccess::All,
+        hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+        permissions: Vec::new(),
+        update_available: update,
+    };
+    Extensions {
+        installed: vec![
+            one("Reader type", "2.4.1", true, &["<all_urls>"], false),
+            one(
+                "Prices over time",
+                "1.0.9",
+                true,
+                &["*://*.shop.example/*", "*://*.market.example/*"],
+                true,
+            ),
+            one("Old tab names", "0.3.0", false, &["<all_urls>"], false),
+        ],
+        ..Default::default()
+    }
+}
+
+fn review() -> zephium_host::extensions::Review {
+    zephium_host::extensions::Review {
+        ticket: zephium_core::ids::ExtensionInstallId::generate(),
+        name: "Quiet video".into(),
+        version: "3.1.0".into(),
+        signed: false,
+        replaces: false,
+        warnings: vec!["Read your browsing history".into()],
+        limitations: Vec::new(),
+        hosts: vec!["*://*.video.example/*".into()],
+        permissions: Vec::new(),
+    }
+}
+
 type Act<'a> = dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'a;
 
 fn render(
@@ -479,6 +585,10 @@ fn render(
         for _ in 0..frames {
             std::thread::sleep(Duration::from_millis(25));
             cx.advance_clock(Duration::from_millis(60));
+            cx.run_until_parked();
+            cx.update_window(any, |_, window, cx| {
+                shell.update(cx, |s, cx| s.take_news(window, cx))
+            })?;
             draw(cx)?;
         }
         Ok(())
@@ -512,7 +622,52 @@ fn render(
     })?;
     pass(&mut cx, 8)?;
     match shot {
-        Shot::Settings(group) => act(&mut cx, &|s, _, cx| s.show_settings(group, cx))?,
+        Shot::Settings(group) => {
+            act(&mut cx, &|s, _, cx| s.show_settings(group, cx))?;
+            pass(&mut cx, 6)?;
+            act(&mut cx, &|s, _, cx| {
+                s.say_download_settings(false, cx);
+                s.pretend(decided, cx)
+            })?;
+        }
+        Shot::ExtensionReview => {
+            act(&mut cx, &|s, _, cx| s.show_settings(Group::Extensions, cx))?;
+            pass(&mut cx, 6)?;
+            act(&mut cx, &|s, _, cx| {
+                s.pretend(
+                    |view| {
+                        decided(view);
+                        let mut state = extensions();
+                        state.review = Some(review());
+                        view.extensions = said(state);
+                    },
+                    cx,
+                )
+            })?;
+        }
+        Shot::HistoryTimes => {
+            act(&mut cx, &|s, _, cx| s.show_panel(Some(Panel::History), cx))?;
+            pass(&mut cx, 10)?;
+            act(&mut cx, &|s, _, cx| s.unfold_in_history(cx))?;
+        }
+        Shot::StartTyped => {
+            act(&mut cx, &|s, w, cx| s.show_start(Step::Try, w, cx))?;
+            pass(&mut cx, 3)?;
+            act(&mut cx, &|s, w, cx| s.try_example(1, w, cx))?;
+            pass(&mut cx, 40)?;
+        }
+        Shot::StartBetween => {
+            act(&mut cx, &|s, w, cx| s.show_start(Step::Bring, w, cx))?;
+            pass(&mut cx, 8)?;
+            act(&mut cx, &|s, w, cx| s.turn_start(Step::Apps, w, cx))?;
+            for part in ["a", "b", "c", "d"] {
+                cx.advance_clock(Duration::from_millis(50));
+                draw(&mut cx)?;
+                let image = cx.capture_screenshot(any)?;
+                image.save(dir.join(format!("start-between-{part}.png")))?;
+            }
+            return Ok(());
+        }
         Shot::SettingsFind(words) => {
             act(&mut cx, &|s, _, cx| s.show_settings(Group::General, cx))?;
             pass(&mut cx, 3)?;
@@ -556,11 +711,9 @@ fn render(
             act(&mut cx, &|s, _, cx| {
                 s.show_panel(Some(Panel::Bookmarks), cx)
             })?;
-            for _ in 0..2 {
-                pass(&mut cx, 8)?;
-                press(&mut cx, "down")?;
-                press(&mut cx, "enter")?;
-            }
+            pass(&mut cx, 10)?;
+            press(&mut cx, "down")?;
+            press(&mut cx, "enter")?;
             pass(&mut cx, 8)?;
             if shot == Shot::BookmarksRename {
                 act(&mut cx, &|s, w, cx| s.rename_bookmark_at(1, w, cx))?;
@@ -590,6 +743,7 @@ fn render(
             pass(&mut cx, 40)?;
             if shot == Shot::StartApps {
                 act(&mut cx, &|s, w, cx| s.turn_start(Step::Apps, w, cx))?;
+                act(&mut cx, &|s, _, cx| s.keep_known(3, cx))?;
             }
         }
         Shot::Stopped(which) => {

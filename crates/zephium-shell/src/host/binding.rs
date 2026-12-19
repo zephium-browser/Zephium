@@ -275,6 +275,15 @@ impl Shell {
         None
     }
 
+    /// For pictures: a window without a screen has no next frame to take the
+    /// owners' news on.
+    #[cfg(debug_assertions)]
+    pub fn take_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.models.scheduled {
+            self.apply_frame(window, cx);
+        }
+    }
+
     fn apply_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.models.scheduled = false;
         // Only consume replies already published before taking this frame.
