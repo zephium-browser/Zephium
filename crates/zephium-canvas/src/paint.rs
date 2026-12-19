@@ -338,7 +338,6 @@ impl Render for Canvas {
         div()
             .id("workspace-canvas")
             .size_full()
-            .overflow_hidden()
             .track_focus(&self.focus)
             .role(Role::ListBox)
             .aria_label(self.style.label.clone())
@@ -362,13 +361,23 @@ impl Render for Canvas {
                 canvas(
                     move |area, window, cx| {
                         prepare
-                            .update(cx, |this, cx| this.prepare(area, window, cx))
+                            .update(cx, |this, cx| {
+                                let clip = Some(ContentMask { bounds: area });
+                                window.with_content_mask(clip, |window| {
+                                    this.prepare(area, window, cx)
+                                })
+                            })
                             .ok()
                     },
                     move |area, prepared, window, cx| {
                         if let Some(cards) = prepared {
-                            let _ =
-                                paint.update(cx, |this, cx| this.paint(area, cards, window, cx));
+                            let _ = paint.update(cx, |this, cx| {
+                                let clip = Some(ContentMask { bounds: area });
+                                window.with_content_mask(clip, |window| {
+                                    this.paint(area, cards, window, cx)
+                                });
+                                this.cards.beside(window, cx);
+                            });
                         }
                     },
                 )

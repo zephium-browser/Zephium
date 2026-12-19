@@ -28,6 +28,8 @@ pub struct Live {
     /// Set while the page moves: how large it is laid out if it isn't yet.
     pub laid: Option<Size<Pixels>>,
     pub order: i32,
+    /// Set while another page moves over it.
+    pub under: Option<Under>,
 }
 
 pub struct DownloadProgress(pub zephium_core::downloads::DownloadResponse);
@@ -38,7 +40,7 @@ use std::{cell::RefCell, rc::Rc};
 use zephium_core::geometry::Rect;
 use zephium_host::contract::Window as Link;
 pub use zephium_host::contract::{Child, MainThread, PageEvent};
-use zephium_page_surface::{PageSurface, Placement, Round, Surface};
+use zephium_page_surface::{PageSurface, Placement, Round, Surface, Under};
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 #[path = "host/check.rs"]
@@ -425,6 +427,7 @@ impl Surfaces {
             round: if live.foot { Round::Foot } else { Round::All },
             scale: f64::from(live.scale),
             order: live.order,
+            under: live.under,
         };
         if surface
             .place(placement, window)
