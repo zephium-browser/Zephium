@@ -150,14 +150,13 @@ impl WindowsFinalDiscard {
             && host.native_owned_state_allows_discard(self.id)
             && host.windows_audio_idle(self.id);
         done(host, allowed);
-        if let Some(view) = host.views.get_mut(&self.id) {
-            if view
+        if let Some(view) = host.views.get_mut(&self.id)
+            && view
                 .windows_final_discard
                 .as_ref()
                 .is_some_and(|current| std::sync::Arc::ptr_eq(current, self))
-            {
-                view.windows_final_discard = None;
-            }
+        {
+            view.windows_final_discard = None;
         }
     }
 }

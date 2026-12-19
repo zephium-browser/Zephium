@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::Title;
 use crate::pages::{runs, workflows as wf, DownloadProgress};
 use answer::{AnswerIntent, Now, RunIntent, RunView};
 use flow::{FlowIntent, RunState};
@@ -93,6 +94,7 @@ impl Shell {
                         let product = &s.store;
                         if let Some((&id, _)) = product
                             .state
+                            .attention
                             .workflows
                             .iter()
                             .find(|(_, flow)| clock.due(flow, date, minute))
@@ -137,9 +139,10 @@ impl Shell {
             && {
                 let p = &self.store;
                 p.state
+                    .attention
                     .tasks
                     .get(&id)
-                    .is_some_and(|(t, _)| t.context.workspace == p.state.native.workspace)
+                    .is_some_and(|(t, _)| t.context.workspace == p.state.canvas.scope.workspace)
             }
         {
             self.connected.open_task = None;
@@ -170,6 +173,7 @@ impl Shell {
         let product = &self.store;
         let state = &product.state;
         let tasks = state
+            .attention
             .tasks
             .iter()
             .rev()
@@ -187,9 +191,11 @@ impl Shell {
                 let by = match t.context.owner {
                     p::Owner::Person => None,
                     p::Owner::Agent => Some("Zephium".into()),
-                    p::Owner::Workflow(w) => {
-                        state.workflows.get(&w).map(|w| w.command.clone().into())
-                    }
+                    p::Owner::Workflow(w) => state
+                        .attention
+                        .workflows
+                        .get(&w)
+                        .map(|w| w.command.clone().into()),
                     p::Owner::OutsideAgent(_) => Some("Outside agent".into()),
                 };
                 TaskRow {
@@ -206,10 +212,10 @@ impl Shell {
             .connected
             .grants
             .iter()
-            .filter(|g| g.session.scope.space == state.native.space)
+            .filter(|g| g.session.scope.space == state.canvas.scope.space)
             .filter_map(|g| {
                 let id = g.session.run;
-                let (t, _) = state.tasks.get(&id)?;
+                let (t, _) = state.attention.tasks.get(&id)?;
                 let mut may = vec!["Read this space".into()];
                 if g.pages {
                     may.push("Use browser pages".into())
@@ -218,6 +224,7 @@ impl Shell {
                     may.push("Change this space".into())
                 }
                 for w in state
+                    .attention
                     .workflows
                     .values()
                     .filter(|w| g.workflows.contains(&w.id))
@@ -237,29 +244,25 @@ impl Shell {
         let mut areas = vec![
             (p::AppliesTo::Profile, "Profile".to_owned()),
             (
-                p::AppliesTo::Space(state.native.space),
+                p::AppliesTo::Space(state.canvas.scope.space),
                 self.store
                     .state
-                    .snapshot
+                    .places
                     .spaces
                     .iter()
-                    .find(|s| s.id == self.store.state.scope.space)
+                    .find(|s| s.id == self.store.state.places.space)
                     .map_or_else(|| "Space".into(), |s| s.name.clone()),
             ),
         ];
-        if let Some(workspace) = state.native.workspace {
+        if let Some(workspace) = state.canvas.scope.workspace {
             areas.push((
                 p::AppliesTo::Workspace(workspace),
-                self.store
-                    .state
-                    .snapshot
-                    .canvas
-                    .as_ref()
-                    .map_or_else(|| "Workspace".into(), |c| c.workspace.title().to_string()),
+                self.store.state.canvas.workspace.title().to_owned(),
             ))
         }
         for (area, label) in areas {
             let facts: Vec<_> = state
+                .attention
                 .facts
                 .iter()
                 .filter(|(_, (f, _))| f.applies == area)
@@ -278,6 +281,7 @@ impl Shell {
             }
         }
         let list = state
+            .attention
             .workflows
             .iter()
             .map(|(&id, w)| flow::WorkflowItem {
@@ -304,7 +308,7 @@ impl Shell {
         let state = &self.store.state;
         match i {
             Correct { fact: id, .. } | Forget(id) => {
-                let Some((fact, _)) = state.facts.get(id) else {
+                let Some((fact, _)) = state.attention.facts.get(id) else {
                     return;
                 };
                 let edit = if let Correct { text, .. } = i {
@@ -312,10 +316,10 @@ impl Shell {
                 } else {
                     p::Intent::Forget(fact.id)
                 };
-                self.enqueue(self.store.state.scope, m::Job::Native(edit), m::After::Sync);
+                self.enqueue(m::Ask::Edit(edit));
             }
             OpenTask(id) => {
-                if let Some((_, Some((w, _)))) = state.tasks.get(id)
+                if let Some((_, Some((w, _)))) = state.attention.tasks.get(id)
                     && Some(*w) != self.workspace()
                 {
                     self.connected.open_task = Some(*id);
@@ -326,14 +330,16 @@ impl Shell {
             }
             OpenWorkspace(_) => {}
             CutAccess(id) => {
-                let Some((t, _)) = state.tasks.get(id) else {
+                let Some((t, _)) = state.attention.tasks.get(id) else {
                     return;
                 };
                 let Some(grant) = self
                     .connected
                     .grants
                     .iter()
-                    .find(|g| g.session.run == t.id && g.session.scope.space == state.native.space)
+                    .find(|g| {
+                        g.session.run == t.id && g.session.scope.space == state.canvas.scope.space
+                    })
                     .cloned()
                 else {
                     return;
@@ -354,10 +360,10 @@ impl Shell {
             self.go_back(w, cx)
         }
         let state = &self.store.state;
-        let Some((t, _)) = state.tasks.get(&id) else {
+        let Some((t, _)) = state.attention.tasks.get(&id) else {
             return;
         };
-        if t.context.workspace.is_some() && t.context.workspace != state.native.workspace {
+        if t.context.workspace.is_some() && t.context.workspace != state.canvas.scope.workspace {
             return;
         }
         if t.context.owner == p::Owner::Agent {
@@ -378,9 +384,9 @@ impl Shell {
                 .cards
                 .first()
                 .copied()
-                .filter(|id| state.bindings.cards.contains_key(id))
+                .filter(|id| state.canvas.bindings.cards.contains_key(id))
                 .or_else(|| {
-                    state.run_cards.iter().find_map(|(id, c)| {
+                    state.canvas.run_cards.iter().find_map(|(id, c)| {
                         (c.kind == p::CardKind::AgentSession(t.id)).then_some(*id)
                     })
                 })

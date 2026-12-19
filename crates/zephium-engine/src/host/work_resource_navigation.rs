@@ -339,23 +339,23 @@ impl WorkNativeResource {
                 // Resource notifications already execute after the original
                 // native callback. The task retains its permit through delivery.
                 #[cfg(target_os = "windows")]
-                if let Ok(target) = outcome.as_ref() {
-                    if let Some(view) = self.view.as_mut() {
-                        let target = target.clone();
-                        let result = target.clone();
-                        let guard = self.guard.clone();
-                        view.enroll_work_history_with_completion(target, false, move |healthy| {
-                            if !healthy {
-                                guard.fail();
-                            }
-                            pending.task.complete(if healthy && guard.is_healthy() {
-                                Ok(result)
-                            } else {
-                                Err(ContextPortFailure::NativeRefused)
-                            });
+                if let Ok(target) = outcome.as_ref()
+                    && let Some(view) = self.view.as_mut()
+                {
+                    let target = target.clone();
+                    let result = target.clone();
+                    let guard = self.guard.clone();
+                    view.enroll_work_history_with_completion(target, false, move |healthy| {
+                        if !healthy {
+                            guard.fail();
+                        }
+                        pending.task.complete(if healthy && guard.is_healthy() {
+                            Ok(result)
+                        } else {
+                            Err(ContextPortFailure::NativeRefused)
                         });
-                        return;
-                    }
+                    });
+                    return;
                 }
                 pending.task.complete(outcome);
             }

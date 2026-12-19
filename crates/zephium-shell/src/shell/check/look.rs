@@ -181,22 +181,17 @@ impl<H: Capture> Check<'_, H> {
                 .update(cx, |_, cx| cx.emit(CanvasIntent::Place(places)));
             let ids: Vec<_> = cards.iter().map(|(id, _)| *id).collect();
             for band in &bands[..4] {
-                s.enqueue(
-                    s.store.state.scope,
-                    m::Job::Group(ids[band.clone()].to_vec()),
-                    m::After::Sync,
-                );
+                s.group(ids[band.clone()].to_vec());
             }
             s.focus_canvas(w, cx);
         })?;
         self.wait("five groups", |s| {
-            s.store.state.snapshot.canvas.as_ref().is_some_and(|c| {
-                c.outline()
-                    .iter()
-                    .filter(|(_, cards)| cards.len() > 1)
-                    .count()
-                    >= 4
-            })
+            let c = &s.store.state.canvas;
+            c.outline()
+                .iter()
+                .filter(|(_, cards)| cards.len() > 1)
+                .count()
+                >= 4
         })
         .await?;
         self.update(|s, _, cx| s.show_all(cx))?;
@@ -215,30 +210,28 @@ impl<H: Capture> Check<'_, H> {
         self.pause(400).await;
 
         // More than one space, with the switcher open.
-        let first = self.update(|s, _, _| s.store.state.scope.space)?;
+        let first = self.update(|s, _, _| s.store.state.places.space)?;
         self.update(|s, w, cx| s.create_space(w, cx))?;
         ensure!(
-            self.wait("second space", |s| s.store.state.snapshot.spaces.len() >= 2)
+            self.wait("second space", |s| s.store.state.places.spaces.len() >= 2)
                 .await?
         );
         self.update(|s, w, cx| {
             if let Some(space) = s
                 .store
                 .state
-                .snapshot
+                .places
                 .spaces
                 .iter()
                 .find(|x| x.id != first)
                 .cloned()
             {
-                s.enqueue(
-                    s.store.state.scope,
-                    m::Job::Edit(Intent::SaveSpace(m::Space {
+                s.enqueue(m::Ask::Edit(Intent::SaveSpace(
+                    zephium_core::product::Space {
                         name: "Making videos".into(),
                         ..space
-                    })),
-                    m::After::Sync,
-                );
+                    },
+                )));
             }
             s.side.renaming = None;
             s.escape(w, cx);
@@ -246,7 +239,7 @@ impl<H: Capture> Check<'_, H> {
         self.wait("space named", |s| {
             s.store
                 .state
-                .snapshot
+                .places
                 .spaces
                 .iter()
                 .any(|x| x.name == "Making videos")
@@ -258,7 +251,7 @@ impl<H: Capture> Check<'_, H> {
             s.close_menu(cx);
             s.select_space(first, w, cx);
         })?;
-        self.wait("first space", |s| s.store.state.scope.space == first)
+        self.wait("first space", |s| s.store.state.places.space == first)
             .await?;
         Ok(())
     }

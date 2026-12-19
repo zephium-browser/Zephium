@@ -96,10 +96,10 @@ pub(super) fn begin_load(slot: &Weak<RefCell<Option<Reader>>>) {
     let Some(slot) = slot.upgrade() else {
         return;
     };
-    if let Ok(reader) = slot.try_borrow() {
-        if let Some(reader) = reader.as_ref() {
-            reader.begin_load();
-        }
+    if let Ok(reader) = slot.try_borrow()
+        && let Some(reader) = reader.as_ref()
+    {
+        reader.begin_load();
     };
 }
 

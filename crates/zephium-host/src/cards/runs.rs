@@ -46,7 +46,7 @@ pub struct Window {
 
 #[derive(Default)]
 struct State {
-    window: Window,
+    window: Arc<Window>,
     active: bool,
     serial: u64,
     shown: HashMap<CardId, Page>,
@@ -62,7 +62,7 @@ struct Page {
 #[derive(Clone, Default)]
 pub(super) struct Visible(Arc<Mutex<State>>);
 impl Visible {
-    pub fn bind(&self, window: Window) {
+    pub fn bind(&self, window: Arc<Window>) {
         if let Ok(mut s) = self.0.lock() {
             if s.window.scope != window.scope {
                 s.shown.clear()
@@ -105,7 +105,7 @@ impl Visible {
         }
     }
     pub fn close(&self) {
-        self.bind(Window::default());
+        self.bind(Arc::default());
         self.active(false)
     }
     pub fn revoke(&self, item: ItemId) {
@@ -562,12 +562,12 @@ mod tests {
             space: 2.into(),
             workspace: Some(3.into()),
         };
-        visible.bind(Window {
+        visible.bind(Arc::new(Window {
             scope: Some(scope),
             cards: [(card, 5), (other, 5)].into(),
             pages: [card, other].into(),
             anonymous: [card, other].into(),
-        });
+        }));
         visible.active(true);
         let item = ItemId::generate();
         assert!(visible.history_scope(card).is_none());

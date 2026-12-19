@@ -205,10 +205,10 @@ fn source_origin(uri: &str, controller: &ICoreWebView2Controller) -> Option<Page
     if zephium_core::navigation::is_allowed_str(uri) {
         return PageOrigin::from_url(&url::Url::parse(uri).ok()?).ok();
     }
-    if let Some(blob) = uri.strip_prefix("blob:") {
-        if zephium_core::navigation::is_allowed_str(blob) {
-            return PageOrigin::from_url(&url::Url::parse(blob).ok()?).ok();
-        }
+    if let Some(blob) = uri.strip_prefix("blob:")
+        && zephium_core::navigation::is_allowed_str(blob)
+    {
+        return PageOrigin::from_url(&url::Url::parse(blob).ok()?).ok();
     }
     if uri.starts_with("data:") {
         return current_origin(controller);
@@ -548,10 +548,8 @@ impl Downloads {
             unsafe {
                 let _ = deferral.Complete();
             }
-            if !accepted {
-                if let Some(manager) = admission_manager.upgrade() {
-                    manager.native_failed_with_error(id, DownloadError::Destination);
-                }
+            if !accepted && let Some(manager) = admission_manager.upgrade() {
+                manager.native_failed_with_error(id, DownloadError::Destination);
             }
         });
         let weak = Rc::downgrade(self);

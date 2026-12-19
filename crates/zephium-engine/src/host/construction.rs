@@ -1718,10 +1718,8 @@ impl EngineHost {
                         controller,
                         args,
                     );
-                    if admitted {
-                        if let Some(capture) = &capture {
-                            let _ = capture.windows_item(controller, args);
-                        }
+                    if admitted && let Some(capture) = &capture {
+                        let _ = capture.windows_item(controller, args);
                     }
                     menu_save.menu(&menu_navigation, args, admitted);
                     admitted
@@ -2259,6 +2257,9 @@ impl EngineHost {
         };
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let built = builder.build_as_child(&self.parent);
+        if let Err(error) = &built {
+            eprintln!("engine: native view build failed: {error}");
+        }
 
         #[cfg(target_os = "windows")]
         let captured_process = {
@@ -2531,10 +2532,8 @@ impl EngineHost {
                         .try_borrow()
                         .is_ok_and(|exceptions| exceptions.allows(url.scheme(), host, port, &leaf))
                 });
-                if !excepted {
-                    if let Some(watch) = refused_watch.upgrade() {
-                        watch.refused_request(uri, leaf);
-                    }
+                if !excepted && let Some(watch) = refused_watch.upgrade() {
+                    watch.refused_request(uri, leaf);
                 }
                 excepted
             }) {
@@ -3461,11 +3460,11 @@ impl EngineHost {
         self.collect_pending_windows_cleanup_debts();
 
         if let Ok(view) = built.as_mut() {
-            if failure.is_none() {
-                if let Err(error) = crate::platform::imp::configure(view, 0.0, false, &path) {
-                    eprintln!("extensions: native bootstrap hardening failed: {error:?}");
-                    failure = Some(WindowsProfileEnvironmentFailure::Construction);
-                }
+            if failure.is_none()
+                && let Err(error) = crate::platform::imp::configure(view, 0.0, false, &path)
+            {
+                eprintln!("extensions: native bootstrap hardening failed: {error:?}");
+                failure = Some(WindowsProfileEnvironmentFailure::Construction);
             }
             if failure.is_none() && std::time::Instant::now() < deadline {
                 let view = built.map_err(|_| WindowsProfileEnvironmentFailure::Construction)?;

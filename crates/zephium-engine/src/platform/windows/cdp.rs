@@ -1381,12 +1381,11 @@ pub(crate) fn install_unvalidated_probe(
 
     let weak = Rc::downgrade(&native);
     let navigation = NavigationStartingEventHandler::create(Box::new(move |_, _| {
-        if let Some(native) = weak.upgrade() {
-            if !native.lifecycle.is_terminal()
-                && native.state.borrow_mut().invalidate_navigation().is_err()
-            {
-                native.fail_closed();
-            }
+        if let Some(native) = weak.upgrade()
+            && !native.lifecycle.is_terminal()
+            && native.state.borrow_mut().invalidate_navigation().is_err()
+        {
+            native.fail_closed();
         }
         Ok(())
     }));

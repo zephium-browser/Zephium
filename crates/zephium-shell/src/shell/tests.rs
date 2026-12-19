@@ -34,6 +34,8 @@ impl Bench {
         let start = std::time::Instant::now();
         loop {
             self.cx.run_until_parked();
+            self.cx
+                .update_window(self.window, |_, w, cx| w.simulate_next_frame(cx))?;
             anyhow::ensure!(self.read(&always), "changed while saving");
             if self.read(&done) {
                 return Ok(());
@@ -142,11 +144,7 @@ fn everything_fits_cards_whose_new_places_are_still_being_saved() -> anyhow::Res
         // The groups are saved first, from before the cards moved.
         b.update(|s, _, cx| {
             for group in moves.chunks(10) {
-                s.enqueue(
-                    s.store.state.scope,
-                    m::Job::Group(group.iter().map(|m| m.0).collect()),
-                    m::After::Sync,
-                );
+                s.group(group.iter().map(|m| m.0).collect());
             }
             put(s, &moves, cx);
         })?;

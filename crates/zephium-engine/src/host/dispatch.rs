@@ -1745,8 +1745,13 @@ pub(crate) fn shutdown(done: Box<dyn FnOnce(bool) + Send>) {
                 .name("zephium-webview2-shutdown".into())
                 .spawn(move || {
                     let finish = |clean: bool| {
-                        if !clean {
-                            if let Some(notice)=download_exit.lock().unwrap_or_else(|error|error.into_inner()).take(){notice(false);}
+                        if !clean
+                            && let Some(notice) = download_exit
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .take()
+                        {
+                            notice(false);
                         }
                         if let Some(done) = worker_completion
                             .lock()

@@ -12,7 +12,7 @@ use crate::{blocker_service, profile, webext, ProfileDirectory, ShutdownOutcome}
 use anyhow::{ensure, Context, Result};
 use raw_window_handle::HasWindowHandle;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock, Weak},
     time::{Duration, Instant},
 };
@@ -88,6 +88,10 @@ pub(crate) fn emit(tx: &async_channel::Sender<Event>, event: Event) {
 
 impl ProfileDirectory {
     pub fn throwaway() -> Result<(Self, tempfile::TempDir)> {
+        Self::throwaway_in(&std::env::temp_dir())
+    }
+
+    pub(crate) fn throwaway_in(base: &Path) -> Result<(Self, tempfile::TempDir)> {
         let mut builder = tempfile::Builder::new();
         builder.prefix("zephium-two-");
         #[cfg(unix)]
@@ -95,7 +99,9 @@ impl ProfileDirectory {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        let dir = builder.tempdir()?;
+        let dir = builder.tempdir_in(base)?;
+        #[cfg(windows)]
+        crate::private_windows::keep_private(dir.path())?;
         Ok((Self::temporary(&dir)?, dir))
     }
 

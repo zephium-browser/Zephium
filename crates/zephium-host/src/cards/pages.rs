@@ -182,7 +182,7 @@ impl CardPages {
         )
         .ok()
     }
-    pub fn bind_cards(&self, window: runs::Window) {
+    pub fn bind_cards(&self, window: Arc<runs::Window>) {
         self.visible.bind(window)
     }
     pub fn runs(&self, search: Search) -> Option<runs::Runs> {
