@@ -100,12 +100,8 @@ fn requested(message: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Most match patterns one removal is read for. A removal names a handful of
-/// sites in practice; the cap bounds hostile input like a request's does.
 const MAX_REMOVED_ORIGINS: usize = 256;
 
-/// Match patterns the extension gave up in the same call. WebKit removes them
-/// itself, so the browser hears of them only here, to forget them as well.
 fn removed_origins(message: &Value) -> Vec<String> {
     message
         .get("origins")

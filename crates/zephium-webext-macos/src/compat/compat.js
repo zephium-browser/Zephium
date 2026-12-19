@@ -629,8 +629,6 @@
         return native("permissions.request", { permissions: names });
       },
       remove: (names, origins, ok) => {
-        // WebKit removes match patterns itself and tells nobody; the browser
-        // must forget them too, or they are granted again at the next start.
         const forgotten = ok ? origins : [];
         if (!names.length && !forgotten.length) return ok;
         return native("permissions.remove", { permissions: names, origins: forgotten }).then((done) =>

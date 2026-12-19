@@ -304,7 +304,6 @@ test("a removed match pattern is reported so the next start does not grant it ag
   for (const kind of ["page", "worker"]) {
     const { chrome } = context(kind);
     assert.equal(await chrome.permissions.remove({ origins: ["https://a.test:8443/*"] }), true, kind);
-    // WebKit is asked about the portless pattern Chrome matches either way.
     const asked = chrome.permissions.removals.at(-1);
     assert.equal(JSON.stringify(asked.origins), JSON.stringify(["https://a.test/*"]), kind);
     assert.equal(asked.permissions.length, 0, kind);
