@@ -43,7 +43,7 @@ fn main() {
     ] {
         std::hint::black_box(field.suggest(profile, q, None).unwrap());
     }
-    let inputs: [&str; 60] = [
+    let inputs: [&str; 80] = [
         "app",
         "git",
         "gh",
@@ -104,56 +104,79 @@ fn main() {
         "har",
         "mit",
         "bbc",
+        "yout",
+        "noti",
+        "ar",
+        "alle",
+        "allegro",
+        "one",
+        "onet",
+        "mba",
+        "mbank",
+        "inpo",
+        "inpost",
+        "pk",
+        "pkp",
+        "ott",
+        "otto",
+        "db",
+        "deutsche b",
+        "spa",
+        "sparkasse",
+        "spark",
     ];
     if mode == "baseline" {
         return;
     }
     let mut samples = Vec::new();
     if mode != "catalog" {
-        println!("Prefix\tFirst\tSecond\tThird\tMedian µs");
+        println!("Locale\tPrefix\tFirst\tSecond\tThird\tMedian µs");
     }
-    for q in inputs {
-        if mode == "catalog" {
-            for _ in 0..51 {
-                let start = Instant::now();
-                let rows = zephium_search::sites_starting_with(q);
-                samples.push(start.elapsed().as_nanos());
-                std::hint::black_box(rows);
+    for locale in ["en-US", "pl-PL", "de-DE"] {
+        let field = Field::new(profile, []).with_locale(locale);
+        for q in inputs {
+            if mode == "catalog" {
+                for _ in 0..51 {
+                    let start = Instant::now();
+                    let rows = field.sites_starting_with(q);
+                    samples.push(start.elapsed().as_nanos());
+                    std::hint::black_box(rows);
+                }
+                continue;
             }
-            continue;
+            let mut times = Vec::new();
+            let measure = |times: &mut Vec<_>| {
+                let start = Instant::now();
+                let rows = field.suggest(profile, q, None).unwrap();
+                times.push(start.elapsed().as_nanos());
+                rows
+            };
+            let rows = measure(&mut times);
+            for _ in 0..50 {
+                std::hint::black_box(measure(&mut times));
+            }
+            times.sort_unstable();
+            samples.extend_from_slice(&times);
+            let row = |i: usize| {
+                rows.get(i).map_or_else(
+                    || "—".into(),
+                    |r| {
+                        if matches!(r.action, Action::Search(..)) {
+                            return format!("Search {}", r.title);
+                        }
+                        r.kind
+                            .map_or_else(|| r.title.clone(), |kind| format!("{} · {kind}", r.title))
+                    },
+                )
+            };
+            println!(
+                "{locale}\t{q}\t{}\t{}\t{}\t{:.1}",
+                row(0),
+                row(1),
+                row(2),
+                times[25] as f64 / 1000.
+            );
         }
-        let mut times = Vec::new();
-        let measure = |times: &mut Vec<_>| {
-            let start = Instant::now();
-            let rows = field.suggest(profile, q, None).unwrap();
-            times.push(start.elapsed().as_nanos());
-            rows
-        };
-        let rows = measure(&mut times);
-        for _ in 0..50 {
-            std::hint::black_box(measure(&mut times));
-        }
-        times.sort_unstable();
-        samples.extend_from_slice(&times);
-        let row = |i: usize| {
-            rows.get(i).map_or_else(
-                || "—".into(),
-                |r| {
-                    if matches!(r.action, Action::Search(..)) {
-                        return format!("Search {}", r.title);
-                    }
-                    r.kind
-                        .map_or_else(|| r.title.clone(), |kind| format!("{} · {kind}", r.title))
-                },
-            )
-        };
-        println!(
-            "{q}\t{}\t{}\t{}\t{:.1}",
-            row(0),
-            row(1),
-            row(2),
-            times[25] as f64 / 1000.
-        );
     }
     if !samples.is_empty() {
         samples.sort_unstable();

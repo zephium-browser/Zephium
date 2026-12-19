@@ -393,21 +393,18 @@ def assemble(entries):
             continue
         if BAD.search(address + " " + " ".join(s for v in fields.values() for s in v)):
             continue
-        labels = [
+        # Never substitute a third language when the English label is missing.
+        english = sorted(s for s in fields["label@en"] if valid(s))
+        if not english:
+            continue
+        name = "Apple" if key == 312 else english[0]
+        labels = [name] + [
             s
-            for locale in ("en", "pl", "de", "fr", "es")
+            for locale in ("pl", "de", "fr", "es")
             for s in sorted(fields["label@" + locale])
             if valid(s)
         ]
-        if not labels:
-            continue
-        name = labels[0]
-        if key == 312 and "Apple" in labels:
-            name = "Apple"
-        if not fields["label@en"] and not any(
-            c.isascii() and c.isalpha() for c in name
-        ):
-            continue
+        category = kind
         desc = min(fields["description@en"], default="")
         # Prefer specific short descriptions. An identifying noun phrase often
         # precedes a longer description of the location or owner.
@@ -450,7 +447,7 @@ def assemble(entries):
                 continue
             aliases.append(alias)
             seen.add(fold(alias))
-            if len(aliases) == (3 if n >= 10 else 1):
+            if len(aliases) == (2 if n >= 10 else 1):
                 break
         profiles = []
         for p, code in ACCOUNTS.items():
@@ -463,14 +460,156 @@ def assemble(entries):
             if code == "y" and not re.fullmatch("UC[-_a-zA-Z0-9]{22}", handle):
                 continue
             profiles.append(code + handle)
-        yield (-n, key, name, address, kind, profiles, aliases)
+        yield (-n, key, name, address, kind, profiles, aliases, category)
 
 
 LIMIT = 2 * 1024 * 1024
 
 
+# Two bits per country, in this order. CrUX publishes buckets, never a
+# precise order within a bucket. Check the entire first bucket in each country.
+COUNTRIES = {
+    "pl": "b0a621e4ddd6a536486d7b0061a2841f3eab9d24e77dd15cbf259992ab5e8846",
+    "de": "923174a9b80d4b49394dc74cc71a4e97a524193aa1235424db19034e93e5df97",
+    "gb": "ad7fbbc262cb161eebd77d2c9aa4ff91ac406c582f1ced5844fc8dc535f7e5c6",
+    "us": "6aacc92148be4c4fea484a67d4f2fe2a4824efeb2e01bb307e45c1c0786c8f1f",
+    "fr": "3b4a666844575027e620e1955cc3e4cabd6f984909ade9c7cc9ea19633ad2b58",
+    "es": "4cf53688d92dd57705d06bb1185b129199b5fe9bae0c341b9a93baebb863b0bc",
+    "it": "88e232109fa20f0605db9afec10802a00e6ab7ddd2b0c91748b879a721220535",
+    "ua": "5ffa50fa0b35196eae364a8e0f7ed7aeba7e1ea1f59b76f7e58cf52fd8928b6a",
+}
+COUNTRY_URL = ACTIVE.split("global/")[0] + "country/{}/202611.csv.gz"
+
+
+def ranks():
+    def read(path, limit):
+        with gzip.open(path, "rt") as file:
+            rows = csv.reader(file)
+            next(rows)
+            result = {}
+            for origin, rank in rows:
+                if int(rank) > limit:
+                    break
+                if origin.startswith("https://"):
+                    result.setdefault(origin[8:].removeprefix("www."), int(rank))
+            return result
+
+    local = {}
+    for country, digest in COUNTRIES.items():
+        path = CACHE.parent / "s9" / (country + ".gz")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fetch(COUNTRY_URL.format(country), path)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("Changed traffic data")
+        local[country] = read(path, 10000)
+    return read(CACHE / "active.gz", 1000000), local
+
+
+def ranked(rows, traffic, countries):
+    # The additions are reviewed destinations, not generated from host labels.
+    # * established Return targets, + widely known tools, . regional sites,
+    # ~ local favorites, - secondary namesakes shown only in full.
+    homes = {}
+    for line in (HERE / "everyday.tsv").read_text().splitlines():
+        flag, name, address, kind, *aliases = line.split("\t")
+        if (
+            flag not in ("*", "+", ".", "-", "~")
+            or BAD.search(address + " " + name)
+            or address.removeprefix("www.") in homes
+        ):
+            raise ValueError("Check everyday destinations")
+        homes[address.removeprefix("www.")] = (flag, name, address, kind, aliases)
+    primary = {v[1] for v in homes.values() if v[0] == "*"}
+    for i, host in enumerate(homes):
+        rows.append((0, -i - 1, "", host, "", [], [], ""))
+    used = set()
+    for n, key, name, address, kind, profiles, aliases, category in sorted(rows):
+        home = address.removeprefix("www.")
+        flag = ""
+        if home not in homes and -n < 3:
+            continue
+        if home in homes:
+            if home in used:
+                continue
+            used.add(home)
+            flag, title, address, kind, extra = homes[home]
+            aliases = [
+                a
+                for a in dict.fromkeys(extra + [name] + aliases)
+                if a and a.lower() != title.lower()
+            ][:3]
+            name = title
+        host = home.split("/")[0]
+        band = traffic.get(host)
+        reach = {
+            1000: 48,
+            5000: 38,
+            10000: 32,
+            50000: 23,
+            100000: 17,
+            500000: 9,
+            1000000: 5,
+        }.get(band, 0)
+        local = sum(
+            {1000: 3, 5000: 2, 10000: 1}.get(t.get(host), 0) << (2 * i)
+            for i, t in enumerate(countries.values())
+        )
+        # Traffic to a shared host says little about a show or a game on it.
+        if "/" in home and not flag:
+            reach = local = 0
+        use = 0
+        if flag or re.search(
+            "software|language|website|bank|service|store|shop|newspaper|browser|airline|library|framework|platform|distribution|operating system|search engine",
+            category,
+            re.I,
+        ):
+            use = 19
+        if category in (
+            "Television series",
+            "Television programme",
+            "Television station",
+            "Magazine",
+        ):
+            use = -35
+        score = max(1, reach + use + min(-n, 100) // 5)
+        if not flag and name in primary:
+            score = 1
+            local = 0
+        if flag == "*":
+            score = max(score, 94 if " " not in name else 80) | 128
+        elif flag == "+":
+            score = max(score, 78)
+        elif flag == ".":
+            score = min(max(score, 42), 54)
+        elif flag == "~":
+            score = 74
+        elif flag == "-":
+            score = 0
+        # A local domain can distinguish a regional branch from a global brand.
+        suffix = host.rsplit(".", 1)[-1]
+        market = next(
+            (
+                i + 1
+                for i, c in enumerate(countries)
+                if c == ("gb" if suffix == "uk" else suffix)
+            ),
+            0,
+        )
+        yield (n, key, name, address, kind, profiles, aliases, score, local, market)
+
+
+def coverage(rows, countries):
+    roots = {r[3].removeprefix("www.") for r in rows if "/" not in r[3]}
+    return {
+        c: {"https_hosts": len(top), "covered": len(top & roots)}
+        for c, t in countries.items()
+        if (top := {h for h, r in t.items() if r == 1000})
+    }
+
+
 def pack(rows):
-    # All offsets refer to one read-only byte block. Rank is record order.
+    # One read-only block. Each record starts with kind, sitelinks, priority,
+    # eight two-bit country ranks and a one-based local market ID.
     buf = bytearray()
     kinds = {}
     index = []
@@ -483,8 +622,10 @@ def pack(rows):
         return at
 
     selected = []
-    for row in sorted(rows):
-        n, key, name, address, kind, profiles, aliases = row
+    for row in sorted(
+        rows, key=lambda r: (r[1] >= 0 and not r[8] and r[7] < 60, r[0], r[1])
+    ):
+        n, key, name, address, kind, profiles, aliases, score, local, market = row
         pair = (name.lower(), address.removeprefix("www."))
         if pair in names:
             continue
@@ -500,12 +641,12 @@ def pack(rows):
             + len(name.encode())
             + len(address)
             + len(" ".join(profiles))
-            + 10
+            + 14
         )
         if cost > LIMIT - 64:
             break
         at = len(buf)
-        buf.extend(struct.pack("<IH", kinds[kind], -n))
+        buf.extend(struct.pack("<IHBHB", kinds[kind], -n, score, local, market))
         string(name)
         string(address)
         string(" ".join(profiles))
@@ -561,11 +702,21 @@ DESCRIPTION = {
     "license_url": "https://www.wikidata.org/wiki/Wikidata:Licensing",
     "endpoint": ENDPOINT,
     "active_origins": ACTIVE,
+    "traffic": {
+        "source": "Chrome UX Report by Google, November 2026, cached by Zakir Durumeric",
+        "country_origins": COUNTRY_URL,
+        "license": "CC-BY-4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "https://developer.chrome.com/docs/crux/methodology#license",
+        "changes": "HTTPS origins grouped by www and rank band, combined with site categories and sitelinks",
+    },
+    "everyday_sha256": hashlib.sha256((HERE / "everyday.tsv").read_bytes()).hexdigest(),
+    "additional_sites": "Zephium reviewed home addresses in everyday.tsv, MPL-2.0",
 }
 
 
-def generate():
-    CACHE.mkdir(parents=True, exist_ok=True)
+def exclusions():
+    excluded = set()
     # Local exclusion filters only. No rules from these lists are distributed.
     for category in ("nsfw", "gambling", "urlshortener"):
         path = CACHE / (category + ".txt")
@@ -576,14 +727,28 @@ def generate():
             path,
         )
         with path.open() as f:
-            BLOCKED.update(s.strip() for s in f if not s.startswith("#"))
+            excluded.update(s.strip() for s in f if not s.startswith("#"))
+    return excluded
+
+
+def generate():
+    CACHE.mkdir(parents=True, exist_ok=True)
+    excluded = exclusions()
+    BLOCKED.update(excluded)
     main = sources()
     extra = {k: v for k, v in sources(True).items() if k not in main}
     rows = list(assemble(main)) + list(assemble(extra))
     curated = list(assemble(reviewed()))
     ids = {row[1] for row in curated}
     rows = [row for row in rows if row[1] not in ids] + curated
-    payload, stats, selected = pack(rows)
+    traffic, countries = ranks()
+    payload, stats, selected = pack(ranked(rows, traffic, countries))
+    stats["coverage"] = coverage(selected, countries)
+    for row in selected:
+        parts = row[3].split("/")[0].split(".")
+        if any(".".join(parts[i:]) in excluded for i in range(len(parts))):
+            raise ValueError(f"Excluded address for {row[2]}")
+
     print(len(rows), stats, len(payload))
     if stats["entries"] < 15000:
         raise ValueError("Incomplete catalog")
@@ -608,7 +773,7 @@ def check():
     data = (HERE / "sites.bin").read_bytes()
     meta = json.loads((HERE / "sources.json").read_text())
     if not (
-        DESCRIPTION.items() <= meta.items()
+        all(meta[k] == v for k, v in DESCRIPTION.items())
         and time.strptime(meta["date"], "%Y-%m-%d")
         and meta["sha256"] == hashlib.sha256(data).hexdigest()
         and meta["bytes"] == len(data) <= LIMIT
@@ -627,20 +792,24 @@ def check():
     for i in range(count):
         ptr, record = struct.unpack_from("<II", data, 4 + 8 * i)
         word = read(ptr & 0x3FFFFFFF)
-        if not word or word < previous or ptr >> 30 == 1:
+        if (
+            not word
+            or word < previous
+            or ptr >> 30 == 1
+            or block[record + 9] > len(COUNTRIES)
+        ):
             raise ValueError("Index out of order")
         previous = word
         if ptr >> 31:
             aliases.add(record)
             counts["aliases"] += 1
             continue
-        kind, n = struct.unpack_from("<IH", block, record)
-        name, address, profiles = block[record + 6 : record + 1024].split(b"\0", 3)[:3]
+        (kind,) = struct.unpack_from("<I", block, record)
+        name, address, profiles = block[record + 10 : record + 1024].split(b"\0", 3)[:3]
         if (
             name.decode().lower() != word
             or not re.fullmatch(rb"[a-z0-9.-]+(?:/[-a-zA-Z0-9._~/]*)?", address)
             or not read(kind)
-            or not n
             or record in records
         ):
             raise ValueError("Broken record")
@@ -651,6 +820,11 @@ def check():
         not aliases.issubset(records)
         or not all(meta[k] == v for k, v in counts.items())
         or not 15000 <= len(records) <= 30000
+        or list(meta["coverage"]) != list(COUNTRIES)
+        or any(
+            not 200 <= c["covered"] <= c["https_hosts"] <= 1000
+            for c in meta["coverage"].values()
+        )
     ):
         raise ValueError("Catalog totals changed")
     print(dict(counts), len(data), "bytes")

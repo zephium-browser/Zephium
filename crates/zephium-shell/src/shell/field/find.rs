@@ -102,6 +102,9 @@ impl Shell {
             rows.extend(go);
         }
         rows.extend(found.into_iter().take(FOUND).map(|m| m.row));
+        if rows.iter().any(|r| matches!(r.pick, Pick::Search { .. })) {
+            self.complete_sites(words, &mut rows);
+        }
         if here {
             rows.push(Row {
                 pick: Pick::Note(words.to_owned()),
@@ -112,6 +115,69 @@ impl Shell {
             });
         }
         rows
+    }
+
+    fn local_field(&mut self) -> &zephium_search::Field {
+        let profile = self.store.scope().0.profile;
+        let settings = &self.store.state.settings;
+        if self
+            .field
+            .local
+            .as_ref()
+            .is_some_and(|(owner, rev, _)| *owner != profile || *rev != settings.revision)
+        {
+            self.field.local = None;
+        }
+        let (_, _, field) = self.field.local.get_or_insert_with(|| {
+            (
+                profile,
+                settings.revision,
+                zephium_search::Field::new(profile, []).with_shortcuts(settings.value.shortcuts()),
+            )
+        });
+        field
+    }
+
+    // The window already has its own live personal rows. Only the local
+    // destinations are needed here, before any web completions arrive.
+    fn complete_sites(&mut self, words: &str, rows: &mut Vec<Row>) {
+        use zephium_search::Action;
+        if words.chars().nth(1).is_none() {
+            return;
+        }
+        let profile = self.store.scope().0.profile;
+        let field = self.local_field();
+        let Ok(local) = field.suggest(profile, words, None) else {
+            return;
+        };
+        let personal = rows.len() > 1;
+        for (i, suggestion) in local.into_iter().enumerate() {
+            let Action::Address(url) = suggestion.action else {
+                continue;
+            };
+            let url = url.to_string();
+            let Some(address) = memory::address(&url) else {
+                continue;
+            };
+            if rows.iter().any(|r| {
+                r.address()
+                    .is_some_and(|p| p == address || p.split(['/', '?']).next() == Some(&address))
+            }) {
+                continue;
+            }
+            let row = Row {
+                lead: self.site_lead(&url, &suggestion.title),
+                pick: Pick::Go(url),
+                name: suggestion.title.into(),
+                detail: address.into(),
+                tag: suggestion.kind.map(Into::into),
+            };
+            if i == 0 && !personal {
+                rows.insert(0, row);
+            } else {
+                rows.push(row);
+            }
+        }
     }
 
     // Only edits can leave the field. Restoring a draft, focusing it and
@@ -186,11 +252,10 @@ impl Shell {
         }));
     }
 
-    fn is_question(&self, words: &str) -> bool {
+    fn is_question(&mut self, words: &str) -> bool {
         let profile = self.store.scope().0.profile;
-        let field = zephium_search::Field::new(profile, []);
         matches!(
-            field.understand(profile, words),
+            self.local_field().understand(profile, words),
             Ok(zephium_search::Action::Question(_))
         )
     }
@@ -300,7 +365,6 @@ impl Shell {
                 let tag = if page.kept { "Bookmark" } else { "History" };
                 (Pick::Go(page.url.clone()), Some(tag.into()))
             };
-            let named = page.title != page.address;
             found.push(Match {
                 score: hit.score,
                 goes: hit.goes,
@@ -308,12 +372,7 @@ impl Shell {
                     pick,
                     lead: self.site_lead(&page.url, &page.title),
                     name: page.title.clone().into(),
-                    detail: if named {
-                        page.address.clone()
-                    } else {
-                        String::new()
-                    }
-                    .into(),
+                    detail: page.address.clone().into(),
                     tag,
                 },
             });
@@ -352,7 +411,10 @@ impl Row {
     fn address(&self) -> Option<String> {
         match &self.pick {
             Pick::Go(url) => memory::address(url),
-            _ => Some(self.detail.to_string()).filter(|a| !a.is_empty()),
+            Pick::App(_) | Pick::Card(_) | Pick::Away(..) if !self.detail.is_empty() => {
+                Some(self.detail.to_string())
+            }
+            _ => None,
         }
     }
 }

@@ -111,6 +111,28 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
 }
 
 #[test]
+fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.type_in_field("you", w, cx);
+            assert!(matches!(s.field.rows[0].pick, Pick::Search { .. }));
+            let site = s.field.rows[1].pick.clone();
+            assert!(matches!(&site, Pick::Go(url) if url == "https://www.youtube.com/"));
+            // A refresh can add a row above the previously selected first one.
+            s.field.rows.remove(0);
+            s.recalled(cx);
+            assert_eq!(s.field.rows[s.field.highlight].pick, site);
+            s.field_escape(w, cx);
+            assert!(s.field.folded);
+            s.accept_field(w, cx);
+            assert!(s.field.open && !s.field.folded);
+            assert_eq!(s.field.rows[s.field.highlight].pick, site);
+        })
+    })
+}
+
+#[test]
 fn the_view_settling_leaves_the_keyboard_to_who_is_typing() -> anyhow::Result<()> {
     run(|b| {
         let typing = b.update(|s, w, cx| {

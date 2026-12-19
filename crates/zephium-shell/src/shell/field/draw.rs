@@ -438,9 +438,12 @@ impl Shell {
     /// What was found, under one slip that the keys slide and the pointer
     /// carries along.
     fn found(&self, many: usize, cx: &mut Context<Self>) -> Found {
-        let chosen = self.field.highlight;
+        // Keep the keyboard target in view even with room for a single row.
+        // Keep the page still when the pointer moves between visible rows.
+        let first = self.field.highlight / many.max(1) * many;
+        let chosen = self.field.highlight - first;
         let look = cx.look();
-        let rows = self.field.rows.iter().take(many).enumerate();
+        let rows = self.field.rows.iter().skip(first).take(many).enumerate();
         let rows = rows.map(|(i, row)| {
             let lead = div()
                 .flex()
@@ -456,9 +459,13 @@ impl Shell {
                     lead => lead.clone().draw(look.ink.secondary, &look),
                 });
             let pick = row.pick.clone();
-            ListRow::new(("found", i), self.row_name(row, cx))
+            ListRow::new(("found", first + i), self.row_name(row, cx))
                 .lead(lead)
-                .detail(row.detail.clone())
+                .detail(if row.detail == row.name {
+                    "".into()
+                } else {
+                    row.detail.clone()
+                })
                 .on_press(self.on_shell(cx, move |this, window, cx| {
                     this.pick(pick.clone(), window, cx)
                 }))
@@ -477,7 +484,7 @@ impl Shell {
         Found::new("found", rows.collect(), chosen, self.field.by_keys).on_over(
             move |row, _, cx| {
                 let _ = shell.update(cx, |this, cx| {
-                    this.field.highlight = row;
+                    this.field.highlight = first + row;
                     this.field.by_keys = false;
                     cx.notify();
                 });

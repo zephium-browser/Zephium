@@ -77,6 +77,7 @@ pub struct FieldState {
     pub input: Entity<InputState>,
     pub target: Target,
     pub rows: Vec<Row>,
+    local: Option<(zephium_search::ProfileId, u64, zephium_search::Field)>,
     pub(super) suggestions: Option<gpui::Task<()>>,
     pub highlight: usize,
     /// The keyboard chose the row, not the pointer.
@@ -135,6 +136,7 @@ impl FieldState {
             input,
             target: Target::New,
             rows: Vec::new(),
+            local: None,
             suggestions: None,
             highlight: 0,
             by_keys: false,
@@ -197,6 +199,7 @@ impl FieldState {
     pub fn close(&mut self, _: &mut Window, _: &mut gpui::App) {
         // What it found is drawn until it has closed.
         self.suggestions = None;
+        self.local = None;
         self.open = false;
         self.highlight = 0;
         self.tile = None;
@@ -294,6 +297,11 @@ impl FieldState {
 impl Shell {
     /// Does what Return in the field does: takes the highlighted row.
     pub fn accept_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field.folded {
+            self.field.folded = false;
+            cx.notify();
+            return;
+        }
         let pick = self
             .field
             .rows
@@ -540,12 +548,17 @@ impl Shell {
         let (at, by_keys) = (self.field.highlight, self.field.by_keys);
         let chosen = self.field.rows.get(at).map(|r| r.pick.clone());
         self.suggest(cx);
-        if at > 0
-            && let Some(at) = self
-                .field
-                .rows
-                .iter()
-                .position(|r| Some(&r.pick) == chosen.as_ref())
+        if let Some(at) = self
+            .field
+            .rows
+            .iter()
+            .position(|r| Some(&r.pick) == chosen.as_ref())
+            .or_else(|| {
+                self.field
+                    .rows
+                    .iter()
+                    .position(|r| matches!(r.pick, Pick::Search { .. }))
+            })
         {
             self.field.highlight = at;
             self.field.by_keys = by_keys;

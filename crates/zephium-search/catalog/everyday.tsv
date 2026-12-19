@@ -1,0 +1,444 @@
+*	Apple	www.apple.com	Consumer electronics company
+*	Amazon	www.amazon.com	Online shopping platform
+*	Stripe	stripe.com	Online payment platform
+*	Notion	www.notion.com	Team workspace software
+*	Linear	linear.app	Project management software
+*	GitHub	github.com	Software development platform
+*	YouTube	www.youtube.com	Video sharing platform
+*	Figma	www.figma.com	Interface design software
+*	Google	www.google.com	Web search engine
+*	Gmail	mail.google.com	Email service
+*	Google Calendar	calendar.google.com	Online calendar service
+*	Slack	app.slack.com	Team messaging service
+*	Spotify	open.spotify.com	Music streaming service
+*	WhatsApp	web.whatsapp.com	Group messaging service
+*	Wikipedia	www.wikipedia.org	Multilingual online encyclopedia
+*	LinkedIn	www.linkedin.com	Professional networking platform
+*	Discord	discord.com	Group messaging service
+*	Instagram	www.instagram.com	Photo sharing platform
+*	Reddit	www.reddit.com	Social news platform
+*	Microsoft	www.microsoft.com	Software and services company
+*	Netflix	www.netflix.com	Video streaming service
+*	ChatGPT	chatgpt.com	AI assistant
+*	Claude	claude.ai	AI assistant
++	Arc	arc.net	Web browser
+-	Arc	arc.dev	Remote hiring platform
+-	Linear	linear-solutions.com	Access control systems
+-	Notion	notion.online	Music and culture magazine
++	MIT	www.mit.edu	Research university	Massachusetts Institute of Technology
++	Harvard University	www.harvard.edu	Research university
+~	University of Warsaw	www.uw.edu.pl	Polish public university	Uniwersytet Warszawski
+~	Jagiellonian University	www.uj.edu.pl	Polish public university	Uniwersytet Jagielloński
++	Docker	www.docker.com	Software container platform
++	Swift	www.swift.org	Programming language
++	Python	www.python.org	Programming language
++	React	react.dev	User interface library
++	Git	git-scm.com	Version control system
++	GitLab	about.gitlab.com	Software development platform
++	Mozilla Firefox	www.firefox.com	Web browser	Firefox
++	Google Chrome	www.google.com/chrome	Web browser	Chrome
++	Xbox	www.xbox.com	Gaming platform
++	PlayStation	www.playstation.com	Gaming platform
++	Google Play	play.google.com	App and game store	Play Store
++	Google Docs	docs.google.com	Online document editor	Docs
++	Google Drive	drive.google.com	Cloud file storage
++	Google Maps	maps.google.com	Maps and directions
++	Google Translate	translate.google.com	Translation tool
+.	Google Photos	photos.google.com	Photo storage
+.	Google Meet	meet.google.com	Video meetings
+.	Google News	news.google.com	News aggregator
+.	Gemini	gemini.google.com	AI assistant
+.	YouTube Studio	studio.youtube.com	Video creator tools
++	Twitch	www.twitch.tv	Live streaming platform
++	Telegram	telegram.org	Messaging service
++	Etsy	www.etsy.com	Online marketplace
++	AliExpress	www.aliexpress.com	Online marketplace
++	IMDb	www.imdb.com	Film and television database
++	Prime Video	www.primevideo.com	Streaming service
+.	Epic Games	www.epicgames.com	Video game store
+.	LEGO	www.lego.com	Construction toys
+.	Nintendo	www.nintendo.com	Video game company
+.	Samsung	www.samsung.com	Consumer electronics
+.	Threads	www.threads.com	Social networking service
+.	iLovePDF	www.ilovepdf.com	PDF tools
+.	AccuWeather	www.accuweather.com	Weather forecasts
+.	Discogs	www.discogs.com	Music marketplace
+.	DeviantArt	www.deviantart.com	Online art community
+.	Letterboxd	letterboxd.com	Film reviews
+.	Quizlet	quizlet.com	Study tools
+.	Pinterest	www.pinterest.com	Visual discovery service
+.	Outlook	outlook.live.com	Email service
+.	MSN	www.msn.com	News portal
+.	Yahoo	www.yahoo.com	Web portal
+.	The Weather Channel	weather.com	Weather forecasts
+.	iCloud	www.icloud.com	Cloud storage
+.	Adobe	www.adobe.com	Creative software
+.	Zara	www.zara.com	Clothing store
+.	Shopify	www.shopify.com	Online store software
+.	Airbnb	www.airbnb.com	Holiday rentals
+.	Tripadvisor	www.tripadvisor.com	Travel reviews
+.	Booking.com	www.booking.com	Travel reservations
++	IKEA	www.ikea.com	Home furnishings retailer
++	Tesla	www.tesla.com	Electric vehicle manufacturer
+~	Allegro	allegro.pl	Polish online marketplace
+~	Onet	www.onet.pl	Polish web portal
+~	mBank	www.mbank.pl	Polish retail bank
+~	InPost	inpost.pl	Parcel delivery service
+~	PKP	www.pkp.pl	Polish railways
+.	PKP Intercity	www.intercity.pl	Intercity trains
+.	Ceneo	www.ceneo.pl	Price comparison
+.	WP	www.wp.pl	Polish web portal	Wirtualna Polska
+.	Interia	www.interia.pl	Polish web portal
+.	OLX	www.olx.pl	Classified ads
+.	PKO Bank Polski	www.pkobp.pl	Retail bank
+.	ING Bank Śląski	www.ing.pl	Retail bank
+.	ZUS	www.zus.pl	Social insurance
+.	Gov.pl	www.gov.pl	Polish public services
+.	Empik	www.empik.com	Books and music
+.	Media Expert	www.mediaexpert.pl	Electronics store
+.	x-kom	www.x-kom.pl	Electronics store
+.	Gazeta.pl	www.gazeta.pl	News portal
+.	TVN24	tvn24.pl	Polish news
+.	OTOMOTO	www.otomoto.pl	Vehicle marketplace
+.	Otodom	www.otodom.pl	Real estate listings
+.	Pracuj.pl	www.pracuj.pl	Job search
+.	Jakdojade	jakdojade.pl	Public transport
+.	Rozkład PKP	rozklad-pkp.pl	Train timetables
+.	Biedronka	www.biedronka.pl	Grocery stores
+.	Lidl Polska	www.lidl.pl	Grocery stores
+.	Vinted Polska	www.vinted.pl	Clothing marketplace
+.	Decathlon Polska	www.decathlon.pl	Sporting goods
+.	o2.pl	www.o2.pl	Polish web portal
+.	Pacjent	pacjent.gov.pl	Public health services
+.	Pyszne.pl	www.pyszne.pl	Food delivery
+.	Zalando Polska	www.zalando.pl	Online fashion retailer
+.	Bankier.pl	www.bankier.pl	Financial news
+.	Filmweb	www.filmweb.pl	Film database
+.	Money.pl	www.money.pl	Financial news
+.	ZnanyLekarz	www.znanylekarz.pl	Medical appointments
+.	RMF24	www.rmf24.pl	Polish news
+.	Fakt	www.fakt.pl	Polish newspaper
+~	Play	www.play.pl	Polish mobile network
+~	OTTO	www.otto.de	Online department store
+~	Deutsche Bahn	www.bahn.de	Rail travel	DB
+~	Sparkasse	www.sparkasse.de	Savings banks
+.	Bild	www.bild.de	German newspaper
+.	Tagesschau	www.tagesschau.de	German news
+.	Die Zeit	www.zeit.de	German newspaper	Zeit
+.	Focus	www.focus.de	German news
+.	Stern	www.stern.de	German news magazine
+.	Süddeutsche Zeitung	www.sueddeutsche.de	German newspaper
+.	Amazon Deutschland	www.amazon.de	Online shopping
+.	DHL Deutschland	www.dhl.de	Parcel delivery
+.	Kleinanzeigen	www.kleinanzeigen.de	Classified ads
+.	eBay Deutschland	www.ebay.de	Online marketplace
+.	Kaufland	www.kaufland.de	Online marketplace
+.	idealo	www.idealo.de	Price comparison
+.	Stepstone	www.stepstone.de	Job search
+.	ImmoScout24	www.immobilienscout24.de	Real estate listings
+.	WEB.DE	web.de	Email service
+.	ZDF	www.zdf.de	Public broadcaster
+.	ARD	www.ard.de	Public broadcaster
+.	MediaMarkt	www.mediamarkt.de	Electronics store
+.	mobile.de	www.mobile.de	Vehicle marketplace
+.	O2 Deutschland	www.o2online.de	Mobile network
+.	Deutsche Bank	www.deutsche-bank.de	Banking services
+.	Postbank	www.postbank.de	Retail bank
+.	ING Deutschland	www.ing.de	Retail bank
+.	WetterOnline	www.wetteronline.de	Weather forecasts
+.	wetter.de	www.wetter.de	Weather forecasts
+.	Rossmann	www.rossmann.de	Drugstore
+.	Douglas	www.douglas.de	Beauty retailer
+.	OBI	www.obi.de	Home improvement store
+.	BBC UK	www.bbc.co.uk	British public broadcaster
+.	GOV.UK	www.gov.uk	UK public services
+.	Amazon UK	www.amazon.co.uk	Online shopping
+.	eBay UK	www.ebay.co.uk	Online marketplace
+.	Tesco	www.tesco.com	Grocery store
+.	Marks & Spencer	www.marksandspencer.com	British department store
+.	National Rail	www.nationalrail.co.uk	Train timetables
+.	Zoopla	www.zoopla.co.uk	Property listings
+.	The Telegraph	www.telegraph.co.uk	British newspaper
+.	The Independent	www.independent.co.uk	British newspaper
+.	Boots	www.boots.com	Pharmacy and beauty
+.	Asda	www.asda.com	Grocery store
+.	Currys	www.currys.co.uk	Electronics store
+.	John Lewis	www.johnlewis.com	Department store
+.	Walmart	www.walmart.com	Online shopping
+.	Fox News	www.foxnews.com	US news
+.	CNBC	www.cnbc.com	Business news
+.	Hulu	www.hulu.com	Video streaming
+.	Peacock	www.peacocktv.com	Video streaming
+.	Instacart	www.instacart.com	Grocery delivery
+.	National Weather Service	www.weather.gov	US weather forecasts
+.	Leboncoin	www.leboncoin.fr	Classified ads
+.	SNCF Connect	www.sncf-connect.com	Rail travel
+.	La Poste	www.laposte.fr	Postal service
+.	Amazon France	www.amazon.fr	Online shopping
+.	Fnac	www.fnac.com	Books and electronics
+.	Orange France	www.orange.fr	Telecom services
+.	Libération	www.liberation.fr	French newspaper
+.	Le Parisien	www.leparisien.fr	French newspaper
+.	L’Équipe	www.lequipe.fr	Sports news
+.	Impôts	www.impots.gouv.fr	French tax service
+.	Service Public	www.service-public.gouv.fr	French public services
+.	Carrefour France	www.carrefour.fr	Grocery store
+.	Auchan France	www.auchan.fr	Grocery store
+.	Doctolib	www.doctolib.fr	Medical appointments
+.	Vinted France	www.vinted.fr	Clothing marketplace
+.	BFMTV	www.bfmtv.com	French news
+.	Ameli	www.ameli.fr	Health insurance
+.	CAF	www.caf.fr	Family benefits
+.	El Mundo	www.elmundo.es	Spanish newspaper
+.	ABC España	www.abc.es	Spanish newspaper
+.	AS	as.com	Sports news
+.	RTVE	www.rtve.es	Public broadcaster
+.	Renfe	www.renfe.com	Rail travel
+.	Amazon España	www.amazon.es	Online shopping
+.	PcComponentes	www.pccomponentes.com	Electronics store
+.	Idealista	www.idealista.com	Real estate listings
+.	Correos	www.correos.es	Postal service
+.	BBVA España	www.bbva.es	Banking services
+.	CaixaBank	www.caixabank.es	Banking services
+.	Seguridad Social	www.seg-social.es	Social insurance
+.	La Gazzetta dello Sport	www.gazzetta.it	Sports news
+.	ilMeteo	www.ilmeteo.it	Weather forecasts
+.	RaiPlay	www.raiplay.it	Video streaming
+.	Amazon Italia	www.amazon.it	Online shopping
+.	eBay Italia	www.ebay.it	Online marketplace
+.	Trenitalia	www.trenitalia.com	Rail travel
+.	INPS	www.inps.it	Social insurance
+.	Subito	www.subito.it	Classified ads
+.	Libero	www.libero.it	Italian web portal
+.	ANSA	www.ansa.it	Italian news
+.	Agenzia delle Entrate	www.agenziaentrate.gov.it	Italian tax service
+.	Immobiliare.it	www.immobiliare.it	Real estate listings
+.	OLX Ukraine	www.olx.ua	Classified ads
+.	Prom.ua	prom.ua	Online marketplace
+.	UKR.NET	www.ukr.net	News and email
+.	PrivatBank	privatbank.ua	Ukrainian bank
+.	monobank	monobank.ua	Mobile banking
+.	RIA.com	www.ria.com	Classified ads
+.	Suspilne	suspilne.media	Public broadcaster
+.	Hotline	hotline.ua	Price comparison
+.	LIGA.net	www.liga.net	Ukrainian news
+.	Sinoptik	sinoptik.ua	Weather forecasts
+.	MEGOGO	megogo.net	Video streaming
++	Rust	rust-lang.org	Programming language
++	Kubernetes	kubernetes.io	Container orchestration system
++	Ubuntu	ubuntu.com	Linux distribution
++	Visual Studio	visualstudio.microsoft.com	Software development environment
++	Visual Studio Code	code.visualstudio.com	Source code editor	VS Code
++	Steam	store.steampowered.com	Video game store
++	Minecraft	minecraft.net	Sandbox video game
++	Roblox	www.roblox.com	Online game platform
++	Le Monde	www.lemonde.fr	French daily newspaper
++	Der Spiegel	www.spiegel.de	German news magazine
++	El País	elpais.com	Spanish daily newspaper
++	Zalando	www.zalando.de	Online fashion retailer
+.	UPS	www.ups.com	Parcel delivery
+.	Komputronik	www.komputronik.pl	Electronics store
+.	Legimi	www.legimi.pl	Digital books
+.	Defence24	defence24.pl	Defence news
+.	Pepper.pl	www.pepper.pl	Shopping deals
+.	Itaka	www.itaka.pl	Travel agency
+.	AutoCentrum	www.autocentrum.pl	Car reviews
+.	Cinema City	www.cinema-city.pl	Cinema tickets
+.	Adresowo	adresowo.pl	Real estate listings
+.	Zooplus Polska	www.zooplus.pl	Pet supplies
+.	Sportano	sportano.pl	Sporting goods
+.	Bricoman	www.bricoman.pl	Home improvement store
+.	Infor	www.infor.pl	Legal information
+.	Skyscanner Polska	www.skyscanner.pl	Flight comparison
+.	Gratka	gratka.pl	Classified ads
+.	Sport.pl	www.sport.pl	Sports news
+.	Allegro Lokalnie	allegrolokalnie.pl	Local marketplace
+.	KtoMaLek	ktomalek.pl	Pharmacy directory
+.	ZooArt	zooart.com.pl	Pet supplies
+.	DOZ	www.doz.pl	Pharmacy
+.	eSky	www.esky.pl	Travel reservations
+.	eBilet	www.ebilet.pl	Event tickets
+.	SpeedTest.pl	www.speedtest.pl	Internet speed test
+.	Arkusze	arkusze.pl	Exam papers
+.	Selsey	selsey.pl	Furniture store
+.	Lubimyczytać	lubimyczytac.pl	Book reviews
+.	Elektroda	www.elektroda.pl	Electronics forum
+.	JD Sports Polska	jdsports.pl	Sportswear
+.	Poczta Interia	poczta.interia.pl	Email service
+.	Poczta o2	poczta.o2.pl	Email service
+.	Poczta Onet	poczta.onet.pl	Email service
+.	GSMManiaK	www.gsmmaniak.pl	Mobile technology news
+.	OBI Polska	www.obi.pl	Home improvement store
+.	Notino Polska	www.notino.pl	Beauty retailer
+.	Komfort	komfort.pl	Home furnishings
+.	KupBilecik	www.kupbilecik.pl	Event tickets
+.	Biletyna	biletyna.pl	Event tickets
+.	Homla	homla.com.pl	Home furnishings
+.	OneBid	onebid.pl	Art auctions
+.	Fakturowo	www.fakturowo.pl	Invoicing software
+.	InstaLing	instaling.pl	Language learning
+.	Lounge by Zalando	www.zalando-lounge.pl	Shopping deals
+.	Dziennik Polski	dziennikpolski24.pl	Regional news
+.	WP SportoweFakty	sportowefakty.wp.pl	Sports news
+.	Plejada	plejada.pl	Entertainment news
+.	Złote Przeboje	zloteprzeboje.pl	Radio station
+.	Smaker	smaker.pl	Recipes
+.	Diccionario de la lengua española	dle.rae.es	Spanish dictionary
+.	Lidl España	www.lidl.es	Grocery stores
+.	eBay España	www.ebay.es	Online marketplace
+.	Just Eat España	www.just-eat.es	Food delivery
+.	Sephora España	www.sephora.es	Beauty retailer
+.	BOE	www.boe.es	Spanish official gazette
+.	Cinesa	www.cinesa.es	Cinema tickets
+.	Fnac España	www.fnac.es	Books and electronics
+.	Vinted España	www.vinted.es	Clothing marketplace
+.	DGT	www.dgt.es	Traffic information
+.	SEPE	www.sepe.es	Employment services
+.	Decathlon España	www.decathlon.es	Sporting goods
+.	ALSA	www.alsa.es	Coach travel
+.	Zalando España	www.zalando.es	Online fashion retailer
+.	MediaMarkt España	www.mediamarkt.es	Electronics store
+.	Fotocasa	www.fotocasa.es	Real estate listings
+.	Carrefour España	www.carrefour.es	Grocery store
+.	Sephora France	www.sephora.fr	Beauty retailer
+.	Chronopost	www.chronopost.fr	Parcel delivery
+.	Vigilance Météo-France	vigilance.meteofrance.fr	Weather alerts
+.	TotalEnergies France	www.totalenergies.fr	Energy supplier
+.	UGC	www.ugc.fr	Cinema tickets
+.	eBay France	www.ebay.fr	Online marketplace
+.	Le Point	www.lepoint.fr	French news
+.	France Télévisions	www.francetelevisions.fr	Public broadcaster
+.	Sud Ouest	www.sudouest.fr	Regional news
+.	PAP	www.pap.fr	Real estate listings
+.	Mon espace santé	www.monespacesante.fr	Public health services
+.	La Voix du Nord	www.lavoixdunord.fr	Regional news
+.	GialloZafferano	ricette.giallozafferano.it	Recipes
+.	INGV Terremoti	terremoti.ingv.it	Earthquake information
+.	MeteoLive	www.meteolive.it	Weather forecasts
+.	Meteo & Radar	www.meteoeradar.it	Weather forecasts
+.	Dr. Max Italia	www.drmax.it	Pharmacy
+.	DoveConviene	www.doveconviene.it	Shopping deals
+.	Moto.it	www.moto.it	Motorcycle marketplace
+.	Enel	www.enel.it	Energy supplier
+.	Il Foglio	www.ilfoglio.it	Italian newspaper
+.	Il Messaggero	www.ilmessaggero.it	Italian newspaper
+.	Il Centro	www.ilcentro.it	Regional news
+.	Il Mattino	www.ilmattino.it	Italian newspaper
+.	Il Gazzettino	www.ilgazzettino.it	Italian newspaper
+.	PagineGialle	www.paginegialle.it	Business directory
+.	FlixBus Italia	www.flixbus.it	Coach travel
+.	Feltrinelli	www.lafeltrinelli.it	Bookstore
+.	TicketOne	www.ticketone.it	Event tickets
+.	Ticketmaster Italia	www.ticketmaster.it	Event tickets
+.	Toyota Italia	www.toyota.it	Car manufacturer
+.	inPA	www.inpa.gov.it	Public sector jobs
+.	Decathlon Italia	www.decathlon.it	Sporting goods
+.	FormulaPassion	www.formulapassion.it	Motorsport news
+.	Foot Locker Italia	www.footlocker.it	Sportswear
+.	Leggo	www.leggo.it	Italian newspaper
+.	QVC Italia	www.qvc.it	Online shopping
+.	ManoMano Italia	www.manomano.it	Home improvement store
+.	Giornale di Sicilia	gds.it	Regional news
+.	RomaToday	www.romatoday.it	Local news
+.	PagineBianche	www.paginebianche.it	Telephone directory
+.	Cucchiaio d'Argento	www.cucchiaio.it	Recipes
+.	GenovaToday	www.genovatoday.it	Local news
+.	MilanoToday	www.milanotoday.it	Local news
+.	Altroconsumo	www.altroconsumo.it	Consumer information
+.	alVolante	www.alvolante.it	Automotive news
+.	Skyscanner Italia	www.skyscanner.it	Flight comparison
+.	Euronics Italia	www.euronics.it	Electronics store
+.	Everyeye	www.everyeye.it	Gaming news
+.	ComingSoon	www.comingsoon.it	Film information
+.	Fanpage	www.fanpage.it	Italian news
+.	La Provincia di Como	www.laprovinciadicomo.it	Regional news
+.	La Gazzetta del Mezzogiorno	www.lagazzettadelmezzogiorno.it	Italian newspaper
+.	PadovaOggi	www.padovaoggi.it	Local news
+.	SiViaggia	siviaggia.it	Travel guides
+.	DiLei	dilei.it	Lifestyle magazine
+.	BergamoNews	www.bergamonews.it	Local news
+.	Gazzetta di Mantova	www.gazzettadimantova.it	Regional news
+.	Flashscore Italia	www.flashscore.it	Sports scores
+.	Fatto in casa da Benedetta	www.fattoincasadabenedetta.it	Recipes
+.	Ministero dell’Istruzione e del Merito	www.mim.gov.it	Italian education ministry
+.	NV	nv.ua	Ukrainian news
+.	Dnipro-M	dnipro-m.ua	Power tools
+.	Synevo Ukraine	www.synevo.ua	Medical laboratory
+.	Legislation of Ukraine	zakon.rada.gov.ua	Legal information
+.	MVS Service Centre	hsc.gov.ua	Public services
+.	DOU	dou.ua	Developer community
+.	Meteo.ua	meteo.ua	Weather forecasts
+.	Fakty	fakty.com.ua	Ukrainian news
+.	Yakaboo	www.yakaboo.ua	Bookstore
+.	Ukrainian court register	reyestr.court.gov.ua	Court decisions
+.	MTA	mta.ua	Electronics store
+.	GoToShop	gotoshop.ua	Shopping deals
+.	Viyar	viyar.ua	Furniture components
+.	RST	rst.ua	Vehicle marketplace
+.	Bigl	bigl.ua	Online marketplace
+.	ANC	anc.ua	Pharmacy
+.	Kasta	kasta.ua	Online fashion retailer
+.	MD Fashion	md-fashion.ua	Clothing retailer
+.	Minfin	minfin.com.ua	Financial news
+.	AvtoPro	avtopro.ua	Car parts marketplace
+.	Champion	champion.com.ua	Sports news
+.	ON Clinic	onclinic.ua	Medical services
+.	Ranok	www.ranok.com.ua	Book publisher
+.	Ukrzaliznytsia	www.uz.gov.ua	Ukrainian railways
+.	Portmone	www.portmone.com.ua	Payment service
+.	Judicial and Legal Newspaper	sud.ua	Legal news
+.	Hit FM Ukraine	www.hitfm.ua	Radio station
+.	ITbox	www.itbox.ua	Electronics store
+.	MOYO	www.moyo.ua	Electronics store
+.	LiqPay	www.liqpay.ua	Payment service
+.	Football 24	football24.ua	Football news
+.	Focus Ukraine	focus.ua	Ukrainian news
+.	Football.ua	football.ua	Football news
+.	Elmir	elmir.ua	Electronics store
+.	Informator	informator.ua	Ukrainian news
+.	JYSK Ukraine	jysk.ua	Home furnishings
+.	Jabko	jabko.ua	Electronics store
+.	Air raid alerts	alerts.in.ua	Alert map
+.	GymBeam Ukraine	gymbeam.ua	Sports nutrition
+.	Intertop	intertop.ua	Clothing retailer
+.	ITC.ua	itc.ua	Technology news
+.	DOU Jobs	jobs.dou.ua	Technology jobs
+.	Knyharnia Ye	book-ye.com.ua	Bookstore
+.	Brain	brain.com.ua	Electronics store
+.	Taburetka	www.taburetka.ua	Furniture store
+.	Muziker Ukraine	www.muziker.ua	Musical instruments
+.	Kidstaff	www.kidstaff.com.ua	Online marketplace
+.	Next Ukraine	www.next.ua	Clothing retailer
+.	LC Waikiki Ukraine	www.lcwaikiki.ua	Clothing retailer
+.	Infoshina	infoshina.com.ua	Tyre retailer
+.	Minfin Index	index.minfin.com.ua	Economic indicators
+.	Yaroslav	yaroslav.ua	Home textiles
+.	Yasno	yasno.ua	Energy supplier
+.	Apteka 911	apteka911.ua	Pharmacy
+.	Tickets.ua	bus.tickets.ua	Coach travel
+.	AKS	www.aks.ua	Electronics store
+.	Presidential petitions	petition.president.gov.ua	Public petitions
+.	State Migration Service	dmsu.gov.ua	Ukrainian public services
+.	YouControl	youcontrol.com.ua	Company information
+.	Sportano Ukraine	sportano.ua	Sporting goods
+.	Dynamo Kyiv	dynamo.kiev.ua	Football news
+.	eCherha	echerha.gov.ua	Border crossing queue
+.	Ukrzoloto	ukrzoloto.ua	Jewellery retailer
+.	Meteofor	meteofor.com.ua	Weather forecasts
+.	Modivo Ukraine	modivo.ua	Clothing retailer
+.	Touch	touch.com.ua	Electronics store
+.	Nova Poshta Tracking	tracking.novaposhta.ua	Parcel tracking
+.	Ukrposhta Tracking	track.ukrposhta.ua	Parcel tracking
+.	Sport.ua	sport.ua	Sports news
+.	Telemart	telemart.ua	Computer retailer
+.	Citrus	citrus.ua	Electronics store
+.	LB.ua	lb.ua	Ukrainian news
+.	Kyivstar	kyivstar.ua	Mobile network
+.	Ekonomichna Pravda	epravda.com.ua	Financial news
+.	Na Urok	naurok.com.ua	Education platform
+.	Kyivstar TV	tv.kyivstar.ua	Video streaming
+.	Pension Fund of Ukraine	portal.pfu.gov.ua	Pension services
+.	Goroh	goroh.pp.ua	Ukrainian dictionary
+~	Ukrposhta	www.ukrposhta.ua	Postal service
+.	Judiciary of Ukraine	court.gov.ua	Court information
++	OneDrive	onedrive.live.com	Cloud file storage
