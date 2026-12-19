@@ -9,6 +9,7 @@ const ASK: f64 = 304.;
 
 impl Walk<'_> {
     pub(super) async fn first(&mut self, port: u16) -> Result<()> {
+        #[cfg(not(windows))]
         self.front(0).await?;
         // WebView2 fixes the route when it creates the first environment.
         self.configure_proxy(0).await?;
@@ -286,6 +287,14 @@ impl Walk<'_> {
             anyhow::bail!("no permission question");
         }
         self.at(0).picture("30-page-asks", Some(page)).await?;
+        #[cfg(windows)]
+        {
+            // Distinguish an early native answer from a cancellation when
+            // the controller changes parent. Never log the form or its URL.
+            let state = self.at(0).update(|s, _, _| title(s, page))?;
+            let answers = said(&state, "answers").parse::<u32>().ok();
+            observed("location waits before move", answers == Some(0), answers);
+        }
         for (from, to) in [(0, 1), (1, 0)] {
             self.move_live(page, shared, from, to).await?;
             self.at(to).wait("asks where it is", asks).await?;

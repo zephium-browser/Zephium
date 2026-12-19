@@ -79,7 +79,7 @@ pub async fn walk(cx: &mut AsyncApp) {
             OPENED.with_borrow(Vec::len)
         );
         record("windows interrupted", false);
-        cx.update(|cx| cx.quit());
+        cx.update(crate::request_quit);
     }
 }
 
@@ -94,6 +94,23 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
         eyes: vec![],
     };
     walk.arrive("first window").await?;
+    #[cfg(windows)]
+    if part().as_deref() == Some("first") {
+        let handle = walk.eyes[0].handle;
+        handle.update(walk.cx, |_, w, _| w.activate_window())?;
+        let start = Instant::now();
+        while !system::foreground(handle, walk.cx)?
+            || !handle.update(walk.cx, |_, w, _| w.is_window_active())?
+        {
+            if start.elapsed() > Duration::from_secs(4) {
+                record("the check needs the window in front", false);
+                println!("QUITTING");
+                walk.cx.update(crate::request_quit);
+                return Ok(());
+            }
+            walk.pause(35).await;
+        }
+    }
     match part().as_deref() {
         Some("first") => walk.first(port).await,
         Some("second") => walk.second().await,

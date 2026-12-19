@@ -109,6 +109,8 @@ fn record(label: &str, passed: bool) -> bool {
 /// What the window shows, for a wait that gave up.
 fn seen(s: &Shell, cx: &gpui::App) -> String {
     let pages = s.pages.borrow();
+    #[cfg(windows)]
+    let front = s.place.card().map(|id| pages.presentation_status(id));
     let cards = s.cards().iter().take(6).map(|card| {
         let (id, b) = (card.id, card.bounds);
         let shown = (pages.exists(id), pages.presented(id));
@@ -136,8 +138,12 @@ fn seen(s: &Shell, cx: &gpui::App) -> String {
         (s.cards().iter().any(|c| c.open), "saved as open"),
     ];
     let over: Vec<_> = over.iter().filter(|o| o.0).map(|o| o.1).collect();
+    #[cfg(windows)]
+    let details = format!("front {front:?}, top {}, ", s.top.value());
+    #[cfg(not(windows))]
+    let details = "";
     format!(
-        "over {over:?}, line {:?}, decision {}, place {}, view {:?} {:.2}, cards {:?}",
+        "{details}over {over:?}, line {:?}, decision {}, place {}, view {:?} {:.2}, cards {:?}",
         s.run_line().map(|line| (line.word(), line.step())),
         s.flow.stop.is_some(),
         if s.place == Place::Canvas {
@@ -188,7 +194,17 @@ impl<H: Capture> Check<'_, H> {
     }
     fn key(&mut self, key: &'static str) -> Result<()> {
         let key = Keystroke::parse(key)?;
-        self.cx.update(|w, cx| w.dispatch_keystroke(key, cx))?;
+        self.cx.update(|w, cx| {
+            // Windows dispatches the layout's shifted symbol for number and
+            // punctuation keys, even when Control is down.
+            #[cfg(windows)]
+            let key = cx
+                .keyboard_mapper()
+                .map_key_equivalent(key, false)
+                .inner()
+                .clone();
+            w.dispatch_keystroke(key, cx)
+        })?;
         Ok(())
     }
     async fn picture(&mut self, name: &str, live: Option<CardId>) -> Result<()> {
@@ -213,7 +229,15 @@ impl<H: Capture> Check<'_, H> {
     /// The pages on screen now. One still loading has no picture yet.
     async fn held(&self, except: Option<CardId>) -> Result<Vec<Held>> {
         let mut pages = vec![];
-        let previews = self.host()?.borrow().previews(except)?;
+        // A page on its way to the screen has no picture until it is there.
+        let since = std::time::Instant::now();
+        let previews = loop {
+            let previews = self.host()?.borrow().previews(except);
+            if previews.is_ok() || since.elapsed() > Duration::from_secs(2) {
+                break previews?;
+            }
+            self.pause(35).await;
+        };
         for p in previews {
             if let Ok(Ok(Some(bytes))) =
                 tokio::time::timeout(Duration::from_secs(3), p.receive).await

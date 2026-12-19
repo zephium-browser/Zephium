@@ -133,8 +133,9 @@ class World:
         self.heard = [[], []]
         self.started = threading.Event()
         self.began = time.time()
+        self.locked = {}
 
-    def left(self):
+    def left(self, *, live=False):
         """The kinds of place where something of the private window is left."""
         found = set()
         if any(self.folder.glob("zephium-two-*")):
@@ -150,25 +151,50 @@ class World:
         marks = [text.encode(codec) for text in (self.mark, "private.check.test", "after.check.test", "public.check.test")
                  for codec in ("ascii", "utf-16-le", "utf-16-be")]
         overlap = max(map(len, marks))
+        # Retry the exact paths after shutdown, even if they no longer
+        # appear in the walk or now have an older modification time.
+        retry = {} if live else self.locked.copy()
+
+        def inspect(kind, file, required=False):
+            if self.mark in file.name:
+                found.add(kind)
+            try:
+                if required:
+                    if file.is_symlink() or any(p.is_symlink() for p in file.parents):
+                        found.add("unreadable-" + kind)
+                        return
+                elif file.stat().st_mtime < self.began - 5 or file.parent == self.folder / "app":
+                    return
+                with file.open("rb") as stream:
+                    tail = b""
+                    while block := stream.read(256 * 1024):
+                        data = tail + block
+                        if any(mark in data for mark in marks):
+                            found.add(kind)
+                            break
+                        tail = data[-overlap:]
+            except FileNotFoundError:
+                # A journal removed at shutdown leaves nothing behind.
+                return
+            except OSError as error:
+                if sys.platform == "win32":
+                    name = file.name.replace(self.mark, "[marker]")
+                    print(f"SEEN unreadable {kind} {name!r} {'live' if live else 'after exit'}", flush=True)
+                    # The CRT can report a byte-range lock as EACCES without
+                    # a Win32 code. Never defer other I/O failures.
+                    if live and (getattr(error, "winerror", None) in (32, 33)
+                                 or isinstance(error, PermissionError)):
+                        if file in self.locked or len(self.locked) < 4096:
+                            self.locked[file] = kind
+                            return
+                found.add("unreadable-" + kind)
+
+        for file, kind in retry.items():
+            inspect(kind, file, required=True)
         for kind, place in places:
             for file in self.files(kind, place):
-                if self.mark in file.name:
-                    found.add(kind)
-                try:
-                    if file.stat().st_mtime < self.began - 5 or file.parent == self.folder / "app":
-                        continue
-                    with file.open("rb") as stream:
-                        tail = b""
-                        while block := stream.read(256 * 1024):
-                            data = tail + block
-                            if any(mark in data for mark in marks):
-                                found.add(kind)
-                                break
-                            tail = data[-overlap:]
-                except FileNotFoundError:
-                    continue
-                except OSError:
-                    found.add("unreadable-" + kind)
+                if file not in retry:
+                    inspect(kind, file)
         return " ".join(sorted(found)) or "nothing"
 
     @staticmethod
@@ -310,7 +336,7 @@ def pages(site, world):
                 return
             elif what == "disk":
                 try:
-                    text = world.left()
+                    text = world.left(live=True)
                 except OSError:
                     text = "unreadable"
             elif what == "started":
@@ -415,6 +441,9 @@ def away(folder):
         return len(windows)
 
 
+FRONT_REQUIRED = "FAIL the check needs the window in front"
+
+
 def start(binary, part, env, limit, requests, world):
     """Runs one part and returns what it said, following its requests."""
     env = dict(env, ZEPHIUM_CHECK_PART=part)
@@ -516,6 +545,8 @@ def run(binary, out, site):
 
         try:
             log += start(binary, "first", env, 600, requests, world)
+            if sys.platform == "win32" and FRONT_REQUIRED in log:
+                return log
             with world.lock:
                 for name, row in world.routes.items():
                     ok = row[0] > 0 and row[1:] == [0, 0]
@@ -563,6 +594,8 @@ NEEDED = (
     *(f"window {n} {field}" for n in range(3)
       for field in ("workspace", "page", "view", "place", "words", "cards")),
 )
+if sys.platform == "win32":
+    NEEDED += ("location waits before move",)
 if sys.platform == "darwin":
     NEEDED += ("address reached through proxy", "address by the proxy",
                "windows before the system leaves", "system quit received", "words of the closed window")
@@ -571,6 +604,10 @@ if sys.platform == "darwin":
 def verdict(log):
     passes = [line[5:] for line in log if line.startswith("PASS ")]
     failures = [line[5:] for line in log if line.startswith("FAIL ")]
+    if sys.platform == "win32" and FRONT_REQUIRED in log:
+        # The walk never started. Keep its explicit failure and any errors
+        # from cleanup without inventing failures for each unrun scene.
+        return passes, failures
     for need, count in [(key, 1) for key in NEEDED] + [
         ("form and question intact", 2), ("form edited after move", 2), ("kept history", 2), ("asks where it is", 2),
         ("no longer asks where it was", 2), ("first window", 3), ("live scroll after move", 2), ("surviving window intact", 2),

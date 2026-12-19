@@ -84,6 +84,17 @@ pub(super) fn place(handle: AnyWindowHandle, at: [f64; 4], cx: &mut AsyncApp) ->
 }
 
 #[cfg(windows)]
+pub(super) fn foreground(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<bool> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+    let (hwnd, _) = native(handle, cx)?;
+    // SAFETY: this reads the desktop foreground window without changing it.
+    Ok(unsafe { GetForegroundWindow() } == hwnd)
+}
+
+#[cfg(windows)]
 fn native(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(isize, f64)> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     handle.update(cx, |_, window, _| {
