@@ -455,6 +455,12 @@ export const fields = {
     description: m.privacy_sites_help,
     initial: "",
   },
+  "privacy.site-settings": {
+    section: "privacy",
+    label: m.site_settings_title,
+    description: m.site_settings_help,
+    initial: "",
+  },
   "downloads.path": {
     section: "general",
     label: m.pref_downloads_path,
@@ -584,6 +590,24 @@ export const fields = {
     section: "ai",
     label: m.ai_jev_key_title,
     description: m.ai_jev_key_desc,
+    initial: "",
+  },
+  "work.screenshots": {
+    section: "work",
+    label: m.settings_work_screenshots,
+    description: m.settings_work_screenshots_desc,
+    initial: true,
+  },
+  "work.screenshot-sites": {
+    section: "work",
+    label: m.settings_work_screenshot_sites,
+    description: m.settings_work_screenshot_sites_desc,
+    initial: "",
+  },
+  "work.website-data": {
+    section: "work",
+    label: m.settings_work_website_data,
+    description: m.settings_work_website_data_desc,
     initial: "",
   },
   "ai.enabled": {
