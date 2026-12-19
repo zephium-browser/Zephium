@@ -178,7 +178,10 @@ impl MainThread {
             key("sidebar", 0xDC, false),
             key("downloads", u32::from(b'J'), false),
             key("recent", 0x09, false),
+            key("previous", 0x09, true),
             key("reload", u32::from(b'R'), false),
+            key("back", 0xDB, false),
+            key("forward", 0xDD, false),
         ]);
     }
 

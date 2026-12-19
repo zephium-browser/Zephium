@@ -42,6 +42,8 @@ mod check;
 pub struct Surfaces {
     main: Option<Rc<RefCell<MainThread>>>,
     surfaces: HashMap<CardId, (u64, Surface)>,
+    /// Why a page could not be shown, as last logged.
+    faults: HashMap<CardId, String>,
     frame: HashSet<CardId>,
     requested: HashSet<CardId>,
     pub(crate) drawn: Arc<zephium_host::contract::PagesView>,
@@ -52,6 +54,16 @@ pub struct Surfaces {
     pub tint: HashMap<CardId, Hsla>,
 }
 pub type StandIn = Surfaces;
+/// Says once why a page is not on screen. Placing runs on every frame, and the
+/// page's address stays out of the log.
+fn fail(faults: &mut HashMap<CardId, String>, id: CardId, step: &str, error: &anyhow::Error) {
+    let fault = format!("{step}: {error:#}");
+    if faults.get(&id) != Some(&fault) {
+        eprintln!("page not shown: {fault}");
+        faults.insert(id, fault);
+    }
+}
+
 fn rect(b: Bounds<Pixels>) -> Rect {
     Rect::new(
         f64::from(f32::from(b.origin.x)),
@@ -248,9 +260,12 @@ impl Surfaces {
             {
                 continue;
             }
-            let Ok(surface) = Surface::attach(page.engine, page.stage, page.item, window, cx)
-            else {
-                continue;
+            let surface = match Surface::attach(page.engine, page.stage, page.item, window, cx) {
+                Ok(surface) => surface,
+                Err(error) => {
+                    fail(&mut self.faults, id, "attach", &error);
+                    continue;
+                }
             };
             surface.reserve::<FocusField>();
             surface.reserve::<NewPage>();
@@ -310,19 +325,18 @@ impl Surfaces {
             scale: f64::from(live.scale),
             order: live.order,
         };
-        if surface
-            .place(placement, window)
-            .and_then(|_| {
-                if main.covered {
-                    surface.hide()
-                } else {
-                    surface.show()
-                }
-            })
-            .is_err()
-        {
+        let placed = surface.place(placement, window).and_then(|_| {
+            if main.covered {
+                surface.hide()
+            } else {
+                surface.show()
+            }
+        });
+        if let Err(error) = placed {
+            fail(&mut self.faults, id, "place", &error);
             return None;
         }
+        self.faults.remove(&id);
 
         main.placed_page(id);
         self.frame.insert(id);
@@ -349,6 +363,7 @@ impl Surfaces {
             }
             m.placed();
             self.surfaces.retain(|id, (stage, _)| m.holds(*id, *stage));
+            self.faults.retain(|id, _| m.exists(*id));
         }
     }
     pub fn end_frame(&mut self, window: &mut Window, _: &mut App) {

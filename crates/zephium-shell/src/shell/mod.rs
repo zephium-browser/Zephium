@@ -227,6 +227,7 @@ pub enum Command {
     Sidebar,
     Downloads,
     Recent,
+    Previous,
     Reload,
     Back,
     Forward,
@@ -1437,6 +1438,7 @@ impl Shell {
             Command::Sidebar => self.toggle_sidebar(cx),
             Command::Downloads => self.toggle_downloads(cx),
             Command::Recent => self.cycle_recent(1, window, cx),
+            Command::Previous => self.cycle_recent(-1, window, cx),
             Command::Reload => {
                 if let Some(id) = self.open_page_id() {
                     self.board.borrow_mut().crashed.remove(&id);

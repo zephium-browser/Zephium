@@ -14,7 +14,10 @@ pub fn command(name: &str) -> Option<Command> {
         "sidebar" => Command::Sidebar,
         "downloads" => Command::Downloads,
         "recent" => Command::Recent,
+        "previous" => Command::Previous,
         "reload" => Command::Reload,
+        "back" => Command::Back,
+        "forward" => Command::Forward,
         _ => return None,
     })
 }
