@@ -247,9 +247,21 @@ pub trait Host: Send + Sync {
     fn picture(&self, _key: Key, _url: String) -> impl Future<Output = Result<Vec<u8>>> + Send {
         async { Err(Error::Unavailable) }
     }
-    /// A page the run opened for the person to see: bring it into view and
-    /// refuse its cookie banner. The run does not wait for it.
-    fn present(&self, _key: Key, _card: CardId) {}
+    /// A page the run opened for the person to see: bring it into view,
+    /// refuse its cookie banner, and say how it stands. The run goes on.
+    fn present(&self, _key: Key, _card: CardId) -> impl Future<Output = Shown> + Send + 'static {
+        async { Shown::Clear }
+    }
+}
+
+/// How a page the person should see stands in the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Clear,
+    /// A consent banner that offers no refusal lies over it.
+    Covered,
+    /// Nothing of it came to be drawn.
+    Blank,
 }
 
 /// Private profile storage. Replace atomically only if the previous generation
@@ -454,6 +466,8 @@ pub enum Fetch {
 
 pub enum Event {
     Plan(Vec<String>),
+    /// A search and the step of the plan it serves, counted from 0.
+    Serves(CardId, usize),
     Result(CardId, String, Fetch),
     Card(CardId, CardKind),
     Part(Block, Output),

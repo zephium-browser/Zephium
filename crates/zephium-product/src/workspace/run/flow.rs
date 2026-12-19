@@ -46,6 +46,7 @@ enum Next {
     Call(Box<WorkModelToolCall>),
     End(Result<model::Ended>),
     Landed(Box<Landed>),
+    Seen(CardId, Shown),
     Late,
 }
 
@@ -208,6 +209,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Ok(landed) => Next::Landed(Box::new(landed)),
                     Err(_) => Next::Late,
                 },
+                Some(Ok((id, shown))) = self.showing.join_next() => Next::Seen(id, shown),
                 () = async {
                     match late {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -221,6 +223,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Next::Call(call) => self.call(*call).await,
             Next::End(end) => self.end_turn(end).await,
             Next::Landed(landed) => self.land(*landed).await,
+            Next::Seen(id, shown) => self.seen(id, shown).await,
             Next::Late => self.give_up_waiting().await,
         }
     }
@@ -252,7 +255,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return Ok(());
         }
-        match self.execute(Tool::WebSearch { query: words }).await {
+        match self
+            .execute(Tool::WebSearch {
+                query: words,
+                step: None,
+            })
+            .await
+        {
             Ok(()) | Err(Error::Invalid) => {
                 take_why();
                 Ok(())
@@ -490,15 +499,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let Ok(item) = card(&self.product, scope, s.card).await else {
                     return Ok(());
                 };
-                self.log(Activity::Read(
-                    item.id,
-                    self.state.sources.len() as Citation + 1,
-                ));
                 match self.keep(item, url, found) {
-                    Ok(_) => Ok(()),
+                    Ok(n) => {
+                        let read = Activity::Read(s.card, n);
+                        self.state.record.push(read);
+                        // Said when the person can see it too.
+                        match self.unseen.iter_mut().find(|(c, _)| *c == s.card) {
+                            Some(waiting) => waiting.1 = Some(n),
+                            None => self.events.push(Event::Step(read)),
+                        }
+                        Ok(())
+                    }
                     Err(Error::Invalid | Error::Capacity) => {
-                        self.state.record.pop();
-                        self.events.pop();
                         self.close_unread(s.card).await;
                         Ok(())
                     }

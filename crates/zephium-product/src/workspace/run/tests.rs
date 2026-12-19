@@ -278,7 +278,8 @@ async fn runs_are_independent_and_a_quote_never_grants_a_page() {
     assert_eq!(
         selected
             .execute(Tool::WebSearch {
-                query: "Only this".into()
+                query: "Only this".into(),
+                step: None,
             })
             .await,
         Err(Error::Invalid)

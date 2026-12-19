@@ -610,7 +610,7 @@ fn page(text: &str) -> Source {
 
 #[test]
 fn a_promised_fact_is_searched_and_a_slip_costs_no_turn() {
-    let queries = |searches: Value| -> Vec<String> {
+    let queries = |searches: Value| -> Vec<(String, Option<u8>)> {
         let call = WorkModelToolCall {
             id: "1".into(),
             name: "look".into(),
@@ -622,18 +622,25 @@ fn a_promised_fact_is_searched_and_a_slip_costs_no_turn() {
             .unwrap()
             .into_iter()
             .filter_map(|(t, _)| match t {
-                Ok(Tool::WebSearch { query }) => Some(query),
+                Ok(Tool::WebSearch { query, step }) => Some((query, step)),
                 _ => None,
             })
             .collect()
     };
+    // Each says the step it serves; a step without one gets its own words,
+    // ahead of a second search for another step.
+    let many = json!([{"step":1,"query":"Model 3 test"},{"step":1,"query":"ID.3 test"},
+        {"step":1,"query":"EV test"},{"step":1,"query":"EV table"}]);
+    let many = queries(many);
+    assert_eq!(many.len(), 4);
     assert_eq!(
-        queries(json!(["Tesla Model 3 price", "ID.3 consumption"]))[2],
-        "German electricity and fuel rates"
+        many[1],
+        ("German electricity and fuel rates".into(), Some(2))
     );
+    let named = queries(json!(["electricity rates German households"]));
     assert_eq!(
-        queries(json!(["electricity rates German households"])).len(),
-        1
+        named,
+        [("electricity rates German households".into(), Some(2))]
     );
 
     let block = |id: u16, part: Value| -> Block {

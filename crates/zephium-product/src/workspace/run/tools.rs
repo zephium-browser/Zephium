@@ -107,6 +107,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             // A result list is where reading starts, not a page that was read.
             self.state.record.push(read);
         } else {
+            // Read as it stands in the window, banner and all.
+            self.unseen.retain(|(c, _)| *c != id);
             self.log(read);
         }
         self.actions = reading
@@ -120,6 +122,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Takes away a page this run opened but could not read, so a failed
     /// read leaves no blank card. The lead hears of it next turn.
     pub(super) async fn close_unread(&mut self, card: CardId) {
+        self.unseen.retain(|(c, _)| *c != card);
         if self.state.sources.iter().any(|s| s.card == card) {
             return;
         }
@@ -259,8 +262,93 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
+    /// Says of pages still on their way into view that they were read.
+    fn say_read(&mut self) {
+        self.showing.abort_all();
+        for (id, n) in std::mem::take(&mut self.unseen) {
+            if let Some(n) = n {
+                self.events.push(Event::Step(Activity::Read(id, n)));
+            }
+        }
+    }
+
+    /// An opened page as the person sees it. One that stays covered by a
+    /// consent banner, or blank, leaves the canvas; its words came without
+    /// accepting anything and stay a source under the search that found it.
+    pub(super) async fn seen(&mut self, id: CardId, shown: Shown) -> Result<()> {
+        let Some(at) = self.unseen.iter().position(|(c, _)| *c == id) else {
+            return Ok(());
+        };
+        self.trace(|| format!("page {shown:?}"));
+        let read = self.unseen[at].1;
+        if shown == Shown::Clear {
+            self.unseen.remove(at);
+            if let Some(n) = read {
+                self.events.push(Event::Step(Activity::Read(id, n)));
+            }
+            return Ok(());
+        }
+        // Not read yet: it is judged again with its words.
+        let Some(n) = read else {
+            self.showing.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                (id, shown)
+            });
+            return Ok(());
+        };
+        self.unseen.remove(at);
+        let scope = self.key().scope();
+        let mut search = None;
+        let from = card(&self.product, scope, id).await.ok().map(|c| c.origin);
+        let parent = match from {
+            Some(Origin::Card(c) | Origin::Search(c) | Origin::Result(c, _)) => Some(c),
+            _ => None,
+        };
+        for c in parent
+            .into_iter()
+            .chain(self.state.record.iter().filter_map(|a| match a {
+                Activity::Search(c) => Some(*c),
+                _ => None,
+            }))
+        {
+            if let Ok(c) = card(&self.product, scope, c).await
+                && matches!(c.kind, CardKind::Search(_))
+            {
+                search = Some(c);
+                break;
+            }
+        }
+        let source = self
+            .state
+            .sources
+            .get_mut(usize::from(n).wrapping_sub(1))
+            .filter(|s| s.card == id);
+        let (Some(search), Some(source)) = (search, source) else {
+            self.events.push(Event::Step(Activity::Read(id, n)));
+            return Ok(());
+        };
+        let url = source.page.as_ref().map(|(u, _)| u.clone());
+        (source.card, source.changed, source.kind) = (search.id, search.changed, search.kind);
+        for step in &mut self.state.record {
+            if *step == Activity::Read(id, n) {
+                *step = Activity::Read(search.id, n);
+            }
+        }
+        if let Some(url) = url {
+            self.events
+                .push(Event::Result(search.id, url, Fetch::Read(n)));
+        }
+        if shown == Shown::Covered {
+            self.log(Activity::Declining);
+        }
+        // Gone already is as good.
+        let _ = self.submit(Intent::Remove(id)).await;
+        Ok(())
+    }
+
     /// Ends what is under way. What was found stays in the journal.
     fn halt(&mut self) {
+        self.say_read();
         self.pending = None;
         self.actions.clear();
         self.turn = None;
@@ -452,7 +540,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let item = self.lay_out(item).await;
                 self.dug |= self.looked && self.pages() > 0;
                 self.log(Activity::Opened(item.id));
-                self.host.present(key, item.id);
+                let (id, seen) = (item.id, self.host.present(key, item.id));
+                self.showing.spawn(async move { (id, seen.await) });
+                self.unseen.push((id, None));
                 self.queue(item);
             }
             Tool::Trust { sites } => {
@@ -497,7 +587,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
             }
-            Tool::WebSearch { query } => {
+            Tool::WebSearch { query, step } => {
                 if self
                     .queries
                     .iter()
@@ -524,6 +614,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
                 self.log(Activity::Search(item.id));
+                if let Some(step) = step
+                    .and_then(|n| n.checked_sub(1))
+                    .filter(|n| usize::from(*n) < self.state.plan.len())
+                {
+                    self.state.serves.push((item.id, step));
+                    self.events.push(Event::Serves(item.id, step.into()));
+                }
                 self.queue(item);
             }
             Tool::Read { card: id } => {
@@ -692,6 +789,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             )
                         }),
                 )?;
+                self.say_read();
                 self.status(TaskState::Done).await?;
                 self.log(Activity::Finished);
             }

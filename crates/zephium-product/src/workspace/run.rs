@@ -32,6 +32,9 @@ pub(super) struct State {
     /// Results already asked for, read or not.
     #[serde(default)]
     tried: Vec<String>,
+    /// The step of the plan a search serves, counted from 0.
+    #[serde(default)]
+    serves: Vec<(CardId, u8)>,
     status: TaskState,
     dispatching: bool,
     revision: Revision,
@@ -43,7 +46,7 @@ pub(super) struct State {
 pub(super) const MAX_SOURCES: usize = 32;
 pub(super) const MAX_FETCHES: usize = 12;
 /// Searches a question may take, and each change of direction after it.
-const MAX_SEARCHES: usize = 5;
+const MAX_SEARCHES: usize = 6;
 const MORE_SEARCHES: usize = 2;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 /// What one page may keep, so the run can read several.
@@ -119,6 +122,7 @@ impl State {
                 && self.queue.len() <= MAX_CONTEXT_ITEMS
                 && self.fetches.len() <= MAX_FETCHES
                 && self.tried.len() <= 64
+                && self.serves.len() <= 64
                 && self.learned.len() <= 16
                 && self.corrections.iter().all(|c| safe(c, 2048)),
         )?;
@@ -350,6 +354,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 revision: op.revision,
                 refusal: None,
                 tried: vec![],
+                serves: vec![],
             };
             let mut active = self.attach(state);
             active.save().await?;
@@ -401,6 +406,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             closing: false,
             turn: None,
             work: flow::Work::default(),
+            showing: tokio::task::JoinSet::new(),
+            unseen: vec![],
             queries: vec![],
             began: std::time::Instant::now(),
         }
@@ -420,6 +427,16 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     /// Also available when an uncertain effect blocks continuation.
     pub async fn history(&self, key: Key) -> Result<Vec<Activity>> {
         Ok(self.progress(key).await?.1)
+    }
+
+    /// The step of the plan each search serves, counted from 0.
+    pub async fn serves(&self, key: Key) -> Result<Vec<(CardId, usize)>> {
+        let saved = self.load(key).await?;
+        Ok(saved
+            .serves
+            .iter()
+            .map(|(c, n)| (*c, usize::from(*n)))
+            .collect())
     }
 
     pub async fn progress(&self, key: Key) -> Result<(Vec<String>, Vec<Activity>)> {
@@ -603,6 +620,10 @@ pub struct Run<H> {
     closing: bool,
     turn: Option<flow::Turn>,
     work: flow::Work,
+    /// Opened pages on their way into view, and what each was read as. A
+    /// page is called read once the person can see it.
+    showing: tokio::task::JoinSet<(CardId, Shown)>,
+    unseen: Vec<(CardId, Option<Citation>)>,
     /// What was searched for, which also says what matters on a page.
     queries: Vec<String>,
     began: std::time::Instant,

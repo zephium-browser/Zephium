@@ -19,6 +19,9 @@ pub(super) enum Tool {
     },
     WebSearch {
         query: String,
+        /// The step of the plan it serves, counted from 1.
+        #[serde(default)]
+        step: Option<u8>,
     },
     /// Sites the model would take at their word on this question. They only
     /// order the results of a search.
@@ -90,7 +93,7 @@ fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
             .as_object()
             .into_iter()
             .flat_map(|o| o.keys())
-            .filter(|k| *k != "parent")
+            .filter(|k| !matches!(k.as_str(), "parent" | "step"))
             .collect::<Vec<_>>();
         tools.push(WorkModelTool {
             name: name.into(),
@@ -110,7 +113,12 @@ fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
         json!({
             "name":string,
             "steps":{"type":"array","items":string,"minItems":2,"maxItems":4},
-            "searches":{"type":"array","items":string,"minItems":1,"maxItems":4},
+            "searches":{"type":"array","minItems":1,"maxItems":4,"items":{
+                "type":"object",
+                "properties":{"step":integer,"query":string},
+                "required":["step","query"],
+                "additionalProperties":false
+            }},
             "trust":{"type":"array","items":string,"maxItems":10},
             "open":{"type":"array","items":string,"maxItems":2}
         }),
@@ -127,8 +135,8 @@ fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
     );
     add(
         "web_search",
-        "Search the web. The best results are opened and read for you.",
-        json!({"query":string}),
+        "Search the web. The best results are opened and read for you. step is the number of the plan step it serves.",
+        json!({"query":string,"step":integer}),
     );
     if results {
         add(
@@ -186,8 +194,8 @@ const RULES: &str = "You work inside Zephium, a browser that answers on a canvas
 const LOOK: &str = r#"
 A search for the person's own words is already running. Call look once, with:
 - name: what this is about, as on a folder, in 2 to 4 words ("Headphones for flights", "Weekend in Lisbon").
-- steps: 2 to 4 steps in plain words, under 50 characters each, saying what you will find out ("Compare comfort with glasses"), not how.
-- searches: 3 more searches that together can settle the question. Each covers a different need, in the words a careful person would type, with the year, place, model names and units that matter:
+- steps: 2 to 4 steps in plain words, under 50 characters each. Each names facts that have to be found ("Comfort with glasses", "Electricity price in Germany"), and together they hold every number the answer is worked out from. No step for comparing, adding up or deciding.
+- searches: 3 or 4 more searches that together can settle the question, each {"step":n,"query":"..."} with the number of the step it serves, counted from 1. Every step has one. Each covers a different need, in the words a careful person would type, with the year, place, model names and units that matter:
   a choice between things to buy: tests for the exact need; the current price of each of the two or three options you expect to win, by model name; the one property that decides (weight, comfort, battery).
   a trip: the real fare on that route in that month; the price of a room there in that month; what food and getting around cost; what to see, by area.
   comparing tools: how each one works, from its own documentation, one search each; measured numbers or a project that uses it for this purpose.
@@ -203,7 +211,7 @@ You write the answer from the numbered sources below, as parts laid out on the c
 1. the controls, if a number or choice of the person's changes the result, and the lead
 2. figures, when two or three numbers decide, and the main part (table, plan or diagram)
 3. the supporting parts (chart, a second table or text, image), with done:true
-Aim for 5 to 8 parts in all. Publish only what helps the person decide or act. If a deciding fact is missing and an unread result clearly has it, call read_results once first; otherwise work with what was read.
+Aim for 5 to 8 parts in all. Publish only what helps the person decide or act. Before the first call, check that the pages hold every number the answer is worked out from, for every option (for running costs: what each one uses and the price of a unit). If one is missing, first get it once: read_results when an unread result clearly has it, otherwise web_search for exactly that fact, in the language of the place. Then work with what was read.
 
 What makes the answer worth having:
 - Decide. The lead's title is the verdict, with the name or the number in it (under 70 characters). Its text is at most two sentences: why this one for this person with what it costs, and the main reason someone would choose differently. Never "it depends" alone.
@@ -498,15 +506,12 @@ pub(super) fn parse(call: WorkModelToolCall) -> Result<Vec<Asked>> {
     Ok(match call.name.as_str() {
         "look" => {
             let steps = list(arguments["steps"].take());
-            let mut searches = list(arguments["searches"].take());
-            searches.truncate(4);
-            if let Some(query) = unsearched(&steps, &searches) {
-                searches.push(query.into());
-            }
+            let searches = served(&steps, &list(arguments["searches"].take()));
             let plan = json!({"steps":steps,"name":arguments["name"].take()});
             let mut asked = vec![one("plan", plan, false)];
-            for query in searches {
-                asked.push(one("web_search", json!({"query":query}), false));
+            for (step, query) in searches {
+                let search = json!({"query":query,"step":step});
+                asked.push(one("web_search", search, false));
             }
             for url in list(arguments["open"].take()).into_iter().take(2) {
                 asked.push(one("web_fetch", json!({"url":url}), false));
@@ -537,9 +542,13 @@ pub(super) fn parse(call: WorkModelToolCall) -> Result<Vec<Asked>> {
     })
 }
 
-/// The first step that promises a fact no search asks for, as a search:
-/// "Check German electricity rates" beside three searches about cars.
-fn unsearched(steps: &[Value], searches: &[Value]) -> Option<String> {
+/// Searches a plan may begin with, beside the one for the person's words.
+const FIRST_SEARCHES: usize = 4;
+
+/// The plan's searches, each with the step it serves, counted from 1. A step
+/// that promises a fact and has no search is searched for in its own words:
+/// "German electricity rates" beside three searches about cars.
+fn served(steps: &[Value], searches: &[Value]) -> Vec<(Option<usize>, String)> {
     let stems = |words: &str| -> std::collections::HashSet<String> {
         words
             .to_lowercase()
@@ -548,26 +557,86 @@ fn unsearched(steps: &[Value], searches: &[Value]) -> Option<String> {
             .map(|w| w.chars().take(5).collect())
             .collect()
     };
-    let asked: Vec<_> = searches
+    let steps: Vec<(&str, _)> = steps
         .iter()
         .filter_map(Value::as_str)
-        .map(stems)
+        .map(|s| (s.trim().trim_end_matches('.'), stems(s)))
         .collect();
-    steps.iter().filter_map(Value::as_str).find_map(|step| {
-        let (verb, rest) = step.trim().split_once(' ')?;
-        // Comparing and estimating need no search of their own.
-        if !matches!(
-            verb.to_lowercase().as_str(),
-            "check" | "find" | "get" | "look" | "verify" | "gather" | "collect"
-        ) {
-            return None;
+    // The step whose words a search shares most, when it names none.
+    let nearest = |query: &str| {
+        let asked = stems(query);
+        let shared = |i: &usize| steps[*i].1.intersection(&asked).count();
+        (0..steps.len())
+            .rev()
+            .max_by_key(shared)
+            .filter(|i| shared(i) > 0)
+    };
+    let mut served: Vec<(Option<usize>, String)> = searches
+        .iter()
+        .filter_map(|s| {
+            let query = s.as_str().or_else(|| s["query"].as_str())?.trim();
+            let named = s["step"].as_u64().and_then(|n| usize::try_from(n).ok());
+            let step = named
+                .and_then(|n| n.checked_sub(1))
+                .filter(|n| *n < steps.len())
+                .or_else(|| nearest(query));
+            (!query.is_empty()).then(|| (step, query.to_owned()))
+        })
+        .collect();
+    // One search for each step comes before a second for any.
+    let mut first = std::collections::HashSet::new();
+    served.sort_by_cached_key(|(step, _)| step.is_none() || !first.insert(*step));
+    for (i, (step, words)) in steps.iter().enumerate() {
+        let verb = step.split(' ').next().unwrap_or("").to_lowercase();
+        // Comparing and adding up need no search of their own.
+        let sums = [
+            "compar",
+            "estimat",
+            "calculat",
+            "weigh",
+            "decid",
+            "choos",
+            "pick",
+            "add",
+            "rank",
+            "recommend",
+            "vergleich",
+            "berechn",
+        ]
+        .iter()
+        .any(|s| verb.starts_with(s));
+        let covered = served.iter().any(|(at, query)| {
+            *at == Some(i) || {
+                let asked = stems(query);
+                words.intersection(&asked).count() * 2 >= words.len().max(1)
+            }
+        });
+        if sums || covered || words.len() < 2 {
+            continue;
         }
-        let wanted = stems(rest);
-        let covered = asked
+        let asks = matches!(
+            verb.as_str(),
+            "check" | "find" | "get" | "look" | "verify" | "gather" | "collect"
+        );
+        let query = step
+            .split_once(' ')
+            .filter(|_| asks)
+            .map_or(*step, |s| s.1)
+            .to_owned();
+        let at = served
             .iter()
-            .any(|s| wanted.iter().filter(|w| s.contains(*w)).count() * 2 >= wanted.len());
-        (!covered && wanted.len() >= 2).then(|| rest.trim_end_matches('.').to_owned())
-    })
+            .scan(std::collections::HashSet::new(), |seen, (step, _)| {
+                Some(step.is_some() && seen.insert(*step))
+            })
+            .take_while(|first| *first)
+            .count();
+        served.insert(at, (Some(i), query));
+    }
+    served.truncate(FIRST_SEARCHES);
+    served
+        .into_iter()
+        .map(|(step, query)| (step.map(|n| n + 1), query))
+        .collect()
 }
 
 /// A block with its part in place, also when the part was not wrapped.
