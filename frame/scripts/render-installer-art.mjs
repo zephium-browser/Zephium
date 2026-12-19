@@ -5,35 +5,16 @@
 // `node scripts/render-installer-art.mjs` after changing the sky or the
 // wordmark (needs ffmpeg and sips).
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { webkit } from "playwright";
+import { WORDMARK } from "../src/shared/lib/wordmark.ts";
+import { placeSky } from "../src/shared/sky/place.ts";
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const out = (name) => at(`../../desktop/installer/${name}`);
-
-const source = readFileSync(at("../src/shared/lib/wordmark.ts"), "utf8");
-const number = (key) => Number(new RegExp(`${key}: ([\\d.]+)`).exec(source)[1]);
-const WORDMARK = {
-  x: number("x"),
-  y: number("y"),
-  width: number("width"),
-  height: number("height"),
-  scaleX: number("scaleX"),
-  scaleY: number("scaleY"),
-  d: /d: "([^"]+)"/.exec(source)[1],
-};
-
-/** The baked sky's size and horizon, as `shared/sky/place.ts` has them. */
-const PICTURE = { width: 3344, height: 1882, horizon: 0.69 };
-function placeSky(width, horizon) {
-  const scale = Math.max(width / PICTURE.width, horizon / (PICTURE.horizon * PICTURE.height));
-  const w = PICTURE.width * scale;
-  const h = PICTURE.height * scale;
-  return { x: (width - w) / 2, y: horizon - PICTURE.horizon * h, w, h };
-}
 
 const sky = pathToFileURL(at("../src/shared/sky/assets/sky-day.avif")).href;
 
