@@ -3,6 +3,7 @@
 use super::*;
 mod a11y;
 mod look;
+mod searches;
 mod work;
 use anyhow::{ensure, Context as _, Result};
 use ask::{Access, Answer, Question};
@@ -777,6 +778,12 @@ pub async fn run<H: Capture>(
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
     check.picture("01-start", None).await?;
+    // Only these searches, read from the service the window is set to.
+    if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
+        check.searches(&asked).await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     // Only the real questions, for work on the agent itself.
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
         && std::env::var_os("ZEPHIUM_CHECK_LIVE_ONLY").is_some()

@@ -17,11 +17,12 @@ use zephium_host::product::{
 use zephium_shell::ask::{Access, Question};
 use zephium_shell::model::Product;
 use zephium_shell::pages::{PageEvent, StandIn};
-use zephium_shell::search::{About, Face, Found, Mode, Picture, Search};
+use zephium_shell::search::{Mode, Picture, Search};
 use zephium_shell::{answer, flow, places};
 use zephium_shell::{Chrome, Command, Shell};
 use zephium_ui::Appearance;
 
+mod searches;
 mod sites;
 
 thread_local! {
@@ -41,14 +42,14 @@ enum Shot {
     Opening(u8),
     Return(u8),
     Count(usize),
-    Search(Mode, u8),
-    /// The Everything map with this many results, with or without a subject.
-    Map(usize, bool),
+    Search(Mode),
+    /// Many searches in one workspace.
+    Trail,
+    Offline,
+    Nothing,
     Modes,
     Ask(u8),
     Windows,
-    /// A search beside the cards, with a result kept as a card.
-    Pulled,
     /// The first card arriving on an empty canvas, at a few moments.
     First(u8),
     /// A page with no picture yet.
@@ -92,10 +93,10 @@ impl Shot {
             Shot::Opening(i) => format!("opening-{i}"),
             Shot::Return(i) => format!("return-{i}"),
             Shot::Count(n) => format!("count-{n:02}"),
-            Shot::Search(m, 9) => format!("search-{}", m.name().to_lowercase()),
-            Shot::Search(_, k) => format!("search-arriving-{k}"),
-            Shot::Map(n, true) => format!("map-{n:02}"),
-            Shot::Map(n, false) => format!("map-{n:02}-no-subject"),
+            Shot::Search(m) => format!("search-{}", m.name().to_lowercase()),
+            Shot::Trail => "trail".into(),
+            Shot::Offline => "offline".into(),
+            Shot::Nothing => "nothing".into(),
             Shot::Modes => "field-modes".into(),
             Shot::Ask(k) => format!(
                 "ask-{}",
@@ -111,7 +112,6 @@ impl Shot {
                 ][k as usize]
             ),
             Shot::Windows => "windows".into(),
-            Shot::Pulled => "search-pulled".into(),
             Shot::First(i) => format!("first-card-{i}"),
             Shot::Loading => "loading".into(),
             Shot::StartBare => "start-bare".into(),
@@ -166,20 +166,16 @@ const ALL: &[Shot] = &[
     Shot::Count(8),
     Shot::Count(20),
     Shot::Count(60),
-    Shot::Search(Mode::Shopping, 9),
-    Shot::Search(Mode::Companies, 9),
-    Shot::Search(Mode::People, 9),
-    Shot::Search(Mode::Finance, 9),
-    Shot::Search(Mode::Research, 9),
-    Shot::Search(Mode::Pictures, 9),
-    Shot::Map(4, true),
-    Shot::Map(12, true),
-    Shot::Map(20, true),
-    Shot::Map(30, true),
-    Shot::Map(12, false),
-    Shot::Search(Mode::Everything, 1),
-    Shot::Search(Mode::Everything, 2),
-    Shot::Search(Mode::Everything, 3),
+    Shot::Search(Mode::Shopping),
+    Shot::Search(Mode::Companies),
+    Shot::Search(Mode::People),
+    Shot::Search(Mode::Finance),
+    Shot::Search(Mode::Research),
+    Shot::Search(Mode::Pictures),
+    Shot::Search(Mode::Everything),
+    Shot::Trail,
+    Shot::Offline,
+    Shot::Nothing,
     Shot::Modes,
     Shot::Ask(0),
     Shot::Ask(1),
@@ -190,7 +186,6 @@ const ALL: &[Shot] = &[
     Shot::Ask(6),
     Shot::Ask(7),
     Shot::Windows,
-    Shot::Pulled,
     Shot::First(1),
     Shot::First(2),
     Shot::First(3),
@@ -287,7 +282,7 @@ fn main() -> anyhow::Result<()> {
             let profile = runtime.block_on(zephium_host::cards::Profile::prepare(directory))?;
             let result = match runtime.block_on(prepare(&profile, shot)) {
                 Ok((product, writer, sample)) => {
-                    let result = render(&dir, shot, appearance, product, sample, profile.product());
+                    let result = render(&dir, shot, appearance, product, sample);
                     let saved = runtime.block_on(writer.finish());
                     result.and_then(|()| {
                         anyhow::ensure!(saved, "could not finish saves");
@@ -598,9 +593,7 @@ fn render(
     appearance: Appearance,
     product: Product,
     sample: Sample,
-    service: ProductService,
 ) -> anyhow::Result<()> {
-    let (scope, revision) = product.scope();
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_text_system(),
         Arc::new(zephium_ui::Assets),
@@ -760,43 +753,72 @@ fn render(
             let at = [0., 0.3, 0.8, 1.5, 4.5][i as usize];
             wait(&cx, Duration::from_secs_f32(at));
         }
-        Shot::Search(..) | Shot::Map(..) => {
-            let (mode, stage) = match shot {
-                Shot::Search(m, k) => (m, k),
-                _ => (Mode::Everything, 9),
+        Shot::Search(_) | Shot::Trail | Shot::Offline | Shot::Nothing => {
+            let searches = match shot {
+                Shot::Search(mode) => searches::one(mode)?,
+                Shot::Trail => searches::many()?,
+                Shot::Nothing => searches::nothing()?,
+                _ => searches::failed(),
             };
-            let (mut search, found) = results(mode);
-            let keep = match (shot, stage) {
-                (Shot::Map(n, _), _) => n,
-                (_, 1) => 0,
-                (_, 2) => 6,
-                (_, 3) => 14,
-                _ => found.len(),
-            };
-            if let Shot::Map(_, false) = shot {
-                search.about = None;
-                search.query = s("what should I read to understand text rendering");
-            }
-            act(&mut cx, &|s, _, cx| {
-                s.begin_search(search.clone(), cx);
-                s.set_travel(Duration::ZERO, cx);
-            })?;
-            for _ in 0..4 {
-                wait(&cx, Duration::from_millis(120));
-                draw(&mut cx)?;
-            }
             let layer = cx.update_window(any, |_, _, cx| shell.read(cx).search())?;
-            cx.update(|cx| {
-                layer.update(cx, |l, cx| {
-                    l.add(found[..keep].iter().cloned(), cx);
-                    if stage == 9 {
-                        l.done(cx);
+            let reads = std::env::var_os("SHOTS_READ").is_some();
+            for search in searches {
+                let asked = Search {
+                    query: search.words.clone().into(),
+                    mode: search.mode,
+                };
+                act(&mut cx, &|s, _, cx| {
+                    s.set_travel(Duration::ZERO, cx);
+                    s.begin_search(asked.clone(), cx);
+                })?;
+                cx.update(|cx| {
+                    layer.update(cx, |l, cx| {
+                        l.set_reader(searches::reader());
+                        let failed = match search.found {
+                            Ok(found) => {
+                                l.fill(None, found, cx);
+                                None
+                            }
+                            Err(error) => Some(error),
+                        };
+                        l.finish(failed, cx);
+                    })
+                });
+                // Pages and pictures come over the network.
+                let mut still = 0;
+                for _ in 0..if reads { 150 } else { 4 } {
+                    wait(&cx, Duration::from_millis(100));
+                    draw(&mut cx)?;
+                    let reading = cx.update(|cx| layer.read(cx).reading());
+                    still = if reading { 0 } else { still + 1 };
+                    if still == 4 {
+                        break;
                     }
-                })
-            });
-            for _ in 0..4 {
-                wait(&cx, Duration::from_millis(120));
-                draw(&mut cx)?;
+                }
+            }
+            for key in searches::keys() {
+                let map = layer.clone();
+                let enters = key == "f6";
+                let stroke = Keystroke::parse(key.leak()).ok();
+                cx.update_window(any, move |_, window, cx| {
+                    if enters {
+                        let focus = map.read(cx).focus();
+                        focus.focus(window, cx);
+                    } else if let Some(stroke) = stroke {
+                        window.dispatch_keystroke(stroke, cx);
+                    }
+                })?;
+                for _ in 0..5 {
+                    wait(&cx, Duration::from_millis(80));
+                    draw(&mut cx)?;
+                }
+                if std::env::var_os("SHOTS_FOCUS").is_some() {
+                    let held = cx.update_window(any, |_, window, cx| {
+                        let map = layer.read(cx).focus();
+                        (map.is_focused(window), window.focused(cx).is_some())
+                    })?;
+                    println!("map has focus, anything has focus: {held:?}");
+                }
             }
         }
         Shot::Modes => act(&mut cx, &|s, w, cx| {
@@ -855,68 +877,6 @@ fn render(
                         );
                     }
                 })?;
-            }
-        }
-        Shot::Pulled => {
-            let (search, found) = results(Mode::Everything);
-            act(&mut cx, &|s, _, cx| {
-                s.set_travel(Duration::ZERO, cx);
-                s.begin_search(search.clone(), cx);
-            })?;
-            draw(&mut cx)?;
-            let layer = cx.update_window(any, |_, _, cx| shell.read(cx).search())?;
-            let (area, slot) = cx.update(|cx| {
-                layer.update(cx, |l, cx| {
-                    l.add(found[..12].iter().cloned(), cx);
-                    l.done(cx);
-                    (l.bounds(), l.slot_of(8))
-                })
-            });
-            let (Some(area), Some(slot)) = (area, slot) else {
-                anyhow::bail!("missing search layout");
-            };
-            // The illustrated results have no live search session. Store the
-            // page at its result slot before drawing the connection.
-            let Face::Web { title, .. } = &found[7].face else {
-                anyhow::bail!("missing sample result");
-            };
-            let page = Open::Page {
-                url: found[7].url.clone(),
-                title: title.to_string(),
-            };
-            let rect = Rect::new(slot.origin.x, area.origin.y - 490., 480., 394.);
-            let bounds = zephium_host::product::Bounds {
-                x: rect.origin.x.round() as i32,
-                y: rect.origin.y.round() as i32,
-                width: 480,
-                height: 394,
-            };
-            let before = cx.update(|cx| shell.read(cx).free_spot());
-            let mut seed = Seed {
-                service,
-                scope,
-                revision,
-                sample: Sample::default(),
-            };
-            tokio::runtime::Handle::current().block_on(seed.edit(CanvasEdit::Intent(
-                Intent::Open {
-                    content: Open::Batch(vec![(page, Some(bounds))]),
-                    origin: Origin::Field,
-                },
-            )))?;
-            let start = std::time::Instant::now();
-            while cx.update(|cx| shell.read(cx).free_spot()) == before {
-                anyhow::ensure!(
-                    start.elapsed() < Duration::from_secs(10),
-                    "sample page did not appear"
-                );
-                draw(&mut cx)?;
-            }
-            cx.update(|cx| layer.update(cx, |l, cx| l.set_pulled([(8, rect)].into(), cx)));
-            act(&mut cx, &|s, _, cx| s.look_near(join(area, rect), 0.85, cx))?;
-            for _ in 0..6 {
-                wait(&cx, Duration::from_millis(100));
-                draw(&mut cx)?;
             }
         }
         Shot::First(i) => {
@@ -1572,141 +1532,8 @@ fn icon(site: Site) -> Option<Arc<RenderImage>> {
     Some(Arc::new(zephium_shell::media::render(site_icon(site))))
 }
 
-fn found(id: u64, site: &str, ic: Site, face: Face) -> Found {
-    Found::new(
-        id,
-        format!("https://{site}/r/{id}"),
-        site.to_owned(),
-        icon(ic),
-        face,
-    )
-}
-
 fn s(x: &str) -> SharedString {
     x.to_owned().into()
-}
-
-fn fig(a: &str, b: &str) -> (SharedString, SharedString) {
-    (s(a), s(b))
-}
-
-fn series(seed: u32, n: usize, trend: f32) -> Vec<f32> {
-    (0..n)
-        .map(|i| {
-            let t = i as f32;
-            100. + trend * t + 6. * (t * 0.37 + seed as f32).sin() + 3. * (t * 1.3).cos()
-        })
-        .collect()
-}
-
-/// Thirty results for the Everything map, in the order they might arrive.
-fn everything() -> Vec<Found> {
-    use zephium_shell::search::Topic;
-    let web = |id: u64, site: &str, ic: Site, t: &str, x: &str| {
-        found(
-            id,
-            site,
-            ic,
-            Face::Web {
-                title: s(t),
-                text: s(x),
-            },
-        )
-    };
-    let person = |id: u64, n: &str, r: &str, pl: &str, seed: u32| {
-        found(
-            id,
-            "people.example",
-            Site::Docs,
-            Face::Person {
-                name: s(n),
-                role: s(r),
-                place: s(pl),
-                picture: Some(portrait(seed)),
-            },
-        )
-    };
-    let video = |id: u64, t: &str, ch: &str, len: &str, seed: u32| {
-        found(
-            id,
-            "video.example",
-            Site::Video,
-            Face::Video {
-                title: s(t),
-                channel: s(ch),
-                length: s(len),
-                picture: thumb(seed),
-            },
-        )
-    };
-    let picture = |id: u64, w: u32, h: u32, seed: u32| {
-        found(
-            id,
-            "pictures.example",
-            Site::Wiki,
-            Face::Image {
-                title: s("Glyphs in a texture atlas"),
-                picture: scene(w, h, seed),
-            },
-        )
-    };
-    let talk = |id: u64, t: &str, r: u32, q: &str| {
-        found(
-            id,
-            "forum.example",
-            Site::Mail,
-            Face::Discussion {
-                title: s(t),
-                replies: Some(r),
-                quote: s(q),
-            },
-        )
-    };
-    let side = |id: u64, site: &str, stance: &str, t: &str, x: &str| {
-        found(
-            id,
-            site,
-            Site::Docs,
-            Face::Web {
-                title: s(t),
-                text: s(x),
-            },
-        )
-        .topic(Topic::Disagree)
-        .stance(stance.to_owned())
-    };
-    vec![
-        web(1, "docs.example", Site::Docs, "Rendering text on the GPU: atlases, shaping and subpixel positioning", "How glyphs travel from the shaper into a texture atlas, and why subpixel offsets need their own cache keys.").weight(0.95).picture(scene(780, 330, 5)),
-        person(2, "Lena Fischer", "Staff engineer, text systems. Wrote the atlas cache most editors copy.", "Berlin", 4).weight(0.9).related([1]),
-        video(3, "How GPU text rendering works", "Frame Budget", "18:42", 0),
-        picture(4, 400, 300, 7),
-        web(5, "wiki.example", Site::Wiki, "Font rasterization", "Rasterization turns outline fonts into pixels. Hinting, antialiasing and gamma decide how text looks at small sizes."),
-        side(6, "blog.example", "Bitmap atlases are enough", "Fixed sizes, sharp glyphs", "At the sizes people read, a plain bitmap atlas looks better and costs less than any distance field.").related([7]),
-        side(7, "papers.example", "Distance fields win", "One atlas for every zoom", "A single distance-field atlas stays sharp when zoomed and saves memory once text is scaled often."),
-        web(8, "code.example", Site::Code, "A GPU text renderer in 600 lines", "A small, readable renderer that batches glyph quads and keeps one atlas per font size.").related([1]),
-        talk(9, "Why does my text look blurry on Windows but not macOS?", 84, "It's gamma. The system assumes a different curve than the one your shader uses."),
-        picture(10, 300, 420, 11),
-        person(11, "Kenji Mori", "Rendering engineer, Native Labs", "Tokyo", 1),
-        video(12, "Glyph atlases, explained", "Pixel Notes", "9:07", 1),
-        web(13, "blog.example", Site::Docs, "What I learned shipping a GPU-drawn editor", "Three years of frame budgets, dropped frames and the one cache that fixed most of them.").weight(0.75),
-        picture(14, 420, 280, 3),
-        person(15, "Mei Chen", "Researcher, font hinting", "Taipei", 6),
-        talk(16, "SDF vs. bitmap atlases for a code editor", 41, "Bitmaps at fixed sizes win for body text; SDF only pays off when you zoom."),
-        web(17, "docs.example", Site::Docs, "Signed distance fields for crisp text at any scale", "SDF glyphs stay sharp when zoomed, at the cost of fine detail at body sizes."),
-        picture(18, 360, 360, 9),
-        web(19, "wiki.example", Site::Wiki, "Subpixel rendering", "Treating the red, green and blue stripes of a pixel as separate light sources to triple horizontal resolution."),
-        video(20, "Shaping text with HarfBuzz", "Typecraft", "24:10", 2),
-        person(21, "Tomás Rivera", "Professor of graphics", "Barcelona", 2),
-        picture(22, 300, 450, 13),
-        web(23, "docs.example", Site::Docs, "Gamma and text contrast", "Why light text on dark needs a different blend than dark text on light."),
-        side(24, "blog.example", "Subpixel is over", "High-density screens made it pointless", "On a high-density display, grey antialiasing is indistinguishable and avoids colour fringes.").related([25]),
-        side(25, "forum.example", "Subpixel still matters", "Most screens are not high-density", "Half of desktop displays are still standard density, where grey text looks visibly softer."),
-        picture(26, 480, 270, 5),
-        talk(27, "Reading list for font rendering", 23, "Start with the 2007 distance-field paper, then curve rendering, then exact coverage."),
-        web(28, "wiki.example", Site::Wiki, "Font hinting", "Instructions inside a font that nudge outlines onto the pixel grid at small sizes."),
-        person(29, "Omar Haddad", "Founder, Glyphworks", "Amman", 3),
-        picture(30, 320, 400, 15),
-    ]
 }
 
 fn workflows() -> Vec<flow::WorkflowItem> {
@@ -1825,295 +1652,6 @@ fn pieces() -> Vec<flow::PieceView> {
         why: flow::Why::PageChanged,
     };
     vec![price, mail, news, rates, photo, stale]
-}
-
-fn results(mode: Mode) -> (Search, Vec<Found>) {
-    let mut out = Vec::new();
-    let mut id = 0;
-    let mut push = |site: &str, ic: Site, face: Face| {
-        id += 1;
-        out.push(found(id, site, ic, face));
-    };
-    let (query, about) = match mode {
-        Mode::Everything => {
-            out = everything();
-            ("gpu text rendering", Some(About {
-                name: s("GPU text rendering"),
-                kind: s("Technique"),
-                text: s("Drawing text by uploading rasterized glyphs to a texture atlas and placing them as quads, so a whole screen of text costs a few draw calls."),
-                picture: Some(scene(920, 340, 2)),
-                figures: vec![fig("Typical atlas", "2048²"), fig("Draw calls", "1–4"), fig("Since", "1990s")],
-            }))
-        }
-        Mode::Shopping => {
-            let items = [
-                (
-                    "Breville Bambino Plus espresso machine",
-                    "$299",
-                    Some("$349"),
-                    (4.7, 2140),
-                ),
-                (
-                    "De'Longhi Stilosa manual espresso maker",
-                    "$119",
-                    None,
-                    (4.2, 9800),
-                ),
-                ("Gaggia Classic Evo Pro", "$449", None, (4.6, 1320)),
-                ("Flair 58 manual lever espresso", "$545", None, (4.8, 410)),
-                (
-                    "Casabrews 3700 Essential",
-                    "$139",
-                    Some("$179"),
-                    (4.3, 5200),
-                ),
-                ("Ninja Luxe Café 3-in-1", "$499", None, (4.4, 860)),
-                (
-                    "Breville Barista Express",
-                    "$599",
-                    Some("$699"),
-                    (4.6, 18400),
-                ),
-                ("Rancilio Silvia M", "$990", None, (4.7, 620)),
-                ("Wacaco Picopresso", "$129", None, (4.5, 2900)),
-                ("Lelit Bianca V3", "$3,199", None, (4.9, 140)),
-                ("Philips 3200 LatteGo", "$649", Some("$799"), (4.4, 7300)),
-            ];
-            for (i, (t, p, was, (r, n))) in items.into_iter().enumerate() {
-                let offers = if i == 0 {
-                    vec![
-                        fig("shop.example", "$299"),
-                        fig("kitchen.example", "$309"),
-                        fig("market.example", "$319"),
-                    ]
-                } else {
-                    Vec::new()
-                };
-                push(
-                    "shop.example",
-                    Site::Shop,
-                    Face::Product {
-                        title: s(t),
-                        price: s(p),
-                        was: was.map(s),
-                        rating: Some((r, n)),
-                        picture: product(i as u32),
-                        offers,
-                    },
-                );
-            }
-            ("espresso machine under 300", None)
-        }
-        Mode::Companies => {
-            push("finance.example", Site::Docs, Face::Company { name: s("Figma"), line: s("Collaborative interface design, from first sketch to shipped product. Based in San Francisco."), ticker: Some(s("FIG · NYSE")), figures: vec![fig("Revenue", "$749 M"), fig("Employees", "1,700"), fig("Founded", "2012"), fig("Market cap", "$18.2 B")], series: series(3, 48, 0.6) });
-            for (n, l, f1, f2) in [
-                (
-                    "Adobe",
-                    "Creative software and document cloud.",
-                    "$21.5 B",
-                    "29,900",
-                ),
-                (
-                    "Canva",
-                    "Design for everyone, in the browser.",
-                    "$2.3 B",
-                    "4,500",
-                ),
-                (
-                    "Framer",
-                    "Sites designed and published in one place.",
-                    "$50 M",
-                    "180",
-                ),
-                ("Penpot", "Open-source design and prototyping.", "—", "90"),
-                ("Sketch", "Design toolkit for the Mac.", "$40 M", "120"),
-                ("Miro", "Online whiteboard for teams.", "$500 M", "1,800"),
-            ] {
-                push(
-                    "finance.example",
-                    Site::Docs,
-                    Face::Company {
-                        name: s(n),
-                        line: s(l),
-                        ticker: None,
-                        figures: vec![fig("Revenue", f1), fig("Employees", f2)],
-                        series: Vec::new(),
-                    },
-                );
-            }
-            ("figma", None)
-        }
-        Mode::People => {
-            for (i, (n, r, p)) in [
-                ("Ana Lima", "Typeface designer at Fontwerk", "Lisbon"),
-                ("Kenji Mori", "Rendering engineer, Native Labs", "Tokyo"),
-                ("Sara Okafor", "Head of design, Northwind", "Lagos"),
-                ("Tomás Rivera", "Professor of graphics, UPC", "Barcelona"),
-                ("Lena Fischer", "Staff engineer, text systems", "Berlin"),
-                ("Omar Haddad", "Founder, Glyphworks", "Amman"),
-                ("Mei Chen", "Researcher, font hinting", "Taipei"),
-                ("Jonas Berg", "Writer on type and interfaces", "Oslo"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                push(
-                    "people.example",
-                    Site::Docs,
-                    Face::Person {
-                        name: s(n),
-                        role: s(r),
-                        place: s(p),
-                        picture: (i % 4 != 3).then(|| portrait(i as u32)),
-                    },
-                );
-            }
-            ("type designers in europe", None)
-        }
-        Mode::Finance => {
-            push(
-                "finance.example",
-                Site::Docs,
-                Face::Quote {
-                    name: s("Apple Inc."),
-                    ticker: s("AAPL"),
-                    price: s("$227.48"),
-                    change: Some(1.84),
-                    series: series(1, 90, 0.35),
-                    figures: vec![
-                        fig("Open", "$223.40"),
-                        fig("Day range", "222.9–228.1"),
-                        fig("Market cap", "$3.45 T"),
-                        fig("P/E", "34.6"),
-                    ],
-                },
-            );
-            for (t, a) in [
-                (
-                    "Apple's services revenue reaches a record in the quarter",
-                    "2 h",
-                ),
-                (
-                    "Analysts lift targets ahead of the spring product event",
-                    "5 h",
-                ),
-                ("Supplier outlook points to steady iPhone demand", "1 d"),
-            ] {
-                push(
-                    "news.example",
-                    Site::Wiki,
-                    Face::News {
-                        title: s(t),
-                        age: s(a),
-                        picture: Some(thumb(t.len() as u32)),
-                    },
-                );
-            }
-            for (i, (t, n, p, c)) in [
-                ("MSFT", "Microsoft", "$441.06", 0.62),
-                ("GOOGL", "Alphabet", "$178.12", -0.91),
-                ("AMZN", "Amazon", "$201.37", 1.12),
-                ("META", "Meta", "$588.40", -0.24),
-                ("NVDA", "Nvidia", "$131.60", 2.71),
-                ("TSLA", "Tesla", "$248.50", -1.93),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                push(
-                    "finance.example",
-                    Site::Docs,
-                    Face::Quote {
-                        name: s(n),
-                        ticker: s(t),
-                        price: s(p),
-                        change: Some(c),
-                        series: series(i as u32 + 4, 40, c * 0.2),
-                        figures: Vec::new(),
-                    },
-                );
-            }
-            ("aapl stock", None)
-        }
-        Mode::Research => {
-            for (t, a, v, c, x) in [
-                ("Real-time GPU text rendering with multi-channel signed distance fields", "V. Chlumský, J. Sloup, I. Šimeček", "Computer Graphics Forum · 2018", 212, "Extends single-channel SDFs to keep sharp corners, so glyphs stay crisp under magnification."),
-                ("Improved alpha-tested magnification for vector textures", "C. Green", "SIGGRAPH Courses · 2007", 1480, "The original distance-field approach to rendering decals and glyphs from small textures."),
-                ("Resolution independent curve rendering using programmable graphics hardware", "C. Loop, J. Blinn", "ACM Transactions on Graphics · 2005", 690, "Rendering quadratic and cubic curves directly in the fragment shader, with no tessellation."),
-                ("GPU-centered font rendering directly from glyph outlines", "E. Lengyel", "Journal of Computer Graphics Techniques · 2017", 74, "The Slug algorithm: exact coverage computed per pixel from outline bands."),
-                ("A survey of digital typography rendering", "R. Patel, L. Moreau", "Computer Graphics Survey · 2022", 38, "Rasterization, hinting and shaping compared across platforms and decades."),
-            ] {
-                push("papers.example", Site::Docs, Face::Paper { title: s(t), authors: s(a), venue: s(v), cited: Some(c), text: s(x) });
-            }
-            for (t, r, q) in [
-                (
-                    "Is MSDF worth it for UI text?",
-                    56,
-                    "Only if you zoom. At fixed sizes a bitmap atlas looks better and costs less.",
-                ),
-                (
-                    "Reading list for font rendering",
-                    23,
-                    "Start with Green 2007, then Loop–Blinn, then Slug.",
-                ),
-            ] {
-                push(
-                    "forum.example",
-                    Site::Mail,
-                    Face::Discussion {
-                        title: s(t),
-                        replies: Some(r),
-                        quote: s(q),
-                    },
-                );
-            }
-            ("signed distance field text rendering", Some(About {
-                name: s("Signed distance fields"),
-                kind: s("Rendering method"),
-                text: s("Each texel stores the distance to the nearest edge of a shape, so the edge can be reconstructed sharply at any scale."),
-                picture: None,
-                figures: vec![fig("Papers", "1,200+"), fig("First", "2007")],
-            }))
-        }
-        Mode::Pictures => {
-            let shapes = [
-                (400, 300),
-                (300, 420),
-                (420, 280),
-                (360, 360),
-                (300, 450),
-                (480, 270),
-                (320, 400),
-                (400, 300),
-                (280, 420),
-                (420, 300),
-                (360, 480),
-                (450, 300),
-                (300, 300),
-                (400, 260),
-                (300, 400),
-            ];
-            for (i, (w, h)) in shapes.into_iter().enumerate() {
-                push(
-                    ["photos.example", "pictures.example", "travel.example"][i % 3],
-                    Site::Wiki,
-                    Face::Image {
-                        title: s("Mountain light over the valley"),
-                        picture: scene(w, h, i as u32),
-                    },
-                );
-            }
-            ("alpine lakes at dawn", None)
-        }
-    };
-    (
-        Search {
-            query: s(query),
-            mode,
-            about,
-        },
-        out,
-    )
 }
 
 fn join(a: Rect, b: Rect) -> Rect {

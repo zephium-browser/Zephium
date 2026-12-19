@@ -2,6 +2,7 @@
 //! World geometry, in logical pixels at unit zoom. IDs preserve all 128 bits of the stored identity.
 
 mod layout;
+pub mod search;
 mod spatial;
 pub use layout::*;
 pub use spatial::*;
@@ -96,7 +97,7 @@ impl Rect {
             && end.x <= 8e6
             && end.y <= 8e6
     }
-    fn union(self, b: Self) -> Self {
+    pub fn union(self, b: Self) -> Self {
         let origin = Point::new(self.origin.x.min(b.origin.x), self.origin.y.min(b.origin.y));
         let end = Point::new(self.end().x.max(b.end().x), self.end().y.max(b.end().y));
         Self {

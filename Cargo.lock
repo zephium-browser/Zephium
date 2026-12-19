@@ -10427,7 +10427,6 @@ dependencies = [
 name = "zephium-search"
 version = "0.1.0"
 dependencies = [
- "image",
  "reqwest",
  "serde",
  "serde_json",

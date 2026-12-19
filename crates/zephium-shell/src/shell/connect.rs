@@ -8,9 +8,8 @@ use zephium_host::cards::outside;
 use zephium_host::product as p;
 
 mod agent;
-mod maps;
+pub(super) mod maps;
 mod place;
-pub(super) mod projection;
 mod workflows;
 
 #[derive(Default)]

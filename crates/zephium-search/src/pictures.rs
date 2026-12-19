@@ -7,8 +7,8 @@ use zephium_core::{
 use zephium_map_driver::{media, PublicIo};
 use zephium_public_fetch::PublicReader;
 
-/// One bounded read session per search. The returned bytes are the input to
-/// the canvas's two decode workers and resolution-aware texture cache.
+/// One bounded read session per search, for pictures and for what a result's
+/// page says about itself. No account and no cookies go with it.
 pub struct Pictures {
     io: PublicIo,
     robots: media::RobotsBook,
@@ -45,6 +45,15 @@ impl Pictures {
             io: PublicIo::new(reader).only(media::admitted),
             robots: Default::default(),
         }
+    }
+
+    /// What the page at `url` says about itself.
+    pub async fn detail(&self, url: &url::Url) -> Result<crate::Detail> {
+        media::read_destination(&self.io, &self.robots, url, crate::detail::LIMITS, |doc| {
+            Ok(crate::detail::detail(doc))
+        })
+        .await
+        .map_err(|_| Error::Unavailable)
     }
 
     pub async fn fetch(&self, picture: &Picture) -> Result<Fetched> {

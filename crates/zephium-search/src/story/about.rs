@@ -1,0 +1,525 @@
+//! The subject: which result is the thing itself, and what is worth saying
+//! about it.
+
+use super::sort::{is_listing, is_shop, same, Sorted};
+use super::words::{self, describes, head, host, joined, label, names};
+use super::About;
+use crate::{Detail, Hit, Item, Kind, Mode, Money, Picture, Value};
+use url::Url;
+
+/// What people want to know first, for whatever kind of thing has it. Earlier
+/// is more wanted.
+const WANTED: [(&str, &str); 43] = [
+    ("born", "Born"),
+    ("died", "Died"),
+    ("occupation", "Known as"),
+    ("occupations", "Known as"),
+    ("known for", "Known for"),
+    ("country", "Country"),
+    ("population", "Population"),
+    ("population metro", "With suburbs"),
+    ("founded", "Founded"),
+    ("settlement", "Settled"),
+    ("industry", "Field"),
+    ("headquarters", "Home"),
+    ("number of employees", "People"),
+    ("revenue", "Revenue"),
+    ("traded as", "Traded as"),
+    ("developer", "Made by"),
+    ("developers", "Made by"),
+    ("original author", "Made by"),
+    ("manufacturer", "Made by"),
+    ("initial release", "First released"),
+    ("release", "First released"),
+    ("release date", "Released"),
+    ("stable release", "Latest"),
+    ("operating system", "Runs on"),
+    ("platform", "Runs on"),
+    ("written in", "Written in"),
+    ("license", "Licence"),
+    ("directed by", "Directed by"),
+    ("starring", "With"),
+    ("running time", "Length"),
+    ("genre", "Genre"),
+    ("author", "By"),
+    ("language", "Language"),
+    ("languages", "Language"),
+    ("capital", "Capital"),
+    ("currency", "Currency"),
+    ("area", "Area"),
+    ("elevation", "Height"),
+    ("mayor", "Mayor"),
+    ("time zone", "Time"),
+    ("type", "Kind"),
+    ("products", "Makes"),
+    ("key people", "Led by"),
+];
+
+const MAX_FACTS: usize = 5;
+
+/// A value as short as it can be said.
+fn plain(value: &str) -> String {
+    let value = value
+        .replace("US$ ", "$")
+        .replace("US$", "$")
+        .replace("km2", "km²")
+        .replace("m2", "m²");
+    let mut value = value.trim();
+    // "v1.104 / 16 December 2025" and "San Francisco, California, U.S."
+    if let Some((first, _)) = value.split_once(" / ") {
+        value = first;
+    }
+    if let Some((first, _)) = value.split_once(" (")
+        && first.len() >= 2
+    {
+        value = first;
+    }
+    let commas: Vec<&str> = value.split(", ").collect();
+    if commas.len() > 3 {
+        return commas[..3].join(", ");
+    }
+    words::shorten(value, 44)
+}
+
+fn facts(table: &[(String, String)], name: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(usize, String, String)> = Vec::new();
+    for (raw, value) in table {
+        let raw = raw.trim_start_matches(['•', ' ']).to_lowercase();
+        let Some(at) = WANTED.iter().position(|(n, _)| *n == raw) else {
+            continue;
+        };
+        let label = WANTED[at].1;
+        let value = plain(value);
+        if value.is_empty()
+            || joined(&value) == joined(name)
+            || found.iter().any(|(_, l, _)| l == label)
+        {
+            continue;
+        }
+        found.push((at, label.to_owned(), value));
+    }
+    found.sort_by_key(|(at, ..)| *at);
+    found.truncate(MAX_FACTS);
+    found.into_iter().map(|(_, l, v)| (l, v)).collect()
+}
+
+/// "338.00 USD" as it is written on a price tag.
+pub fn price(money: &Money) -> String {
+    let (whole, part) = money.amount.split_once('.').unwrap_or((&money.amount, ""));
+    let mut grouped = String::new();
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) && c.is_ascii_digit() {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    let part = match part.trim_end_matches('0') {
+        "" => String::new(),
+        one if one.len() == 1 => format!(".{one}0"),
+        more => format!(".{}", &more[..2.min(more.len())]),
+    };
+    let sign = match money.currency.as_str() {
+        "USD" => "$",
+        "EUR" => "€",
+        "GBP" => "£",
+        "JPY" => "¥",
+        "INR" => "₹",
+        "UAH" => "₴",
+        other => return format!("{grouped}{part} {other}"),
+    };
+    format!("{sign}{grouped}{part}")
+}
+
+fn reference(url: &Url) -> bool {
+    host(url).ends_with(".wikipedia.org")
+}
+
+/// How surely this page is the thing that was searched for.
+fn score(sorted: &Sorted, hit: &Hit, rank: usize) -> i32 {
+    let item = &hit.first.item;
+    let whole: String = sorted.query.concat();
+    let site = joined(label(&item.url));
+    let title = words::title(&item.title, &item.url, None);
+    let named = joined(head(&title)) == whole;
+    let root = item.url.path().trim_matches('/').is_empty();
+    let mut score = 0;
+    if site == whole {
+        score += if root { 120 } else { 70 };
+    } else if sorted.query.len() > 1
+        && sorted.query.contains(&site)
+        && names(&item.title, &sorted.query)
+    {
+        score += 60;
+    }
+    if reference(&item.url) && named {
+        score += 60;
+    } else if named {
+        score += 30;
+    }
+    let last = item.url.path().trim_matches('/').rsplit('/').next();
+    if last.is_some_and(|l| joined(l) == whole) {
+        score += 12;
+    }
+    if is_listing(&item.url) {
+        score -= 50;
+    }
+    if is_shop(&item.url) {
+        score -= 20;
+    }
+    if sorted.official(hit) {
+        score += 15;
+    }
+    score - rank.min(10) as i32
+}
+
+const SURE: i32 = 25;
+
+fn from_item(sorted: &Sorted, item: &Item, about: &mut About) {
+    about.id = Some(item.id.clone());
+    about.url = Some(item.url.clone());
+    about.source = sorted.source(item);
+    about.icon = item.site.icon.clone();
+}
+
+pub(super) fn about(sorted: &mut Sorted) -> About {
+    let query = sorted.subject.request().query.trim().to_owned();
+    let mut about = About {
+        name: query.clone(),
+        waiting: sorted.looking(),
+        ..Default::default()
+    };
+    if let Some(entity) = sorted.subject.entity() {
+        entity_about(sorted, entity, &mut about);
+        return about;
+    }
+    // Until the pages are in, the pictures cannot say what this is about.
+    if sorted.looking() || sorted.pages.is_empty() {
+        return about;
+    }
+    let now = &*sorted;
+    let best = |only: fn(&Item) -> bool| {
+        now.pages
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, h)| only(&h.first.item))
+            .map(|(i, h)| (score(now, h, i), h))
+            .filter(|(score, _)| *score >= SURE)
+            .max_by_key(|(score, _)| *score)
+            .map(|(_, h)| h)
+    };
+    let own = best(|i| !reference(&i.url));
+    let told = best(|i| reference(&i.url));
+    // A maker's page among the pictures stands in for a product's own page.
+    let maker = (own.is_none() && sorted.is_product())
+        .then(|| {
+            sorted.images.iter().copied().find(|h| {
+                sorted.query.contains(&joined(label(&h.first.item.url)))
+                    && names(&h.first.item.title, &sorted.query)
+            })
+        })
+        .flatten();
+    let own = match (own, told) {
+        // "Lisbon" is the city, not a page that happens to be called so.
+        (Some(own), Some(_)) if joined(label(&own.first.item.url)) != sorted.query.concat() => None,
+        (own, _) => own.or(maker),
+    };
+    let Some(main) = own.or(told) else {
+        answer(sorted, &mut about);
+        return about;
+    };
+    let item = &main.first.item;
+    from_item(sorted, item, &mut about);
+    about.name = name(sorted, item, told.map(|h| &h.first.item), &query);
+
+    let detail = |hit: Option<&Hit>| hit.and_then(|h| sorted.details.get(&h.first.item.url));
+    let (own_detail, told_detail) = (detail(own), detail(told));
+    let unread =
+        |hit: Option<&Hit>| hit.is_some_and(|h| !sorted.details.answered(&h.first.item.url));
+    about.waiting = unread(own) || unread(told);
+    about.icon = about
+        .icon
+        .or_else(|| detail(Some(main)).and_then(|d| d.icon.clone()));
+
+    let said = |hit: Option<&Hit>| hit.and_then(|h| h.first.item.text.clone());
+    let lead = |d: Option<&Detail>| d.and_then(|d| d.lead.clone());
+    let text = |d: Option<&Detail>| d.and_then(|d| d.text.clone());
+    let told_text = [lead(told_detail), text(told_detail), said(told)];
+    let own_text = [text(own_detail), said(own), lead(own_detail)];
+    // The encyclopedia says what a thing is; its maker says why to want it.
+    let mut tells: Vec<String> = told_text.into_iter().flatten().collect();
+    tells.extend(own_text.into_iter().flatten());
+    about.text = tells
+        .iter()
+        .find(|t| describes(t, &about.name))
+        .or_else(|| tells.iter().find(|t| names(t, &sorted.query)))
+        .map(|t| words::brief(&words::unspoken(&capital(&started(t, &about.name))), 210))
+        .or_else(|| overheard(sorted));
+
+    if let Some(d) = told_detail {
+        about.facts = facts(&d.facts, &about.name);
+    }
+    if sorted.is_product() {
+        product(sorted, own_detail, &mut about);
+    }
+    about.parts = own_detail
+        .filter(|_| !is_shop(&item.url) && item.kind != Kind::Image)
+        .map(|d| d.parts.clone())
+        .unwrap_or_default();
+    let places = sorted.places(&about.name);
+    about.pictures = pictures(sorted, main, own_detail, told_detail);
+
+    for hit in [own, told].into_iter().flatten() {
+        sorted.taken.insert(hit.first.item.id.clone());
+    }
+    for (id, place) in places {
+        if !same(&place.url, about.url.as_ref().unwrap_or(&place.url)) {
+            sorted.taken.insert(id);
+            about.places.push(place);
+        }
+    }
+    about.places.truncate(4);
+    about
+}
+
+/// What others say of it, when its own page says nothing.
+fn overheard(sorted: &Sorted) -> Option<String> {
+    let last = sorted.query.last()?;
+    let whole = sorted.query.concat();
+    let pages = || {
+        sorted.pages.iter().filter_map(|h| {
+            let item = &h.first.item;
+            let detail = sorted.details.get(&item.url);
+            item.text
+                .as_deref()
+                .or(detail.and_then(|d| d.text.as_deref()))
+        })
+    };
+    let last = std::slice::from_ref(last);
+    // "GPUI, Zed's UI framework" says what it is, whatever else it is about.
+    if let Some(said) = pages().find_map(|t| words::introduced(t, &whole)) {
+        return Some(said);
+    }
+    // "GPUI Kit is…" speaks of something else.
+    pages()
+        .filter_map(|t| words::remark(t, last))
+        .find(|t| words::opens_with(t, &last[0]))
+}
+
+/// A snippet often starts after the name it speaks of: "is the capital of…".
+fn started(text: &str, name: &str) -> String {
+    if ["is ", "are ", "was "].iter().any(|v| text.starts_with(v)) {
+        format!("{name} {text}")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+/// How the thing writes its own name.
+fn name(sorted: &Sorted, item: &Item, told: Option<&Item>, query: &str) -> String {
+    let wanted: String = sorted.query.concat();
+    let titles = [Some(item), told];
+    for item in titles.into_iter().flatten() {
+        let title = words::title(&item.title, &item.url, None);
+        let front = head(&title);
+        if joined(front) == wanted {
+            return front.to_owned();
+        }
+        // The words as the title spells them: "Sony WH-1000XM6 Wireless…".
+        let mut seen = String::new();
+        for (at, word) in front.split_inclusive(' ').scan(0, |at, w| {
+            *at += w.len();
+            Some((*at, w))
+        }) {
+            seen.push_str(&joined(word));
+            if seen == wanted {
+                return front[..at].trim().to_owned();
+            }
+            if !wanted.starts_with(&seen) {
+                break;
+            }
+        }
+    }
+    query.to_owned()
+}
+
+fn pictures(
+    sorted: &Sorted,
+    main: &Hit,
+    own: Option<&Detail>,
+    told: Option<&Detail>,
+) -> Vec<Picture> {
+    let item = &main.first.item;
+    let mut out: Vec<Picture> = Vec::new();
+    let mut add = |picture: Option<Picture>| {
+        if let Some(picture) = picture
+            && !out.iter().any(|p| p.url == picture.url)
+        {
+            out.push(picture);
+        }
+    };
+    add(item.picture.clone());
+    let same_page: Vec<_> = sorted.pictures_of(&item.url).collect();
+    same_page.into_iter().map(Some).for_each(&mut add);
+    if !reference(&item.url) {
+        // A large picture of the maker's own, wherever on its site it stands.
+        for hit in &sorted.images {
+            if label(&hit.first.item.url) == label(&item.url) {
+                add(hit.first.item.picture.clone());
+            }
+        }
+    }
+    add(own.and_then(|d| d.picture.clone()));
+    add(told.and_then(|d| d.picture.clone()));
+    // Its place is wide, so a tall picture would lose what it shows.
+    let tall = |p: &Picture| p.width.zip(p.height).is_some_and(|(w, h)| h > w);
+    for only in [false, true] {
+        for hit in &sorted.images {
+            let picture = hit.first.item.picture.as_ref();
+            add(picture.filter(|p| tall(p) == only).cloned());
+        }
+    }
+    out
+}
+
+/// What matters about a thing that is for sale.
+fn product(sorted: &Sorted, own: Option<&Detail>, about: &mut About) {
+    let shops: Vec<&Hit> = sorted
+        .pages
+        .iter()
+        .copied()
+        .filter(|h| is_shop(&h.first.item.url))
+        .collect();
+    let mut prices: Vec<(f64, Money)> = shops
+        .iter()
+        .filter_map(|h| {
+            h.price().map(|(p, _)| p.clone()).or_else(|| {
+                let detail = sorted.details.get(&h.first.item.url)?;
+                detail.price.clone()
+            })
+        })
+        .filter_map(|m| Some((m.amount.parse().ok()?, m)))
+        .collect();
+    prices.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut facts = Vec::new();
+    if let Some((_, low)) = prices.first() {
+        facts.push(("From".to_owned(), price(low)));
+    }
+    if let Some((tenths, count)) = own.and_then(|d| d.rating) {
+        let stars = format!("{}.{} of 5", tenths / 10, tenths % 10);
+        facts.push((
+            "Rated".to_owned(),
+            count.map_or(stars.clone(), |n| format!("{stars}, by {n}")),
+        ));
+    }
+    let mut names: Vec<String> = Vec::new();
+    for hit in &shops {
+        if let Some(name) = sorted.source(&hit.first.item)
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    if names.len() >= 2 {
+        facts.push(("Sold at".to_owned(), format!("{} shops", names.len())));
+    }
+    facts.append(&mut about.facts);
+    facts.truncate(MAX_FACTS);
+    about.facts = facts;
+}
+
+/// No page is the thing itself: the search was a question, or a wide subject.
+/// The first page that speaks to it answers, under the words searched.
+fn answer(sorted: &Sorted, about: &mut About) {
+    about.name = capital(&about.name);
+    let Some(hit) = sorted
+        .pages
+        .iter()
+        .find(|h| h.first.item.text.as_ref().is_some_and(|t| t.len() > 60))
+        .filter(|_| !matches!(sorted.mode(), Mode::Shopping))
+    else {
+        about.pictures = sorted
+            .images
+            .iter()
+            .take(3)
+            .filter_map(|h| h.first.item.picture.clone())
+            .collect();
+        return;
+    };
+    let item = &hit.first.item;
+    about.url = Some(item.url.clone());
+    about.source = sorted.source(item);
+    about.icon = item.site.icon.clone();
+    about.text = item.text.as_deref().map(|t| words::brief(&capital(t), 210));
+    about.pictures = sorted.pictures_of(&item.url).collect();
+    about.pictures.extend(
+        sorted
+            .details
+            .get(&item.url)
+            .and_then(|d| d.picture.clone()),
+    );
+    about.waiting = about.pictures.is_empty() && !sorted.details.answered(&item.url);
+}
+
+fn entity_about(sorted: &mut Sorted, entity: &crate::Entity, about: &mut About) {
+    about.name.clone_from(&entity.name);
+    about.text = entity.text.as_deref().map(|t| words::brief(t, 210));
+    about.pictures = entity.picture.iter().cloned().collect();
+    about.facts = entity
+        .facts
+        .iter()
+        .filter_map(|f| {
+            let value = match &f.value {
+                Value::Text(t) => plain(t),
+                Value::Number(n) => match &f.unit {
+                    Some(unit) => format!("{n} {unit}"),
+                    None => n.to_string(),
+                },
+                Value::Money(m) => price(m),
+                Value::Flag(_) | Value::Series { .. } => return None,
+            };
+            Some((capital(&f.name), value))
+        })
+        .take(MAX_FACTS)
+        .collect();
+    let mut links = entity.links.iter();
+    if let Some(home) = links.next() {
+        about.url = Some(home.url.clone());
+        about.source = words::source(&home.url, None);
+    }
+    about.places = links
+        .take(4)
+        .map(|l| crate::Part {
+            name: l.name.clone(),
+            url: l.url.clone(),
+        })
+        .collect();
+    about.waiting = false;
+    let own: Vec<&Hit> = sorted
+        .pages
+        .iter()
+        .copied()
+        .filter(|h| sorted.official(h))
+        .collect();
+    for hit in own {
+        about.id.get_or_insert_with(|| hit.first.item.id.clone());
+        about
+            .pictures
+            .extend(sorted.pictures_of(&hit.first.item.url));
+        about.waiting |= about.pictures.is_empty() && !sorted.details.answered(&hit.first.item.url);
+        if let Some(d) = sorted.details.get(&hit.first.item.url) {
+            about.parts.clone_from(&d.parts);
+            about.pictures.extend(d.picture.clone());
+            about.icon.clone_from(&d.icon);
+        }
+        sorted.taken.insert(hit.first.item.id.clone());
+    }
+}

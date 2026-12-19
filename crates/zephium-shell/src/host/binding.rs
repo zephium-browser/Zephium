@@ -60,8 +60,8 @@ impl Shell {
         Some(self.pages.borrow().search()?.workspace(scope, rev))
     }
 
-    pub fn subject(&self, id: CardId) -> Option<zephium_host::cards::SearchView<'_>> {
-        zephium_host::cards::SearchView::at(id, self.store.subject(id)?, self.card(id)?.bounds)
+    pub fn subject(&self, id: CardId) -> Option<&zephium_search::Subject> {
+        self.store.subject(id)
     }
 
     pub fn piece(&self, card: CardId) -> Option<&zephium_core::product::Piece> {
