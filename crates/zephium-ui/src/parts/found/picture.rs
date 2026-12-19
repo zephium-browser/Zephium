@@ -61,7 +61,12 @@ impl RenderOnce for Pane {
                 ground,
                 seen,
             } => {
-                let shown = img(image).size_full().rounded(corner);
+                let shown = img(image)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(corner);
                 let shown = match ground {
                     Some(_) => shown.object_fit(ObjectFit::Contain),
                     None => shown.object_fit(ObjectFit::Cover),
@@ -70,6 +75,7 @@ impl RenderOnce for Pane {
                     .bg(look.ink.primary.opacity(0.035))
                     .child(
                         div()
+                            .relative()
                             .size_full()
                             .rounded(corner)
                             .opacity(seen)

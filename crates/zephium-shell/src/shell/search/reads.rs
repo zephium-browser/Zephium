@@ -14,6 +14,9 @@ const PICTURES: usize = 6;
 /// A page that takes longer says nothing here.
 const PAGE_TIME: Duration = Duration::from_secs(4);
 const PICTURE_TIME: Duration = Duration::from_secs(8);
+/// How large the mark of a site is read.
+pub(super) const ICON: u32 = 64;
+const SMALLEST: i32 = 110;
 /// Pictures kept ready to draw.
 const KEPT: usize = 72;
 
@@ -92,6 +95,11 @@ impl Reads {
 
     pub fn failed(&self, picture: &Picture) -> bool {
         matches!(self.pictures.get(&picture.url), Some(Load::Failed))
+    }
+
+    /// Whether any page or picture is still on its way.
+    pub fn reading(&self) -> bool {
+        !self.pages.is_empty() || self.pictures.values().any(|l| matches!(l, Load::Coming(_)))
     }
 
     /// Whether a picture still comes in.
@@ -227,6 +235,11 @@ impl SearchLayer {
                 let bytes = reader.fetch(&wanted).await.ok()?.image().bytes;
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&bytes, side)?;
+                    let size = image.size(0);
+                    // An icon where a picture should be would only be blown up.
+                    if side > ICON && size.width.0.min(size.height.0) < SMALLEST {
+                        return None;
+                    }
                     let ground = ground(&image);
                     Some((Arc::new(image), ground))
                 })

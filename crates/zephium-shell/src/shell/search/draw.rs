@@ -96,12 +96,19 @@ fn clock(seconds: u32) -> String {
 }
 
 impl SearchLayer {
-    /// The mark of the site at `url`, once it is there.
-    pub(super) fn site_icon(&self, url: &Url, icon: Option<&Url>) -> Option<Arc<RenderImage>> {
+    /// The mark of the site at `url`, once it is there, as it can be seen on
+    /// this ground.
+    pub(super) fn site_icon(
+        &self,
+        url: &Url,
+        icon: Option<&Url>,
+        dark: bool,
+    ) -> Option<Arc<RenderImage>> {
         let found = icon.and_then(|i| Some(self.reads.ready(i)?.0.clone()));
         let host = url.host_str()?;
         let host = host.strip_prefix("www.").unwrap_or(host);
-        found.or_else(|| self.icons.bundled(host))
+        let mark = found.or_else(|| self.icons.bundled(host))?;
+        Some(self.icons.tune(mark, dark))
     }
 
     /// A picture as it is drawn now. Starts loading it when it is in view.
@@ -227,16 +234,30 @@ impl SearchLayer {
             )
     }
 
+    /// The mark beside a place of the subject's own, such as its channel.
+    /// Either all of them have one or none shows it.
+    fn place_icon(&self, part: usize, dark: bool) -> Option<Arc<RenderImage>> {
+        let about = &self.now.as_ref()?.story.about;
+        let mark = |p: &zephium_search::Part| self.site_icon(&p.url, None, dark);
+        let place = about.places.get(part.checked_sub(about.parts.len())?)?;
+        about
+            .places
+            .iter()
+            .all(|p| mark(p).is_some())
+            .then(|| mark(place))?
+    }
+
     fn source(&mut self, e: &Entry, end: SharedString, cx: &mut Context<Self>) -> Source {
         if let Some(icon) = &e.icon {
             self.load_icon(icon, cx);
         }
+        let dark = cx.look().is_dark();
         Source {
             icon: e
                 .url
                 .as_ref()
                 .filter(|_| e.source.is_some())
-                .and_then(|u| self.site_icon(u, e.icon.as_ref())),
+                .and_then(|u| self.site_icon(u, e.icon.as_ref(), dark)),
             name: e.source.clone().unwrap_or_default().into(),
             end,
         }
@@ -249,7 +270,7 @@ impl SearchLayer {
             height: None,
             shape: None,
         };
-        self.load(std::slice::from_ref(&icon), 64, cx);
+        self.load(std::slice::from_ref(&icon), reads::ICON, cx);
         if self.reads.ready(&icon.url).is_some() {
             self.reads.show(key(icon.url.as_str()), &icon.url);
         }
@@ -295,7 +316,7 @@ impl SearchLayer {
         let length: SharedString = e.seconds.map(clock).unwrap_or_default().into();
         match topic {
             Topic::News | Topic::Filings => Line {
-                when,
+                when: zephium_search::when_short(&when).into(),
                 title,
                 source: self.source(e, "".into(), cx),
                 shelf,
@@ -331,7 +352,12 @@ impl SearchLayer {
             .into_any_element(),
             Topic::Products => {
                 let rated = e.rating.map(|(r, _)| format!("{}.{} of 5", r / 10, r % 10));
+                let there = self.laid.arms[arm].slots.len();
+                let pictured = (0..there)
+                    .filter_map(|i| self.entry(arm, i))
+                    .any(|e| self.entry_seen(e) != Seen::None);
                 Product {
+                    pictured,
                     title,
                     price,
                     source: self.source(e, rated.unwrap_or_default().into(), cx),
@@ -378,11 +404,12 @@ impl SearchLayer {
                         .into(),
                     change: change.map(|(a, b)| {
                         let part = (b - a) / a.abs() * 100.;
-                        (format!("{part:+.1} %").into(), part >= 0.)
+                        (format!("{part:+.1}%").into(), part >= 0.)
                     }),
                     from: day(e.points.first()),
                     to: day(e.points.last()),
                     points,
+                    small: !first,
                     shelf,
                     scale,
                 }
@@ -459,6 +486,9 @@ impl SearchLayer {
         let look = &sight.look;
         let on = self.path.and_then(Self::arm_of);
         let map = &self.laid.map;
+        // Solid, so lines that share a way do not add up.
+        let solid = |ink: gpui::Hsla| look.tone.well.blend(ink);
+        let link = solid(look.link);
         let mut out: Vec<(bool, Cable)> = Vec::new();
         let on_screen = |points: &[Point]| {
             points
@@ -487,14 +517,14 @@ impl SearchLayer {
             }
             let bright = on == Some(a);
             let ink = if bright {
-                mix(look.link, look.ink.secondary, self.back.part())
+                mix(link, solid(look.ink.secondary), self.back.part())
             } else {
                 let rest = if on.is_some() {
                     self.light(Some(a))
                 } else {
                     1.
                 };
-                look.link.opacity(rest * t)
+                solid(look.link.opacity(rest * t))
             };
             out.push((
                 bright,
@@ -508,19 +538,21 @@ impl SearchLayer {
         out.sort_by_key(|(bright, _)| *bright);
         let quiet = |points: Vec<gpui::Point<Pixels>>| Cable {
             points,
-            ink: look.link,
+            ink: link,
             dot: false,
         };
         let mut all: Vec<Cable> = Vec::new();
-        if let Some((top, _)) = map.stem {
-            // From the card down to each part and over to it.
-            for rect in &map.parts {
-                let y = rect.center().y;
-                all.push(quiet(on_screen(&[
-                    top,
-                    Point::new(top.x, y),
-                    Point::new(rect.origin.x - 2., y),
-                ])));
+        if let Some((top, end)) = map.stem {
+            // Down along the parts, and over to each row of them.
+            let left = map.parts[0].origin.x;
+            for rect in map.parts.iter().filter(|r| r.origin.x == left) {
+                let at = Point::new(top.x, rect.center().y);
+                let over = Point::new(left - 2., at.y);
+                all.push(quiet(on_screen(&if at.y == end.y {
+                    vec![top, at, over]
+                } else {
+                    vec![at, over]
+                })));
             }
         }
         all.extend(
@@ -538,7 +570,7 @@ impl SearchLayer {
                         .into_iter()
                         .map(|p| point(px(p.x), px(p.y)))
                         .collect(),
-                    ink: look.link,
+                    ink: link,
                     dot: true,
                 });
             }
@@ -548,11 +580,12 @@ impl SearchLayer {
 
     fn draw_past(&self, i: usize, sight: &Sight) -> Option<(Past, String)> {
         let n = self.trail.len();
-        let rest = n > PAST_SHOWN + 1;
+        let shown = self.past_shown();
+        let rest = n > shown + 1;
         let spot = Spot::Past(i);
         let shelf = self.shelf(spot);
-        if rest && i == PAST_SHOWN {
-            let name = format!("{} earlier searches", n - PAST_SHOWN);
+        if rest && i == shown {
+            let name = format!("{} earlier searches", n - shown);
             let detail = if self.listed {
                 "Fold them"
             } else {
@@ -569,7 +602,7 @@ impl SearchLayer {
                 name,
             ));
         }
-        let back = if rest && i > PAST_SHOWN { i - 1 } else { i };
+        let back = if rest && i > shown { i - 1 } else { i };
         let past = self.trail.get(n.checked_sub(back + 1)?)?;
         let count = match past.count {
             1 => "1 result".to_owned(),
@@ -664,7 +697,8 @@ impl SearchLayer {
                         chosen: self.cursor == Some(spot),
                         ..Hold::default()
                     };
-                    let Some(card) = self.subject_card(still, press, scale, hold) else {
+                    let Some(card) = self.subject_card(still, press, scale, hold, look.is_dark())
+                    else {
                         continue;
                     };
                     (card.into_any_element(), about.name)
@@ -673,11 +707,7 @@ impl SearchLayer {
                     let Some(part) = self.parts().nth(i).cloned() else {
                         continue;
                     };
-                    let elsewhere = self
-                        .now
-                        .as_ref()
-                        .is_some_and(|n| i >= n.story.about.parts.len());
-                    let icon = elsewhere.then(|| self.site_icon(&part.url, None)).flatten();
+                    let icon = self.place_icon(i, look.is_dark());
                     let row = PartRow {
                         name: part.name.clone().into(),
                         icon,
@@ -698,7 +728,11 @@ impl SearchLayer {
                     let words = if laid.open {
                         "Fewer".to_owned()
                     } else {
-                        format!("{} more", laid.hidden)
+                        match (laid.topic, laid.hidden) {
+                            (Topic::Other, 1) => "1 page about something else".into(),
+                            (Topic::Other, n) => format!("{n} pages about something else"),
+                            (_, n) => format!("{n} more"),
+                        }
                     };
                     (
                         more(words.clone(), lit, &look, scale).into_any_element(),

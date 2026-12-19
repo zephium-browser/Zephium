@@ -556,16 +556,15 @@ impl Shell {
     }
 
     /// Starts drawing `search` on the canvas and moves the view to it once.
-    /// It stands where the last one did, which folds to a small card beside
+    /// It stands where the last one did, which folds to a small card over
     /// it; a first one stands beside what is already there. Results added
     /// later never move the view.
     pub fn begin_search(&mut self, s: search::Search, cx: &mut Context<Self>) {
         let layer = self.search.read(cx);
-        let reach = layer.trail_width();
         let origin = layer
             .next_origin()
             .filter(|at| self.map_fits(*at))
-            .unwrap_or_else(|| self.map_origin(reach, cx));
+            .unwrap_or_else(|| self.map_origin(cx));
         let narrow = self.map_narrow();
         self.search
             .update(cx, |l, cx| l.begin(s, origin, narrow, cx));
@@ -575,16 +574,15 @@ impl Shell {
     /// Whether a map at `origin` covers none of the cards. Those kept from a
     /// search lie over it, clear of its subject.
     fn map_fits(&self, origin: Point) -> bool {
-        let room = Rect::new(origin.x, origin.y - 24., 1200., 760.);
+        let room = Rect::new(origin.x, origin.y - 112., 1200., 848.);
         !self.cards().iter().any(|c| {
             // A search's own card is the map itself.
             self.store.subject(c.id).is_none() && room.overlaps(c.bounds.rect())
         })
     }
 
-    /// Where a map stands that has `reach` of earlier searches on its left:
-    /// beside everything else.
-    fn map_origin(&self, reach: f32, cx: &gpui::App) -> Point {
+    /// Where a map stands: beside everything else.
+    fn map_origin(&self, cx: &gpui::App) -> Point {
         let cards = self
             .cards()
             .iter()
@@ -593,7 +591,7 @@ impl Shell {
             .chain(self.answer_bounds(cx))
             .chain(self.connected.workflow.rect);
         match cards.reduce(join) {
-            Some(all) => Point::new(all.end().x + 160. + reach, all.origin.y),
+            Some(all) => Point::new(all.end().x + 160., all.origin.y),
             None => Point::new(0., 0.),
         }
     }
@@ -1171,7 +1169,10 @@ impl Shell {
                 if let Some(id) = self.remove_after.take() {
                     self.remove(vec![id], window, cx);
                 }
-                self.focus_canvas(window, cx);
+                // The map moves the view to what its keys lead to.
+                if !self.search.read(cx).focus().is_focused(window) {
+                    self.focus_canvas(window, cx);
+                }
             }
         }
         cx.notify();

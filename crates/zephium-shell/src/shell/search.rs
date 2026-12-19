@@ -16,7 +16,6 @@ mod reads;
 
 pub use ink::Picture;
 pub(super) use ink::{lines_element, picture, source_line, spark, Ink, Z};
-pub(super) use place::STEP;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -242,24 +241,34 @@ impl SearchLayer {
         }
     }
 
-    /// Where the next search stands: where the current one does, which folds
-    /// to a small card in its place.
+    /// Where the next search stands: in the place of the current one, which
+    /// folds to a small card over it.
     pub fn next_origin(&self) -> Option<Point> {
-        let now = self.now.as_ref()?;
-        let folds = now.subject.as_ref().is_some_and(|s| !s.hits().is_empty());
-        let step = if folds { place::STEP } else { 0. };
-        Some(now.origin + Point::new(step, 0.))
+        Some(self.now.as_ref()?.origin)
     }
 
-    /// How far the earlier searches will reach to the left of the next one.
-    pub fn trail_width(&self) -> f32 {
-        let past = self.trail.len() + usize::from(self.now.is_some());
-        past.min(PAST_SHOWN + 1) as f32 * place::STEP
+    /// How many earlier searches stand there by themselves.
+    pub(super) fn past_shown(&self) -> usize {
+        if self.narrow {
+            PAST_SHOWN - 1
+        } else {
+            PAST_SHOWN
+        }
     }
 
     /// Starts a search with its subject at `origin`. `narrow` gives it one
     /// column instead of two.
     pub fn begin(&mut self, search: Search, origin: Point, narrow: bool, cx: &mut Context<Self>) {
+        // What was open shrinks to the first card of the row.
+        let found = self.now.as_ref().and_then(|n| n.subject.as_ref());
+        let folds = found.is_some_and(|s| !s.hits().is_empty())
+            && self.now.as_ref().is_some_and(|n| n.origin == origin);
+        let before: Vec<Rect> = if folds {
+            let past = self.laid.map.past.iter().map(|p| p.0);
+            std::iter::once(self.laid.map.subject).chain(past).collect()
+        } else {
+            Vec::new()
+        };
         self.fold_now(cx);
         self.narrow = narrow;
         self.now = Some(Now {
@@ -285,6 +294,7 @@ impl SearchLayer {
             });
         }));
         self.tell(cx);
+        self.fold_from(before, cx);
     }
 
     /// Folds the current search to a card on the trail, if it found anything.
@@ -394,6 +404,11 @@ impl SearchLayer {
         if let Some(bounds) = self.first_view() {
             cx.emit(Reveal(bounds));
         }
+    }
+
+    /// Whether the map still reads pages or pictures.
+    pub fn reading(&self) -> bool {
+        self.reads.reading()
     }
 
     /// The keyboard's place on the map.

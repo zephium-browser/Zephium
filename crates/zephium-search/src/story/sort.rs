@@ -244,7 +244,21 @@ impl<'a> Sorted<'a> {
             .collect();
         if item.kind != Kind::Image {
             pictures.extend(self.pictures_of(&item.url));
-            pictures.extend(detail.and_then(|d| d.picture.clone()));
+            // A site's mark says nothing about the page.
+            let mark = |p: &Picture| {
+                let file = p.url.path().rsplit('/').next().unwrap_or_default();
+                let file = file.to_lowercase();
+                ["logo", "icon", "avatar", "placeholder"]
+                    .iter()
+                    .any(|w| file.contains(w))
+            };
+            let own = detail.and_then(|d| d.picture.clone());
+            pictures.extend(own.filter(|p| !mark(p)));
+            // A thumbnail of unknown size only stands in once nothing better
+            // can come.
+            let waiting = !self.details.answered(&item.url);
+            pictures.retain(|p| p.width.is_some() || !waiting);
+            pictures.sort_by_key(|p| host(&p.url).ends_with("gstatic.com"));
         }
         let text = item
             .text
@@ -434,6 +448,16 @@ impl<'a> Sorted<'a> {
                 );
             }
         }
+        // A picture that already stands beside its page is not shown again.
+        let beside: HashSet<Url> = by
+            .get(&Topic::Views)
+            .into_iter()
+            .flat_map(|v| v.iter().take(Topic::Views.first()))
+            .filter_map(|e| Some(e.pictures.first()?.url.clone()))
+            .collect();
+        if let Some(pictures) = by.get_mut(&Topic::Pictures) {
+            pictures.retain(|e| !e.pictures.iter().any(|p| beside.contains(&p.url)));
+        }
         // Those that speak of the subject by name come first, and a story
         // whose paper is known before one whose paper is not.
         if let Some(news) = by.get_mut(&Topic::News) {
@@ -444,14 +468,15 @@ impl<'a> Sorted<'a> {
         }
         if let Some(shops) = by.get_mut(&Topic::Shops) {
             shops.sort_by_key(|e| e.price.is_none());
+            // Each shop once, with its first offer.
+            let mut known = HashSet::new();
+            shops.retain(|e| e.source.as_ref().is_none_or(|s| known.insert(s.clone())));
         }
         order
             .into_iter()
             .filter_map(|topic| {
-                Some(Branch {
-                    topic,
-                    entries: by.remove(&topic)?,
-                })
+                let entries = by.remove(&topic).filter(|e| !e.is_empty())?;
+                Some(Branch { topic, entries })
             })
             .collect()
     }

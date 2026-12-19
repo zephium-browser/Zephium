@@ -85,16 +85,41 @@ pub struct View {
 impl View {
     const PICTURE: f32 = 156.;
     const SMALL: (f32, f32) = (92., 60.);
+    const WORDS: usize = 4;
 
-    /// The same with a picture and without one, so one that never comes
-    /// leaves no gap and moves nothing.
-    pub fn height(kind: ViewKind) -> f32 {
+    /// With a picture, or the room kept for one.
+    pub fn height(kind: ViewKind, title: &str, width: f32, cx: &App) -> f32 {
         match kind {
             ViewKind::Lead => {
-                Self::PICTURE + 10. + high(text::label(), 2) + 4. + high(text::small(), 1)
+                let title = high(text::label(), lines(title, text::label(), width, 2, cx));
+                Self::PICTURE + 10. + title + 4. + high(text::small(), 1)
             }
             ViewKind::Row => Self::SMALL.1,
         }
+    }
+
+    /// A row that is only words.
+    pub fn bare(words: bool) -> f32 {
+        let said = if words {
+            high(text::small(), 1) + 2.
+        } else {
+            0.
+        };
+        high(text::label(), 1) + said + 2. + high(text::small(), 1)
+    }
+
+    /// A lead that is only words, as high as they are.
+    pub fn told(title: &str, words: &str, width: f32, cx: &App) -> f32 {
+        let said = if words.is_empty() {
+            0.
+        } else {
+            high(
+                text::reading(),
+                lines(words, text::reading(), width, Self::WORDS, cx),
+            ) + 8.
+        };
+        let title = high(text::title(), lines(title, text::title(), width, 3, cx));
+        title + said + 10. + high(text::small(), 1)
     }
 }
 
@@ -128,15 +153,17 @@ impl RenderOnce for View {
                 })
                 .when(bare, |el| {
                     // The words take the picture's room.
-                    el.justify_center()
-                        .child(title(text::title(), 3, self.title.clone()))
-                        .child(div().pt(s.at(8.)).pb(s.at(6.)).child(say(
-                            self.words,
-                            text::reading(),
-                            5,
-                            look.ink.secondary,
-                            s,
-                        )))
+                    el.child(title(text::title(), 3, self.title.clone()))
+                        .when(!self.words.is_empty(), |el| {
+                            el.child(div().pt(s.at(8.)).child(say(
+                                self.words,
+                                text::reading(),
+                                Self::WORDS,
+                                look.ink.secondary,
+                                s,
+                            )))
+                        })
+                        .pb(s.at(6.))
                 })
                 .child(div().pt(s.at(4.)).child(self.source.draw(&look, s))),
             ViewKind::Row => div()
@@ -185,13 +212,15 @@ pub struct Line {
 }
 
 /// The room dates and years have beside what they date.
-const WHEN: f32 = 62.;
+const WHEN: f32 = 52.;
 
 impl Line {
     fn titles(title: &str, width: f32, cx: &App) -> usize {
         lines(title, text::body(), width - WHEN, 2, cx)
     }
-    pub fn height(title: &str, sourced: bool, width: f32, cx: &App) -> f32 {
+    pub fn height(title: &str, dated: bool, sourced: bool, width: f32, cx: &App) -> f32 {
+        // Without a date the words have the whole column.
+        let width = if dated { width } else { width + WHEN };
         let source = if sourced { high(text::small(), 1) } else { 0. };
         high(text::body(), Self::titles(title, width, cx)) + source + 2.
     }
@@ -218,7 +247,9 @@ impl RenderOnce for Line {
                 div()
                     .size_full()
                     .flex()
-                    .child(dated(self.when, &look, s))
+                    .when(!self.when.is_empty(), |el| {
+                        el.child(dated(self.when, &look, s))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -372,6 +403,8 @@ impl RenderOnce for Film {
                         div()
                             .relative()
                             .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
                             .mb(s.at(10.))
                             .child(Pane {
                                 still: self.picture,
@@ -443,6 +476,8 @@ impl RenderOnce for Plate {
 /// Something for sale.
 #[derive(IntoElement)]
 pub struct Product {
+    /// Some of those beside it have a picture, so all are as high as that.
+    pub pictured: bool,
     pub title: SharedString,
     pub price: SharedString,
     pub source: Source,
@@ -454,9 +489,14 @@ pub struct Product {
 impl Product {
     const PICTURE: f32 = 148.;
     const PAD: f32 = 12.;
-    pub fn height() -> f32 {
-        f32::from(space::s4())
-            + Self::PICTURE
+    /// Where none of those beside it has a picture, nothing keeps room for one.
+    pub fn height(pictured: bool) -> f32 {
+        let picture = if pictured {
+            f32::from(space::s4()) + Self::PICTURE
+        } else {
+            0.
+        };
+        picture
             + Self::PAD * 2.
             + high(text::title(), 1)
             + 2.
@@ -515,7 +555,7 @@ impl RenderOnce for Product {
                     .child(say(
                         self.title,
                         text::small(),
-                        if bare {
+                        if bare && self.pictured {
                             5
                         } else if priced {
                             2
@@ -603,12 +643,12 @@ impl Paper {
     const CLAIM: usize = 3;
     pub fn height(title: &str, claim: &str, width: f32, cx: &App) -> f32 {
         let inside = width - WHEN;
+        let claim = match lines(claim, text::body(), inside, Self::CLAIM, cx) {
+            0 => 0.,
+            n => high(text::body(), n) + 2.,
+        };
         high(text::label(), lines(title, text::label(), inside, 2, cx))
-            + 2.
-            + high(
-                text::body(),
-                lines(claim, text::body(), inside, Self::CLAIM, cx),
-            )
+            + claim
             + 4.
             + high(text::small(), 1)
     }
@@ -630,13 +670,15 @@ impl RenderOnce for Paper {
                             .flex_1()
                             .min_w_0()
                             .child(say(self.title, text::label(), 2, look.ink.primary, s))
-                            .child(div().pt(s.at(2.)).child(say(
-                                self.claim,
-                                text::body(),
-                                Self::CLAIM,
-                                look.ink.secondary,
-                                s,
-                            )))
+                            .when(!self.claim.is_empty(), |el| {
+                                el.child(div().pt(s.at(2.)).child(say(
+                                    self.claim,
+                                    text::body(),
+                                    Self::CLAIM,
+                                    look.ink.secondary,
+                                    s,
+                                )))
+                            })
                             .child(div().pt(s.at(4.)).child(self.source.draw(&look, s))),
                     ),
             )
@@ -654,12 +696,21 @@ pub struct Series {
     pub from: SharedString,
     pub to: SharedString,
     pub points: Vec<f32>,
+    /// One line high, its course beside it, after a first one shown large.
+    pub small: bool,
     pub shelf: Shelf,
     pub scale: Scale,
 }
 
 impl Series {
-    pub const HEIGHT: f32 = 190.;
+    const COURSE: f32 = 104.;
+    pub fn height(small: bool) -> f32 {
+        if small {
+            high(text::small(), 1) + high(text::label(), 1) + 10.
+        } else {
+            198.
+        }
+    }
 }
 
 /// The line itself over a faint ground, its last point marked.
@@ -718,6 +769,49 @@ impl RenderOnce for Series {
         let s = self.scale;
         let marked = self.shelf.marked;
         let end = |words| say(words, text::small(), 1, look.ink.tertiary, s).figures();
+        let change = self.change.map(|(words, good)| {
+            let tint = if good {
+                look.status.good
+            } else {
+                look.status.bad
+            };
+            say(words, text::label(), 1, tint.text, s).figures()
+        });
+        if self.small {
+            return row(self.shelf, &look, s)
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .gap(s.of(space::s12()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(say(self.name, text::small(), 1, look.ink.secondary, s))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(s.of(space::s8()))
+                                        .child(
+                                            say(self.value, text::label(), 1, look.ink.primary, s)
+                                                .figures(),
+                                        )
+                                        .children(change),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(s.at(Self::COURSE))
+                                .h_full()
+                                .py(s.of(space::s4()))
+                                .child(drawn(self.points, look.ink.secondary, s)),
+                        ),
+                )
+                .when(marked, |el| el.child(tick(&look, s)));
+        }
         row(self.shelf, &look, s)
             .child(
                 div()
@@ -733,14 +827,7 @@ impl RenderOnce for Series {
                             .child(
                                 say(self.value, text::heading(), 1, look.ink.primary, s).figures(),
                             )
-                            .children(self.change.map(|(words, good)| {
-                                let tint = if good {
-                                    look.status.good
-                                } else {
-                                    look.status.bad
-                                };
-                                say(words, text::label(), 1, tint.text, s).figures()
-                            })),
+                            .children(change),
                     )
                     .child(div().flex_1().min_h_0().py(s.of(space::s8())).child(drawn(
                         self.points,

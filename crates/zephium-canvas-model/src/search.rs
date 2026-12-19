@@ -1,6 +1,6 @@
 //! Where everything on a search's map stands. The subject is at the origin;
 //! what there is to see about it grows to its right in columns, and what was
-//! searched before lies to its left.
+//! searched before lies in a row over it.
 //!
 //! Pure: sizes come in, places go out. An arm's place depends only on those
 //! before it in its own column, so adding one never moves another.
@@ -25,9 +25,11 @@ pub const CELL_GAP: f32 = 8.;
 pub const SEAM: f32 = 6.;
 /// A card that stands for an earlier search.
 pub const PAST: Point = Point::new(196., 52.);
-const PAST_GAP: f32 = GUTTER;
-/// How many listed searches stand under each other.
-const LISTED: usize = 8;
+const PAST_GAP: f32 = 24.;
+/// Between the row of earlier searches and the cables under it.
+const PAST_OVER: f32 = 14.;
+/// How high the row of earlier searches reaches over the subject.
+pub const PAST_REACH: f32 = RAIL + PAST_OVER + PAST.y;
 
 /// What an arm holds.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,7 +99,7 @@ pub struct SearchPlan {
     pub narrow: bool,
     /// How many earlier searches stand as cards.
     pub past: usize,
-    /// How many more are listed under the last of those.
+    /// How many more are listed over those.
     pub listed: usize,
 }
 
@@ -135,10 +137,10 @@ pub fn mosaic(ratios: &[f32], width: f32, wish: f32) -> Vec<Rect> {
     for (start, end) in breaks.into_iter().rev() {
         let row = &ratios[start..end];
         // One tall picture alone in a row is cut rather than shown whole.
-        let h = height(row).min(wish * 2.);
+        let h = height(row).min(wish * if ratios.len() > 1 { 2. } else { 1.7 });
         let mut x = 0.;
         for (i, ratio) in row.iter().enumerate() {
-            let w = if i + 1 == row.len() {
+            let w = if i + 1 == row.len() && ratios.len() > 1 {
                 width - x
             } else {
                 h * ratio
@@ -212,7 +214,8 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
             .collect();
         let mut end = cells.iter().map(|r| r.end().y).fold(from.y, f32::max);
         let more = arm.more.then(|| {
-            let r = Rect::new(x, end + CELL_GAP, width, MORE);
+            let gap = if cells.is_empty() { 0. } else { CELL_GAP };
+            let r = Rect::new(x, end + gap, width, MORE);
             end = r.end().y;
             r
         });
@@ -244,10 +247,18 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
     }
     let indent = 26.;
     let top = subject.end().y + UNDER;
+    let across = if plan.parts > 3 { 2 } else { 1 };
+    let wide = (SUBJECT - indent) / across as f32;
     let parts: Vec<Rect> = (0..plan.parts)
         .map(|i| {
-            let y = top + i as f32 * plan.part;
-            Rect::new(indent, y, SUBJECT - indent, plan.part)
+            let (x, y) = ((i % across) as f32, (i / across) as f32);
+            let gap = if across > 1 { CELL_GAP } else { 0. };
+            Rect::new(
+                indent + x * wide,
+                top + y * plan.part,
+                wide - gap,
+                plan.part,
+            )
         })
         .collect();
     let stem = parts.last().map(|last| {
@@ -257,23 +268,31 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
             Point::new(x, last.center().y),
         )
     });
+    // Newest first along the row, each tied to the one that came after it.
+    let row = -(RAIL + PAST_OVER + PAST.y);
+    let step = PAST.x + PAST_GAP;
+    let down = indent / 2. + CELL_GAP;
     let mut past: Vec<(Rect, Vec<Point>)> = (0..plan.past)
         .map(|i| {
-            let step = PAST.x + PAST_GAP;
-            let x = -(GUTTER + PAST.x) - i as f32 * step;
-            let r = Rect::new(x, level - PAST.y / 2., PAST.x, PAST.y);
-            let to = if i == 0 { 0. } else { x + step };
-            (r, vec![Point::new(r.end().x, level), Point::new(to, level)])
+            let r = Rect::new(i as f32 * step, row, PAST.x, PAST.y);
+            let cable = if i == 0 {
+                vec![Point::new(down, r.end().y), Point::new(down, 0.)]
+            } else {
+                let y = r.center().y;
+                vec![
+                    Point::new(r.origin.x, y),
+                    Point::new(r.origin.x - PAST_GAP, y),
+                ]
+            };
+            (r, cable)
         })
         .collect();
-    if let Some(last) = past.last().map(|(r, _)| *r) {
-        past.extend((0..plan.listed).map(|i| {
-            let (column, row) = ((i / LISTED) as f32, (i % LISTED + 1) as f32);
-            let down = row * (PAST.y + CELL_GAP);
-            let left = column * (PAST.x + CELL_GAP * 2.);
-            (last.translated(Point::new(-left, down)), Vec::new())
-        }));
-    }
+    let across = plan.past.max(1);
+    past.extend((0..plan.listed).map(|i| {
+        let up = (i / across + 1) as f32 * (PAST.y + CELL_GAP);
+        let r = Rect::new((i % across) as f32 * step, row - up, PAST.x, PAST.y);
+        (r, Vec::new())
+    }));
     SearchMap {
         subject,
         parts,

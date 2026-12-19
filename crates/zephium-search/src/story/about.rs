@@ -285,6 +285,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
 /// What others say of it, when its own page says nothing.
 fn overheard(sorted: &Sorted) -> Option<String> {
     let last = sorted.query.last()?;
+    let whole = sorted.query.concat();
     let pages = || {
         sorted.pages.iter().filter_map(|h| {
             let item = &h.first.item;
@@ -295,16 +296,14 @@ fn overheard(sorted: &Sorted) -> Option<String> {
         })
     };
     let last = std::slice::from_ref(last);
+    // "GPUI, Zed's UI framework" says what it is, whatever else it is about.
+    if let Some(said) = pages().find_map(|t| words::introduced(t, &whole)) {
+        return Some(said);
+    }
     // "GPUI Kit is…" speaks of something else.
-    let whole = sorted.query.concat();
-    let other = |t: &String| {
-        t.split_once(" is ")
-            .is_some_and(|(who, _)| who.len() < 40 && !joined(who).ends_with(&whole))
-    };
     pages()
         .filter_map(|t| words::remark(t, last))
-        .find(|t| names(t, last) && !other(t))
-        .or_else(|| pages().find_map(|t| words::remark(t, last)))
+        .find(|t| words::opens_with(t, &last[0]))
 }
 
 /// A snippet often starts after the name it speaks of: "is the capital of…".
@@ -380,7 +379,7 @@ fn pictures(
     }
     add(own.and_then(|d| d.picture.clone()));
     add(told.and_then(|d| d.picture.clone()));
-    for hit in sorted.images.iter().take(3) {
+    for hit in &sorted.images {
         add(hit.first.item.picture.clone());
     }
     out

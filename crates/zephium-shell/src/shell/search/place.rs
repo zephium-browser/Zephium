@@ -15,8 +15,6 @@ use zephium_ui::parts::found::{
 use zephium_ui::parts::Handler;
 use zephium_ui::tokens::{motion, ActiveLook};
 
-/// From one earlier search to the next.
-pub(in crate::shell) const STEP: f32 = search::PAST.x + search::GUTTER;
 /// The most of one topic that is ever drawn.
 const MOST: usize = 40;
 
@@ -51,22 +49,37 @@ pub(super) fn year(when: &str) -> SharedString {
     }
 }
 
-fn height(topic: Topic, first: bool, e: &Entry, width: f32, cx: &App) -> f32 {
+fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App) -> f32 {
     match topic {
-        Topic::Views => View::height(if first { ViewKind::Lead } else { ViewKind::Row }),
+        // Without a picture the words take its room, and no more.
+        Topic::Views if first && bare => {
+            View::told(&e.title, e.text.as_deref().unwrap_or(""), width, cx)
+        }
+        Topic::Views if bare => View::bare(e.text.is_some()),
+        Topic::Views => {
+            let kind = if first { ViewKind::Lead } else { ViewKind::Row };
+            View::height(kind, &e.title, width, cx)
+        }
         Topic::Discussions => Remark::height(e.text.as_deref().unwrap_or(&e.title), width, cx),
-        Topic::News | Topic::Filings => Line::height(&e.title, e.source.is_some(), width, cx),
+        Topic::News | Topic::Filings => {
+            Line::height(&e.title, e.when.is_some(), e.source.is_some(), width, cx)
+        }
         Topic::Papers => Paper::height(&e.title, e.text.as_deref().unwrap_or(""), width, cx),
         Topic::Videos if first => Film::height(width),
         Topic::Shops => Offer::HEIGHT,
-        Topic::Figures => Series::HEIGHT,
+        Topic::Figures => Series::height(!first),
+        Topic::Videos | Topic::People | Topic::Companies | Topic::Related | Topic::Other
+            if bare =>
+        {
+            View::bare(e.text.is_some())
+        }
         Topic::Videos
         | Topic::People
         | Topic::Companies
         | Topic::Related
         | Topic::Other
         | Topic::Products
-        | Topic::Pictures => View::height(ViewKind::Row),
+        | Topic::Pictures => View::height(ViewKind::Row, &e.title, width, cx),
     }
 }
 
@@ -139,6 +152,7 @@ impl SearchLayer {
         press: impl Fn(bool) -> Handler,
         scale: Scale,
         hold: Hold,
+        dark: bool,
     ) -> Option<SubjectCard> {
         let now = self.now.as_ref()?;
         let about = &now.story.about;
@@ -160,7 +174,7 @@ impl SearchLayer {
                 icon: about
                     .url
                     .as_ref()
-                    .and_then(|u| self.site_icon(u, about.icon.as_ref())),
+                    .and_then(|u| self.site_icon(u, about.icon.as_ref(), dark)),
                 name: about.source.clone().unwrap_or_default().into(),
                 end: end.into(),
             },
@@ -219,6 +233,7 @@ impl SearchLayer {
         let Some(now) = &self.now else { return };
         let before = self.here();
         let mode = now.search.mode;
+        let subject_seen = self.subject_seen();
         let mut arms = Vec::new();
         let mut plans = Vec::new();
         for branch in &now.story.branches {
@@ -228,7 +243,12 @@ impl SearchLayer {
             // A picture that can't be had is not there at all.
             let there: Vec<usize> = (0..branch.entries.len())
                 .filter(|i| {
-                    topic != Topic::Pictures || self.entry_seen(&branch.entries[*i]) != Seen::None
+                    if topic != Topic::Pictures {
+                        return true;
+                    }
+                    let seen = self.entry_seen(&branch.entries[*i]);
+                    let again = seen != Seen::Coming && seen == subject_seen;
+                    seen != Seen::None && !again
                 })
                 .take(MOST)
                 .collect();
@@ -253,13 +273,20 @@ impl SearchLayer {
                 Topic::Pictures => Body::Mosaic(entries.map(|e| self.ratio(e)).collect()),
                 Topic::Products => Body::Tiles {
                     across: if self.narrow { 2 } else { 4 },
-                    height: Product::height(),
+                    height: Product::height(
+                        slots
+                            .iter()
+                            .any(|i| self.entry_seen(&branch.entries[*i]) != Seen::None),
+                    ),
                     count: slots.len(),
                 },
                 _ => Body::Rows(
                     entries
                         .enumerate()
-                        .map(|(i, e)| height(topic, i == 0, e, search::COLUMN, cx))
+                        .map(|(i, e)| {
+                            let bare = self.entry_seen(e) == Seen::None;
+                            height(topic, i == 0, bare, e, search::COLUMN, cx)
+                        })
                         .collect(),
                 ),
             };
@@ -276,16 +303,16 @@ impl SearchLayer {
                 open,
             });
         }
-        let still = match self.subject_seen() {
+        let still = match subject_seen {
             Seen::None => Still::None,
             _ => Still::Coming,
         };
         let idle = |_| -> Handler { std::rc::Rc::new(|_, _| ()) };
         let subject = self
-            .subject_card(still, idle, Scale(1.), Hold::default())
+            .subject_card(still, idle, Scale(1.), Hold::default(), true)
             .map_or(1., |card| card.height(search::SUBJECT, cx));
         let past = self.trail.len();
-        let shown = past.min(PAST_SHOWN + 1);
+        let shown = past.min(self.past_shown() + 1);
         let map = search::search_map(&SearchPlan {
             subject,
             parts: self.parts().count(),
@@ -293,8 +320,8 @@ impl SearchLayer {
             arms: plans,
             narrow: self.narrow,
             past: shown,
-            listed: if self.listed && past > PAST_SHOWN + 1 {
-                past - PAST_SHOWN
+            listed: if self.listed && past > self.past_shown() + 1 {
+                past - self.past_shown()
             } else {
                 0
             },
@@ -406,18 +433,31 @@ impl SearchLayer {
     }
 
     /// What should be in view when a search starts: the room for the subject
-    /// and its first branches, whether they are there yet or not, and the end
-    /// of the trail.
+    /// and its first branches, whether they are there yet or not, and the
+    /// searches before it.
     pub fn first_view(&self) -> Option<Rect> {
         self.now.as_ref()?;
         let columns = if self.narrow { 1. } else { 2. };
         let width = search::SUBJECT + (search::GUTTER + search::COLUMN) * columns;
-        let left = if self.trail.is_empty() {
+        let over = if self.trail.is_empty() {
             0.
         } else {
-            search::GUTTER * 0.8
+            search::PAST_REACH
         };
-        Some(self.world(Rect::new(-left, -24., width + left, 700.)))
+        Some(self.world(Rect::new(0., -24. - over, width, 700. + over)))
+    }
+
+    /// Takes every earlier search from where it stood to where it stands now,
+    /// and what was open with them.
+    pub(super) fn fold_from(&mut self, before: Vec<Rect>, cx: &mut Context<Self>) {
+        if before.is_empty() || cx.look().reduce_motion {
+            return;
+        }
+        let from = before.into_iter().enumerate();
+        self.laid.glide = Some(Glide {
+            at: Instant::now(),
+            from: from.map(|(i, r)| (key("past") ^ i as u64, r)).collect(),
+        });
     }
 
     pub fn slot_of(&self, wanted: u64) -> Option<Rect> {

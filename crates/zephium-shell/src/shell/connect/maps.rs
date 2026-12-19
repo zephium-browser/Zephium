@@ -171,8 +171,7 @@ impl Shell {
         };
         self.connected.map.current = Some(*card);
         let reader = self.pages.borrow().search_pictures();
-        let past = searches.len().min(4) as f32;
-        let origin = self.map_origin(past * search::STEP, cx);
+        let origin = self.map_origin(cx);
         let narrow = self.map_narrow();
         self.search.update(cx, |l, cx| {
             l.set_reader(reader);

@@ -109,7 +109,8 @@ pub fn adapt(icon: &RenderImage, dark: bool) -> Option<RenderImage> {
     if !lost {
         return None;
     }
-    let out = if r.colour < 0.32 {
+    // A tile keeps its own colours; only a bare mark changes its tone.
+    let out = if r.colour < 0.32 && r.cover < 0.92 {
         flip(&img)
     } else {
         rim(

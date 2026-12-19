@@ -97,13 +97,18 @@ impl SearchLayer {
     }
 
     fn past(&mut self, i: usize, cx: &mut Context<Self>) {
-        let more = self.trail.len() > PAST_SHOWN + 1;
-        if more && i == PAST_SHOWN {
+        let shown = self.past_shown();
+        let more = self.trail.len() > shown + 1;
+        if more && i == shown {
             self.listed = !self.listed;
             self.lay(cx);
+            let past = self.laid.map.past.iter().map(|p| p.0);
+            if let Some(all) = past.reduce(|a, b| a.union(b)) {
+                cx.emit(Reveal(self.world(all.expand(Point::new(16., 16.)))));
+            }
         } else {
             // The card that lists the others is not a search itself.
-            self.reopen(if more && i > PAST_SHOWN { i - 1 } else { i }, cx);
+            self.reopen(if more && i > shown { i - 1 } else { i }, cx);
         }
     }
 

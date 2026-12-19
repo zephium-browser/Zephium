@@ -151,7 +151,9 @@ fn a_search_map_grows_without_moving_anything_seen() {
     });
     let go = |from, way| map.next(from, way);
     assert_eq!(go(Spot::Subject, Way::Right), Spot::Cell(1, 0));
-    assert_eq!(go(Spot::Subject, Way::Left), Spot::Past(0));
+    assert_eq!(go(Spot::Subject, Way::Up), Spot::Past(0));
+    assert_eq!(go(Spot::Past(0), Way::Right), Spot::Past(1));
+    assert_eq!(go(Spot::Past(0), Way::Down), Spot::Subject);
     assert_eq!(go(Spot::Subject, Way::Down), Spot::Part(0));
     assert_eq!(go(Spot::Cell(1, 0), Way::Down), Spot::Cell(1, 1));
     assert_eq!(go(Spot::Cell(1, 0), Way::Left), Spot::Subject);

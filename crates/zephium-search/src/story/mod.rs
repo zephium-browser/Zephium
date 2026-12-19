@@ -8,7 +8,7 @@ mod words;
 
 pub use about::price;
 pub(crate) use words::head;
-pub use words::when;
+pub use words::{when, when_short};
 
 use crate::{Detail, Kind, Mode, Money, Part, Picture, Subject};
 use std::collections::HashMap;
@@ -76,8 +76,9 @@ impl Topic {
             Self::Products => 6,
             Self::Pictures | Self::News | Self::Papers | Self::Shops | Self::Filings => 5,
             Self::Views | Self::People | Self::Companies | Self::Related => 4,
-            Self::Discussions | Self::Figures | Self::Other => 3,
+            Self::Discussions | Self::Figures => 3,
             Self::Videos => 2,
+            Self::Other => 0,
         }
     }
     /// The topics with the most to see stand farther from the subject.
@@ -150,8 +151,12 @@ impl Story {
     pub fn new(subject: &Subject, details: &Details) -> Self {
         let mut sorted = sort::Sorted::new(subject, details);
         let about = about::about(&mut sorted);
-        let branches = sorted.branches(&about);
+        let mut branches = sorted.branches(&about);
         let wants = sorted.wants(&about, &branches);
+        // Nobody waits for a page that will not be read.
+        for entry in branches.iter_mut().flat_map(|b| &mut b.entries) {
+            entry.waiting &= entry.url.as_ref().is_some_and(|u| wants.contains(u));
+        }
         Self {
             about,
             branches,

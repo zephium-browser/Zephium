@@ -58,6 +58,24 @@ pub fn forwards(url: &Url) -> bool {
         && matches!(url.path(), "/goto" | "/url" | "/ck/a")
 }
 
+/// Shops that write their name otherwise than their address.
+const SHOPS: [(&str, &str); 14] = [
+    ("amazon", "Amazon"),
+    ("walmart", "Walmart"),
+    ("bestbuy", "Best Buy"),
+    ("target", "Target"),
+    ("ebay", "eBay"),
+    ("newegg", "Newegg"),
+    ("crutchfield", "Crutchfield"),
+    ("bhphotovideo", "B&H"),
+    ("costco", "Costco"),
+    ("microcenter", "Micro Center"),
+    ("etsy", "Etsy"),
+    ("mediamarkt", "MediaMarkt"),
+    ("homedepot", "Home Depot"),
+    ("ikea", "IKEA"),
+];
+
 /// Where a result comes from, as a person would say it.
 pub fn source(url: &Url, said: Option<&str>) -> Option<String> {
     if forwards(url) {
@@ -73,6 +91,9 @@ pub fn source(url: &Url, said: Option<&str>) -> Option<String> {
     }
     if host.ends_with(".wikipedia.org") {
         return Some("Wikipedia".into());
+    }
+    if let Some((_, shop)) = SHOPS.iter().find(|(site, _)| *site == label(url)) {
+        return Some((*shop).into());
     }
     said.map(str::trim)
         .filter(|s| (2..=24).contains(&s.chars().count()) && !s.contains("http"))
@@ -135,6 +156,37 @@ pub fn describes(text: &str, name: &str) -> bool {
         && [" is ", " are ", " was ", " were "]
             .iter()
             .any(|verb| text.contains(verb))
+}
+
+/// Whether a sentence speaks of `name` itself: "The WH-1000XM6 continues…",
+/// not "GPUI Kit is…", which is called something longer.
+pub fn opens_with(sentence: &str, name: &str) -> bool {
+    let words: Vec<&str> = sentence.split(' ').take(5).collect();
+    words
+        .windows(2)
+        .any(|pair| joined(pair[0]).ends_with(name) && pair[1].starts_with(char::is_lowercase))
+}
+
+/// What a thing is, as someone adds it after its name: "a fast launcher" of
+/// "…with Raycast, a fast launcher."
+pub fn introduced(text: &str, name: &str) -> Option<String> {
+    text.match_indices(", ").find_map(|(at, _)| {
+        let before = text[..at].rsplit(' ').next()?;
+        if joined(before) != name {
+            return None;
+        }
+        let rest = &text[at + 2..];
+        let end = rest.find(['.', ',', ';', '(', '—'])?;
+        let said = rest[..end].trim();
+        let first = said.split(' ').next()?;
+        let says = matches!(first, "a" | "an" | "the")
+            || first.ends_with(['s', '’', '\'']) && first.contains(['’', '\'']);
+        (says && (12..=110).contains(&said.chars().count())).then(|| {
+            let mut letters = said.chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(letters).chain(['.']).collect()
+        })
+    })
 }
 
 /// Leaves out how a name is spoken: "Lisbon (/ˈlɪzbən/; Lisboa) is the…".
@@ -279,6 +331,28 @@ pub fn when(raw: &str) -> Option<String> {
         });
     }
     (!raw.is_empty() && raw.chars().count() <= 24).then(|| raw.to_owned())
+}
+
+/// The same in as few letters as a narrow column has room for: "5 h",
+/// "4 wk", "Dec 18", or a year where only that is known.
+pub fn when_short(when: &str) -> String {
+    let words: Vec<&str> = when.split_whitespace().collect();
+    if let [n, unit, "ago"] = words.as_slice() {
+        let unit = match unit.trim_end_matches('s') {
+            "second" | "minute" | "min" => "min",
+            "hour" => "h",
+            "day" => "d",
+            "week" => "wk",
+            "month" => "mo",
+            "year" => "yr",
+            other => other,
+        };
+        return format!("{n} {unit}");
+    }
+    match when.split_once(", ") {
+        Some((day, _)) => day.to_owned(),
+        None => when.to_owned(),
+    }
 }
 
 /// A title that was never written for a reader.

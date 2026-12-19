@@ -760,18 +760,24 @@ fn render(
                     })
                 });
                 // Pages and pictures come over the network.
-                for _ in 0..if reads { 60 } else { 4 } {
+                let mut still = 0;
+                for _ in 0..if reads { 150 } else { 4 } {
                     std::thread::sleep(Duration::from_millis(100));
                     draw(&mut cx)?;
+                    let reading = cx.update(|cx| layer.read(cx).reading());
+                    still = if reading { 0 } else { still + 1 };
+                    if still == 4 {
+                        break;
+                    }
                 }
             }
             for key in searches::keys() {
-                let layer = layer.clone();
+                let map = layer.clone();
                 let enters = key == "f6";
                 let stroke = Keystroke::parse(key.leak()).ok();
                 cx.update_window(any, move |_, window, cx| {
                     if enters {
-                        let focus = layer.read(cx).focus();
+                        let focus = map.read(cx).focus();
                         focus.focus(window, cx);
                     } else if let Some(stroke) = stroke {
                         window.dispatch_keystroke(stroke, cx);
@@ -780,6 +786,13 @@ fn render(
                 for _ in 0..5 {
                     std::thread::sleep(Duration::from_millis(80));
                     draw(&mut cx)?;
+                }
+                if std::env::var_os("SHOTS_FOCUS").is_some() {
+                    let held = cx.update_window(any, |_, window, cx| {
+                        let map = layer.read(cx).focus();
+                        (map.is_focused(window), window.focused(cx).is_some())
+                    })?;
+                    println!("map has focus, anything has focus: {held:?}");
                 }
             }
         }

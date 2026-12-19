@@ -14,7 +14,7 @@ pub use detail::{Detail, Part, MAX_PARTS};
 pub use field::*;
 pub use pictures::*;
 pub use source::*;
-pub use story::{price, when, About, Branch, Details, Entry, Story, Topic, MAX_READS};
+pub use story::{price, when, when_short, About, Branch, Details, Entry, Story, Topic, MAX_READS};
 pub use subject::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
