@@ -634,7 +634,7 @@ pub(super) fn words(a: &Asking) -> (Sign, Tone, SharedString, SharedString) {
 }
 
 /// Ends in a full stop, whatever wrote it.
-fn sentence(words: &str) -> String {
+pub(super) fn sentence(words: &str) -> String {
     let words = words.trim();
     if words.is_empty() || words.ends_with(['.', '!', '?']) {
         words.to_owned()
