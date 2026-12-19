@@ -50,6 +50,7 @@ fn reserved_on_windows(stem: &str) -> bool {
         .split('.')
         .next()
         .unwrap_or_default()
+        .trim_end_matches([' ', '.'])
         .to_ascii_uppercase();
     matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((base.starts_with("COM") || base.starts_with("LPT"))
@@ -130,6 +131,8 @@ mod tests {
             ("COM1.txt", "COM1 note.txt"),
             ("aux.backup", "aux note.backup"),
             ("NUL.folder.part", "NUL note.folder.part"),
+            ("CON .txt", "CON note.txt"),
+            ("COM1 .backup", "COM1 note.backup"),
         ] {
             let stem = stem_for(title);
             assert_eq!(stem, expected);
