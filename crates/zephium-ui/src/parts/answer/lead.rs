@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
+    div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
     SharedString, Styled, Window,
 };
 
@@ -118,10 +118,9 @@ impl RenderOnce for Lead {
                             .when(hold, |el| el.min_h(s.at(high)))
                             .map(|el| {
                                 if far {
-                                    let mut near = text::title();
-                                    near.size = px(12.);
-                                    near.line = px(15.);
-                                    let lines = (f32::from(s.at(high)) / 15.).max(1.) as usize;
+                                    let mut near = text::small();
+                                    near.weight = text::title().weight;
+                                    let lines = (s.at(high) / near.line).max(1.) as usize;
                                     let ink = look.ink.primary;
                                     return el.h(s.at(high)).overflow_hidden().child(words(
                                         title,

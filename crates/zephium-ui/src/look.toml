@@ -391,6 +391,8 @@ menu_rise = 8
 menu_light = 1.1
 # For this long after one menu, the next one takes its place without coming in.
 menu_next = 160
+# How long something that has just changed stays marked.
+fresh = 1100
 # How long the pointer rests on a workspace before a quick look at it opens.
 peek = 500
 # How fast a thing warms under the pointer, and how slowly it cools again.

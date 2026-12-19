@@ -562,6 +562,7 @@ numbers! {
         menu_rise: Pixels,
         menu_light: f32,
         menu_next: Duration,
+        fresh: Duration,
         peek: Duration,
         warm: Duration,
         cool: Duration,
