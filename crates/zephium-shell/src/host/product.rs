@@ -12,6 +12,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone)]
 pub(crate) enum After {
+    External,
     Sent(p::FieldPlace, String, Box<After>),
     Sync,
     Result(p::CardId, u64, bool),
@@ -27,6 +28,7 @@ pub(crate) enum After {
 
 #[derive(Clone)]
 pub(crate) enum Job {
+    External(zephium_host::launch::Target),
     Draft(p::FieldPlace, String),
     Position(p::ItemId, String, p::PagePosition),
     Edit(Intent),
@@ -1006,9 +1008,11 @@ impl Worker {
                         .collect::<Result<_>>()?,
                 ))
             }
-            Job::Draft(..) | Job::Position(..) | Job::Peek(_) | Job::Native(_) => {
-                return Err(Error::Invalid)
-            }
+            Job::External(_)
+            | Job::Draft(..)
+            | Job::Position(..)
+            | Job::Peek(_)
+            | Job::Native(_) => return Err(Error::Invalid),
         };
         Ok(CanvasEdit::Intent(match intent {
             Intent::Open {
@@ -1243,6 +1247,31 @@ impl Worker {
         committed: &mut bool,
     ) -> Result<Update> {
         let profile = state.native.profile;
+        let (job, scope) = if let Job::External(target) = job {
+            use zephium_host::launch::{read_file, Target};
+            let job = match target {
+                Target::Page(url) => Job::Edit(Intent::Open {
+                    content: Open::Page {
+                        title: url.host_str().unwrap_or_default().into(),
+                        url: url.into(),
+                    },
+                    origin: Origin::External,
+                }),
+                Target::File(path) => {
+                    let (name, bytes) = tokio::task::spawn_blocking(move || read_file(&path))
+                        .await
+                        .map_err(|_| Error::Unavailable)?
+                        .map_err(|_| Error::Invalid)?;
+                    Job::Media(name, bytes, (0, 0))
+                }
+            };
+            // Resolve the day on the writer, after earlier space switches.
+            self.apply(state, state.scope, Job::Edit(Intent::Today), committed)
+                .await?;
+            (job, state.scope)
+        } else {
+            (job, scope)
+        };
         match job {
             Job::Peek(target) => Ok(match self.peek(state, target).await {
                 Ok(snap) => Update::Peek(snap),
@@ -1435,6 +1464,41 @@ mod tests {
             Update::Failed(e, _) => panic!("write failed {e:?}"),
             Update::Saving | Update::Peek(_) | Update::PeekFailed => panic!(),
         }
+    }
+
+    #[tokio::test]
+    async fn external_pages_and_files_leave_the_active_project_and_survive_quit() {
+        use zephium_host::launch::Target;
+        let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (mut product, writer) = Product::connect(&profile).await.unwrap();
+        let today = product.scope().0.workspace;
+        edit(&mut product, Intent::CreateWorkspace("Project".into())).await;
+        assert_ne!(today, product.scope().0.workspace);
+        let file = temp.path().join("sample.txt");
+        std::fs::write(&file, b"plain text").unwrap();
+        for target in [
+            Target::Page("https://cold.invalid/".parse().unwrap()),
+            Target::File(file),
+        ] {
+            product
+                .send(product.state.scope, Job::External(target), After::External)
+                .unwrap();
+        }
+        assert!(writer.finish().await);
+        drop(product);
+        assert!(profile.close().await);
+        let profile = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
+            .await
+            .unwrap();
+        let (product, writer) = Product::connect(&profile).await.unwrap();
+        assert_eq!(today, product.scope().0.workspace);
+        let canvas = product.state.snapshot.canvas.as_ref().unwrap();
+        assert_eq!(canvas.cards.len(), 2);
+        assert!(canvas.cards.iter().all(|c| c.origin == Origin::External));
+        assert!(canvas.cards.iter().any(|c|matches!(product.content(c.kind),Some(Content::Page{url}) if url=="https://cold.invalid/")));
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
     }
 
     #[tokio::test]

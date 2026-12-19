@@ -23,8 +23,8 @@ pub type BoxStream = Box<dyn Stream>;
 pub struct Identity(std::borrow::Cow<'static, str>);
 
 impl Identity {
-    pub const STABLE: Self = Self(std::borrow::Cow::Borrowed("app.zephium"));
-    pub const DEV: Self = Self(std::borrow::Cow::Borrowed("app.zephium.dev"));
+    pub const STABLE: Self = Self(std::borrow::Cow::Borrowed("app.zephium.two"));
+    pub const DEV: Self = Self(std::borrow::Cow::Borrowed("app.zephium.two-dev"));
 
     pub fn parse(id: &str) -> io::Result<Self> {
         let stem = id

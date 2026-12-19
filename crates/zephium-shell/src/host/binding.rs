@@ -2,6 +2,15 @@ use super::*;
 use m::{After, Job, Update};
 
 impl Shell {
+    pub fn external(&mut self, target: zephium_host::launch::Target, cx: &mut Context<Self>) {
+        if self.store.product().is_none_or(|p| {
+            p.send(self.scope, Job::External(target), After::External)
+                .is_err()
+        }) {
+            self.notice("Couldn’t open this item. Try again.", cx);
+        }
+    }
+
     pub fn search_source(&self) -> Option<zephium_host::cards::WorkspaceSearch> {
         let (scope, rev) = self.store.product()?.scope();
         Some(self.pages.borrow().search()?.workspace(scope, rev))
@@ -312,6 +321,12 @@ impl Shell {
         };
         match after {
             After::Sent(..) => (),
+            After::External => {
+                if let Some(id) = card {
+                    self.touch(id);
+                    self.open_card(id, window, cx);
+                }
+            }
             After::Switch | After::Space | After::Workspace => {
                 self.frame_cards(window, cx);
                 self.restore_open(window, cx);

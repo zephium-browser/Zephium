@@ -1,4 +1,4 @@
-# Inactive signing template. Both packaging steps fail closed until native bundling is available.
+# Distribution template for the release branch. Use a provisioned signing runner.
 name: Release
 
 on:
@@ -20,9 +20,6 @@ concurrency:
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
   CARGO_TERM_COLOR: always
-  # Updater artifacts need the signing key, and the notices are generated per
-  # build, so neither belongs in the base configuration.
-  RELEASE_CONFIG: '{"bundle":{"externalBin":["binaries/zephium-cli"],"createUpdaterArtifacts":true,"resources":{"../target/THIRD_PARTY_NOTICES.txt":"licenses/THIRD_PARTY_NOTICES.txt"}}}'
 
 jobs:
   gate:
@@ -39,8 +36,6 @@ jobs:
     steps:
       - name: Require release secrets
         env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -50,7 +45,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           missing=()
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+          for name in APPLE_SIGNING_IDENTITY \
             APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH \
             TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
             [[ -n "${!name}" ]] || missing+=("${name}")
@@ -153,7 +148,7 @@ jobs:
   macos:
     name: macOS (Apple Silicon)
     needs: gate
-    runs-on: macos-latest
+    runs-on: zephium-signing-macos-arm64
     timeout-minutes: 90
     permissions:
       contents: read
@@ -174,20 +169,14 @@ jobs:
           KEY_CONTENT: ${{ secrets.APPLE_API_KEY_PATH }}
         run: (umask 077 && printf '%s' "${KEY_CONTENT}" > "${RUNNER_TEMP}/AuthKey.p8")
 
-      - name: Write third-party notices
-        shell: bash
-        run: |
-          python3 scripts/release/third_party_notices.py target/THIRD_PARTY_NOTICES.txt \
-            || python scripts/release/third_party_notices.py target/THIRD_PARTY_NOTICES.txt
-
-      - name: Build the macOS command line
-        run: cargo run --locked -p xtask -- bundle-cli --target aarch64-apple-darwin --release
+      - name: Build the release bundle
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
+        run: python3 scripts/release/bundle.py --target aarch64-apple-darwin --app-only
 
       - name: Build, sign and notarize
-        working-directory: packaging
         env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -199,7 +188,7 @@ jobs:
           # binary stays stripped and the line tables land in a dSYM.
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
-        run: exit 1 # Native app bundler required.
+        run: python3 scripts/release/sign-macos.py --target aarch64-apple-darwin
 
       - name: Check macOS WebKit imports
         run: >-
@@ -217,24 +206,6 @@ jobs:
 
       - name: Verify the bundled macOS command line
         run: cargo run --locked -p xtask -- check-cli-bundle "${APP}"
-
-      # Tauri notarizes and staples the app, but only signs the DMG.
-      - name: Notarize and staple the DMG
-        env:
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
-        run: |
-          auth=(--key "${APPLE_API_KEY_PATH}" --key-id "${APPLE_API_KEY}" --issuer "${APPLE_API_ISSUER}")
-          result="$(xcrun notarytool submit "${DMG}" "${auth[@]}" --wait --timeout 30m --output-format json)" || true
-          echo "${result}"
-          if [[ "$(jq -r '.status // empty' <<<"${result}")" != Accepted ]]; then
-            id="$(jq -r '.id // empty' <<<"${result}")"
-            [[ -z "${id}" ]] || xcrun notarytool log "${id}" "${auth[@]}" || true
-            echo "::error title=DMG notarization failed::Apple did not accept ${DMG}."
-            exit 1
-          fi
-          xcrun stapler staple "${DMG}"
 
       - name: Verify signing, notarization and entitlements
         env:
@@ -278,9 +249,6 @@ jobs:
       - name: Require the updater signature
         run: test -s "${UPDATER}.sig"
 
-      # minisign signs the bytes. The build-time file name in the signature's
-      # trusted comment is informational and the updater does not compare it,
-      # so renaming keeps Tauri's signature valid and nothing is re-signed.
       - name: Stage release assets
         run: |
           mkdir dist
@@ -325,26 +293,17 @@ jobs:
         with:
           shared-key: release-windows
 
-      - name: Write third-party notices
-        shell: bash
-        run: |
-          python3 scripts/release/third_party_notices.py target/THIRD_PARTY_NOTICES.txt \
-            || python scripts/release/third_party_notices.py target/THIRD_PARTY_NOTICES.txt
-
-      - name: Build the Windows command line
-        run: cargo run --locked -p xtask -- bundle-cli --target x86_64-pc-windows-msvc --release
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
 
       - name: Build
         timeout-minutes: 75
-        working-directory: packaging
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # The release profile strips symbols, which on MSVC also drops the
           # PDB. MSVC keeps debug info in the PDB, never in the .exe.
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_STRIP: none
-        run: exit 1 # Native NSIS bundler required.
+        run: python scripts/release/bundle.py
 
       - name: Upload the unsigned setup for SignPath
         if: needs.gate.outputs.signpath == 'true'
@@ -399,13 +358,14 @@ jobs:
           $installer = Start-Process -FilePath $setup -ArgumentList "/S /D=$install" -Wait -PassThru
           if ($installer.ExitCode -ne 0) { throw "NSIS install returned $($installer.ExitCode)" }
           try {
+            if (!(Test-Path -LiteralPath "$install/zephium-shell.exe")) { throw "Missing application" }
             cargo run --locked -p xtask -- check-cli-bundle "$install"
             if ($LASTEXITCODE -ne 0) { throw "The installed CLI is missing." }
             $actual = (Get-FileHash -LiteralPath "$install/bin/zephium.exe").Hash
             $expected = (Get-FileHash -LiteralPath "$install/zephium-cli.exe").Hash
             if ($actual -ne $expected) { throw "The installed command differs from its sidecar." }
           } finally {
-            $uninstaller = Start-Process -FilePath "$install/uninstall.exe" -ArgumentList "/S" -Wait -PassThru
+            $uninstaller = Start-Process -FilePath "$install/uninstall.exe" -ArgumentList "/S _?=$install" -Wait -PassThru
             if ($uninstaller.ExitCode -ne 0) { throw "NSIS uninstall returned $($uninstaller.ExitCode)" }
             if (Test-Path -LiteralPath "$install/bin/zephium.exe") { throw "The command survived uninstall." }
           }
