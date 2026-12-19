@@ -217,6 +217,90 @@ fn the_view_settling_leaves_the_keyboard_to_who_is_typing() -> anyhow::Result<()
 }
 
 #[test]
+fn a_workspace_keeps_its_pictures_while_another_is_shown() -> anyhow::Result<()> {
+    run(|b| {
+        let id = notes(b, 1)?[0].0;
+        let first = b.read(|s| s.workspace());
+        let pictured = move |s: &Shell| s.board.borrow().media.picture(id).is_some();
+        b.update(|s, w, cx| {
+            let picture = media::render(image::RgbaImage::new(2, 2));
+            let mut board = s.board.borrow_mut();
+            board.media.set_picture(id, picture.into(), cx);
+            drop(board);
+            s.create_workspace(w, cx);
+        })?;
+        b.settle(pictured, |s| s.workspace() != first)?;
+        b.update(|s, w, cx| s.switch_workspace(first.unwrap(), w, cx))?;
+        b.settle(pictured, |s| s.workspace() == first && s.card(id).is_some())?;
+        // One that is taken away takes its picture with it.
+        b.update(|s, w, cx| s.remove(vec![id], w, cx))?;
+        b.settle(|_| true, |s| s.card(id).is_none())?;
+        assert!(!b.read(pictured));
+        Ok(())
+    })
+}
+
+#[test]
+fn escape_turns_round_a_page_that_was_just_asked_for() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.type_in_field("https://wikipedia.org", w, cx);
+        })?;
+        let enter = gpui::Keystroke::parse("enter")?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(enter, cx)
+        })?;
+        assert!(!b.update(|s, w, cx| s.field.focused(w, cx))?);
+        b.settle(|_| true, |s| !s.cards().is_empty())?;
+        let id = b.read(|s| s.cards()[0].id);
+        let place = b.update(|s, w, cx| {
+            s.set_travel(Duration::from_secs(4), cx);
+            s.open(id, w, cx);
+            s.command(Command::Escape, w, cx);
+            s.place
+        })?;
+        assert!(place == Place::Closing(id));
+        Ok(())
+    })
+}
+
+#[test]
+fn the_second_page_comes_and_goes_without_a_jump() -> anyhow::Result<()> {
+    run(|b| {
+        let ids = notes(b, 2)?;
+        let (first, second) = (ids[0].0, ids[1].0);
+        // In one step, so that no frame of the window moves them as well.
+        b.update(|s, w, cx| {
+            let wide = s.well().size.width;
+            let mut now = std::time::Instant::now();
+            let mut walk = |s: &mut Shell, frames: usize| {
+                let mut seen = vec![s.first_width(wide)];
+                for _ in 0..frames {
+                    now += motion::open() / 16;
+                    s.move_sides(now);
+                    seen.push(s.first_width(wide));
+                }
+                seen
+            };
+            s.place = Place::Open(first);
+            s.put_beside(second, cx);
+            let coming = walk(s, 6);
+            assert_eq!(coming[0], wide);
+            assert!(coming.windows(2).all(|w| w[1] < w[0]));
+            assert_eq!(s.first_laid(wide), Some(wide));
+            // Turned round on the way it goes back from where it is.
+            s.end_beside(w, cx);
+            let going = walk(s, 80);
+            assert_eq!((going[0], going[80]), (coming[6], wide));
+            assert_eq!(s.first_laid(wide), None);
+            assert_eq!(s.sides(wide.into(), wide.into()).len(), 1);
+        })
+    })
+}
+
+#[test]
 fn each_of_two_pages_answers_its_own_question() -> anyhow::Result<()> {
     use super::ask::{Answer, Question};
     run(|bench| {

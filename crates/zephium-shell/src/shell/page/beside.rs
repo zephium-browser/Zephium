@@ -50,7 +50,70 @@ impl Default for Way {
     }
 }
 
+/// The second page's way in and out. The first keeps its layout on it, so
+/// neither page is laid out anew before both lie still.
+pub(super) struct Sides {
+    way: Spring,
+    /// The second page, for as long as any of it is seen.
+    card: Option<CardId>,
+    part: f32,
+}
+
+impl Default for Sides {
+    fn default() -> Self {
+        Self {
+            way: Spring::at(0., motion::open()),
+            card: None,
+            part: 0.5,
+        }
+    }
+}
+
+impl Sides {
+    fn way(&self) -> f32 {
+        self.way.value() / SIDE
+    }
+}
+
 impl Shell {
+    /// Moves the two sides on. Says whether they are still on their way.
+    pub(in crate::shell) fn move_sides(&mut self, now: std::time::Instant) -> bool {
+        let reduce = self.reduce();
+        let sides = &mut self.front.sides;
+        if let Some(beside) = &self.front.beside {
+            (sides.card, sides.part) = (Some(beside.card), beside.part);
+        }
+        let aim = if self.front.beside.is_some() {
+            SIDE
+        } else {
+            0.
+        };
+        if sides.way.target() != aim {
+            sides.way.aim(aim, motion::open(), reduce);
+        }
+        let moving = sides.way.step(now);
+        if !moving && aim == 0. {
+            sides.card = None;
+        }
+        moving
+    }
+
+    /// Nothing of them is left, as in another workspace.
+    pub(in crate::shell) fn drop_sides(&mut self) {
+        self.front.beside = None;
+        self.front.sides = Sides::default();
+    }
+
+    /// How wide the first page is laid out while the sides move.
+    pub(in crate::shell) fn first_laid(&self, wide: Pixels) -> Option<Pixels> {
+        self.front.sides.way.moving().then_some(wide)
+    }
+
+    /// How wide the first page is once the sides lie still.
+    fn first_settled(&self, wide: Pixels) -> Pixels {
+        ((wide - gap()) * within(self.front.sides.part, wide)).round()
+    }
+
     /// Which side the field belongs to: -1 the first, 1 the second, 0 neither.
     pub(in crate::shell) fn field_side(&self) -> f32 {
         let open = matches!(self.place, Place::Open(_) | Place::Opening(_));
@@ -84,7 +147,7 @@ impl Shell {
         }
         let whole = field::closed(wide, free);
         let middle = ((wide - whole) / 2., (wide + whole) / 2.);
-        let first = self.first_width(wide);
+        let first = self.first_settled(wide);
         let (from, to) = if way < 0. {
             (ends.0, first)
         } else {
@@ -115,10 +178,8 @@ impl Shell {
 
     /// How wide the canvas is, which the first page fills.
     pub(in crate::shell) fn first_width(&self, wide: Pixels) -> Pixels {
-        match &self.front.beside {
-            Some(beside) => ((wide - gap()) * within(beside.part, wide)).round(),
-            None => wide,
-        }
+        let way = self.front.sides.way();
+        (wide + (self.first_settled(wide) - wide) * way).round()
     }
 
     /// Where each open page lies under the line, counted from the canvas's
@@ -131,10 +192,10 @@ impl Shell {
         let high = (px(ch) - top).max(px(0.));
         let first = self.first_width(wide);
         let mut sides = vec![(id, Bounds::new(point(px(0.), top), gpui::size(first, high)))];
-        if let Some(beside) = &self.front.beside {
-            let left = first + gap();
-            let room = gpui::size((wide - left).max(px(1.)), high);
-            sides.push((beside.card, Bounds::new(point(left, top), room)));
+        if let Some(second) = self.front.sides.card.filter(|_| first < wide) {
+            let room = (wide - gap() - self.first_settled(wide)).max(px(1.));
+            let room = Bounds::new(point(first + gap(), top), gpui::size(room, high));
+            sides.push((second, room));
         }
         sides
     }
@@ -438,7 +499,7 @@ impl Shell {
 
     /// The ground both pages lie on.
     pub(in crate::shell) fn beside_ground(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        self.front.beside.as_ref()?;
+        self.front.sides.card?;
         let ground = div().absolute().top_0().left_0().size_full();
         Some(
             ground

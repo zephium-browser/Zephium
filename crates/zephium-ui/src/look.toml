@@ -406,6 +406,8 @@ lift = 170
 lift_by = 3
 # How far off its place a workspace comes in, in points.
 arrive = 56
+# The part of a card's way to the front by which what lay beside it has gone.
+beside_gone = 0.4
 # The field's width runs ahead of its height by this much.
 width_ahead = 0.8
 # The part of the field's opening by which its hint has gone, and by which
