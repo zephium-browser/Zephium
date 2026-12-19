@@ -156,8 +156,11 @@ pub struct Return(pub Camera);
 /// An earlier search was opened again and is the current one.
 pub struct Reopened(pub Option<CardId>);
 
-/// The person asked for a search that failed once more.
-pub struct Again(pub Search);
+/// Start another search from this map.
+pub struct Again(pub Search, pub zephium_search::Depth);
+
+pub struct OpenEngine(pub url::Url);
+impl EventEmitter<OpenEngine> for SearchLayer {}
 
 impl EventEmitter<Chosen> for SearchLayer {}
 impl EventEmitter<Reveal> for SearchLayer {}
@@ -247,6 +250,7 @@ const MARKED: usize = 4;
 const SLOW: Duration = Duration::from_secs(4);
 
 pub struct SearchLayer {
+    pub(super) offers_deeper: bool,
     canvas: Entity<Canvas>,
     _subs: [Subscription; 2],
     focus: gpui::FocusHandle,
@@ -298,6 +302,7 @@ impl SearchLayer {
         let keys = Self::listen(cx);
         Self {
             canvas,
+            offers_deeper: false,
             _subs: [follow, keys],
             focus: cx.focus_handle().tab_stop(true),
             now: None,
@@ -526,6 +531,13 @@ impl SearchLayer {
         cx: &mut Context<Self>,
     ) {
         let Some(now) = &mut self.now else { return };
+        if now
+            .subject
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, &subject))
+        {
+            return;
+        }
         now.card = card;
         now.places = places;
         now.subject = Some(subject);
@@ -536,6 +548,15 @@ impl SearchLayer {
         self.slow = None;
         if let Some(now) = &mut self.now {
             now.state = problem.map_or(State::Done, State::Failed);
+            if problem.is_none()
+                && now
+                    .subject
+                    .as_ref()
+                    .is_some_and(|s| s.engine().is_some() && !s.hits().is_empty())
+            {
+                cx.notify();
+                return;
+            }
         }
         self.tell(cx);
     }
@@ -551,7 +572,6 @@ impl SearchLayer {
             now.story.about.name = now.search.query.to_string();
             now.story.about.waiting = now.looking();
         }
-        self.read_on(cx);
         self.lay(cx);
     }
 
@@ -587,6 +607,25 @@ impl SearchLayer {
 
     pub fn is_shown(&self) -> bool {
         self.now.is_some()
+    }
+
+    pub(super) fn engine_page(&self) -> Option<url::Url> {
+        let subject = self.subject()?;
+        subject.request().engine_page(subject.engine()?)
+    }
+
+    fn can_deepen(&self) -> bool {
+        self.offers_deeper
+            && self.now.as_ref().is_some_and(|n| n.state == State::Done)
+            && self.subject().is_some_and(|s| s.engine().is_some())
+    }
+
+    fn deepen(&mut self, cx: &mut Context<Self>) {
+        if self.can_deepen()
+            && let Some(now) = &self.now
+        {
+            cx.emit(Again(now.search.clone(), zephium_search::Depth::Deeper));
+        }
     }
 
     /// The current search could not reach anything.

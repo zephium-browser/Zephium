@@ -832,6 +832,18 @@ pub fn read_results_with_stats(
                 wall: Wall::Unreadable,
             };
         }
+        if page.nodes.iter().enumerate().any(|(i, n)| {
+            !page.context[i].hidden
+                && matches!(n.role, Role::Heading { level: Some(1) })
+                && matches!(
+                    words(n).trim().to_ascii_lowercase().as_str(),
+                    "sign in" | "log in" | "login" | "sign in to continue" | "log in to continue"
+                )
+        }) {
+            return ResultsRead::Wall {
+                wall: Wall::LoginRequired,
+            };
+        }
         for (phrases, wall) in [
             (CHALLENGE, Wall::Challenge),
             (NO_RESULTS, Wall::NoResults),

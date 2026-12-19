@@ -241,7 +241,20 @@ impl SearchLayer {
         } else {
             Still::None
         };
-        let when: SharedString = e.when.clone().unwrap_or_default().into();
+        let when: SharedString = if topic == Topic::Views {
+            [
+                e.price.as_ref().map(zephium_search::price),
+                e.rating.map(|(r, _)| format!("{}.{} of 5", r / 10, r % 10)),
+                e.when.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+            .into()
+        } else {
+            e.when.clone().unwrap_or_default().into()
+        };
         let title: SharedString = e.title.clone().into();
         let words: SharedString = e.text.clone().unwrap_or_default().into();
         let price: SharedString = e
@@ -502,20 +515,10 @@ impl SearchLayer {
                             cx,
                         ),
                     };
-                    let press = |again: bool| -> Handler {
-                        let weak = cx.weak_entity();
-                        std::rc::Rc::new(move |_, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                if again {
-                                    if let Some(now) = &this.now {
-                                        cx.emit(Again(now.search.clone()));
-                                    }
-                                } else {
-                                    this.choose(Spot::Subject, false, None, cx);
-                                }
-                            });
-                        })
-                    };
+                    let weak = cx.weak_entity();
+                    let press: Handler = std::rc::Rc::new(move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| this.press(Spot::Subject, cx));
+                    });
                     let hold = Hold {
                         over: lit,
                         chosen: self.cursor == Some(spot),
@@ -658,6 +661,7 @@ impl Render for SearchLayer {
             scale: Scale(camera.zoom()),
             look,
         };
+        self.read_on(sight.seen, cx);
         self.reads.frame();
         if self.moving(&look) {
             window.request_animation_frame();

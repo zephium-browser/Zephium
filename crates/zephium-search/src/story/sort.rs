@@ -275,7 +275,7 @@ impl<'a> Sorted<'a> {
             // A thumbnail of unknown size only stands in once nothing better
             // can come.
             let waiting = !self.details.answered(&item.url);
-            pictures.retain(|p| p.width.is_some() || !waiting);
+            pictures.retain(|p| p.width.is_some() || !waiting || self.subject.engine().is_some());
             pictures.sort_by_key(|p| host(&p.url).ends_with("gstatic.com"));
         }
         let text = item
@@ -581,7 +581,10 @@ impl<'a> Sorted<'a> {
     /// What is worth reading, the subject first.
     pub fn wants(&self, about: &About, branches: &[Branch]) -> Vec<Url> {
         let mut wants: Vec<Url> = Vec::new();
-        let most = if shopping(self.subject) {
+        let engine = self.subject.engine().is_some();
+        let most = if engine {
+            5
+        } else if shopping(self.subject) {
             SHOP_READS
         } else {
             MAX_READS
@@ -592,7 +595,7 @@ impl<'a> Sorted<'a> {
             }
         };
         for hit in &self.pages {
-            if self.taken.contains(&hit.first.item.id) {
+            if !engine && self.taken.contains(&hit.first.item.id) {
                 want(&hit.first.item.url);
             }
         }
@@ -607,7 +610,12 @@ impl<'a> Sorted<'a> {
             let Some(branch) = branches.iter().find(|b| b.topic == topic) else {
                 continue;
             };
-            for entry in branch.entries.iter().take(topic.first() + 1) {
+            let shown = if engine && branch.entries.len() > topic.first() + 1 {
+                topic.first()
+            } else {
+                topic.first() + 1
+            };
+            for entry in branch.entries.iter().take(shown) {
                 entry.url.iter().for_each(&mut want);
             }
         }

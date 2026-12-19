@@ -52,6 +52,9 @@ pub struct Refine {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
+    /// A one-time choice. Never accepted from storage or sent over the wire.
+    #[serde(skip)]
+    pub depth: Depth,
     pub query: String,
     pub mode: Mode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -62,7 +65,21 @@ pub struct Request {
     pub safe: Safe,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Depth {
+    #[default]
+    Engine,
+    Deeper,
+}
+
 impl Request {
+    pub(crate) fn check_deeper(&self) -> Result<()> {
+        if self.depth != Depth::Deeper {
+            return Err(Error::Refused);
+        }
+        self.check()
+    }
+
     pub fn new(query: impl Into<String>, mode: Mode) -> Self {
         Self {
             query: query.into(),

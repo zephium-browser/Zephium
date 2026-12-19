@@ -444,6 +444,7 @@ pub struct Plate {
 
 impl RenderOnce for Plate {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let caption = self.picture.is_none() || self.shelf.over || self.shelf.focused;
         let look = cx.look();
         let s = self.scale;
         let corner = s.of(radius::badge());
@@ -455,19 +456,16 @@ impl RenderOnce for Plate {
                 corner: radius::badge(),
                 scale: s,
             })
-            .when(
-                (self.shelf.over || self.shelf.focused) && !self.title.is_empty(),
-                |el| {
-                    let inset = s.of(space::s4());
-                    el.child(
-                        over_picture(self.title, s)
-                            .absolute()
-                            .left(inset)
-                            .bottom(inset)
-                            .max_w(relative(0.94)),
-                    )
-                },
-            )
+            .when(caption && !self.title.is_empty(), |el| {
+                let inset = s.of(space::s4());
+                el.child(
+                    over_picture(self.title, s)
+                        .absolute()
+                        .left(inset)
+                        .bottom(inset)
+                        .max_w(relative(0.94)),
+                )
+            })
             .when(self.shelf.focused, |el| el.child(focus_ring(corner, &look)))
             .when(self.shelf.marked, |el| el.child(tick(&look, s)))
     }

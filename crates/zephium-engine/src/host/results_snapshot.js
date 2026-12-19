@@ -18,7 +18,7 @@ const select = (el, selector) => el && apply(one, el, [selector]);
 const attribute = (el, key) => (el && apply(attr, el, [key])) || "";
 const within = (el, selector) => apply(nearest, el, [selector]);
 const excluded =
-  '[hidden],[aria-hidden="true"],[inert],a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Ads"]';
+  '[hidden],[aria-hidden="true"],[inert],a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[aria-label="AI Overview"],[data-attrid="wa:/description"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Ads"]';
 const escape = (value) => {
   let out = "";
   for (let i = 0; i < value.length; i++) {
@@ -98,6 +98,8 @@ function results(engine) {
   const modal = find('dialog[open],[role="dialog"][aria-modal="true"]');
   if (modal && !within(modal, '[hidden],[aria-hidden="true"]')) {
     const message = words(modal, 2048);
+    if (apply(test, /sign in to continue|log in to continue/i, [message]))
+      return "0<main><h1>Sign in</h1></main>";
     if (
       apply(
         test,
@@ -159,6 +161,46 @@ function results(engine) {
     html += article + "</article>";
     kept++;
   }
+  // Only public links and image sources, never inline image bytes, scripts
+  // or form values. Destination and ad checks still run in the parser.
+  const media = apply(all, doc, [
+    'main a[href] img[alt],#search a[href] img[alt],#rso img[alt],.tile--img img,[data-testid*="image"] img,[data-docid] img',
+  ]);
+  const skip = excluded + ',.result__icon,[data-testid*="favicon"],.XNo5Ab,.eqA2re,.notranslate';
+  for (let i = 0, count = 0; i < 80 && count < 12; i++) {
+    const img = apply(item, media, [i]);
+    if (!img) break;
+    if (within(img, skip)) continue;
+    const source = attribute(img, "data-src") || apply(currentSrc, img, []) || attribute(img, "src");
+    const alt = attribute(img, "alt");
+    if (!source || source.length > 2048 || alt.length > 300 ||
+        !apply(test, /^(?:https?:)?\/\//i, [source]) ||
+        apply(test, /favicon|\.ico(?:$|\?)|icons\.duckduckgo\.com/i, [source])) continue;
+    const href = attribute(within(img, "a[href]"), "href");
+    if (href.length > 2048) continue;
+    const picture = '<img src="' + escape(source) + '" alt="' + escape(alt) + '">';
+    const row = href ? '<a href="' + escape(href) + '">' + picture + '</a>' : picture;
+    if (html.length + row.length > 650000) break;
+    html += row;
+    count++;
+  }
+  const extras = apply(all, doc, [
+    'aside a[href],#rhs a[href],main [data-testid*="video"] a[href],#search video a[href],#search a[href*="youtube.com/watch"],main [aria-label="Featured snippet"] a[href],#search .xpdopen .hgKElc a[href]',
+  ]);
+  for (let i = 0; i < 40; i++) {
+    const a = apply(item, extras, [i]);
+    if (!a) break;
+    if (within(a, skip)) continue;
+    const url = attribute(a, "href");
+    if (!url || url.length > 2048) continue;
+    const link = '<a href="' + escape(url) + '">' + escape(words(a, 300)) + '</a>';
+    const feature = within(a, '[aria-label="Featured snippet"],.hgKElc');
+    const row = feature
+      ? '<section aria-label="Featured snippet"><p>' + escape(words(feature, 1024)) + '</p>' + link + '</section>'
+      : within(a, "aside,#rhs") ? "<aside>" + link + "</aside>" : link;
+    if (html.length + row.length > 650000) break;
+    html += row;
+  }
   if (!kept) {
     const challenge = find(
       'form#captcha-form,#challenge-form,.cf-turnstile,#anomaly-modal,iframe[src*="/recaptcha/"],iframe[src*="hcaptcha.com"]',
@@ -167,6 +209,9 @@ function results(engine) {
     const status =
       find('.b_no,#topstuff,#no-results,.no-results,[role="dialog"],main h1') ||
       find("main,body");
+    const heading = words(find("main h1,h1"), 128);
+    if (apply(test, /^(sign in|log in|login)( to continue)?$/i, [heading]))
+      html += "<h1>" + escape(heading) + "</h1>";
     html += "<p>" + escape(words(status, 2048)) + "</p>";
     html += "<p>" + escape(words(find("title"), 300)) + "</p>";
   }

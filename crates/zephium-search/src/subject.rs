@@ -116,6 +116,7 @@ fn story(item: &Item) -> Option<String> {
 #[derive(Clone)]
 pub struct Subject {
     pub(crate) request: Request,
+    pub(crate) engine: Option<zephium_core::search::SearchEngine>,
     pub(crate) session: Option<Session>,
     pub(crate) entity: Option<Entity>,
     pub(crate) entity_at: usize,
@@ -133,6 +134,7 @@ impl Subject {
         request.check()?;
         Ok(Self {
             request,
+            engine: None,
             session: None,
             entity: None,
             entity_at: 0,
@@ -147,6 +149,9 @@ impl Subject {
     }
     pub fn request(&self) -> &Request {
         &self.request
+    }
+    pub fn engine(&self) -> Option<zephium_core::search::SearchEngine> {
+        self.engine
     }
     pub fn entity(&self) -> Option<&Entity> {
         self.entity.as_ref()
@@ -428,6 +433,7 @@ impl Subject {
             .collect();
         let body = serde_json::to_string(&Archive {
             v: 2,
+            engine: self.engine,
             mode: self.request.mode,
             pictures: self.request.parts == [Kind::Image],
             request: Some(self.request.clone()),
@@ -458,6 +464,7 @@ impl Subject {
             return Err(Error::Invalid);
         }
         let mut subject = Self::new(request)?;
+        subject.engine = saved.engine;
         let mut records = Vec::new();
         for (i, r) in saved.records.into_iter().enumerate() {
             records.push(match r {
@@ -519,6 +526,9 @@ pub struct Cell<'a> {
 #[derive(Serialize, Deserialize)]
 struct Archive {
     v: u8,
+    // Preserve the five-page read limit when an engine map is reopened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine: Option<zephium_core::search::SearchEngine>,
     mode: Mode,
     #[serde(default)]
     pictures: bool,

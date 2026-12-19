@@ -161,12 +161,31 @@ impl SearchLayer {
         })
     }
 
+    pub(super) fn wall(&self) -> Option<&'static str> {
+        use zephium_search::Wall;
+        let State::Failed(Error::Wall(wall)) = self.now.as_ref()?.state else {
+            return None;
+        };
+        Some(match wall {
+            Wall::Challenge => "Your search engine needs to check that you’re human.",
+            Wall::Consent => "Your search engine needs your consent before showing results.",
+            Wall::LoginRequired => "Your search engine asks you to sign in.",
+            Wall::Denied => "Your search engine blocked this search.",
+            Wall::Unreadable => "Zephium couldn’t read the results. You can open them directly.",
+            Wall::NoResults => return None,
+        })
+    }
+
     /// What the subject has to say for itself while there is nothing to see,
     /// and what can be done about it.
     fn state(&self) -> Option<(&'static str, bool)> {
         let now = self.now.as_ref()?;
+        if let Some(wall) = self.wall() {
+            return Some((wall, false));
+        }
         let found = now.subject.as_ref().map_or(0, |s| s.hits().len());
-        let says = now.story.about.text.is_some();
+        let says = now.story.about.text.is_some()
+            || found > 0 && self.subject().is_some_and(|s| s.engine().is_some());
         Some(match now.state {
             State::Looking if !says => ("Looking…", false),
             State::Slow if !says => (
@@ -192,7 +211,7 @@ impl SearchLayer {
     pub(super) fn subject_card(
         &self,
         picture: Still,
-        press: impl Fn(bool) -> Handler,
+        press: Handler,
         scale: Scale,
         hold: Hold,
         dark: bool,
@@ -201,15 +220,20 @@ impl SearchLayer {
         let about = &now.story.about;
         let state = self.state();
         let open = match (&state, &about.url) {
-            (Some((_, true)), _) => Some(("Try again".into(), press(true))),
-            (_, Some(_)) => Some(("Open".into(), press(false))),
+            _ if self.wall().is_some() => Some(("Open search page".into(), press)),
+            (Some((_, true)), _) => Some(("Try again".into(), press)),
+            (_, Some(_)) => Some(("Open".into(), press)),
             _ => None,
         };
         let found = now.subject.as_ref();
         let end = match now.state {
-            State::Looking | State::Slow if about.text.is_some() => "still looking",
+            State::Looking | State::Slow
+                if about.text.is_some() && !found.is_some_and(|s| s.engine().is_some()) =>
+            {
+                "still looking"
+            }
             State::Failed(_) if found.is_some_and(|s| !s.hits().is_empty()) => "not complete",
-            _ => "",
+            _ => about.end.as_deref().unwrap_or_default(),
         };
         Some(SubjectCard {
             name: about.name.clone().into(),
@@ -219,7 +243,7 @@ impl SearchLayer {
                     .as_ref()
                     .and_then(|u| self.site_icon(u, about.icon.as_ref(), dark)),
                 name: about.source.clone().unwrap_or_default().into(),
-                end: end.into(),
+                end: end.to_owned().into(),
             },
             words: about.text.clone().unwrap_or_default().into(),
             facts: about
@@ -298,7 +322,8 @@ impl SearchLayer {
         let mut plans: Vec<Arm> = Vec::new();
         let mut sides = now.sides.clone();
         let mut ends = [0f32; 2];
-        let looking = now.looking();
+        let engine = self.subject().is_some_and(|s| s.engine().is_some());
+        let looking = now.looking() && !engine;
         // Pictures stand under what there is to read, so they wait for it.
         let early = looking
             && mode != Mode::Pictures
@@ -318,7 +343,7 @@ impl SearchLayer {
             // What the mode is for stands over the rest, so that waits for it.
             let waits = match mode {
                 Mode::Shopping => looking && !sold,
-                Mode::Companies => now.story.about.waiting && topic != Topic::Leaders,
+                Mode::Companies => !engine && now.story.about.waiting && topic != Topic::Leaders,
                 _ => topic == Topic::Pictures && early,
             };
             if waits {
@@ -440,7 +465,7 @@ impl SearchLayer {
             Seen::None => Still::None,
             _ => Still::Coming,
         };
-        let idle = |_| -> Handler { std::rc::Rc::new(|_, _| ()) };
+        let idle: Handler = std::rc::Rc::new(|_, _| ());
         let subject = self
             .subject_card(still, idle, Scale(1.), Hold::default(), true)
             .map_or(1., |card| card.height(search::SUBJECT, cx));

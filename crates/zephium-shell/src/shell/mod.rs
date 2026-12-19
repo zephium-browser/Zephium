@@ -407,6 +407,7 @@ impl EventEmitter<SearchAsked> for Shell {}
 
 /// Someone searched from the field while searches are drawn on the canvas.
 pub struct SearchAsked {
+    pub depth: zephium_search::Depth,
     pub query: String,
     pub mode: search::Mode,
 }
@@ -478,12 +479,18 @@ impl Shell {
             }),
         );
         subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::OpenEngine, _| {
+                this.open_page(e.0.to_string(), Origin::Field);
+            }),
+        );
+        subs.push(
             cx.subscribe(&search, |this: &mut Self, _, e: &search::Again, cx| {
                 let search = e.0.clone();
                 this.begin_search(search.clone(), cx);
                 cx.emit(SearchAsked {
                     query: search.query.to_string(),
                     mode: search.mode,
+                    depth: e.1,
                 });
             }),
         );

@@ -238,7 +238,8 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
             .map(|(_, h)| h)
     };
     // Someone's film about a thing is not the thing.
-    let own = best(|i| !reference(&i.url) && !is_film(&i.url));
+    let official = sorted.pages.iter().copied().find(|h| sorted.official(h));
+    let own = official.or_else(|| best(|i| !reference(&i.url) && !is_film(&i.url)));
     let whole = sorted.query.concat();
     // The encyclopedia's page may only have come with its picture.
     let told = best(|i| reference(&i.url)).or_else(|| {
@@ -259,7 +260,12 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         .flatten();
     let own = match (own, told) {
         // "Lisbon" is the city, not a page that happens to be called so.
-        (Some(own), Some(_)) if joined(label(&own.first.item.url)) != sorted.query.concat() => None,
+        (Some(own), Some(_))
+            if official.is_none()
+                && joined(label(&own.first.item.url)) != sorted.query.concat() =>
+        {
+            None
+        }
         (own, _) => own.or(maker),
     };
     let Some(main) = own.or(told) else {
@@ -333,7 +339,27 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
             about.parts.insert(0, crate::Part { name, url });
         }
     }
-    about.parts.truncate(crate::detail::MAX_PARTS);
+    if sorted.official(main) {
+        for hit in &sorted.pages {
+            if matches!(
+                sorted.subject.recognition(hit),
+                Some((crate::Role::Part, crate::Evidence::SiteLink))
+            ) && about.parts.len() < zephium_map::results::MAX_SITELINKS
+            {
+                let item = &hit.first.item;
+                about.parts.push(crate::Part {
+                    name: item.title.clone(),
+                    url: item.url.clone(),
+                });
+                sorted.taken.insert(item.id.clone());
+            }
+        }
+    } else {
+        about.parts.truncate(crate::detail::MAX_PARTS);
+    }
+    if sorted.subject.engine().is_some() && about.text.is_none() {
+        about.text = item.text.as_deref().map(|text| words::brief(text, 210));
+    }
     let places = sorted.places(&about.name);
     about.pictures = pictures(sorted, main, own_detail, told_detail);
 

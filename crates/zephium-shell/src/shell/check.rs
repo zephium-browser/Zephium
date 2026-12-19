@@ -858,7 +858,7 @@ pub async fn run<H: Capture>(
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
     check.picture("01-start", None).await?;
-    // Only these searches, read from the service the window is set to.
+    // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
         check.searches(&asked).await?;
         println!("PASS journey complete");

@@ -194,7 +194,7 @@ pub(in crate::shell) fn ground(image: &RenderImage) -> Option<Hsla> {
 
 impl SearchLayer {
     /// Reads the pages the story would be better with.
-    pub(super) fn read_on(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_on(&mut self, seen: Rect, cx: &mut Context<Self>) {
         let Some(reader) = self.reads.reader.clone() else {
             return;
         };
@@ -206,20 +206,49 @@ impl SearchLayer {
             if now.details.answered(url) || self.reads.pages.contains_key(url) {
                 continue;
             }
+            if now.subject.as_ref().is_some_and(|s| s.engine().is_some()) {
+                let visible = |rect| seen.overlaps(self.world(rect));
+                let subject =
+                    now.story.about.url.as_ref() == Some(url) && visible(self.laid.map.subject);
+                let result = self.laid.map.arms.iter().enumerate().any(|(a, arm)| {
+                    arm.cells.iter().enumerate().any(|(i, r)| {
+                        visible(*r) && self.entry(a, i).and_then(|e| e.url.as_ref()) == Some(url)
+                    })
+                });
+                if !subject && !result {
+                    continue;
+                }
+            }
             let (reader, page) = (reader.clone(), url.clone());
             let task = cx.spawn(async move |this, cx| {
                 let read = page.clone();
                 let detail =
                     beside(PAGE_TIME, async move { reader.detail(&read).await.ok() }).await;
                 let _ = this.update(cx, |this, cx| {
-                    this.reads.pages.remove(&page);
-                    if let Some(now) = &mut this.now {
-                        now.details.insert(page, detail);
-                    }
-                    this.tell(cx);
+                    this.receive_detail(page, detail, cx);
                 });
             });
             self.reads.pages.insert(url.clone(), task);
+        }
+    }
+
+    pub(in crate::shell) fn receive_detail(
+        &mut self,
+        page: Url,
+        detail: Option<zephium_search::Detail>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reads.pages.remove(&page);
+        let Some(now) = &mut self.now else { return };
+        let engine = now.subject.as_ref().is_some_and(|s| s.engine().is_some());
+        if engine {
+            now.story.fill_page(&page, detail.as_ref());
+        }
+        now.details.insert(page, detail);
+        if engine {
+            cx.notify();
+        } else {
+            self.tell(cx);
         }
     }
 
@@ -273,8 +302,9 @@ impl SearchLayer {
                     }
                     None => {
                         reads.failed.insert(url);
-                        // Whatever kept a place for it closes up.
-                        this.lay(cx);
+                        if !this.subject().is_some_and(|s| s.engine().is_some()) {
+                            this.lay(cx);
+                        }
                     }
                 }
                 cx.notify();

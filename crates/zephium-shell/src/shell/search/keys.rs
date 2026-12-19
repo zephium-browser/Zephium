@@ -99,6 +99,20 @@ impl SearchLayer {
     /// What one press does.
     pub(super) fn press(&mut self, spot: Spot, cx: &mut Context<Self>) {
         match spot {
+            Spot::Subject if self.wall().is_some() => {
+                if let Some(page) = self.engine_page() {
+                    cx.emit(OpenEngine(page));
+                }
+            }
+            Spot::Subject
+                if self.now.as_ref().is_some_and(|n| {
+                    matches!(n.state, State::Failed(_)) && n.story.about.url.is_none()
+                }) =>
+            {
+                if let Some(now) = &self.now {
+                    cx.emit(Again(now.search.clone(), zephium_search::Depth::Engine));
+                }
+            }
             Spot::More(arm) => self.unfold(arm, cx),
             Spot::Past(i) => self.past(i, cx),
             _ => self.choose(spot, false, None, cx),
@@ -226,7 +240,7 @@ impl SearchLayer {
                     mode => mode,
                 };
                 let query = asks.into();
-                cx.emit(Again(Search { query, mode }));
+                cx.emit(Again(Search { query, mode }, zephium_search::Depth::Engine));
             }
             return;
         }

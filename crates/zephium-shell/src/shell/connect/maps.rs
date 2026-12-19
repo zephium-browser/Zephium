@@ -88,6 +88,7 @@ impl Shell {
                 _ => M::Everything,
             },
         );
+        request.depth = asked.depth;
         if asked.mode == Mode::Pictures {
             request.parts = vec![Kind::Image]
         }
@@ -120,7 +121,20 @@ impl Shell {
                 if let Some((id, s, places)) = rx.borrow_and_update().clone() {
                     this.fill_map(id, s, places, cx)
                 }
-                this.search.update(cx, |l, cx| l.finish(result.err(), cx));
+                let problem = result.err();
+                this.search.update(cx, |l, cx| l.finish(problem, cx));
+                let needs_page = match problem {
+                    Some(zephium_search::Error::Wall(wall)) => wall == zephium_search::Wall::Unreadable,
+                    Some(_) => true,
+                    None => false,
+                };
+                if this.store.link.private && needs_page
+                    && this.place == Place::Canvas
+                    && this.search.read(cx).subject().is_some_and(|s| s.hits().is_empty())
+                    && let Some(url) = this.search.read(cx).engine_page()
+                {
+                    this.open_page(url.to_string(), Origin::Field);
+                }
                 this.connected.map.task = None;
             });
         }));

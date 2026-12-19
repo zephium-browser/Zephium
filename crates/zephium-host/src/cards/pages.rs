@@ -663,7 +663,12 @@ impl CardPages {
         }
     }
     pub fn search_pictures(&self) -> Option<zephium_search::Pictures> {
-        (self.ready() && !matches!(self.partition, Partition::Ephemeral(_)))
+        // The local check must never follow its invented result links.
+        #[cfg(debug_assertions)]
+        if super::search::check_results(self.partition).is_some() {
+            return None;
+        }
+        self.ready()
             .then(|| zephium_search::Pictures::new(&self.icons.reader))
     }
 

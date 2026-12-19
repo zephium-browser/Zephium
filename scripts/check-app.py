@@ -125,6 +125,13 @@ class Site(http.server.BaseHTTPRequestHandler):
             name = body.split(" |")[0]
             data = (f'<title>{name} body</title><main><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
+        elif self.path == "/results":
+            data = b"""<!doctype html><title>Lume</title><main>
+            <article><h2><a href="https://lume.example.org/">Lume</a></h2>
+            <p>Lume is a guide to walking and photographing the coast.</p>
+            <a href="https://lume.example.org/walks">Walks</a></article>
+            <article><h2><a href="https://journal.example.org/">A walk with Lume</a></h2>
+            <p>Photographs and observations from a summer walk.</p></article></main>"""
         elif self.path == "/workflow":
             data = SITE.split(b"<h1>")[0] + b"""
             <h1 id="walks" style="position:absolute;left:40px;top:80px;margin:0;

@@ -24,7 +24,11 @@ impl Shell {
     /// themselves, then what is found of the person's own.
     pub(super) fn offer(&mut self, words: &str, here: bool) -> Vec<Row> {
         let mut found = self.find(words, here);
-        let go = zephium_core::navigation::classify(words).map(|url| {
+        let target = match self.pages.borrow().search() {
+            Some(source) => source.field_target(words),
+            None => zephium_core::navigation::classify(words),
+        };
+        let go = target.map(|url| {
             let url = url.to_string();
             if zephium_core::navigation::is_query(words) {
                 Row {

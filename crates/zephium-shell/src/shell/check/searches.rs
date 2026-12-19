@@ -79,15 +79,17 @@ impl<H: Capture> Check<'_, H> {
         for (i, words) in asked.split('|').enumerate() {
             let n = i + 1;
             let name = |what: &str| format!("real-{n}-{what}");
-            let reader = zephium_host::cards::public_pictures().await;
             self.host()?.borrow_mut().hold_active();
             self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
             let start = Instant::now();
-            // A temporary profile reads nothing for the map by itself.
-            self.update(|s, _, cx| s.search.update(cx, |l, _| l.set_reader(Some(reader))))?;
             self.moment(&name("a-looking")).await?;
             let found = self
-                .until(30, |s, cx| s.search.read(cx).subject().is_some())
+                .until(30, |s, cx| {
+                    s.search
+                        .read(cx)
+                        .subject()
+                        .is_some_and(|s| !s.hits().is_empty())
+                })
                 .await;
             record(&format!("search {n} found"), found);
             println!("STEP {n} found {}", start.elapsed().as_millis());
@@ -136,13 +138,11 @@ impl<H: Capture> Check<'_, H> {
             self.picture(&name("g-back"), None).await?;
         }
         // The first one again, as its row in the sidebar opens it.
-        let reader = zephium_host::cards::public_pictures().await;
         let first = self.update(|s, _, cx| {
             let first = s.cards().iter().find(|c| s.subject(c.id).is_some())?.id;
             s.go_to(first, cx);
             Some(first)
         })?;
-        self.update(|s, _, cx| s.search.update(cx, |l, _| l.set_reader(Some(reader))))?;
         let again = self
             .until(15, |s, cx| {
                 let layer = s.search.read(cx);
