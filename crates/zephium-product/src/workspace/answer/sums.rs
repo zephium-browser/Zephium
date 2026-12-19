@@ -3,125 +3,106 @@
 use super::*;
 
 mod scope;
-mod units;
+pub(super) mod units;
 
 impl Answer {
-    pub(crate) fn check_sums(&self, part: &Part, sources: &[Source], request: &str) -> Result<()> {
-        self.check_results(part, sources, request, usize::MAX)
+    fn control_unit(&self, id: u16) -> Result<(i128, &str, &str)> {
+        self.blocks
+            .iter()
+            .find_map(|b| match &b.part {
+                Part::Control {
+                    value,
+                    decimals,
+                    unit,
+                    label,
+                    ..
+                } if b.id == id => Some((
+                    i128::from(*value) * ONE / 10_i128.pow(u32::from(*decimals)),
+                    unit.as_str(),
+                    label.as_str(),
+                )),
+                _ => None,
+            })
+            .ok_or_else(|| why(format!("control {id} is not published")))
     }
 
-    // Generated budget totals inherit their units and evidence from the
-    // individual lines. Check influence again across the entire sum.
-    pub(super) fn check_results(
+    pub(super) fn check_formula(
         &self,
-        part: &Part,
+        ops: &Formula,
+        unit: &str,
         sources: &[Source],
-        request: &str,
-        line_items: usize,
+        scope: Option<(&str, &str)>,
     ) -> Result<()> {
-        let control = |id| {
-            self.blocks
-                .iter()
-                .find_map(|b| match &b.part {
-                    Part::Control {
-                        value,
-                        decimals,
+        require((1..=MAX_OPS).contains(&ops.len()))?;
+        let mut numbers = Vec::with_capacity(ops.len());
+        let mut names = Vec::with_capacity(ops.len());
+        let mut measures = Vec::with_capacity(ops.len());
+        for op in ops {
+            let (n, measure, name) = match op {
+                Op::Money { source, text } => {
+                    if let Some((label, request)) = scope {
+                        scope::check(sources, *source, text, label, request)?;
+                    }
+                    let page = &sources
+                        .get(usize::from(*source).wrapping_sub(1))
+                        .ok_or(Error::Invalid)?
+                        .text;
+                    let measure = if scope.is_some() {
+                        units::quoted(page, text)
+                    } else {
+                        text
+                    };
+                    (
+                        formula::amount(text)
+                            .ok_or_else(|| why(format!("copy one amount for {text}")))?,
+                        measure,
+                        format!("s{source}({text})"),
+                    )
+                }
+                Op::Value { source, number } => {
+                    if let Some((label, request)) = scope {
+                        scope::check(sources, *source, &number.to_string(), label, request)?;
+                    }
+                    (
+                        i128::from(*number) * ONE,
+                        "",
+                        format!("s{source}({number})"),
+                    )
+                }
+                Op::Control(id) => {
+                    let (n, unit, name) = self.control_unit(*id)?;
+                    (
+                        n,
                         unit,
-                        label,
-                        ..
-                    } if b.id == id => Some((
-                        i128::from(*value) * ONE / 10_i128.pow(u32::from(*decimals)),
-                        unit.as_str(),
-                        label.as_str(),
-                    )),
-                    _ => None,
-                })
-                .ok_or_else(|| why(format!("control {id} is not published")))
+                        if scope.is_some() {
+                            format!("c{id} ({name})")
+                        } else {
+                            String::new()
+                        },
+                    )
+                }
+                Op::Constant(n) => (i128::from(*n) * ONE, "", String::new()),
+                Op::Millionths(n) => (i128::from(*n), "", String::new()),
+                Op::Field(_) | Op::Least | Op::Most => return Err(Error::Invalid),
+                _ => (0, "", String::new()),
+            };
+            numbers.push(n);
+            names.push(name);
+            measures.push(measure);
+        }
+        influence(ops, &numbers, &names)?;
+
+        units::check(ops, &measures, unit)
+    }
+
+    pub(crate) fn check_sums(&self, part: &Part, sources: &[Source], request: &str) -> Result<()> {
+        let check = |ops: &Formula, unit: &str, label: &str| {
+            self.check_formula(ops, unit, sources, Some((label, request)))
         };
-        let check = |ops: &Formula, unit: &str, label: &str, derived: bool| {
-            require((1..=MAX_OPS).contains(&ops.len()))?;
-            let mut numbers = Vec::with_capacity(ops.len());
-            let mut names = Vec::with_capacity(ops.len());
-            let mut measures = Vec::with_capacity(ops.len());
-            for op in ops {
-                let (n, measure, name) = match op {
-                    Op::Money { source, text } => {
-                        if !derived {
-                            scope::check(sources, *source, text, label, request)?;
-                        }
-                        let page = &sources
-                            .get(usize::from(*source).wrapping_sub(1))
-                            .ok_or(Error::Invalid)?
-                            .text;
-                        let measure = units::quoted(page, text);
-                        (
-                            formula::amount(text)
-                                .ok_or_else(|| why(format!("copy one amount for {text}")))?,
-                            measure,
-                            format!("s{source}({text})"),
-                        )
-                    }
-                    Op::Value { source, number } => {
-                        if !derived {
-                            scope::check(sources, *source, &number.to_string(), label, request)?;
-                        }
-                        (
-                            i128::from(*number) * ONE,
-                            "",
-                            format!("s{source}({number})"),
-                        )
-                    }
-                    Op::Control(id) => {
-                        let (n, unit, name) = control(*id)?;
-                        (n, unit, format!("c{id} ({name})"))
-                    }
-                    Op::Constant(n) => (i128::from(*n) * ONE, "", String::new()),
-                    Op::Millionths(n) => (i128::from(*n), "", String::new()),
-                    Op::Field(_) | Op::Least | Op::Most => return Err(Error::Invalid),
-                    _ => (0, "", String::new()),
-                };
-                numbers.push(n);
-                names.push(name);
-                measures.push(measure);
-            }
-            influence(ops, &numbers, &names)?;
-            if derived {
-                Ok(())
-            } else {
-                units::check(ops, &measures, unit)
-            }
-        };
-        let amount = |a: &Amount, label: &str| check(&a.value, &a.unit, label, false);
+        let amount = |a: &Amount, label: &str| check(&a.value, &a.unit, label);
         match part {
             Part::Table { rows, units, .. } => {
-                if let Some(design) = self.design.as_ref().filter(|d| d.ranked()) {
-                    let usage = design.usage(request);
-                    let mut found = false;
-                    for i in 1..=design.controls.len() as u16 {
-                        let (value, unit, label) = control(i)?;
-                        found |= usage.as_ref().is_some_and(|(n, _)| *n == value);
-                        if units::price_rate(unit) && !numbers(request).any(|n| n == value) {
-                            let cited = rows.iter().flatten().any(|cell| {
-                                let Cell::Observed(f) = cell else {
-                                    return false;
-                                };
-                                let cents = f.text.to_lowercase().contains("cent")
-                                    || f.text.contains("ct/");
-                                formula::amount(&f.text)
-                                    .is_some_and(|n| n == value || (cents && n == value * 100))
-                            });
-                            if !cited {
-                                return Err(why(format!("Show the default for {label} as a cited observed price, with any date or eligibility in its row label.")));
-                            }
-                        }
-                    }
-                    if !found && let Some((_, label)) = usage {
-                        return Err(why(format!(
-                            "Use the requested {label} as an adjustable quantity."
-                        )));
-                    }
-                }
-                for (index, row) in rows.iter().enumerate() {
+                for row in rows {
                     let label = match row.first() {
                         Some(Cell::Label(t)) => t.as_str(),
                         _ => "",
@@ -133,7 +114,7 @@ impl Answer {
                                     Some(Op::Unit(u)) => u.as_str(),
                                     _ => units.get(i).map_or("", String::as_str),
                                 };
-                                check(ops, unit, label, index >= line_items)?;
+                                check(ops, unit, label)?;
                             }
                             Cell::Observed(f) => {
                                 scope::check(sources, f.source, &f.text, label, request)?
@@ -165,7 +146,7 @@ impl Answer {
             }
             Part::Chart { points, unit, .. } => {
                 for p in points {
-                    check(&p.value, unit, &p.label.text, false)?;
+                    check(&p.value, unit, &p.label.text)?;
                 }
             }
             _ => {}

@@ -169,6 +169,23 @@ pub(super) fn check(ops: &Formula, measures: &[&str], unit: &str) -> Result<()> 
     // A usage control may already express the requested reporting
     // period. Its per-period quantity covers one such period.
     for (op, text) in ops.iter().zip(measures) {
+        // A bare site or room price may have the period in a separate
+        // heading. In a money total the duration counts billing periods.
+        if matches!(op, Op::Control(_))
+            && expected
+                .powers
+                .keys()
+                .any(|key| key.starts_with(char::is_uppercase))
+            && let Some(period @ ("night" | "month" | "year" | "day" | "week" | "storage")) =
+                dimension(&text.to_lowercase())
+            && got.powers.get(period) == Some(&1)
+            && !expected.powers.contains_key(period)
+            && !measures
+                .iter()
+                .any(|m| Measure::read(m).powers.get(period) == Some(&-1))
+        {
+            got.powers.remove(period);
+        }
         if matches!(op, Op::Control(_)) && !text.contains(['€', '$', '£']) {
             let quantity = Measure::read(text);
             if quantity
@@ -237,7 +254,13 @@ pub(super) fn quoted<'a>(page: &'a str, text: &'a str) -> &'a str {
     &page[at..at + text.len() + mark.0 + mark.1.len() + end]
 }
 
-pub(super) fn price_rate(unit: &str) -> bool {
+pub(in crate::workspace::answer) fn same_currency(a: &str, b: &str) -> bool {
+    dimension(&a.to_lowercase()).is_some_and(|k| {
+        k.starts_with(char::is_uppercase) && Some(k) == dimension(&b.to_lowercase())
+    })
+}
+
+pub(in crate::workspace::answer) fn price_rate(unit: &str) -> bool {
     let m = Measure::read(unit);
     m.powers.keys().any(|k| k.starts_with(char::is_uppercase)) && m.powers.values().any(|n| *n < 0)
 }

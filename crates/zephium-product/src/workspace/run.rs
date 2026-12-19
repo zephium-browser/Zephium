@@ -43,6 +43,9 @@ pub(super) struct State {
     /// Why the last call was refused, for the next turn only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+    /// Checked fallback while the one correction is pending, including on resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft: Option<Answer>,
 }
 
 /// The answer a question goes on from. It and the pages it rests on are the
@@ -114,6 +117,14 @@ impl State {
             .selected
             .iter()
             .filter(|s| !self.earlier.cards.contains(&s.card))
+    }
+    pub(super) fn writes_answer(&self) -> bool {
+        !self.acts()
+            && (self.plan.is_empty() || self.answer.design.is_some())
+            && self
+                .sources
+                .iter()
+                .any(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
     }
     /// Whether the person gave the run something to work on, beside asking.
     pub(super) fn acts(&self) -> bool {
@@ -196,6 +207,9 @@ impl State {
                     && safe(&item.what, 512),
             )?;
             self.source(item.from)?;
+        }
+        if let Some(draft) = &self.draft {
+            draft.render(&self.sources, &self.request.words)?;
         }
         self.answer.render(&self.sources, &self.request.words)?;
         Ok(())
@@ -421,6 +435,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 dispatching: false,
                 revision: op.revision,
                 refusal: None,
+                draft: None,
                 tried: vec![],
                 serves: vec![],
             };
@@ -449,6 +464,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     }
 
     fn attach(&self, state: State) -> Run<H> {
+        let correcting = state.draft.is_some();
         let (send, recv) = mpsc::channel(8);
         Run {
             state,
@@ -464,14 +480,14 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             noted: std::collections::HashSet::new(),
             asked: std::collections::HashSet::new(),
             stalls: 0,
-            repairs: 0,
+            repairs: u8::from(correcting),
             retry_plan: false,
             looked: false,
             named: false,
             told: false,
             written: false,
             calls: 0,
-            dug: false,
+            dug: correcting,
             lacking: false,
             sought: false,
             trusted: vec![],

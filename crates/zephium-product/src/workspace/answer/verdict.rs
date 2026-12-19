@@ -30,61 +30,12 @@ impl Design {
             && safe(&self.language, 16)
     }
 
-    pub(crate) fn controls_for(&mut self, request: &str) -> Result<()> {
-        if self.choice == Choice::Recommend
-            && self.controls.is_empty()
-            && let Some(limit) = request
-                .split_whitespace()
-                .find(|w| w.contains(['€', '$', '£']) && formula::amount(w).is_some())
-        {
-            self.controls.push(limit.to_owned());
-        }
-        // A single, dimensioned quantity outside the option names is usage.
-        // Repeated specifications belong to the options, not the person.
-        if self.ranked()
-            && let Some((_, quantity)) = self.usage(request)
-            && self.controls.is_empty()
-        {
-            self.controls.push(quantity);
-        }
-        if self.controls.iter().any(|label| !safe(label, 100)) {
-            return Err(why("Use short labels for quantities.".into()));
-        }
-        Ok(())
-    }
-
-    pub(super) fn usage(&self, request: &str) -> Option<(i128, String)> {
-        let words = request.split_whitespace().collect::<Vec<_>>();
-        let mut quantities = words.windows(2).filter_map(|pair| {
-            let unit = pair[1].trim_end_matches(|c: char| !c.is_alphabetic());
-            if !matches!(
-                unit.to_ascii_lowercase().as_str(),
-                "km" | "mi"
-                    | "miles"
-                    | "kwh"
-                    | "litres"
-                    | "liters"
-                    | "gallons"
-                    | "hours"
-                    | "rides"
-                    | "trips"
-            ) {
-                return None;
-            }
-            let n = formula::amount(pair[0])?;
-            let label = format!("{} {unit}", pair[0]);
-            (n > 0 && !self.options.iter().any(|o| o.contains(&label))).then_some((n, label))
-        });
-        let quantity = quantities.next()?;
-        quantities.next().is_none().then_some(quantity)
-    }
-
     pub(crate) fn ranked(&self) -> bool {
         matches!(self.choice, Choice::Least | Choice::Most)
     }
 }
 
-mod language;
+pub(super) mod language;
 
 impl Answer {
     pub(crate) fn has_verdict(&self) -> bool {
@@ -98,28 +49,6 @@ impl Answer {
     pub(crate) fn insufficient(&self) -> bool {
         self.design.as_ref().is_some_and(|d| d.ranked() || d.choice == Choice::None) && !self.has_verdict()
             && self.blocks.iter().any(|b| matches!(&b.part, Part::Text { text, .. } if text == language::unknown(self.language())))
-    }
-
-    pub(crate) fn abstain(&self, sources: Vec<Citation>) -> Result<Block> {
-        require(
-            self.design
-                .as_ref()
-                .is_some_and(|d| d.ranked() || d.choice == Choice::None)
-                && self
-                    .blocks
-                    .iter()
-                    .all(|b| matches!(b.part, Part::Control { .. })),
-        )?;
-        Ok(Block {
-            id: 100,
-            part: Part::Text {
-                title: String::new(),
-                text: language::unknown(self.language()).into(),
-                sources,
-                cases: vec![],
-                values: vec![],
-            },
-        })
     }
 
     pub(crate) fn check_context(&self, block: &Block) -> Result<()> {
@@ -144,7 +73,9 @@ impl Answer {
                 || lead.is_none_or(|b| b.id == block.id)
                 || !cases.is_empty()
                 || !values.is_empty()
-                || words.contains(char::is_numeric)
+                || words
+                    .split(|c: char| !c.is_numeric())
+                    .any(|n| !n.is_empty() && !(n.len() == 4 && n.starts_with("20")))
                 || words.contains(['{', '}', '$', '€', '£', '¥', '%'])
                 || names.is_some_and(|options| {
                     options.iter().any(|name| {
@@ -170,7 +101,7 @@ impl Answer {
         };
         if plan.choice == Choice::Plan || self.insufficient() {
             return Err(why(
-                "Use schedule for the complete plan, or stop after insufficient.".into(),
+                "This saved answer is already closed to additional blocks.".into(),
             ));
         }
         match &block.part {

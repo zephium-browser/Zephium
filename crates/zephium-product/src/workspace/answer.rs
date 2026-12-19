@@ -1,13 +1,13 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
-mod schedule;
+mod draft;
 mod sums;
 mod verdict;
 use super::comparison::{around, as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
 use super::money::measured;
 use super::*;
-pub(crate) use schedule::Schedule;
+pub(super) use draft::check;
 use std::collections::{BTreeMap, HashSet};
 pub(crate) use verdict::{Choice, Design};
 use zephium_core::work::{artifact::*, comparison::*, context::truncate};
@@ -450,6 +450,9 @@ pub struct Answer {
     pub(crate) design: Option<Design>,
     #[serde(default)]
     written_for: BTreeMap<u16, i64>,
+    /// Conditions and basis that still apply after moving a control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    basis: Option<(String, Vec<Citation>)>,
     blocks: Vec<Block>,
 }
 
@@ -911,6 +914,21 @@ impl Answer {
                     e => e,
                 })?;
             require(values.insert(block.id, value).is_none())?;
+        }
+        if let Some((basis, cited)) = &self.basis {
+            let Some(Part::Text { text, sources, .. }) = lead else {
+                return Err(Error::Invalid);
+            };
+            require(maybe(basis, 2048) && cited.len() <= 16)?;
+            for id in cited {
+                ctx.source(*id)?;
+                if sources.len() < 16 && !sources.contains(id) {
+                    sources.push(*id)
+                }
+            }
+            if !basis.is_empty() {
+                *text = format!("{basis} {text}");
+            }
         }
         Ok(values)
     }

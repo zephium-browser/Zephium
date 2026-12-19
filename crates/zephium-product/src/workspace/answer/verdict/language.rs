@@ -300,7 +300,7 @@ pub(super) fn tie(language: &str, amount: &str) -> String {
     phrases(language)[2].replace('~', amount)
 }
 
-pub(super) fn unknown(language: &str) -> &'static str {
+pub(crate) fn unknown(language: &str) -> &'static str {
     phrases(language)[3]
 }
 

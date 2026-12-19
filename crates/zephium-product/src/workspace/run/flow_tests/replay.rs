@@ -1,4 +1,4 @@
-//! Plans and writes answers with the live model of a local service, from
+//! Writes answers with the live model of a local service, from
 //! pages that real runs read. Nothing is searched, opened or loaded.
 //!
 //! `AGENT_PAGES` holds one `<name>.json` of sources for each question and
@@ -77,7 +77,7 @@ async fn live() -> LeadModel {
 
 struct Meter {
     client: Arc<dyn WorkModelClient>,
-    tokens: Mutex<(u64, u64)>,
+    tokens: Mutex<(u64, u64, u64)>,
 }
 
 impl WorkModelClient for Meter {
@@ -91,6 +91,7 @@ impl WorkModelClient for Meter {
             let mut used = self.tokens.lock().unwrap();
             used.0 += reply.usage.input_tokens;
             used.1 += reply.usage.output_tokens;
+            used.2 += reply.usage.cached_input_tokens;
             Ok(reply)
         })
     }
@@ -117,52 +118,8 @@ async fn once(lead: &LeadModel, words: &str, pages: &str) -> Value {
     let began = std::time::Instant::now();
     let mut failed = None;
     let mut refused = vec![];
-    for _ in 0..2 {
-        let planned = model::request(
-            &run.state,
-            lead,
-            json!({}),
-            json!([]),
-            true,
-            model::Stage::Look,
-        )
-        .unwrap();
-        let mut turn = model::start(lead, planned, || {});
-        let mut reasons = vec![];
-        while let Some(call) = turn.calls.recv().await {
-            for (tool, _) in model::parse(call).unwrap_or_default() {
-                match tool {
-                    Ok(
-                        tool @ Tool::Plan {
-                            design: Some(_), ..
-                        },
-                    ) => {
-                        take_why();
-                        if run.execute(tool).await.is_err() {
-                            reasons.push(take_why().unwrap_or_else(|| "invalid plan".into()));
-                        }
-                    }
-                    Err(reason) => reasons.push(reason),
-                    _ => {}
-                }
-            }
-        }
-        if !matches!(turn.end.join_next().await, Some(Ok(Ok(_)))) {
-            failed = Some("plan failed".into());
-            break;
-        }
-        if run.answer().design.is_some() {
-            run.state.refusal = None;
-            break;
-        }
-        reasons.push("Call look again with the corrected plan.".into());
-        refused.push(reasons.join("; "));
-        run.state.refusal = refused.last().cloned();
-    }
-    if run.answer().design.is_none() {
-        failed.get_or_insert("invalid plan".into());
-    }
-    let planned = began.elapsed().as_millis();
+    // Planning and reading precede this benchmark. Start with the same
+    // question and pages as the unformatted call.
     let mut sources: Vec<Source> = serde_json::from_str(pages).unwrap();
     sources.retain(|s| !matches!(s.kind, CardKind::Image(_)));
     run.state.sources = sources;
@@ -213,7 +170,6 @@ async fn once(lead: &LeadModel, words: &str, pages: &str) -> Value {
         "design":run.answer().design,
         "done": run.status_now() == TaskState::Done,
         "tokens": *meter.tokens.lock().unwrap(),
-        "planned_ms": planned,
         "verdict_ms": verdict_ms,
         "ms": began.elapsed().as_millis(),
         "plan": run.state.plan,

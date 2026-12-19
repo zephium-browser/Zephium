@@ -56,7 +56,8 @@ pub(super) struct Turn {
     calls: usize,
     /// It says what to find out; what it asks for is no second look.
     look: bool,
-    explaining: bool,
+    writing: bool,
+    reply: Option<Value>,
     done: bool,
     /// Parts that read a control not published yet.
     waiting: Vec<Block>,
@@ -729,14 +730,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             )
         });
         self.turn = Some(Turn {
+            calls: 0,
+            look,
+            writing: request.tools.iter().any(|t| t.name == "answer"),
+            reply: None,
             model: model::start(model, request, move || {
                 if !quiet {
                     host.responding();
                 }
             }),
-            calls: 0,
-            look,
-            explaining: self.answer().has_verdict() && self.calls > 0,
             done: false,
             waiting: vec![],
             alone: None,
@@ -762,8 +764,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         }
         let planning = turn.look && call.name == "look";
-        if turn.explaining != (call.name == "explain") {
-            return Ok(());
+        if turn.writing {
+            if call.name == "answer" && turn.reply.is_none() && model::valid_reply(&call.arguments)
+            {
+                turn.reply = Some(call.arguments);
+                return Ok(());
+            }
+            if self.dug
+                || turn.reply.is_some()
+                || !matches!(call.name.as_str(), "web_search" | "read_results")
+            {
+                return Ok(());
+            }
         }
         let name = call.name.clone();
         let asked = match model::parse(call) {
@@ -788,18 +800,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     turn.reasons.push(reason);
                 }
                 Ok(Tool::Finish {}) => turn.finish = true,
-                Ok(tool @ Tool::Explain { .. }) if !turn.done => {
-                    self.carry_out(tool, true, false).await?;
-                }
-                Ok(Tool::Explain { .. }) => {}
-                Ok(tool @ (Tool::Insufficient { .. } | Tool::Schedule(_))) => {
-                    turn.finish = true;
-                    self.carry_out(tool, true, false).await?;
-                }
-                Ok(Tool::Plan { design: None, .. }) if planning => {
-                    turn.reasons
-                        .push("look needs language, choice, options and controls".into());
-                }
                 Ok(tool @ (Tool::Use { .. } | Tool::Workflow { .. })) => turn.alone = Some(tool),
                 Ok(tool) => {
                     // Only what the model asks for after reading; pages the
@@ -888,8 +888,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let ended = match ended {
             Ok(ended) => ended,
             // The connection broke after the answer was written: it stands.
-            Err(Error::Model(_)) if turn.explaining => {
-                return self.execute(Tool::Finish {}).await;
+            Err(_) if turn.writing && (turn.reply.is_some() || self.state.draft.is_some()) => {
+                model::Ended::default()
+            }
+            Err(Error::Invalid | Error::Model(WorkModelError::Protocol)) if turn.writing => {
+                model::Ended::default()
             }
             Err(Error::Model(_)) if turn.finish && turn.done => model::Ended::default(),
             Err(e) => return Err(e),
@@ -914,10 +917,21 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             );
             turn.broken = true;
         }
+        if turn.writing && !turn.done {
+            return self.finish_answer(turn.reply).await;
+        }
         self.budget()?;
         if turn.look && turn.broken && self.answer().design.is_none() {
-            if self.retry_plan {
+            if self.retry_plan
+                && self.pages() == 0
+                && self.state.queue.is_empty()
+                && self.state.fetches.is_empty()
+            {
                 return Err(Error::Unavailable);
+            }
+            if self.retry_plan || self.pages() > 0 {
+                self.state.refusal = None;
+                return Ok(());
             }
             self.retry_plan = true;
             self.looked = false;
@@ -948,52 +962,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             // nothing: the answer is there.
             let same = self.answer().blocks().len() <= turn.blocks && turn.reasons.is_empty();
             turn.finish |= same || self.calls >= 5;
-            if self.calls < 5
-                && self
-                    .answer()
-                    .design
-                    .as_ref()
-                    .is_some_and(|d| !d.ranked() && !d.controls.is_empty())
-                && self.answer().missing_parts().is_none()
-                && !self
-                    .answer()
-                    .blocks()
-                    .iter()
-                    .any(|b| matches!(b.part, Part::Text { .. }))
-            {
-                turn.finish = false;
-            }
-        }
-        if self.answer().has_verdict() && !turn.look {
-            turn.finish = turn.explaining && (turn.done || self.stalls >= 1);
-        }
-        // After repeated rejected comparisons, stop at the evidence. Never
-        // turn a transport error or a failed action into a completed answer.
-        if !reading
-            && !turn.look
-            && !turn.reasons.is_empty()
-            && (self.stalls >= 2 || self.calls >= 4)
-            && self.answer().design.as_ref().is_some_and(Design::ranked)
-            && !self.answer().has_verdict()
-            && !self.answer().insufficient()
-            && !self.state.acts()
-            && self.pages() > 0
-        {
-            self.execute(Tool::Insufficient {
-                sources: self.read_pages(),
-            })
-            .await?;
-        }
-        if self.answer().insufficient()
-            || (self
-                .answer()
-                .design
-                .as_ref()
-                .is_some_and(|d| d.choice == Choice::Plan)
-                && self.answer().missing_parts().is_none())
-        {
-            turn.broken = false;
-            turn.finish = true;
         }
         if turn.finish && !reading {
             take_why();
@@ -1044,6 +1012,48 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.stalls += 1;
         }
         Ok(())
+    }
+
+    /// Keep a usable first answer private until the one joint correction lands.
+    async fn finish_answer(&mut self, reply: Option<Value>) -> Result<()> {
+        let pages = self.read_pages();
+        let (mut answer, issues) = answer::check(
+            reply.as_ref().unwrap_or(&Value::Null),
+            &self.state.sources,
+            &self.state.words(),
+            &pages,
+        );
+        if !issues.is_empty() && self.repairs == 0 && !self.retry_plan && self.budget().is_ok() {
+            self.state.refusal = Some(
+                truncate(
+                    &format!(
+                        "Correct the whole answer once. {}. Previous draft: {}",
+                        issues.join("; "),
+                        reply.unwrap_or_default()
+                    ),
+                    6000,
+                )
+                .0,
+            );
+            self.repairs = 1;
+            self.dug = true;
+            self.state.draft = Some(answer);
+            return Ok(());
+        }
+        if let Some(first) = self.state.draft.take()
+            && ((!issues.is_empty()
+                && !answer.has_verdict()
+                && first.blocks().len() >= answer.blocks().len())
+                || (first.blocks().iter().any(|b| b.id == 7)
+                    && !answer.has_verdict()
+                    && !answer.blocks().iter().any(|b| b.id == 7)))
+        {
+            answer = first;
+        }
+        self.state.refusal = None;
+        let values = answer.render(&self.state.sources, &self.state.request.words)?;
+        self.show_answer(answer, values, 100).await?;
+        self.complete().await
     }
 
     /// Fetches the picture a page names for itself, for an image part that

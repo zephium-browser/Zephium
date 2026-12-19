@@ -1027,6 +1027,9 @@ async fn a_refused_look_is_retried_once_before_writing() {
         )
     };
     let (_dir, service, mut run, lead, script) = run(vec![bad(), bad()]).await;
+    // No speculative search for a private question. A rejected plan with
+    // pages already available proceeds to writing from those pages.
+    run.state.request.words = "Find the message from a@example.org".into();
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Err(e) = run.advance(&lead).await {
@@ -1123,22 +1126,17 @@ fn a_rate_is_not_transferable_between_customers_or_dates() {
 #[test]
 fn an_unpriced_item_survives_and_the_partial_budget_recalculates() {
     let sources = [page("A workshop. Clay is $18 per person. Bring a smock.")];
-    let design = Design {
-        choice: Choice::Plan,
-        controls: vec!["People".into(), "Limit".into()],
-        options: vec![],
-        language: "en".into(),
-    };
-    let schedule:answer::Schedule=serde_json::from_value(json!({
-        "title":"Workshop","first":{"text":"Reserve the workshop.","source":1},
+    let schedule = json!({ "lead":"Reserve the workshop.", "sources":[1],
+        "title":"Workshop",
         "heading":"Steps","days":false,"steps":[{"text":"Bring a smock.","source":1},{"text":"Collect the clay.","source":1}],
         "currency":"USD","limit":2,"controls":[
             {"label":"People","unit":"people","min":1,"max":10,"value":3},
             {"label":"Limit","unit":"USD","min":0,"max":500,"value":80}],
         "costs":[{"label":"Clay","formula":"s1(\"$18\") * c1"},{"label":"Smock","formula":""}],
         "labels":{"item":"Item","cost":"Cost","total":"Total","partial":"Partial total","remaining":"Left","unknown":"Price missing"}
-    })).unwrap();
-    let mut answer = schedule.build(&design, &sources, "").unwrap();
+    });
+    let (mut answer, issues) = answer::check(&schedule, &sources, "", &[1]);
+    assert!(issues.is_empty(), "{issues:?}");
     for (people, total, left) in [(3, "$54", "$26"), (5, "$90", "−$10")] {
         answer.set(1, people).unwrap();
         let values = answer.render(&sources, "").unwrap();
@@ -1174,4 +1172,157 @@ async fn a_paused_plan_explains_the_gap_without_becoming_a_finished_answer() {
     assert!(resumed.answer().blocks().is_empty());
     assert!(resumed.answer().missing_parts().is_some());
     service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn disagreement_gets_one_correction_then_the_table_without_a_winner() {
+    let bad = || {
+        (
+            0,
+            vec![(
+                "answer",
+                json!({
+                    "lead":"North wins.","sources":[1,2],"ranking":{
+                        "metric":"Dry mass","unit":"g","direction":"less","winner":"North",
+                        "options":[{"name":"North","formula":"s1('120 g')"},{"name":"South","formula":"s2('90 g')"}]
+                    }
+                }),
+            )],
+        )
+    };
+    let (_directory, service, mut run, lead, script) = run(vec![bad(), bad()]).await;
+    run.state.sources = vec![page("North weighs 120 g."), page("South weighs 90 g.")];
+    run.dug = true;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while run.status_now() == TaskState::Running {
+            run.advance(&lead).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(run.status_now(), TaskState::Done);
+    {
+        let calls = script.1.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].messages.iter().any(|m| matches!(m,WorkModelMessage::User(parts) if parts.iter().any(|p|matches!(p,WorkModelPart::Text(t) if t.contains("winner was North") && t.contains("calculation gives South"))))));
+    }
+    assert!(run
+        .outputs()
+        .unwrap()
+        .values()
+        .any(|v| matches!(v,Output::Table(rows,None) if rows[0][1..]==["120 g","90 g"])));
+    assert!(run.answer().insufficient());
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn a_price_belongs_to_its_page_and_bad_rows_do_not_erase_a_plan() {
+    let sources = [
+        page("Student $12. Adult $12. Family $32."),
+        page("Train $47."),
+    ];
+    let (answer, issues) = answer::check(
+        &json!({
+            "sources":[1,99],"lead":"Reserve the hall first.",
+            "steps":[{"source":1,"text":"Confirm the booking."},{"source":99,"text":"Another place."}],
+            "currency":"USD","costs":[{"label":"Admission","formula":"s1('Adult $12')"},{"label":"Travel","formula":"s1('$47')"}]
+        }),
+        &sources,
+        "",
+        &[1, 2],
+    );
+    assert!(!issues.is_empty());
+    assert!(answer
+        .blocks()
+        .iter()
+        .any(|b| matches!(&b.part,Part::Text{sources,..} if sources==&[1])));
+    assert!(answer
+        .blocks()
+        .iter()
+        .any(|b| matches!(&b.part,Part::Plan{items,..} if items.len()==1)));
+    assert!(answer.render(&sources,"").unwrap().values().any(|out|matches!(out,Output::Table(rows,None) if rows[1][1]=="—" && rows[2]==["Partial total","$12"])));
+}
+
+#[test]
+fn a_reopened_answer_keeps_the_basis_when_controls_reverse_the_result() {
+    let sources = [page("One copy $4. Bundle $22.")];
+    let (answer, issues) = answer::check(
+        &json!({
+            "lead":"Local collection only.","sources":[1],"controls":[
+                {"label":"Copies","value":2,"min":1,"max":10},
+                {"label":"Unused","value":3,"min":1,"max":8}],
+            "currency":"USD","limit":0,"labels":{"total":"Total"},
+            "steps":[{"source":1,"text":"Collect in person."}],
+            "costs":[{"label":"Singles","formula":"s1('$4') * c1 + c2 - c2"},{"label":"Bundle","formula":"s1('$22')"}],
+            "ranking":{"metric":"Price","unit":"USD","direction":"less","winner":"Singles",
+              "options":[{"name":"Singles","formula":"s1('$4') * c1 + c2 - c2"},{"name":"Bundle","formula":"s1('$22')"}]}
+        }),
+        &sources,
+        "",
+        &[1],
+    );
+    assert!(issues.is_empty(), "{issues:?}");
+    let mut reopened: Answer =
+        serde_json::from_slice(&serde_json::to_vec(&answer).unwrap()).unwrap();
+    assert_eq!(
+        reopened
+            .blocks()
+            .iter()
+            .filter(|b| matches!(b.part, Part::Table { .. }))
+            .count(),
+        1
+    );
+    assert!(reopened.set(2, 4).is_err());
+    reopened.set(1, 7).unwrap();
+    let out = reopened.refresh(&sources, "").unwrap();
+    assert!(out.values().any(|v| matches!(v, Output::Table(_, Some(2)))));
+    assert!(
+        matches!(&reopened.blocks()[0].part,Part::Text{title,text,..} if title.contains("Bundle") && text.contains("Local collection only."))
+    );
+}
+
+#[test]
+fn an_unchecked_claim_cannot_break_a_tie_in_a_plain_table() {
+    let sources = [page("North weighs 50 g. South weighs 50 g.")];
+    let (answer, issues) = answer::check(
+        &json!({
+            "lead":"North is heavier.", "sources":[1],
+            "table":{"columns":["Sample","Weight"],"rows":[["North","50 g"],["South","50 g"]]}
+        }),
+        &sources,
+        "",
+        &[1],
+    );
+    assert!(!issues.is_empty());
+    assert!(answer.insufficient());
+    assert!(answer
+        .render(&sources, "")
+        .unwrap()
+        .values()
+        .any(|v| matches!(v,Output::Table(rows,None) if rows.len()==2)));
+}
+
+#[test]
+fn a_locked_price_stays_cited_without_a_dial() {
+    let sources = [page("Admission $11.")];
+    let (answer, issues) = answer::check(
+        &json!({
+            "lead":"Reserve tickets.", "sources":[1],
+            "controls":[{"label":"Admission","value":11,"min":11,"max":11,"evidence":"s1('$11')"}],
+            "currency":"USD","costs":[{"label":"Tickets","formula":"2 * c1"}]
+        }),
+        &sources,
+        "",
+        &[1],
+    );
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(answer
+        .render(&sources, "")
+        .unwrap()
+        .values()
+        .any(|v| matches!(v,Output::Table(rows,None) if rows[0][1]=="$22")));
+    assert!(!answer
+        .blocks()
+        .iter()
+        .any(|b| matches!(b.part, Part::Control { .. })));
 }

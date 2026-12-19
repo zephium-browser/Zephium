@@ -229,6 +229,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.turn = None;
                 self.closing = false;
                 self.repairs = 0;
+                self.state.draft = None;
                 self.written = false;
                 self.calls = 0;
                 self.dug = false;
@@ -474,10 +475,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 if design.as_ref().is_some_and(|d| !d.valid()) {
                     return Err(why("provide a language code, up to three short controls and either no options or two to eleven distinct names under 64 bytes".into()));
-                }
-                let mut design = design;
-                if let Some(d) = &mut design {
-                    d.controls_for(&self.state.words())?;
                 }
                 self.state.answer.design = design;
                 self.state.plan = steps.clone();
@@ -764,62 +761,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.log(Activity::Learned(source));
             }
             Tool::Publish { block } => self.publish(block).await?,
-            Tool::Explain {
-                title,
-                why: reason,
-                change,
-                disagreement,
-                sources,
-            } => {
-                require(
-                    self.answer().has_verdict()
-                        && safe(&title, 160)
-                        && safe(&reason, 1024)
-                        && safe(&change, 1024)
-                        && (disagreement.is_empty()
-                            || (safe(&disagreement, 1024)
-                                && sources.iter().any(|id| Some(id) != sources.first())))
-                        && sources
-                            .iter()
-                            .all(|n| self.state.source(*n).is_ok_and(|s| s.page.is_some())),
-                )?;
-                let id = (100..=164)
-                    .find(|id| !self.answer().blocks().iter().any(|b| b.id == *id))
-                    .ok_or(Error::Capacity)?;
-                let text = [reason, change, disagreement]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let block = Block {
-                    id,
-                    part: Part::Text {
-                        title,
-                        text,
-                        sources,
-                        cases: vec![],
-                        values: vec![],
-                    },
-                };
-                self.answer().check_context(&block)?;
-                self.publish_checked(block).await?;
-            }
-            Tool::Schedule(schedule) => {
-                let design = self.answer().design.as_ref().ok_or(Error::Invalid)?;
-                let answer = schedule.build(design, &self.state.sources, &self.state.words())?;
-                let values = answer.render(&self.state.sources, &self.state.request.words)?;
-                self.show_answer(answer, values, 4).await?;
-            }
-            Tool::Insufficient { sources } => {
-                require(
-                    !sources.is_empty()
-                        && sources
-                            .iter()
-                            .all(|n| self.state.source(*n).is_ok_and(|s| s.page.is_some())),
-                )?;
-                let block = self.answer().abstain(sources)?;
-                self.publish_checked(block).await?;
-            }
             Tool::Finish {} => {
                 // An incomplete comparison can be continued, but must never
                 // be marked done with an unsupported pick or inert controls.
@@ -884,12 +825,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             )
                         }),
                 )?;
-                self.say_read();
-                if !self.named && self.state.plan.is_empty() {
-                    self.name_workspace(None).await?;
-                }
-                self.status(TaskState::Done).await?;
-                self.log(Activity::Finished);
+                self.complete().await?;
             }
         }
         Ok(())
@@ -1062,6 +998,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
+    pub(super) async fn complete(&mut self) -> Result<()> {
+        self.say_read();
+        if !self.named && self.state.plan.is_empty() {
+            self.name_workspace(None).await?;
+        }
+        self.status(TaskState::Done).await?;
+        self.log(Activity::Finished);
+        Ok(())
+    }
+
     pub(super) async fn publish(&mut self, block: Block) -> Result<()> {
         if self.answer().accepts(&block)? {
             self.publish_checked(block).await?;
@@ -1181,7 +1127,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.show_answer(answer, values, block.id).await
     }
 
-    async fn show_answer(
+    pub(super) async fn show_answer(
         &mut self,
         answer: Answer,
         mut values: BTreeMap<u16, Output>,
