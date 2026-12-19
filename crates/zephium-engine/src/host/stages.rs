@@ -475,7 +475,7 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         {
             let mut woken = Vec::new();
-            for id in self.views.keys() {
+            for (id, view) in &self.views {
                 // A layout belongs to one window; resource policy belongs to
                 // the whole host. Updating window A must not mark a visible
                 // view in window B hidden or make it eligible for suspension.
@@ -485,6 +485,11 @@ impl EngineHost {
                 }
                 if off {
                     self.hidden.insert(*id);
+                    // Wanted on screen for a moment but never shown, so
+                    // nothing woke it.
+                    if crate::platform::imp::suspended(view) {
+                        self.dormant.insert(*id);
+                    }
                 } else {
                     self.hidden.remove(id);
                     self.dormant.remove(id);
