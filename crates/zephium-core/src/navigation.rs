@@ -381,19 +381,28 @@ const NOT_FOR_APPS: &[&str] = &[
 /// Application link grants one profile keeps.
 pub const MAX_APP_LINK_SITES: usize = 512;
 
+/// Whether `scheme` names an application protocol rather than a Windows drive.
+/// `C:\Windows\System32\calc.exe` and `C:/Windows/System32/calc.exe` both parse
+/// as a URL with the one-letter scheme `c`, and the Windows launcher reads such
+/// a string as a file path and starts it. A drive letter therefore never enters
+/// application link admission, whatever the card currently offers.
+fn application_scheme(scheme: &str) -> bool {
+    (2..=64).contains(&scheme.len())
+        && !NOT_FOR_APPS.contains(&scheme)
+        && !scheme.starts_with("zephium")
+}
+
 /// A scheme an application link grant may name: one `external_app_link`
 /// itself would hand on.
 pub fn app_link_scheme(scheme: &str) -> bool {
-    scheme.len() <= 64
-        && scheme
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase())
+    scheme
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase())
         && scheme.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.')
         })
-        && !NOT_FOR_APPS.contains(&scheme)
-        && !scheme.starts_with("zephium")
+        && application_scheme(scheme)
 }
 
 /// The https address an `http` page is first tried at, as Chrome's HTTPS
@@ -424,13 +433,8 @@ pub fn external_app_link(target: &str) -> Option<Url> {
         return None;
     }
     let url = Url::parse(target).ok()?;
-    let scheme = url.scheme();
-    (scheme.len() <= 64
-        && !NOT_FOR_APPS.contains(&scheme)
-        && !scheme.starts_with("zephium")
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then_some(url)
+    (application_scheme(url.scheme()) && url.username().is_empty() && url.password().is_none())
+        .then_some(url)
 }
 
 /// What a link for another application leads to.
@@ -757,6 +761,23 @@ mod tests {
         ] {
             assert!(super::external_app_link(link).is_none(), "{link}");
         }
+    }
+
+    #[test]
+    fn drive_letter_paths_are_not_application_links() {
+        // `c:` is a Windows drive, not an application protocol: the launcher
+        // would run the path it names instead of opening an app.
+        for target in [
+            r"C:\Windows\System32\calc.exe",
+            "C:/Windows/System32/calc.exe",
+            r"d:\payload.bat",
+        ] {
+            assert!(super::external_app_link(target).is_none(), "{target}");
+            let scheme = target.split(':').next().unwrap().to_ascii_lowercase();
+            assert!(!super::app_link_scheme(&scheme), "{target}");
+        }
+        assert!(super::external_app_link("zoommtg://zoom.us/join").is_some());
+        assert!(super::app_link_scheme("zoommtg"));
     }
 
     use super::*;
