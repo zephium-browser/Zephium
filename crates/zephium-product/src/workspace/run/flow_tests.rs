@@ -110,6 +110,19 @@ impl WorkModelClient for Script {
             let mut assistant = vec![];
             for (i, (name, arguments)) in calls.into_iter().enumerate() {
                 tokio::time::sleep(Duration::from_millis(pause)).await;
+                if name == "disconnect" {
+                    return Err(WorkModelError::Protocol);
+                }
+                if name == "say" {
+                    let text = arguments.as_str().unwrap().to_string();
+                    events(WorkModelEvent::Text(text.clone()));
+                    assistant.push(WorkModelPart::Text(text));
+                    continue;
+                }
+                if name == "replay" {
+                    assistant.push(WorkModelPart::Replay(arguments));
+                    continue;
+                }
                 let call = WorkModelToolCall {
                     id: i.to_string(),
                     name: name.into(),
@@ -222,7 +235,24 @@ async fn run(
 }
 
 fn publish(id: u16, part: Value) -> (&'static str, Value) {
-    ("publish", json!({"blocks":[{"id":id,"part":part}]}))
+    let mut args = part;
+    args["id"] = json!(id);
+    let name = match args
+        .as_object_mut()
+        .unwrap()
+        .remove("kind")
+        .unwrap()
+        .as_str()
+        .unwrap()
+    {
+        "text" => "show_text",
+        "table" => "show_table",
+        "plan" => "show_plan",
+        "image" => "show_image",
+        "control" => "show_control",
+        _ => panic!(),
+    };
+    (name, args)
 }
 
 fn look() -> Reply {
@@ -263,7 +293,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     assert!(script.1.lock().unwrap()[0]
         .tools
         .iter()
-        .any(|t| t.name == "publish"));
+        .any(|t| t.name == "show_chart"));
     assert!(run.host.most.load(Ordering::SeqCst) >= 3);
     let read = run.host.read.lock().unwrap().clone();
     let mut once = read.clone();
@@ -302,9 +332,10 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
                 2,
                 json!({"kind":"text","title":"Kettle 3 is worth $39.50","text":"It costs $39.50 and boils in 3 minutes.","sources":[a, b]}),
             ),
-            ("finish", json!({})),
+
         ],
     ));
+    script.0.lock().unwrap().push((0, vec![]));
     let mut shown = vec![];
     let mut step = 0;
     while !run.state.status.closed() {
@@ -319,16 +350,17 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     let first = shown.first().unwrap();
     let last = shown.last().unwrap();
     assert!(last.1 > first.1, "{shown:?}");
-    assert_eq!(script.1.lock().unwrap().len(), 2, "two turns in all");
-    // Pages the run opened by itself are no second look of the model's, and
-    // a tool with nothing behind it is not offered.
-    let writing: Vec<_> = script.1.lock().unwrap()[1]
-        .tools
-        .iter()
-        .map(|t| t.name.clone())
-        .collect();
-    for (name, offered) in [("web_search", true), ("read_results", true), ("use", false)] {
-        assert_eq!(writing.contains(&name.to_owned()), offered, "{name}");
+    assert_eq!(
+        script.1.lock().unwrap().len(),
+        3,
+        "search, parts, end of reply"
+    );
+    {
+        let turns = script.1.lock().unwrap();
+        assert_eq!(turns[0].cache_key, turns[1].cache_key);
+        assert!(
+            matches!(turns[1].messages.last(),Some(WorkModelMessage::ToolResults(r)) if r.len()==1 && r[0].content.contains("<page-data-") && r[0].content.contains("Kettle 2"))
+        );
     }
     assert_eq!(run.status_now(), TaskState::Done);
     let outputs = run.outputs().unwrap();
@@ -386,30 +418,26 @@ async fn unsupported_claims_cost_one_more_turn_and_never_reach_the_answer() {
         run.advance(&lead).await.unwrap();
     }
     let n = source_of(&run, "Kettle 2");
-    let text = |text: &str| json!({"id":1,"part":{"kind":"text","title":"Kettle 2","text":text,"sources":[n]}});
-    let plan = json!({"id":2,"part":{"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":n},{"text":"Visit Atlantis and Camelot","source":n}]}});
-    // The turn under way has nothing more to say; a correction ends it.
+    let text = |text: &str| {
+        publish(
+            1,
+            json!({"kind":"text","title":"Kettle 2","text":text,"sources":[n]}),
+        )
+    };
+    let plan = publish(
+        2,
+        json!({"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":n},{"text":"Visit Atlantis and Camelot","source":n}]}),
+    );
     run.turn = None;
     script.0.lock().unwrap().extend([
-        (
-            5,
-            vec![(
-                "publish",
-                json!({"blocks":[text("It is a bargain at $12 this week."), plan],"done":true}),
-            )],
-        ),
-        (
-            5,
-            vec![(
-                "publish",
-                json!({"blocks":[text("It costs about $30.")],"done":true}),
-            )],
-        ),
+        (5, vec![text("It is a bargain at $12 this week."), plan]),
+        (5, vec![text("It costs about $30.")]),
+        (0, vec![]),
     ]);
     while !run.state.status.closed() {
         run.advance(&lead).await.unwrap();
     }
-    assert_eq!(script.1.lock().unwrap().len(), 4);
+    assert_eq!(script.1.lock().unwrap().len(), 5);
     let View::RunResult(board) = run
         .product
         .read(run.key().scope(), Query::RunResult(run.key().run))
@@ -461,7 +489,7 @@ async fn a_new_direction_and_a_stop_take_effect_at_once_and_keep_what_was_read()
         run.advance(&lead).await.unwrap();
     }
     let asked = script.1.lock().unwrap().last().cloned().unwrap();
-    let WorkModelMessage::User(parts) = &asked.messages[0] else {
+    let WorkModelMessage::User(parts) = asked.messages.last().unwrap() else {
         panic!("no message")
     };
     assert!(matches!(&parts[0], WorkModelPart::Text(t) if t.contains("Only electric ones")));
@@ -483,26 +511,23 @@ async fn a_new_direction_and_a_stop_take_effect_at_once_and_keep_what_was_read()
 }
 
 #[test]
-fn one_call_carries_several_parts_and_each_stands_on_its_own() {
-    let call = WorkModelToolCall {
-        id: "1".into(),
-        name: "publish".into(),
-        arguments: json!({"done":true,"blocks":[
-            // Not wrapped, a source as words, a fact without its wrapper, a
-            // short row and no heading for the row headings.
-            {"id":1,"kind":"table","columns":["Kettle 2","Kettle 3"],"rows":[
+fn a_bad_table_leaves_the_other_one_intact() {
+    let parse = |arguments| {
+        model::parse(WorkModelToolCall {
+            id: "1".into(),
+            name: "show_table".into(),
+            arguments,
+        })
+    };
+    let Ok(Tool::Publish { mut block }) = parse(
+        json!({"id":1,"columns":["Kettle 2","Kettle 3"],"rows":[
                 ["Price", {"text":"$29.50","source":"3"}, {"observed":{"text":"$39.50","source":4,"note":"x"}}],
                 [{"label":"Boils in"}, {"observed":"2 minutes","source":3}],
-            ],"pick":1},
-            {"id":2,"part":{"kind":"table","columns":["","A"],"rows":"none"}},
-        ]}),
+            ],"pick":1}),
+    ) else {
+        panic!()
     };
-    let mut asked = model::parse(call).ok().unwrap().into_iter();
-    let Some((Ok(Tool::Publish { mut block }), true)) = asked.next() else {
-        panic!("the first part was not read")
-    };
-    assert!(matches!(asked.next(), Some((Err(why), true)) if why.contains("publish")));
-    assert!(matches!(asked.next(), Some((Ok(Tool::Finish {}), false))));
+    assert!(parse(json!({"id":2,"columns":["","A"],"rows":"none"})).is_err());
     // A worked out cell keeps its own unit, whichever column it is in.
     let cell: Cell = serde_json::from_value(json!({"calculated":"c1 * 2","unit":"kWh"})).unwrap();
     assert!(matches!(cell, Cell::Calculated(ops) if ops.last() == Some(&Op::Unit("kWh".into()))));
@@ -529,15 +554,13 @@ async fn a_page_lends_its_picture_to_the_answer() {
     run.turn = None;
     script.0.lock().unwrap().push((
         5,
-        vec![(
-            "publish",
-            json!({"done":true,"blocks":[
-                {"id":1,"part":{"kind":"text","title":"Kettle 2","text":"It boils in 2 minutes.","sources":[n]}},
-                {"id":2,"part":{"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":n}]}},
-                {"id":3,"part":{"kind":"image","source":n,"alt":"Kettle 2"}},
-            ]}),
-        )],
+        vec![
+                publish(1,json!({"kind":"text","title":"Kettle 2","text":"It boils in 2 minutes.","sources":[n]})),
+                publish(2,json!({"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":n}]})),
+                publish(3,json!({"kind":"image","source":n,"alt":"Kettle 2"})),
+        ],
     ));
+    script.0.lock().unwrap().push((0, vec![]));
     while !run.state.status.closed() {
         run.advance(&lead).await.unwrap();
     }
@@ -644,13 +667,12 @@ fn the_dial_and_the_calculation_share_the_same_decimal_scale() {
     let parse = |value: f64| {
         let call = WorkModelToolCall {
             id: "1".into(),
-            name: "publish".into(),
-            arguments: json!({"blocks":[{"id":1,"part":{
-                "kind":"control","label":"Rate","unit":"EUR/kWh","decimals":4,
+            name: "show_control".into(),
+            arguments: json!({"id":1,"label":"Rate","unit":"EUR/kWh","decimals":4,
                 "value":value, "input":{"range":{"min":0,"max":1,"step":0.0001}}
-            }}]}),
+            }),
         };
-        model::parse(call).unwrap().remove(0).0
+        model::parse(call)
     };
     assert!(parse(0.36181).is_err());
     let Ok(Tool::Publish { block }) = parse(0.3618) else {
@@ -729,36 +751,12 @@ fn a_rate_is_not_transferable_between_customers_or_dates() {
 }
 
 #[tokio::test]
-async fn a_paused_plan_explains_the_gap_without_becoming_a_finished_answer() {
-    let (_directory, service, mut run, lead, _) = run(vec![]).await;
-    run.state.sources.push(page("No opening times."));
-    run.state.answer.design = Some(Design {
-        choice: Choice::Plan,
-        controls: vec![],
-        options: vec![],
-        language: "en".into(),
-    });
-    run.stalls = 3;
-    while run.status_now() == TaskState::Running {
-        if let Err(e) = run.advance(&lead).await {
-            assert_eq!(e, Error::Capacity);
-            break;
-        }
-    }
-    assert_eq!(run.status_now(), TaskState::Waiting);
-    assert!(matches!(&run.answer().blocks()[0].part,Part::Text{sources,..} if sources==&[1]));
-    let resumed = service.resume(run.key()).await.unwrap();
-    assert!(resumed.answer().blocks().is_empty());
-    assert_ne!(resumed.status_now(), TaskState::Done);
-    service.product.close().await.unwrap();
-}
-
-#[tokio::test]
 async fn a_guide_is_opened_once_and_stays_out_of_the_initial_context() {
     let (_dir, service, mut run, lead, script) = run(vec![
-        (0, vec![("skill",json!({"name":"Shop"}))]),
-        (0, vec![("publish",json!({"blocks":[{"id":1,"part":{"kind":"text","text":"Which country should I check?","sources":[]}}],"done":true}))]),
-    ]).await;
+        (0, vec![("skill", json!({"name":"Shop"}))]),
+        (0, vec![("say", json!("Which country should I check?"))]),
+    ])
+    .await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while !run.state.status.closed() {
             run.advance(&lead).await.unwrap();
@@ -768,16 +766,13 @@ async fn a_guide_is_opened_once_and_stays_out_of_the_initial_context() {
     .unwrap();
     {
         let turns = script.1.lock().unwrap();
-        let body = |i: usize| {
-            let WorkModelMessage::User(parts) = &turns[i].messages[0] else {
-                panic!()
-            };
-            parts.iter().any(
-                |part| matches!(part, WorkModelPart::Text(s) if s.contains("crossed-out price")),
-            )
-        };
-        assert!(!body(0) && body(1));
-        assert!(!turns[1].tools.iter().any(|t| t.name == "skill"));
+        assert!(
+            matches!(&turns[0].messages[0],WorkModelMessage::User(parts) if !parts.iter().any(|p|matches!(p,WorkModelPart::Text(s) if s.contains("crossed-out price"))))
+        );
+        assert!(
+            matches!(&turns[1].messages[..],[WorkModelMessage::User(_),WorkModelMessage::Assistant(_),WorkModelMessage::ToolResults(results)] if results.len()==1 && results[0].content.contains("crossed-out price"))
+        );
+        assert!(turns[1].tools.iter().any(|t| t.name == "skill"));
         assert_eq!(run.pages(), 0);
     }
     service.product.close().await.unwrap();
@@ -825,6 +820,10 @@ fn a_chart_keeps_the_source_of_each_measurement_and_a_listing_its_own_price() {
         {"label":{"source":2,"text":"Model 3"},"value":"s2('18.52 kWh/100km') * 10"}
     ]}))
     .unwrap();
+    if let Part::Chart { points, .. } = &mut chart {
+        points[1].label.text = "Longer name Model 3".into();
+    }
+    answer::chart_labels(&mut chart, &sources, "compare Model 3 and ID.3");
     answer::prune(&mut chart, &sources).unwrap();
     let mut answer = Answer::default();
     answer.check_sums(&chart, &sources, "compare").unwrap();
@@ -835,7 +834,7 @@ fn a_chart_keeps_the_source_of_each_measurement_and_a_listing_its_own_price() {
         })
         .unwrap();
     assert!(
-        matches!(&answer.render(&sources,"compare").unwrap()[&1],Output::Chart(v) if v==&[189,185])
+        matches!(&answer.render(&sources,"compare").unwrap()[&1],Output::PreciseChart(v) if v==&[188_800_000,185_200_000])
     );
     if let Part::Chart { points, .. } = &mut chart {
         points[0].label.source = 2;
@@ -858,4 +857,108 @@ fn a_chart_keeps_the_source_of_each_measurement_and_a_listing_its_own_price() {
     };
     assert!(listing("$368.00").is_ok());
     assert!(listing("$36").is_err());
+}
+
+#[tokio::test]
+async fn refused_part_keeps_speech_and_replay_through_checkpoint() {
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (
+            0,
+            vec![
+                ("replay", json!({"item":17})),
+                ("show_product", json!({"source":999,"name":"Unseen"})),
+            ],
+        ),
+        (
+            5,
+            vec![("say", json!("I could not verify the price. [999]"))],
+        ),
+    ])
+    .await;
+    let mut heard = false;
+    while !run.state.status.closed() {
+        for event in tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            if matches!(event,Event::Text(t) if t.starts_with("I could")) {
+                heard = true;
+            }
+        }
+    }
+    assert!(heard);
+    let restored = service.load(run.key()).await.unwrap();
+    assert!(matches!(restored.chat.messages.as_slice(),
+        [WorkModelMessage::User(_),WorkModelMessage::Assistant(parts),WorkModelMessage::ToolResults(r),WorkModelMessage::Assistant(_)]
+        if matches!(&parts[0],WorkModelPart::Replay(v) if v["item"]==17) && r.len()==1 && r[0].is_error));
+    assert!(
+        matches!(&restored.answer.blocks()[0].part,Part::Text{text,sources,..} if text=="I could not verify the price." && sources.is_empty())
+    );
+    assert_eq!(
+        script.1.lock().unwrap()[0].tool_choice,
+        WorkModelToolChoice::Auto
+    );
+    let mut old = serde_json::to_value(restored).unwrap();
+    old.as_object_mut().unwrap().remove("chat");
+    let old: State = serde_json::from_value(old).unwrap();
+    old.validate(run.key()).unwrap();
+    assert!(old.answer.blocks() == run.answer().blocks());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn last_turn_keeps_the_words_and_only_supported_citations() {
+    let (_dir, service, mut run, lead, script) = run(vec![(
+        0,
+        vec![("say", json!("A kettle costs $25 [1]. Another is $85 [1]."))],
+    )])
+    .await;
+    run.state.sources.push(page("A kettle costs $25."));
+    for _ in 0..4 {
+        run.state.record.push(Activity::Model(Default::default()));
+    }
+    while !run.state.status.closed() {
+        tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(script.1.lock().unwrap()[0].tools.is_empty());
+    assert!(
+        matches!(&run.answer().blocks()[0].part,Part::Text{text,sources,..} if text.contains("$25 [1]") && text.contains("$85") && text.matches("[1]").count()==1 && sources==&[1])
+    );
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn connection_loss_after_speech_gets_one_tool_free_continuation() {
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (
+            0,
+            vec![
+                ("say", json!("The first paragraph.")),
+                ("disconnect", Value::Null),
+            ],
+        ),
+        (0, vec![("say", json!("The last paragraph."))]),
+    ])
+    .await;
+    while !run.state.status.closed() {
+        tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let saved = service.load(run.key()).await.unwrap();
+    assert_eq!(saved.answer.blocks().len(), 2);
+    {
+        let turns = script.1.lock().unwrap();
+        assert_eq!(turns.len(), 2);
+        assert!(turns[1].tools.is_empty());
+        assert!(
+            matches!(&turns[1].messages[1],WorkModelMessage::Assistant(v) if matches!(&v[0],WorkModelPart::Text(t) if t=="The first paragraph."))
+        );
+    }
+    service.product.close().await.unwrap();
 }

@@ -92,14 +92,14 @@ pub struct WorkModelTool {
     pub strict: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct WorkModelToolCall {
     pub id: String,
     pub name: String,
     pub arguments: Value,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct WorkModelToolResult {
     pub call: String,
     /// Compact JSON or text the tool returned.
@@ -107,7 +107,7 @@ pub struct WorkModelToolResult {
     pub is_error: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum WorkModelPart {
     Text(String),
     Image {
@@ -120,7 +120,7 @@ pub enum WorkModelPart {
     Replay(Value),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum WorkModelMessage {
     User(Vec<WorkModelPart>),
     Assistant(Vec<WorkModelPart>),

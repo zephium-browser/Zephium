@@ -1,12 +1,15 @@
 //! One step of a run at a time, with everything that can overlap
 //! overlapping: the model's calls are carried out as they arrive, pages are
 //! read side by side, and a word from the person is heard between any two.
+use super::conversation::Reply;
 use super::*;
 use crate::workspace::evidence::{self, Terms, PAGE_LEAST, PAGE_ROOM};
 use futures_util::future::BoxFuture;
 use std::time::Instant;
 use tokio::task::JoinSet;
-use zephium_core::work::model::WorkModelToolCall;
+use zephium_core::work::model::{
+    WorkModelError, WorkModelMessage, WorkModelPart, WorkModelToolCall,
+};
 
 /// Pages an answer is normally written from.
 const MAX_PAGES: usize = 10;
@@ -44,6 +47,7 @@ impl Work {
 enum Next {
     Heard(Option<Command>),
     Call(Box<WorkModelToolCall>),
+    Text(String),
     End(Result<model::Ended>),
     Landed(Box<Landed>),
     Late,
@@ -52,20 +56,12 @@ enum Next {
 /// A turn of the model, and what its calls came to so far.
 pub(super) struct Turn {
     model: model::Turn,
-    calls: usize,
-    pub(super) skills: Vec<String>,
-    pub(super) memories: Vec<ResourceId>,
-    done: bool,
-    /// Parts that read a control not published yet.
-    waiting: Vec<Block>,
-    /// An action or workflow, carried out only if it was the one call.
+    replies: Vec<Reply>,
+    waiting: Vec<(usize, Block)>,
     alone: Option<Tool>,
-    finish: bool,
-    /// A part the answer needs was refused.
-    broken: bool,
-    reasons: Vec<String>,
-    started: Instant,
-    first: Option<Instant>,
+    received: usize,
+    next_text: Option<Instant>,
+    last: bool,
 }
 
 /// How long the slowest pages are worth waiting for.
@@ -147,21 +143,30 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             if std::mem::take(&mut self.closing) && self.execute(Tool::Finish {}).await.is_ok() {
                 return Ok(());
             }
-            self.budget()?;
-            if self.stalls >= 3 {
-                return Err(Error::Capacity);
-            }
             self.start_turn(model, &canvas).await?;
             if !self.events.is_empty() {
                 return Ok(());
             }
         }
-        self.save().await?;
         let late = self.late();
         let next = {
-            let (calls, end) = match self.turn.as_mut() {
-                Some(t) => (Some(&mut t.model.calls), Some(&mut t.model.end)),
-                None => (None, None),
+            let next_text = self.turn.as_ref().and_then(|t| t.next_text);
+            let (calls, end, text) = match self.turn.as_mut() {
+                Some(t) => (
+                    Some(&mut t.model.calls),
+                    Some(&mut t.model.end),
+                    Some(&mut t.model.text),
+                ),
+                None => (None, None, None),
+            };
+            let stream = async {
+                let text = text?;
+                text.changed().await.ok()?;
+                if let Some(at) = next_text {
+                    tokio::time::sleep_until(at.into()).await;
+                }
+                let words = text.borrow_and_update().clone();
+                safe(&words, 32768).then_some(words)
             };
             let call = async {
                 match calls {
@@ -182,6 +187,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 biased;
                 command = self.recv.recv() => Next::Heard(command),
                 Some(call) = call => Next::Call(Box::new(call)),
+                Some(text)=stream=>Next::Text(text),
                 end = end => Next::End(end),
                 Some(landed) = self.work.jobs.join_next() => match landed {
                     Ok(landed) => Next::Landed(Box::new(landed)),
@@ -197,6 +203,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         match next {
             Next::Heard(command) => self.command(command.ok_or(Error::Stale)?).await,
+            Next::Text(text) => {
+                if let Some(t) = self.turn.as_mut() {
+                    t.next_text = Some(Instant::now() + Duration::from_millis(32));
+                }
+                self.events.push(Event::Text(text));
+                Ok(())
+            }
             Next::Call(call) => self.call(*call).await,
             Next::End(end) => self.end_turn(end).await,
             Next::Landed(landed) => self.land(*landed).await,
@@ -620,56 +633,46 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     async fn start_turn(&mut self, model: &LeadModel, canvas: &Canvas) -> Result<()> {
-        let mut outline = self.outline(canvas).await?;
-        if std::mem::take(&mut self.opened_guide) || self.state.guides.len() >= 8 {
-            outline["skills"] = json!([]);
-        }
-        let skills = outline["skills"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s["name"].as_str().map(str::to_owned))
-            .collect();
-        let memories = outline["knowledge"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| serde_json::from_value(s["id"].clone()).ok())
-            .collect();
-        let actions = self
-            .actions
-            .iter()
-            .enumerate()
-            .map(|(index, offer)| {
-                let action = &offer.action;
-                json!({
-                    "source": offer.source,
-                    "index": index,
-                    "effect": action.effect,
-                    "preview": action.preview,
-                })
-            })
-            .collect::<Vec<_>>();
-        let request = model::request(
-            &self.state,
-            model,
-            outline,
-            Value::Array(actions),
-            self.host.reads_results(),
-        )?;
+        self.conversation(canvas).await?;
         let pages = self.pages();
+        let turns = self
+            .state
+            .record
+            .iter()
+            .filter(|a| matches!(a, Activity::Model(_)))
+            .count();
+        let near_limit = match self.budget() {
+            Ok(near_limit) => near_limit,
+            Err(_) if self.has_answer() => return self.complete().await,
+            Err(e) => return Err(e),
+        };
+        let limit = if self.state.acts() { 10 } else { 4 };
+        let last = self.state.chat.conclude
+            || turns >= limit
+            || self.began.elapsed().as_secs() >= 180
+            || near_limit;
+        if last {
+            let instruction = if self.state.chat.conclude && self.has_answer() {
+                "Continue the interrupted answer without repeating it. Finish using only the available evidence."
+            } else {
+                "Conclude now using only the evidence already gathered. State any gap briefly."
+            };
+            self.state
+                .chat
+                .messages
+                .push(WorkModelMessage::User(vec![WorkModelPart::Text(
+                    instruction.into(),
+                )]));
+        }
+        let (model, request) = model::turn(
+            model,
+            self.state.chat.messages.clone(),
+            pages,
+            self.host.reads_results(),
+            self.state.chat.unnamed,
+            last,
+        );
         let host = self.host.clone();
-        let quiet = pages > 0;
-        self.trace(|| {
-            format!(
-                "turn begins, {pages} pages{}",
-                if model.entry.supports.reasoning {
-                    ", may think"
-                } else {
-                    ""
-                }
-            )
-        });
         if pages > 0
             && matches!(
                 self.state.record.last(),
@@ -678,101 +681,208 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             self.events.push(Event::Step(Activity::Considering));
         }
+        self.state.chat.first = self.state.sources.len();
+        self.state.chat.since = self.state.record.len();
         self.turn = Some(Turn {
-            calls: 0,
-            skills,
-            memories,
-            model: model::start(model, request, move || {
-                if !quiet {
+            model: model::start(&model, request, move || {
+                if pages == 0 {
                     host.responding();
                 }
             }),
-            done: false,
+            replies: vec![],
             waiting: vec![],
             alone: None,
-            finish: false,
-            broken: false,
-            reasons: vec![],
-            started: Instant::now(),
-            first: None,
+            received: 0,
+            next_text: None,
+            last,
         });
         Ok(())
     }
 
-    /// Carries out one call of the turn that is still being written.
-    async fn call(&mut self, call: WorkModelToolCall) -> Result<()> {
-        let Some(turn) = self.turn.as_mut() else {
+    async fn call(&mut self, mut call: WorkModelToolCall) -> Result<()> {
+        let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };
-        turn.calls += 1;
-        turn.first.get_or_insert_with(Instant::now);
-        if turn.calls > model::MAX_CALLS {
+        turn.received += 1;
+        let mut reply = Reply {
+            id: call.id.clone(),
+            body: json!("Done"),
+            ..Default::default()
+        };
+        if turn.last
+            || turn.replies.len() >= model::MAX_CALLS
+            || !safe(&call.id, 256)
+            || !safe(&call.name, 64)
+            || turn.replies.iter().any(|r| r.id == call.id)
+        {
+            self.turn = Some(turn);
             return Ok(());
         }
-        let name = call.name.clone();
-        let asked = match model::parse(call) {
-            Ok(asked) => asked,
-            Err(Error::Invalid) => vec![(Err(format!("{name}: its shape")), false)],
-            Err(e) => return Err(e),
-        };
-        self.trace(|| format!("{} requests", asked.len()));
-        for (tool, needed) in asked {
-            let Some(turn) = self.turn.as_mut() else {
-                return Ok(());
-            };
-            match tool {
-                Err(reason) => {
-                    turn.broken |= needed;
-                    turn.reasons.push(reason);
-                }
-                Ok(Tool::Finish {}) => turn.finish = true,
-                Ok(tool @ (Tool::Use { .. } | Tool::Workflow { .. })) => turn.alone = Some(tool),
-                Ok(tool) => self.carry_out(tool, needed, false).await?,
+        if let Some(index) = call.arguments["card"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("card"))
+            .and_then(|s| s.parse::<usize>().ok())
+            && let Some(id) = self.state.chat.cards.get(index.wrapping_sub(1))
+        {
+            call.arguments["card"] = json!(id);
+        }
+        if call.name.starts_with("show_")
+            && call.arguments.is_object()
+            && call.arguments["id"]
+                .as_u64()
+                .is_none_or(|id| !(1..=99).contains(&id))
+        {
+            let id = (1..=99)
+                .find(|n| !self.answer().blocks().iter().any(|b| b.id == *n))
+                .unwrap_or(100);
+            call.arguments["id"] = json!(id);
+        }
+        match model::parse(call) {
+            Err(reason) => reply.refuse(&reason),
+            Ok(t @ (Tool::Use { .. } | Tool::Workflow { .. })) => {
+                turn.alone = Some(t);
+                reply.action = true;
             }
+            Ok(Tool::Publish { block }) => {
+                self.carry(
+                    Tool::Publish {
+                        block: block.clone(),
+                    },
+                    &mut reply,
+                )
+                .await?;
+                if reply.error
+                    && reply
+                        .body
+                        .as_str()
+                        .is_some_and(|s| s.contains("is not published"))
+                {
+                    reply.error = false;
+                    turn.waiting.push((turn.replies.len(), block));
+                }
+            }
+            Ok(t) => self.carry(t, &mut reply).await?,
+        }
+        turn.replies.push(reply);
+        self.turn = Some(turn);
+        Ok(())
+    }
+
+    async fn carry(&mut self, tool: Tool, r: &mut Reply) -> Result<()> {
+        let at = self.state.record.len();
+        let name = tool.name();
+        let mut inspect = false;
+        let mut computed = None;
+        match &tool {
+            Tool::Skill { .. } | Tool::Recall { .. } => inspect = true,
+            Tool::WebSearch { query, .. } => {
+                r.site = query
+                    .split_whitespace()
+                    .find_map(|s| s.strip_prefix("site:"))
+                    .and_then(|s| s.split('/').next())
+                    .map(str::to_ascii_lowercase)
+            }
+            Tool::Read { card } => r.card = Some(*card),
+            Tool::ReadResults { urls } => r.more = urls.clone(),
+            Tool::Publish { block } => {
+                if matches!(block.part, Part::Image { .. }) {
+                    r.picture = Some(block.id);
+                }
+                if !matches!(block.part, Part::Control { .. })
+                    && let Some(existing) =
+                        self.answer().blocks().iter().find(|b| b.part == block.part)
+                {
+                    r.body = json!({"already_shown":existing.id});
+                    return Ok(());
+                }
+                r.body = json!({"shown":block.id});
+                if matches!(
+                    block.part,
+                    Part::Conversion { .. }
+                        | Part::Time { .. }
+                        | Part::Table { .. }
+                        | Part::Chart { .. }
+                ) {
+                    computed = Some(block.id);
+                }
+            }
+            _ => {}
+        }
+        take_why();
+        self.dropped = None;
+        match self.execute(tool).await {
+            Ok(()) => {
+                if let Some(reason) = self.dropped.take() {
+                    r.refuse(&reason);
+                }
+                if !r.error
+                    && let Some(id) = computed
+                    && let Some(b) = self.answer().blocks().iter().find(|b| b.id == id)
+                    && let Some(s) = self
+                        .outputs()?
+                        .get(&id)
+                        .and_then(|o| answer::plain(&b.part, o, self.answer().language()))
+                {
+                    r.body["result"] = json!(truncate(&s, 400).0);
+                }
+                if inspect {
+                    let library = if self.state.request.workspace
+                        || self.host.visible_pages(self.key()).is_some()
+                    {
+                        Some(
+                            self.product
+                                .library(
+                                    self.key().scope(),
+                                    self.state.words().chars().take(240).collect(),
+                                )
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
+                    let body = if name == "skill" {
+                        let personal = library
+                            .as_ref()
+                            .map(|l| l.skills.as_slice())
+                            .unwrap_or_default();
+                        self.state
+                            .guides
+                            .last()
+                            .and_then(|n| skills::guide(personal, n))
+                    } else {
+                        library.as_ref().and_then(|l| {
+                            l.knowledge
+                                .iter()
+                                .find(|k| Some(&k.page.id) == self.state.recalled.last())
+                                .map(|k| k.page.text.as_str())
+                        })
+                    };
+                    if let Some(body) = body {
+                        r.body = json!(body);
+                    } else {
+                        r.refuse("Unavailable in this workspace.");
+                    }
+                }
+                for a in &self.state.record[at..] {
+                    match a {
+                        Activity::Opened(id) | Activity::Search(id) => r.card = Some(*id),
+                        Activity::Refused => r.refuse("Already attempted or unavailable."),
+                        Activity::Note(_) | Activity::Arranged(_) => r.body = json!({"receipt":a}),
+                        _ => {}
+                    }
+                }
+            }
+            Err(Error::Invalid | Error::Capacity) if !self.state.dispatching => {
+                r.refuse(&take_why().unwrap_or_else(|| {
+                    format!("{name} unavailable: check the inputs and evidence or answer in words.")
+                }));
+            }
+            Err(e) => return Err(e),
         }
         Ok(())
     }
 
-    async fn carry_out(&mut self, tool: Tool, needed: bool, last: bool) -> Result<()> {
-        let name = tool.name();
-        let block = match &tool {
-            Tool::Publish { block } => Some(block.clone()),
-            _ => None,
-        };
-        take_why();
-        let result = self.execute(tool).await;
-        let Some(turn) = self.turn.as_mut() else {
-            return result;
-        };
-        match result {
-            Ok(()) => {
-                turn.done = true;
-                if block.is_some_and(|b| matches!(b.part, Part::Control { .. })) {
-                    for block in std::mem::take(&mut turn.waiting) {
-                        Box::pin(self.carry_out(Tool::Publish { block }, true, false)).await?;
-                    }
-                }
-                Ok(())
-            }
-            Err(Error::Invalid) if !self.state.dispatching => {
-                let reason = take_why().unwrap_or_else(|| "the shape or its evidence".into());
-                match block {
-                    Some(block) if !last && reason.contains("is not published") => {
-                        turn.waiting.push(block);
-                    }
-                    _ => {
-                        turn.broken |= needed;
-                        turn.reasons.push(format!("{name}: {reason}"));
-                    }
-                }
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
-    }
-
     async fn end_turn(&mut self, ended: Result<model::Ended>) -> Result<()> {
-        // What arrived with the last words is carried out first.
         while let Some(call) = self
             .turn
             .as_mut()
@@ -780,82 +890,161 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             self.call(call).await?;
         }
-        for block in self
-            .turn
-            .as_mut()
-            .map(|t| std::mem::take(&mut t.waiting))
-            .unwrap_or_default()
-        {
-            self.carry_out(Tool::Publish { block }, true, true).await?;
-        }
         let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };
-        let ended = ended?;
+        let partial = turn.model.text.borrow().clone();
+        if !partial.is_empty() {
+            self.events.push(Event::Text(String::new()));
+        }
+        let ended = match ended {
+            Ok(e) => e,
+            Err(e) => {
+                let interrupted = safe(&partial, 32768);
+                if interrupted {
+                    self.speak(&partial).await?;
+                    self.state
+                        .chat
+                        .messages
+                        .push(WorkModelMessage::Assistant(vec![WorkModelPart::Text(
+                            partial,
+                        )]));
+                }
+                if !turn.last
+                    && (interrupted || self.pages() > 0)
+                    && matches!(
+                        e,
+                        Error::Unavailable
+                            | Error::Model(
+                                WorkModelError::Protocol
+                                    | WorkModelError::Network
+                                    | WorkModelError::ContextTooLong
+                            )
+                    )
+                {
+                    self.state.chat.conclude = true;
+                    return Ok(());
+                }
+                if self.has_answer() {
+                    return self.complete().await;
+                }
+                return Err(e);
+            }
+        };
         self.log(Activity::Model(ended.usage));
         self.trace(|| {
             format!(
-                "turn ends: {} ms, first call {} ms, {} calls, {} in ({} cached), {} out ({} thinking)",
-                turn.started.elapsed().as_millis(),
-                turn.first
-                    .map_or(0, |f| (f - turn.started).as_millis()),
-                turn.calls,
+                "{} in, {} cached, {} out",
                 ended.tokens.input_tokens,
                 ended.tokens.cached_input_tokens,
-                ended.tokens.output_tokens,
-                ended.tokens.reasoning_tokens,
+                ended.tokens.output_tokens
             )
         });
-        if ended.cut {
-            turn.reasons.push(
-                "the reply was cut off at its length limit: publish fewer, shorter blocks".into(),
-            );
-            turn.broken = true;
+        for (i, block) in turn.waiting {
+            self.carry(Tool::Publish { block }, &mut turn.replies[i])
+                .await?;
         }
-        self.budget()?;
-        if let Some(tool) = turn.alone.take() {
-            if turn.calls == 1 {
-                take_why();
-                match self.execute(tool).await {
-                    Ok(()) => turn.done = true,
-                    Err(Error::Invalid) if !self.state.dispatching => turn
-                        .reasons
-                        .push(take_why().unwrap_or_else(|| "that action is not offered".into())),
-                    Err(e) => return Err(e),
+        let text = ended
+            .assistant
+            .iter()
+            .filter_map(|p| {
+                if let WorkModelPart::Text(t) = p {
+                    Some(t.as_str())
+                } else {
+                    None
                 }
+            })
+            .collect::<String>();
+        let text = if text.is_empty() {
+            partial.as_str()
+        } else {
+            text.as_str()
+        };
+        if !text.trim().is_empty() {
+            self.speak(text).await?;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let parts: Vec<_> = ended
+            .assistant
+            .into_iter()
+            .filter(|p| match p {
+                WorkModelPart::ToolCall(c) => {
+                    turn.replies.iter().any(|r| r.id == c.id)
+                        && model::valid_reply(&c.arguments)
+                        && seen.insert(c.id.clone())
+                }
+                WorkModelPart::Text(s) => safe(s, 32768),
+                WorkModelPart::Replay(v) => encoded(v).is_ok_and(|b| b.len() <= 96 * 1024),
+                WorkModelPart::Image { .. } => false,
+            })
+            .collect();
+        turn.replies.retain(|r| {
+            parts
+                .iter()
+                .any(|p| matches!(p,WorkModelPart::ToolCall(c) if c.id==r.id))
+        });
+        if !parts.is_empty() {
+            self.state
+                .chat
+                .messages
+                .push(WorkModelMessage::Assistant(parts));
+        }
+        if let Some(tool) = turn.alone {
+            if turn.received == 1 && turn.replies.len() == 1 && !ended.cut && self.budget().is_ok()
+            {
+                self.state.chat.pending = turn.replies.clone();
+                self.carry(tool, &mut turn.replies[0]).await?;
             } else {
-                turn.reasons
-                    .push("use and workflow must be called alone".into());
+                for r in turn.replies.iter_mut().filter(|r| r.action) {
+                    r.refuse("Request the action alone.");
+                }
             }
         }
-        let reading = !self.state.queue.is_empty() || !self.state.fetches.is_empty();
-        if turn.finish && !reading && !turn.broken {
-            take_why();
-            if self.work.jobs.is_empty() {
-                match self.execute(Tool::Finish {}).await {
-                    Ok(()) => return Ok(()),
-                    Err(Error::Invalid) => turn.reasons.push(format!(
-                        "finish: {}",
-                        take_why().unwrap_or_else(|| "publish the answer first".into())
-                    )),
-                    Err(e) => return Err(e),
-                }
-            } else {
-                // A picture is still on its way.
+        let calls = turn.replies.len();
+        self.state.chat.pending = turn.replies;
+        if self.state.status != TaskState::Running {
+            return Ok(());
+        }
+        if ended.cut && !turn.last {
+            self.state.chat.conclude = true;
+            return Ok(());
+        }
+        if turn.last || (calls == 0 && self.has_answer()) {
+            self.append_results()?;
+            if !self.work.jobs.is_empty() {
                 self.closing = true;
-                self.work.since = Some(Instant::now());
                 return Ok(());
             }
-        }
-        turn.reasons.extend(self.dropped.take());
-        self.state.refusal =
-            (!turn.reasons.is_empty()).then(|| truncate(&turn.reasons.join("; "), 1500).0);
-        if turn.done && !turn.broken {
-            self.stalls = 0;
-        } else {
-            self.stalls += 1;
+            match self.execute(Tool::Finish {}).await {
+                Ok(()) => return Ok(()),
+                Err(Error::Invalid | Error::Capacity) => {}
+                Err(e) => return Err(e),
+            }
+            if self.has_answer() {
+                return self.complete().await;
+            }
+            if turn.last {
+                // An empty response cannot be presented as a completed answer.
+                return Err(Error::Unavailable);
+            }
         }
         Ok(())
+    }
+
+    pub(super) fn has_answer(&self) -> bool {
+        self.answer()
+            .blocks()
+            .iter()
+            .any(|b| !matches!(b.part, Part::Control { .. }))
+            || self.state.record.iter().any(|a| {
+                matches!(
+                    a,
+                    Activity::Used(..)
+                        | Activity::Workflow(_)
+                        | Activity::Note(_)
+                        | Activity::Arranged(_)
+                )
+            })
     }
 
     /// Fetches the picture a page names for itself, for an image part that

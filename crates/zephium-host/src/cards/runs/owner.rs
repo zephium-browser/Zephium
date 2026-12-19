@@ -81,6 +81,7 @@ pub struct RunView {
     pub answer: Option<CardId>,
     pub document: Option<Arc<Document>>,
     pub status: String,
+    pub streaming: Arc<str>,
     cached_bytes: usize,
 }
 #[derive(Clone, Default)]
@@ -473,6 +474,7 @@ impl RunView {
         let mut bytes = size_of::<Self>()
             + self.words.capacity()
             + self.status.capacity()
+            + self.streaming.len()
             + size_of_val(self.activity.as_slice())
             + self
                 .pages
@@ -502,6 +504,7 @@ impl RunView {
                         Output::Lead { values, .. } | Output::Chart(values) => {
                             size_of_val(values.as_slice())
                         }
+                        Output::PreciseChart(values) => size_of_val(values.as_slice()),
                         Output::Time {
                             origin,
                             destination,
@@ -559,6 +562,7 @@ impl RunView {
             answer: None,
             document: None,
             status: "Started work".into(),
+            streaming: "".into(),
             cached_bytes: 0,
         }
     }
@@ -647,6 +651,10 @@ impl RunView {
                     self.status = format!("Found {n} results")
                 }
             }
+            Update::Agent(Event::Text(text)) => {
+                self.streaming = text.into();
+                self.status = "Writing the answer".into();
+            }
             Update::Agent(Event::Plan(plan)) => {
                 self.plan = plan;
             }
@@ -716,6 +724,7 @@ impl RunView {
             }
             Update::Agent(_) => {}
             Update::End(result) => {
+                self.streaming = "".into();
                 self.live = false;
                 self.permission = None;
                 self.needs_page = None;

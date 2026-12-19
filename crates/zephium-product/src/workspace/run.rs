@@ -1,4 +1,6 @@
+mod conversation;
 mod query;
+mod speech;
 use super::model::Tool;
 use super::*;
 use serde_json::{json, Value};
@@ -40,7 +42,9 @@ pub(super) struct State {
     revision: Revision,
     #[serde(default)]
     pub earlier: Earlier,
-    /// Why the last call was refused, for the next turn only.
+    #[serde(default)]
+    chat: conversation::Conversation,
+    /// Legacy checkpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
     #[serde(default)]
@@ -452,6 +456,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 dispatching: false,
                 revision: op.revision,
                 refusal: None,
+                chat: Default::default(),
                 draft: None,
                 guides: vec![],
                 recalled: vec![],
@@ -498,8 +503,6 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             failed: false,
             dropped: None,
             noted: std::collections::HashSet::new(),
-            stalls: 0,
-            opened_guide: false,
             told: false,
             written: false,
             closing: false,
@@ -755,8 +758,6 @@ pub struct Run<H> {
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,
-    stalls: u8,
-    opened_guide: bool,
     told: bool,
     written: bool,
     /// The answer is written; only a picture is still on its way.
@@ -806,7 +807,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let previous = self.state.generation;
         let next = previous.checked_add(1).ok_or(Error::Capacity)?;
         self.state.generation = next;
-        let encoded = encoded(&self.state);
+        let encoded = encoded(&self.state).and_then(|bytes| {
+            if bytes.len() <= 512 * 1024 {
+                return Ok(bytes);
+            }
+            self.state.chat.bound(48 * 1024)?;
+            encoded(&self.state)
+        });
         self.state.generation = previous;
         let bytes = encoded?;
         if bytes.len() > 512 * 1024 || self.state.record.len() > 256 {
@@ -996,7 +1003,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             return Err(e);
         }
-        self.save().await?;
+        if !matches!(self.events.as_slice(), [Event::Text(_)]) {
+            self.save().await?;
+        }
         self.failed = false;
         Ok(std::mem::take(&mut self.events))
     }
@@ -1112,11 +1121,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 } else {
                     "Workspace memory"
                 };
-                let mut entry = json!({"id":k.page.id, "name":label});
-                if self.state.recalled.contains(&k.page.id) {
-                    entry["text"] = json!(k.page.text);
-                }
-                knowledge.push(entry);
+                knowledge.push(json!({"id":k.page.id,"name":label}));
             }
             self.state.private_outline |= !cards.is_empty()
                 || !knowledge.is_empty()
@@ -1126,13 +1131,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     && self.state.named.as_ref() != Some(name);
             outline["knowledge"] = json!(knowledge);
         }
-        let (index, guides) = skills::index(&personal, &self.state.guides);
-        outline["skills"] = index;
-        outline["guides"] = json!(guides);
+        outline["skills"] = skills::index(&personal);
         Ok(outline)
     }
 
-    fn budget(&self) -> Result<()> {
+    fn budget(&self) -> Result<bool> {
         let mut calls = 0;
         let mut tokens = 0u32;
         let mut cost = 0u32;
@@ -1150,7 +1153,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return Err(Error::Capacity);
         }
-        Ok(())
+        Ok(calls + 1 >= LIMITS.operations
+            || tokens >= LIMITS.model_tokens * 4 / 5
+            || cost >= LIMITS.cost_micro_usd * 4 / 5
+            || self.state.record.len() >= 200)
     }
 }
 

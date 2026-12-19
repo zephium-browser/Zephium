@@ -462,7 +462,13 @@ impl Runs {
                         emit(Event::Step(Activity::Answer(id)))?;
                     }
                     for event in events? {
-                        emit(event)?;
+                        if matches!(event, Event::Text(_)) {
+                            tx.send(Update::Agent(event))
+                                .await
+                                .map_err(|_| Error::Stale)?;
+                        } else {
+                            emit(event)?;
+                        }
                     }
                 }
                 Ok(run.status_now())

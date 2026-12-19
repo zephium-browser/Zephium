@@ -1,0 +1,330 @@
+use super::*;
+use zephium_agentic::PageDataBoundary;
+use zephium_core::work::model::*;
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Conversation {
+    pub messages: Vec<WorkModelMessage>,
+    pub pending: Vec<Reply>,
+    pub first: usize,
+    pub since: usize,
+    corrections: usize,
+    pub cards: Vec<CardId>,
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub unnamed: bool,
+    #[serde(default)]
+    pub conclude: bool,
+    pub memories: Vec<ResourceId>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Reply {
+    pub id: String,
+    pub card: Option<CardId>,
+    pub more: Vec<String>,
+    pub site: Option<String>,
+    pub body: Value,
+    pub error: bool,
+    pub action: bool,
+    pub picture: Option<u16>,
+}
+
+impl Reply {
+    pub fn refuse(&mut self, reason: &str) {
+        self.error = true;
+        self.body = json!(truncate(reason, 300).0);
+    }
+}
+
+impl Conversation {
+    // Drop old page bodies before evicting complete assistant/result pairs.
+    pub fn bound(&mut self, limit: usize) -> Result<()> {
+        let mut bytes = encoded(&self.messages)?.len();
+        if bytes <= limit {
+            return Ok(());
+        }
+        for m in &mut self.messages {
+            if let WorkModelMessage::ToolResults(results) = m {
+                for r in results {
+                    if r.content.len() > 2048 && r.content.contains("\"evidence\"") {
+                        let before = r.content.len();
+                        let (Some((start, rest)), Some((_, end))) = (
+                            r.content.split_once('\n'),
+                            r.content.trim_end().rsplit_once('\n'),
+                        ) else {
+                            continue;
+                        };
+                        let Some((json, _)) = rest.trim_end().rsplit_once('\n') else {
+                            continue;
+                        };
+                        if let Ok(mut body) = serde_json::from_str::<Value>(json)
+                            && let Some(pages) = body["pages"].as_array_mut()
+                        {
+                            for page in pages {
+                                if let Some(text) = page["evidence"].as_str() {
+                                    page["evidence"] = json!(truncate(text, 384).0);
+                                }
+                            }
+                            r.content = format!("{start}\n{body}\n{end}\n");
+                            bytes = bytes.saturating_sub(before.saturating_sub(r.content.len()));
+                            if bytes <= limit {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        while self.messages.len() > 3 && encoded(&self.messages)?.len() > limit {
+            let count = if matches!(self.messages.get(2), Some(WorkModelMessage::ToolResults(_))) {
+                2
+            } else {
+                1
+            };
+            self.messages.drain(1..=count);
+        }
+        Ok(())
+    }
+}
+
+fn evidence(i: usize, s: &Source) -> Value {
+    let mut value = json!({"source":i+1,"evidence":s.text,"card":s.card});
+    if let Some((url, title)) = &s.page {
+        value["publisher_domain"] = json!(url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned)));
+        value["title"] = json!(title);
+    }
+    if let Some(date) = &s.dated {
+        value["dated"] = json!(date);
+    }
+    if s.pictured() {
+        value["picture"] = json!(true);
+    }
+    if matches!(s.kind, CardKind::Answer(_)) {
+        value["earlier_answer"] = json!(true);
+    }
+    value
+}
+
+impl<H: Host + Checkpoints + 'static> Run<H> {
+    pub(super) async fn conversation(&mut self, canvas: &Canvas) -> Result<()> {
+        use WorkModelMessage::*;
+        use WorkModelPart::Text;
+        let boundary = PageDataBoundary::for_run(self.key().run.bytes());
+        if self.state.chat.messages.is_empty() {
+            let mut outline = self.outline(canvas).await?;
+            let chat = &mut self.state.chat;
+            if let Some(cards) = outline["cards"].as_array_mut() {
+                for item in cards {
+                    if let Ok(id) = serde_json::from_value::<CardId>(item["card"].clone()) {
+                        chat.cards.push(id);
+                        item["card"] = json!(format!("card{}", chat.cards.len()));
+                    }
+                }
+            }
+            chat.unnamed = outline["unnamed"] == true;
+            chat.skills = outline["skills"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s["name"].as_str().map(str::to_owned))
+                .collect();
+            chat.memories = outline["knowledge"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| serde_json::from_value(s["id"].clone()).ok())
+                .collect();
+            let now = jiff::Zoned::now();
+            let context = json!({"workspace":outline,"today":now.date().to_string(),"time_zone":now.time_zone().iana_name(),
+                "offset":now.offset().to_string(),"languages":sys_locale::get_locales().filter(|s|safe(s,40)).take(5).collect::<Vec<_>>()});
+            let mut parts = vec![Text(boundary.evidence(context.to_string()))];
+            for (i, s) in self.state.sources.iter().enumerate() {
+                if s.page.is_some() || !matches!(s.kind, CardKind::Search(_)) {
+                    parts.push(Text(boundary.evidence(evidence(i, s).to_string())));
+                }
+            }
+            // Pre-conversation checkpoints may already contain a completed action.
+            for a in &self.state.record {
+                if matches!(
+                    a,
+                    Activity::Used(..) | Activity::Declined | Activity::Workflow(_)
+                ) {
+                    parts.push(Text(boundary.evidence(json!({"receipt":a}).to_string())));
+                }
+            }
+            // The new question follows the previous answer. An earlier turn
+            // supplied as a card is evidence only, never a new instruction.
+            let question = Text(self.state.request.words.clone());
+            if self.state.earlier.sources == 0 {
+                parts.insert(0, question);
+            } else {
+                parts.push(question);
+            }
+            chat.messages.push(User(parts));
+        }
+        self.append_results()
+    }
+
+    pub(super) fn append_results(&mut self) -> Result<()> {
+        use WorkModelMessage::*;
+        use WorkModelPart::Text;
+        let boundary = PageDataBoundary::for_run(self.key().run.bytes());
+        let mut results = vec![];
+        let first = self.state.chat.first;
+        for mut r in std::mem::take(&mut self.state.chat.pending) {
+            if r.action && !r.error {
+                let receipts: Vec<_> = self
+                    .state
+                    .record
+                    .iter()
+                    .skip(self.state.chat.since)
+                    .filter(|a| {
+                        matches!(
+                            a,
+                            Activity::Used(..)
+                                | Activity::Declined
+                                | Activity::Refused
+                                | Activity::Workflow(_)
+                        )
+                    })
+                    .collect();
+                if receipts.is_empty() {
+                    r.refuse("No receipt. Do not retry the action.");
+                } else {
+                    r.body = json!({"receipts":receipts});
+                }
+            }
+            if let Some(id) = r.picture
+                && !self.state.answer.blocks().iter().any(|b| b.id == id)
+            {
+                r.refuse("No picture was available.");
+            }
+            if !r.error && (r.card.is_some() || !r.more.is_empty() || r.action) {
+                let mut pages = vec![];
+                let mut unread = vec![];
+                let mut actions = vec![];
+                let mut hits = vec![];
+                if let Some(card) = r.card
+                    && let Some(list) = self.state.sources.iter().skip(first).find(|s| {
+                        s.card == card && s.page.is_none() && matches!(s.kind, CardKind::Search(_))
+                    })
+                {
+                    hits = evidence::hits(&list.text);
+                    unread = hits
+                        .iter()
+                        .filter(|h| !self.state.seen(&h.url))
+                        .take(6)
+                        .map(|h| json!({"title":h.title,"url":h.url.as_str()}))
+                        .collect();
+                }
+                for (i, s) in self.state.sources.iter().enumerate().skip(first) {
+                    if (s.page.is_none() && matches!(s.kind, CardKind::Search(_)))
+                        || matches!(s.kind, CardKind::Image(_))
+                    {
+                        continue;
+                    }
+                    if Some(s.card) != r.card
+                        && !r.action
+                        && !s.page.as_ref().is_some_and(|(url, _)| {
+                            r.more.contains(url)
+                                || matches!(s.kind, CardKind::Page(_))
+                                    && hits.iter().any(|h| h.url.as_str() == url)
+                        })
+                    {
+                        continue;
+                    }
+                    let mut page = evidence(i, s);
+                    if let Some(site) = &r.site
+                        && let Some(domain) = page["publisher_domain"].as_str()
+                        && !domain.eq_ignore_ascii_case(site)
+                        && !domain.ends_with(&format!(".{site}"))
+                    {
+                        page["outside_requested_site"] = json!(site);
+                    }
+                    pages.push(page);
+                    for (n, a) in self
+                        .actions
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, a)| usize::from(a.source) == i + 1)
+                    {
+                        actions.push(json!({"index":n,"source":i+1,"effect":a.action.effect,"preview":a.action.preview}));
+                    }
+                }
+                if !r.action {
+                    r.body = json!({});
+                }
+                if !pages.is_empty() {
+                    r.body["pages"] = json!(pages);
+                } else if !r.action {
+                    r.body["missing"] =
+                        json!("No readable page returned. Do not repeat this call.");
+                }
+                if !unread.is_empty() {
+                    r.body["unread"] = json!(unread);
+                }
+                if !actions.is_empty() {
+                    r.body["actions"] = json!(actions);
+                }
+            }
+            results.push(WorkModelToolResult {
+                call: r.id,
+                content: boundary.evidence(r.body.to_string()),
+                is_error: r.error,
+            });
+        }
+        let chat = &mut self.state.chat;
+        if !results.is_empty() {
+            chat.messages.push(ToolResults(results));
+        }
+        for words in self.state.corrections.iter().skip(chat.corrections) {
+            chat.messages.push(User(vec![Text(words.clone())]));
+        }
+        chat.corrections = self.state.corrections.len();
+        chat.bound(150 * 1024)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compaction_shortens_the_old_page_inside_its_boundary() {
+        use WorkModelMessage::*;
+        let boundary = PageDataBoundary::for_run([7; 16]);
+        let text = json!({"pages":[{"source":1,"evidence":"a".repeat(4096)}]});
+        let mut chat = Conversation::default();
+        chat.messages
+            .push(User(vec![WorkModelPart::Text("Compare".into())]));
+        chat.messages.push(Assistant(vec![WorkModelPart::ToolCall(
+            WorkModelToolCall {
+                id: "a".into(),
+                name: "web_search".into(),
+                arguments: json!({"query":"watches"}),
+            },
+        )]));
+        chat.messages.push(ToolResults(vec![WorkModelToolResult {
+            call: "a".into(),
+            content: boundary.evidence(text.to_string()),
+            is_error: false,
+        }]));
+        chat.messages.push(Assistant(vec![WorkModelPart::Text(
+            "What was learned.".into(),
+        )]));
+        chat.bound(2048).unwrap();
+        let ToolResults(results) = &chat.messages[2] else {
+            panic!()
+        };
+        assert_eq!(
+            results[0].content,
+            boundary
+                .evidence(json!({"pages":[{"source":1,"evidence":"a".repeat(384)}]}).to_string())
+        );
+        assert!(
+            matches!(&chat.messages[3],Assistant(v) if matches!(&v[0],WorkModelPart::Text(t) if t=="What was learned."))
+        );
+    }
+}

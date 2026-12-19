@@ -566,6 +566,8 @@ pub enum Output {
     Figures(Vec<Option<i64>>),
     Table(Vec<Vec<String>>, Option<usize>),
     Chart(Vec<i64>),
+    /// Bar values in millionths when rounding would lose precision.
+    PreciseChart(Vec<i128>),
     Comparison {
         rows: Vec<Ranked>,
         recommended: Option<Citation>,
@@ -810,38 +812,6 @@ impl Answer {
             return Err(why("Use least or most for a calculated comparison".into()));
         }
         Ok(None)
-    }
-
-    /// Whole bars would misstate these numbers.
-    pub(super) fn coarse(&self, id: u16, sources: &[Source], request: &str) -> bool {
-        let Some(Part::Chart { points, .. }) =
-            self.blocks.iter().find(|b| b.id == id).map(|b| &b.part)
-        else {
-            return false;
-        };
-        let mut ctx = Context {
-            request,
-            sources,
-            controls: self
-                .blocks
-                .iter()
-                .filter_map(|b| match &b.part {
-                    Part::Control {
-                        input,
-                        value,
-                        decimals,
-                        ..
-                    } => Some((b.id, (input, *value, *decimals))),
-                    _ => None,
-                })
-                .collect(),
-            left: 8192,
-        };
-        points.iter().any(|p| {
-            ctx.eval(&p.value, None).is_ok_and(|n| {
-                formula::whole(n).is_none_or(|w| (i128::from(w) * ONE - n).abs() * 20 > n.abs())
-            })
-        })
     }
 
     pub(super) fn set(&mut self, id: u16, n: i64) -> Result<()> {
@@ -1140,9 +1110,7 @@ impl<'a> Context<'a> {
                 cases,
                 values,
             } => {
-                if sources.len() > 16
-                    || (sources.is_empty() && self.sources.iter().any(|s| s.page.is_some()))
-                {
+                if sources.len() > 16 {
                     return Err(why(
                         "text needs \"sources\": the numbers of 1 to 16 pages it rests on".into(),
                     ));
@@ -1155,14 +1123,14 @@ impl<'a> Context<'a> {
                         return Err(why(format!("text cites source {id}, which was not read")));
                     }
                 }
+                if cases.is_empty() && values.is_empty() {
+                    return Ok(Output::Static);
+                }
                 let placeholders = |words: &str| {
                     (1..=9).all(|n| !words.contains(&format!("{{{n}}}")) || n <= values.len())
                 };
                 if !placeholders(title) || !placeholders(text) {
                     return Err(why("a placeholder has no value".into()));
-                }
-                if cases.is_empty() && values.is_empty() {
-                    return Ok(Output::Static);
                 }
                 let mut case = 0;
                 for (i, c) in cases.iter().enumerate() {
@@ -1245,7 +1213,11 @@ impl<'a> Context<'a> {
             Part::Plan { items, title, .. } => {
                 require(maybe(title, 80) && (1..=64).contains(&items.len()))?;
                 for item in items {
-                    self.check(item, false)?;
+                    if item.source == 0 {
+                        require(safe(&item.text, 2048))?;
+                    } else {
+                        self.check(item, false)?;
+                    }
                 }
             }
             Part::Table {
@@ -1359,14 +1331,25 @@ impl<'a> Context<'a> {
                 for p in points {
                     if p.label.source == 0 {
                         require(
-                            safe(&p.label.text, 128) && contains_value(request, &p.label.text),
+                            safe(&p.label.text, 128)
+                                && contains_value(
+                                    &request.to_lowercase(),
+                                    &p.label.text.to_lowercase(),
+                                ),
                         )?;
                     } else {
                         self.check(&p.label, true)?;
                     }
-                    out.push(self.count(&p.value)?);
+                    out.push(self.eval(&p.value, None)?);
                 }
-                return Ok(Output::Chart(out));
+                if out.iter().any(|n| n % ONE != 0) {
+                    return Ok(Output::PreciseChart(out));
+                }
+                return Ok(Output::Chart(
+                    out.into_iter()
+                        .map(|n| formula::whole(n).ok_or(Error::Invalid))
+                        .collect::<Result<_>>()?,
+                ));
             }
             Part::Shortlist {
                 control,
@@ -1600,7 +1583,7 @@ fn amounts(text: &str) -> Vec<(String, i128)> {
 
 /// An amount the words state that no source and not the person gave, and
 /// that is not worked out where the person can see it.
-fn unsourced_amount<'a>(
+pub(super) fn unsourced_amount<'a>(
     words: &str,
     sources: impl IntoIterator<Item = &'a Source>,
     request: &str,
@@ -1882,6 +1865,35 @@ pub(super) fn fit(part: &mut Part) {
         }
         Part::Control { label, .. } => short(label, 100),
         _ => {}
+    }
+}
+
+/// A chart can use a shorter name when the person and the cited page
+/// both use it. Keep the measurement on its original page.
+pub(super) fn chart_labels(part: &mut Part, sources: &[Source], request: &str) {
+    let Part::Chart { points, .. } = part else {
+        return;
+    };
+    for point in points {
+        let label = &mut point.label;
+        let Some(source) = sources.get(usize::from(label.source).wrapping_sub(1)) else {
+            continue;
+        };
+        if !safe(&label.text, 128) || contains_value(&source.text, &label.text) {
+            continue;
+        }
+        let mut name = label.text.as_str();
+        while let Some((_, suffix)) = name.split_once(' ') {
+            if suffix.chars().any(char::is_alphabetic)
+                && suffix.chars().count() >= 3
+                && contains_value(request, suffix)
+                && contains_value(&source.text, suffix)
+            {
+                label.text = suffix.to_owned();
+                break;
+            }
+            name = suffix;
+        }
     }
 }
 
@@ -2285,6 +2297,24 @@ pub(super) fn plain(part: &Part, output: &Output, language: &str) -> Option<Stri
                     .zip(values)
                     .map(|(p, n)| format!("{}: {n} {unit}", p.label.text)),
             );
+            rows.join("\n")
+        }
+        (
+            Part::Chart {
+                points,
+                title,
+                unit,
+            },
+            Output::PreciseChart(values),
+        ) => {
+            let mut rows = vec![title.clone()];
+            for (p, n) in points.iter().zip(values) {
+                rows.push(format!(
+                    "{}: {}",
+                    p.label.text,
+                    formula::precise(*n, unit, language, true)?
+                ));
+            }
             rows.join("\n")
         }
         (Part::Control { label, input, .. }, Output::Control(n, format)) => {

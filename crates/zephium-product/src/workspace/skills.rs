@@ -33,18 +33,18 @@ fn entries(personal: &[Skill]) -> impl Iterator<Item = (&str, &str, &str)> {
     }))
 }
 
-pub(super) fn index(personal: &[Skill], opened: &[String]) -> (Value, Vec<Value>) {
+pub(super) fn index(personal: &[Skill]) -> Value {
     let mut seen = std::collections::HashSet::new();
-    let mut index = Vec::new();
-    let mut results = Vec::new();
-    for (name, hint, body) in entries(personal) {
-        if seen.insert(name) {
-            if opened.iter().any(|n| n == name) {
-                results.push(json!({"opened_skill":name,"guide":body}));
-            } else {
-                index.push(json!({"name":name,"when":hint}));
-            }
-        }
-    }
-    (Value::Array(index), results)
+    Value::Array(
+        entries(personal)
+            .filter(|(name, _, _)| seen.insert(*name))
+            .map(|(name, hint, _)| json!({"name":name,"when":hint}))
+            .collect(),
+    )
+}
+
+pub(super) fn guide<'a>(personal: &'a [Skill], name: &str) -> Option<&'a str> {
+    entries(personal)
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, _, body)| body)
 }

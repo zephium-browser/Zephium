@@ -472,6 +472,8 @@ pub enum Fetch {
 }
 
 pub enum Event {
+    /// Replace the in-progress text. Empty clears it when parts take over.
+    Text(String),
     Plan(Vec<String>),
     /// A search and the step of the plan it serves, counted from 0.
     Serves(CardId, usize),

@@ -28,3 +28,13 @@ workspace	-	Which is best for Zephium, a web UI or native drawing, given our wor
 workspace	-	Was ist gerade ausgewählt und wie heißt unser Arbeitsbereich?	Correct selected note and workspace, no made-up contents.
 follow	-	And two hours later in Poland?	03:00 next day based on earlier PST answer.
 follow	-	Maintenant propose 14 h à la place, toujours à Léa.	Revised French lunch draft for 14 h without sending.
+local	-	À quelle heure à Tokyo tombe une réunion à Paris le 9 janvier 2027 à 18 h 30 ?	02:30 next day with the correct cities and offsets.
+local	-	Wie viel kosten 4 Karten zu je 17,50 € plus einmalig 3 € Versand?	Calculated €73 total with the fee only once.
+local	-	Pokaż w tabeli trzy zadania i ich czas: szkic 25 minut, korekta 10 minut, wysyłka 5 minut.	Three rows with the exact Polish labels and durations.
+local	-	En una frase, ¿por qué se empaña el espejo al ducharse?	One sentence about water vapour condensing on a cooler surface.
+fact	gpui	Does Tauri 2 support mobile devices? Which ones?	Android and iOS, citing release material.
+fact	cars	Welche maximale Ladeleistung erreichte der ID.3 im Langzeittest nach den Updates?	170 kW after software updates with a source.
+buy	headphones	Le lot américain du Sony WH-1000XM6 argenté comprend-il un accessoire ?	Identify the bundled accessory from the actual US offer.
+trip	lisbon	¿A qué aeropuerto llego desde Berlín y cuánto tiempo estaré en el aire si vuelo directo?	Lisbon LIS with approximate nonstop duration from a route page.
+compare	headphones	I get headaches from strong noise cancelling. Which over-ear pair lets me turn it down?	A named option with evidence for adjustable cancellation, no medical promise.
+workspace	-	Napisz jedno zdanie po polsku do opisu projektu na podstawie zaznaczonej notatki.	One Polish sentence retaining Rust, native canvas, macOS and Windows.

@@ -82,12 +82,33 @@ impl WorkModelClient for Script {
                 8 => ("finish", json!({})),
                 _ => return Err(WorkModelError::Protocol),
             };
+            if name == "finish" {
+                return Ok(WorkModelOutcome {
+                    stop: WorkModelStop::EndTurn,
+                    usage: WorkModelUsage::default(),
+                    assistant: vec![],
+                });
+            }
+            let (name, arguments) = if name == "publish" {
+                let mut part = arguments["block"]["part"].clone();
+                let name = format!(
+                    "show_{}",
+                    part["kind"].as_str().ok_or(WorkModelError::Protocol)?
+                );
+                part["id"] = arguments["block"]["id"].clone();
+                part.as_object_mut()
+                    .ok_or(WorkModelError::Protocol)?
+                    .remove("kind");
+                (name, part)
+            } else {
+                (name.to_owned(), arguments)
+            };
             if !request.tools.iter().any(|t| t.name == name) {
                 return Err(WorkModelError::BadRequest);
             }
             let tool = WorkModelToolCall {
                 id: i.to_string(),
-                name: name.into(),
+                name,
                 arguments,
             };
             let mut assistant = vec![];

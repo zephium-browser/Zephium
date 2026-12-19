@@ -94,6 +94,8 @@ struct Meter {
     client: Arc<dyn WorkModelClient>,
     tokens: Mutex<(u64, u64, u64)>,
     stops: Mutex<Vec<String>>,
+    began: std::sync::OnceLock<std::time::Instant>,
+    first: std::sync::OnceLock<u128>,
 }
 
 impl WorkModelClient for Meter {
@@ -103,7 +105,16 @@ impl WorkModelClient for Meter {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
-            let result = self.client.call(request, events).await;
+            let result = self
+                .client
+                .call(request, &|e| {
+                    if matches!(&e,WorkModelEvent::Text(t) if !t.trim().is_empty()) {
+                        self.first
+                            .get_or_init(|| self.began.get().unwrap().elapsed().as_millis());
+                    }
+                    events(e)
+                })
+                .await;
             let stop = match &result {
                 Ok(reply) => format!("{:?}", reply.stop),
                 Err(error) => format!("{error:?}"),
@@ -147,6 +158,8 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
         client: lead.client.clone(),
         tokens: Mutex::default(),
         stops: Mutex::default(),
+        began: Default::default(),
+        first: Default::default(),
     });
     let lead = &LeadModel {
         entry: lead.entry.clone(),
@@ -205,6 +218,7 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
         run.state.earlier.sources = 1;
     }
     let began = std::time::Instant::now();
+    meter.began.set(began).unwrap();
     let mut text = String::new();
     let mut failed = None;
     let mut refused = vec![];
@@ -258,25 +272,28 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
         }
     }
     let mut verdict_ms = None;
+    let mut stream_ms = None;
     while !plain && run.status_now() == TaskState::Running && failed.is_none() {
         match tokio::time::timeout(Duration::from_secs(150), run.advance(lead)).await {
-            Ok(Ok(_)) => {}
+            Ok(Ok(events)) => {
+                if stream_ms.is_none()
+                    && events
+                        .iter()
+                        .any(|e| matches!(e,Event::Text(s) if !s.is_empty()))
+                {
+                    stream_ms = Some(began.elapsed().as_millis());
+                }
+            }
             Ok(Err(e)) => failed = Some(format!("{e:?}")),
             Err(_) => failed = Some("too slow".into()),
         }
-        if verdict_ms.is_none()
-            && run
-                .answer()
-                .blocks()
-                .iter()
-                .any(|b| matches!(b.part, Part::Text { .. }))
-        {
+        if verdict_ms.is_none() && !run.answer().blocks().is_empty() {
             verdict_ms = Some(began.elapsed().as_millis());
         }
-        if let Some(r) = &run.state.refusal
-            && refused.last() != Some(r)
-        {
-            refused.push(r.clone());
+        for r in &run.state.chat.pending {
+            if r.error && !refused.contains(&r.body) {
+                refused.push(r.body.clone());
+            }
         }
     }
     let outputs = run.outputs().unwrap_or_default();
@@ -301,7 +318,8 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
         "done": run.status_now() == TaskState::Done,
         "tokens": *meter.tokens.lock().unwrap(),
         "stops": *meter.stops.lock().unwrap(),
-        "verdict_ms": verdict_ms,
+        "first_ms":meter.first.get().copied().into_iter().chain(verdict_ms).min(), "speech_ms":meter.first.get().copied(),
+        "stream_ms":stream_ms,"part_ms":verdict_ms,
         "ms": began.elapsed().as_millis(),
         "plan": run.state.plan,
         "failed": failed,
@@ -319,7 +337,22 @@ fn answers_from_pages_that_were_read() {
     let (pages, out) = (folder("AGENT_PAGES"), folder("AGENT_OUT"));
     let plain = std::env::var("AGENT_PLAIN").is_ok();
     std::fs::create_dir_all(&out).unwrap();
-    let next = AtomicUsize::new(0);
+    let holdout = std::env::var_os("AGENT_HOLDOUT").is_some();
+    let selected: Vec<usize> = std::env::var("AGENT_CASES")
+        .ok()
+        .into_iter()
+        .flat_map(|v| {
+            v.split(',')
+                .map(|s| s.parse::<usize>().unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let next = AtomicUsize::new(if holdout { 30 } else { 0 });
+    let end = if holdout {
+        QUESTIONS.lines().count()
+    } else {
+        30
+    };
     std::thread::scope(|s| {
         for _ in 0..3 {
             s.spawn(|| {
@@ -331,8 +364,11 @@ fn answers_from_pages_that_were_read() {
                     let lead = live().await;
                     loop {
                         let index = next.fetch_add(1, Ordering::SeqCst);
-                        if index >= QUESTIONS.lines().count() {
+                        if index >= end {
                             break;
+                        }
+                        if !selected.is_empty() && !selected.contains(&(index + 1)) {
+                            continue;
                         }
                         let file = out.join(format!("{:02}.json", index + 1));
                         if file.exists() {

@@ -247,8 +247,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.turn = None;
                 self.closing = false;
                 self.written = false;
-                self.stalls = 0;
-                self.state.refusal = None;
+                self.events.push(Event::Text(String::new()));
                 self.state.corrections.push(words);
                 if self.state.status != TaskState::Running {
                     self.status(TaskState::Running).await?;
@@ -463,15 +462,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         && self.state.guides.len() < 8
                         && !self.state.guides.contains(&name),
                 )?;
-                require(self.turn.as_ref().is_some_and(|t| t.skills.contains(&name)))?;
-                self.opened_guide = true;
+                require(self.state.chat.skills.contains(&name))?;
                 self.state.guides.push(name);
             }
             Tool::Recall { id } => {
                 require(
                     self.state.recalled.len() < 8
                         && !self.state.recalled.contains(&id)
-                        && self.turn.as_ref().is_some_and(|t| t.memories.contains(&id)),
+                        && self.state.chat.memories.contains(&id),
                 )?;
                 self.state.recalled.push(id);
             }
@@ -1007,6 +1005,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return self.picture(block, source);
         }
         answer::fit(&mut block.part);
+        answer::chart_labels(
+            &mut block.part,
+            &self.state.sources,
+            &self.state.request.words,
+        );
         match self.answer().place(&block) {
             Some(id) => block.id = id,
             None => {
@@ -1055,12 +1058,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             other => other?,
         };
-        if answer.coarse(block.id, &self.state.sources, &self.state.request.words) {
-            return Err(why(
-                "the chart's numbers are too small for whole units; use a smaller unit or leave it out"
-                    .into(),
-            ));
-        }
         if !self.written {
             self.written = true;
             self.log(Activity::Writing);
