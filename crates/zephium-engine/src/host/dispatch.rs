@@ -1753,7 +1753,12 @@ fn enqueue_bounded_pending(pending: &mut VecDeque<QueuedHostTask>, queued: Queue
     false
 }
 
-pub(crate) fn shutdown(done: Box<dyn FnOnce(bool) + Send>) {
+pub(crate) fn shutdown(
+    done: Box<dyn FnOnce(bool) + Send>,
+    waiting: impl Fn(bool) + Send + 'static,
+) {
+    #[cfg(not(windows))]
+    drop(waiting);
     // Keep completion in the host task itself: `with` may queue during a
     // reentrant WebView2 construction pump, and acknowledging before that
     // queued task runs would let the process exit with live controllers.
@@ -1813,10 +1818,12 @@ pub(crate) fn shutdown(done: Box<dyn FnOnce(bool) + Send>) {
                             "windows-work-shutdown: stage=process_wait_start obligations={} provenance_valid={process_provenance_valid}; content=redacted",
                             browser_processes.len());
                     }
+                    waiting(true);
                     let (process_exit_proven, process_exit_clean) = crate::platform::imp::wait_for_browser_process_shutdown(
                             browser_processes,
                             std::time::Duration::from_secs(20),
                         );
+                    waiting(false);
                     #[cfg(all(debug_assertions, feature = "native-agentic-work-lifetime-diagnostic"))]
                     {
                         use std::io::Write as _;

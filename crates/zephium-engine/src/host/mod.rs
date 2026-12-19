@@ -253,6 +253,8 @@ struct ObservedView {
     suspend_deadline: Option<crate::platform::imp::ContentPolicyTimeout>,
     #[cfg(target_os = "windows")]
     suspend_attempt: Option<Arc<discard::SuspendAttempt>>,
+    #[cfg(target_os = "windows")]
+    results_capture: Option<Rc<crate::platform::imp::tab_preview::ResultsCapture>>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     paint_cover: Option<crate::platform::imp::PaintCover>,
     site_scope: Rc<content_styles::ViewSiteScope>,
@@ -426,6 +428,8 @@ impl Drop for ObservedView {
         }
         self.event_permit.revoke();
         self.navigation.revoke();
+        #[cfg(target_os = "windows")]
+        self.results_capture.take();
         #[cfg(target_os = "macos")]
         self.file_uploads.cancel();
         #[cfg(any(target_os = "macos", target_os = "windows"))]

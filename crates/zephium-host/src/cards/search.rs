@@ -92,6 +92,7 @@ impl ResultsSource for Search {
         continuation: bool,
     ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
         let this = self.clone();
+        let started = tokio::time::Instant::now();
         Box::pin(async move {
             let engine = SearchEngine::of_results_url(&url).ok_or(PageFailure::External)?;
             let query = url
@@ -139,7 +140,7 @@ impl ResultsSource for Search {
                 // A new search takes precedence, but only after close was dispatched.
                 let _ = wait.await;
             }
-            let _lease = Read {
+            let lease = Read {
                 search: this.clone(),
                 id,
                 _released: released,
@@ -199,23 +200,17 @@ impl ResultsSource for Search {
                                 && (inspection.tiles.len() >= wanted
                                     || attempt > *first_tile.get_or_insert(attempt));
                             if !inspection.pending || attempt >= 14 || partial {
-                                let tiles = if fixture.is_none()
-                                    && wanted > 0
-                                    && !inspection.tiles.is_empty()
-                                {
-                                    tiles::capture(
-                                        &this.engine,
-                                        id,
+                                if fixture.is_none() && wanted > 0 && !inspection.tiles.is_empty() {
+                                    let capture = tiles::capture(
+                                        lease,
                                         doc.url,
                                         doc.navigation,
                                         inspection.tiles,
                                         wanted,
-                                    )
-                                    .await
-                                } else {
-                                    vec![]
-                                };
-                                return Ok((page, tiles));
+                                    );
+                                    return Ok(tiles::illustrate(page, started, capture).await);
+                                }
+                                return Ok((page, vec![]));
                             }
                             tokio::time::sleep(Duration::from_millis(if first_tile.is_some() {
                                 65
@@ -231,7 +226,7 @@ impl ResultsSource for Search {
                     attempt += 1;
                     let read = DocumentReadId(attempt);
                     let dispatch = if wanted > 0 && fixture.is_none() {
-                        this.engine.read_hidden_results(id, read)
+                        this.engine.read_hidden_results(id, read, wanted)
                     } else {
                         this.engine.read_document(id, read)
                     };

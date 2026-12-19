@@ -578,9 +578,9 @@ pub(super) const EXTRACT_HTML_BOOTSTRAP_JS: &str = concat!(
         readResults = results;
       } catch (_) {}
     }
-    var extract = function(max, engine, prepareTiles) {
+    var extract = function(max, engine, tileLimit) {
       try {
-        if (engine) return readResults ? readResults(engine, prepareTiles) : null;
+        if (engine) return readResults ? readResults(engine, tileLimit) : null;
         var root = document.documentElement;
         var html = root ? apply(getter, root, []) : '';
         if (typeof html !== 'string') return null;
@@ -1633,6 +1633,23 @@ function fixture(capabilities = true) {
                 "discard bootstrap lost required shadow-root invariant: {required}"
             );
         }
+    }
+
+    #[test]
+    fn hidden_results_request_only_the_lazy_pictures_that_fit() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-results-snapshot.mjs");
+        let output = std::process::Command::new("node")
+            .arg("--test")
+            .arg(script)
+            .output()
+            .expect("Node runs the results script tests");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

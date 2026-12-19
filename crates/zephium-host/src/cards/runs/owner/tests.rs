@@ -198,3 +198,26 @@ fn waiting_pages_cross_spaces_without_sharing_run_contents_or_profiles() {
         .waiting
         .is_empty());
 }
+
+#[test]
+fn the_page_a_question_is_about_stays_live_until_it_is_answered() {
+    let key = Key {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: 3.into(),
+        run: p::ResourceId::generate(),
+    };
+    let mut row = RunView::new(key, "Compare".into());
+    let (first, asked) = (CardId::generate(), CardId::generate());
+    row.fold(Update::Show(first));
+    row.fold(Update::Agent(Event::Permission(Permission {
+        id: p::ResourceId::generate(),
+        card: asked,
+        effect: Effect::Irreversible,
+        target: "https://example.org".into(),
+        preview: "Compare body".into(),
+    })));
+    assert_eq!(row.show, Some(asked));
+    row.fold(Update::Agent(Event::Step(Activity::Approved)));
+    assert_eq!(row.show, Some(asked), "the click is still to come");
+}

@@ -12,7 +12,8 @@ use zephium_map_driver::{parse_results_page, MAX_RESULTS_SOURCE_BYTES};
 /// Budget for optional page details and artwork from submission, leaving
 /// room for the last layout pass before the four-second mark.
 pub const MAP_READ_BUDGET: Duration = Duration::from_millis(3650);
-const TAB_TIMEOUT: Duration = Duration::from_secs(3);
+/// Windows may need nearly four seconds for a grid before it can paint.
+pub const TAB_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 8 } else { 3 });
 
 impl Request {
     pub fn engine_page(&self, engine: SearchEngine) -> Option<Url> {

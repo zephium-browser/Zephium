@@ -7,6 +7,9 @@ pub mod runs;
 pub mod schedules;
 mod search;
 mod seed;
+mod shutdown;
+pub(crate) use shutdown::MAX_SHUTDOWN;
+pub use shutdown::{ShutdownProgress, ShutdownStep, SHUTDOWN_WORK};
 pub mod workflows;
 pub use pages::*;
 pub use search::*;
@@ -618,10 +621,20 @@ impl Profile {
     }
 
     pub async fn close(self) -> bool {
-        self.close_until(Instant::now() + Duration::from_secs(8), None)
-            .await
+        self.close_until(
+            Instant::now() + Duration::from_secs(8),
+            std::future::ready(true),
+            ShutdownProgress::default(),
+        )
+        .await
     }
-    async fn close_until(self, deadline: Instant, engine: Option<Arc<WebviewEngine>>) -> bool {
+    async fn close_until(
+        self,
+        deadline: Instant,
+        engine: impl Future<Output = bool>,
+        progress: ShutdownProgress,
+    ) -> bool {
+        progress.enter(ShutdownStep::Jobs);
         let migration = tokio::time::timeout_at(deadline.into(), self.migration.drain())
             .await
             .unwrap_or(false);
@@ -658,35 +671,31 @@ impl Profile {
         .await
         .unwrap_or(false)
             && drained;
+        progress.check(migration && drained);
         // Native settings and the download picker need the engine until their
         // final receipts settle. Its callbacks still need the store on shutdown.
-        let engine_stopped = if let Some(engine) = engine {
-            let (send, recv) = oneshot::channel();
-            engine.shutdown(Box::new(move |ok| {
-                let _ = send.send(ok);
-            }));
-            matches!(
-                tokio::time::timeout_at(deadline.into(), recv).await,
-                Ok(Ok(true))
-            )
-        } else {
-            true
-        };
-        let product = self.product.close().await.is_ok();
+        let engine_stopped = progress.stop_engine(deadline, engine).await;
+        progress.check(engine_stopped);
+        let deadline = progress.deadline(deadline);
+        progress.enter(ShutdownStep::Store);
+        let product = progress.check(self.product.close().await.is_ok());
         let stopped = tokio::task::spawn_blocking(move || {
             let blocker = self
                 .blocker
                 .get()
                 .filter(|_| !self.shared_store && !self.private)
                 .map_or(BlockerShutdownOutcome::Clean, |b| {
+                    progress.enter(ShutdownStep::Protection);
                     b.shutdown_until(deadline)
                 });
+            let protected = progress.check(blocker == BlockerShutdownOutcome::Clean);
+            progress.enter(ShutdownStep::Store);
             let store = if self.shared_store {
                 StoreShutdownOutcome::Clean
             } else {
                 self.store.shutdown_until(deadline)
             };
-            blocker == BlockerShutdownOutcome::Clean && store == StoreShutdownOutcome::Clean
+            progress.check(store == StoreShutdownOutcome::Clean) && protected
         })
         .await
         .unwrap_or(false);
@@ -1178,6 +1187,16 @@ impl CardHost {
     }
 
     pub async fn shutdown(self, deadline: Instant) -> ShutdownOutcome {
+        self.shutdown_with_progress(deadline, ShutdownProgress::default())
+            .await
+    }
+
+    pub async fn shutdown_with_progress(
+        self,
+        deadline: Instant,
+        progress: ShutdownProgress,
+    ) -> ShutdownOutcome {
+        progress.enter(ShutdownStep::Jobs);
         if let Some(task) = self.pressure {
             task.abort();
         }
@@ -1205,12 +1224,14 @@ impl CardHost {
             self.engine.set_page_reader(None);
         }
         let started = self.startup.await.is_ok();
+        progress.check(jobs && outside && started);
 
         self.engine.forget_profile_proxy(self.profile.id(), public);
         let mut erased = true;
         // The shared engine outlives a joined profile. Retire its disposable
         // public views too, keeping the named profile's persistent data.
         if !self.primary {
+            progress.enter(ShutdownStep::EngineProcesses);
             let private = self.profile.private.then_some(self.profile.id());
             for id in private.into_iter().chain([public]) {
                 let (send, receive) = oneshot::channel();
@@ -1226,10 +1247,21 @@ impl CardHost {
                 );
             }
         }
-        let stopped = self
-            .profile
-            .close_until(deadline, self.primary.then_some(self.engine))
-            .await;
+        progress.check(erased);
+        let watch = progress.clone();
+        let engine = self.primary.then_some(self.engine);
+        let stop = async move {
+            let Some(engine) = engine else { return true };
+            let (send, recv) = oneshot::channel();
+            engine.shutdown_with_process_wait(
+                Box::new(move |ok| {
+                    let _ = send.send(ok);
+                }),
+                move |waiting| watch.process_wait(deadline, waiting),
+            );
+            recv.await.unwrap_or(false)
+        };
+        let stopped = self.profile.close_until(deadline, stop, progress).await;
         if erased && jobs && outside && started && stopped {
             ShutdownOutcome::Clean
         } else {
@@ -1241,6 +1273,69 @@ impl CardHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_slow_runtime_leaves_time_to_close_storage_and_finish_the_session() {
+        let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (marker, interrupted) = profile.begin_session().await.unwrap();
+        assert!(!interrupted);
+        let progress = ShutdownProgress::watch();
+        let deadline = Instant::now() + SHUTDOWN_WORK;
+        let engine = async {
+            tokio::time::pause();
+            progress.process_wait(deadline, true);
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            progress.process_wait(deadline, false);
+            true
+        };
+        let clean = profile
+            .close_until(deadline, engine, progress.clone())
+            .await;
+        assert!(clean && marker.finish().await);
+        assert!(progress.deadline(deadline) > tokio::time::Instant::now().into_std());
+        tokio::time::resume();
+        let reopened = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
+            .await
+            .unwrap();
+        let (marker, interrupted) = reopened.begin_session().await.unwrap();
+        assert!(!interrupted);
+        // Resuming Tokio keeps the ten-second offset from the wall clock.
+        let next_deadline = tokio::time::Instant::now().into_std() + SHUTDOWN_WORK;
+        assert!(
+            reopened
+                .close_until(
+                    next_deadline,
+                    std::future::ready(true),
+                    ShutdownProgress::default()
+                )
+                .await
+        );
+        assert!(marker.finish().await);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn store_cleanup_does_not_hide_an_unfinished_history_drain() {
+        let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let _reader = profile.history.clone();
+        let progress = ShutdownProgress::watch();
+        let clean = profile
+            .close_until(
+                Instant::now() + Duration::from_secs(8),
+                std::future::ready(true),
+                progress.clone(),
+            )
+            .await;
+        assert!(!clean);
+        assert!(matches!(
+            progress.steps(),
+            Some((ShutdownStep::Store, Some(ShutdownStep::Jobs)))
+        ));
+    }
+
     #[tokio::test]
     async fn development_registry_survives_reopen_and_never_uses_an_installed_identity() {
         let base = tempfile::tempdir().unwrap();

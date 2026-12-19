@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use raw_window_handle::RawWindowHandle;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 use wry::WebView;
 
 use zephium_core::geometry::Rect;
@@ -769,10 +769,14 @@ impl EngineHost {
         &self,
         window: WindowId,
         id: ItemId,
-        view: &WebView,
+        view: &super::ObservedView,
         stage: &Stage,
     ) -> bool {
         use wry::WebViewExtWindows;
+        // A late frame must never hide a controller the stage now owns.
+        if let Some(capture) = &view.results_capture {
+            capture.cancel();
+        }
         for (other, previous) in &self.stages {
             if *other != window && previous.has_view(id) {
                 previous.remove_view(id);

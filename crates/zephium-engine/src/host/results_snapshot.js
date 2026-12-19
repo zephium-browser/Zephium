@@ -9,6 +9,7 @@ const attr = Element.prototype.getAttribute;
 const currentSrc = get(HTMLImageElement.prototype, "currentSrc");
 const item = NodeList.prototype.item;
 const complete = get(HTMLImageElement.prototype, "complete");
+const loading = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "loading");
 const naturalWidth = get(HTMLImageElement.prototype, "naturalWidth");
 const bounds = Element.prototype.getBoundingClientRect;
 const ceil = Math.ceil, floor = Math.floor;
@@ -151,7 +152,9 @@ function cleanTile(img) {
   }
   return true;
 }
-function results(engine, prepareTiles) {
+// A grid can move between reads. Count early loads for the whole document.
+let eager = 0;
+function results(engine, tileLimit) {
   const find = (selector) => apply(findOne, doc, [selector]);
   const wall = find(
     'form#captcha-form,#challenge-form,.cf-turnstile,#anomaly-modal,iframe[src*="/recaptcha/api2/bframe"],iframe[src*="hcaptcha.com/captcha"]',
@@ -176,9 +179,9 @@ function results(engine, prepareTiles) {
   // A tab can still contain the previous results while its grid loads.
   const images = apply(test, /[?&](?:ia=images|udm=2|tbm=isch)(?:&|$)/, [location.search]);
   const videos = apply(test, /[?&](?:ia=videos|udm=7|tbm=vid)(?:&|$)/, [location.search]);
-  let pending = false;
+  let pending = 0, clipped = 0;
   function clip(img) {
-    if (!prepareTiles || !img || (!images && !videos)) return "";
+    if (!(clipped < tileLimit) || !img || (!images && !videos)) return "";
     const r = apply(bounds, img, []);
     const w = innerWidth, h = innerHeight;
     if (typeof w !== "number" || typeof h !== "number" ||
@@ -186,7 +189,15 @@ function results(engine, prepareTiles) {
     if (r.left < 0 || r.top < 0 || r.right > w || r.bottom > h ||
         r.width < 48 || r.height < 36 || scrollX !== 0 || scrollY !== 0) return "";
     if (!apply(complete, img, [])) {
-      pending = true;
+      if (pending + clipped >= tileLimit ||
+          apply(computed, globalThis, [img]).visibility !== "visible") return "";
+      // A grid that has never been shown may never start lazy loads.
+      if (loading && apply(loading.get, img, []) === "lazy") {
+        if (eager >= tileLimit) return "";
+        eager++;
+        apply(loading.set, img, ["eager"]);
+      }
+      pending++;
       return "";
     }
     if (apply(naturalWidth, img, []) < 32 || !cleanTile(img)) return "";
@@ -208,6 +219,7 @@ function results(engine, prepareTiles) {
         if (apply(hitAt, doc, [px, py]) !== img) return "";
       }
     }
+    clipped++;
     return ' data-result-clip="' + w + ',' + h + ',' + x + ',' + y + ',' + right + ',' + bottom + '"';
   }
   const hits = images || videos ? null : apply(all, doc, [layout.hits]);
@@ -311,11 +323,11 @@ function results(engine, prepareTiles) {
     const publisher = select(figure, "figcaption p");
     const site = attribute(publisher, "title") || words(publisher, 100);
     const size = apply(test, /^\s*(\d{1,5})\s*×\s*(\d{1,5})\s*$/, [words(select(figure, "img + span"), 24)]);
-    const meta = clip(img) + (site && site.length <= 100 ? ' data-result-site="' + escape(site) + '"' : '') +
-      (size ? ' data-result-size="' + size[1] + 'x' + size[2] + '"' : '');
     if (!source || source.length > 2048 || alt.length > 300 ||
         !apply(test, /^(?:https?:)?\/\//i, [source]) ||
         apply(test, /favicon|\.ico(?:$|\?)|icons\.duckduckgo\.com/i, [source])) continue;
+    const meta = clip(img) + (site && site.length <= 100 ? ' data-result-site="' + escape(site) + '"' : '') +
+      (size ? ' data-result-size="' + size[1] + 'x' + size[2] + '"' : '');
     const picture = '<img src="' + escape(source) + '" alt="' + escape(alt) + '">';
     const row = href ? '<a href="' + escape(href) + '"' + meta + '>' + picture + '</a>' : picture;
     if (html.length + row.length > 650000) break;

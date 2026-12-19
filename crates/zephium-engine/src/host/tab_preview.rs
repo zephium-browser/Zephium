@@ -68,9 +68,14 @@ pub enum ResultsFrame {
 
 impl crate::WebviewEngine {
     /// Only the throwaway results view may hide decorations for capture.
-    pub fn read_hidden_results(&self, id: ItemId, read: DocumentReadId) -> NativeDispatch {
+    pub fn read_hidden_results(
+        &self,
+        id: ItemId,
+        read: DocumentReadId,
+        tile_limit: usize,
+    ) -> NativeDispatch {
         self.run_for_active_item_with_token(id, move |h, token| {
-            h.read_document(id, read, token, true)
+            h.read_document(id, read, token, tile_limit)
         })
     }
 
@@ -87,13 +92,21 @@ impl crate::WebviewEngine {
             return done(None);
         }
         let _ = self.run_for_active_item_with_token(id, move |host, token| {
+            #[cfg(windows)]
+            if host.stages.values().any(|stage| stage.has_view(id)) {
+                return done(None);
+            }
             let Some(view) = host
                 .views
-                .get(&id)
+                .get_mut(&id)
                 .filter(|v| v.event_permit.matches_token(&token))
             else {
                 return done(None);
             };
+            #[cfg(windows)]
+            if view.results_capture.is_some() {
+                return done(None);
+            }
             let nav = view.navigation.clone();
             let Some(epoch) = nav.shareable().filter(|e| {
                 e.presentation_id() == navigation && nav.matches_committed_snapshot(*e, &url)
@@ -107,6 +120,12 @@ impl crate::WebviewEngine {
                         && nav.matches_committed_snapshot(epoch, &url)
                 }));
             });
+            #[cfg(windows)]
+            {
+                view.results_capture =
+                    crate::platform::imp::tab_preview::capture_results(&view.view, region, done);
+            }
+            #[cfg(not(windows))]
             crate::platform::imp::tab_preview::capture_results(&view.view, region, done);
         });
     }

@@ -3,6 +3,7 @@ use super::*;
 use futures_util::future::{FutureExt as _, LocalBoxFuture, Shared};
 use gpui::{AnyWindowHandle, AsyncApp, WeakEntity};
 use zephium_core::ids::ProfileId;
+use zephium_host::cards::{ShutdownProgress, ShutdownStep, SHUTDOWN_WORK};
 use zephium_host::launch::Target;
 
 #[derive(Clone)]
@@ -989,14 +990,26 @@ impl Desktop {
         if let Some(closing) = self.0.borrow().closing.clone() {
             return Some(closing);
         }
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + SHUTDOWN_WORK;
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if zephium_shell::check::windows::asked() {
             println!("DRAIN");
         }
+        let progress = ShutdownProgress::watch();
+        let watch = progress.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            eprintln!("Browser shutdown timed out");
+            watch.wait_for_timeout(deadline);
+            match watch.steps() {
+                Some((step, Some(first))) => eprintln!(
+                    "Browser shutdown timed out during {} (first failure in {})",
+                    step.label(),
+                    first.label()
+                ),
+                Some((step, None)) => {
+                    eprintln!("Browser shutdown timed out during {}", step.label())
+                }
+                None => eprintln!("Browser shutdown timed out"),
+            }
             std::process::exit(1)
         });
         {
@@ -1037,7 +1050,7 @@ impl Desktop {
         let record = session.profiles[0].core.profile().save_windows(saved);
         #[cfg(target_os = "macos")]
         cx.hide();
-        let closing = Closing::new(session.shutdown(record, pending, deadline));
+        let closing = Closing::new(session.shutdown(record, pending, deadline, progress));
         state.closing = Some(closing.clone());
         Some(closing)
     }
@@ -1097,10 +1110,21 @@ impl Link {
 
 impl OpenProfile {
     async fn finish(self, deadline: Instant) -> bool {
+        self.finish_with_progress(deadline, &ShutdownProgress::default())
+            .await
+    }
+
+    async fn finish_with_progress(self, deadline: Instant, progress: &ShutdownProgress) -> bool {
+        progress.enter(ShutdownStep::Jobs);
         let Ok(core) = Rc::try_unwrap(self.core) else {
-            return false;
+            return progress.check(false);
         };
-        let mut clean = matches!(core.shutdown(deadline).await, ShutdownOutcome::Clean);
+        let mut clean = progress.check(matches!(
+            core.shutdown_with_progress(deadline, progress.clone())
+                .await,
+            ShutdownOutcome::Clean
+        ));
+        progress.enter(ShutdownStep::Store);
         if clean && let Some(marker) = self.marker {
             clean = marker.finish().await;
         }
@@ -1110,7 +1134,7 @@ impl OpenProfile {
                 Ok(Ok(()))
             );
         }
-        clean
+        progress.check(clean)
     }
 }
 
@@ -1120,7 +1144,9 @@ impl Session {
         record: tokio::task::JoinHandle<bool>,
         pending: Vec<Target>,
         deadline: Instant,
+        progress: ShutdownProgress,
     ) -> bool {
+        let drain = progress.clone();
         let clean = self
             .dispatcher
             .during_shutdown(async move {
@@ -1138,46 +1164,68 @@ impl Session {
                         Err(_) => clean = false,
                     }
                 }
+                drain.check(clean);
+                drain.enter(ShutdownStep::Pages);
                 for closing in self.retiring {
-                    clean &= closing.wait().await;
+                    clean &= drain.check(closing.wait().await);
                 }
-                clean &= record.await.unwrap_or(false);
+                drain.enter(ShutdownStep::Windows);
+                clean &= drain.check(record.await.unwrap_or(false));
                 while let Some(mut profile) = self.profiles.pop() {
                     if !clean {
                         profile.marker.take();
                     }
-                    clean &= profile.finish(deadline).await;
+                    clean &= profile.finish_with_progress(deadline, &drain).await;
                 }
                 clean
             })
             .await;
         if let Some(updates) = self.updates
-            && !updates.finish(clean, deadline).await
+            && !updates.finish(clean, progress.deadline(deadline)).await
         {
             eprintln!("Update installation failed");
         }
-        if let Some(listener) = self.listener {
-            listener.abort();
-            let _ = listener.await;
-        }
         let _ = tokio::task::spawn_blocking(move || zephium_host::diagnostics::finish(clean)).await;
-        if let Some(dir) = self.temp
+        let clean = if let Some(dir) = self.temp
             && !matches!(
                 tokio::task::spawn_blocking(move || dir.close()).await,
                 Ok(Ok(()))
-            )
-        {
-            eprintln!("Temporary storage cleanup failed");
-            return false;
+            ) {
+            #[cfg(not(windows))]
+            {
+                eprintln!("Temporary storage cleanup failed");
+                return false;
+            }
+            #[cfg(windows)]
+            progress.check(false)
+        } else {
+            clean
+        };
+        // Keep ownership through the final profile writes. On failure the
+        // process exits with the listener still bound.
+        if clean && let Some(listener) = self.listener {
+            listener.abort();
+            let _ = listener.await;
         }
         if !clean {
-            eprintln!("Browser shutdown incomplete")
+            report_incomplete(&progress);
         } else if flags().any(|a| a == "--check-app") {
             println!("PASS clean quit");
         } else if cfg!(feature = "measure") && flags().any(|a| a == "--measure") {
             println!("MEASURE clean");
         }
         clean
+    }
+}
+
+fn report_incomplete(progress: &ShutdownProgress) {
+    if let Some((current, failed)) = progress.steps() {
+        eprintln!(
+            "Browser shutdown incomplete during {}",
+            failed.unwrap_or(current).label()
+        );
+    } else {
+        eprintln!("Browser shutdown incomplete");
     }
 }
 

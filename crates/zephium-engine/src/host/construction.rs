@@ -3129,6 +3129,8 @@ impl EngineHost {
             suspend_deadline: None,
             #[cfg(target_os = "windows")]
             suspend_attempt: None,
+            #[cfg(target_os = "windows")]
+            results_capture: None,
             site_scope,
             #[cfg(target_os = "macos")]
             popup_policy,
