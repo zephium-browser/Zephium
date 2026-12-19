@@ -96,7 +96,10 @@ impl crate::check::Capture for Surfaces {
         let (reader, read) = tokio::sync::oneshot::channel();
         let (workflow, chosen) = tokio::sync::oneshot::channel();
         main.engine.page_read(p.item, epoch, move |result| {
-            let _ = reader.send(result.is_ok());
+            // Whether it was let in. Once inside, the reader may still find
+            // nothing to read; a filled page is turned away at the door.
+            let let_in = !result.is_err_and(|e| format!("{e:?}") == "PageChanged");
+            let _ = reader.send(let_in);
         });
         main.engine
             .chosen_document(main.scope().profile, p.item, move |doc| {

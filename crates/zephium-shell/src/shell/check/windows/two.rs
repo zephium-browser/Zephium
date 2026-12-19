@@ -206,7 +206,10 @@ impl Walk<'_> {
         ensure!(self.at(0).wait("scrolled before move", scrolled).await?);
         self.press(0, page, WORDS)?;
         let caret = |s: &Shell| said(&title(s, page), "caret") == "1";
-        self.at(0).wait("form has the caret", caret).await?;
+        if !self.at(0).wait("form has the caret", caret).await? {
+            let state = self.title(0, page).await?;
+            println!("SEEN presses in the page {}", said(&state, "downs"));
+        }
         // A keyboard failure must not prevent the independent scroll readings.
         let typed = "por".chars().try_for_each(|ch| self.letter(0, page, ch));
         scene("typing before move", typed);

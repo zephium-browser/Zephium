@@ -3,9 +3,11 @@ mod accessibility;
 use super::*;
 use anyhow::Context;
 use gpui::{rgb, Focusable, FutureExt as _, NativeView};
-use objc2::{rc::Retained, MainThreadMarker};
+use objc2::{
+    define_class, msg_send, rc::Retained, runtime::AnyClass, MainThreadMarker, MainThreadOnly,
+};
 use objc2_app_kit::{NSColor, NSView};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSObjectProtocol as _, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{
     CACornerMask, CALayer, CATransaction, CATransform3D, CATransform3DIdentity,
 };
@@ -39,6 +41,59 @@ impl Rest {
     }
 }
 
+define_class!(
+    /// The outer frame of a page. GPUI gives it the keyboard when the page has
+    /// its focus, and it has no use for keys itself.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ZephiumPageFrame"]
+    struct Frame;
+
+    impl Frame {
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            self.hand_over();
+            true
+        }
+    }
+);
+
+impl Frame {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: NSView's own initializer, on the main thread.
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+
+    /// Gives the keyboard to the page inside, if there is one yet.
+    fn hand_over(&self) {
+        if let Some((window, page)) = self.window().zip(page_in(self)) {
+            window.makeFirstResponder(Some(&page));
+        }
+    }
+
+    /// A page can arrive after the keyboard did.
+    fn settle(&self) {
+        let holder = self.window().and_then(|w| w.firstResponder());
+        if holder.is_some_and(|h| std::ptr::eq(Retained::as_ptr(&h).cast(), &raw const *self)) {
+            self.hand_over();
+        }
+    }
+}
+
+/// The page shown inside `view`.
+fn page_in(view: &NSView) -> Option<Retained<NSView>> {
+    let page = AnyClass::get(c"WKWebView")?;
+    view.subviews().iter().find_map(|inner| {
+        if inner.isHidden() {
+            None
+        } else if inner.isKindOfClass(page) {
+            Some(inner)
+        } else {
+            page_in(&inner)
+        }
+    })
+}
+
 /// A layer put straight into another fades in and out unless told not to.
 fn at_once(change: impl FnOnce()) {
     CATransaction::begin();
@@ -63,7 +118,7 @@ pub(super) struct Host {
     accessibility: std::rc::Rc<accessibility::Page>,
     scaler: Retained<NSView>,
     /// Cuts the page off and draws it larger while it is on its way.
-    root: Retained<NSView>,
+    root: Retained<Frame>,
     ground: RefCell<Option<Over>>,
 }
 
@@ -76,7 +131,7 @@ impl Host {
         cx: &mut App,
     ) -> Result<Self> {
         let mtm = MainThreadMarker::new().context("off AppKit thread")?;
-        let root = NSView::new(mtm);
+        let root = Frame::new(mtm);
         let scaler = NSView::new(mtm);
         root.setWantsLayer(true);
         scaler.setWantsLayer(true);
@@ -129,6 +184,7 @@ impl Host {
             Round::Foot => foot,
         });
         self.ground(&layer, p);
+        self.root.settle();
         Ok(())
     }
 
@@ -311,11 +367,13 @@ impl Host {
         use objc2_foundation::{NSProcessInfo, NSString};
         let window = self.scaler.window().context("missing window")?;
         ensure!(window.isKeyWindow(), "page window is not key");
+        let holder = window.firstResponder();
         ensure!(
-            window.firstResponder().is_some_and(|r| r
+            holder.as_ref().is_some_and(|r| r
                 .downcast_ref::<NSView>()
                 .is_some_and(|v| v.isDescendantOf(&self.scaler))),
-            "page does not have the keyboard"
+            "page does not have the keyboard, {:?} has",
+            holder.map(|r| r.class().name())
         );
         // HIToolbox Events.h, kVK_ANSI_* for the fixture's keys.
         let code = match letter {
@@ -347,10 +405,13 @@ impl Host {
         let window = self.scaler.window().context("missing window")?;
         ensure!(window.isKeyWindow());
         let point = self.scaler.convertPoint_toView(local, None);
+        // Each press has its own number, as a mouse gives them.
+        static PRESS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(1);
+        let press = PRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let event = |kind| {
             NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
                 kind, point, objc2_app_kit::NSEventModifierFlags::empty(), NSProcessInfo::processInfo().systemUptime(),
-                window.windowNumber(), None, 1, 1, 1.,
+                window.windowNumber(), None, press, 1, 1.,
             ).context("missing event")
         };
         Ok([

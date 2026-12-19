@@ -384,6 +384,23 @@ impl Walk<'_> {
             direct.trim() == "0",
             direct.parse::<u32>().ok(),
         );
+        // The check's own site would not see a try at an address of nobody's.
+        #[cfg(target_os = "macos")]
+        {
+            let past = self.told("past").await?;
+            let [works, looks, seen] = past
+                .split_whitespace()
+                .map(|n| n.parse::<u32>())
+                .collect::<Result<Vec<_>, _>>()?[..]
+            else {
+                anyhow::bail!("no word on connections")
+            };
+            observed(
+                "no connection past the proxy",
+                works == 1 && looks > 20 && seen == 0,
+                (works, looks, seen),
+            );
+        }
         Ok(())
     }
 }
