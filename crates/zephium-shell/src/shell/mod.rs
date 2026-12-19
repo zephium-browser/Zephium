@@ -1054,7 +1054,8 @@ impl Shell {
                 self.picture_soon(id, Duration::from_millis(1200), cx);
             }
             None => {
-                if let Some(id) = self.place.card() {
+                let left = self.place.card();
+                if let Some(id) = left {
                     self.submit(Intent::SetOpen(id, false), window, cx);
                 }
                 self.place = Place::Canvas;
@@ -1062,8 +1063,14 @@ impl Shell {
                 if let Some(id) = self.remove_after.take() {
                     self.remove(vec![id], window, cx);
                 }
-                // The map moves the view to what its keys lead to.
-                if !self.search.read(cx).focus().is_focused(window) {
+                // The view also moves by itself, and the map moves it to what
+                // its keys lead to: who has the keyboard then keeps it.
+                let held = if left.is_some() {
+                    self.search.read(cx).focus().is_focused(window)
+                } else {
+                    window.focused(cx).is_some()
+                };
+                if !held {
                     self.focus_canvas(window, cx);
                 }
             }
