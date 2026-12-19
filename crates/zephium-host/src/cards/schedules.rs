@@ -1,0 +1,343 @@
+//! Only the profile clock starts a scheduled workflow.
+use super::{
+    runs::Book,
+    workflows::{Clock, Decision, Jobs, Pause, Progress, Run, Workflows},
+    Profile,
+};
+use crate::contract::Refusal;
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use tokio::sync::watch;
+use zephium_core::{ports::engine::Partition, product::*};
+use zephium_engine::WebviewEngine;
+use zephium_product::ProductService;
+
+#[derive(Clone)]
+pub enum WorkflowAsk {
+    Start(Arc<Workflow>),
+    Stop(ResourceId),
+    Decide(ResourceId, ResourceId, Choice),
+}
+#[derive(Clone, Copy)]
+pub enum Choice {
+    AllowOnce,
+    Handled,
+    Cancel,
+}
+
+#[derive(Clone)]
+pub struct WorkflowView {
+    pub scope: Scope,
+    pub token: ResourceId,
+    pub workflow: ResourceId,
+    pub command: String,
+    pub index: Option<usize>,
+    pub question: Option<(ResourceId, Step)>,
+    pub live: bool,
+    pub failed: Option<super::workflows::Error>,
+    pub scheduled: bool,
+}
+struct Active {
+    scope: Scope,
+    token: ResourceId,
+    stop: watch::Sender<bool>,
+    waiting: Option<(ResourceId, Pause)>,
+}
+#[derive(Default)]
+pub(super) struct Playback(Mutex<Option<Active>>);
+impl Playback {
+    pub(super) fn answer(&self, scope: Scope, ask: WorkflowAsk) -> Result<(), Refusal> {
+        let mut active = self.0.lock().map_err(|_| Refusal::Busy)?;
+        let current = active
+            .as_mut()
+            .filter(|a| a.scope == scope)
+            .ok_or(Refusal::Stale)?;
+        match ask {
+            WorkflowAsk::Stop(token) if token == current.token => {
+                current.stop.send_replace(true);
+                Ok(())
+            }
+            WorkflowAsk::Decide(token, id, choice) if token == current.token => {
+                let Some((q, pause)) = current.waiting.as_ref() else {
+                    return Err(Refusal::Stale);
+                };
+                if *q != id {
+                    return Err(Refusal::Stale);
+                }
+                let answer = match choice {
+                    Choice::AllowOnce if matches!(pause.step, Step::Action { .. }) => {
+                        Decision::AllowOnce
+                    }
+                    Choice::Handled => Decision::HandledByPerson,
+                    Choice::Cancel => Decision::Cancel,
+                    _ => return Err(Refusal::Invalid),
+                };
+                let (_, pause) = current.waiting.take().ok_or(Refusal::Stale)?;
+                pause.reply.send(answer).map_err(|_| Refusal::Stale)
+            }
+            _ => Err(Refusal::Stale),
+        }
+    }
+}
+
+impl Book {
+    fn publish_flow(&self, row: WorkflowView) {
+        self.views.send_modify(|old| {
+            let next = Arc::make_mut(old);
+            next.revision = next.revision.wrapping_add(1);
+            next.workflow = Some(Arc::new(row));
+        })
+    }
+    pub(super) fn play(
+        self: &Arc<Self>,
+        host: Workflows,
+        flow: Workflow,
+        scheduled: bool,
+    ) -> Result<(), Refusal> {
+        let mut active = self.playback.0.lock().map_err(|_| Refusal::Busy)?;
+        if active.is_some() {
+            return Err(Refusal::Busy);
+        }
+        let scope = host.scope;
+        let token = ResourceId::generate();
+        let mut row = WorkflowView {
+            scope,
+            token,
+            workflow: flow.id,
+            command: flow.command.clone(),
+            index: None,
+            question: None,
+            live: true,
+            failed: None,
+            scheduled,
+        };
+        let book = self.clone();
+        let (send, recv) = tokio::sync::oneshot::channel::<Run>();
+        let initial = row.clone();
+        host.jobs
+            .spawn(async move {
+                let Ok(mut run) = recv.await else { return };
+                loop {
+                    row.question = None;
+                    let event = run.events.recv().await;
+                    let Ok(mut locked) = book.playback.0.lock() else {
+                        return;
+                    };
+                    let Some(a) = locked.as_mut().filter(|a| a.token == token) else {
+                        return;
+                    };
+                    a.waiting = None;
+                    match event {
+                        Some(Progress::Step { index, .. }) => row.index = Some(index),
+                        Some(Progress::Waiting(pause)) => {
+                            let id = ResourceId::generate();
+                            row.question = Some((id, pause.step.clone()));
+                            a.waiting = Some((id, pause));
+                        }
+                        terminal => {
+                            row.live = false;
+                            row.failed = match terminal {
+                                Some(Progress::Failed { why, .. }) => Some(why),
+                                None => Some(super::workflows::Error::Unavailable),
+                                _ => None,
+                            };
+                            *locked = None;
+                            book.publish_flow(row);
+                            return;
+                        }
+                    }
+                    book.publish_flow(row.clone());
+                }
+            })
+            .map_err(|_| Refusal::Busy)?;
+        let run = host.run_reviewed(flow).map_err(|_| Refusal::Busy)?;
+        *active = Some(Active {
+            scope,
+            token,
+            stop: run.cancellation(),
+            waiting: None,
+        });
+        self.publish_flow(initial);
+        send.send(run).map_err(|_| Refusal::Busy)
+    }
+}
+
+struct Schedules {
+    service: ProductService,
+    partition: Partition,
+    jobs: Arc<Jobs>,
+    engine: Arc<WebviewEngine>,
+    book: Arc<Book>,
+    ready: Arc<AtomicBool>,
+    last: HashMap<ResourceId, (Date, u16)>,
+}
+pub(super) fn start(
+    profile: &Profile,
+    engine: Arc<WebviewEngine>,
+    ready: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<()> {
+    let schedules = Schedules {
+        service: profile.product(),
+        partition: profile.partition,
+        jobs: profile.jobs.clone(),
+        engine,
+        book: profile.runs.clone(),
+        ready,
+        last: HashMap::new(),
+    };
+    tokio::spawn(schedules.run())
+}
+
+impl Schedules {
+    async fn run(mut self) {
+        use tokio::sync::broadcast::error::RecvError;
+        let mut stop = self.jobs.stopping.subscribe();
+        let mut changes = self.service.subscribe();
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut dirty = true;
+        let mut schedules = Vec::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|b| *b) => break,
+                _ = interval.tick(), if dirty || !schedules.is_empty() => {}
+                op = changes.recv() => {
+                    match op {
+                        Ok(op) => dirty |= op.changes.iter().any(|c| {
+                            matches!(c, Change::Workflow(_) | Change::Space(_))
+                        }),
+                        Err(RecvError::Lagged(_)) => dirty = true,
+                        Err(RecvError::Closed) => break,
+                    }
+                    continue;
+                }
+            }
+            if dirty {
+                let Ok(next) = self.list().await else {
+                    continue;
+                };
+                schedules = next;
+                dirty = false;
+                self.last
+                    .retain(|id, _| schedules.iter().any(|(_, key, _)| key == id));
+            }
+            if !schedules.is_empty()
+                && self.ready.load(Ordering::Acquire)
+                && let Ok(Ok(now)) = tokio::task::spawn_blocking(Clock::local_minute).await
+            {
+                for (scope, id, schedule) in &schedules {
+                    let last = self.last.get(id).copied();
+                    if last.is_some_and(|t| t >= now) {
+                        continue;
+                    }
+                    if Clock::due_since(schedule, last, now)
+                        && self.start(*scope, *id, schedule).await.is_err()
+                    {
+                        // Keep the occurrence due across midnight if another workflow owns the slot.
+                        if let Some(yesterday) = now.0.add_days(-1) {
+                            self.last.entry(*id).or_insert((yesterday, 1439));
+                        }
+                        continue;
+                    }
+                    self.last.insert(*id, now);
+                }
+            }
+        }
+    }
+    async fn list(&self) -> Result<Vec<(Scope, ResourceId, Schedule)>, Error> {
+        let mut scope = Scope {
+            profile: self.partition.profile(),
+            space: SpaceId::generate(),
+            workspace: None,
+        };
+        let mut out = Vec::new();
+        for space in self.service.snapshot(scope).await?.spaces {
+            scope.space = space.id;
+            let View::Workflows(flows) = self.service.read(scope, Query::Workflows).await? else {
+                return Err(Error::Unavailable);
+            };
+            out.extend(
+                flows
+                    .into_iter()
+                    .filter_map(|flow| Some((scope, flow.id, flow.schedule?))),
+            );
+        }
+        Ok(out)
+    }
+    async fn start(&self, scope: Scope, id: ResourceId, schedule: &Schedule) -> Result<(), Error> {
+        if self.book.playback.0.lock().is_ok_and(|a| a.is_some()) {
+            return Err(Error::Capacity);
+        }
+        let View::Workflow(detail) = self.service.read(scope, Query::Workflow(id)).await? else {
+            return Err(Error::Missing);
+        };
+        if detail.workflow.schedule.as_ref() != Some(schedule) {
+            return Err(Error::Conflict);
+        }
+        let place = self
+            .destination(scope, detail.runs.first().copied())
+            .await?;
+        let host = Workflows::new(
+            self.partition,
+            self.service.clone(),
+            self.jobs.clone(),
+            self.engine.clone(),
+            place,
+            None,
+        )
+        .map_err(|_| Error::Unavailable)?;
+        self.book
+            .play(host, detail.workflow, true)
+            .map_err(|_| Error::Capacity)
+    }
+    async fn destination(&self, mut scope: Scope, run: Option<ResourceId>) -> Result<Scope, Error> {
+        let snapshot = self.service.snapshot(scope).await?;
+        if let Some(run) = run
+            && let View::Task(task) = self.service.read(scope, Query::Task(run)).await?
+            && let Some(ws) = task.context.workspace
+            && snapshot
+                .active
+                .iter()
+                .any(|w| w.id == ws && w.day.is_none())
+        {
+            scope.workspace = Some(ws);
+            return Ok(scope);
+        }
+        scope.workspace = self
+            .service
+            .submit(scope, snapshot.revision, Intent::Today)
+            .await?
+            .workspace;
+        Ok(scope)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_catch_up_after_sleep_even_across_a_week() {
+        let monday = Date::new(2026, 12, 14).unwrap();
+        let schedule = Schedule {
+            hour: 8,
+            minute: 0,
+            weekdays: vec![1, 3, 5],
+        };
+        let wake = (monday.add_days(8).unwrap(), 5);
+        assert!(Clock::due_since(&schedule, Some((monday, 479)), wake));
+        assert!(!Clock::due_since(&schedule, Some(wake), wake));
+        assert!(!Clock::due_since(&schedule, None, wake));
+        assert!(!Clock::due_since(&schedule, Some(wake), (monday, 490)));
+        assert!(Clock::due_since(
+            &schedule,
+            Some(wake),
+            (monday.add_days(9).unwrap(), 480)
+        ));
+    }
+}

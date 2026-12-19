@@ -2,13 +2,13 @@
 //! with its dots, and the lines between cards.
 
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, point, px, size as area, AnyElement, App,
-    Bounds, ContentMask, IntoElement, ParentElement, PathBuilder, Pixels, Point, Size, Styled,
-    TransformationMatrix, Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, px, size as area, AnyElement,
+    App, Bounds, ContentMask, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point, Size,
+    Styled, TransformationMatrix, Window,
 };
 
 use crate::sign;
-use crate::tokens::{line, radius, size, ActiveLook, Look};
+use crate::tokens::{line, radius, size, space, ActiveLook, Look};
 
 /// The canvas inside a window, beside as much of the sidebar as shows, from 0
 /// to 1.
@@ -18,6 +18,13 @@ pub fn well(window: Size<Pixels>, sidebar: f32) -> Bounds<Pixels> {
         point(left.round(), size::rim()),
         point(window.width - size::rim(), window.height - size::rim()),
     )
+}
+
+/// Where the system draws the window's own buttons, so their middle lies on
+/// the line of the closed field.
+pub fn window_buttons() -> Point<Pixels> {
+    let down = size::rim() + (size::field_bar() - size::window_button()) / 2.;
+    point(space::s16() + space::s2(), down)
 }
 
 /// The window's material. Over the sidebar the desktop comes through a
@@ -80,7 +87,10 @@ pub fn paint_dots(
     while step * near < CLOSEST {
         near *= 2.;
     }
-    let side = sign::dots_side() * near;
+    if near != 1. {
+        return paint_near_dots(well, pan, near, ink, window);
+    }
+    let side = sign::dots_side();
     let first = |pan: Pixels| px(f32::from(pan).rem_euclid(f32::from(side))) - side;
     // The rim of the canvas stays free.
     let rim = point(line::dot(), line::dot());
@@ -104,6 +114,28 @@ pub fn paint_dots(
             y += side;
         }
     });
+}
+
+/// The dots one by one, for a canvas on its way between two sizes: a drawing
+/// for every size it passes would never be used again.
+fn paint_near_dots(
+    well: Bounds<Pixels>,
+    pan: Point<Pixels>,
+    near: f32,
+    ink: Hsla,
+    window: &mut Window,
+) {
+    let step = size::grid() * near;
+    let side = line::dot();
+    let first = |pan: Pixels| px(f32::from(pan).rem_euclid(f32::from(step)));
+    let (left, top) = (well.left() + first(pan.x), well.top() + first(pan.y));
+    let many = |room: Pixels| (room / step).ceil().max(0.) as usize;
+    for down in 0..many(well.bottom() - top) {
+        for along in 0..many(well.right() - left) {
+            let at = point(left + step * along as f32, top + step * down as f32);
+            window.paint_quad(fill(Bounds::new(at, area(side, side)), ink).corner_radii(side / 2.));
+        }
+    }
 }
 
 /// A line from one card to the next: straight out, one soft bend each way.

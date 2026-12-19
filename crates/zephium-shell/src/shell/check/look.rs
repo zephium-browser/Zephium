@@ -2,16 +2,16 @@
 //! journey does not pass through on its own.
 use super::*;
 use gpui::{point, px, size};
+use menu::Subject;
 use places::{TaskRow, TaskState, TasksView};
 
 fn task(id: u128, title: &str, state: TaskState, detail: &str, ws: Option<WorkspaceId>) -> TaskRow {
     TaskRow {
-        id: id.into(),
-        title: title.to_owned().into(),
-        state,
         detail: detail.to_owned().into(),
         workspace: ws.map(|w| (w, "Coastal walks".into())),
-        by: None,
+        run: true,
+        agent: true,
+        ..TaskRow::new(id.into(), title.to_owned(), state)
     }
 }
 
@@ -110,9 +110,16 @@ impl<H: Capture> Check<'_, H> {
         })?;
 
         // A menu on the canvas.
-        self.update(|s, w, cx| s.canvas_menu(point(px(760.), px(360.)), w, cx))?;
+        self.update(|s, w, cx| s.open_menu(Subject::Canvas, point(px(760.), px(360.)), w, cx))?;
         self.picture("30-menu", None).await?;
-        self.update(|s, _, cx| s.close_menu(cx))?;
+        self.update(|s, w, cx| {
+            if let Some(menu) = &s.menu {
+                menu.flyout.update(cx, |flyout, cx| {
+                    flyout.close(w, cx);
+                    cx.notify();
+                });
+            }
+        })?;
 
         // An empty workspace, walked with the keyboard alone.
         let previous = self.update(|s, _, _| s.workspace())?;
@@ -124,7 +131,7 @@ impl<H: Capture> Check<'_, H> {
         );
         self.update(|s, w, cx| {
             s.escape(w, cx);
-            s.field.focus(w, cx);
+            s.focus_canvas(w, cx);
         })?;
         self.pause(150).await;
         self.key("down")?;
@@ -245,10 +252,9 @@ impl<H: Capture> Check<'_, H> {
                 .any(|x| x.name == "Making videos")
         })
         .await?;
-        self.update(|s, w, cx| s.space_menu(w, cx))?;
+        self.click(point(px(40.), px(104.)))?;
         self.picture("24-spaces", None).await?;
         self.update(|s, w, cx| {
-            s.close_menu(cx);
             s.select_space(first, w, cx);
         })?;
         self.wait("first space", |s| s.store.state.places.space == first)

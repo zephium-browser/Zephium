@@ -54,13 +54,10 @@ def resources(dst):
         shutil.copyfile(PACK / source, target)
     licenses = dst / "licenses"
     run(sys.executable, "scripts/release/third_party_notices.py", licenses / "THIRD_PARTY_NOTICES.txt")
-    shutil.copyfile(ROOT / "crates/zephium-ui/assets/icons/LICENSE-hugeicons.md",
-                    licenses / "Hugeicons.txt")
-    (licenses / "Fonts.txt").write_text(
-        "Zephium uses the fonts installed with your system.\n"
-        "macOS · Apple system UI font and Menlo\n"
-        "Windows · Segoe UI Variable, Cascadia Mono or Consolas from Microsoft\n",
-        encoding="utf-8")
+    look = ROOT / "crates/zephium-ui/assets"
+    shutil.copyfile(look / "solar/LICENSE.md", licenses / "Solar icons.txt")
+    shutil.copyfile(look / "solar/LICENSE-CC-BY-4.0.txt", licenses / "Solar icons, CC BY 4.0.txt")
+    shutil.copyfile(look / "fonts/geist/LICENSE-OFL.txt", licenses / "Geist.txt")
 
 
 def mac(build, release, dev=False):

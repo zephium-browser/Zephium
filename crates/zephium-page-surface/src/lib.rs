@@ -22,14 +22,26 @@ mod reveal;
 pub use platform::configure_frame;
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub use zephium_engine::workflow::check_fixture;
 
 gpui::actions!(pages, [FocusAddress, TogglePanel]);
+
+/// Which corners of a page are round.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Round {
+    #[default]
+    All,
+    /// A page under a bar, at the foot of what holds it.
+    Foot,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub bounds: Rect,
     pub clip: Rect,
     pub radius: f64,
+    pub round: Round,
     pub scale: f64,
     pub order: i32,
 }
@@ -82,7 +94,11 @@ impl Placement {
         let b = self.bounds;
         let r = self.radius.min(b.width.min(b.height) * 0.5);
         let dx = (r - (x - b.x).min(b.x + b.width - x)).max(0.);
-        let dy = (r - (y - b.y).min(b.y + b.height - y)).max(0.);
+        let from_top = match self.round {
+            Round::All => y - b.y,
+            Round::Foot => r,
+        };
+        let dy = (r - from_top.min(b.y + b.height - y)).max(0.);
         dx * dx + dy * dy <= r * r
     }
 
@@ -287,6 +303,7 @@ mod tests {
             bounds: Rect::new(-120., 20., 640., 360.),
             clip: Rect::new(0., 0., 900., 300.),
             radius: 12.,
+            round: Round::All,
             scale: 0.5,
             order: 1,
         };

@@ -30,9 +30,11 @@ fn main() {
         let path =
             std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("browser.rc");
         std::fs::write(&path, resource).unwrap();
-        embed_resource::compile(path, embed_resource::NONE)
+        // Tests and examples need the manifest too: without its common controls
+        // they cannot start.
+        embed_resource::compile_for_everything(path, embed_resource::NONE)
             .manifest_required()
             .unwrap();
-        println!("cargo:rustc-link-arg-bin=zephium-shell=/MANIFEST:NO");
+        println!("cargo:rustc-link-arg=/MANIFEST:NO");
     }
 }

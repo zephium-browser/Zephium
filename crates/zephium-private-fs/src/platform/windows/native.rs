@@ -362,8 +362,10 @@ pub(super) fn names(directory: &File, max: usize) -> Result<Vec<String>, Private
                 return Err(PrivateFsError::Unsafe);
             }
             let wide: Vec<u16> = row[12..12 + length]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
                 .collect();
             let value = String::from_utf16(&wide).map_err(|_| PrivateFsError::Unsafe)?;
             if value != "." && value != ".." {

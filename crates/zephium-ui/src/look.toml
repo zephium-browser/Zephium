@@ -278,6 +278,11 @@ table_row = 44
 menu_row = 30
 # Between a menu's edge and its rows.
 menu_pad = 5
+# How wide a menu is: of a few choices, and of things to do with their keys.
+menu_choices = 200
+menu_wide = 220
+# A workspace at a glance.
+peek = 296
 indent = 18
 # The room at a button's end: beside an icon, then beside words, which
 # need more of it in a round end.
@@ -314,8 +319,13 @@ sidebar_top = 56
 window_button = 12
 # The room all three take, with the space after them.
 window_buttons = 68
+# One of the window's own buttons where the program draws them.
+caption_button = 46
 # The rim of material around the canvas.
 rim = 8
+# A place, like the tasks, and a question that is asked somewhere.
+place = 760
+ask = 420
 field_closed = 440
 field_open = 640
 field_bar = 40

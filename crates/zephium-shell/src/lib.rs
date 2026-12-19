@@ -1,6 +1,6 @@
 //! The window's content: sidebar, canvas, open card and field, as one view.
 //! It reads its data and asks for every change through [`model::Product`], and
-//! shows pages through [`pages::Pages`].
+//! shows pages through [`pages::Surfaces`].
 
 pub mod material;
 pub mod media;
@@ -11,8 +11,6 @@ mod shell;
 pub mod system;
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub use shell::check;
-#[cfg(feature = "gallery")]
-pub use shell::gallery;
 #[cfg(feature = "measure")]
 pub use shell::measure;
 

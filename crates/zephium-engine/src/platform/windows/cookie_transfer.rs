@@ -881,10 +881,10 @@ fn apply_preflight(shared: &Rc<TransferShared>) {
         // COM owners. The cookie came from this destination manager's
         // CopyCookie preflight and has not escaped the sequential owner.
         if unsafe { destination.AddOrUpdateCookie(&cookie) }.is_err() {
-            if let Ok(mut owner) = shared.state.try_borrow_mut() {
-                if let Some(state) = owner.as_mut() {
-                    state.phase = TransferPhase::Applying { in_flight: false };
-                }
+            if let Ok(mut owner) = shared.state.try_borrow_mut()
+                && let Some(state) = owner.as_mut()
+            {
+                state.phase = TransferPhase::Applying { in_flight: false };
             }
             fail_transfer(
                 shared,

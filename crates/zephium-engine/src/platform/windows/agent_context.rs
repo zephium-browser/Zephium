@@ -783,10 +783,10 @@ impl AgentOwnedView {
             }),
             self.work_activity_panic.clone(),
         );
-        if result.is_err() {
-            if let Some(completion) = completed.borrow_mut().take() {
-                completion(false);
-            }
+        if result.is_err()
+            && let Some(completion) = completed.borrow_mut().take()
+        {
+            completion(false);
         }
     }
     pub(crate) fn prepare_history_back(&mut self) -> Result<super::AgentHistoryBackTicket, ()> {
@@ -1290,10 +1290,10 @@ fn retain_transfer(
     slot: &RefCell<Option<super::cookie_transfer::WindowsAgentCookieTransfer>>,
     attempt: super::cookie_transfer::WindowsAgentCookieTransfer,
 ) {
-    if !attempt.is_terminal() {
-        if let Ok(mut slot) = slot.try_borrow_mut() {
-            *slot = Some(attempt);
-        }
+    if !attempt.is_terminal()
+        && let Ok(mut slot) = slot.try_borrow_mut()
+    {
+        *slot = Some(attempt);
     }
 }
 

@@ -256,10 +256,10 @@ impl EngineHost {
     }
 
     fn scriptlet_added(&mut self, profile: ProfileId, view: ItemId, add: u64, id: Option<String>) {
-        if let Some(observed) = self.views.get(&view) {
-            if let Some(stale) = settle_add(&mut observed.scriptlet.0.borrow_mut(), add, id) {
-                remove(&observed.view, &stale);
-            }
+        if let Some(observed) = self.views.get(&view)
+            && let Some(stale) = settle_add(&mut observed.scriptlet.0.borrow_mut(), add, id)
+        {
+            remove(&observed.view, &stale);
         }
         let done = self.scriptlets.waits.get_mut(&profile).is_some_and(|wait| {
             wait.adds.retain(|pending| *pending != add);

@@ -970,10 +970,8 @@ impl super::EngineHost {
                     .with_parent((window, navigation_policy)),
             );
         }
-        if restore_focus {
-            if let Some(view) = self.views.get(&popup.tab) {
-                let _ = view.focus();
-            }
+        if restore_focus && let Some(view) = self.views.get(&popup.tab) {
+            let _ = view.focus();
         }
     }
 

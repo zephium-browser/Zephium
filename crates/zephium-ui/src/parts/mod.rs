@@ -1,29 +1,36 @@
 //! Zephium's controls. Values come in and choices go out; nothing here knows
 //! the product.
 
+mod ask;
 mod button;
 pub mod card;
 mod choice;
+mod download;
 pub mod field;
 mod flyout;
 pub mod found;
 pub mod ground;
 mod marks;
 mod menu;
+mod notice;
+pub mod place;
 mod row;
 pub mod sidebar;
 mod slide;
 mod slip;
 mod text_field;
 
+pub use ask::{Ask, AskFact};
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
-pub use flyout::{menu_at, panel_size, Body, Flyout, Opens};
+pub use download::DownloadRow;
+pub use flyout::{covers, flyouts, menu_at, panel_size, Body, Flyout, Opens};
 pub use marks::{
-    site, to_render, AppIcon, AppTile, Avatar, Badge, KeyHint, Lead, Progress, RunMark, RunState,
-    Tone, Turning,
+    site, to_render, AppIcon, AppTile, Avatar, Badge, Dot, KeyHint, Lead, Progress, RunMark,
+    RunState, Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
+pub use notice::Notice;
 pub use row::{Fold, ListRow, TabRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};

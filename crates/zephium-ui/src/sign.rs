@@ -45,36 +45,73 @@ signs! {
     Add => "add",
     Agent => "agent",
     Answer => "document-text",
+    Back => "arrow-left",
     Backspace => "backspace",
+    Bell => "bell",
+    Calendar => "calendar-minimalistic",
     Canvas => "widget-5",
     Close => "close",
     Comment => "chat-round-line",
+    Company => "buildings-2",
+    Copy => "copy",
+    Crop => "crop-minimalistic",
     Delete => "trash-bin-minimalistic-2",
+    Done => "clipboard-check",
     Down => "alt-arrow-down",
+    Download => "download-minimalistic",
+    File => "file",
     Film => "clapperboard-play",
     Folder => "folder-2",
+    Forward => "arrow-right",
     Headphones => "headphones-round",
+    Inbox => "inbox",
+    Keys => "command",
+    Link => "link",
+    Lock => "lock-keyhole-minimalistic",
+    Mail => "letter",
     Minus => "minus",
+    Money => "graph-up",
     More => "more",
+    Move => "move-to-folder",
     NeedsYou => "needs-you",
     Next => "alt-arrow-right",
     Note => "sticker-square",
+    Offline => "cloud-off",
     Open => "maximize",
+    Page => "global",
     Pdf => "file-text",
+    Person => "user-rounded",
+    Picture => "gallery",
+    Pin => "map-point",
+    Pause => "pause",
+    Play => "play",
+    Previous => "alt-arrow-left",
+    Record => "record",
+    Reload => "restart",
+    Rename => "pen",
     Return => "return",
     Search => "search",
     Send => "arrow-up",
     Settings => "settings",
     Share => "share",
     Shopping => "bag-4",
+    Show => "eye",
     Sidebar => "panel-left",
     Speak => "speak",
     Split => "columns-2",
+    Stop => "stop",
+    Table => "table",
     Task => "checklist-minimalistic",
     Tick => "check",
     Today => "sun-2",
     Trip => "airplane",
     Unfold => "chevrons-up-down",
+    Up => "alt-arrow-up",
+    Video => "videocamera",
+    Warning => "danger-triangle",
+    Whole => "full-screen",
+    WindowFill => "window-fill",
+    WindowRestore => "window-restore",
     Wrong => "danger-circle",
 }
 
@@ -125,10 +162,23 @@ impl Sign {
         );
     }
 
-    fn path(self, size: Pixels) -> SharedString {
+    pub(crate) fn path(self, size: Pixels) -> SharedString {
         let stroke = line::icon() * SET.grid / f32::from(size);
         format!("drawn/{}@{stroke:.2}.svg", self.name()).into()
     }
+}
+
+/// The kit asks for icons by its own names; it gets ours.
+pub(crate) fn of_kit(path: &str) -> Option<Sign> {
+    let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
+    Some(match name {
+        "check" => Sign::Tick,
+        "close" | "x" => Sign::Close,
+        "chevron-down" => Sign::Down,
+        "chevron-right" => Sign::Next,
+        "search" => Sign::Search,
+        _ => return None,
+    })
 }
 
 /// An icon at the weight of the words beside it, whatever its size.

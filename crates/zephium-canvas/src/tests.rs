@@ -1,7 +1,7 @@
 use super::*;
 use gpui::{
     div, point, px, rgb, size, AppContext, HeadlessAppContext, IntoElement, MouseButton,
-    MouseDownEvent, MouseUpEvent, PlatformInput, Render,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Render,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -49,7 +49,9 @@ fn placement_tracks_clipping_capture_zoom_and_return() -> anyhow::Result<()> {
         selection: color,
         connection: color,
         grid: None,
-        radius: 0.,
+        lift: Duration::ZERO,
+        drag: 0.,
+        connects: true,
         text_size: 14.,
         travel: Duration::ZERO,
     };
@@ -102,5 +104,73 @@ fn placement_tracks_clipping_capture_zoom_and_return() -> anyhow::Result<()> {
         canvas.set_scene(Scene::default(), cx)
     })?;
     assert!(probe.placements.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_dropped_card_stays_where_it_was_let_go() -> anyhow::Result<()> {
+    let mut cx = HeadlessAppContext::new(gpui_platform::current_text_system());
+    let probe = Probe::default();
+    let mut scene = Scene::default();
+    scene.cards.set(1, Rect::new(0., 0., 100., 100.));
+    let color = rgb(0x333333).into();
+    let long = Duration::from_secs(60);
+    let style = Style {
+        label: "Canvas".into(),
+        ground: color,
+        selection: color,
+        connection: color,
+        grid: None,
+        lift: long,
+        drag: 4.,
+        connects: false,
+        text_size: 14.,
+        travel: long,
+    };
+    let handle = cx.open_window(size(px(400.), px(300.)), |window, cx| {
+        cx.new(|cx| Canvas::new(scene, probe, style, 1024, window, cx))
+    })?;
+    let press = |x: f32| {
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: point(px(x), px(180.)),
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+            modifiers: Default::default(),
+        })
+    };
+    let to = |x: f32| {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(x), px(180.)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Default::default(),
+        })
+    };
+    let release = |x: f32| {
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: point(px(x), px(180.)),
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: Default::default(),
+        })
+    };
+    let mut send = |events: Vec<PlatformInput>| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            for event in events {
+                window.dispatch_event(event, cx);
+            }
+        })
+    };
+    // Less than a drag moves nothing.
+    send(vec![press(220.), to(222.), release(222.)])?;
+    send(vec![press(220.), to(260.), release(260.)])?;
+    handle.update(&mut cx, |canvas, _, cx| {
+        let there = Rect::new(40., 0., 100., 100.);
+        assert_eq!(canvas.shown(1), Some(there));
+        // What comes back from the store starts no slide either.
+        canvas.update_scene(&[(1, there)], &[], Vec::new(), Vec::new(), cx);
+        assert_eq!(canvas.shown(1), Some(there));
+        assert!(canvas.touched());
+    })?;
     Ok(())
 }

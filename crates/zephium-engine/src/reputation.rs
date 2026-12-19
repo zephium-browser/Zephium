@@ -66,10 +66,9 @@ pub fn configure(
             return Err(windows::Win32::Foundation::E_ACCESSDENIED.into());
         }
         Ok(())
-    }) {
-        if let Some(handler) = MANAGED.get() {
-            handler();
-        }
+    }) && let Some(handler) = MANAGED.get()
+    {
+        handler();
     }
     // Missing Settings8 and policy refusal are managed states, never view failures.
     Ok(())

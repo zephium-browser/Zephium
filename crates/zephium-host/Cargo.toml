@@ -17,7 +17,10 @@ zephium-agents.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp"] }
 tokio = { workspace = true, features = ["time", "net", "io-util", "process"] }
 zephium-core.workspace = true
+zephium-import = { path = "../zephium-import" }
+html5ever = "=0.39.0"
 zephium-credentials.workspace = true
+zephium-update-transport.workspace = true
 zephium-updater.workspace = true
 zephium-search.workspace = true
 zephium-control.workspace = true
@@ -40,9 +43,9 @@ zephium-webext = { path = "../zephium-webext", version = "=0.1.0" }
 [target.'cfg(target_os = "windows")'.dependencies]
 zephium-blocker = { workspace = true, features = ["runtime", "runtime-exact"] }
 windows = { version = "0.61", features = [
-    "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
     "Win32_System_Console", "Win32_System_Memory", "Win32_System_Pipes",
-    "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

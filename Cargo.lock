@@ -2816,8 +2816,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40c4466236cb0d02818afc625222bf6189ae9b4e8013c57c6df3cadaab304d39"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2926,8 +2924,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast-d3d11"
 version = "0.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9bc27ced73eaaed02d6285aac2e3790e2d190fa40281aacc0e128707df40bdf7"
 dependencies = [
  "anyhow",
  "etagere",
@@ -10232,6 +10228,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "block2 0.6.2",
+ "html5ever 0.39.0",
  "image",
  "indexmap",
  "libc",
@@ -10259,11 +10256,13 @@ dependencies = [
  "zephium-core",
  "zephium-credentials",
  "zephium-engine",
+ "zephium-import",
  "zephium-page-assist",
  "zephium-product",
  "zephium-public-fetch",
  "zephium-search",
  "zephium-store",
+ "zephium-update-transport",
  "zephium-updater",
  "zephium-webext",
  "zephium-webext-macos",
@@ -10478,7 +10477,6 @@ dependencies = [
  "zephium-canvas",
  "zephium-canvas-model",
  "zephium-core",
- "zephium-engine",
  "zephium-host",
  "zephium-page-surface",
  "zephium-search",
@@ -10490,6 +10488,7 @@ name = "zephium-store"
 version = "0.1.0"
 dependencies = [
  "image",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

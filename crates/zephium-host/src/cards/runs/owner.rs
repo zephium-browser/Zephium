@@ -1,0 +1,650 @@
+//! Profile-owned receivers. Changing the displayed workspace only filters the projection.
+use super::*;
+use crate::cards::schedules::{Playback, WorkflowAsk, WorkflowView};
+use crate::contract::Refusal;
+use indexmap::IndexMap;
+use p::{TaskState, WorkspaceId};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    OnceLock,
+};
+
+#[derive(Clone)]
+pub enum RunAsk {
+    Workflow(WorkflowAsk),
+    Start(Request),
+    Continue(Key),
+    Inspect(Key),
+    Steer(Key, String),
+    Pause(Key),
+    Stop(Key),
+    Allow(Key, ResourceId),
+    Refuse(Key, ResourceId),
+    Adjust(Key, u16, i64),
+    Rewrite(Key),
+    #[cfg(debug_assertions)]
+    Script(replay::Scripted, String, Option<Key>),
+}
+impl RunAsk {
+    pub(crate) fn key(&self) -> Option<Key> {
+        match self {
+            Self::Workflow(_) | Self::Start(_) => None,
+            #[cfg(debug_assertions)]
+            Self::Script(_, _, key) => *key,
+            Self::Continue(k)
+            | Self::Inspect(k)
+            | Self::Steer(k, _)
+            | Self::Pause(k)
+            | Self::Stop(k)
+            | Self::Allow(k, _)
+            | Self::Refuse(k, _)
+            | Self::Adjust(k, ..)
+            | Self::Rewrite(k) => Some(*k),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    Found,
+    Reading,
+    Read,
+    Failed,
+}
+
+#[derive(Clone)]
+pub struct DecisionView {
+    pub id: ResourceId,
+    pub effect: Effect,
+    pub target: String,
+    pub preview: String,
+}
+#[derive(Clone)]
+pub struct RunView {
+    pub key: Key,
+    pub words: String,
+    pub state: TaskState,
+    pub live: bool,
+    pub error: Option<Error>,
+    pub plan: Vec<String>,
+    pub activity: Vec<Activity>,
+    pub pages: Vec<String>,
+    pub results: HashMap<CardId, Vec<(String, Fate)>>,
+    pub reading: Option<CardId>,
+    pub needs_page: Option<CardId>,
+    waiting: Vec<CardId>,
+    pub show: Option<CardId>,
+    pub permission: Option<Arc<DecisionView>>,
+    pub answer: Option<CardId>,
+    pub document: Option<Arc<Document>>,
+    pub status: String,
+}
+#[derive(Clone, Default)]
+pub struct RunsView {
+    pub workflow: Option<Arc<WorkflowView>>,
+    pub revision: u64,
+    pub entries: IndexMap<ResourceId, Arc<RunView>>,
+}
+impl RunsView {
+    pub(crate) fn scoped(&self, scope: Scope) -> Self {
+        Self {
+            workflow: self.workflow.as_ref().filter(|v| v.scope == scope).cloned(),
+            revision: self.revision,
+            entries: self
+                .entries
+                .iter()
+                .filter(|(_, r)| r.key.scope() == scope)
+                .map(|(&id, r)| (id, r.clone()))
+                .collect(),
+        }
+    }
+}
+struct Driver {
+    control: Control,
+    adjustments: Adjustments,
+    approval: Option<ResourceId>,
+    workflow: Option<(ResourceId, workflows::Pause)>,
+}
+#[derive(Default)]
+pub(crate) struct Book {
+    pub(in crate::cards) playback: Playback,
+    services: OnceLock<(Runs, Arc<AtomicBool>)>,
+    pub views: watch::Sender<Arc<RunsView>>,
+    drivers: Mutex<HashMap<ResourceId, Driver>>,
+    starting: Mutex<HashSet<WorkspaceId>>,
+}
+type Admission<T> = std::result::Result<T, Refusal>;
+fn refusal(error: Error) -> Refusal {
+    match error {
+        Error::Capacity => Refusal::Busy,
+        Error::Invalid => Refusal::Invalid,
+        Error::Missing | Error::Stale => Refusal::Stale,
+        other => Refusal::Run(other),
+    }
+}
+impl Book {
+    pub(crate) fn install(&self, runs: Runs, ready: Arc<AtomicBool>) {
+        let _ = self.services.set((runs, ready));
+    }
+    fn publish(&self, row: RunView) {
+        self.insert(row, false)
+    }
+    fn insert(&self, row: RunView, only_new: bool) {
+        self.views.send_if_modified(|old| {
+            if only_new && old.entries.contains_key(&row.key.run) {
+                return false;
+            }
+            let next = Arc::make_mut(old);
+            next.revision = next.revision.wrapping_add(1);
+            next.entries.shift_remove(&row.key.run);
+            next.entries.insert(row.key.run, Arc::new(row));
+            // Completed documents can always be read back from their checkpoint.
+            while next.entries.len() > 16 {
+                let Some(i) = next.entries.values().position(|v| !v.live) else {
+                    break;
+                };
+                next.entries.shift_remove_index(i);
+            }
+            true
+        });
+    }
+    pub(crate) async fn apply(
+        self: Arc<Self>,
+        scope: Scope,
+        ask: RunAsk,
+    ) -> Admission<Option<Key>> {
+        use RunAsk::*;
+        let (template, ready) = self.services.get().ok_or(Refusal::Busy)?;
+        if scope.profile != template.partition.profile()
+            || ask.key().is_some_and(|k| k.scope() != scope)
+        {
+            return Err(Refusal::Scope);
+        }
+        let mut runs = template.clone();
+        runs.scope = scope;
+        let workspace = scope.workspace.ok_or(Refusal::Scope)?;
+        match ask {
+            Workflow(WorkflowAsk::Start(flow)) => {
+                if !ready.load(Ordering::Acquire) {
+                    return Err(Refusal::Busy);
+                }
+                let host = workflows::Workflows::new(
+                    runs.partition,
+                    runs.product.clone(),
+                    runs.jobs.clone(),
+                    runs.engine.clone(),
+                    scope,
+                    None,
+                )
+                .map_err(|_| Refusal::Busy)?;
+                return self
+                    .play(host, Arc::unwrap_or_clone(flow), false)
+                    .map(|()| None);
+            }
+            Workflow(other) => return self.playback.answer(scope, other).map(|()| None),
+            Start(_) | Continue(_) => {}
+            #[cfg(debug_assertions)]
+            Script(..) => {}
+            Inspect(k) => {
+                if !self.views.borrow().entries.contains_key(&k.run) {
+                    let row = RunView::saved(&runs, k).await.map_err(refusal)?;
+                    self.insert(row, true);
+                }
+                return Ok(Some(k));
+            }
+            Adjust(k, id, n) => {
+                let live = self
+                    .drivers
+                    .lock()
+                    .map_err(|_| Refusal::Busy)?
+                    .get(&k.run)
+                    .map(|d| d.adjustments.clone());
+                if let Some(handle) = live {
+                    handle.adjust(id, n).await.map_err(refusal)?;
+                } else {
+                    runs.adjust(k, id, n).await.map_err(refusal)?;
+                }
+                self.refresh(&runs, k).await?;
+                return Ok(Some(k));
+            }
+            Rewrite(k) => {
+                runs.rewrite(k).await.map_err(refusal)?;
+                self.refresh(&runs, k).await?;
+                return Ok(Some(k));
+            }
+            command => {
+                let k = command.key().ok_or(Refusal::Invalid)?;
+                let mut drivers = self.drivers.lock().map_err(|_| Refusal::Busy)?;
+                let d = drivers.get_mut(&k.run).ok_or(Refusal::Stale)?;
+                let result = match command {
+                    Steer(_, text) => d.control.correct(text),
+                    Pause(_) => d.control.pause(),
+                    Stop(_) => d.control.stop(),
+                    Allow(_, id) | Refuse(_, id) => {
+                        let allow = matches!(command, Allow(..));
+                        if let Some((token, _)) = &d.workflow {
+                            if id != *token {
+                                return Err(Refusal::Stale);
+                            }
+                            let (_, pause) = d.workflow.take().ok_or(Refusal::Stale)?;
+                            let decision = if !allow {
+                                workflows::Decision::Cancel
+                            } else if matches!(pause.step, p::Step::Action { .. }) {
+                                workflows::Decision::AllowOnce
+                            } else {
+                                workflows::Decision::HandledByPerson
+                            };
+                            return pause
+                                .reply
+                                .send(decision)
+                                .map(|()| Some(k))
+                                .map_err(|_| Refusal::Stale);
+                        }
+                        if d.approval != Some(id) {
+                            return Err(Refusal::Stale);
+                        }
+                        d.control.decide(id, allow).map(|()| {
+                            d.approval = None;
+                        })
+                    }
+                    _ => return Err(Refusal::Invalid),
+                };
+                return result.map(|()| Some(k)).map_err(refusal);
+            }
+        }
+        if !self
+            .starting
+            .lock()
+            .map_err(|_| Refusal::Busy)?
+            .insert(workspace)
+        {
+            return Err(Refusal::Busy);
+        }
+        struct Starting<'a>(&'a Book, WorkspaceId);
+        impl Drop for Starting<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut busy) = self.0.starting.lock() {
+                    busy.remove(&self.1);
+                }
+            }
+        }
+        let _starting = Starting(&self, workspace);
+        if !ready.load(Ordering::Acquire)
+            || self
+                .views
+                .borrow()
+                .entries
+                .values()
+                .any(|r| r.live && r.key.scope() == scope)
+        {
+            return Err(Refusal::Busy);
+        }
+
+        let key = ask.key();
+        let mut previous = match key {
+            Some(k) => Some(RunView::saved(&runs, k).await.map_err(refusal)?),
+            None => None,
+        };
+        if let Some(old) = &previous {
+            if let Some(error) = old.error {
+                return Err(refusal(error));
+            }
+            if old.state.closed() {
+                return Err(Refusal::Stale);
+            }
+        }
+        let observer = runs.clone();
+        let book = self.clone();
+        let jobs = runs.jobs.clone();
+        let (send, recv) = oneshot::channel();
+        jobs.spawn(async move {
+            if let Ok((session, row)) = recv.await {
+                book.drive(observer, session, row).await
+            }
+        })
+        .map_err(|_| Refusal::Busy)?;
+        let (words, session) = match ask {
+            Start(request) => (request.words.clone(), runs.start_request(request).await),
+            Continue(k) => (String::new(), runs.continue_run(k).await),
+            #[cfg(debug_assertions)]
+            Script(script, words, resume) => (
+                words.clone(),
+                script.start(runs.clone(), words, resume).await,
+            ),
+            _ => return Err(Refusal::Invalid),
+        };
+        let session = session.map_err(|e| match e {
+            StartError::NotSetUp => Refusal::NotSetUp,
+            StartError::Run(e) => refusal(e),
+        })?;
+        let mut row = previous
+            .take()
+            .unwrap_or_else(|| RunView::new(session.key, words));
+        row.state = TaskState::Running;
+        row.live = true;
+        let driver = Driver {
+            control: session.control.clone(),
+            adjustments: session.adjustments(),
+            approval: None,
+            workflow: None,
+        };
+        self.drivers
+            .lock()
+            .map_err(|_| Refusal::Busy)?
+            .insert(row.key.run, driver);
+        self.publish(row.clone());
+        let key = session.key;
+        send.send((session, row)).map_err(|_| Refusal::Busy)?;
+        Ok(Some(key))
+    }
+    async fn refresh(&self, runs: &Runs, key: Key) -> Admission<()> {
+        let id = self
+            .views
+            .borrow()
+            .entries
+            .get(&key.run)
+            .and_then(|r| r.answer)
+            .ok_or(Refusal::Stale)?;
+        let doc = Arc::new(runs.document(id).await.map_err(refusal)?);
+        self.views.send_modify(|old| {
+            let v = Arc::make_mut(old);
+            if let Some(row) = v.entries.get_mut(&key.run) {
+                Arc::make_mut(row).document = Some(doc);
+                v.revision += 1;
+            }
+        });
+        Ok(())
+    }
+    async fn drive(&self, runs: Runs, mut session: Session, mut row: RunView) {
+        loop {
+            let update = session
+                .events
+                .recv()
+                .await
+                .unwrap_or(Update::End(Err(Error::Unavailable)));
+            let refresh = matches!(update, Update::Agent(Event::Part(..)) | Update::End(_));
+            match update {
+                Update::Workflow(workflows::Progress::Waiting(q)) => {
+                    let (target, preview) = match &q.step {
+                        p::Step::Action { at, .. } => {
+                            (at.url.clone(), format!("Press “{}”", at.quote))
+                        }
+                        p::Step::Ask { url, name } => (url.clone(), name.clone()),
+                        p::Step::Instruction(name) => (String::new(), name.clone()),
+                        _ => continue,
+                    };
+                    let token = ResourceId::generate();
+                    if let Ok(mut drivers) = self.drivers.lock()
+                        && let Some(d) = drivers.get_mut(&row.key.run)
+                    {
+                        d.workflow = Some((token, q));
+                        row.permission = Some(Arc::new(DecisionView {
+                            id: token,
+                            effect: Effect::Irreversible,
+                            target,
+                            preview,
+                        }));
+                        row.state = TaskState::NeedsYou;
+                    }
+                }
+                other => {
+                    if let Update::Agent(Event::Step(Activity::Read(card, _))) = &other
+                        && let Ok(View::Card(Some(item))) =
+                            runs.product.read(row.key.scope(), Query::Card(*card)).await
+                        && let p::CardKind::Page(page) = item.kind
+                        && let Ok(View::Page { url, .. }) =
+                            runs.product.read(row.key.scope(), Query::Page(page)).await
+                    {
+                        row.page(url);
+                    }
+                    if let Update::Agent(Event::Permission(q)) = &other
+                        && let Ok(mut drivers) = self.drivers.lock()
+                        && let Some(d) = drivers.get_mut(&row.key.run)
+                    {
+                        d.approval = Some(q.id);
+                    }
+                    row.fold(other)
+                }
+            }
+            if refresh && let Some(id) = row.answer {
+                match runs.document(id).await {
+                    Ok(d) => row.document = Some(Arc::new(d)),
+                    Err(e) if !row.live => row.error = Some(e),
+                    _ => {}
+                }
+            }
+            if !row.live {
+                if let Ok(mut d) = self.drivers.lock() {
+                    d.remove(&row.key.run);
+                }
+                self.publish(row);
+                return;
+            }
+            self.publish(row.clone());
+        }
+    }
+}
+impl RunView {
+    pub fn pages_read(&self) -> usize {
+        self.results
+            .values()
+            .flatten()
+            .filter(|r| r.1 == Fate::Read)
+            .count()
+            + self
+                .activity
+                .iter()
+                .filter(|a| matches!(a, Activity::Read(..)))
+                .count()
+    }
+    fn new(key: Key, words: String) -> Self {
+        Self {
+            key,
+            words,
+            state: TaskState::Running,
+            live: false,
+            error: None,
+            plan: vec![],
+            activity: vec![],
+            pages: vec![],
+            results: HashMap::new(),
+            reading: None,
+            needs_page: None,
+            waiting: vec![],
+            show: None,
+            permission: None,
+            answer: None,
+            document: None,
+            status: "Started work".into(),
+        }
+    }
+    async fn saved(runs: &Runs, key: Key) -> Result<Self> {
+        let View::Task(task) = runs.product.read(key.scope(), Query::Task(key.run)).await? else {
+            return Err(Error::Missing);
+        };
+        let (plan, history) = runs.progress(key).await?;
+        let mut row = Self::new(key, task.title);
+        row.plan = plan;
+        row.state = if task.state.closed() {
+            task.state
+        } else {
+            TaskState::Waiting
+        };
+        for a in history {
+            if let Activity::Answer(id) = a {
+                row.answer = Some(id)
+            }
+            row.activity.push(a);
+        }
+        if let Some(id) = row.answer {
+            let doc = runs.document(id).await?;
+            row.words = doc.request().to_owned();
+            for s in &doc.sources {
+                if let Some((url, _)) = &s.page {
+                    row.page(url.clone());
+                    if matches!(s.kind, p::CardKind::Search(_)) {
+                        row.results
+                            .entry(s.card)
+                            .or_default()
+                            .push((url.clone(), Fate::Read))
+                    }
+                }
+            }
+            row.document = Some(Arc::new(doc));
+        }
+        if runs
+            .service(mpsc::channel(1).0, HashMap::new())
+            .uncertain(key)
+            .await?
+        {
+            row.error = Some(Error::Unknown)
+        }
+        Ok(row)
+    }
+    fn page(&mut self, url: String) {
+        self.pages.retain(|p| *p != url);
+        self.pages.insert(0, url);
+        self.pages.truncate(8)
+    }
+    fn fold(&mut self, update: Update) {
+        match update {
+            Update::Responding => self.status = "Preparing the next step".into(),
+            Update::Show(id) => self.show = Some(id),
+            Update::NeedsPage(card, needs) => {
+                self.waiting.retain(|c| *c != card);
+                if needs {
+                    self.waiting.push(card);
+                }
+                self.needs_page = self.waiting.first().copied();
+                self.state = if self.needs_page.is_some() || self.permission.is_some() {
+                    TaskState::NeedsYou
+                } else {
+                    TaskState::Running
+                };
+            }
+            Update::Found(id, n) => {
+                if self.reading == Some(id) {
+                    self.status = format!("Found {n} results")
+                }
+            }
+            Update::Agent(Event::Plan(plan)) => {
+                self.plan = plan;
+                self.status = "Looking for sources".into()
+            }
+            Update::Agent(Event::Permission(q)) => {
+                self.permission = Some(Arc::new(DecisionView {
+                    id: q.id,
+                    target: q.target,
+                    preview: q.preview,
+                    effect: q.effect,
+                }));
+                self.state = TaskState::NeedsYou;
+            }
+            Update::Agent(Event::Card(id, p::CardKind::Answer(_))) => self.answer = Some(id),
+            Update::Agent(Event::Step(step)) => {
+                use Activity::*;
+                self.activity.push(step);
+                if !matches!(step, Model(_)) {
+                    self.status = step.words().into()
+                }
+                match step {
+                    Opened(c) | Search(c) => self.reading = Some(c),
+                    Read(..) | Used(..) | Refused => self.reading = None,
+                    Approved | Declined | Corrected | Paused | Stopped => {
+                        self.permission = None;
+                        self.state = TaskState::Running;
+                    }
+                    _ => {}
+                }
+            }
+            Update::Agent(Event::Result(id, url, fetch)) => {
+                let fate = match fetch {
+                    Fetch::Reading => Fate::Reading,
+                    Fetch::Read(_) => Fate::Read,
+                    Fetch::Failed => Fate::Failed,
+                };
+                if fate == Fate::Failed {
+                    self.pages.retain(|u| *u != url)
+                } else {
+                    self.page(url.clone())
+                }
+                let list = self.results.entry(id).or_default();
+                if let Some(hit) = list.iter_mut().find(|r| r.0 == url) {
+                    hit.1 = fate
+                } else if list.len() < 64 {
+                    list.push((url, fate))
+                }
+                let reading = list.iter().filter(|r| r.1 == Fate::Reading).count();
+                if reading > 0 {
+                    let read = list.iter().filter(|r| r.1 == Fate::Read).count();
+                    self.status = format!("Reading {reading} pages, {read} read");
+                }
+            }
+            Update::Workflow(_) => {
+                self.permission = None;
+                self.state = TaskState::Running
+            }
+            Update::Agent(_) => {}
+            Update::End(result) => {
+                self.live = false;
+                self.permission = None;
+                self.needs_page = None;
+                self.reading = None;
+                self.show = None;
+                self.error = result.err();
+                self.state = result.unwrap_or(TaskState::Waiting);
+            }
+        }
+    }
+}
+
+// An interrupted process owns no live driver. Keep the checkpoint intact,
+// including the in-flight action fence checked again by RunService::resume.
+pub(in crate::cards) async fn recover(
+    service: &ProductService,
+    profile: zephium_core::ids::ProfileId,
+) -> std::result::Result<(), p::Error> {
+    let mut scope = Scope {
+        profile,
+        space: p::SpaceId::generate(),
+        workspace: None,
+    };
+    for space in service.snapshot(scope).await?.spaces {
+        scope.space = space.id;
+        let snapshot = service.snapshot(scope).await?;
+        let mut revision = snapshot.revision;
+        let mut after = None;
+        while let View::Tasks(tasks) = service.read(scope, Query::Tasks { after }).await? {
+            let Some(last) = tasks.last() else { break };
+            after = Some(last.id);
+            for task in tasks {
+                if task.run
+                    && task.context.owner == p::Owner::Agent
+                    && matches!(task.state, TaskState::Running | TaskState::NeedsYou)
+                    && let Some(ws) = task.context.workspace
+                    && snapshot.active.iter().any(|w| w.id == ws)
+                {
+                    revision = service
+                        .submit(
+                            Scope {
+                                workspace: Some(ws),
+                                ..scope
+                            },
+                            revision,
+                            p::Intent::SetRun {
+                                run: task.id,
+                                state: TaskState::Waiting,
+                                result: None,
+                            },
+                        )
+                        .await?
+                        .revision;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

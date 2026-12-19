@@ -219,7 +219,9 @@ impl<H: Capture> Check<'_, H> {
     pub(super) async fn live_agent(&mut self, words: &str, n: u8) -> Result<()> {
         // The last run closes its journal after its answer is shown.
         for _ in 0..250 {
-            if self.update(|s, _, _| s.connected.agent.driver.is_none())? {
+            if self
+                .update(|s, _, _| !s.connected.agent.live && s.connected.agent.start.is_none())?
+            {
                 break;
             }
             self.pause(80).await;
@@ -280,16 +282,20 @@ impl<H: Capture> Check<'_, H> {
                                 || s.pages.borrow().presented(c.id))
                     })
                 };
-                let fates = |fate| a.results.values().flatten().any(|r| r.1 == fate);
+                let fates = |fate| {
+                    a.projected
+                        .as_ref()
+                        .is_some_and(|v| v.results.values().flatten().any(|r| r.1 == fate))
+                };
                 (
-                    !a.plan.is_empty(),
+                    a.projected.as_ref().is_some_and(|v| !v.plan.is_empty()),
                     marked(flow::RunState::Working) || fates(answer::Fate::Reading),
                     marked(flow::RunState::Done) || fates(answer::Fate::Read),
                     a.document
                         .as_ref()
                         .is_some_and(|d| !d.answer.blocks().is_empty()),
                     a.done && a.load.is_none() && a.document.is_some(),
-                    a.driver.is_none() && !a.done,
+                    !a.live && a.start.is_none() && !a.done,
                 )
             })?;
             if planned && !plan {
@@ -401,7 +407,10 @@ impl<H: Capture> Check<'_, H> {
         self.submit(&url, |p| matches!(p,Pick::Go(u) if u==&url))?;
         ensure!(
             self.wait("workflow page", |s| s.cards().iter().any(|c| s
-                .info
+                .store
+                .state
+                .pages
+                .cards
                 .get(&c.id)
                 .is_some_and(|i| i.url == url && !i.failed && !i.loading)
                 && s.pages.borrow().presented(c.id)))
@@ -505,7 +514,10 @@ impl<H: Capture> Check<'_, H> {
                 .count()
         };
         let before = self.update(|s, _, _| count(s))?;
-        self.submit("/recording", |p| matches!(p, Pick::Workflow(_)))?;
+        let command = self
+            .update(|s, _, _| s.flow.workflows.first().map(|w| w.command.to_string()))?
+            .context("workflow")?;
+        self.submit(&command, |p| matches!(p, Pick::Workflow(_)))?;
         ensure!(
             self.wait("workflow run", |s| count(s) > before
                 && s.running.is_none()
@@ -531,7 +543,10 @@ impl<H: Capture> Check<'_, H> {
                 .iter()
                 .find(|c| {
                     s.pages.borrow().presented(c.id)
-                        && s.info
+                        && s.store
+                            .state
+                            .pages
+                            .cards
                             .get(&c.id)
                             .is_some_and(|i| i.url == url && !i.failed && !i.loading)
                 })
@@ -613,10 +628,32 @@ impl<H: Capture> Check<'_, H> {
     pub(super) async fn places(&mut self) -> Result<()> {
         ensure!(self.wait("tasks", |s| s.has_places().0).await?);
         self.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+        // Written as a person does, done, and brought back.
+        self.update(|s, w, cx| {
+            let task = super::super::places::words::read("Dry the boots tomorrow", s.today());
+            s.place_intent(PlaceIntent::Write { task, agent: false }, w, cx)
+        })?;
+        let boots = |s: &Shell| {
+            s.store
+                .state
+                .attention
+                .tasks
+                .values()
+                .find(|(t, _)| t.title == "Dry the boots")
+                .map(|(t, _)| (t.id, t.state))
+        };
+        ensure!(self.wait("task written", |s| boots(s).is_some()).await?);
         self.picture("19-tasks", None).await?;
+        let (id, _) = self.update(|s, _, _| boots(s))?.context("task")?;
+        self.update(|s, w, cx| s.place_intent(PlaceIntent::Complete(id), w, cx))?;
+        ensure!(
+            self.wait("task done", |s| boots(s)
+                .is_some_and(|(_, state)| state == p::TaskState::Done))
+                .await?
+        );
         let scope = self.update(|s, _, _| s.store.scope().0)?;
         // A fact is proposed first and known only once it is accepted.
-        let product = self.host()?.borrow().product();
+        let product = self.host()?.borrow().product()?;
         let proposal = product
             .propose(
                 scope,
@@ -631,15 +668,28 @@ impl<H: Capture> Check<'_, H> {
             .await
             .ok()
             .context("proposal")?;
-        self.pause(200).await;
+        ensure!(
+            self.wait("suggestion shown", |s| s
+                .store
+                .state
+                .attention
+                .suggestions
+                .contains_key(&proposal))
+                .await?
+        );
         ensure!(record(
             "proposal waits",
             !self.update(|s, _, _| s.has_places().1)?
         ));
-        ensure!(product
-            .decide(scope, proposal, true)
-            .await
-            .is_ok_and(|op| op.is_some()));
+        self.update(|s, _, cx| s.show_panel(Some(Panel::Needs), cx))?;
+        self.picture("20-needs", None).await?;
+        self.update(|s, w, cx| {
+            let keep = PlaceIntent::Decide {
+                suggestion: proposal,
+                keep: true,
+            };
+            s.place_intent(keep, w, cx)
+        })?;
         ensure!(self.wait("knowledge", |s| s.has_places().1).await?);
         let id = self
             .update(|s, _, cx| {

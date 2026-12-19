@@ -321,6 +321,7 @@ pub struct Check {
     name: SharedString,
     checked: Checked,
     words: bool,
+    in_list: bool,
     held: Held,
     change: Option<Changed<bool>>,
 }
@@ -334,6 +335,7 @@ impl Check {
             name: name.into(),
             checked,
             words: true,
+            in_list: false,
             held: Held::default(),
             change: None,
         }
@@ -341,6 +343,11 @@ impl Check {
     /// Only the box, where the words stand elsewhere in its row.
     pub fn bare(mut self) -> Self {
         self.words = false;
+        self
+    }
+    /// The list it is in has the keyboard for all its rows.
+    pub fn in_list(mut self) -> Self {
+        self.in_list = true;
         self
     }
     pub fn on_change(mut self, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -352,7 +359,10 @@ impl Check {
 impl RenderOnce for Check {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let touch = Touch::new(&self.id, self.held, window, cx);
+        let mut touch = Touch::new(&self.id, self.held, window, cx);
+        if self.in_list {
+            touch = touch.part();
+        }
         let warm = touch.warm(window, cx);
         let on = self.checked != Checked::No;
         let next = self.checked != Checked::Yes;

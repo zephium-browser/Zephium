@@ -68,12 +68,15 @@ enum Shot {
     Answer(u8),
     RunFailed,
     RunSetUp,
-    Tasks,
+    /// Full, writing one, two hundred, none.
+    Tasks(u8),
+    Needs(u8),
     Knows(u8),
     FirstRun,
     EmptySpace,
     Command,
     Downloads,
+    DownloadLine,
 }
 
 impl Shot {
@@ -126,13 +129,16 @@ impl Shot {
                 ["arriving", "whole", "budget", "source"][k.min(3) as usize]
             ),
             Shot::RunFailed => "run-failed".into(),
-            Shot::Tasks => "tasks".into(),
-            Shot::Knows(0) => "knows".into(),
-            Shot::Knows(_) => "knows-correcting".into(),
+            Shot::Tasks(n) => {
+                ["tasks", "tasks-writing", "tasks-many", "tasks-none"][n as usize].into()
+            }
+            Shot::Needs(n) => ["needs", "needs-none"][n as usize].into(),
+            Shot::Knows(n) => ["knows", "knows-correcting", "knows-none"][n as usize].into(),
             Shot::FirstRun => "first-run".into(),
             Shot::EmptySpace => "empty-space".into(),
             Shot::RunSetUp => "run-not-set-up".into(),
             Shot::Downloads => "downloads".into(),
+            Shot::DownloadLine => "download-line".into(),
             Shot::Board => "run-board".into(),
             Shot::Command => "field-command".into(),
         }
@@ -202,13 +208,20 @@ const ALL: &[Shot] = &[
     Shot::Answer(3),
     Shot::RunFailed,
     Shot::RunSetUp,
-    Shot::Tasks,
+    Shot::Tasks(0),
+    Shot::Tasks(1),
+    Shot::Tasks(2),
+    Shot::Tasks(3),
+    Shot::Needs(0),
+    Shot::Needs(1),
     Shot::Knows(0),
     Shot::Knows(1),
+    Shot::Knows(2),
     Shot::FirstRun,
     Shot::EmptySpace,
     Shot::Command,
     Shot::Downloads,
+    Shot::DownloadLine,
 ];
 
 fn flow_shot(shot: Shot) -> bool {
@@ -223,11 +236,18 @@ fn flow_shot(shot: Shot) -> bool {
             | Shot::Board
             | Shot::Command
             | Shot::Downloads
+            | Shot::DownloadLine
     )
 }
 
 thread_local! {
     static WIDTH: std::cell::Cell<f32> = const { std::cell::Cell::new(1440.) };
+}
+
+/// Lets time pass for what moves by the window's clock and by the real one.
+fn wait(cx: &HeadlessAppContext, time: Duration) {
+    std::thread::sleep(time);
+    cx.advance_clock(time);
 }
 
 fn main() -> anyhow::Result<()> {
@@ -606,7 +626,7 @@ fn render(
     } else {
         Chrome::Mac
     };
-    let pages: Rc<RefCell<dyn zephium_shell::pages::Pages>> = stand_in.clone();
+    let pages: Rc<RefCell<StandIn>> = stand_in.clone();
     let mut shell_entity = None;
     let handle = cx.open_window(size(px(WIDTH.with(|w| w.get())), px(900.)), |window, cx| {
         let shell = cx.new(|cx| Shell::new(product, pages, chrome, window, cx));
@@ -633,8 +653,9 @@ fn render(
             for (id, site) in &made {
                 s.page_event(
                     PageEvent::Icon {
+                        url: String::new(),
                         id: *id,
-                        icon: Arc::new(zephium_shell::media::render(site_icon(*site))),
+                        icon: site_icon(*site),
                     },
                     window,
                     cx,
@@ -649,6 +670,10 @@ fn render(
                     .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
                 s.page_event(
                     PageEvent::Picture {
+                        stage: 0,
+                        navigation: zephium_core::ports::engine::NavigationPresentationId::from_raw(
+                            0,
+                        ),
                         id: *id,
                         bytes: png.into(),
                     },
@@ -665,7 +690,7 @@ fn render(
                 s.page_event(
                     PageEvent::SiteIcon {
                         url: url.into(),
-                        icon: Arc::new(zephium_shell::media::render(site_icon(site))),
+                        icon: site_icon(site),
                     },
                     window,
                     cx,
@@ -697,7 +722,7 @@ fn render(
             if let Some(id) = first {
                 act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
                 for _ in 0..12 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
             }
@@ -708,7 +733,7 @@ fn render(
             for id in [wiki, first].into_iter().flatten() {
                 act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
                 for _ in 0..10 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
             }
@@ -717,7 +742,7 @@ fn render(
         Shot::Return(i) => {
             act(&mut cx, &|s, w, cx| s.open_app_at(0, w, cx))?;
             for _ in 0..10 {
-                std::thread::sleep(Duration::from_millis(80));
+                wait(&cx, Duration::from_millis(80));
                 draw(&mut cx)?;
             }
             act(&mut cx, &|s, w, cx| {
@@ -726,7 +751,7 @@ fn render(
             })?;
             draw(&mut cx)?;
             let at = [0., 0.3, 0.8, 1.5, 4.5][i as usize];
-            std::thread::sleep(Duration::from_secs_f32(at));
+            wait(&cx, Duration::from_secs_f32(at));
         }
         Shot::Search(_) | Shot::Trail | Shot::Offline | Shot::Nothing => {
             let searches = match shot {
@@ -762,7 +787,7 @@ fn render(
                 // Pages and pictures come over the network.
                 let mut still = 0;
                 for _ in 0..if reads { 150 } else { 4 } {
-                    std::thread::sleep(Duration::from_millis(100));
+                    wait(&cx, Duration::from_millis(100));
                     draw(&mut cx)?;
                     let reading = cx.update(|cx| layer.read(cx).reading());
                     still = if reading { 0 } else { still + 1 };
@@ -784,7 +809,7 @@ fn render(
                     }
                 })?;
                 for _ in 0..5 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
                 if std::env::var_os("SHOTS_FOCUS").is_some() {
@@ -804,7 +829,7 @@ fn render(
             if let Some(id) = first {
                 act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
                 for _ in 0..12 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
                 let question = match k {
@@ -873,7 +898,7 @@ fn render(
             if let Some(&(id, ..)) = target {
                 act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
                 for _ in 0..12 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
                 let grab = if k == 0 {
@@ -888,7 +913,7 @@ fn render(
                 } else {
                     flow::GrabView {
                         card: id,
-                        at: (0.505, 0.19, 0.47, 0.42),
+                        at: (0.512, 0.172, 0.484, 0.415),
                         name: "Latest".into(),
                         preview: "5 headlines".into(),
                         list: Some(7),
@@ -944,20 +969,20 @@ fn render(
                 s.look_at(area, cx);
             })?;
             for _ in 0..6 {
-                std::thread::sleep(Duration::from_millis(100));
+                wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;
             }
         }
-        Shot::Recorder | Shot::Stop(_) | Shot::Downloads => {
+        Shot::Recorder | Shot::Stop(_) | Shot::Downloads | Shot::DownloadLine => {
             if let Some(&(id, ..)) = made.iter().find(|m| m.1 == Site::Product) {
                 act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
                 for _ in 0..12 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
                 act(&mut cx, &|s, _, cx| {
                     s.set_workflows(workflows(), cx);
-                    if shot == Shot::Downloads {
+                    if matches!(shot, Shot::Downloads | Shot::DownloadLine) {
                         use zephium_shell::downloads::{Downloading, Got};
                         let d =
                             |id: &str, name: &str, received: u64, total: Option<u64>, got: Got| {
@@ -998,6 +1023,7 @@ fn render(
                             ],
                             cx,
                         );
+                        s.show_downloads(shot == Shot::Downloads, cx);
                     } else if shot == Shot::Recorder {
                         s.recording(
                             Some(flow::RecorderView {
@@ -1090,7 +1116,7 @@ fn render(
                 s.show_everything(cx);
             })?;
             for _ in 0..6 {
-                std::thread::sleep(Duration::from_millis(100));
+                wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;
             }
         }
@@ -1205,22 +1231,39 @@ fn render(
                 s.look_near(all, 0.5, cx);
             })?;
             for _ in 0..8 {
-                std::thread::sleep(Duration::from_millis(100));
+                wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;
             }
         }
         Shot::FirstRun => {}
         Shot::EmptySpace => {}
-        Shot::Tasks | Shot::Knows(_) => {
+        Shot::Tasks(_) | Shot::Needs(_) | Shot::Knows(_) => {
             act(&mut cx, &|s, w, cx| {
+                s.set_today(TODAY.parse().expect("a day"), cx);
                 s.set_workflows(workflows(), cx);
-                s.set_tasks(tasks(other, home), cx);
-                s.set_known(known(other, home), cx);
+                let much = match shot {
+                    Shot::Tasks(2) => Much::Many,
+                    Shot::Tasks(3) | Shot::Needs(1) | Shot::Knows(2) => Much::Nothing,
+                    _ => Much::Some,
+                };
+                let mut list = tasks(other, home, much);
+                if shot == Shot::Needs(0) {
+                    // Its question is the one at the top.
+                    list.tasks.retain(|t| t.title != "Plan the Lisbon weekend");
+                }
+                s.set_tasks(list, cx);
+                if much != Much::Nothing {
+                    s.set_known(known(other, home), cx);
+                    s.set_suggestions(suggestions(), cx);
+                }
+                if shot == Shot::Needs(0) {
+                    s.stop_before(Some(stop_view(1)), cx);
+                }
                 s.show_panel(
-                    Some(if shot == Shot::Tasks {
-                        places::Panel::Tasks
-                    } else {
-                        places::Panel::Knows
+                    Some(match shot {
+                        Shot::Tasks(_) => places::Panel::Tasks,
+                        Shot::Needs(_) => places::Panel::Needs,
+                        _ => places::Panel::Knows,
                     }),
                     cx,
                 );
@@ -1228,6 +1271,13 @@ fn render(
                     s.correct_fact(1.into(), w, cx);
                 }
             })?;
+            draw(&mut cx)?;
+            draw(&mut cx)?;
+            if shot == Shot::Tasks(1) {
+                act(&mut cx, &|s, w, cx| {
+                    s.write_in_place("Send Marta the photos every friday at 6pm", w, cx)
+                })?;
+            }
         }
         Shot::Command => act(&mut cx, &|s, w, cx| {
             s.set_workflows(workflows(), cx);
@@ -1236,7 +1286,7 @@ fn render(
         Shot::Count(_) => {
             act(&mut cx, &|s, _, cx| s.show_everything(cx))?;
             for _ in 0..6 {
-                std::thread::sleep(Duration::from_millis(100));
+                wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;
             }
         }
@@ -1248,12 +1298,12 @@ fn render(
                 })?;
                 draw(&mut cx)?;
                 let at = [0., 0.35, 0.8, 1.5][i as usize];
-                std::thread::sleep(Duration::from_secs_f32(at));
+                wait(&cx, Duration::from_secs_f32(at));
             }
         }
     }
     for _ in 0..4 {
-        std::thread::sleep(Duration::from_millis(60));
+        wait(&cx, Duration::from_millis(60));
         draw(&mut cx)?;
     }
     let image = cx.capture_screenshot(any)?;
@@ -1663,7 +1713,7 @@ fn espresso_answer(
     stage: u8,
     budget: i64,
 ) -> answer::AnswerView {
-    use answer::{Block, Candidate, InputKind, Op, Part};
+    use answer::{Block, Candidate, InputKind, Part};
     let s = |t: &str| -> SharedString { t.to_string().into() };
     let machine = |name: &str, source: u16, price: i64, rating: i64| Candidate {
         name: s(name),
@@ -1672,17 +1722,10 @@ fn espresso_answer(
             s(&format!("${price}")),
             s(&format!("{:.1}", rating as f32 / 10.)),
         ],
-        numbers: vec![Some(price), Some(rating)],
-        eligible: vec![Op::Field(0), Op::Control(2), Op::Le],
-        score: vec![Op::Field(1)],
+        eligible: price <= budget,
+        rank: usize::from(price > budget) * 100 + (100 - rating) as usize,
     };
-    let left = |label: &str, source: u16, price: i64| {
-        (
-            s(label),
-            source,
-            vec![Op::Control(2), Op::Num(price), Op::Sub],
-        )
-    };
+    let left = |label: &str, source: u16, price: i64| (s(label), source, budget - price);
     let mut blocks = vec![
         Block {
             id: 1,
@@ -1776,92 +1819,141 @@ fn espresso_answer(
     }
 }
 
-fn tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>) -> places::TasksView {
+const TODAY: &str = "2026-12-19";
+
+/// How full the places are.
+#[derive(Clone, Copy, PartialEq)]
+enum Much {
+    Nothing,
+    Some,
+    Many,
+}
+
+fn tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, much: Much) -> places::TasksView {
     use places::{Outside, TaskRow, TaskState::*};
     let s = |t: &str| -> SharedString { t.to_string().into() };
-    let row = |id: u128,
-               title: &str,
-               state,
-               detail: &str,
-               ws: Option<(WorkspaceId, &str)>,
-               by: Option<&str>| TaskRow {
-        id: id.into(),
-        title: s(title),
-        state,
+    if much == Much::Nothing {
+        return places::TasksView::default();
+    }
+    let today: zephium_core::tasks::Date = TODAY.parse().expect("a day");
+    let trip = trip.map(|w| (w, s("Trip to Lisbon")));
+    let home = home.map(|w| (w, s("Home renovation")));
+    let new = |id: u128, title: &str, state| TaskRow::new(id.into(), s(title), state);
+    let run = |id, title: &str, state, detail: &str| TaskRow {
         detail: s(detail),
-        workspace: ws.map(|(w, n)| (w, s(n))),
-        by: by.map(s),
+        run: true,
+        agent: true,
+        ..new(id, title, state)
     };
-    let trip = trip.map(|w| (w, "Trip to Lisbon"));
-    let home = home.map(|w| (w, "Home renovation"));
-    places::TasksView {
-        tasks: vec![
-            row(
+    let todo = |id, title: &str, days: Option<i32>| TaskRow {
+        due: days.and_then(|n| today.add_days(n)),
+        ..new(id, title, Ready)
+    };
+    let mut tasks = vec![
+        TaskRow {
+            workspace: trip.clone(),
+            ..run(
                 1,
                 "Plan the Lisbon weekend",
                 Waiting,
-                "Send “Flights for the weekend” to Anna? It waits for you.",
-                trip,
-                None,
-            ),
-            row(
-                2,
-                "Espresso machine under $300",
-                Failed,
-                "shop.example wants you to sign in before it shows prices.",
-                None,
-                None,
-            ),
-            row(
-                3,
-                "/morning",
-                Running,
-                "Reading the top 5 headlines on news.example",
-                None,
-                None,
-            ),
-            row(
-                4,
-                "Sort newsletters",
-                Running,
-                "Reading 40 emails in Newsletters",
-                None,
-                Some("Inbox Sorter"),
-            ),
-            row(
-                5,
-                "Compare standing desks",
-                Done,
-                "Done at 9:12 · 4 pages and an answer",
-                home,
-                None,
-            ),
-            row(
-                6,
-                "/reorder beans",
-                Done,
-                "Paid $36.40 with your permission · 8:02",
-                None,
-                None,
-            ),
-        ],
+                "Send “Flights for the weekend” to Anna?",
+            )
+        },
+        run(
+            2,
+            "Espresso machine under $300",
+            Failed,
+            "shop.example wants you to sign in first",
+        ),
+        run(
+            3,
+            "Morning headlines",
+            Running,
+            "Reading the top 5 on news.example",
+        ),
+        TaskRow {
+            by: Some(s("Inbox Sorter")),
+            ..run(4, "Sort newsletters", Running, "Reading 40 emails")
+        },
+        TaskRow {
+            workspace: home.clone(),
+            ..todo(7, "Measure the living room wall", Some(-1))
+        },
+        TaskRow {
+            time: Some(s("17:30")),
+            ..todo(8, "Call the dentist", Some(0))
+        },
+        todo(9, "Pay rent", Some(0)),
+        TaskRow {
+            agent: true,
+            repeat: Some(s("Every weekday")),
+            ..todo(10, "Collect the prices of three flats near Alfama", Some(0))
+        },
+        TaskRow {
+            repeat: Some(s("Every Monday")),
+            ..todo(11, "Water the plants", Some(2))
+        },
+        TaskRow {
+            workspace: trip.clone(),
+            ..todo(12, "Book the flat before the price changes", Some(4))
+        },
+        todo(13, "Renew the passport", Some(24)),
+        todo(14, "Learn the piano", None),
+        TaskRow {
+            workspace: home,
+            fresh: true,
+            ..run(5, "Compare standing desks", Done, "")
+        },
+        run(6, "Reorder beans", Done, ""),
+        new(15, "Answer Marta", Done),
+    ];
+    if much == Much::Many {
+        tasks.extend((0..200).map(|n| TaskRow {
+            workspace: trip.clone().filter(|_| n % 3 == 0),
+            ..todo(
+                100 + n,
+                &if n % 7 == 0 {
+                    format!(
+                        "Ask about {n}: whether the long terrace on the second floor can be \
+                         closed in winter, who keeps the key and what it would cost each month"
+                    )
+                } else {
+                    format!("Look at flat number {n}")
+                },
+                Some((n / 12) as i32),
+            )
+        }));
+    }
+    places::TasksView {
+        tasks,
         outside: vec![
             Outside {
                 id: 1.into(),
                 name: s("Inbox Sorter"),
-                may: vec![s("Read mail.example"), s("Archive email"), s("Never sends")],
-                seen: s("Working now"),
+                may: vec![s("Read this space"), s("Use browser pages")],
+                seen: s("Connected"),
                 cut: false,
             },
             Outside {
                 id: 2.into(),
                 name: s("Trip Planner"),
-                may: vec![s("Read pages in Trip to Lisbon"), s("Open new pages")],
-                seen: s("Last used yesterday"),
+                may: vec![s("Read this space"), s("Change this space")],
+                seen: s("Connected"),
                 cut: false,
             },
         ],
     }
+}
+
+fn suggestions() -> Vec<places::Suggestion> {
+    let s = |t: &str| -> SharedString { t.to_string().into() };
+    vec![places::Suggestion {
+        id: 21.into(),
+        text: s("You prefer flats with a balcony, close to a metro."),
+        from: s("Read on flats.example"),
+        holds: s("for “Trip to Lisbon” only"),
+        watches: false,
+    }]
 }
 
 fn known(trip: Option<WorkspaceId>, home: Option<WorkspaceId>) -> Vec<places::Known> {
@@ -1875,41 +1967,36 @@ fn known(trip: Option<WorkspaceId>, home: Option<WorkspaceId>) -> Vec<places::Kn
     };
     vec![
         Known {
-            space: s("Personal"),
+            space: s("About you"),
             facts: vec![
                 f(
                     1,
                     "Your budget for an espresso machine is $300.",
-                    "You said it · today",
+                    "You said it · Today",
                     None,
                 ),
                 f(
                     2,
                     "You fly from Berlin, and prefer a window seat.",
-                    "From Trip to Lisbon · your flight search, 3 Dec",
+                    "You said it · 3 Dec",
                     trip,
                 ),
                 f(
                     3,
-                    "Anna Costa writes from anna@mail.example.",
+                    "Anna Costa writes from anna@mail.example, and answers in the evening. When \
+                     it is urgent she would rather be called than written to.",
                     "Read on mail.example · 1 Dec",
                     None,
-                ),
-                f(
-                    4,
-                    "The living room wall is 3.4 m wide.",
-                    "From Home renovation · a note of yours",
-                    home,
                 ),
             ],
         },
         Known {
-            space: s("Work"),
+            space: s("In “Home renovation”"),
             facts: vec![f(
-                5,
-                "Thursday's review is about the Windows renderer.",
-                "From Questions for Thursday · 12 Dec",
-                None,
+                4,
+                "The living room wall is 3.4 m wide.",
+                "Read on docs.example · 12 Dec",
+                home,
             )],
         },
     ]

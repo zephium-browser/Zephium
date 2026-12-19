@@ -581,3 +581,37 @@ async fn a_refused_job_reverts_details_and_emits_no_change() {
     assert!(p.library(s, String::new()).await.unwrap().skills.is_empty());
     p.close().await.unwrap();
 }
+
+/// A person answers when they come to it, after other things have changed.
+#[tokio::test]
+async fn a_suggestion_can_be_kept_after_its_workspace_changed() {
+    let (_dir, p, s) = setup().await;
+    let proposal = p
+        .propose(
+            s,
+            Proposal::Learn(Learning {
+                text: "Flies from Berlin".into(),
+                source: "Script".into(),
+                by: Owner::Agent,
+                applies: AppliesTo::Workspace(s.workspace.unwrap()),
+                links: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+    let base = p.snapshot(s).await.unwrap().revision;
+    p.submit(s, base, Intent::RenameWorkspace("Trip".into()))
+        .await
+        .unwrap();
+    let elsewhere = Scope {
+        workspace: None,
+        ..s
+    };
+    assert_eq!(p.proposals_in_space(elsewhere).await.unwrap().len(), 1);
+    p.decide(s, proposal, true).await.unwrap().unwrap();
+    assert_eq!(
+        p.library(s, String::new()).await.unwrap().knowledge.len(),
+        1
+    );
+    assert!(p.proposals_in_space(elsewhere).await.unwrap().is_empty());
+}

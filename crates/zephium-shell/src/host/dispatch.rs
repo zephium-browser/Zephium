@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use zephium_engine::MainThreadDispatch;
+use zephium_host::cards::MainThreadDispatch;
 
 type Job = Box<dyn FnOnce() + Send>;
 

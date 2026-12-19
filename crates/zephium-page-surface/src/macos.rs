@@ -6,6 +6,7 @@ use gpui::{rgb, Focusable, NativeView};
 use objc2::{rc::Retained, MainThreadMarker};
 use objc2_app_kit::NSView;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_quartz_core::CACornerMask;
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
 use std::ptr::NonNull;
 
@@ -61,6 +62,12 @@ impl Host {
         let layer = self.scaler.layer().context("missing scaler layer")?;
         layer.setMasksToBounds(true);
         layer.setCornerRadius(p.radius);
+        let foot = CACornerMask::LayerMinXMinYCorner | CACornerMask::LayerMaxXMinYCorner;
+        let top = CACornerMask::LayerMinXMaxYCorner | CACornerMask::LayerMaxXMaxYCorner;
+        layer.setMaskedCorners(match p.round {
+            Round::All => foot | top,
+            Round::Foot => foot,
+        });
         Ok(())
     }
 

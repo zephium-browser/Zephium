@@ -1,6 +1,5 @@
-//! What the system says about colour and motion: its accent, selection and
-//! focus colours, reduced motion and reduced transparency. Read at launch
-//! and again whenever the system says they changed.
+//! What the system says about motion and transparency. Read at launch and
+//! again whenever the system says it changed.
 
 use gpui::App;
 use zephium_ui::Platform;
@@ -47,7 +46,7 @@ mod mac {
     use objc2::runtime::{AnyObject, NSObject};
     use objc2::{class, define_class, msg_send, sel, AllocAnyThread};
     use objc2_foundation::NSString;
-    use zephium_ui::{Appearance, Platform, SystemColors};
+    use zephium_ui::Platform;
 
     static CHANGES: OnceLock<async_channel::Sender<()>> = OnceLock::new();
 
@@ -67,40 +66,29 @@ mod mac {
         }
     );
 
-    /// Listens for the system's colour, accent and accessibility changes.
+    /// Listens for changes of what the system says about motion and
+    /// transparency.
     pub fn observe(tx: async_channel::Sender<()>) {
         if CHANGES.set(tx).is_err() {
             return;
         }
         let observer: Retained<Observer> = unsafe { msg_send![Observer::alloc(), init] };
         // SAFETY: the observer lives as long as the app (it is leaked below),
-        // so the centres never call a freed object. All three centres accept
-        // observers from any thread; GPUI calls this on the main thread.
+        // so the centre never calls a freed object. It accepts observers from
+        // any thread; GPUI calls this on the main thread.
         unsafe {
-            let local: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
             let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
             let shared: *mut AnyObject = if workspace.is_null() {
                 std::ptr::null_mut()
             } else {
                 msg_send![workspace, notificationCenter]
             };
-            let distributed: *mut AnyObject =
-                msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
-            for (center, name) in [
-                (local, "NSSystemColorsDidChangeNotification"),
-                (
-                    shared,
+            if !shared.is_null() {
+                let name = NSString::from_str(
                     "NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification",
-                ),
-                (distributed, "AppleColorPreferencesChangedNotification"),
-                (distributed, "AppleInterfaceThemeChangedNotification"),
-            ] {
-                if center.is_null() {
-                    continue;
-                }
-                let name = NSString::from_str(name);
+                );
                 let _: () = msg_send![
-                    center,
+                    shared,
                     addObserver: &*observer,
                     selector: sel!(changed:),
                     name: &*name,
@@ -125,64 +113,9 @@ mod mac {
                 )
             };
             Platform {
-                light: colors(Appearance::Light),
-                dark: colors(Appearance::Dark),
                 reduce_motion,
                 reduce_transparency,
             }
-        }
-    }
-
-    /// The dynamic system colours resolved under one appearance.
-    unsafe fn colors(appearance: Appearance) -> Option<SystemColors> {
-        let name = NSString::from_str(match appearance {
-            Appearance::Light => "NSAppearanceNameAqua",
-            Appearance::Dark => "NSAppearanceNameDarkAqua",
-        });
-        unsafe {
-            let wanted: *mut AnyObject = msg_send![class!(NSAppearance), appearanceNamed: &*name];
-            if wanted.is_null() {
-                return None;
-            }
-            let before: *mut AnyObject = msg_send![class!(NSAppearance), currentAppearance];
-            let _: () = msg_send![class!(NSAppearance), setCurrentAppearance: wanted];
-            let read = || {
-                Some(SystemColors {
-                    accent: color(msg_send![class!(NSColor), controlAccentColor])?,
-                    selection: color(msg_send![class!(NSColor), selectedContentBackgroundColor])?,
-                    focus: color(msg_send![class!(NSColor), keyboardFocusIndicatorColor])?,
-                })
-            };
-            let colors = read();
-            let _: () = msg_send![class!(NSAppearance), setCurrentAppearance: before];
-            colors
-        }
-    }
-
-    /// An NSColor in sRGB, or nothing when it has no sRGB form.
-    unsafe fn color(color: *mut AnyObject) -> Option<gpui::Hsla> {
-        if color.is_null() {
-            return None;
-        }
-        unsafe {
-            let space: *mut AnyObject = msg_send![class!(NSColorSpace), sRGBColorSpace];
-            let srgb: *mut AnyObject = msg_send![color, colorUsingColorSpace: space];
-            if srgb.is_null() {
-                return None;
-            }
-            let r: f64 = msg_send![srgb, redComponent];
-            let g: f64 = msg_send![srgb, greenComponent];
-            let b: f64 = msg_send![srgb, blueComponent];
-            let a: f64 = msg_send![srgb, alphaComponent];
-            Some(
-                gpui::Rgba {
-                    r: r as f32,
-                    g: g as f32,
-                    b: b as f32,
-                    a: a as f32,
-                }
-                .into(),
-            )
         }
     }
 }
@@ -191,8 +124,7 @@ mod mac {
 mod windows {
     use zephium_ui::Platform;
 
-    /// The system accent on Windows comes through GPUI's own appearance
-    /// path when it lands; until then Zephium keeps its default colours.
+    /// Not asked for on Windows yet.
     pub fn read() -> Platform {
         Platform::default()
     }

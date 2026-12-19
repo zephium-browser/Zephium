@@ -501,6 +501,27 @@ fn purge_profile_file(dir: &Path, profile: ProfileId) -> rusqlite::Result<()> {
             remove_file_if_present(&path)?;
         }
     }
+    let product = dir.join("product");
+    if product
+        .try_exists()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+    {
+        let paths = super::filesystem::product_artifacts(dir, profile)?;
+        let _lock =
+            super::store_lock::acquire_file(&product.join(format!(".product-{profile}.lock")))
+                .map_err(|_| invalid_data("product is still open"))?;
+        remove_profile_directory(&product, profile, "media")
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        for path in paths
+            .into_iter()
+            .filter(|p| p.parent().is_some_and(|parent| parent.ends_with("product")))
+        {
+            remove_file_if_present(&path)?;
+        }
+        #[cfg(unix)]
+        sync_directory(&product)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    }
     remove_extension_profile_artifacts(dir, profile)?;
     let path = dir.join(format!("profile-{profile}.sqlite"));
     if regular_file_exists(&path)? {
