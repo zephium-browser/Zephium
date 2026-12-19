@@ -75,8 +75,7 @@
   let partial = $derived(view !== null && !view.complete);
   let present = $derived(shown.length > 0 || unreadable || partial || failed);
 
-  async function load() {
-    const mine = ++latest;
+  async function load(mine: number) {
     const next = await sitePermissions.list(origin);
     if (mine !== latest) return;
     view = next;
@@ -91,7 +90,9 @@
   $effect(() => {
     void origin;
     if (!open) return;
+    const mine = ++latest;
     untrack(() => {
+      busy = false;
       touched = new Set();
       failed = false;
       // Nothing of the last site stays under the controls while this one is
@@ -100,34 +101,45 @@
       loaded = false;
       decided = {};
       choosing = {};
-      void load();
+      void load(mine);
     });
+    return () => {
+      latest++;
+    };
   });
 
   async function change(kind: SitePermissionKindView, choice: PermissionChoice) {
     if (busy || choice === choiceOf(kind, decided[kind])) return;
+    const mine = ++latest;
     busy = true;
     failed = false;
     touched = new Set([...touched, kind]);
     choosing = { ...choosing, [kind]: choice };
-    failed = !(await sitePermissions.set(origin, kind, decisionOf(kind, choice)));
-    await load();
+    const applied = await sitePermissions.set(origin, kind, decisionOf(kind, choice));
+    if (mine !== latest) return;
+    failed = !applied;
+    await load(mine);
+    if (mine !== latest) return;
     choosing = {};
     busy = false;
   }
 
   async function reset() {
     if (busy) return;
+    const mine = ++latest;
     busy = true;
     failed = false;
     // The button that was pressed goes with the rows; the keyboard stays in
     // the panel around them.
     const panel = section?.closest<HTMLElement>("[data-tray-body]");
     for (const kind of Object.keys(decided) as SitePermissionKindView[]) {
-      if (!(await sitePermissions.set(origin, kind, null))) failed = true;
+      const cleared = await sitePermissions.set(origin, kind, null);
+      if (mine !== latest) return;
+      if (!cleared) failed = true;
     }
     touched = new Set();
-    await load();
+    await load(mine);
+    if (mine !== latest) return;
     busy = false;
     panel?.focus({ preventScroll: true });
   }
