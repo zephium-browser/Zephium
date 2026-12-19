@@ -172,6 +172,33 @@ test("the mode pictures choose the mode by click and by arrow keys", async () =>
   await page.screenshot({ path: `${shots}/mode-nord-light-glass.png` });
 });
 
+test("the mode pictures mirror the sideways arrows in a right-to-left window", async () => {
+  await page.viewport(1100, 1200);
+  native.settings = { appearance: "dark", "ui.theme": "nord", "ui.material": "liquid_glass" };
+  document.documentElement.dataset.theme = "light";
+  document.documentElement.dataset.material = "liquid_glass";
+  document.documentElement.dir = "rtl";
+  try {
+    await preferences.init();
+    const screen = await render(AppearanceStage);
+    const modes = screen.getByRole("radiogroup", { name: "Appearance" });
+    const dark = modes.getByRole("radio", { name: "Dark" });
+    await expect.element(dark).toBeChecked();
+    const system = modes.getByRole("radio", { name: "System" });
+    const press = async (from: typeof dark, key: string, to: typeof dark) => {
+      from.element().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      // The write reaches the mock before the preference has been read back.
+      await expect.element(to).toBeChecked();
+      await expect.element(to).toHaveFocus();
+    };
+    await press(dark, "ArrowLeft", system);
+    await press(system, "ArrowRight", dark);
+    await press(dark, "ArrowDown", system);
+  } finally {
+    document.documentElement.removeAttribute("dir");
+  }
+});
+
 test("the mode pictures fit a narrow window", async () => {
   await page.viewport(520, 900);
   native.settings = { appearance: "system", "ui.theme": "gruvbox", "ui.material": "none" };
