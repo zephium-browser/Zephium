@@ -200,6 +200,13 @@ impl Shell {
         }));
         self.restore_open(window, cx);
     }
+    /// Takes what the host has answered now rather than with the next frame,
+    /// for pictures drawn without a window.
+    pub fn take_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.models.scheduled {
+            self.apply_frame(window, cx);
+        }
+    }
     fn restore_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self
             .cards()

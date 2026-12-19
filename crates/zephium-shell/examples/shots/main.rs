@@ -55,6 +55,9 @@ enum Shot {
     Loading,
     /// An empty Today whose other workspaces have no pictures yet.
     StartBare,
+    /// Today for someone who has used it for a month: whole, crowded, quiet,
+    /// with its first card beside it, and with the arrow keys on it.
+    Day(u8),
     Grab(u8),
     Pieces,
     Recorder,
@@ -115,6 +118,10 @@ impl Shot {
             Shot::First(i) => format!("first-card-{i}"),
             Shot::Loading => "loading".into(),
             Shot::StartBare => "start-bare".into(),
+            Shot::Day(k) => format!(
+                "day-{}",
+                ["whole", "crowded", "quiet", "card", "keys"][k.min(4) as usize]
+            ),
             Shot::Grab(k) => format!("grab-{}", ["item", "list"][k as usize]),
             Shot::Pieces => "pieces".into(),
             Shot::Recorder => "recorder".into(),
@@ -196,6 +203,11 @@ const ALL: &[Shot] = &[
     Shot::First(3),
     Shot::Loading,
     Shot::StartBare,
+    Shot::Day(0),
+    Shot::Day(1),
+    Shot::Day(2),
+    Shot::Day(3),
+    Shot::Day(4),
     Shot::Grab(0),
     Shot::Grab(1),
     Shot::Pieces,
@@ -490,7 +502,10 @@ impl Seed {
         if let Shot::Count(n) = shot {
             return self.crowd(n).await;
         }
-        if !matches!(shot, Shot::Start | Shot::StartBare | Shot::First(_)) {
+        if !matches!(
+            shot,
+            Shot::Start | Shot::StartBare | Shot::Day(_) | Shot::First(_)
+        ) {
             let parent = self
                 .page(
                     Site::Video,
@@ -659,6 +674,7 @@ fn render(
         for _ in 0..3 {
             cx.run_until_parked();
             cx.update_window(any, |_, window, cx| {
+                shell.update(cx, |shell, cx| shell.take_answers(window, cx));
                 window.refresh();
                 window.draw(cx).clear(cx)
             })?;
@@ -942,6 +958,38 @@ fn render(
             }
         }
         Shot::Loading | Shot::StartBare => {}
+        Shot::Day(k) => {
+            act(&mut cx, &|s, _, cx| {
+                s.set_today(TODAY.parse().expect("a day"), cx);
+                s.set_tasks(day_tasks(other, home, k), cx);
+                let seen = [(other, "Yesterday"), (home, "Tuesday")];
+                let seen = seen
+                    .into_iter()
+                    .filter_map(|(w, day)| Some((w?, day.into())));
+                s.set_visits(seen.collect(), cx);
+            })?;
+            for _ in 0..4 {
+                wait(&cx, Duration::from_millis(80));
+                draw(&mut cx)?;
+            }
+            if k == 3 {
+                act(&mut cx, &|s, w, cx| {
+                    s.type_in_field("https://video.example/watch?v=gpui", w, cx);
+                    s.accept_field(w, cx);
+                })?;
+                for _ in 0..14 {
+                    wait(&cx, Duration::from_millis(80));
+                    draw(&mut cx)?;
+                }
+            }
+            if k == 4 {
+                for key in ["down", "down", "right", "down"] {
+                    let key = Keystroke::parse(key)?;
+                    cx.update_window(any, |_, window, cx| window.dispatch_keystroke(key, cx))?;
+                    draw(&mut cx)?;
+                }
+            }
+        }
         Shot::Grab(k) => {
             let target = made
                 .iter()
@@ -2413,6 +2461,85 @@ fn tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, much: Much) -> pl
             },
         ],
     }
+}
+
+/// The tasks of one morning: 0 an ordinary one, 1 with more and longer of
+/// everything, 2 with nothing that waits.
+fn day_tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, kind: u8) -> places::TasksView {
+    use places::{Outcome, TaskRow, TaskState::*};
+    let s = |t: &str| -> SharedString { t.to_string().into() };
+    let mut view = tasks(trip, home, Much::Some);
+    let shown = |site| {
+        Some(Arc::new(zephium_shell::media::render(page_picture(
+            site, false,
+        ))))
+    };
+    let ended = |id: u128, title: &str, line: &str, picture, when: &str| TaskRow {
+        run: true,
+        agent: true,
+        fresh: true,
+        outcome: Some(Outcome {
+            line: s(line),
+            picture,
+            when: Some(s(when)),
+        }),
+        ..TaskRow::new(id.into(), s(title), Done)
+    };
+    view.tasks.retain(|t| !t.fresh && t.title != "Answer Marta");
+    if kind == 2 {
+        view.tasks.retain(|t| t.state == Ready);
+        return view;
+    }
+    view.tasks.extend([
+        TaskRow {
+            workspace: home.map(|w| (w, s("Home renovation"))),
+            ..ended(
+                31,
+                "Compare standing desks",
+                "The walnut desk at 160 cm fits the wall and costs $80 less than the other two.",
+                shown(Site::Shop),
+                "07:40",
+            )
+        },
+        ended(
+            32,
+            "/morning",
+            "MRR is $18,240, three new issues are open and four people commented.",
+            shown(Site::News),
+            "07:00",
+        ),
+        TaskRow {
+            space: Some(s("Work")),
+            ..ended(
+                33,
+                "Ask the airline for a refund",
+                "They agreed to pay back $212 within ten days and sent a confirmation.",
+                None,
+                "Yesterday",
+            )
+        },
+    ]);
+    if kind == 1 {
+        view.tasks.extend((0..4).map(|n| TaskRow {
+            detail: s("The page asks whether the address from last year is still the right one"),
+            workspace: trip.map(|w| (w, s("Trip to Lisbon"))),
+            ..TaskRow::new(
+                (50 + n).into(),
+                s("Fill in the form for the parking permit of the flat near Alfama"),
+                Waiting,
+            )
+        }));
+        view.tasks.extend((0..9).map(|n: u32| TaskRow {
+            due: TODAY.parse().ok(),
+            time: n.is_multiple_of(2).then(|| s("09:30")),
+            ..TaskRow::new(
+                (70 + u128::from(n)).into(),
+                s("Ask whether the long terrace on the second floor can be closed in winter"),
+                Ready,
+            )
+        }));
+    }
+    view
 }
 
 fn suggestions() -> Vec<places::Suggestion> {

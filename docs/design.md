@@ -83,6 +83,18 @@ the secondary ink, not smaller type.
   needs stays live while its workspace is shown, wherever the view is. A page
   with a sign-in is never read unseen: the run asks for it in Needs you.
 
+## Today
+
+- The day is a sheet that lies on Today's canvas, left of where the first card
+  goes. It moves and grows with the canvas, so what is opened lands beside it
+  and nothing is lost.
+- It says only what is there: what needs the person, today's tasks, what was
+  finished with its result, and the last workspaces as small boards. A part with
+  nothing in it is left out, never filled with an example or a number.
+- The examples of a first day are shown only while there is nothing else.
+- `shell::day::plan` says where everything lies. Drawing, arrow keys and the view
+  use the same places.
+
 ## Icons
 
 Solar, one drawn weight everywhere, whatever the size, matched to the words

@@ -2,9 +2,12 @@
 //! tasks, and what Zephium knows. Each takes the canvas's room. They draw
 //! plain values the host sets; choices go back as [`PlaceIntent`].
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use gpui::{
     div, px, AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, SharedString, Styled, UniformListScrollHandle, Window,
+    IntoElement, ParentElement, RenderImage, SharedString, Styled, UniformListScrollHandle, Window,
 };
 use gpui_component::input::InputState;
 use zephium_core::tasks::Date;
@@ -12,13 +15,14 @@ use zephium_ui::parts::place::column;
 use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
 
 use super::Shell;
-use crate::model::{ResourceId, WorkspaceId};
+use crate::model::{ResourceId, SpaceId, WorkspaceId};
 
 mod needs;
 mod system;
 mod tasks;
 pub mod words;
 
+pub(super) use needs::DayNeed;
 pub use needs::Suggestion;
 pub use system::{Fact, Known, Outside};
 pub use words::Written;
@@ -63,6 +67,20 @@ pub struct TaskRow {
     pub run: bool,
     /// Done, and nobody has looked at it yet.
     pub fresh: bool,
+    /// What came of it.
+    pub outcome: Option<Outcome>,
+    /// The space it is in, where that is not the one shown.
+    pub space: Option<SharedString>,
+}
+
+/// What came of work that ended.
+#[derive(Clone, Default)]
+pub struct Outcome {
+    /// The result in one line.
+    pub line: SharedString,
+    pub picture: Option<Arc<RenderImage>>,
+    /// When it ended, in words: "07:40", "Yesterday".
+    pub when: Option<SharedString>,
 }
 
 impl TaskRow {
@@ -80,7 +98,13 @@ impl TaskRow {
             agent: false,
             run: false,
             fresh: false,
+            outcome: None,
+            space: None,
         }
+    }
+
+    pub(super) fn is_over(&self) -> bool {
+        matches!(self.state, TaskState::Done | TaskState::Stopped)
     }
 }
 
@@ -130,6 +154,8 @@ pub struct PlacesState {
     tasks: TasksView,
     known: Vec<Known>,
     pub(super) suggestions: Vec<Suggestion>,
+    /// When each workspace was last open, in words.
+    pub(super) visits: HashMap<WorkspaceId, SharedString>,
     /// It was just opened and has not taken the keyboard yet.
     arriving: bool,
     focus: Option<FocusHandle>,
@@ -161,6 +187,16 @@ impl Shell {
 
     pub fn set_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
         self.places.suggestions = suggestions;
+        cx.notify();
+    }
+
+    /// When each workspace was last open, in words: "Yesterday".
+    pub fn set_visits(
+        &mut self,
+        visits: HashMap<WorkspaceId, SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.places.visits = visits;
         cx.notify();
     }
 
@@ -241,15 +277,37 @@ impl Shell {
         self.needs().len()
     }
 
-    /// What waits for the person, newest first, for an empty Today.
-    pub(super) fn places_waiting(&self) -> Vec<ResourceId> {
-        self.places
-            .tasks
-            .tasks
-            .iter()
-            .filter(|t| matches!(t.state, TaskState::Waiting | TaskState::Failed))
-            .map(|t| t.id)
-            .collect()
+    /// Work that ended and has not been looked at, the newest first.
+    pub(super) fn finished(&self) -> Vec<TaskRow> {
+        let tasks = self.places.tasks.tasks.iter();
+        tasks.filter(|task| task.fresh).cloned().collect()
+    }
+
+    /// What the person has to do today, what is done of it last.
+    pub(super) fn due_today(&self) -> Vec<TaskRow> {
+        let today = self.today();
+        let tasks = self.places.tasks.tasks.iter();
+        let mut due: Vec<_> = tasks
+            .filter(|task| {
+                let over = !task.run && task.state == TaskState::Done && task.due == Some(today);
+                over || tasks::Stage::of(task, today) == tasks::Stage::Today
+            })
+            .cloned()
+            .collect();
+        due.sort_by(|a, b| (a.is_over(), a.due, &a.time).cmp(&(b.is_over(), b.due, &b.time)));
+        due
+    }
+
+    /// The name of a space, unless it is the one shown.
+    pub(super) fn other_space(&self, space: SpaceId) -> Option<SharedString> {
+        let places = &self.store.state.places;
+        if space == places.space {
+            return None;
+        }
+        let mut spaces = places.spaces.iter();
+        spaces
+            .find(|known| known.id == space)
+            .map(|known| known.name.clone().into())
     }
 
     pub(super) fn places_task(&self, id: ResourceId) -> Option<TaskRow> {

@@ -155,6 +155,12 @@ impl Shell {
                     agent: t.context.owner != p::Owner::Person,
                     run: t.run,
                     fresh: t.run && t.review && t.state == T::Done && !connected.contains(&id),
+                    // The host does not say yet what came of work elsewhere.
+                    outcome: None,
+                    space: ws.as_ref().and_then(|(id, _)| {
+                        let mut rows = state.places.active.iter();
+                        self.other_space(rows.find(|row| row.id == *id)?.space)
+                    }),
                 }
             })
             .collect();

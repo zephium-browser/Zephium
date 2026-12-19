@@ -191,7 +191,7 @@ impl Shell {
     /// How near the canvas is, and the ways to see more or less of it.
     pub(super) fn render_zoom(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let canvas = self.place == Place::Canvas && self.places.open.is_none();
-        if !canvas || self.dock.target() < 0.5 {
+        if !canvas || self.dock.target() < 0.5 && !self.is_today() {
             return None;
         }
         let near = self.canvas.read(cx).camera().zoom();

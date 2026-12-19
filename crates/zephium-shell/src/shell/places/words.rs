@@ -414,6 +414,13 @@ pub fn say_day(date: Date, today: Date) -> String {
     }
 }
 
+/// "Saturday, 19 December".
+pub(in crate::shell) fn say_whole_day(date: Date) -> String {
+    let month = long(&MONTHS, usize::from(date.month()).saturating_sub(1));
+    let weekday = long(&DAYS, date.weekday().into());
+    format!("{weekday}, {} {month}", date.day())
+}
+
 pub fn say_repeat(repeat: &Repeat) -> String {
     let unit = match repeat.unit {
         RepeatUnit::Day => "day",

@@ -10,6 +10,7 @@ mod captions;
 #[path = "../host/canvas.rs"]
 mod cards;
 mod connect;
+mod day;
 pub mod downloads;
 mod field;
 pub mod flow;
@@ -315,6 +316,8 @@ pub struct Shell {
     notices: notices::Notices,
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
+    day_layer: Entity<day::DayLayer>,
+    sight: day::Sight,
     running: Option<answer::Running>,
     places: places::PlacesState,
     /// Searches from the field are drawn on the canvas instead of opening a page.
@@ -426,6 +429,10 @@ impl Shell {
                 cx.emit(e.clone());
             },
         ));
+        let day_layer = {
+            let (shell, canvas) = (cx.weak_entity(), canvas.clone());
+            cx.new(|cx| day::DayLayer::new(shell, canvas, cx))
+        };
         let field = FieldState::new(window, cx, &mut subs);
         let side = SideState::new(cx.focus_handle());
         let empty = store.state.canvas.cards.is_empty();
@@ -480,6 +487,8 @@ impl Shell {
             notices: Default::default(),
             flow_layer,
             answer_layer,
+            day_layer,
+            sight: None,
             running: None,
             places: Default::default(),
             draw_searches: false,

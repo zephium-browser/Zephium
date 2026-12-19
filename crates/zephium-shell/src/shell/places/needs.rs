@@ -57,7 +57,49 @@ pub(super) struct Need {
     waits: bool,
 }
 
+/// The same in one line, for the day.
+pub(in crate::shell) struct DayNeed {
+    key: SharedString,
+    pub sign: Sign,
+    pub tone: Tone,
+    pub asks: SharedString,
+    pub about: SharedString,
+}
+
 impl Shell {
+    pub(in crate::shell) fn day_needs(&self) -> Vec<DayNeed> {
+        let short = |need: Need| {
+            let mut about: Vec<_> = need.over.into_iter().collect();
+            if !need.means.is_empty() {
+                about.push(need.means);
+            }
+            DayNeed {
+                key: need.key,
+                sign: need.sign,
+                tone: need.tone,
+                asks: need.asks,
+                about: about.join(" · ").into(),
+            }
+        };
+        self.needs().into_iter().map(short).collect()
+    }
+
+    /// Goes to where this is answered: the work or the page itself, else the
+    /// list of everything that waits.
+    pub(in crate::shell) fn go_to_need(
+        &mut self,
+        need: &DayNeed,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut needs = self.needs().into_iter();
+        let there = needs.find(|known| known.key == need.key);
+        match there.and_then(|mut known| known.answers.pop()) {
+            Some((_, _, act @ (Act::Open(_) | Act::Page(_)))) => self.need_act(&act, window, cx),
+            _ => self.show_panel(Some(Panel::Needs), cx),
+        }
+    }
+
     /// Whether the question of this run can be answered without opening it.
     pub(super) fn answers_here(&self, run: ResourceId) -> bool {
         self.flow.stop.is_some() && self.asking_run() == Some(run)
