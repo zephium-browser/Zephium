@@ -144,11 +144,11 @@ impl Shell {
                 _ => Vec::new(),
             };
             let first_words = !inputs.is_empty()
-                && self.place.card() == Some(card)
+                && self.front_card() == Some(card)
                 && !self.asking.iter().any(|a| a.card == card);
             let focus = inputs.first().filter(|_| first_words).cloned();
             // The answer keys come to the sheet, not the page under it.
-            if self.place.card() == Some(card) {
+            if self.front_card() == Some(card) {
                 self.pages.borrow_mut().blur(card, &self.focus, window, cx);
             }
             self.asking.push(Asking {
@@ -175,10 +175,36 @@ impl Shell {
     }
 
     pub(super) fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
-        let Some(card) = self.place.card() else {
+        let Some(card) = self.asked_page() else {
             return;
         };
         if let Some(i) = self.asking.iter().position(|a| a.card == card) {
+            self.reply(i, answer, cx);
+        }
+    }
+
+    /// The open page whose question is shown: the one the person is in, or the
+    /// other of two when only that one asks.
+    pub(super) fn asked_page(&self) -> Option<CardId> {
+        let front = self.front_card()?;
+        let asks = |id: &CardId| self.asking.iter().any(|a| a.card == *id);
+        let second = self.front.beside.as_ref().map(|b| b.card);
+        let mut open = [Some(front), self.place.card(), second]
+            .into_iter()
+            .flatten();
+        open.find(asks).or(Some(front))
+    }
+
+    /// Answers the question `id` where it stands, if its page still asks it.
+    pub(super) fn answer_at(
+        &mut self,
+        card: CardId,
+        id: u64,
+        answer: Answer,
+        cx: &mut Context<Self>,
+    ) {
+        let first = self.asking.iter().position(|a| a.card == card);
+        if let Some(i) = first.filter(|i| self.asking[*i].id == id) {
             self.reply(i, answer, cx);
         }
     }
@@ -210,7 +236,7 @@ impl Shell {
     }
 
     fn asks_for_words(&self) -> bool {
-        let card = self.place.card();
+        let card = self.asked_page();
         self.asking
             .iter()
             .find(|a| Some(a.card) == card)
@@ -219,7 +245,7 @@ impl Shell {
 
     /// Sends what was typed into the open page's question.
     pub(super) fn send_words(&mut self, cx: &mut Context<Self>) {
-        let Some(card) = self.place.card() else {
+        let Some(card) = self.asked_page() else {
             return;
         };
         let Some(a) = self.asking.iter().find(|a| a.card == card) else {
@@ -250,7 +276,7 @@ impl Shell {
 
     /// The answer Escape gives: always the one that changes nothing.
     pub(super) fn dismiss_question(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(card) = self.place.card() else {
+        let Some(card) = self.asked_page() else {
             return false;
         };
         let Some(q) = self.asking.iter().find(|a| a.card == card) else {
@@ -263,7 +289,7 @@ impl Shell {
 
     /// The answer Return gives, where it can do no harm.
     pub(super) fn accept_question(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(card) = self.place.card() else {
+        let Some(card) = self.asked_page() else {
             return false;
         };
         let Some(q) = self.asking.iter().find(|a| a.card == card) else {
@@ -298,7 +324,7 @@ impl Shell {
         top: f32,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        let card = self.place.card()?;
+        let card = self.asked_page()?;
         let a = self.asking.iter().find(|a| a.card == card)?;
         // Drawn as the page that could not be shown, see places/halt.rs.
         if matches!(a.question, Question::Certificate { .. }) {
@@ -306,7 +332,10 @@ impl Shell {
         }
         let waiting = self.asking.iter().filter(|a| a.card == card).count() - 1;
         let look = cx.look();
-        let width = size::ask().min(px(cw) - space::s24());
+        // Over the one of two pages that asks.
+        let sides = self.sides(cw, top);
+        let side = sides.iter().find(|s| s.0 == card)?.1;
+        let width = size::ask().min(side.size.width - space::s24());
         let (sign, tone, asks, means) = words(a);
         let shell = cx.entity().downgrade();
         let ticket = a.id;
@@ -315,7 +344,7 @@ impl Shell {
             let shell = shell.clone();
             move |_: &mut gpui::Window, cx: &mut gpui::App| {
                 let _ = shell.update(cx, |this, cx| {
-                    if this.place.card() != Some(card)
+                    if this.asked_page() != Some(card)
                         || this
                             .asking
                             .iter()
@@ -433,13 +462,19 @@ impl Shell {
             }
             sheet.answer(button("ask-first", first_label, strong, first))
         };
-        Some(self.hang(sheet, width, cw, top))
+        Some(self.hang(sheet, width, side.center().x, top))
     }
 
-    /// Hangs a sheet under the bar of what it belongs to, and says which part
-    /// of the page it covers.
-    fn hang(&self, sheet: Ask, width: Pixels, cw: f32, top: f32) -> (AnyElement, Bounds<Pixels>) {
-        let at = point(((px(cw) - width) / 2.).round(), px(top) + space::s8());
+    /// Hangs a sheet under the bar of what it belongs to, around `middle`, and
+    /// says which part of the page it covers.
+    fn hang(
+        &self,
+        sheet: Ask,
+        width: Pixels,
+        middle: Pixels,
+        top: f32,
+    ) -> (AnyElement, Bounds<Pixels>) {
+        let at = point((middle - width / 2.).round(), px(top) + space::s8());
         let tall = self.sheet_height.clone();
         // Its words say how high it is; until they have, it keeps more than
         // it needs.
@@ -777,7 +812,7 @@ impl Shell {
             sheet = sheet.answer(button("allow-once", "Allow once", true, false));
         }
         sheet = sheet.answer(button("refuse-agent", "Don’t allow", false, false));
-        Some(self.hang(sheet, width, cw, f32::from(super::head::bar())))
+        Some(self.hang(sheet, width, px(cw) / 2., f32::from(super::head::bar())))
     }
 }
 

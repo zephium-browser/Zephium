@@ -40,6 +40,34 @@ impl<H: Capture> Check<'_, H> {
     }
 
     pub(super) async fn front(&mut self) -> Result<()> {
+        let before = self.update(|s, _, _| s.cards().iter().map(|c| c.id).collect::<Vec<_>>())?;
+        let walked = self.walk_front().await;
+        self.back().await?;
+        // Their addresses are open now, so the field would go to them instead
+        // of opening them again. What comes next opens them anew.
+        self.update(move |s, w, cx| {
+            let made = s.cards().iter().map(|c| c.id);
+            let made = made.filter(|id| !before.contains(id)).collect();
+            s.remove(made, w, cx);
+        })?;
+        self.pause(400).await;
+        self.update(|s, _, _| s.recall())?;
+        let urls = ["long", "workflow"].map(|page| format!("{}{page}", self.url));
+        self.wait("pages put away", |s| {
+            let Some(view) = &s.everyday.view else {
+                return false;
+            };
+            let open = |url: &String| {
+                let known = view.memory.value.at(url);
+                known.is_some_and(|page| !page.open.is_empty())
+            };
+            !urls.iter().any(open)
+        })
+        .await?;
+        walked
+    }
+
+    async fn walk_front(&mut self) -> Result<()> {
         let (home, long) = (self.url.clone(), format!("{}long", self.url));
         let first = self.enter(&home).await?;
         let second = self.enter(&long).await?;
@@ -89,7 +117,7 @@ impl<H: Capture> Check<'_, H> {
             self.pause(2500).await;
             self.picture("27-site-beside", None).await?;
         }
-        self.back().await
+        Ok(())
     }
 
     async fn beside(&mut self, first: CardId, second: CardId) -> Result<()> {
@@ -116,6 +144,7 @@ impl<H: Capture> Check<'_, H> {
             s.front_card() == Some(second) && s.field_side() == -1.
         })
         .await?;
+        self.pause(600).await;
         self.picture("24-beside-pressed", Some(second)).await?;
         self.update(|s, w, cx| s.enter_side(first, w, cx))?;
         self.wait("the field comes back", |s| s.field_side() == 1.)
