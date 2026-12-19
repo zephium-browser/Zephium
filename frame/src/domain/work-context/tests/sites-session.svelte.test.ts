@@ -20,7 +20,20 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
-const { WorkSitesSession } = await import("../sites.svelte");
+const { WorkSitesSession, siteOf } = await import("../sites.svelte");
+
+test("a typed site works without the static URL parser", () => {
+  class WebViewURL extends URL {}
+  Object.defineProperty(WebViewURL, "parse", { value: undefined });
+  vi.stubGlobal("URL", WebViewURL);
+  try {
+    expect(siteOf("HTTPS://App.Example.COM:8443/docs")).toBe("example.com");
+    expect(siteOf("example.com:99999")).toBeNull();
+    expect(siteOf("https://[")).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 const profile = "01J9ZQ3V6Q4M8Y2K7T5R1N0B3P";
 const row = (site: string, access: WorkSiteAccessV1 = "always"): WorkSiteRowV1 => ({
