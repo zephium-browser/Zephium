@@ -269,10 +269,7 @@ impl Shell {
     pub fn save_camera(&self, cx: &gpui::App) {
         let product = &self.store;
         let canvas = self.canvas.read(cx);
-        if canvas.entered().is_some() {
-            return;
-        }
-        let camera = canvas.camera();
+        let camera = canvas.home().unwrap_or_else(|| canvas.camera());
         let value = m::Camera {
             x: camera.center.x.round() as i32,
             y: camera.center.y.round() as i32,
@@ -457,7 +454,11 @@ impl Shell {
                 && t == *ticket
             {
                 self.store.camera.set(None);
-                if workspace == frame.canvas.workspace.id && !matches!(outcome, Outcome::Done(_)) {
+                // A late refusal must not reset an open page or its return view.
+                if workspace == frame.canvas.workspace.id
+                    && self.place == Place::Canvas
+                    && !matches!(outcome, Outcome::Done(_))
+                {
                     self.restore_camera(frame.canvas.workspace.camera, cx);
                 }
             }
@@ -622,7 +623,6 @@ impl Shell {
         if switched {
             self.place = Place::Canvas;
             self.remove_after = None;
-            self.direct = false;
             self.drop_sides();
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
@@ -686,7 +686,7 @@ impl Shell {
         {
             self.link_search(cx);
             if !keep {
-                self.open_result_page(id, window, cx)
+                self.open_card(id, window, cx)
             }
         }
     }

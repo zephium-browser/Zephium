@@ -125,6 +125,8 @@ class World:
         self.proxies = []
         self.release = threading.Event()
         self.expired = threading.Event()
+        self.public_done = threading.Event()
+        self.public_done.set()
         self.direct = 0
         self.watch = None
         self.form = None
@@ -290,6 +292,12 @@ def pages(site, world):
             if what == "heard":
                 with world.lock:
                     text = "\n".join(world.heard[int(query["proxy"][0])])
+            elif what == "hold-public":
+                world.public_done.clear()
+                text = "held"
+            elif what == "end-public":
+                world.public_done.set()
+                text = "done"
             elif what == "direct":
                 with world.lock:
                     text = str(world.direct)
@@ -368,6 +376,10 @@ def proxy(world, number, port, address=("127.0.0.1", 0)):
             with world.lock:
                 if host not in world.heard[number] and len(world.heard[number]) < 128:
                     world.heard[number].append(host)
+            # Keep the anonymous controller alive until the walk checks its
+            # actual engine partition. No upstream TLS connection is made.
+            if host == "public.check.test" and to == 443:
+                world.public_done.wait(10)
             # HTTPS targets prove CONNECT only. Never feed TLS to the HTTP site.
             if not (to == 80 and (OWN.fullmatch(host) or host == "192.0.2.1")
                     or host == "127.0.0.1" and to == port):

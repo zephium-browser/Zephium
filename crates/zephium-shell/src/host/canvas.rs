@@ -124,7 +124,6 @@ impl Shell {
         self.recent
             .retain(|id| view.bindings.cards.contains_key(id));
         if self.place.card().is_some_and(|id| view.card(id).is_none()) {
-            self.direct = false;
             self.place = Place::Canvas;
             self.board.borrow_mut().open = None;
             self.top.set(0., true);

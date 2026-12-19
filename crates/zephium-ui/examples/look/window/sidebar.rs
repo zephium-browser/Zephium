@@ -99,6 +99,7 @@ impl Workspace {
             shortcut: None,
             name: (*name).into(),
             icon: icon.clone(),
+            selected: false,
             open: false,
             news: i == 0,
         });

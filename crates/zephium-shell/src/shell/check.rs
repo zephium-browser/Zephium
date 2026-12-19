@@ -646,16 +646,42 @@ impl<H: Capture> Check<'_, H> {
         };
         ensure!(record(
             "typed address went straight to the page",
-            self.update(|s, _, cx| s.direct
-                && s.place == Place::Open(page)
+            self.update(|s, _, cx| s.place == Place::Open(page)
+                && s.canvas.read(cx).entered() == Some(canvas_id(page))
                 && !s.canvas.read(cx).travelling())?
         ));
         ensure!(self.wait("document ready", ready).await?);
         println!("PAGE_MS {}", start.elapsed().as_millis());
+        let presentation = |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+            let canvas = s.canvas.read(cx);
+            (
+                s.open_page_id(),
+                s.beside_card(cx),
+                canvas.opening(),
+                canvas.home(),
+                s.render_zoom(cx).is_some(),
+                s.top.value(),
+                s.pages.borrow().page_stage(page),
+            )
+        };
+        let address = self.update(presentation)?;
         self.picture("04-page", Some(page)).await?;
         self.back().await?;
+        ensure!(record(
+            "page kept the canvas",
+            self.update(|s, _, cx| Some(s.canvas.read(cx).camera()) == address.3)?
+        ));
         self.picture("03-card", Some(page)).await?;
         ensure!(self.open(page).await?);
+        ensure!(record(
+            "same page from address and card",
+            address == self.update(presentation)?
+                && address.0 == Some(page)
+                && address.1 == 0.
+                && address.2 == 1.
+                && !address.4
+                && address.6.is_some()
+        ));
         self.sheets(page).await?;
         self.dialogs(page).await?;
         for (path, y, title) in [

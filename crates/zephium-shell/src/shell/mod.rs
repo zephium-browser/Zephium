@@ -378,7 +378,6 @@ pub struct Shell {
     material: Option<crate::material::Material>,
     top: Spring,
     place: Place,
-    direct: bool,
     front: page::Front,
     screen: page::screen::Screen,
     remove_after: Option<CardId>,
@@ -622,7 +621,6 @@ impl Shell {
             material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
-            direct: false,
             front: Default::default(),
             screen: Default::default(),
             remove_after: None,
@@ -968,6 +966,7 @@ impl Shell {
     // A space changes as one frame. Keep the current surface until its
     // replacement has arrived, so the canvas underneath never flashes.
     fn leave_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
         self.save_scroll();
         self.pages.borrow_mut().save_positions();
         if let Some(id) = self.place.card() {
@@ -979,7 +978,6 @@ impl Shell {
 
     fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_space(window, cx);
-        self.direct = false;
         self.place = Place::Canvas;
         self.drop_sides();
         self.board.borrow_mut().open = None;
@@ -1004,9 +1002,9 @@ impl Shell {
 
     /// A new workspace, unnamed until the person names it or the host names it.
     fn create_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // One that was never used is as good as a new one.
-        if let Some(unused) = self.unused_workspace() {
-            self.switch_workspace(unused, window, cx);
+        let ws = &self.store.state.canvas.workspace;
+        if ws.day.is_none() && ws.name.is_empty() && ws.hint.is_none() {
+            self.switch_workspace(ws.id, window, cx);
             return;
         }
         let name = String::new();
@@ -1092,27 +1090,22 @@ impl Shell {
         self.focus_note = None;
         self.touch(id);
         self.leave_map(cx);
+        self.save_camera(cx);
         self.canvas
-            .update(cx, |c, cx| c.set_camera(c.home().unwrap_or(c.camera()), cx));
-        self.direct = true;
-        self.place = Place::Open(id);
-        self.board.borrow_mut().open = Some(id);
+            .update(cx, |c, cx| c.enter_now(canvas_id(id), cx));
+        self.place = Place::Opening(id);
         self.top.set(1., true);
         {
             let mut pages = self.pages.borrow_mut();
             pages.claim(id);
             pages.focus_on_arrival(id, window, cx);
-            pages.give_keyboard(Some(id), window, cx);
             if window.is_visible()
                 && let Some((_, at)) = self.opening_page(window)
             {
                 pages.open_early(&self.store.link, id, at, window, cx);
             }
         }
-        if self.store.state.canvas.front() != Some(id) {
-            self.submit(Intent::SetOpen(id, true), window, cx);
-        }
-        cx.notify();
+        self.arrived(Some(id), window, cx);
     }
 
     fn enter_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1126,6 +1119,12 @@ impl Shell {
         self.focus_note = None;
         self.save_camera(cx);
         self.touch(id);
+        if matches!(
+            card.kind,
+            CardKind::Note(_) | CardKind::File(_) | CardKind::Search(_)
+        ) {
+            self.leave_card(true, window, cx);
+        }
         if self.enter_side(id, window, cx) {
             return;
         }
@@ -1170,7 +1169,6 @@ impl Shell {
                     });
                 }
                 self.board.borrow_mut().open = None;
-                self.direct = false;
                 self.carry(id, cx);
                 self.canvas.update(cx, |c, cx| c.enter(canvas_id(id), cx));
                 self.leave_map(cx);
@@ -1191,10 +1189,14 @@ impl Shell {
     }
 
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_card(false, window, cx);
+    }
+
+    fn leave_card(&mut self, immediately: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.place.card() else {
             return;
         };
-        if matches!(self.place, Place::Closing(_)) {
+        if !immediately && matches!(self.place, Place::Closing(_)) {
             return;
         }
         self.field.close(window, cx);
@@ -1203,13 +1205,11 @@ impl Shell {
             let mut pages = self.pages.borrow_mut();
             pages.blur(beside.card, &self.focus, window, cx);
         }
-        if std::mem::take(&mut self.direct) {
+        if immediately || self.store.state.canvas.app(id).is_some() {
+            self.canvas
+                .update(cx, |c, cx| c.set_camera(c.home().unwrap_or(c.camera()), cx));
             self.top.set(0., true);
-            let reveal = self.remove_after.is_none() && self.store.state.canvas.app(id).is_none();
             self.arrived(None, window, cx);
-            if reveal {
-                self.bring_into_view(id, cx);
-            }
             return;
         }
         self.top.set(0., self.reduce());
@@ -1220,7 +1220,14 @@ impl Shell {
             self.pages.borrow_mut().capture(id);
         }
         self.carry(id, cx);
-        self.land(id, cx);
+        if self
+            .card(id)
+            .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
+        {
+            self.canvas.update(cx, |c, cx| c.back(cx));
+        } else {
+            self.land(id, cx);
+        }
         cx.notify();
     }
 
@@ -1242,7 +1249,9 @@ impl Shell {
                         pages.focus(id, window, cx);
                     }
                 }
-                self.submit(Intent::SetOpen(id, true), window, cx);
+                if self.store.state.canvas.front() != Some(id) {
+                    self.submit(Intent::SetOpen(id, true), window, cx);
+                }
                 self.picture_soon(id, Duration::from_millis(1200), cx);
             }
             None => {
@@ -1366,8 +1375,11 @@ impl Shell {
                 }
             }
             CanvasIntent::Arrived { entered } => {
-                if !self.direct {
-                    self.arrived(entered.map(CardId::from), window, cx);
+                let id = entered.map(CardId::from);
+                if matches!((self.place, id), (Place::Opening(a), Some(b)) if a == b)
+                    || (id.is_none() && matches!(self.place, Place::Closing(_) | Place::Canvas))
+                {
+                    self.arrived(id, window, cx);
                 }
             }
         }
@@ -1594,8 +1606,10 @@ impl Shell {
     /// How much is still seen of what lies on the canvas beside its cards
     /// while one of them opens over it.
     fn beside_card(&self, cx: &Context<Self>) -> f32 {
-        if self.place == Place::Canvas {
-            return 1.;
+        match self.place {
+            Place::Canvas => return 1.,
+            Place::Open(_) => return 0.,
+            Place::Opening(_) | Place::Closing(_) => {}
         }
         (1. - self.canvas.read(cx).opening() / motion::beside_gone()).clamp(0., 1.)
     }

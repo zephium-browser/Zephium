@@ -277,17 +277,16 @@ impl Shell {
                 this.drop_files(paths.paths().to_vec(), at, window, cx);
             }))
             .children(self.beside_ground(cx))
-            .child(if self.direct {
-                self.direct_pages(sides, false)
+            .child(if matches!(self.place, Place::Open(id) if self.store.state.canvas.app(id).is_some()) {
+                div().size_full().rounded(tokens::radius::well()).bg(look.tone.well)
+                    .child(self.page_surfaces(sides, false)).into_any_element()
             } else {
                 div()
                     .id("canvas-layer")
                     .when(
                         placed
-                            || self
-                                .place
-                                .card()
-                                .is_some_and(|id| self.pages.borrow().presented(id)),
+                            || matches!(self.place, Place::Open(id) if self.store.state.canvas.bindings.pages.contains(&id))
+                            || self.place.card().is_some_and(|id| self.pages.borrow().presented(id)),
                         |layer| {
                             layer
                                 .role(gpui::Role::Group)

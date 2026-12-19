@@ -190,8 +190,9 @@ impl Sidebar {
                         .map_or_else(|| app.name.clone(), |k| format!("{}  {k}", app.name).into()),
                 )
                 .width(wide)
-                .open(app.open)
-                .news(app.news || app.open);
+                .open(app.selected)
+                .running(app.open)
+                .news(app.news);
             let tile = match self.actions.on_app.clone() {
                 Some(press) => tile.on_press(move |window, cx| press(i, window, cx)),
                 None => tile,

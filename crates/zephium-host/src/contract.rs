@@ -72,6 +72,7 @@ pub struct Places {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceRow {
+    pub hint: Option<Arc<str>>,
     pub id: WorkspaceId,
     pub space: SpaceId,
     pub name: String,
@@ -84,6 +85,7 @@ impl From<&Workspace> for WorkspaceRow {
             id: w.id,
             space: w.space,
             name: w.name.clone(),
+            hint: w.hint.clone(),
             day: w.day,
             changed: w.changed,
         }
@@ -416,6 +418,87 @@ impl Window {
     pub fn latest(&self) -> Arc<Frame> {
         self.queue.frame(&self.feeds)
     }
+    /// Seed only the throwaway private walk. A window edit must never be
+    /// allowed to impersonate an agent.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn check_agent_page(&self) -> impl Future<Output = Result<CardId>> + use<> {
+        let product = self.service.clone();
+        let scope = self.issued.canvas.scope;
+        let revision = self.issued.revision;
+        let private = self.private;
+        async move {
+            if !private {
+                return Err(Error::Invalid);
+            }
+            let start = product
+                .submit(
+                    scope,
+                    revision,
+                    Intent::StartRun {
+                        owner: Owner::Agent,
+                        title: "Check the trail".into(),
+                        cards: vec![],
+                    },
+                )
+                .await?;
+            let run = start
+                .changes
+                .iter()
+                .find_map(|c| match c {
+                    Change::Task(id) => Some(*id),
+                    _ => None,
+                })
+                .ok_or(Error::Missing)?;
+            let agent = product
+                .submit(
+                    scope,
+                    start.revision,
+                    Intent::Open {
+                        origin: Origin::Field,
+                        content: Open::Reference {
+                            kind: CardKind::AgentSession(run),
+                            title: "Check the trail".into(),
+                        },
+                    },
+                )
+                .await?;
+            let card = |op: &Operation| {
+                op.changes
+                    .iter()
+                    .find_map(|c| match c {
+                        Change::Card(_, id) => Some(*id),
+                        _ => None,
+                    })
+                    .ok_or(Error::Missing)
+            };
+            let page = product
+                .submit(
+                    scope,
+                    agent.revision,
+                    Intent::Open {
+                        origin: Origin::Agent(card(&agent)?),
+                        content: Open::Page {
+                            url: "https://public.check.test/state".into(),
+                            title: "Trail".into(),
+                        },
+                    },
+                )
+                .await?;
+            product
+                .submit(
+                    scope,
+                    page.revision,
+                    Intent::SetRun {
+                        run,
+                        state: TaskState::Cancelled,
+                        result: None,
+                    },
+                )
+                .await?;
+            card(&page)
+        }
+    }
+
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.queue.changed.subscribe()
     }

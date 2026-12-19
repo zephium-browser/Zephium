@@ -94,6 +94,11 @@ impl CanvasEdit {
         if let Self::Intent(intent) = self {
             return edits::conflicts(db, scope, base, intent);
         }
+        // Conversion appends a new tile and removes this exact placement.
+        // Saving the camera behind it does not change the page being dragged.
+        if let Self::App(AppAction::Make(id)) = self {
+            return edits::conflicts(db, scope, base, &Intent::Remove(*id));
+        }
         if matches!(
             self,
             Self::Undo

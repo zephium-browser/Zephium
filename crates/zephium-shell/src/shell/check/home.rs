@@ -25,7 +25,7 @@ impl<H: Capture> Check<'_, H> {
                 let v = &s.store.state.canvas;
                 v.front_app.is_some()
                     && v.front() == s.place.card()
-                    && s.direct
+                    && matches!(s.place, Place::Open(_))
                     && v.cards.is_empty()
                     && v.outline.is_empty()
             })

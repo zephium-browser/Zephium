@@ -220,7 +220,7 @@ impl Shell {
         true
     }
 
-    pub(in crate::shell) fn direct_pages(
+    pub(in crate::shell) fn page_surfaces(
         &self,
         sides: Vec<(CardId, Bounds<gpui::Pixels>)>,
         fullscreen: bool,
@@ -296,7 +296,7 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let says = self.render_way_out(id, window, cx);
         let (says, covers) = says.unzip();
-        let page = self.direct_pages(
+        let page = self.page_surfaces(
             vec![(
                 id,
                 Bounds::new(gpui::Point::default(), window.viewport_size()),

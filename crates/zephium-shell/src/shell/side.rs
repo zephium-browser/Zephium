@@ -42,7 +42,7 @@ pub(super) use zephium_ui::parts::sidebar::keys;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Renaming {
     Workspace(WorkspaceId),
-    Space,
+    Space(m::SpaceId),
 }
 
 pub struct SideState {
@@ -157,6 +157,10 @@ impl Shell {
                         },
                         |picture| self.app_icon(app.id, picture),
                     ),
+                    selected: self
+                        .open_page_id()
+                        .and_then(|id| self.store.state.canvas.app(id))
+                        .is_some_and(|p| p.app == app.id),
                     open: self
                         .store
                         .state
@@ -343,14 +347,14 @@ impl Shell {
                 .as_ref()
                 .and_then(|(what, _, _)| match what {
                     Renaming::Workspace(w) => Some(workspace_key(*w)),
-                    Renaming::Space => None,
+                    Renaming::Space(_) => None,
                 }),
             private: self.store.link.private,
             hide_keys: self.shortcut("sidebar.toggleCompact"),
             new_keys: None,
         };
         // One thing is chosen: what the window shows, or else where you are.
-        if self.places.open.is_some() {
+        if self.places.open.is_some() || model.apps.iter().any(|app| app.selected) {
             model.rows.iter_mut().for_each(unchoose);
         } else if model.chosen().is_none()
             && let Some(key) = current.map(workspace_key)
@@ -404,7 +408,7 @@ impl Shell {
             RowKey::Workspace(w) => self.editor(Renaming::Workspace(w.into()), cx),
             RowKey::Item(_) => None,
         });
-        let space_editor = self.editor(Renaming::Space, cx);
+        let space_editor = self.editor(Renaming::Space(self.store.state.places.space), cx);
         let download = self
             .downloads_line(cx)
             .map(|line| line.set_in().into_any_element());

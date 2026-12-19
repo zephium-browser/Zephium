@@ -225,6 +225,23 @@ async fn busy_store_retries_the_last_keystroke_on_quit() {
         .unwrap();
     let mut pending = link.feeds().pending.clone();
     let before = link.ask(change(id, "before"));
+    // The writer is held across a frame. A deferred read-to-write upgrade
+    // would already be in backoff and could miss the whole shutdown.
+    pending
+        .wait_for(|v| {
+            v.entries
+                .iter()
+                .any(|e| e.ticket == before.ticket && matches!(e.state, PendingState::Writing))
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(75)).await;
+    assert!(link
+        .latest()
+        .pending
+        .entries
+        .iter()
+        .any(|e| e.ticket == before.ticket && matches!(e.state, PendingState::Writing)));
     pending
         .wait_for(|v| {
             v.warning.is_some()
@@ -980,6 +997,21 @@ async fn private_pages_and_typing_never_reach_disk_or_the_regular_window() {
         page: Some(card),
     };
     done(&mut link, Ask::Draft(place, "not for history".into())).await;
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    {
+        let id = link.check_agent_page().await.unwrap();
+        let mut feed = link.feeds().canvas.clone();
+        let view = tokio::time::timeout(
+            Duration::from_secs(5),
+            feed.wait_for(|v| v.bindings.anonymous.contains(&id)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(view.card(id).unwrap().origin, Origin::Agent(_)));
+        assert!(!view.outline.contains(&id));
+        assert_eq!(view.front(), Some(card));
+    }
     assert!(matches!(
         link.ask(Ask::Remember("private".into()))
             .settled
@@ -1238,6 +1270,21 @@ async fn a_new_space_leaves_the_open_page_and_each_space_remembers_its_own_front
     done(&mut link, Ask::SidebarScroll(73)).await;
     done(&mut link, Ask::NewSpace("Studio".into())).await;
     let studio = link.current().canvas.scope;
+    let mut created = link
+        .current()
+        .places
+        .spaces
+        .iter()
+        .find(|s| s.id == studio.space)
+        .unwrap()
+        .clone();
+    created.name = "Studio work".into();
+    let scroll = link.ask(Ask::SidebarScroll(0));
+    let rename = link.ask(Ask::Edit(Intent::SaveSpace(created.clone())));
+    for ask in [scroll, rename] {
+        assert!(matches!(ask.settled.await, Ok(Outcome::Done(_))));
+    }
+    assert!(link.advance().places.spaces.contains(&created));
     assert_ne!(studio.space, original.space);
     assert_ne!(studio.workspace, original.workspace);
     assert_eq!(link.current().canvas.front(), None);
@@ -1462,5 +1509,60 @@ async fn app_home_reuses_the_view_and_undoing_workspace_order_preserves_the_fron
         before
     );
     assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn leaving_a_blank_hides_it_and_a_first_title_is_only_a_hint() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let day = link.current().canvas.workspace.id;
+    let new = || Ask::Edit(Intent::CreateWorkspace(String::new()));
+    let first = done(&mut link, new()).await.workspace.unwrap();
+    assert_eq!(done(&mut link, new()).await.workspace, Some(first));
+    done(&mut link, Ask::Enter(day)).await;
+    assert!(!link.current().places.active.iter().any(|w| w.id == first));
+    assert_eq!(done(&mut link, new()).await.workspace, Some(first));
+    let id = done(
+        &mut link,
+        Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: "https://example.org/".into(),
+                title: String::new(),
+            },
+            origin: Origin::Field,
+        }),
+    )
+    .await
+    .card
+    .unwrap();
+    assert_eq!(
+        link.current().canvas.workspace.hint.as_deref(),
+        Some("Page")
+    );
+    done(
+        &mut link,
+        Ask::Edit(Intent::PageChanged {
+            card: id,
+            url: "https://example.org/".into(),
+            title: "Trail guide".into(),
+        }),
+    )
+    .await;
+    let verify = |link: &Window| {
+        let w = link
+            .current()
+            .places
+            .active
+            .iter()
+            .find(|w| w.id == first)
+            .unwrap();
+        assert!(w.name.is_empty());
+        assert_eq!(w.hint.as_deref(), Some("Trail guide"));
+    };
+    verify(&link);
+    assert_ne!(done(&mut link, new()).await.workspace, Some(first));
+    verify(&link);
+    assert!(writer.finish().await);
+    drop(link);
     assert!(profile.close().await);
 }

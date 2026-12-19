@@ -55,7 +55,12 @@ impl Shell {
             .find(|s| s.id == self.store.state.places.space)
             .map(|s| s.name.clone())
             .unwrap_or_default();
-        self.start_rename(Renaming::Space, name, window, cx);
+        self.start_rename(
+            Renaming::Space(self.store.state.places.space),
+            name,
+            window,
+            cx,
+        );
     }
 
     fn start_rename(
@@ -67,7 +72,7 @@ impl Shell {
     ) {
         let placeholder = match what {
             Renaming::Workspace(_) => "Name this workspace",
-            Renaming::Space => "Name this space",
+            Renaming::Space(_) => "Name this space",
         };
         let input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -87,7 +92,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn commit_rename(&mut self, cx: &mut Context<Self>) {
         if let Some(ask) = self.take_rename(cx) {
             self.enqueue(ask);
         }
@@ -105,14 +110,14 @@ impl Shell {
                 Some(m::Ask::Edit(Intent::RenameWorkspace(name)))
             }
             Renaming::Workspace(_) => None,
-            Renaming::Space => {
+            Renaming::Space(id) => {
                 let mut space = self
                     .store
                     .state
                     .places
                     .spaces
                     .iter()
-                    .find(|s| s.id == self.store.state.places.space)?
+                    .find(|s| s.id == id)?
                     .clone();
                 space.name = name;
                 Some(m::Ask::Edit(Intent::SaveSpace(space)))
@@ -127,7 +132,7 @@ impl Shell {
         if !w.name.is_empty() {
             return w.name.clone().into();
         }
-        UNNAMED.into()
+        w.hint.as_deref().unwrap_or(UNNAMED).to_owned().into()
     }
 
     pub(in crate::shell) fn workspace_names(
@@ -139,20 +144,6 @@ impl Shell {
             .active
             .iter()
             .map(|w| (w, self.name_of(w)))
-    }
-
-    /// A workspace nobody has named or put anything in, other than this one.
-    pub(in crate::shell) fn unused_workspace(&self) -> Option<WorkspaceId> {
-        let active = self.store.state.places.active.iter();
-        active
-            .filter(|w| Some(w.id) != self.workspace())
-            .filter(|w| w.day.is_none() && w.name.is_empty())
-            .map(|w| w.id)
-            // Asks for it the first time; nothing in it is an answer too.
-            .find(|w| {
-                self.preview(*w);
-                matches!(self.store.previews.get(w), Some(None))
-            })
     }
 
     pub fn save_before_quit(&mut self, cx: &gpui::App) {
@@ -186,7 +177,7 @@ impl Shell {
                         .text_size(text::body().size)
                         .aria_label(match what {
                             Renaming::Workspace(_) => "Workspace name",
-                            Renaming::Space => "Space name",
+                            Renaming::Space(_) => "Space name",
                         }),
                 )
                 .into_any_element()

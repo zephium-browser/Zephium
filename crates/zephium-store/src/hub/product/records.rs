@@ -82,7 +82,21 @@ impl ProductStore {
         &mut self,
         work: impl FnOnce(ProductEdit<'_>) -> std::result::Result<T, Error>,
     ) -> std::result::Result<T, Error> {
-        let tx = self.db.transaction().map_err(error)?;
+        self.with_records(false, work)
+    }
+
+    /// Acquire the writer before reading revisions. SQLite can refuse a read
+    /// transaction's upgrade immediately, even with a busy timeout.
+    pub fn with_records<T>(
+        &mut self,
+        writing: bool,
+        work: impl FnOnce(ProductEdit<'_>) -> std::result::Result<T, Error>,
+    ) -> std::result::Result<T, Error> {
+        use rusqlite::TransactionBehavior::{Deferred, Immediate};
+        let tx = self
+            .db
+            .transaction_with_behavior(if writing { Immediate } else { Deferred })
+            .map_err(error)?;
         let result = work(ProductEdit {
             tx: &tx,
             media: &self.media,

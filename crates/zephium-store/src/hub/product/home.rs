@@ -163,6 +163,23 @@ fn unnamed(db: &Connection, w: WorkspaceId) -> Result<bool> {
     )
 }
 
+pub(super) fn hint(kind: CardKind, title: &str) -> String {
+    if speaks(title) {
+        return zephium_core::work::context::truncate(title.trim(), 1024).0;
+    }
+    match kind {
+        CardKind::Page(_) => "Page",
+        CardKind::Note(_) => "Note",
+        CardKind::File(_) => "File",
+        CardKind::Image(_) => "Picture",
+        CardKind::Search(_) => "Search",
+        CardKind::Answer(_) => "Answer",
+        CardKind::AgentSession(_) => "Agent",
+        _ => "Workspace",
+    }
+    .into()
+}
+
 fn speaks(label: &str) -> bool {
     let label = label.trim();
     !label.is_empty() && label != "Untitled" && !address(label) && !label.contains("://")

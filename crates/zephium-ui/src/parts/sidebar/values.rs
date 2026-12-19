@@ -72,6 +72,8 @@ pub struct SidebarApp {
     pub name: SharedString,
     pub icon: AppIcon,
     /// It is what the window shows.
+    pub selected: bool,
+    /// It has an open page, possibly in the background.
     pub open: bool,
     /// Something new in it.
     pub news: bool,

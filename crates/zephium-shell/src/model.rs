@@ -53,21 +53,23 @@ fn reading(a: Bounds, b: Bounds) -> std::cmp::Ordering {
 pub(crate) trait Title {
     fn title(&self) -> &str;
 }
-fn title(name: &str, today: bool) -> &str {
-    if today && name.is_empty() {
+fn title<'a>(name: &'a str, today: bool, hint: Option<&'a str>) -> &'a str {
+    if !name.is_empty() {
+        name
+    } else if today {
         "Today"
     } else {
-        name
+        hint.unwrap_or_default()
     }
 }
 impl Title for Workspace {
     fn title(&self) -> &str {
-        title(&self.name, self.day.is_some())
+        title(&self.name, self.day.is_some(), self.hint.as_deref())
     }
 }
 impl Title for WorkspaceRow {
     fn title(&self) -> &str {
-        title(&self.name, self.day.is_some())
+        title(&self.name, self.day.is_some(), self.hint.as_deref())
     }
 }
 

@@ -9,7 +9,6 @@ use zephium_search::{Kind, Mode as M, Request, Subject};
 pub(in crate::shell) struct Map {
     task: Option<Task<()>>,
     media: Option<(Task<()>, Subscription)>,
-    landing: Option<Subscription>,
     keep: HashMap<u64, Task<()>>,
     current: Option<p::CardId>,
     #[cfg(feature = "check-app")]
@@ -37,28 +36,6 @@ fn requested(request: &Request) -> Search {
 }
 
 impl Shell {
-    pub(in crate::shell) fn open_result_page(
-        &mut self,
-        page: CardId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let home = self.canvas.read(cx).camera();
-        // A result opens outside the map. Redirect the ordinary card landing
-        // before the first closing frame, only for this visit.
-        self.connected.map.landing = Some(cx.observe(&self.canvas, move |this, canvas, cx| {
-            if this.place == Place::Closing(page)
-                && canvas.read(cx).entered() == Some(crate::shell::canvas_id(page))
-                && canvas.read(cx).travelling()
-            {
-                this.connected.map.landing = None;
-                canvas.update(cx, |canvas, cx| canvas.back_to(home, cx));
-            } else if this.place.card().is_some_and(|id| id != page) {
-                this.connected.map.landing = None;
-            }
-        }));
-        self.open_card(page, window, cx);
-    }
     /// Whether the search in front has come to its end.
     #[cfg(feature = "check-app")]
     pub(in crate::shell) fn map_ended(&self) -> bool {
@@ -102,7 +79,7 @@ impl Shell {
             request.parts = vec![Kind::Image]
         }
         match host.start(request) {
-            Ok(ticket) => self.follow_map(ticket, host, w, cx),
+            Ok(ticket) => self.follow_map(ticket, host, true, w, cx),
             Err(error) => self.search.update(cx, |l, cx| l.finish(Some(error), cx)),
         }
     }
@@ -111,6 +88,7 @@ impl Shell {
         &mut self,
         mut ticket: SearchTicket,
         host: zephium_host::cards::WorkspaceSearch,
+        requested_here: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -165,7 +143,9 @@ impl Shell {
                     Some(_) => true,
                     None => false,
                 };
-                if this.store.link.private
+                // Following a profile search never asks to navigate this window.
+                if requested_here
+                    && this.store.link.private
                     && needs_page
                     && this.place == Place::Canvas
                     && this
@@ -371,7 +351,7 @@ impl Shell {
         {
             let search = requested(&ticket.borrow().request);
             self.begin_search(search, cx);
-            self.follow_map(ticket, host, window, cx);
+            self.follow_map(ticket, host, false, window, cx);
             return;
         }
         let searches: Vec<_> = self
@@ -412,7 +392,7 @@ impl Shell {
         let kept = self.kept().find(|(key, _)| *key == e.key);
         if let Some((_, page)) = kept {
             if !e.keep {
-                self.open_result_page(page, w, cx)
+                self.open_card(page, w, cx)
             }
             return;
         }

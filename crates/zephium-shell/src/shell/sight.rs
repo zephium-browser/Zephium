@@ -167,14 +167,18 @@ impl Shell {
         // Where the person has not been yet, a run may lead.
         self.lead_view(cx);
         let c = self.store.state.canvas.workspace.camera;
-        let saved = (c != m::Camera::default()).then(|| {
+        let covered =
+            self.store.state.canvas.front().is_some() || self.store.restore.flatten().is_some();
+        let saved = (covered || c != m::Camera::default()).then(|| {
             Camera::new(
                 Point::new(c.x as f32, c.y as f32),
                 c.zoom_milli as f32 / 1000.,
             )
         });
         // The day is shown from its first line, wherever the last one was left.
-        let day = self.day_view().filter(|_| self.cards().is_empty());
+        let day = self
+            .day_view()
+            .filter(|_| self.cards().is_empty() && !covered);
         let camera = day.or(saved).unwrap_or_else(|| self.overview(0.4));
         self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
     }

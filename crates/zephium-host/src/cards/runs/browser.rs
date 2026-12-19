@@ -756,10 +756,8 @@ impl p::connected::CardReader for Reader {
             }
             p::CardKind::Answer(_) => {
                 let doc = runs.document(card).await.map_err(|_| Unavailable)?;
-                for block in doc.answer.blocks() {
-                    if let Part::Text { text, .. } = &block.part {
-                        append(text);
-                    }
+                for paragraph in doc.paragraphs() {
+                    append(paragraph.trim());
                 }
             }
             _ => return Err(Invalid),

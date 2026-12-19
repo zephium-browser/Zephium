@@ -14,6 +14,29 @@ const AWAY: f32 = 40_000.;
 impl<H: Capture> Check<'_, H> {
     pub(super) async fn fresh(&mut self) -> Result<()> {
         let previous = self.update(|s, _, _| s.workspace())?;
+        // A blank workspace is already fresh. Leave it before testing creation.
+        if self.update(|s, _, _| {
+            let ws = &s.store.state.canvas.workspace;
+            ws.day.is_none() && ws.name.is_empty() && ws.hint.is_none()
+        })? {
+            self.update(|s, w, cx| {
+                if let Some(today) = s
+                    .store
+                    .state
+                    .places
+                    .active
+                    .iter()
+                    .find(|row| row.day.is_some())
+                {
+                    s.switch_workspace(today.id, w, cx);
+                }
+            })?;
+            ensure!(
+                self.wait("left blank workspace", |s| s.workspace() != previous)
+                    .await?
+            );
+        }
+        let previous = self.update(|s, _, _| s.workspace())?;
         self.update(Shell::create_workspace)?;
         ensure!(
             self.wait("fresh workspace", |s| s.workspace().is_some()
@@ -196,6 +219,24 @@ impl<H: Capture> Check<'_, H> {
         ensure!(
             self.wait("workspace named from the question", |s| {
                 s.store.state.canvas.workspace.name == "Compare the A7C II and A7 III"
+            })
+            .await?
+        );
+        ensure!(
+            self.wait("finished answer has its values", |s| {
+                let Some(key) = s.connected.agent.key else {
+                    return false;
+                };
+                s.store
+                    .state
+                    .attention
+                    .outcomes
+                    .get(&key.run)
+                    .is_some_and(|o| {
+                        o.line.contains("9")
+                            && o.line.contains("700")
+                            && !o.line.contains(['{', '}'])
+                    })
             })
             .await?
         );

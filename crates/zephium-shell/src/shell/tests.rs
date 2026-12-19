@@ -887,14 +887,16 @@ fn the_sidebar_follows_the_host_and_never_promotes_a_search() -> anyhow::Result<
 
 #[test]
 fn one_app_returns_in_its_space_without_a_canvas_placement() -> anyhow::Result<()> {
+    use anyhow::Context as _;
     use zephium_ui::parts::sidebar::{Carry, Target};
     run(|b| {
         let first = b.read(|s| s.store.state.places.space);
         b.update(|s, _, _| s.open_page("https://a.example/".into(), Origin::Field))?;
         b.settle(
-            |s| s.cards().is_empty() || s.direct,
+            |s| s.cards().is_empty() || matches!(s.place, Place::Open(_)),
             |s| s.cards().len() == 1,
-        )?;
+        )
+        .context("open the address")?;
         let id = b.read(|s| s.cards()[0].id);
         b.update(|s, w, cx| {
             s.drop_side(
@@ -907,18 +909,30 @@ fn one_app_returns_in_its_space_without_a_canvas_placement() -> anyhow::Result<(
                 cx,
             )
         })?;
-        b.settle(|_| true, |s| s.store.state.canvas.front_app.is_some())?;
+        b.settle(|_| true, |s| s.store.state.canvas.front_app.is_some())
+            .context("convert the page to an app")?;
         let view = b.read(|s| s.place.card().unwrap());
         draw(b)?;
         b.update(|s, w, cx| {
-            assert!(s.direct && s.cards().is_empty() && s.store.state.canvas.outline.is_empty());
+            assert!(
+                s.place == Place::Open(view)
+                    && s.cards().is_empty()
+                    && s.store.state.canvas.outline.is_empty()
+            );
             assert!(s.pages.borrow().presented(view));
+            let model = s.sidebar_model(w, cx);
+            assert!(model.chosen().is_none());
+            assert_eq!(
+                model.apps.iter().filter(|a| a.selected && a.open).count(),
+                1
+            );
             s.create_space(w, cx);
         })?;
         b.settle(
             |s| s.store.state.places.space == first || s.place == Place::Canvas,
             |s| s.store.state.places.space != first,
-        )?;
+        )
+        .context("enter the new space")?;
         draw(b)?;
         b.update(|s, w, cx| {
             assert!(!s.pages.borrow().presented(view));
@@ -928,13 +942,15 @@ fn one_app_returns_in_its_space_without_a_canvas_placement() -> anyhow::Result<(
         b.settle(
             |s| s.store.state.places.space != first || s.place == Place::Open(view),
             |s| s.store.state.places.space == first,
-        )?;
+        )
+        .context("return to the app")?;
         draw(b)?;
         b.update(|s, w, cx| s.close_card(w, cx))?;
         b.settle(
             |s| s.cards().is_empty(),
             |s| !s.store.state.canvas.bindings.pages.contains(&view),
-        )?;
+        )
+        .context("close the app")?;
         assert!(b.read(|s| s
             .store
             .state
@@ -975,5 +991,33 @@ fn a_drop_uses_the_visible_camera_and_undo_removes_only_that_item() -> anyhow::R
         assert!((at.x - target.x).abs() <= 1. && (at.y - target.y).abs() <= 1.);
         b.update(|s, w, cx| s.undo(w, cx))?;
         b.settle(|s| s.card(old).is_some(), |s| s.cards().len() == 1)
+    })
+}
+
+#[test]
+fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
+    run(|b| {
+        notes(b, 1)?;
+        let before = Camera::new(Point::new(6234., -4567.), 0.53);
+        b.update(|s, _, cx| {
+            s.canvas.update(cx, |c, cx| c.set_camera(before, cx));
+            s.open_page("https://a.example/".into(), Origin::Field);
+        })?;
+        b.settle(|_| true, |s| matches!(s.place, Place::Open(_)))?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            let id = s.open_page_id().unwrap();
+            assert_eq!(s.canvas.read(cx).home(), Some(before));
+            assert_eq!(s.beside_card(cx), 0.);
+            assert!(s.render_zoom(cx).is_none());
+            s.zoom_by(2., cx);
+            s.save_before_quit(cx);
+            let (_, _, saved, front) = s.window_state();
+            assert_eq!(front, Some(id));
+            assert_eq!((saved.x, saved.y, saved.zoom_milli), (6234, -4567, 530));
+            s.go_back(w, cx);
+        })?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        b.update(|s, _, cx| assert_eq!(s.canvas.read(cx).camera(), before))
     })
 }

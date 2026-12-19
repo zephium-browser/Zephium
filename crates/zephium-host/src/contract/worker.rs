@@ -96,35 +96,6 @@ impl Publisher {
         });
     }
 }
-/// Where a further window starts while Today shows in another: a workspace
-/// nobody has used yet.
-async fn empty_workspace(
-    service: &crate::door::Product,
-    scope: Scope,
-    all: &p::Snapshot,
-    shown: &[WorkspaceId],
-) -> Result<(WorkspaceId, Revision)> {
-    let unnamed = all
-        .active
-        .iter()
-        .filter(|w| w.day.is_none() && w.name.is_empty() && !shown.contains(&w.id));
-    for row in unnamed {
-        let workspace = Some(row.id);
-        let there = service.snapshot(Scope { workspace, ..scope }).await?;
-        if there.canvas.is_some_and(|c| c.cards.is_empty()) {
-            return Ok((row.id, there.revision));
-        }
-    }
-    let made = service
-        .submit(
-            scope,
-            all.revision,
-            p::Intent::CreateWorkspace(String::new()),
-        )
-        .await?;
-    Ok((made.workspace.ok_or(Error::Missing)?, made.revision))
-}
-
 impl Window {
     pub async fn connect(profile: &Profile) -> Result<(Self, Writer)> {
         Self::restore(profile, None, None, None).await
@@ -218,9 +189,11 @@ impl Window {
         scope.workspace = if desired.is_none() && !shown.is_empty() {
             let free = today.workspace.filter(|w| !shown.contains(w));
             if free.is_none() {
-                let (empty, now) = empty_workspace(&service, scope, &menu, &shown).await?;
-                revision = now;
-                Some(empty)
+                let made = service
+                    .submit(scope, revision, Intent::CreateWorkspace(String::new()))
+                    .await?;
+                revision = made.revision;
+                made.workspace
             } else {
                 free
             }

@@ -3,7 +3,15 @@ use std::collections::HashSet;
 use zephium_core::{spaces::MAX_PROFILE_SPACES, work::environment::valid_work_coordinates};
 
 fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
+    let hint = r
+        .get::<_, Option<String>>(8)?
+        .map(|s| -> Result<_> {
+            let (kind, title): (CardKind, String) = decode(&s)?;
+            Ok(home::hint(kind, &title).into())
+        })
+        .transpose()?;
     Ok(Workspace {
+        hint,
         id: parse(r.get(0)?)?,
         space: parse(r.get(1)?)?,
         name: r.get(2)?,
@@ -14,8 +22,17 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
         changed: r.get(7)?,
     })
 }
-const WORKSPACES: &str =
-    "SELECT id,space_id,name,day,camera,nullif(opened_ms,0),seen,changed FROM live_workspaces";
+fn workspaces() -> String {
+    format!(
+        "SELECT w.id,w.space_id,w.name,w.day,w.camera,nullif(w.opened_ms,0),w.seen,w.changed,
+        CASE WHEN w.day IS NULL AND w.name='' THEN (
+            SELECT json_array(json(c.kind),c.title) FROM placements p JOIN cards c ON c.id=p.card
+            WHERE p.workspace=w.id AND p.removed=0
+            ORDER BY ({}) DESC,p.ordinal,c.id LIMIT 1
+        ) END FROM live_workspaces w",
+        home::KEPT
+    )
+}
 
 pub(super) fn workspace(
     db: &Connection,
@@ -23,7 +40,7 @@ pub(super) fn workspace(
     space: Option<SpaceId>,
 ) -> Result<Workspace> {
     let w = db.query_row(
-        &format!("{WORKSPACES} WHERE id=?1"),
+        &format!("{} WHERE w.id=?1", workspaces()),
         [id.to_string()],
         workspace_row,
     )?;
@@ -34,12 +51,13 @@ pub(super) fn workspace(
 pub(super) fn find(db: &Connection, q: &str) -> Result<Vec<Workspace>> {
     require(bounded(q, 2048))?;
     db.prepare_cached(&format!(
-        "{WORKSPACES} w WHERE instr(lower(name),lower(?1)) OR instr(day,?1)
+        "{} WHERE instr(lower(name),lower(?1)) OR instr(day,?1)
         OR EXISTS(SELECT 1 FROM placements p JOIN cards c ON p.card=c.id
           LEFT JOIN pages u ON u.id=json_extract(c.kind,'$.Page')
           WHERE p.workspace=w.id AND p.removed=0 AND
           (instr(lower(c.title),lower(?1)) OR instr(lower(u.url),lower(?1))))
-        ORDER BY opened_ms DESC,day DESC,id LIMIT 200"
+        ORDER BY opened_ms DESC,day DESC,id LIMIT 200",
+        workspaces()
     ))?
     .query_map([q], workspace_row)?
     .collect()
@@ -73,8 +91,9 @@ pub(super) fn snapshot(db: &Connection, scope: Scope, today: Date) -> Result<Sna
         .collect::<Result<_>>()?;
     let active = db
         .prepare_cached(&format!(
-            "{WORKSPACES} WHERE archived=0 AND space_id=?2 AND (day=?1 OR day IS NULL)
-        ORDER BY day IS NULL,sort_order,id"
+            "{} WHERE archived=0 AND space_id=?2 AND (day=?1 OR day IS NULL)
+        ORDER BY day IS NULL,sort_order,id",
+            workspaces()
         ))?
         .query_map(
             params![today.to_string(), scope.space.to_string()],
@@ -228,6 +247,20 @@ pub(super) fn create(
         space,
     )?)?;
     require(day.is_some() || name.is_empty() || bounded(name, 1024))?;
+    if day.is_none()
+        && name.is_empty()
+        && let Some(id) = db
+            .prepare_cached(
+                "SELECT w.id FROM live_workspaces w WHERE w.space_id=?1 AND w.archived=0
+            AND w.day IS NULL AND w.name=''
+            AND NOT EXISTS (SELECT 1 FROM placements p WHERE p.workspace=w.id AND p.removed=0)
+            ORDER BY w.opened_ms DESC,w.id LIMIT 1",
+            )?
+            .query_row([space.to_string()], |r| parse(r.get(0)?))
+            .optional()?
+    {
+        return Ok(id);
+    }
     let id = WorkspaceId::generate();
     db.execute(
         "INSERT INTO workspaces(id,space_id,name,day,created_ms) VALUES(?1,?2,?3,?4,?5)",

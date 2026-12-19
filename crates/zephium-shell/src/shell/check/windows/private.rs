@@ -11,10 +11,15 @@ pub(super) fn private_page(mark: &str) -> String {
 const QUERY: &str = "walking boots";
 
 /// Names only, and only the check's own or the results page's.
-#[cfg(target_os = "macos")]
 fn hosts(heard: &str) -> String {
     heard
-        .split_whitespace()
+        .lines()
+        .filter(|name| {
+            name.len() <= 253
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+        })
         .take(8)
         .collect::<Vec<_>>()
         .join(" ")
@@ -119,7 +124,6 @@ impl Walk<'_> {
         ensure!(self.at(window).wait("card for it", there).await?);
         let page = self.at(window).update(|s, _, _| new(s))?;
         let page = page.context("missing card")?;
-        self.at(window).update(|s, w, cx| s.open(page, w, cx))?;
         let failed = |s: &Shell| {
             s.place == Place::Open(page)
                 && s.page_state(page).is_some_and(|p| p.failed && !p.loading)
@@ -194,7 +198,13 @@ impl Walk<'_> {
             .await?;
         let routes = self.told("routes").await?;
         let counts = routes
-            .split_whitespace()
+            .lines()
+            .filter(|name| {
+                name.len() <= 253
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+            })
             .map(str::parse::<u32>)
             .collect::<Result<Vec<_>, _>>()?;
         observed(
@@ -262,12 +272,20 @@ impl Walk<'_> {
         )
         .await?;
 
+        let heard = self.told("heard?proxy=0").await?;
+        println!("SEEN search proxy hosts {}", hosts(&heard));
+
         // Visiting a card promotes it to the person's own partition. Keep it
         // live on the canvas instead, under the anonymous HTTPS-only policy.
         self.told("forget").await?;
         let public = "https://public.check.test/state";
-        self.at(window)
-            .update(move |s, _, _| s.open_page(public.into(), Origin::External))?;
+        ensure!(self.told("hold-public").await? == "held");
+        let seed = self
+            .at(window)
+            .update(|s, _, _| s.store.link.check_agent_page())?;
+        let source = seed
+            .await
+            .map_err(|_| anyhow::anyhow!("could not seed agent page"))?;
         let card = |s: &Shell| {
             s.store
                 .state
@@ -276,7 +294,12 @@ impl Walk<'_> {
                 .anonymous
                 .iter()
                 .copied()
-                .find(|&id| s.store.address(id) == Some(public))
+                .find(|&id| {
+                    id == source
+                        && s.store.address(id) == Some(public)
+                        && s.card(id)
+                            .is_some_and(|c| matches!(c.origin, Origin::Agent(_)))
+                })
         };
         ensure!(
             self.at(window)
@@ -290,11 +313,24 @@ impl Walk<'_> {
         })?;
         self.at(window)
             .wait("public page live", |s| {
-                card(s).is_some_and(|id| s.pages.borrow().exists(id))
+                s.place == Place::Canvas
+                    && card(s).is_some_and(|id| {
+                        s.pages.borrow().exists(id) && s.pages.borrow().isolated(id)
+                    })
             })
             .await?;
         self.heard("public card by the proxy", 0, "public.check.test")
             .await?;
+        self.told("end-public").await?;
+        let heard = self.told("heard?proxy=0").await?;
+        println!("SEEN public proxy hosts {}", hosts(&heard));
+        ensure!(
+            self.at(window)
+                .wait("agent page stays anonymous", |s| card(s).is_some()
+                    && !s.store.state.canvas.outline.contains(&source)
+                    && s.place == Place::Canvas)
+                .await?
+        );
 
         // A live WebKit store can switch routes. WebView2 must refuse
         // changes until its environment exits.
@@ -406,7 +442,13 @@ impl Walk<'_> {
         {
             let past = self.told("past").await?;
             let [works, looks, seen] = past
-                .split_whitespace()
+                .lines()
+                .filter(|name| {
+                    name.len() <= 253
+                        && name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+                })
                 .map(|n| n.parse::<u32>())
                 .collect::<Result<Vec<_>, _>>()?[..]
             else {
