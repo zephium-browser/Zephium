@@ -142,7 +142,7 @@ impl Shell {
         cards.find_map(|card| board.media.picture(*card))
     }
 
-    /// Workspaces worth going back to, latest first.
+    /// Workspaces worth going back to, the last one open first.
     fn left_off(&self) -> Vec<Left> {
         let places = &self.store.state.places;
         let here = self.workspace();
@@ -151,7 +151,7 @@ impl Shell {
             .iter()
             .filter(|row| Some(row.id) != here && row.day.is_none())
             .collect();
-        list.sort_by_key(|row| std::cmp::Reverse(row.changed));
+        list.sort_by_key(|row| std::cmp::Reverse((places.visits.get(&row.id), row.changed)));
         list.into_iter()
             .map(|row| {
                 let seen = self.places.visits.get(&row.id).cloned();

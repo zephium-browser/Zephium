@@ -186,6 +186,8 @@ impl Sheet {
             pane(shown, corner, &look)
         });
         let outcome = done.task.outcome.clone().unwrap_or_default();
+        // Work that says nothing about itself is told by its name alone.
+        let line = Some(outcome.line).filter(|line| *line != done.task.title);
         let home = done.task.workspace.as_ref().map(|(_, name)| name.clone());
         let foot = [done.task.space.clone(), home, outcome.when];
         let foot: Vec<_> = foot.into_iter().flatten().collect();
@@ -207,7 +209,7 @@ impl Sheet {
                     .step(near.step(text::small()))
                     .text_color(look.ink.secondary)
                     .line_clamp(RESULT)
-                    .child(outcome.line),
+                    .children(line),
             )
             .child(self.line(foot.join(" · "), text::caption(), look.ink.tertiary));
         let tile = piece_at(hold, near, &look)

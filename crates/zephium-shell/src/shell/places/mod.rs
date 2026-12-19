@@ -280,7 +280,10 @@ impl Shell {
     /// Work that ended and has not been looked at, the newest first.
     pub(super) fn finished(&self) -> Vec<TaskRow> {
         let tasks = self.places.tasks.tasks.iter();
-        tasks.filter(|task| task.fresh).cloned().collect()
+        let mut ended: Vec<_> = tasks.filter(|task| task.fresh).cloned().collect();
+        let outcomes = &self.store.state.attention.outcomes;
+        ended.sort_by_key(|task| outcomes.get_index_of(&task.id).unwrap_or(usize::MAX));
+        ended
     }
 
     /// What the person has to do today, what is done of it last.

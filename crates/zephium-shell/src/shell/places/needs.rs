@@ -57,6 +57,12 @@ pub(super) struct Need {
     waits: bool,
 }
 
+/// What it belongs to, after the space it is in where that is another one.
+fn named(name: Option<SharedString>, space: Option<SharedString>) -> Option<SharedString> {
+    let parts: Vec<_> = [space, name].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · ").into())
+}
+
 /// The same in one line, for the day.
 pub(in crate::shell) struct DayNeed {
     key: SharedString,
@@ -195,13 +201,7 @@ impl Shell {
         for (key, card) in &self.store.state.runs.waiting {
             let here = key.scope().workspace == self.workspace();
             let task = self.places.tasks.tasks.iter().find(|t| t.id == key.run);
-            let space = self
-                .store
-                .state
-                .places
-                .spaces
-                .iter()
-                .find(|s| s.id == key.space);
+            let space = self.other_space(key.space);
             let title = here
                 .then(|| self.board.borrow().faces.get(card)?.title.clone().into())
                 .flatten();
@@ -209,11 +209,7 @@ impl Shell {
                 key: format!("run-{}", key.run).into(),
                 sign: Sign::Show,
                 tone: Tone::Wait,
-                over: match (task, space) {
-                    (Some(t), Some(s)) => Some(format!("{} · {}", t.title, s.name).into()),
-                    (Some(t), None) => Some(t.title.clone()),
-                    (None, space) => space.map(|s| s.name.clone().into()),
-                },
+                over: named(task.map(|t| t.title.clone()), space),
                 asks: title.map_or_else(
                     || "The agent needs a page that is not open".into(),
                     |t: SharedString| format!("Show the agent “{t}”").into(),
@@ -242,17 +238,14 @@ impl Shell {
             if !failed && task.state != TaskState::Waiting || self.answers_here(task.id) {
                 continue;
             }
-            let space = self.store.state.attention.spaces.get(&task.id);
-            let home = match (&task.workspace, space) {
-                (Some((_, name)), Some((_, space))) => Some(format!("{name} · {space}").into()),
-                (Some((_, name)), None) => Some(name.clone()),
-                (None, space) => space.map(|(_, name)| name.clone().into()),
-            };
             needs.push(Need {
                 key: format!("task-{}", task.id).into(),
                 sign: if failed { Sign::Wrong } else { Sign::Agent },
                 tone: if failed { Tone::Bad } else { Tone::Wait },
-                over: home,
+                over: named(
+                    task.workspace.as_ref().map(|(_, name)| name.clone()),
+                    task.space.clone(),
+                ),
                 asks: task.title.clone(),
                 means: if task.detail.is_empty() {
                     "It stopped at a step only you can allow. Open it to see the step.".into()
