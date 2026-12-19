@@ -116,10 +116,11 @@ const setStyle = CSSStyleDeclaration.prototype.setProperty;
 const computed = globalThis.getComputedStyle;
 const number = Number.parseFloat;
 function cleanTile(img) {
-  // Hide the wrapper's paint (including pseudo-elements and the badge),
-  // leaving its box in flow. Never hide a whole grid or a neighbouring tile.
+  // Hide the paint of every wrapper that holds only this picture (with its
+  // pseudo-elements and the badges beside it), leaving its box in flow. Never
+  // hide a whole grid or a neighbouring tile.
   const box = apply(parent, img, []);
-  const single = box && !apply(item, apply(many, box, ["img"]), [1]);
+  const alone = (node) => !apply(item, apply(many, node, ["img"]), [1]);
   const tile = within(img, "figure,article,.tile--img,.tile--vid,[data-docid]");
   if (apply(computed, globalThis, [img]).visibility !== "visible") return false;
   let node = img;
@@ -142,7 +143,7 @@ function cleanTile(img) {
       set("pointer-events", "auto");
       set("visibility", "visible");
       set("transform", "none");
-    } else if (node === box && single) {
+    } else if ((node === box || node !== tile) && alone(node)) {
       set("visibility", "hidden");
     }
     if (node === tile || (!tile && node === box)) break;
