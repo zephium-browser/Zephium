@@ -37,6 +37,7 @@ zephium-account = { path = "crates/zephium-account", version = "=0.1.0" }
 zephium-core = { path = "crates/zephium-core", version = "=0.1.0" }
 zephium-credentials = { path = "crates/zephium-credentials", version = "=0.1.0" }
 zephium-host = { path = "crates/zephium-host", version = "=0.1.0" }
+zephium-updater = { path = "crates/zephium-updater", version = "=0.1.0" }
 zephium-engine = { path = "crates/zephium-engine", version = "=0.1.0" }
 zephium-private-fs = { path = "crates/zephium-private-fs", version = "=0.1.0" }
 zephium-store = { path = "crates/zephium-store", version = "=0.1.0" }

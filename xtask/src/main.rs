@@ -60,9 +60,11 @@ fn main() {
                 exit(1);
             }
         }
-        Some("sign-windows-updater") => {
-            if let Err(error) = updater_sign::run(&arguments[1..]) {
-                eprintln!("Windows updater signing failed: {error}");
+        Some("sign-windows-updater" | "sign-macos-updater") => {
+            if let Err(error) =
+                updater_sign::run(&arguments[1..], arguments[0] == "sign-macos-updater")
+            {
+                eprintln!("Updater signing failed: {error}");
                 exit(1);
             }
         }

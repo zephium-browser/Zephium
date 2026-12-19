@@ -28,7 +28,7 @@ impl AccountSettings for AppSettings {
 
 /// A label the person recognises in their list of signed-in devices. It names
 /// the app and the system only: no host name, model or user name.
-fn device_label() -> String {
+fn device_label(version: &str) -> String {
     let system = if cfg!(target_os = "macos") {
         "macOS"
     } else if cfg!(target_os = "windows") {
@@ -36,7 +36,7 @@ fn device_label() -> String {
     } else {
         "Linux"
     };
-    format!("Zephium {} · {system}", env!("CARGO_PKG_VERSION"))
+    format!("Zephium {version} · {system}")
 }
 
 pub(super) struct Hosted(Arc<Service>);
@@ -96,11 +96,12 @@ impl LeadCredential for Bearer {
 }
 /// Lazily bind the account to the card profile. Do not start account UI or polling.
 pub(crate) fn card_session(store: &Arc<SqliteStore>) -> Option<Hosted> {
+    let version = crate::launch::version()?;
     let session = Service::new(
         Arc::new(AppSettings(Arc::downgrade(store))),
         Arc::new(SystemVault),
-        &device_label(),
-        env!("CARGO_PKG_VERSION"),
+        &device_label(version),
+        version,
     )
     .ok()?;
     session.signed_in().then(|| Hosted(Arc::new(session)))

@@ -35,7 +35,7 @@ pub struct Style {
 #[derive(Clone, Debug)]
 pub struct Shape {
     /// Shapes with the same key between scenes move instead of jumping.
-    pub key: u64,
+    pub key: (Id, usize),
     pub rect: Rect,
     pub color: Hsla,
     pub radius: f32,
@@ -157,7 +157,7 @@ pub struct Canvas {
     settle: Option<Task<()>>,
     /// Cards and shapes sliding from where they were to where the scene puts them.
     moves: HashMap<Id, (Rect, Instant)>,
-    shape_moves: HashMap<u64, (Rect, Instant)>,
+    shape_moves: HashMap<(Id, usize), (Rect, Instant)>,
     _release: Subscription,
     _blur: Subscription,
 }
@@ -236,7 +236,7 @@ impl Canvas {
                     self.moves.insert(id, (old, now));
                 }
             }
-            let old: HashMap<u64, Rect> = self
+            let old: HashMap<(Id, usize), Rect> = self
                 .scene
                 .shapes
                 .iter()

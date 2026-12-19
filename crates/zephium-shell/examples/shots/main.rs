@@ -10,8 +10,12 @@ use std::time::Duration;
 use gpui::*;
 use image::{Rgba, RgbaImage};
 use zephium_canvas_model::Rect;
+use zephium_host::cards::Profile;
+use zephium_host::product::{
+    CanvasEdit, CardId, Change, Intent, Open, Origin, ProductService, Scope, WorkspaceId,
+};
 use zephium_shell::ask::{Access, Question};
-use zephium_shell::model::{Change, Intent, Memory, Open, Origin, Scope, Store};
+use zephium_shell::model::Product;
 use zephium_shell::pages::{PageEvent, StandIn};
 use zephium_shell::search::{About, Face, Found, Mode, Picture, Search};
 use zephium_shell::{answer, flow, places};
@@ -244,6 +248,11 @@ fn main() -> anyhow::Result<()> {
         WIDTH.with(|w| w.set(1000.));
     }
     std::fs::create_dir_all(&dir)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let _guard = runtime.enter();
     let drawn = sites::draw_all()?;
     PAGES.with(|p| *p.borrow_mut() = drawn);
     for &shot in ALL {
@@ -254,37 +263,33 @@ fn main() -> anyhow::Result<()> {
             continue;
         }
         for &appearance in &appearances {
-            render(&dir, shot, appearance)?;
+            let (directory, temp) = zephium_host::ProfileDirectory::throwaway()?;
+            let profile = runtime.block_on(zephium_host::cards::Profile::prepare(directory))?;
+            let result = match runtime.block_on(prepare(&profile, shot)) {
+                Ok((product, writer, sample)) => {
+                    let result = render(&dir, shot, appearance, product, sample, profile.product());
+                    let saved = runtime.block_on(writer.finish());
+                    result.and_then(|()| {
+                        anyhow::ensure!(saved, "could not finish saves");
+                        Ok(())
+                    })
+                }
+                Err(error) => Err(error),
+            };
+            let closed = runtime.block_on(profile.close());
+            temp.close()?;
+            result?;
+            anyhow::ensure!(closed, "could not close profile");
         }
     }
     Ok(())
 }
 
+#[derive(Default)]
 struct Sample {
-    memory: Memory,
-    space: u64,
-    pages: Vec<(u64, Site, &'static str, String)>,
-    other: Option<u64>,
-    home: Option<u64>,
-}
-
-/// A first start: only an empty Today.
-fn fresh() -> Sample {
-    let mut m = Memory::new("2026-12-16");
-    let space = m.first_space();
-    let mut scope = Scope {
-        space,
-        workspace: None,
-    };
-    submit(&mut m, &mut scope, Intent::Today);
-    submit(&mut m, &mut scope, Intent::Enter);
-    Sample {
-        memory: m,
-        space,
-        pages: vec![],
-        other: None,
-        home: None,
-    }
+    pages: Vec<(CardId, Site)>,
+    other: Option<WorkspaceId>,
+    home: Option<WorkspaceId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -334,281 +339,248 @@ const SITES: [(Site, &str, &str); 8] = [
     ),
 ];
 
-/// `n` cards in groups of different sizes, with a note now and then.
-fn crowd(
-    m: &mut Memory,
-    scope: &mut Scope,
-    n: usize,
-    pages: &mut Vec<(u64, Site, &'static str, String)>,
-) {
-    const SIZES: [usize; 12] = [3, 1, 2, 1, 1, 4, 1, 2, 1, 1, 3, 1];
-    let mut made = 0;
-    let mut g = 0;
-    while made < n {
-        let size = SIZES[g % SIZES.len()].min(n - made);
-        let mut opener = None;
-        for k in 0..size {
-            let i = made + k;
-            if opener.is_none() && size == 1 && g % 5 == 3 {
-                if let Some(note) = submit(
-                    m,
-                    scope,
-                    Intent::CreateObject(zephium_shell::model::Draft::Note {
-                        text: "Questions for Thursday\nHow does the layout engine cache text?\nCompare frame times".into(),
-                    }),
-                ) {
-                    submit(
-                        m,
-                        scope,
-                        Intent::Open {
-                            content: Open::Reference {
-                                kind: zephium_shell::model::CardKind::Note(note),
-                                title: "Questions for Thursday".into(),
-                            },
-                            origin: Origin::Field,
-                        },
-                    );
-                }
-                continue;
-            }
-            let (site, title, base) = SITES[i % SITES.len()];
-            let url = format!("{base}{i}");
-            let origin = opener.map_or(Origin::Field, Origin::Card);
-            if let Some(id) = page(m, scope, &url, origin) {
-                opener.get_or_insert(id);
-                pages.push((id, site, title, url));
-            }
-        }
-        made += size;
-        g += 1;
+async fn prepare(
+    profile: &Profile,
+    shot: Shot,
+) -> anyhow::Result<(Product, zephium_shell::model::Writer, Sample)> {
+    let connect = async || {
+        Product::connect(profile)
+            .await
+            .map_err(|e| anyhow::anyhow!("could not prepare workspace: {e:?}"))
+    };
+    let (product, writer) = connect().await?;
+    if shot == Shot::FirstRun {
+        return Ok((product, writer, Sample::default()));
     }
+    let (scope, revision) = product.scope();
+    drop(product);
+    anyhow::ensure!(writer.finish().await, "could not finish setup");
+    let mut seed = Seed {
+        service: profile.product(),
+        scope,
+        revision,
+        sample: Sample::default(),
+    };
+    seed.populate(shot).await?;
+    let (product, writer) = connect().await?;
+    Ok((product, writer, seed.sample))
 }
 
-fn sample(empty: bool, count: Option<usize>, flow: bool, answer: bool) -> Sample {
-    let mut m = Memory::new("2026-12-16");
-    let space = m.first_space();
-    let mut scope = Scope {
-        space,
-        workspace: None,
-    };
-    let today = submit(&mut m, &mut scope, Intent::Today);
-    let mut pages = vec![];
-    let mut other = None;
-    let mut home = None;
-    if let Some(n) = count {
-        crowd(&mut m, &mut scope, n, &mut pages);
-    } else {
-        let v = page(
-            &mut m,
-            &mut scope,
-            "https://video.example/watch?v=gpui",
-            Origin::Field,
-        );
-        if let Some(v) = v {
-            pages.push((
-                v,
-                Site::Video,
-                "Building fast native apps with GPUI",
-                "https://video.example/watch?v=gpui".into(),
-            ));
-            if let Some(c) = page(
-                &mut m,
-                &mut scope,
+struct Seed {
+    service: ProductService,
+    scope: Scope,
+    revision: i64,
+    sample: Sample,
+}
+impl Seed {
+    async fn edit(&mut self, edit: CanvasEdit) -> anyhow::Result<Option<CardId>> {
+        let op = tokio::time::timeout(
+            Duration::from_secs(10),
+            self.service.edit(self.scope, self.revision, edit),
+        )
+        .await?
+        .map_err(|e| anyhow::anyhow!("sample edit failed: {e:?}"))?;
+        self.revision = op.revision;
+        if let Some(w) = op.workspace {
+            self.scope.workspace = Some(w);
+        }
+        Ok(op.changes.into_iter().find_map(|c| {
+            if let Change::Card(_, id) = c {
+                Some(id)
+            } else {
+                None
+            }
+        }))
+    }
+
+    async fn page(
+        &mut self,
+        site: Site,
+        title: &str,
+        url: &str,
+        parent: Option<CardId>,
+    ) -> anyhow::Result<CardId> {
+        let url = url.into();
+        let title = title.into();
+        let edit = match parent {
+            Some(parent) => CanvasEdit::BrowseChild { parent, url, title },
+            None => CanvasEdit::Intent(Intent::Open {
+                content: Open::Page { url, title },
+                origin: Origin::Field,
+            }),
+        };
+        let id = self
+            .edit(edit)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("missing sample page"))?;
+        self.sample.pages.push((id, site));
+        Ok(id)
+    }
+
+    async fn workspace(&mut self, name: &str) -> anyhow::Result<WorkspaceId> {
+        self.scope.workspace = None;
+        self.edit(CanvasEdit::Intent(Intent::CreateWorkspace(name.into())))
+            .await?;
+        self.scope
+            .workspace
+            .ok_or_else(|| anyhow::anyhow!("missing sample workspace"))
+    }
+    async fn crowd(&mut self, n: usize) -> anyhow::Result<()> {
+        const SIZES: [usize; 12] = [3, 1, 2, 1, 1, 4, 1, 2, 1, 1, 3, 1];
+        let mut made = 0;
+        for (g, size) in SIZES.into_iter().cycle().enumerate() {
+            if made >= n {
+                break;
+            }
+            let size = size.min(n - made);
+            let mut opener = None;
+            for k in 0..size {
+                if size == 1 && g % 5 == 3 {
+                    self.edit(CanvasEdit::Note {
+ note: None,
+ text: "Questions for Thursday\nHow does the layout engine cache text?\nCompare frame times".into(),
+ }).await?;
+                    continue;
+                }
+                let i = made + k;
+                let (site, title, base) = SITES[i % SITES.len()];
+                let id = self
+                    .page(site, title, &format!("{base}{i}"), opener)
+                    .await?;
+                opener.get_or_insert(id);
+            }
+            made += size;
+        }
+        Ok(())
+    }
+
+    async fn populate(&mut self, shot: Shot) -> anyhow::Result<()> {
+        let today = self.scope.workspace;
+        if let Shot::Count(n) = shot {
+            return self.crowd(n).await;
+        }
+        if !matches!(shot, Shot::Start | Shot::StartBare | Shot::First(_)) {
+            let parent = self
+                .page(
+                    Site::Video,
+                    SITES[0].1,
+                    "https://video.example/watch?v=gpui",
+                    None,
+                )
+                .await?;
+            self.page(
+                Site::Code,
+                SITES[1].1,
                 "https://code.example/zed-industries/zed",
-                Origin::Card(v),
-            ) {
-                pages.push((
-                    c,
-                    Site::Code,
-                    "zed-industries/zed: the editor",
-                    "https://code.example/zed-industries/zed".into(),
-                ));
-            }
-            if let Some(d) = page(
-                &mut m,
-                &mut scope,
+                Some(parent),
+            )
+            .await?;
+            self.page(
+                Site::Docs,
+                SITES[2].1,
                 "https://docs.example/gpui/elements",
-                Origin::Card(v),
-            ) {
-                pages.push((
-                    d,
-                    Site::Docs,
-                    "Elements and layout · GPUI docs",
-                    "https://docs.example/gpui/elements".into(),
-                ));
-            }
-        }
-        if let Some(w) = page(
-            &mut m,
-            &mut scope,
-            "https://wiki.example/wiki/Immediate_mode_GUI",
-            Origin::Field,
-        ) {
-            pages.push((
-                w,
+                Some(parent),
+            )
+            .await?;
+            self.page(
                 Site::Wiki,
-                "Immediate mode GUI",
-                "https://wiki.example/wiki/Immediate_mode_GUI".into(),
-            ));
-        }
-        if flow {
-            for (url, site, title) in [
-                (
-                    "https://shop.example/espresso/bambino",
+                SITES[3].1,
+                "https://wiki.example/wiki/Immediate_mode_GUI",
+                None,
+            )
+            .await?;
+            if flow_shot(shot) {
+                self.page(
                     Site::Product,
                     "Bambino espresso machine, brushed steel",
-                ),
-                (
-                    "https://news.example/latest",
+                    "https://shop.example/espresso/bambino",
+                    None,
+                )
+                .await?;
+                self.page(
                     Site::News,
                     "The Morning Ledger",
-                ),
-                ("https://mail.example/inbox", Site::Mail, "Inbox (3)"),
-            ] {
-                if let Some(id) = page(&mut m, &mut scope, url, Origin::Field) {
-                    pages.push((id, site, title, url.into()));
-                }
+                    "https://news.example/latest",
+                    None,
+                )
+                .await?;
+                self.page(Site::Mail, "Inbox (3)", "https://mail.example/inbox", None)
+                    .await?;
             }
+            self.edit(CanvasEdit::Note {
+ note: None,
+ text: "Questions for Thursday\nHow does the layout engine cache text?\nCompare frame times with the old build\nAsk about the Windows renderer".into(),
+ }).await?;
         }
-        if let Some(note) = submit(
-            &mut m,
-            &mut scope,
-            Intent::CreateObject(zephium_shell::model::Draft::Note {
-                text: "Questions for Thursday\nHow does the layout engine cache text?\nCompare frame times with the old build\nAsk about the Windows renderer".into(),
-            }),
-        ) {
-            submit(
-                &mut m,
-                &mut scope,
-                Intent::Open {
-                    content: Open::Reference {
-                        kind: zephium_shell::model::CardKind::Note(note),
-                        title: "Questions for Thursday".into(),
-                    },
-                    origin: Origin::Field,
-                },
-            );
+        self.sample.other = Some(self.workspace("Trip to Lisbon").await?);
+        self.page(
+            Site::Shop,
+            "Flights to Lisbon",
+            "https://shop.example/flights/lis",
+            None,
+        )
+        .await?;
+        self.page(Site::Mail, "Inbox", "https://mail.example/inbox", None)
+            .await?;
+        self.page(
+            Site::Wiki,
+            "Lisbon",
+            "https://wiki.example/wiki/Lisbon",
+            None,
+        )
+        .await?;
+        self.workspace("Reading").await?;
+        self.page(
+            Site::Docs,
+            "Text layout in practice",
+            "https://docs.example/text/shaping",
+            None,
+        )
+        .await?;
+        self.page(
+            Site::Wiki,
+            "Typography",
+            "https://wiki.example/wiki/Typography",
+            None,
+        )
+        .await?;
+        self.sample.home = Some(self.workspace("Home renovation").await?);
+        if matches!(shot, Shot::Answer(_) | Shot::RunFailed) {
+            self.sample.other = Some(self.workspace("Espresso machine").await?);
+            self.page(
+                Site::Product,
+                "Bambino espresso machine, brushed steel",
+                "https://shop.example/espresso/bambino",
+                None,
+            )
+            .await?;
+            self.page(
+                Site::Shop,
+                "Espresso machines",
+                "https://shop.example/espresso",
+                None,
+            )
+            .await?;
+        } else if shot != Shot::EmptySpace {
+            self.scope.workspace = today;
         }
-        let trip = submit(
-            &mut m,
-            &mut scope,
-            Intent::CreateWorkspace("Trip to Lisbon".into()),
-        );
-        if trip.is_some() {
-            for (url, site, title) in [
-                (
-                    "https://shop.example/flights/lis",
-                    Site::Shop,
-                    "Flights to Lisbon",
-                ),
-                ("https://mail.example/inbox", Site::Mail, "Inbox"),
-                ("https://wiki.example/wiki/Lisbon", Site::Wiki, "Lisbon"),
-            ] {
-                if let Some(id) = page(&mut m, &mut scope, url, Origin::Field) {
-                    pages.push((id, site, title, url.into()));
-                }
-            }
-        }
-        other = trip;
-        submit(
-            &mut m,
-            &mut scope,
-            Intent::CreateWorkspace("Reading".into()),
-        );
-        for (url, site, title) in [
-            (
-                "https://docs.example/text/shaping",
-                Site::Docs,
-                "Text layout in practice",
-            ),
-            (
-                "https://wiki.example/wiki/Typography",
-                Site::Wiki,
-                "Typography",
-            ),
-        ] {
-            if let Some(id) = page(&mut m, &mut scope, url, Origin::Field) {
-                pages.push((id, site, title, url.into()));
-            }
-        }
-        home = submit(
-            &mut m,
-            &mut scope,
-            Intent::CreateWorkspace("Home renovation".into()),
-        );
-        if answer {
-            other = submit(
-                &mut m,
-                &mut scope,
-                Intent::CreateWorkspace("Espresso machine".into()),
-            );
-            for (url, site, title) in [
-                (
-                    "https://shop.example/espresso/bambino",
-                    Site::Product,
-                    "Bambino espresso machine, brushed steel",
-                ),
-                (
-                    "https://shop.example/espresso",
-                    Site::Shop,
-                    "Espresso machines",
-                ),
-            ] {
-                if let Some(id) = page(&mut m, &mut scope, url, Origin::Field) {
-                    pages.push((id, site, title, url.into()));
-                }
-            }
-        }
-        scope.workspace = today;
-        submit(&mut m, &mut scope, Intent::Enter);
-        if empty {
-            let ids: Vec<u64> = m
-                .snapshot(scope)
-                .ok()
-                .and_then(|s| s.canvas)
-                .map(|c| c.cards.iter().map(|c| c.id).collect())
-                .unwrap_or_default();
-            for id in ids {
-                submit(&mut m, &mut scope, Intent::Remove(id));
-            }
-        }
-    }
-    Sample {
-        memory: m,
-        space,
-        pages,
-        other,
-        home,
+        self.edit(CanvasEdit::Enter {
+            sidebar: self.scope.space,
+        })
+        .await?;
+        Ok(())
     }
 }
 
-fn submit(m: &mut Memory, scope: &mut Scope, intent: Intent) -> Option<u64> {
-    let rev = m.snapshot(*scope).ok()?.revision;
-    let op = m.submit(*scope, rev, intent).ok()?;
-    if let Some(w) = op.workspace {
-        scope.workspace = Some(w);
-    }
-    op.changes.iter().find_map(|c| match c {
-        Change::Card(_, id) | Change::Workspace(id) | Change::Resource(id) => Some(*id),
-        _ => None,
-    })
-}
-
-fn page(m: &mut Memory, scope: &mut Scope, url: &str, origin: Origin) -> Option<u64> {
-    submit(
-        m,
-        scope,
-        Intent::Open {
-            content: Open::Page {
-                url: url.into(),
-                title: String::new(),
-            },
-            origin,
-        },
-    )
-}
-
-fn render(dir: &Path, shot: Shot, appearance: Appearance) -> anyhow::Result<()> {
+fn render(
+    dir: &Path,
+    shot: Shot,
+    appearance: Appearance,
+    product: Product,
+    sample: Sample,
+    service: ProductService,
+) -> anyhow::Result<()> {
+    let (scope, revision) = product.scope();
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_text_system(),
         Arc::new(zephium_ui::Assets),
@@ -620,27 +592,13 @@ fn render(dir: &Path, shot: Shot, appearance: Appearance) -> anyhow::Result<()> 
         zephium_shell::bind_keys(cx);
     });
     let Sample {
-        memory,
-        space,
         pages: made,
         other,
         home,
-    } = if shot == Shot::FirstRun {
-        fresh()
-    } else {
-        sample(
-            matches!(shot, Shot::Start | Shot::StartBare | Shot::First(_)),
-            match shot {
-                Shot::Count(n) => Some(n),
-                _ => None,
-            },
-            flow_shot(shot),
-            matches!(shot, Shot::Answer(_) | Shot::RunFailed),
-        )
-    };
+    } = sample;
     let stand_in = Rc::new(RefCell::new(StandIn::new()));
     let dark = false;
-    for (i, (id, site, _, _)) in made.iter().enumerate() {
+    for (i, (id, site)) in made.iter().enumerate() {
         if shot == Shot::StartBare || shot == Shot::Loading && i == 3 {
             continue;
         }
@@ -658,7 +616,7 @@ fn render(dir: &Path, shot: Shot, appearance: Appearance) -> anyhow::Result<()> 
     let pages: Rc<RefCell<dyn zephium_shell::pages::Pages>> = stand_in.clone();
     let mut shell_entity = None;
     let handle = cx.open_window(size(px(WIDTH.with(|w| w.get())), px(900.)), |window, cx| {
-        let shell = cx.new(|cx| Shell::new(Box::new(memory), space, pages, chrome, window, cx));
+        let shell = cx.new(|cx| Shell::new(product, pages, chrome, window, cx));
         shell_entity = Some(shell.clone());
         cx.new(|cx| gpui_component::Root::new(shell, window, cx))
     })?;
@@ -679,23 +637,7 @@ fn render(dir: &Path, shot: Shot, appearance: Appearance) -> anyhow::Result<()> 
     // Pages report what they are, as a real engine would.
     cx.update_window(any, |_, window, cx| {
         shell.update(cx, |s, cx| {
-            for (id, site, title, url) in &made {
-                s.page_event(
-                    PageEvent::Address {
-                        id: *id,
-                        url: url.clone(),
-                    },
-                    window,
-                    cx,
-                );
-                s.page_event(
-                    PageEvent::Title {
-                        id: *id,
-                        title: (*title).into(),
-                    },
-                    window,
-                    cx,
-                );
+            for (id, site) in &made {
                 s.page_event(
                     PageEvent::Icon {
                         id: *id,
@@ -898,15 +840,55 @@ fn render(dir: &Path, shot: Shot, appearance: Appearance) -> anyhow::Result<()> 
             })?;
             draw(&mut cx)?;
             let layer = cx.update_window(any, |_, _, cx| shell.read(cx).search())?;
-            cx.update(|cx| {
+            let (area, slot) = cx.update(|cx| {
                 layer.update(cx, |l, cx| {
                     l.add(found[..12].iter().cloned(), cx);
                     l.done(cx);
-                    l.choose(8, true, cx);
+                    (l.bounds(), l.slot_of(8))
                 })
             });
-            draw(&mut cx)?;
-            act(&mut cx, &|s, _, cx| s.show_search(cx))?;
+            let (Some(area), Some(slot)) = (area, slot) else {
+                anyhow::bail!("missing search layout");
+            };
+            // The illustrated results have no live search session. Store the
+            // page at its result slot before drawing the connection.
+            let Face::Web { title, .. } = &found[7].face else {
+                anyhow::bail!("missing sample result");
+            };
+            let page = Open::Page {
+                url: found[7].url.clone(),
+                title: title.to_string(),
+            };
+            let rect = Rect::new(slot.origin.x, area.origin.y - 490., 480., 394.);
+            let bounds = zephium_host::product::Bounds {
+                x: rect.origin.x.round() as i32,
+                y: rect.origin.y.round() as i32,
+                width: 480,
+                height: 394,
+            };
+            let before = cx.update(|cx| shell.read(cx).free_spot());
+            let mut seed = Seed {
+                service,
+                scope,
+                revision,
+                sample: Sample::default(),
+            };
+            tokio::runtime::Handle::current().block_on(seed.edit(CanvasEdit::Intent(
+                Intent::Open {
+                    content: Open::Batch(vec![(page, Some(bounds))]),
+                    origin: Origin::Field,
+                },
+            )))?;
+            let start = std::time::Instant::now();
+            while cx.update(|cx| shell.read(cx).free_spot()) == before {
+                anyhow::ensure!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "sample page did not appear"
+                );
+                draw(&mut cx)?;
+            }
+            cx.update(|cx| layer.update(cx, |l, cx| l.set_pulled([(8, rect)].into(), cx)));
+            act(&mut cx, &|s, _, cx| s.look_near(join(area, rect), 0.85, cx))?;
             for _ in 0..6 {
                 std::thread::sleep(Duration::from_millis(100));
                 draw(&mut cx)?;
@@ -1166,22 +1148,6 @@ fn render(dir: &Path, shot: Shot, appearance: Appearance) -> anyhow::Result<()> 
                 Shot::RunFailed => (0, 300),
                 _ => (9, 300),
             };
-            if let Some(w) = other.filter(|_| shot != Shot::RunSetUp) {
-                act(&mut cx, &|s, win, cx| {
-                    s.enter_workspace(w, win, cx);
-                    for (id, _, title, _) in &made {
-                        s.page_event(
-                            PageEvent::Title {
-                                id: *id,
-                                title: (*title).into(),
-                            },
-                            win,
-                            cx,
-                        );
-                    }
-                })?;
-                draw(&mut cx)?;
-            }
             act(&mut cx, &|s, w, cx| {
                 s.set_travel(Duration::ZERO, cx);
                 if shot == Shot::RunSetUp {
@@ -1284,11 +1250,7 @@ fn render(dir: &Path, shot: Shot, appearance: Appearance) -> anyhow::Result<()> 
             }
         }
         Shot::FirstRun => {}
-        Shot::EmptySpace => {
-            if let Some(h) = home {
-                act(&mut cx, &|s, w, cx| s.enter_workspace(h, w, cx))?;
-            }
-        }
+        Shot::EmptySpace => {}
         Shot::Tasks | Shot::Knows(_) => {
             act(&mut cx, &|s, w, cx| {
                 s.set_workflows(workflows(), cx);
@@ -1303,7 +1265,7 @@ fn render(dir: &Path, shot: Shot, appearance: Appearance) -> anyhow::Result<()> 
                     cx,
                 );
                 if shot == Shot::Knows(1) {
-                    s.correct_fact(1, w, cx);
+                    s.correct_fact(1.into(), w, cx);
                 }
             })?;
         }
@@ -1703,19 +1665,19 @@ fn everything() -> Vec<Found> {
 fn workflows() -> Vec<flow::WorkflowItem> {
     vec![
         flow::WorkflowItem {
-            id: 1,
+            id: 1.into(),
             name: "Morning check".into(),
             command: "/morning".into(),
             when: Some("8:30".into()),
         },
         flow::WorkflowItem {
-            id: 2,
+            id: 2.into(),
             name: "Reorder coffee beans".into(),
             command: "/reorder beans".into(),
             when: None,
         },
         flow::WorkflowItem {
-            id: 3,
+            id: 3.into(),
             name: "Flight prices to Lisbon".into(),
             command: "/flights".into(),
             when: Some("Mon".into()),
@@ -1739,8 +1701,8 @@ fn review_step(
 
 fn pieces() -> Vec<flow::PieceView> {
     let piece =
-        |id: u64, name: &str, site: &str, ic: Site, reading: flow::Reading| flow::PieceView {
-            id,
+        |id: u128, name: &str, site: &str, ic: Site, reading: flow::Reading| flow::PieceView {
+            id: id.into(),
             name: s(name),
             site: s(site),
             icon: icon(ic),
@@ -2158,8 +2120,8 @@ fn stop_view(k: u8) -> flow::StopView {
 
 /// The espresso answer at a stage of its run: 0 arriving, then whole.
 fn espresso_answer(
-    product: Option<u64>,
-    shop: Option<u64>,
+    product: Option<CardId>,
+    shop: Option<CardId>,
     stage: u8,
     budget: i64,
 ) -> answer::AnswerView {
@@ -2251,7 +2213,7 @@ fn espresso_answer(
         ))))
     };
     answer::AnswerView {
-        card: 0,
+        card: 0.into(),
         asked: s("Which espresso machine should I get for under $300?"),
         blocks,
         sources: vec![
@@ -2276,18 +2238,22 @@ fn espresso_answer(
     }
 }
 
-fn tasks(trip: Option<u64>, home: Option<u64>) -> places::TasksView {
+fn tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>) -> places::TasksView {
     use places::{Outside, TaskRow, TaskState::*};
     let s = |t: &str| -> SharedString { t.to_string().into() };
-    let row =
-        |id, title: &str, state, detail: &str, ws: Option<(u64, &str)>, by: Option<&str>| TaskRow {
-            id,
-            title: s(title),
-            state,
-            detail: s(detail),
-            workspace: ws.map(|(w, n)| (w, s(n))),
-            by: by.map(s),
-        };
+    let row = |id: u128,
+               title: &str,
+               state,
+               detail: &str,
+               ws: Option<(WorkspaceId, &str)>,
+               by: Option<&str>| TaskRow {
+        id: id.into(),
+        title: s(title),
+        state,
+        detail: s(detail),
+        workspace: ws.map(|(w, n)| (w, s(n))),
+        by: by.map(s),
+    };
     let trip = trip.map(|w| (w, "Trip to Lisbon"));
     let home = home.map(|w| (w, "Home renovation"));
     places::TasksView {
@@ -2343,14 +2309,14 @@ fn tasks(trip: Option<u64>, home: Option<u64>) -> places::TasksView {
         ],
         outside: vec![
             Outside {
-                id: 1,
+                id: 1.into(),
                 name: s("Inbox Sorter"),
                 may: vec![s("Read mail.example"), s("Archive email"), s("Never sends")],
                 seen: s("Working now"),
                 cut: false,
             },
             Outside {
-                id: 2,
+                id: 2.into(),
                 name: s("Trip Planner"),
                 may: vec![s("Read pages in Trip to Lisbon"), s("Open new pages")],
                 seen: s("Last used yesterday"),
@@ -2360,11 +2326,11 @@ fn tasks(trip: Option<u64>, home: Option<u64>) -> places::TasksView {
     }
 }
 
-fn known(trip: Option<u64>, home: Option<u64>) -> Vec<places::Known> {
+fn known(trip: Option<WorkspaceId>, home: Option<WorkspaceId>) -> Vec<places::Known> {
     use places::{Fact, Known};
     let s = |t: &str| -> SharedString { t.to_string().into() };
-    let f = |id, text: &str, from: &str, ws: Option<u64>| Fact {
-        id,
+    let f = |id: u128, text: &str, from: &str, ws: Option<WorkspaceId>| Fact {
+        id: id.into(),
         text: s(text),
         from: s(from),
         workspace: ws,
@@ -2409,4 +2375,31 @@ fn known(trip: Option<u64>, home: Option<u64>) -> Vec<places::Known> {
             )],
         },
     ]
+}
+
+#[tokio::test]
+async fn sample_reopens_the_seeded_workspace_and_leaves_no_profile() -> anyhow::Result<()> {
+    let (directory, temp) = zephium_host::ProfileDirectory::throwaway()?;
+    let path = temp.path().to_owned();
+    let profile = Profile::prepare(directory).await?;
+    let (product, writer, sample) = prepare(&profile, Shot::Answer(2)).await?;
+    let (scope, _) = product.scope();
+    assert_eq!(scope.workspace, sample.other);
+    let snap = profile
+        .product()
+        .snapshot(scope)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let canvas = snap.canvas.unwrap();
+    assert_eq!(canvas.workspace.name, "Espresso machine");
+    assert_eq!(canvas.cards.len(), 2);
+    for card in canvas.cards {
+        assert!(sample.pages.iter().any(|(id, _)| *id == card.id));
+    }
+    drop(product);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+    temp.close()?;
+    assert!(!path.exists());
+    Ok(())
 }

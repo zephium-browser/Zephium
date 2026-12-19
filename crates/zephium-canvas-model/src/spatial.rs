@@ -83,26 +83,30 @@ impl SpatialIndex {
             return self.reading_order().first().copied();
         };
         let (along, across) = axes(here.center());
-        self.items()
-            .filter_map(|(id, r)| {
+        self.items
+            .values()
+            .filter_map(|entry| {
+                let r = entry.rect;
                 let (a, b) = axes(r.center());
                 let forward = (a - along) * sign;
                 let off = (b - across).abs();
                 let gap = (off - axes(here.size + r.size).1 / 2.).max(0.);
-                (forward > 0.).then_some((id, forward + 3. * gap + 0.1 * off))
+                (forward > 0.).then_some((entry.id, entry.order, forward + 3. * gap + 0.1 * off))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(id, _)| id)
+            .min_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)))
+            .map(|(id, _, _)| id)
     }
     pub fn reading_order(&self) -> Vec<Id> {
-        let mut cards: Vec<_> = self.items().collect();
-        cards.sort_by(|(_, a), (_, b)| {
-            a.origin
+        let mut cards: Vec<_> = self.items.values().collect();
+        cards.sort_by(|a, b| {
+            a.rect
+                .origin
                 .y
-                .total_cmp(&b.origin.y)
-                .then(a.origin.x.total_cmp(&b.origin.x))
+                .total_cmp(&b.rect.origin.y)
+                .then(a.rect.origin.x.total_cmp(&b.rect.origin.x))
+                .then(a.order.cmp(&b.order))
         });
-        cards.into_iter().map(|(id, _)| id).collect()
+        cards.into_iter().map(|e| e.id).collect()
     }
 }
 
@@ -121,6 +125,17 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Keep a batch of edits in paint order, regardless of selection order.
+    pub fn cards(&self, index: &SpatialIndex) -> Vec<(Id, Rect)> {
+        let mut cards: Vec<_> = self
+            .ids
+            .iter()
+            .filter_map(|&id| Some((id, index.rect(id)?)))
+            .collect();
+        cards.sort_unstable_by_key(|(id, _)| index.items[id].order);
+        cards
+    }
+
     pub fn select(&mut self, id: Id, toggle: bool) {
         if !toggle {
             self.ids.clear();
@@ -132,7 +147,12 @@ impl Selection {
     }
     pub fn marquee(&mut self, index: &SpatialIndex, area: Rect, base: &BTreeSet<Id>) {
         self.ids = base.iter().copied().chain(index.query(area)).collect();
-        self.focus = self.ids.first().copied();
+        self.focus = self
+            .ids
+            .iter()
+            .filter_map(|id| index.items.get(id))
+            .min_by_key(|e| e.order)
+            .map(|e| e.id);
     }
 }
 

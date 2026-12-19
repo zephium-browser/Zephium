@@ -1,6 +1,7 @@
 {
   "productName": "Zephium",
-  "identifier": "app.zephium",
+  "identifier": "app.zephium.two",
+  "developmentIdentifier": "app.zephium.two-dev",
   "bundle": {
     "active": true,
     "targets": "all",

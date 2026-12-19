@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
-//! World geometry, in logical pixels at unit zoom. IDs are local to a workspace.
+//! World geometry, in logical pixels at unit zoom. IDs preserve all 128 bits of the stored identity.
 
 mod layout;
 mod spatial;
 pub use layout::*;
 pub use spatial::*;
 
-pub type Id = u64;
+pub type Id = u128;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Point {

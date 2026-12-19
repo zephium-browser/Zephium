@@ -95,20 +95,20 @@ impl ProfileDirectory {
         Ok((Self::temporary(&dir)?, dir))
     }
 
-    pub fn development() -> Result<Self> {
+    pub fn installed() -> Result<Self> {
         #[cfg(target_os = "macos")]
         let base = std::env::home_dir()
             .context("home")?
             .join("Library/Application Support");
         #[cfg(windows)]
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("local data")?);
-        Self::development_in(base)
+        Self::installed_in(base, crate::launch::identifier())
     }
-    fn development_in(base: PathBuf) -> Result<Self> {
+    fn installed_in(base: PathBuf, id: &str) -> Result<Self> {
         ensure!(base.is_absolute(), "local data");
-        Self::private(base.join("app.zephium.two-dev"))
+        Self::private(base.join(id))
     }
-    fn private(path: PathBuf) -> Result<Self> {
+    pub(crate) fn private(path: PathBuf) -> Result<Self> {
         let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         let builder = {
@@ -732,7 +732,8 @@ mod tests {
     #[tokio::test]
     async fn development_registry_survives_reopen_and_never_uses_an_installed_identity() {
         let base = tempfile::tempdir().unwrap();
-        let open = || ProfileDirectory::development_in(base.path().into()).unwrap();
+        let open =
+            || ProfileDirectory::installed_in(base.path().into(), "app.zephium.two-dev").unwrap();
         assert_eq!(open().path.file_name().unwrap(), "app.zephium.two-dev");
         let mut identity = None;
         for _ in 0..2 {

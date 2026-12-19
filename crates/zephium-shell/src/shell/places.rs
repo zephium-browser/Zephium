@@ -12,7 +12,7 @@ use zephium_ui::style::TextStyled;
 use zephium_ui::{Button, ButtonKind, ButtonSize, Icon, IconName};
 
 use super::Shell;
-use crate::model::WorkspaceId;
+use crate::model::{ResourceId, WorkspaceId};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Panel {
@@ -31,7 +31,7 @@ pub enum TaskState {
 
 #[derive(Clone)]
 pub struct TaskRow {
-    pub id: u64,
+    pub id: ResourceId,
     pub title: SharedString,
     pub state: TaskState,
     /// Where it stands, in words: "Reading 3 pages", "Send the email to Anna?".
@@ -44,7 +44,7 @@ pub struct TaskRow {
 /// An agent from outside Zephium that works through it.
 #[derive(Clone)]
 pub struct Outside {
-    pub id: u64,
+    pub id: ResourceId,
     /// The name it gives itself.
     pub name: SharedString,
     /// What it may touch, each as a short phrase.
@@ -61,7 +61,7 @@ pub struct TasksView {
 
 #[derive(Clone)]
 pub struct Fact {
-    pub id: u64,
+    pub id: ResourceId,
     pub text: SharedString,
     /// Where it came from: "You said it, 4 Dec", "Read on the flights page".
     pub from: SharedString,
@@ -78,11 +78,11 @@ pub struct Known {
 /// What the person did in these places, for the host.
 #[derive(Clone, Debug)]
 pub enum PlaceIntent {
-    OpenTask(u64),
+    OpenTask(ResourceId),
     OpenWorkspace(WorkspaceId),
-    CutAccess(u64),
-    Correct { fact: u64, text: String },
-    Forget(u64),
+    CutAccess(ResourceId),
+    Correct { fact: ResourceId, text: String },
+    Forget(ResourceId),
 }
 
 #[derive(Default)]
@@ -90,7 +90,7 @@ pub struct PlacesState {
     pub(super) open: Option<Panel>,
     tasks: TasksView,
     known: Vec<Known>,
-    editing: Option<(u64, Entity<InputState>)>,
+    editing: Option<(ResourceId, Entity<InputState>)>,
 }
 
 impl gpui::EventEmitter<PlaceIntent> for Shell {}
@@ -124,7 +124,7 @@ impl Shell {
     }
 
     /// What waits for the person, newest first, for an empty Today.
-    pub(super) fn places_waiting(&self) -> Vec<u64> {
+    pub(super) fn places_waiting(&self) -> Vec<ResourceId> {
         self.places
             .tasks
             .tasks
@@ -135,7 +135,7 @@ impl Shell {
             .collect()
     }
 
-    pub(super) fn places_task(&self, id: u64) -> Option<TaskRow> {
+    pub(super) fn places_task(&self, id: ResourceId) -> Option<TaskRow> {
         self.places.tasks.tasks.iter().find(|t| t.id == id).cloned()
     }
 
@@ -201,7 +201,7 @@ impl Shell {
     }
 
     /// Starts correcting a fact in place.
-    pub fn correct_fact(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn correct_fact(&mut self, id: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
         let text = self
             .places
             .known
@@ -394,7 +394,10 @@ impl Shell {
         let shell = cx.entity().downgrade();
         let target = t.workspace.as_ref().map(|w| w.0);
         div()
-            .id(("task", id))
+            .id(zephium_ui::element_id(
+                b"task",
+                u128::from_be_bytes(id.bytes()),
+            ))
             .role(gpui::Role::Button)
             .aria_label(t.title.clone())
             .mx(px(-12.))
@@ -577,15 +580,18 @@ impl Shell {
                     .child("Access cut")
                     .into_any_element()
             } else {
-                Button::new(("cut", id), "Cut access")
-                    .kind(ButtonKind::Ghost)
-                    .size(ButtonSize::Regular)
-                    .on_click(move |window, cx| {
-                        let _ = shell.update(cx, |this, cx| {
-                            this.place_intent(PlaceIntent::CutAccess(id), window, cx)
-                        });
-                    })
-                    .into_any_element()
+                Button::new(
+                    zephium_ui::element_id(b"cut-", u128::from_be_bytes(id.bytes())),
+                    "Cut access",
+                )
+                .kind(ButtonKind::Ghost)
+                .size(ButtonSize::Regular)
+                .on_click(move |window, cx| {
+                    let _ = shell.update(cx, |this, cx| {
+                        this.place_intent(PlaceIntent::CutAccess(id), window, cx)
+                    });
+                })
+                .into_any_element()
             })
             .into_any_element()
     }
@@ -603,157 +609,194 @@ impl Shell {
             ));
         }
         for k in known.into_iter().filter(|k| !k.facts.is_empty()) {
-            let rows = k.facts.into_iter().map(|f| {
-                let id = f.id;
-                let s1 = cx.entity().downgrade();
-                let s2 = cx.entity().downgrade();
-                let s3 = cx.entity().downgrade();
-                let s4 = cx.entity().downgrade();
-                let open = f.workspace;
-                let editing = editing
-                    .as_ref()
-                    .filter(|(e, _)| *e == id)
-                    .map(|e| e.1.clone());
-                let body: AnyElement = match editing {
-                    Some(input) => {
-                        let save = input.clone();
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(space::S6)
-                            .child(
-                                div()
-                                    .h(px(38.))
-                                    .px(space::S8)
-                                    .rounded(radius::BUTTON)
-                                    .border_1()
-                                    .border_color(p.accent)
-                                    .flex()
-                                    .items_center()
-                                    .child(
-                                        Input::new(&input)
-                                            .appearance(false)
-                                            .text_size(px(14.))
-                                            .aria_label("Correct what Zephium knows"),
-                                    ),
-                            )
-                            .child(
+            let rows =
+                k.facts.into_iter().map(|f| {
+                    let id = f.id;
+                    let s1 = cx.entity().downgrade();
+                    let s2 = cx.entity().downgrade();
+                    let s3 = cx.entity().downgrade();
+                    let s4 = cx.entity().downgrade();
+                    let open = f.workspace;
+                    let editing = editing
+                        .as_ref()
+                        .filter(|(e, _)| *e == id)
+                        .map(|e| e.1.clone());
+                    let body: AnyElement =
+                        match editing {
+                            Some(input) => {
+                                let save = input.clone();
                                 div()
                                     .flex()
-                                    .gap(space::S4)
+                                    .flex_col()
+                                    .gap(space::S6)
                                     .child(
-                                        Button::new(("fact-cancel", id), "Cancel")
-                                            .kind(ButtonKind::Ghost)
-                                            .size(ButtonSize::Regular)
-                                            .on_click(move |_, cx| {
-                                                let _ = s1.update(cx, |this, cx| {
-                                                    this.places.editing = None;
-                                                    cx.notify();
-                                                });
-                                            }),
+                                        div()
+                                            .h(px(38.))
+                                            .px(space::S8)
+                                            .rounded(radius::BUTTON)
+                                            .border_1()
+                                            .border_color(p.accent)
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                Input::new(&input)
+                                                    .appearance(false)
+                                                    .text_size(px(14.))
+                                                    .aria_label("Correct what Zephium knows"),
+                                            ),
                                     )
                                     .child(
-                                        Button::new(("fact-save", id), "Save")
-                                            .kind(ButtonKind::Primary)
-                                            .size(ButtonSize::Regular)
-                                            .on_click(move |window, cx| {
-                                                let text = save.read(cx).value().trim().to_string();
-                                                if text.is_empty() {
-                                                    return;
-                                                }
-                                                let _ = s2.update(cx, |this, cx| {
-                                                    this.place_intent(
-                                                        PlaceIntent::Correct { fact: id, text },
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                            }),
-                                    ),
-                            )
-                            .into_any_element()
-                    }
-                    None => div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .child(
-                            div()
-                                .text_step(text::BODY)
-                                .text_color(p.text.primary)
-                                .child(f.text.clone()),
-                        )
-                        .child(
-                            div()
-                                .id(("fact-from", id))
-                                .text_step(text::CALLOUT)
-                                .text_color(p.text.tertiary)
-                                .when(open.is_some(), |el| {
-                                    el.cursor_pointer()
-                                        .hover(move |s| s.text_color(p.text.secondary))
-                                })
-                                .on_click(move |_, window, cx| {
-                                    if let Some(w) = open {
-                                        let _ = s3.update(cx, |this, cx| {
-                                            this.place_intent(
-                                                PlaceIntent::OpenWorkspace(w),
-                                                window,
-                                                cx,
+                                        div()
+                                            .flex()
+                                            .gap(space::S4)
+                                            .child(
+                                                Button::new(
+                                                    zephium_ui::element_id(
+                                                        b"cncl",
+                                                        u128::from_be_bytes(id.bytes()),
+                                                    ),
+                                                    "Cancel",
+                                                )
+                                                .kind(ButtonKind::Ghost)
+                                                .size(ButtonSize::Regular)
+                                                .on_click(move |_, cx| {
+                                                    let _ = s1.update(cx, |this, cx| {
+                                                        this.places.editing = None;
+                                                        cx.notify();
+                                                    });
+                                                }),
                                             )
-                                        });
-                                    }
-                                })
-                                .child(f.from.clone()),
-                        )
-                        .into_any_element(),
-                };
-                let s5 = s4.clone();
-                div()
-                    .id(("fact", id))
-                    .group("fact")
-                    .py(space::S6)
-                    .border_t_1()
-                    .border_color(p.separator)
-                    .flex()
-                    .items_start()
-                    .gap(space::S12)
-                    .child(div().flex_1().min_w_0().child(body))
-                    .when(
-                        self.places.editing.as_ref().is_none_or(|(e, _)| *e != id),
-                        |el| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .gap(px(2.))
-                                    .child(
-                                        Button::new(("fact-correct", id), "Correct")
-                                            .kind(ButtonKind::Ghost)
-                                            .size(ButtonSize::Regular)
-                                            .on_click(move |window, cx| {
-                                                let _ = s4.update(cx, |this, cx| {
-                                                    this.correct_fact(id, window, cx)
-                                                });
-                                            }),
+                                            .child(
+                                                Button::new(
+                                                    zephium_ui::element_id(
+                                                        b"save",
+                                                        u128::from_be_bytes(id.bytes()),
+                                                    ),
+                                                    "Save",
+                                                )
+                                                .kind(ButtonKind::Primary)
+                                                .size(ButtonSize::Regular)
+                                                .on_click(move |window, cx| {
+                                                    let text =
+                                                        save.read(cx).value().trim().to_string();
+                                                    if text.is_empty() {
+                                                        return;
+                                                    }
+                                                    let _ = s2.update(cx, |this, cx| {
+                                                        this.place_intent(
+                                                            PlaceIntent::Correct { fact: id, text },
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                            ),
                                     )
-                                    .child(
-                                        Button::new(("fact-forget", id), "Forget")
-                                            .kind(ButtonKind::Ghost)
-                                            .size(ButtonSize::Regular)
-                                            .on_click(move |window, cx| {
-                                                let _ = s5.update(cx, |this, cx| {
+                                    .into_any_element()
+                            }
+                            None => div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .text_step(text::BODY)
+                                        .text_color(p.text.primary)
+                                        .child(f.text.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id(zephium_ui::element_id(
+                                            b"from",
+                                            u128::from_be_bytes(id.bytes()),
+                                        ))
+                                        .text_step(text::CALLOUT)
+                                        .text_color(p.text.tertiary)
+                                        .when(open.is_some(), |el| {
+                                            el.cursor_pointer()
+                                                .hover(move |s| s.text_color(p.text.secondary))
+                                        })
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(w) = open {
+                                                let _ = s3.update(cx, |this, cx| {
                                                     this.place_intent(
-                                                        PlaceIntent::Forget(id),
+                                                        PlaceIntent::OpenWorkspace(w),
                                                         window,
                                                         cx,
                                                     )
                                                 });
-                                            }),
-                                    ),
-                            )
-                        },
-                    )
-            });
+                                            }
+                                        })
+                                        .child(f.from.clone()),
+                                )
+                                .into_any_element(),
+                        };
+                    let s5 = s4.clone();
+                    div()
+                        .id(zephium_ui::element_id(
+                            b"fact",
+                            u128::from_be_bytes(id.bytes()),
+                        ))
+                        .group("fact")
+                        .py(space::S6)
+                        .border_t_1()
+                        .border_color(p.separator)
+                        .flex()
+                        .items_start()
+                        .gap(space::S12)
+                        .child(div().flex_1().min_w_0().child(body))
+                        .when(
+                            self.places.editing.as_ref().is_none_or(|(e, _)| *e != id),
+                            |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .gap(px(2.))
+                                        .child(
+                                            Button::new(
+                                                zephium_ui::element_id(
+                                                    b"edit",
+                                                    u128::from_be_bytes(id.bytes()),
+                                                ),
+                                                "Correct",
+                                            )
+                                            .kind(ButtonKind::Ghost)
+                                            .size(ButtonSize::Regular)
+                                            .on_click(
+                                                move |window, cx| {
+                                                    let _ = s4.update(cx, |this, cx| {
+                                                        this.correct_fact(id, window, cx)
+                                                    });
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            Button::new(
+                                                zephium_ui::element_id(
+                                                    b"frgt",
+                                                    u128::from_be_bytes(id.bytes()),
+                                                ),
+                                                "Forget",
+                                            )
+                                            .kind(ButtonKind::Ghost)
+                                            .size(ButtonSize::Regular)
+                                            .on_click(
+                                                move |window, cx| {
+                                                    let _ = s5.update(cx, |this, cx| {
+                                                        this.place_intent(
+                                                            PlaceIntent::Forget(id),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    });
+                                                },
+                                            ),
+                                        ),
+                                )
+                            },
+                        )
+                });
             col = col.child(
                 div()
                     .flex()

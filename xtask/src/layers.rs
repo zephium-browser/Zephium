@@ -52,11 +52,7 @@ fn violation(layers: &Layers, from: &str, to: &str, kind: &str) -> Option<&'stat
     if name == "gpui" || name.starts_with("gpui-") {
         return (!matches!(
             from,
-            "zephium-ui"
-                | "zephium-canvas"
-                | "zephium-page-surface"
-                | "zephium-shell"
-                | "zephium-native"
+            "zephium-ui" | "zephium-canvas" | "zephium-page-surface" | "zephium-shell"
         ))
         .then_some("keep GPUI in the shell or its view crates and pass plain values here");
     }
@@ -79,9 +75,7 @@ fn violation(layers: &Layers, from: &str, to: &str, kind: &str) -> Option<&'stat
         return None;
     }
     Some(match from {
-        "zephium-shell" | "zephium-native" => {
-            "put the operation in zephium-host and use its contract"
-        }
+        "zephium-shell" => "put the operation in zephium-host and use its contract",
         "zephium-ui" => "pass plain view data from the shell",
         "zephium-store" => "keep storage in the store and move caller policy to the host",
         _ => "this dependency is outside the crate's role. Connect the two through their owner",

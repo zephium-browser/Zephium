@@ -190,6 +190,8 @@ pub struct Snapshot {
     pub revision: Revision,
     pub spaces: Vec<Space>,
     pub active: Vec<Workspace>,
+    /// Most recently removed ordinary workspace in the requested space.
+    pub removed_workspace: Option<WorkspaceId>,
     pub apps: Vec<App>,
     pub canvas: Option<Canvas>,
 }

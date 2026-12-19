@@ -7,7 +7,7 @@ use zephium_core::{
     geometry::Rect,
     http_auth::{HttpAuthPrompt, HttpCredentials},
     icon,
-    ids::ItemId,
+    ids::{CardId, ItemId},
     navigation,
     permissions::*,
 };
@@ -42,7 +42,7 @@ pub enum Answer {
 
 #[derive(Clone)]
 pub struct Prompt {
-    pub card: u64,
+    pub card: CardId,
     pub ticket: Ticket,
     pub question: Question,
 }
@@ -75,8 +75,8 @@ pub struct CardPages {
     extensions: Arc<webext::WebExtensions>,
     store: Arc<SqliteStore>,
     pub(super) ready: Arc<AtomicBool>,
-    live: HashMap<u64, Resident>,
-    discarded: HashMap<u64, ItemId>,
+    live: HashMap<CardId, Resident>,
+    discarded: HashMap<CardId, ItemId>,
     serial: u64,
     active: bool,
     applied: Option<ContentPolicyGeneration>,
@@ -137,7 +137,7 @@ impl CardPages {
     pub fn workflows(
         &self,
         scope: zephium_core::product::Scope,
-        card: Option<u64>,
+        card: Option<CardId>,
     ) -> Option<workflows::Workflows> {
         if !self.active || !self.ready() {
             return None;
@@ -187,7 +187,7 @@ impl CardPages {
             self.store.clone(),
         )
     }
-    pub fn anonymous(&self, card: u64) -> bool {
+    pub fn anonymous(&self, card: CardId) -> bool {
         self.visible.anonymous(card)
     }
     pub fn product(&self) -> ProductService {
@@ -236,7 +236,7 @@ impl CardPages {
         );
         ok
     }
-    pub fn open(&mut self, card: u64, url: &str) -> Option<ItemId> {
+    pub fn open(&mut self, card: CardId, url: &str) -> Option<ItemId> {
         if !self.ready()
             || !navigation::is_allowed_str(url)
             || self.live.contains_key(&card)
@@ -266,7 +266,7 @@ impl CardPages {
         self.attach(card, item, partition == self.public);
         Some(item)
     }
-    fn attach(&mut self, card: u64, item: ItemId, anonymous: bool) {
+    fn attach(&mut self, card: CardId, item: ItemId, anonymous: bool) {
         self.live.insert(
             card,
             Resident {
@@ -288,7 +288,7 @@ impl CardPages {
     }
     pub fn adopt(
         &mut self,
-        card: u64,
+        card: CardId,
         opener: ItemId,
         item: ItemId,
         lease: NativeTabAdoption,
@@ -304,7 +304,7 @@ impl CardPages {
         lease.finish(ok);
         ok
     }
-    pub fn present(&mut self, card: u64, navigation: NavigationPresentationId) -> bool {
+    pub fn present(&mut self, card: CardId, navigation: NavigationPresentationId) -> bool {
         let Some(p) = self.live.get_mut(&card) else {
             return false;
         };
@@ -323,7 +323,7 @@ impl CardPages {
         self.visible.active(active);
         self.active = active;
     }
-    pub fn show(&mut self, card: u64, visible: bool) {
+    pub fn show(&mut self, card: CardId, visible: bool) {
         if let Some(p) = self.live.get_mut(&card)
             && p.visible != visible
         {
@@ -367,7 +367,7 @@ impl CardPages {
             }
         }
     }
-    pub fn discard(&mut self, card: u64) {
+    pub fn discard(&mut self, card: CardId) {
         if let Some(p) = self.live.get_mut(&card)
             && !p.visible
             && !p.audible
@@ -382,7 +382,7 @@ impl CardPages {
             }
         }
     }
-    pub fn withdraw(&mut self, card: u64) {
+    pub fn withdraw(&mut self, card: CardId) {
         if let Some(p) = self.live.get_mut(&card) {
             p.panel.take();
             if let Some((_, _, question)) = p.prompt.take() {
@@ -391,7 +391,7 @@ impl CardPages {
             }
         }
     }
-    pub fn forget(&mut self, card: u64) {
+    pub fn forget(&mut self, card: CardId) {
         if let Some(p) = self.live.get(&card) {
             self.visible.revoke(p.item)
         }
@@ -401,7 +401,7 @@ impl CardPages {
             self.deny(p.item, &question);
         }
     }
-    pub fn close(&mut self, card: u64) {
+    pub fn close(&mut self, card: CardId) {
         if let Some(p) = self.live.get(&card) {
             let item = p.item;
             self.forget(card);
@@ -581,7 +581,7 @@ impl CardPages {
     }
 
     /// Retire the exact discarded view without sending a second close.
-    pub fn observe(&mut self, event: &EngineEvent) -> Option<u64> {
+    pub fn observe(&mut self, event: &EngineEvent) -> Option<CardId> {
         use EngineEvent::*;
         let id = match event {
             // Card views have no extension tab surface. Never infer authority
