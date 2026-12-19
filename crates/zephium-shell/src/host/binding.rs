@@ -16,6 +16,8 @@ pub(super) struct Models {
     canvas: Entity<Arc<CanvasView>>,
     attention: Entity<Arc<Attention>>,
     pending: Entity<Arc<PendingView>>,
+    pages: Entity<Arc<zephium_host::contract::PagesView>>,
+    runs: Entity<Arc<zephium_host::contract::RunsView>>,
     scheduled: bool,
 }
 impl Models {
@@ -25,6 +27,8 @@ impl Models {
             canvas: cx.new(|_| frame.canvas.clone()),
             attention: cx.new(|_| frame.attention.clone()),
             pending: cx.new(|_| frame.pending.clone()),
+            pages: cx.new(|_| frame.pages.clone()),
+            runs: cx.new(|_| frame.runs.clone()),
             scheduled: false,
         }
     }
@@ -173,9 +177,8 @@ impl Shell {
         let product = &mut self.store;
         self.field.restore(std::mem::take(&mut product.link.drafts));
         self.pages
-            .borrow()
-            .bind_cards(product.state.canvas.bindings.clone());
-        self.pages.borrow_mut().bind_positions(product);
+            .borrow_mut()
+            .bind(&product.link, cx.weak_entity());
         let mut changes = product.link.changes();
         changes.mark_changed();
         self.updates = Some(cx.spawn_in(window, async move |this, cx| {
@@ -312,9 +315,50 @@ impl Shell {
         } else {
             self.store.show_placing();
         }
+        if apply(&self.models.pages, &frame.pages, cx) {
+            self.pages.borrow_mut().drawn = frame.pages.clone();
+            let mut board = self.board.borrow_mut();
+            board.loading.clear();
+            board.crashed.clear();
+            for (&id, page) in &frame.pages.cards {
+                if old
+                    .pages
+                    .cards
+                    .get(&id)
+                    .is_some_and(|before| before.url != page.url)
+                {
+                    board.media.forget(id, cx);
+                    board.reveals.remove(&id);
+                }
+                if page.loading {
+                    board.loading.insert(id);
+                }
+                if page.gone {
+                    board.crashed.insert(id);
+                    board.reveals.remove(&id);
+                }
+            }
+            drop(board);
+            for (&id, page) in &frame.pages.cards {
+                if !page.loading
+                    && !page.gone
+                    && !page.failed
+                    && old
+                        .pages
+                        .cards
+                        .get(&id)
+                        .is_none_or(|p| p.loading || p.navigation != page.navigation)
+                {
+                    self.picture_soon(id, Duration::from_millis(600), cx);
+                }
+            }
+            self.canvas.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        }
         if canvas || rollback {
             self.canvas_changed(&old.canvas, window, cx);
         }
+        let runs = apply(&self.models.runs, &frame.runs, cx);
         if places
             || attention
             || old.canvas.scope != frame.canvas.scope
@@ -324,11 +368,14 @@ impl Shell {
             || !Arc::ptr_eq(&old.canvas.searches, &frame.canvas.searches)
         {
             self.project_work(window, cx);
+        } else if runs {
+            self.project_runs(window, cx);
         }
         if places || pending || attention {
             cx.notify()
         }
-        for (_, outcome, quiet, resume) in ready {
+        for (ticket, outcome, quiet, resume) in ready {
+            self.run_settled(ticket, &outcome, window, cx);
             let done = match outcome {
                 Outcome::Done(done) => Some(done),
                 Outcome::Refused(Refusal::Superseded) => continue,
@@ -362,30 +409,32 @@ impl Shell {
                     || !state.bindings.pages.contains(id)
                     || old.bindings.anonymous.contains(id) != state.bindings.anonymous.contains(id)
                 {
-                    self.pages.borrow_mut().close(*id);
-                    self.info.remove(id);
                     self.board.borrow_mut().media.forget(*id, cx);
                     self.reads.remove(id);
                 }
             }
-            self.pages.borrow().bind_cards(state.bindings.clone());
         }
-        if !Arc::ptr_eq(&old.positions, &state.positions) {
-            self.pages.borrow_mut().bind_positions(&self.store);
+        if !Arc::ptr_eq(&old.bindings, &state.bindings)
+            || !Arc::ptr_eq(&old.positions, &state.positions)
+        {
+            self.pages
+                .borrow_mut()
+                .bind(&self.store.link, cx.weak_entity());
         }
-        let reveal = (!switched && !state.bindings.anonymous.is_empty())
-            .then(|| {
-                state
-                    .cards
-                    .iter()
-                    .rev()
-                    .find(|c| {
-                        state.bindings.anonymous.contains(&c.id)
-                            && !old.bindings.anonymous.contains(&c.id)
-                    })
-                    .map(|c| c.id)
-            })
-            .flatten();
+        let reveal =
+            (!switched && self.place == Place::Canvas && !state.bindings.anonymous.is_empty())
+                .then(|| {
+                    state
+                        .cards
+                        .iter()
+                        .rev()
+                        .find(|c| {
+                            state.bindings.anonymous.contains(&c.id)
+                                && !old.bindings.anonymous.contains(&c.id)
+                        })
+                        .map(|c| c.id)
+                })
+                .flatten();
         if switched {
             self.disconnect_workspace(window, cx);
         }

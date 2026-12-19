@@ -131,6 +131,11 @@ impl Shell {
                     None => what.clone(),
                 },
             },
+            Now::NeedsPage(card) => RunLine::Asking {
+                what: "Open the page to continue".into(),
+                page: Some(*card),
+                decides: false,
+            },
             Now::Stopping => RunLine::Stopping { id },
             Now::Stopped(what) => RunLine::Stopped {
                 id,

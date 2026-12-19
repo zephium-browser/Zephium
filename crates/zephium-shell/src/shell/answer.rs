@@ -1,9 +1,7 @@
 //! The agent's answer, drawn on the canvas as a document of live parts, and a
 //! run at work: what it reads, what it does there, and how to steer it.
 //!
-//! The view mirrors the core's answer blocks. Calculated values carry their
-//! small formula, so moving a control recalculates at once; the host's own
-//! render replaces the view when it arrives.
+//! The product supplies evaluated values and the order of comparison rows.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -46,66 +44,11 @@ pub struct Source {
     pub live: bool,
 }
 
-/// One step of a calculation, read left to right on a stack.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Op {
-    Num(i64),
-    /// The value of the control block with this id.
-    Control(u16),
-    /// A row's number for the field at this place.
-    Field(usize),
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Le,
-    Eq,
-    If,
-}
-
-pub type Calc = Vec<Op>;
-
-/// Runs a calculation; `None` when it does not add up.
-pub fn eval(calc: &[Op], controls: &HashMap<u16, i64>, fields: &[Option<i64>]) -> Option<i64> {
-    let mut stack: Vec<i64> = Vec::with_capacity(calc.len());
-    for op in calc {
-        let n = match op {
-            Op::Num(n) => *n,
-            Op::Control(id) => *controls.get(id)?,
-            Op::Field(i) => (*fields.get(*i)?)?,
-            Op::If => {
-                let no = stack.pop()?;
-                let yes = stack.pop()?;
-                if stack.pop()? != 0 {
-                    yes
-                } else {
-                    no
-                }
-            }
-            _ => {
-                let b = stack.pop()?;
-                let a = stack.pop()?;
-                match op {
-                    Op::Add => a.checked_add(b)?,
-                    Op::Sub => a.checked_sub(b)?,
-                    Op::Mul => a.checked_mul(b)?,
-                    Op::Div => a.checked_div(b)?,
-                    Op::Le => i64::from(a <= b),
-                    Op::Eq => i64::from(a == b),
-                    _ => return None,
-                }
-            }
-        };
-        stack.push(n);
-    }
-    (stack.len() == 1).then(|| stack[0])
-}
-
 #[derive(Clone)]
 pub enum Cell {
     Text(SharedString),
     Observed(SharedString, Cite),
-    Calc(Calc),
+
     /// A row heading.
     Label(SharedString),
 }
@@ -124,10 +67,8 @@ pub struct Candidate {
     pub source: Cite,
     /// The value of each field as the page wrote it.
     pub values: Vec<SharedString>,
-    /// The same values as numbers, where they are numbers.
-    pub numbers: Vec<Option<i64>>,
-    pub eligible: Calc,
-    pub score: Calc,
+    pub eligible: bool,
+    pub rank: usize,
 }
 
 /// A box of a diagram.
@@ -164,7 +105,7 @@ pub enum Part {
         title: SharedString,
         /// What the numbers are, as "USD left" or "MP".
         unit: SharedString,
-        points: Vec<(SharedString, Cite, Calc)>,
+        points: Vec<(SharedString, Cite, i64)>,
     },
     Diagram {
         title: SharedString,
@@ -231,20 +172,14 @@ impl AnswerView {
     }
 }
 
-/// The options of a comparison, best first: those within the limits by
-/// score, then those outside them. Same scores keep their order.
-pub fn ranked(options: &[Candidate], controls: &HashMap<u16, i64>) -> Vec<(usize, bool)> {
-    let mut rows: Vec<(usize, bool, i64)> = options
+fn ranked(options: &[Candidate]) -> Vec<(usize, bool)> {
+    let mut order: Vec<_> = options
         .iter()
         .enumerate()
-        .map(|(i, o)| {
-            let fits = eval(&o.eligible, controls, &o.numbers).is_some_and(|n| n != 0);
-            let score = eval(&o.score, controls, &o.numbers).unwrap_or(i64::MIN);
-            (i, fits, score)
-        })
+        .map(|(i, o)| (i, o.eligible))
         .collect();
-    rows.sort_by_key(|&(_, fits, score)| std::cmp::Reverse((fits, score)));
-    rows.into_iter().map(|(i, fits, _)| (i, fits)).collect()
+    order.sort_by_key(|(i, _)| options[*i].rank);
+    order
 }
 
 /// A whole number the way the unit wants it: "$2,400 left", "33 MP".
@@ -319,14 +254,7 @@ pub(super) struct Findings {
     pub more: usize,
 }
 
-/// What became of a search result.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Fate {
-    Found,
-    Reading,
-    Read,
-    Failed,
-}
+pub use zephium_host::cards::runs::Fate;
 
 pub(super) struct Hit {
     pub url: String,
@@ -461,15 +389,15 @@ impl AnswerLayer {
         if self.look.reduce_motion {
             return;
         }
-        let (oc, nc) = (old.controls(), new.controls());
+
         for b in &new.blocks {
             let Some(before) = old.blocks.iter().find(|o| o.id == b.id) else {
                 continue;
             };
             match (&before.part, &b.part) {
                 (Part::Comparison { options: a, .. }, Part::Comparison { options, .. }) => {
-                    let was = row_tops(&ranked(a, &oc));
-                    let is = row_tops(&ranked(options, &nc));
+                    let was = row_tops(&ranked(a));
+                    let is = row_tops(&ranked(options));
                     for (i, y) in is {
                         if let Some(&(_, from)) = was.iter().find(|(j, _)| *j == i)
                             && (from - y).abs() > 0.5
@@ -480,10 +408,7 @@ impl AnswerLayer {
                     }
                 }
                 (Part::Chart { points: a, .. }, Part::Chart { .. }) => {
-                    let was: Vec<f32> = a
-                        .iter()
-                        .map(|(_, _, c)| eval(c, &oc, &[]).unwrap_or(0) as f32)
-                        .collect();
+                    let was: Vec<f32> = a.iter().map(|(_, _, c)| *c as f32).collect();
                     let was = self.bars_now(b.id).unwrap_or(was);
                     self.bars.insert(b.id, (was, now));
                 }
@@ -1469,7 +1394,7 @@ impl AnswerLayer {
 
     fn chart(
         &self,
-        (unit, points): (&SharedString, &[(SharedString, Cite, Calc)]),
+        (unit, points): (&SharedString, &[(SharedString, Cite, i64)]),
         (values, shown): (&[f32], &[f32]),
         doc: &AnswerView,
         ink: &Ink,
@@ -1619,6 +1544,7 @@ pub enum Now {
     Starting,
     /// Working: what it does right now, in words.
     Working(SharedString),
+    NeedsPage(CardId),
     /// Asked to stop; the host has not said it has.
     Stopping,
     /// Stopped by the person: what it finished and kept. It can go on from
@@ -1695,7 +1621,7 @@ impl Shell {
             (Some(mut r), Some(mut v)) if r.view.id == v.id => {
                 // A run asked to stop says so until the host says it has.
                 if matches!(r.view.now, Now::Stopping)
-                    && matches!(v.now, Now::Starting | Now::Working(_))
+                    && matches!(v.now, Now::Starting | Now::Working(_) | Now::NeedsPage(_))
                 {
                     v.now = Now::Stopping;
                 }
@@ -1779,7 +1705,7 @@ impl Shell {
         {
             match r.view.now {
                 Now::Stopping => return,
-                Now::Starting | Now::Working(_) => r.view.now = Now::Stopping,
+                Now::Starting | Now::Working(_) | Now::NeedsPage(_) => r.view.now = Now::Stopping,
                 _ => {}
             }
         }
@@ -1799,31 +1725,24 @@ impl Shell {
 mod tests {
     use super::*;
 
-    fn option(name: &str, price: i64, mp: i64) -> Candidate {
-        Candidate {
-            name: name.to_string().into(),
-            source: 1,
-            values: vec![],
-            numbers: vec![Some(price), Some(mp)],
-            eligible: vec![Op::Field(0), Op::Control(2), Op::Le],
-            score: vec![Op::Field(1)],
-        }
-    }
-
     #[test]
     fn a_lower_budget_steps_an_option_back() {
-        let options = [option("A7C II", 2199, 33), option("A7 III", 1499, 24)];
-        let mut controls = HashMap::from([(2, 2400)]);
-        assert_eq!(ranked(&options, &controls), vec![(0, true), (1, true)]);
-        controls.insert(2, 1800);
-        assert_eq!(ranked(&options, &controls), vec![(1, true), (0, false)]);
+        let option = |rank, eligible| Candidate {
+            name: "".into(),
+            source: 1,
+            values: vec![],
+            rank,
+            eligible,
+        };
         assert_eq!(
-            eval(&[Op::Control(2), Op::Num(1499), Op::Sub], &controls, &[]),
-            Some(301)
+            ranked(&[option(0, true), option(1, true)]),
+            vec![(0, true), (1, true)]
         );
-        assert_eq!(eval(&[Op::Add], &controls, &[]), None);
+        assert_eq!(
+            ranked(&[option(1, false), option(0, true)]),
+            vec![(1, true), (0, false)]
+        );
     }
-
     #[test]
     fn amounts_read_as_money_or_units() {
         assert_eq!(amount(2400, "USD"), "$2,400");

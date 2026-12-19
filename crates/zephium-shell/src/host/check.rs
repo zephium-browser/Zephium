@@ -1,44 +1,57 @@
 use super::*;
+use crate::check::{Frame, PixelsReady};
 use anyhow::{ensure, Context, Result};
+use zephium_core::ports::engine::{Engine, TabPreviewTarget, TabPreviewTiming};
 use zephium_core::{ports::engine::NativeDispatch, product::PagePosition};
-use zephium_shell::check::{Frame, PixelsReady};
 
-impl zephium_shell::check::Capture for Host {
+impl crate::check::Capture for Surfaces {
     fn hold_active(&mut self) {
-        Host::hold_active(self)
+        if let Some(main) = &self.main {
+            main.borrow_mut().hold_active()
+        }
     }
 
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()> {
-        let p = self.pages.get(&id).context("missing card")?;
-        ensure!(self.presented(id) && p.url == url && !self.covered);
-        p.surface
-            .as_ref()
+        let main = self.main.as_ref().context("missing host")?.borrow();
+        let p = main.resident(id).context("missing card")?;
+        ensure!(self.presented(id) && p.url == url && !main.covered);
+        self.surfaces
+            .get(&id)
+            .map(|(_, s)| s)
             .context("missing surface")?
             .replay_click(100., y)
     }
 
-    fn product(&self) -> zephium_host::product::ProductService {
-        self.core.product()
+    fn product(&self) -> Result<zephium_host::product::ProductService> {
+        Ok(self
+            .main
+            .as_ref()
+            .context("missing host")?
+            .borrow()
+            .core
+            .product())
     }
 
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()> {
-        let p = self.pages.get(&id).context("missing card")?;
+        let main = self.main.as_ref().context("missing host")?.borrow();
+        let p = main.resident(id).context("missing card")?;
         let navigation = p.presented.context("missing navigation")?;
-        let zoomed = self.engine.zoom(
+        let zoomed = main.engine.zoom(
             p.item,
             zephium_core::zoom::scale(to.zoom_percent),
             zephium_core::ports::engine::ZoomRequestId(navigation.into_raw()),
         );
         ensure!(zoomed == NativeDispatch::Scheduled);
-        self.engine
+        main.engine
             .restore_map_scroll(p.item, p.url.clone(), navigation, to.scroll);
         Ok(())
     }
 
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>> {
-        let p = self.pages.get(&id).context("missing card")?;
+        let main = self.main.as_ref().context("missing host")?.borrow();
+        let p = main.resident(id).context("missing card")?;
         let (send, receive) = tokio::sync::oneshot::channel();
-        self.engine.read_position(
+        main.engine.read_position(
             TabPreviewTarget {
                 scroll_y: 0,
                 window: p.stage,
@@ -55,21 +68,23 @@ impl zephium_shell::check::Capture for Host {
     }
 
     fn end_page(&self, id: CardId) -> Result<()> {
-        let p = self.pages.get(&id).context("missing card")?;
-        ensure!(self.engine.end_unresponsive_page(p.item) == NativeDispatch::Scheduled);
+        let main = self.main.as_ref().context("missing host")?.borrow();
+        let p = main.resident(id).context("missing card")?;
+        ensure!(main.engine.end_unresponsive_page(p.item) == NativeDispatch::Scheduled);
         Ok(())
     }
 
     fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>> {
         let mut captures = vec![];
-        for (&id, p) in self.pages.iter().filter(|(_, p)| p.shown) {
+        let main = self.main.as_ref().context("missing host")?.borrow();
+        for (id, p) in main.shown_pages() {
             if except == Some(id) {
                 continue;
             }
-            ensure!(self.presented(id) && !self.covered);
+            ensure!(self.presented(id) && !main.covered);
             let nav = p.presented.context("missing navigation")?;
             let (send, receive) = tokio::sync::oneshot::channel();
-            self.engine.capture_tab_preview(
+            main.engine.capture_tab_preview(
                 TabPreviewTarget {
                     scroll_y: 0,
                     window: p.stage,
@@ -92,11 +107,12 @@ impl zephium_shell::check::Capture for Host {
     }
 
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()> {
-        ensure!(self.pages.values().filter(|p| p.shown).count() == frames.len());
+        let main = self.main.as_ref().context("missing host")?.borrow();
+        ensure!(main.shown_pages().count() == frames.len());
         for frame in &frames {
             ensure!(
                 self.presented(frame.id)
-                    && self.pages[&frame.id].presented == Some(frame.navigation)
+                    && main.resident(frame.id).and_then(|p| p.presented) == Some(frame.navigation)
             );
         }
         self.frozen = Some(frames);

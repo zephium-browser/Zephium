@@ -47,7 +47,7 @@ pub trait Capture {
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
-    fn product(&self) -> zephium_host::product::ProductService;
+    fn product(&self) -> Result<zephium_host::product::ProductService>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
     /// Ends the page as choosing to end an unresponsive one does.
@@ -520,7 +520,10 @@ impl<H: Capture> Check<'_, H> {
             .context("missing card")?;
         let ready = |s: &Shell| {
             s.pages.borrow().presented(page)
-                && s.info
+                && s.store
+                    .state
+                    .pages
+                    .cards
                     .get(&page)
                     .is_some_and(|i| i.url == url && !i.failed && !i.loading)
                 && s.card(page).is_some_and(|c| c.title == "Field notes")
@@ -557,7 +560,10 @@ impl<H: Capture> Check<'_, H> {
                     c.origin == Origin::Card(page)
                         && c.title == title
                         && s.card(page).is_some_and(|p| p.group == c.group)
-                        && s.info
+                        && s.store
+                            .state
+                            .pages
+                            .cards
                             .get(&c.id)
                             .is_some_and(|i| i.url == child_url && !i.failed && !i.loading)
                 })
@@ -786,7 +792,7 @@ pub async fn run<H: Capture>(
     }
     check.workspaces(today).await?;
     let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
-    ensure!(zephium_engine::workflow::check_fixture(profile, port));
+    ensure!(zephium_page_surface::check_fixture(profile, port));
     let search = std::env::var("ZEPHIUM_SEARCH_ORIGIN")?;
     ensure!(
         search == check.url.trim_end_matches('/')

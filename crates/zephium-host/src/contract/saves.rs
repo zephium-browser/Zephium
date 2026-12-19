@@ -20,6 +20,7 @@ struct State {
     revision: Revision,
     edits: VecDeque<Command>,
     writing: Option<Pending>,
+    running: Vec<Pending>,
     rejected: Vec<(Scope, Pending, Ask)>,
     failures: u32,
     refused: bool,
@@ -27,6 +28,8 @@ struct State {
 }
 #[derive(Clone)]
 pub(super) struct Queue {
+    pub runs: watch::Sender<Arc<RunsView>>,
+    pub pages: watch::Sender<Arc<PagesView>>,
     state: Arc<Mutex<State>>,
     wake: Arc<Notify>,
     pub changed: watch::Sender<u64>,
@@ -129,6 +132,8 @@ impl Queue {
                 revision,
                 ..Default::default()
             })),
+            runs: watch::channel(Arc::default()).0,
+            pages: watch::channel(Arc::default()).0,
             wake: Default::default(),
             changed: watch::channel(0).0,
             pending: watch::channel(Arc::new(PendingView {
@@ -149,9 +154,34 @@ impl Queue {
     pub fn revision(&self) -> Revision {
         self.lock().revision
     }
+    pub(super) fn publish_pages(
+        &self,
+        canvas: &Feed<CanvasView>,
+        scope: Scope,
+        cards: std::collections::HashMap<CardId, Arc<PageState>>,
+    ) {
+        let _guard = self.lock();
+        if canvas.borrow().scope != scope {
+            return;
+        }
+        if self.pages.send_if_modified(|old| {
+            if old.cards == cards {
+                return false;
+            }
+            *old = Arc::new(PagesView {
+                revision: old.revision.wrapping_add(1),
+                cards,
+            });
+            true
+        }) {
+            self.signal();
+        }
+    }
     pub fn frame(&self, feeds: &Feeds) -> Arc<Frame> {
         let q = self.lock();
         Arc::new(Frame {
+            runs: feeds.runs.borrow().clone(),
+            pages: feeds.pages.borrow().clone(),
             revision: q.revision,
             places: feeds.places.borrow().clone(),
             canvas: feeds.canvas.borrow().clone(),
@@ -179,6 +209,7 @@ impl Queue {
         let entries = q
             .writing
             .iter()
+            .chain(q.running.iter())
             .chain(q.edits.iter().map(|e| &e.pending))
             .chain(q.rejected.iter().map(|e| &e.1))
             .cloned()
@@ -315,6 +346,18 @@ impl Queue {
         self.update(&q);
         None
     }
+    pub fn start_run(&self) {
+        let mut q = self.lock();
+        if let Some(p) = q.writing.take() {
+            q.running.push(p);
+        }
+    }
+    pub fn finish_run(&self, cmd: Command, outcome: Outcome) {
+        let mut q = self.lock();
+        q.running.retain(|p| p.ticket != cmd.pending.ticket);
+        let _ = cmd.reply.send(outcome);
+        self.update(&q);
+    }
     pub fn complete(&self, cmd: Command, outcome: Outcome) {
         let mut q = self.lock();
         q.writing = None;
@@ -419,6 +462,36 @@ impl Queue {
     }
     pub fn clean(&self) -> bool {
         let q = self.lock();
-        !q.refused && q.rejected.is_empty() && q.edits.is_empty() && q.writing.is_none()
+        !q.refused
+            && q.running.is_empty()
+            && q.rejected.is_empty()
+            && q.edits.is_empty()
+            && q.writing.is_none()
+    }
+}
+
+impl Queue {
+    pub fn project_runs(&self, scope: Scope, runs: &RunsView) {
+        let entries = runs.scoped(scope);
+        if self.runs.send_if_modified(|old| {
+            let same = match (&old.workflow, &entries.workflow) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            if same
+                && old.entries.len() == entries.entries.len()
+                && old
+                    .entries
+                    .iter()
+                    .all(|(id, r)| entries.entries.get(id).is_some_and(|n| Arc::ptr_eq(r, n)))
+            {
+                return false;
+            }
+            *old = Arc::new(entries);
+            true
+        }) {
+            self.signal();
+        }
     }
 }

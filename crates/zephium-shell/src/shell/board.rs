@@ -19,7 +19,7 @@ use zephium_ui::look::{Elevation, Look};
 use super::paint;
 use crate::media::Media;
 use crate::motion::Fade;
-use crate::pages::{Live, Pages};
+use crate::pages::{Live, Surfaces};
 
 /// Corner radius of a card at unit zoom.
 pub const RADIUS: f32 = 12.;
@@ -115,14 +115,14 @@ impl Render for Blank {
 
 pub struct Painter {
     pub board: Rc<RefCell<Board>>,
-    pub pages: Rc<RefCell<dyn Pages>>,
+    pub pages: Rc<RefCell<Surfaces>>,
     live: RefCell<HashMap<CardId, Vec<AnyElement>>>,
     entered: RefCell<Option<CardId>>,
     blank: Option<AnyView>,
 }
 
 impl Painter {
-    pub fn new(board: Rc<RefCell<Board>>, pages: Rc<RefCell<dyn Pages>>) -> Self {
+    pub fn new(board: Rc<RefCell<Board>>, pages: Rc<RefCell<Surfaces>>) -> Self {
         Self {
             board,
             pages,
@@ -209,7 +209,7 @@ impl Cards for Painter {
         live.clear();
         let mut board = self.board.borrow_mut();
         let mut pages = self.pages.borrow_mut();
-        pages.begin_place();
+
         let center = board.center;
         let distance = |p: &PagePlacement| {
             let c = p.bounds.center();
@@ -220,7 +220,7 @@ impl Cards for Painter {
             .filter(|p| Some(CardId::from(p.id)) != entered)
             .collect();
         chosen.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
-        chosen.truncate(pages.live_limit());
+        chosen.truncate(2);
         chosen.extend(
             placements
                 .iter()
@@ -228,19 +228,12 @@ impl Cards for Painter {
         );
 
         let mut shown = HashSet::new();
+        pages.begin_place(chosen.iter().map(|p| CardId::from(p.id)).collect(), window);
         for p in chosen {
             let id = CardId::from(p.id);
             let Some(face) = board.faces.get(&id).cloned() else {
                 continue;
             };
-            if !pages.exists(id) {
-                let Some(url) = face.url.clone() else {
-                    continue;
-                };
-                if !pages.open(id, &url) {
-                    continue;
-                }
-            }
             let open = Some(CardId::from(p.id)) == entered;
             let slot = bounds(p.bounds);
             let clip = bounds(p.clip);

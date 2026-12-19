@@ -74,7 +74,7 @@ pub struct CardPages {
     permissions: Arc<PagePermissionCatalog>,
     extensions: Arc<webext::WebExtensions>,
     store: Arc<SqliteStore>,
-    pub(super) ready: Arc<AtomicBool>,
+    pub(crate) ready: Arc<AtomicBool>,
     live: HashMap<CardId, Resident>,
     discarded: HashMap<CardId, ItemId>,
     serial: u64,
@@ -177,6 +177,9 @@ impl CardPages {
         if !self.active || !self.ready() {
             return None;
         }
+        self.profile_runs(search)
+    }
+    pub(crate) fn profile_runs(&self, search: Search) -> Option<runs::Runs> {
         runs::Runs::new(
             self.visible.clone(),
             self.product.clone(),
@@ -187,8 +190,13 @@ impl CardPages {
             self.store.clone(),
         )
     }
+    pub(crate) fn profile(&self) -> zephium_core::ids::ProfileId {
+        self.partition.profile()
+    }
     pub fn anonymous(&self, card: CardId) -> bool {
-        self.visible.anonymous(card)
+        self.live
+            .get(&card)
+            .map_or_else(|| self.visible.anonymous(card), |p| p.anonymous)
     }
     pub fn product(&self) -> ProductService {
         self.product.clone()
@@ -352,7 +360,13 @@ impl CardPages {
         self.engine.set_dormant(
             self.live
                 .values()
-                .filter(|p| !p.visible && !p.audible && !p.capturing && p.prompt.is_none())
+                .filter(|p| {
+                    !p.visible
+                        && !p.audible
+                        && !p.capturing
+                        && p.prompt.is_none()
+                        && !self.visible.in_use(p.item)
+                })
                 .map(|p| p.item)
                 .collect(),
             self.serial,
@@ -367,13 +381,20 @@ impl CardPages {
             }
         }
     }
+    pub(crate) fn discardable(&self, card: CardId) -> bool {
+        self.live.get(&card).is_some_and(|p| {
+            !p.visible
+                && !p.audible
+                && !p.capturing
+                && p.prompt.is_none()
+                && !self.visible.in_use(p.item)
+                && p.probe.is_none()
+                && p.picker.available_permits() > 0
+        })
+    }
     pub fn discard(&mut self, card: CardId) {
-        if let Some(p) = self.live.get_mut(&card)
-            && !p.visible
-            && !p.audible
-            && !p.capturing
-            && p.prompt.is_none()
-            && p.probe.is_none()
+        if self.discardable(card)
+            && let Some(p) = self.live.get_mut(&card)
         {
             self.serial += 1;
             let probe = DiscardProbeId(self.serial);
@@ -738,6 +759,8 @@ impl CardPages {
                         || p.audible
                         || p.capturing
                         || p.prompt.is_some()
+                        || p.picker.available_permits() == 0
+                        || self.visible.in_use(id)
                         || !self.engine.discard_view(id, *probe))
                 {
                     p.probe = None

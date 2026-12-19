@@ -375,7 +375,14 @@ impl Shell {
         let p = look.palette;
         let card = self.card(id)?.clone();
         let page = matches!(card.kind, CardKind::Page(_));
-        let info = self.info.get(&id).cloned().unwrap_or_default();
+        let info = self
+            .store
+            .state
+            .pages
+            .cards
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
         let hidden = self.sidebar.target() < 0.5;
         let lead = if hidden && self.chrome == Chrome::Mac {
             78.
