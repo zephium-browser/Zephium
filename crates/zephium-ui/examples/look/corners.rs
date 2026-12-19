@@ -39,6 +39,8 @@ enum Key {
         turn: Turn,
         width: u32,
         edge: [u32; 4],
+        /// The light left where it meets its two sides.
+        ends: [u32; 2],
     },
     Fill {
         turn: Turn,
@@ -90,12 +92,14 @@ fn inside(radius: f32, away: f32) -> f32 {
 }
 
 /// The lit edge around a quarter turn, `width` device pixels wide, just
-/// inside the material.
-pub fn edge(turn: Turn, width: f32, edge: &Edge) -> Arc<RenderImage> {
+/// inside the material. `ends` is the light left at its level end and at its
+/// upright one.
+pub fn edge(turn: Turn, width: f32, edge: &Edge, ends: (f32, f32)) -> Arc<RenderImage> {
     let key = Key::Edge {
         turn,
         width: width.to_bits(),
         edge: edge.key(),
+        ends: [ends.0.to_bits(), ends.1.to_bits()],
     };
     kept(key, || {
         let (r, w) = (f32::from(turn.radius), width);
@@ -105,7 +109,11 @@ pub fn edge(turn: Turn, width: f32, edge: &Edge) -> Arc<RenderImage> {
             (r, r - w, 1.)
         };
         draw(turn, outer.ceil() as u32, |(x, y), away| {
-            let mut c = Rgba::from(edge.towards(x * sign, y * sign));
+            // From the level side, where the way is straight up or down, round
+            // to the upright one.
+            let round = y.abs().atan2(x.abs()) / std::f32::consts::FRAC_PI_2;
+            let left = ends.1 + (ends.0 - ends.1) * round;
+            let mut c = Rgba::from(edge.towards((x * sign, y * sign), left));
             c.a *= inside(outer, away) - inside(inner, away);
             c
         })

@@ -175,45 +175,49 @@ impl RenderOnce for Switch {
                     .w(size::switch_w())
                     .h(size::switch_h())
                     .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, cx| {
-                                // Pushed, the slab stretches into its way.
-                                let squeeze = if pointer == Pointer::Down {
-                                    inset
-                                } else {
-                                    px(0.)
-                                };
-                                let left = if on { inset + run - squeeze } else { inset };
-                                let at = slide(&slab, left, width + squeeze, window, cx);
-                                let part = f32::from(at.left() - inset) / f32::from(run);
-                                let part = part.clamp(0., 1.);
-                                window
-                                    .paint_quad(fill(bounds, look.fill.groove).corner_radii(round));
-                                // The ink runs to the far side of the slab and
-                                // shares its corners.
-                                let ink = (part * motion::ink_comes()).min(1.);
-                                let filled = Bounds::new(
-                                    bounds.origin,
-                                    area(at.left() + at.width() + inset, bounds.size.height),
-                                );
-                                window.paint_quad(
-                                    fill(filled, look.ink.primary.opacity(ink)).corner_radii(round),
-                                );
-                                let piece = Bounds::new(
-                                    bounds.origin + point(at.left(), inset),
-                                    area(at.width(), bounds.size.height - inset * 2.),
-                                );
-                                let tone = mix(look.fill.slab_off, look.fill.slab_on, part);
-                                let end = piece.size.height / 2.;
-                                let ends = gpui::Corners::all(end);
-                                paint_shadow(bounds, piece, ends, &look, window);
-                                window.paint_quad(fill(piece, tone).corner_radii(end));
-                                let index = mix(look.ink.index_off, look.ink.index_on, part);
-                                paint_index(piece, index, window);
-                            },
-                        )
-                        .size_full(),
+                        div().size_full().rounded(round).overflow_hidden().child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, cx| {
+                                    // Pushed, the slab stretches into its way.
+                                    let squeeze = if pointer == Pointer::Down {
+                                        inset
+                                    } else {
+                                        px(0.)
+                                    };
+                                    let left = if on { inset + run - squeeze } else { inset };
+                                    let at = slide(&slab, left, width + squeeze, window, cx);
+                                    let part = f32::from(at.left() - inset) / f32::from(run);
+                                    let part = part.clamp(0., 1.);
+                                    window.paint_quad(
+                                        fill(bounds, look.fill.groove).corner_radii(round),
+                                    );
+                                    // The ink runs to the far side of the slab and
+                                    // shares its corners.
+                                    let ink = (part * motion::ink_comes()).min(1.);
+                                    let filled = Bounds::new(
+                                        bounds.origin,
+                                        area(at.left() + at.width() + inset, bounds.size.height),
+                                    );
+                                    window.paint_quad(
+                                        fill(filled, look.ink.primary.opacity(ink))
+                                            .corner_radii(round),
+                                    );
+                                    let piece = Bounds::new(
+                                        bounds.origin + point(at.left(), inset),
+                                        area(at.width(), bounds.size.height - inset * 2.),
+                                    );
+                                    let tone = mix(look.fill.slab_off, look.fill.slab_on, part);
+                                    let end = piece.size.height / 2.;
+                                    let ends = gpui::Corners::all(end);
+                                    paint_shadow(bounds, piece, ends, &look, window);
+                                    window.paint_quad(fill(piece, tone).corner_radii(end));
+                                    let index = mix(look.ink.index_off, look.ink.index_on, part);
+                                    paint_index(piece, index, window);
+                                },
+                            )
+                            .size_full(),
+                        ),
                     )
                     .when(touch.shows_focus(window), |el| {
                         el.child(focus_ring(round, &look))

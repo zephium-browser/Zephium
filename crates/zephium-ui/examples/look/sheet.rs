@@ -174,11 +174,10 @@ impl Sheet {
         let mut out = vec![heads(&STATES, NARROW, cx)];
         for (name, kind, words, sign) in [
             ("Main", ButtonKind::Main, "Ask", None),
-            ("Quiet", ButtonKind::Quiet, "Review", None),
-            ("Lit", ButtonKind::Lit, "Review", None),
+            ("Usual", ButtonKind::Usual, "Review", None),
             (
                 "With an icon",
-                ButtonKind::Quiet,
+                ButtonKind::Usual,
                 "Share",
                 Some(Sign::Share),
             ),
@@ -217,7 +216,7 @@ impl Sheet {
             out.push(line(name, NARROW, H, cells, cx));
         }
         for (name, kind, sign) in [
-            ("Icon", ButtonKind::Quiet, Sign::Add),
+            ("Icon", ButtonKind::Usual, Sign::Add),
             ("Icon, bare", ButtonKind::Bare, Sign::Speak),
         ] {
             let make = |state: &'static str| {

@@ -25,12 +25,12 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 /// Opens the window and stays until it is closed. It follows `file`, or the
 /// one look file where none is named.
-pub fn run(file: Option<PathBuf>) -> anyhow::Result<()> {
+pub fn run(file: Option<PathBuf>, measure: bool) -> anyhow::Result<()> {
     let apps = studio::kept_sites()?;
     let file: Arc<Path> = file.unwrap_or_else(|| LOOK.into()).into();
     let app = gpui_platform::application().with_assets(crate::glyph::Assets);
     app.run(move |cx: &mut App| {
-        if let Err(error) = open(apps, file, cx) {
+        if let Err(error) = open(apps, file, measure, cx) {
             eprintln!("The window could not open: {error}");
             cx.quit();
         }
@@ -38,7 +38,12 @@ pub fn run(file: Option<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn open(apps: Vec<crate::controls::AppIcon>, file: Arc<Path>, cx: &mut App) -> anyhow::Result<()> {
+fn open(
+    apps: Vec<crate::controls::AppIcon>,
+    file: Arc<Path>,
+    measure: bool,
+    cx: &mut App,
+) -> anyhow::Result<()> {
     gpui_component::init(cx);
     let reduce_motion = cx.reduce_motion();
     studio::wear(
@@ -73,6 +78,15 @@ fn open(apps: Vec<crate::controls::AppIcon>, file: Arc<Path>, cx: &mut App) -> a
     .detach();
     cx.open_window(options, move |window, cx| {
         window.set_window_title("Look");
+        if measure {
+            window
+                .spawn(cx, async move |cx| {
+                    if let Err(error) = crate::feel::live(cx).await {
+                        eprintln!("{error}");
+                    }
+                })
+                .detach();
+        }
         cx.new(|cx| Workspace::live(pictures, window, cx))
     })
     .detach();

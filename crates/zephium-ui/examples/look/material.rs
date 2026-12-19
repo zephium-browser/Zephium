@@ -1,18 +1,20 @@
 //! The material: one sheet, one light. A shape is seen by its edge, and the
 //! edge is lit by the way it faces.
 //!
-//! Few things are lit. Quiet is the usual case: what sits in a row, a bar or a
-//! card is one flat tone without an edge. Lit is what floats over the rest (a
-//! card, a menu, the field, a button on the canvas) and the piece you slide
-//! along a track. Ink is for the one main action in a place.
+//! Lit is the usual case: buttons, chips, app tiles, fields, cards, menus and
+//! the piece that slides in a track. Quiet, one flat tone without an edge, is
+//! for what is chosen or pointed at in a list. Ink is for the one main action
+//! in a place.
 //!
-//! Along a straight side the light is constant, so a side is one thin fill.
-//! Around a corner it follows `normal · light`; a corner is worked out once
-//! for its radius and light, pixel by pixel, and kept as a small picture. An
-//! edge is then four fills and four pictures, whatever its size.
+//! The light falls on one corner, so it fades two ways: around a corner with
+//! `normal · light`, and along a side as that side leaves the corner that
+//! catches it. A side is one thin fill; a corner is worked out once for its
+//! radius and light, pixel by pixel, and kept as a small picture. An edge is
+//! then four fills and four pictures, whatever its size.
 
 use gpui::{
-    canvas, point, px, App, Bounds, Div, Hsla, IntoElement, ParentElement, Pixels, Styled, Window,
+    canvas, linear_color_stop, linear_gradient, point, px, App, Background, Bounds, Div, Hsla,
+    IntoElement, ParentElement, Pixels, Styled, Window,
 };
 
 use crate::corners::{self, Turn};
@@ -42,6 +44,8 @@ pub struct Edge {
     base: Hsla,
     width: Pixels,
     light: f32,
+    /// What is left of the light at the end of a very long side.
+    fall: f32,
 }
 
 impl Look {
@@ -75,6 +79,7 @@ impl Look {
             base: self.edge.base_ink.opacity(strength.base),
             width: line::edge(),
             light: glint::REST,
+            fall: glint::fall(),
         }
     }
 }
@@ -100,6 +105,7 @@ impl Edge {
             base: color,
             width,
             light: glint::REST,
+            fall: 1.,
         }
     }
 
@@ -111,6 +117,7 @@ impl Edge {
             base: color.opacity(rest),
             width,
             light: angle,
+            fall: 1.,
         }
     }
 
@@ -143,13 +150,30 @@ impl Edge {
         self
     }
 
-    /// The colour where the edge faces `(x, y)`, a direction of length one.
-    pub fn towards(&self, x: f32, y: f32) -> Hsla {
+    /// The colour where the edge faces `(x, y)`, a direction of length one,
+    /// with `part` of the light left there.
+    pub fn towards(&self, (x, y): Way, part: f32) -> Hsla {
         let facing = x * self.light.cos() + y * self.light.sin();
         let lit = if facing > 0. { self.near } else { self.far };
-        over(lit.opacity(facing.abs()), self.base)
+        over(lit.opacity(facing.abs() * part), self.base)
+    }
+
+    /// How much of the light is left where a side of `length` meets the corner
+    /// that points to `(x, y)`. All of it at the corner the light falls on, and
+    /// less the further a side has run from there.
+    fn left_at(&self, (x, y): Way, length: Pixels) -> f32 {
+        let facing = x * self.light.cos() + y * self.light.sin();
+        let facing = facing.abs() / x.hypot(y).max(f32::EPSILON);
+        let run = length / (length + glint::fall_by());
+        let far = 1. - (1. - self.fall) * run;
+        let left = far + (1. - far) * facing;
+        // In steps no eye sees, so that few corners have to be kept.
+        (left * LEFT_STEPS).round() / LEFT_STEPS
     }
 }
+
+/// How finely the light left at a corner is told apart.
+const LEFT_STEPS: f32 = 48.;
 
 /// `top` laid over `under`, as one colour.
 fn over(top: Hsla, under: Hsla) -> Hsla {
@@ -172,7 +196,7 @@ fn over(top: Hsla, under: Hsla) -> Hsla {
 }
 
 /// A direction in device pixels.
-type Way = (f32, f32);
+pub type Way = (f32, f32);
 
 const RIGHT: Way = (1., 0.);
 const DOWN: Way = (0., 1.);
@@ -321,7 +345,12 @@ impl Outline {
             return;
         }
         let w = grid.thin(edge.width);
-        let edge = edge.steady();
+        let mut edge = edge.steady();
+        if let Self::Cut(_) = self {
+            // It winds in and out, so no corner of it is the lit one.
+            edge.fall = 1.;
+        }
+        let straight = self.straight(grid);
         // The parts never overlap, so they share one place in the drawing
         // order; finding one for each would cost more than drawing them.
         window.paint_layer(self.bounds().dilate(edge.width), |window| {
@@ -333,27 +362,57 @@ impl Outline {
                     y1,
                     out,
                 } => {
-                    let color = edge.towards(out.0, out.1);
-                    if color.a > 0. && (x1 > x0 || y1 > y0) {
-                        let mut strip = |from: f32, to: f32, color: Hsla| {
+                    // The corners it runs between.
+                    let along = if out.0 == 0. { (1., 0.) } else { (0., 1.) };
+                    let length = px((x1 - x0).max(y1 - y0) / grid.0);
+                    let first = edge.left_at((out.0 - along.0, out.1 - along.1), length);
+                    let last = edge.left_at((out.0 + along.0, out.1 + along.1), length);
+                    let (first, last) = (edge.towards(out, first), edge.towards(out, last));
+                    if first.a.max(last.a) > 0. && (x1 > x0 || y1 > y0) {
+                        let turn = if out.0 == 0. { 90. } else { 180. };
+                        let fade = |part: f32| {
+                            linear_gradient(
+                                turn,
+                                linear_color_stop(first.opacity(part), 0.),
+                                linear_color_stop(last.opacity(part), 1.),
+                            )
+                        };
+                        let mut strip = |from: f32, to: f32, color: Background| {
                             let (a, b) = (from * out.0, from * out.1);
                             let (c, d) = (to * out.0, to * out.1);
                             let strip = grid.bounds(x0 - a, y0 - b, x1 - c, y1 - d);
                             window.paint_quad(gpui::fill(strip, color));
                         };
                         let (full, rest) = (w.floor(), w.fract());
-                        strip(0., full, color);
+                        strip(0., full, fade(1.));
                         if rest > 0. {
-                            strip(full, full + 1., color.opacity(rest));
+                            strip(full, full + 1., fade(rest));
                         }
                     }
                 }
                 Piece::Turn { x, y, turn } => {
-                    let picture = corners::edge(turn, w, &edge);
+                    let ends = (
+                        edge.left_at(turn.way(), straight.0),
+                        edge.left_at(turn.way(), straight.1),
+                    );
+                    let picture = corners::edge(turn, w, &edge, ends);
                     place(picture, x, y, turn, grid, window);
                 }
             })
         });
+    }
+
+    /// How long its straight sides are, across and down.
+    fn straight(&self, grid: Grid) -> (Pixels, Pixels) {
+        match self {
+            Self::Rounded(bounds, radius) => {
+                let (w, h) = (bounds.size.width, bounds.size.height);
+                let round = (*radius).min(w.min(h) / 2.) * 2.;
+                let side = |v: Pixels| px(grid.to((v - round).max(px(0.))) / grid.0);
+                (side(w), side(h))
+            }
+            Self::Cut(_) => (px(0.), px(0.)),
+        }
     }
 
     fn bounds(&self) -> Bounds<Pixels> {

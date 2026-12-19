@@ -49,7 +49,7 @@ pub enum Ground {
 impl Ground {
     /// Lies on its list and is not only a tone.
     fn raised(self, look: &Look) -> bool {
-        self == Self::Sidebar && look.sidebar_pieces == Pieces::Raised
+        self == Self::Sidebar && look.chosen_row == Pieces::Raised
     }
     fn tone(self, look: &Look) -> Hsla {
         match self {

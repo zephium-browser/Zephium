@@ -11,16 +11,14 @@ use super::menu::Tooltip;
 use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
-use crate::tokens::{opacity, size, space, text, ActiveLook, Depth, Look, Step};
+use crate::tokens::{opacity, size, space, text, ActiveLook, Buttons, Depth, Look, Step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
     /// The one main action in a place, in ink.
     Main,
-    /// A lit edge, for a button that floats over the canvas.
-    Lit,
-    /// The usual button: one quiet tone on whatever holds it.
-    Quiet,
+    /// A lit piece on whatever holds it.
+    Usual,
     /// Words or an icon until the pointer comes.
     Bare,
     /// Can't be undone.
@@ -95,10 +93,50 @@ pub(super) struct Paint {
     pub depth: Depth,
 }
 
+/// What a button's words lie on.
+pub(super) struct Ground {
+    pub tone: Hsla,
+    pub edge: Option<Edge>,
+    pub depth: Depth,
+}
+
+/// The usual ground of everything that is pressed: a raised piece with a lit
+/// edge, which sinks under the finger.
+pub(super) fn ground(pointer: Pointer, on: bool, look: &Look) -> Ground {
+    let fill = &look.fill;
+    if look.buttons == Buttons::Quiet {
+        return Ground {
+            tone: match pointer {
+                Pointer::Away if on => fill.quiet_on,
+                Pointer::Away => fill.quiet,
+                Pointer::Over => fill.quiet_hover,
+                Pointer::Down => fill.quiet_pressed,
+            },
+            edge: None,
+            depth: Depth::Level,
+        };
+    }
+    let raised = look.edge(Relief::Raised, Reach::Control);
+    let lit = raised.gain(look.edge.hover_gain);
+    let (tone, edge, depth) = match pointer {
+        Pointer::Away if on => (fill.on, lit, Depth::Level),
+        Pointer::Away => (fill.rest, raised, Depth::Control),
+        Pointer::Over => (fill.hover, lit, Depth::Control),
+        Pointer::Down => (
+            fill.pressed,
+            look.edge(Relief::Sunken, Reach::Control),
+            Depth::Level,
+        ),
+    };
+    Ground {
+        tone,
+        edge: Some(edge),
+        depth,
+    }
+}
+
 pub(super) fn paint(kind: ButtonKind, pointer: Pointer, on: bool, look: &Look) -> Paint {
     let (fill, ink) = (&look.fill, &look.ink);
-    let raised = look.edge(Relief::Raised, Reach::Control);
-    let sunken = look.edge(Relief::Sunken, Reach::Control);
     match kind {
         ButtonKind::Main => {
             let m = &look.main;
@@ -125,55 +163,28 @@ pub(super) fn paint(kind: ButtonKind, pointer: Pointer, on: bool, look: &Look) -
                 },
             }
         }
-        ButtonKind::Lit => {
-            let (tone, edge, depth) = match pointer {
-                Pointer::Away if on => {
-                    (fill.quiet, raised.gain(look.edge.hover_gain), Depth::Level)
-                }
-                Pointer::Away => (fill.rest, raised, Depth::Control),
-                Pointer::Over => (
-                    fill.hover,
-                    raised.gain(look.edge.hover_gain),
-                    Depth::Control,
-                ),
-                Pointer::Down => (fill.pressed, sunken, Depth::Level),
-            };
-            Paint {
-                fill: tone.into(),
-                edge: Some(edge),
-                words: ink.primary,
-                sign: if pointer == Pointer::Away {
-                    ink.secondary
-                } else {
-                    ink.primary
-                },
-                depth: if look.is_dark() { Depth::Level } else { depth },
-            }
-        }
-        ButtonKind::Quiet | ButtonKind::Danger => {
+        ButtonKind::Usual | ButtonKind::Danger => {
             let danger = kind == ButtonKind::Danger;
             let words = if danger {
                 look.status.bad.text
             } else {
                 ink.primary
             };
+            let ground = ground(pointer, on, look);
+            let tone = match pointer {
+                Pointer::Over if danger => ground.tone.blend(look.status.bad.wash),
+                _ => ground.tone,
+            };
             Paint {
-                fill: match pointer {
-                    Pointer::Over if danger => look.status.bad.wash,
-                    Pointer::Away if on => fill.quiet_on,
-                    Pointer::Away => fill.quiet,
-                    Pointer::Over => fill.quiet_hover,
-                    Pointer::Down => fill.quiet_pressed,
-                }
-                .into(),
-                edge: None,
+                fill: tone.into(),
+                edge: ground.edge,
                 words,
                 sign: if danger || on || pointer != Pointer::Away {
                     words
                 } else {
                     ink.secondary
                 },
-                depth: Depth::Level,
+                depth: ground.depth,
             }
         }
         ButtonKind::Bare => Paint {
@@ -228,7 +239,7 @@ impl Button {
             name: name.into(),
             words: true,
             sign: None,
-            kind: ButtonKind::Quiet,
+            kind: ButtonKind::Usual,
             size: ButtonSize::Medium,
             keys: None,
             help_keys: None,
@@ -399,7 +410,7 @@ impl MenuButton {
             id: id.into(),
             value: value.into(),
             sign: None,
-            kind: ButtonKind::Quiet,
+            kind: ButtonKind::Usual,
             size: ButtonSize::Medium,
             open: false,
             held: Held::default(),
@@ -497,7 +508,7 @@ impl SplitButton {
         Self {
             id: id.into(),
             name: name.into(),
-            kind: ButtonKind::Quiet,
+            kind: ButtonKind::Usual,
             on_more: false,
             held: Held::default(),
             press: None,
@@ -554,7 +565,7 @@ impl RenderOnce for SplitButton {
                 if self.kind == ButtonKind::Main {
                     ButtonKind::Main
                 } else {
-                    ButtonKind::Quiet
+                    ButtonKind::Usual
                 },
                 pointer,
                 false,

@@ -8,6 +8,7 @@ use gpui::{
     TextAlign, TextRun, Toggled, Window,
 };
 
+use super::button::ground;
 use super::slide::{paint_slab, slide, Piece};
 use super::{held, Changed, Handler, Held, Pointer, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
@@ -38,9 +39,9 @@ impl Segment {
     /// The room before the sign, or before words that stand alone.
     fn pad(&self) -> Pixels {
         if self.sign.is_some() {
-            size::pad_m().0
+            size::segment_pad().0
         } else {
-            size::pad_m().1
+            size::segment_pad().1
         }
     }
 
@@ -89,8 +90,9 @@ impl Segment {
     }
 }
 
-/// A choice between a few options: one long quiet button, and the chosen
-/// option is a lit button that slides along it.
+/// A choice between a few options. The chosen one lies under a lit piece that
+/// slides along a quiet track and stands in from it by the same gap all
+/// round, so both ends share their centres.
 #[derive(IntoElement)]
 pub struct Segmented {
     id: ElementId,
@@ -141,6 +143,7 @@ impl RenderOnce for Segmented {
             Rc::new(self.segments.iter().map(|_| Cell::default()).collect());
         let chosen = self.chosen;
         let corner = size::control_m() / 2.;
+        let inset = size::track_inset();
         let seen = places.clone();
         let count = self.segments.len();
         let held_pointer = self.held.pointer;
@@ -165,27 +168,21 @@ impl RenderOnce for Segmented {
                 };
                 let left = place.left() - bounds.left();
                 let at = slide(&slab, left, place.size.width, window, cx);
-                // As high as its track: a button lying on a longer one.
                 let piece = Bounds::new(
-                    bounds.origin + gpui::point(at.left(), Pixels::ZERO),
-                    gpui::size(at.width(), bounds.size.height),
+                    bounds.origin + gpui::point(at.left(), inset),
+                    gpui::size(at.width(), bounds.size.height - inset * 2.),
                 );
                 let lit = near.get() || held_pointer.is_some_and(|p| p != Pointer::Away);
-                // At the track's round ends a shadow would fall beside it.
-                let straight = Bounds::from_corners(
-                    gpui::point(bounds.left() + corner, bounds.top()),
-                    gpui::point(bounds.right() - corner, bounds.bottom()),
-                );
                 paint_slab(
                     &Piece {
                         shade: if disabled {
                             // It would show through the faded piece.
                             Bounds::default()
                         } else {
-                            straight
+                            bounds
                         },
                         bounds: piece,
-                        corner,
+                        corner: corner - inset,
                         pointer: if lit { Pointer::Over } else { Pointer::Away },
                         lean: at.lean(),
                         index: None,
@@ -211,10 +208,16 @@ impl RenderOnce for Segmented {
                 }
             },
         )
-        .absolute()
-        .top_0()
-        .left_0()
         .size_full();
+        // The shadow of the piece ends where the track does.
+        let groove = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(corner)
+            .overflow_hidden()
+            .child(groove);
         let change = self.change.clone().filter(|_| !self.held.disabled);
         let id = self.id.clone();
         let parts = self.segments.into_iter().enumerate().map(|(i, segment)| {
@@ -254,7 +257,7 @@ impl RenderOnce for Segmented {
                 .gap(space::s6())
                 .h(size::control_m())
                 .pl(segment.pad())
-                .pr(size::pad_m().1)
+                .pr(size::segment_pad().1)
                 .step(text::label())
                 .whitespace_nowrap()
                 .child(
@@ -282,6 +285,7 @@ impl RenderOnce for Segmented {
             .flex()
             .flex_none()
             .h(size::control_m())
+            .px(inset)
             .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .child(groove)
             .children(parts)
@@ -484,12 +488,7 @@ impl RenderOnce for Chip {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
         let pointer = touch.pointer(cx);
-        let tone = match pointer {
-            Pointer::Away if self.on => look.fill.quiet_on,
-            Pointer::Away => look.fill.quiet,
-            Pointer::Over => look.fill.quiet_hover,
-            Pointer::Down => look.fill.quiet_pressed,
-        };
+        let ground = ground(pointer, self.on, &look);
         let words = if self.on || pointer != Pointer::Away {
             look.ink.primary
         } else {
@@ -513,12 +512,14 @@ impl RenderOnce for Chip {
             } else {
                 px_pad()
             })
-            .bg(tone)
+            .bg(ground.tone)
+            .shadow(look.shadow(ground.depth))
             .step(text::small())
             .text_color(words)
             .whitespace_nowrap()
             .relative()
             .rounded(round)
+            .when_some(ground.edge, |el, edge| el.lit(round, edge))
             .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .when_some(self.sign, |el, sign| {
                 el.child(Glyph::new(sign).size(size::icon_s()).color(words))

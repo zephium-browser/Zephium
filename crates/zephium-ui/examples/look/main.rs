@@ -8,6 +8,7 @@
 
 mod controls;
 mod corners;
+mod feel;
 mod glyph;
 mod live;
 mod material;
@@ -42,7 +43,7 @@ fn main() -> anyhow::Result<()> {
     }
     let dir = args.next().unwrap_or_else(|| ".".into());
     if dir == "--live" {
-        return live::run(file);
+        return live::run(file, args.any(|arg| arg == "--measure"));
     }
     let parts: Vec<String> = args.collect();
     let wants = |part: &str| parts.is_empty() || parts.iter().any(|p| p == part);
@@ -96,6 +97,10 @@ fn main() -> anyhow::Result<()> {
     if wants("walk") {
         studio.wear(Look::new(Mode::Dark));
         walk::write(&mut studio, &pictures)?;
+    }
+    if parts.iter().any(|part| part == "feel") {
+        studio.wear(Look::new(Mode::Dark));
+        feel::build(&mut studio, &pictures)?;
     }
     if wants("numbers") {
         numbers::contrasts();

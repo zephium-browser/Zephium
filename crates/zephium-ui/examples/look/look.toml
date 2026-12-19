@@ -14,9 +14,13 @@
 # the window needs nothing from the system; a system that can show a
 # blurred desktop may go lower.
 sidebar_cover = 0.8
-# How the app tiles and the chosen row of the sidebar look:
-# "quiet" is one soft grey tone, "raised" lies on the sidebar with a lit edge.
-sidebar_pieces = "quiet"
+# How buttons and chips look: "lit" is a raised piece with a lit edge, "quiet"
+# is one soft tone.
+buttons = "lit"
+# How the app tiles look: "raised" with a lit edge, or "quiet".
+sidebar_pieces = "raised"
+# And the chosen row of the sidebar.
+chosen_row = "quiet"
 # The line that ties the rows of a group together.
 guide = "white 0.07"
 # The canvas's dots.
@@ -63,10 +67,12 @@ quiet_on = "white 0.15"
 # The chosen row of a list.
 slip = "white 0.085"
 # What is lit, at rest. Solid, for it lies over other things.
-rest = "grey 32"
-hover = "grey 42"
+rest = "grey 34"
+hover = "grey 44"
 # Pushed below its panel.
 pressed = "grey 18"
+# Held on, or open.
+on = "grey 48"
 # The ground of an empty check and of a field being typed in.
 paper = "black 0.28"
 # The floor of a groove: a switch, a slider, a choice.
@@ -86,11 +92,11 @@ hover_bottom = "grey 242"
 pressed = "grey 204"
 
 [dark.raised]
-# Used while sidebar_pieces is "raised".
+# The app tiles, while sidebar_pieces is "raised".
 tile = "white 0.045"
 tile_hover = "white 0.085"
 tile_pressed = "black 0.28"
-# The chosen row.
+# The chosen row, while chosen_row is.
 slip = "white 0.075"
 
 [dark.status]
@@ -102,8 +108,8 @@ bad = { solid = "#e5625a", text = "#f2837b", wash = 0.15 }
 near_ink = "white 1"
 far_ink = "white 1"
 base_ink = "white 1"
-raised = { near = 0.23, far = 0.13, base = 0 }
-level = { near = 0.17, far = 0.17, base = 0 }
+raised = { near = 0.27, far = 0.2, base = 0 }
+level = { near = 0.15, far = 0.15, base = 0.045 }
 sunken = { near = 0.05, far = 0.2, base = 0 }
 # What the pointer adds.
 hover_gain = 1.55
@@ -113,7 +119,7 @@ window_gain = 0.9
 
 [dark.shadow]
 # A slab or a button.
-control = [{ y = 1, blur = 2, spread = 0, dark = 0.35 }]
+control = [{ y = 1, blur = 2, spread = 0, dark = 0.3 }, { y = 3, blur = 6, spread = -2, dark = 0.2 }]
 # A card on the canvas.
 card = [{ y = 2, blur = 6, spread = 0, dark = 0.28 }, { y = 10, blur = 24, spread = -4, dark = 0.3 }]
 # A menu, the open field, a card in the hand.
@@ -123,7 +129,9 @@ overlay = [{ y = 4, blur = 10, spread = 0, dark = 0.3 }, { y = 20, blur = 44, sp
 # at full white, and the far edge falls into shade.
 [light]
 sidebar_cover = 0.74
-sidebar_pieces = "quiet"
+buttons = "lit"
+sidebar_pieces = "raised"
+chosen_row = "quiet"
 guide = "black 0.08"
 grid = "black 0.1"
 link = "black 0.2"
@@ -157,6 +165,7 @@ slip = "black 0.065"
 rest = "grey 253"
 hover = "grey 255"
 pressed = "grey 238"
+on = "grey 232"
 paper = "white 1"
 groove = "black 0.15"
 slab = "grey 255"
@@ -186,7 +195,7 @@ bad = { solid = "#d0433a", text = "#b3312a", wash = 0.1 }
 near_ink = "white 1"
 far_ink = "black 1"
 base_ink = "black 1"
-raised = { near = 0.9, far = 0.2, base = 0.07 }
+raised = { near = 1, far = 0.07, base = 0.03 }
 level = { near = 0, far = 0.12, base = 0.09 }
 sunken = { near = 0, far = 0, base = 0.07 }
 hover_gain = 1.35
@@ -194,7 +203,7 @@ panel_gain = 0.75
 window_gain = 0.8
 
 [light.shadow]
-control = [{ y = 1, blur = 2, spread = 0, dark = 0.09 }]
+control = [{ y = 0.5, blur = 1.5, spread = 0, dark = 0.13 }, { y = 2, blur = 6, spread = -1, dark = 0.09 }]
 card = [{ y = 1, blur = 2, spread = 0, dark = 0.05 }, { y = 8, blur = 22, spread = -6, dark = 0.1 }]
 overlay = [{ y = 2, blur = 6, spread = 0, dark = 0.05 }, { y = 20, blur = 44, spread = -12, dark = 0.17 }]
 
@@ -283,6 +292,10 @@ switch_slab = 22
 switch_h = 22
 # How far a slab stands in from its groove.
 groove_inset = 2
+# And the piece of a choice from its track, the same all round.
+track_inset = 3
+# The room at an option's ends: beside an icon, then beside words.
+segment_pad = [9, 12]
 # The bright line every slab carries: "this is where it stands".
 index_w = 2
 index_h = 8
@@ -370,6 +383,10 @@ lean_per_speed = 0.0022
 turn = 1600
 # What is left of the light on the sides it is not on.
 around = 0.2
+# A side loses light as it runs away from the lit corner: what is left at the
+# end of a very long one, and the length by which half of that is lost.
+fall = 0.35
+fall_by = 60
 
 [depth]
 # How far a shadow leans sideways for each point it falls.

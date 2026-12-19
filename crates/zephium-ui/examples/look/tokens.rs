@@ -77,7 +77,7 @@ colours! {
     /// Fills laid over whatever is below, so a control keeps its panel's tone.
     Fills {
         quiet, quiet_hover, quiet_pressed, quiet_on, slip,
-        rest, hover, pressed,
+        rest, hover, pressed, on,
         paper, groove, slab, slab_hover, slab_off, slab_on,
     }
     /// The main button: the strongest thing in its place, in ink.
@@ -166,17 +166,25 @@ pub struct Cast {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Casts {
-    pub control: [Cast; 1],
+    pub control: [Cast; 2],
     pub card: [Cast; 2],
     pub overlay: [Cast; 2],
 }
 
-/// How the app tiles and the chosen row of the sidebar look.
+/// How the app tiles of the sidebar, or its chosen row, look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Pieces {
     Quiet,
     Raised,
+}
+
+/// How every button with a ground looks, and every chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Buttons {
+    Lit,
+    Quiet,
 }
 
 /// The active look.
@@ -196,7 +204,9 @@ pub struct Look {
     pub raised: Raised,
     pub shadow: Casts,
     pub sidebar_cover: f32,
+    pub buttons: Buttons,
     pub sidebar_pieces: Pieces,
+    pub chosen_row: Pieces,
     #[serde(deserialize_with = "colour")]
     pub guide: Hsla,
     #[serde(deserialize_with = "colour")]
@@ -486,6 +496,8 @@ numbers! {
         switch_slab: Pixels,
         switch_h: Pixels,
         groove_inset: Pixels,
+        track_inset: Pixels,
+        segment_pad: (Pixels, Pixels),
         index_w: Pixels,
         index_h: Pixels,
         channel: Pixels,
@@ -535,6 +547,8 @@ numbers! {
         lean_per_speed: f32,
         turn: Duration,
         around: f32,
+        fall: f32,
+        fall_by: Pixels,
     } + {
         /// From above and to the left, as an angle with y pointing down.
         pub const REST: f32 = -3. * std::f32::consts::FRAC_PI_4;

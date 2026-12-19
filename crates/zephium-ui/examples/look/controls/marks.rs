@@ -504,6 +504,9 @@ impl RenderOnce for AppTile {
             .h(self.height)
             .rounded(radius::groove())
             .bg(tone)
+            .when(raised && pointer != Pointer::Down, |el| {
+                el.shadow(look.shadow(look.slip_depth()))
+            })
             .when_some(edge, |el, edge| el.lit(radius::groove(), edge))
             .child(
                 img(if look.is_dark() {
