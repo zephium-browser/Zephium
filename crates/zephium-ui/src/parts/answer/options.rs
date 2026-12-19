@@ -7,7 +7,7 @@ use gpui::{
     Styled, Window,
 };
 
-use super::{rule, words, Cite, Scale, Trace};
+use super::{lifted, rule, words, Cite, Scale, Trace};
 use crate::parts::found::{Pane, Still};
 use crate::parts::Typed as _;
 use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook};
@@ -82,7 +82,17 @@ impl RenderOnce for Options {
                 .flex()
                 .items_center()
                 .gap(s.of(space::s12()))
-                .when(o.best, |el| el.bg(look.fill.slip))
+                // Laid out with an edge of its own, so put by what holds it.
+                .when(o.best, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .child(lifted(corner, &look)),
+                    )
+                })
                 .when(lit && !o.best, |el| el.bg(look.fill.quiet))
                 .when(!o.fits, |el| el.opacity(opacity::disabled().max(0.5)))
                 .when(pictured, |el| {

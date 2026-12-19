@@ -29,23 +29,12 @@ pub enum PageFace {
     Waits,
 }
 
-/// Type on a page seen from far off.
-fn small_print(size: f32, line: f32, weight: f32) -> crate::tokens::Step {
-    crate::tokens::Step {
-        size: gpui::px(size),
-        line: gpui::px(line),
-        weight,
-    }
-}
-
 #[derive(IntoElement)]
 pub struct PageTile {
     pub title: SharedString,
     pub site: SharedString,
     pub icon: Option<Arc<RenderImage>>,
     pub picture: Still,
-    /// How it begins, shown small where it has no picture.
-    pub words: SharedString,
     /// What was found there, in one line.
     pub found: SharedString,
     pub face: PageFace,
@@ -79,6 +68,13 @@ impl RenderOnce for PageTile {
             PageFace::Closed => Some((RunState::Stopped, "Couldn’t read")),
             PageFace::Waits => Some((RunState::Waiting, "Needs you")),
         };
+        let named = |title: SharedString| {
+            let step = crate::tokens::Step {
+                weight: text::label().weight,
+                ..text::small()
+            };
+            words(title, step, 2, name, s)
+        };
         let shown = div()
             .relative()
             .flex_none()
@@ -86,54 +82,16 @@ impl RenderOnce for PageTile {
             .w_full()
             .rounded(corner)
             .map(|el| {
-                if bare && !self.words.is_empty() {
-                    // A page of words is seen as one, from far off.
-                    let fade = look.tone.raised;
-                    el.bg(fade)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .px(s.at(12.))
-                                .pt(s.at(10.))
-                                .flex()
-                                .flex_col()
-                                .gap(s.at(5.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(s.at(5.))
-                                        .child(site_mark(
-                                            self.icon.clone(),
-                                            &self.site,
-                                            11.,
-                                            &look,
-                                            s,
-                                        ))
-                                        .child(words(
-                                            self.title.clone(),
-                                            small_print(8., 10., 600.),
-                                            1,
-                                            look.ink.primary,
-                                            s,
-                                        )),
-                                )
-                                .child(words(
-                                    self.words.clone(),
-                                    small_print(6.5, 9.5, 400.),
-                                    8,
-                                    look.ink.secondary,
-                                    s,
-                                )),
-                        )
-                        .child(crate::material::edge_layer(corner, pane_edge(&look)))
-                } else if bare {
-                    // One that says nothing shows whose it is.
-                    el.bg(look.fill.quiet)
+                if bare {
+                    // One without a picture says whose it is and what it is
+                    // called, and nothing else.
+                    el.bg(look.tone.raised)
                         .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(site_mark(self.icon.clone(), &self.site, 28., &look, s))
+                        .flex_col()
+                        .justify_between()
+                        .p(s.of(space::s12()))
+                        .child(site_mark(self.icon.clone(), &self.site, 18., &look, s))
+                        .child(named(self.title.clone()))
                         .child(crate::material::edge_layer(corner, pane_edge(&look)))
                 } else {
                     el.child(Pane {
@@ -152,8 +110,11 @@ impl RenderOnce for PageTile {
             .children(state.map(|(state, says)| {
                 div()
                     .absolute()
-                    .left(s.of(space::s6()))
-                    .bottom(s.of(space::s6()))
+                    // Clear of a title that stands on the tile.
+                    .map(|el| match bare {
+                        true => el.right(s.of(space::s6())).top(s.of(space::s6())),
+                        false => el.left(s.of(space::s6())).bottom(s.of(space::s6())),
+                    })
                     .flex()
                     .items_center()
                     .gap(s.at(5.))
@@ -177,16 +138,7 @@ impl RenderOnce for PageTile {
                     .flex()
                     .flex_col()
                     .gap(s.of(space::s2()))
-                    .child(words(
-                        self.title,
-                        crate::tokens::Step {
-                            weight: text::label().weight,
-                            ..text::small()
-                        },
-                        2,
-                        name,
-                        s,
-                    ))
+                    .when(!bare, |el| el.child(named(self.title)))
                     .when(!self.found.is_empty(), |el| {
                         el.child(words(self.found, text::small(), 1, look.ink.secondary, s))
                     })

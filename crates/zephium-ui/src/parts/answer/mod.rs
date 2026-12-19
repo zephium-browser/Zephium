@@ -37,11 +37,17 @@ use gpui::{
 };
 
 use super::{Handler, Typed as _};
-use crate::material::mix;
-use crate::tokens::{radius, space, text, Look, Step};
+use crate::material::{mix, Lit as _, Reach, Relief};
+use crate::tokens::{radius, space, text, Depth, Look, Step};
 
 /// The place of a source in the answer, from 1.
 pub type Cite = u16;
+
+/// Whether words of this size are drawn as letters. Smaller ones are a tone,
+/// and only cost.
+fn reads(step: Step, scale: Scale) -> bool {
+    f32::from(scale.of(step.size)) >= 2.4
+}
 
 /// Words at this scale, on at most `lines` lines. From far off they stay
 /// words, as on a page seen from far off.
@@ -52,11 +58,9 @@ pub fn words(
     ink: Hsla,
     scale: Scale,
 ) -> Div {
-    /// Smaller letters than this are a tone, and only cost.
-    const DUST: f32 = 2.4;
     let (size, line) = (scale.of(step.size), scale.of(step.line));
     let words = words.into();
-    if f32::from(size) < DUST {
+    if !reads(step, scale) {
         let long = words.chars().count() as f32 * f32::from(size) * 0.5;
         let full = lines.max(1) as f32;
         return div()
@@ -101,6 +105,15 @@ fn wide(words: &str, step: Step, cx: &App) -> f32 {
     let system = gpui::WindowTextSystem::new(cx.text_system().clone());
     let line = system.shape_line(words.to_owned().into(), step.size, &[run], None);
     f32::from(line.width())
+}
+
+/// The ground of what fits best: a piece of the sheet, lifted a little.
+pub(super) fn lifted(corner: Pixels, look: &Look) -> Div {
+    div()
+        .size_full()
+        .bg(look.tone.raised)
+        .shadow(look.shadow(Depth::Control))
+        .lit(corner, look.edge(Relief::Raised, Reach::Control))
 }
 
 /// The name of a part, where its line ends.

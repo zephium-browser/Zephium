@@ -1,24 +1,28 @@
-//! Things against what decides between them.
+//! Things against what decides between them. The numbers stand out, and the
+//! words about them step back.
+
+use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window};
+use gpui::{
+    div, App, Div, FontWeight, HighlightStyle, Hsla, IntoElement, ParentElement, RenderOnce,
+    SharedString, Styled, StyledText, Window,
+};
 use gpui::{relative, InteractiveElement as _};
 
-use super::{fresh, rule, words, Cite, Fresh, Scale, Trace};
+use super::{fresh, lifted, reads, rule, words, Cite, Fresh, Scale, Trace};
 use crate::material::mix;
 use crate::parts::found::{Pane, Still};
 use crate::parts::Typed as _;
-use crate::tokens::{line, radius, space, text, ActiveLook};
+use crate::tokens::{line, radius, space, text, ActiveLook, Look, Step};
 
 /// One cell, as it is read.
 #[derive(Clone, Default)]
 pub struct GridCell {
     pub words: SharedString,
     pub source: Option<Cite>,
-    /// A number or a price, which stands out from words.
-    pub figure: bool,
-    /// Nobody says.
-    pub empty: bool,
+    /// Where the number or the price in it stands, which is read first.
+    pub figure: Option<Range<usize>>,
     pub new: Fresh,
 }
 
@@ -70,6 +74,36 @@ impl Grid {
     }
 }
 
+/// Words with one number in them, which is seen before them.
+fn with_figure(
+    said: SharedString,
+    at: Range<usize>,
+    step: Step,
+    ink: Hsla,
+    look: &Look,
+    s: Scale,
+) -> Div {
+    let strong = HighlightStyle {
+        color: Some(look.ink.primary),
+        font_weight: Some(FontWeight(text::title().weight)),
+        ..Default::default()
+    };
+    if !reads(step, s) || said.get(at.clone()).is_none() {
+        return words(said, step, 4, ink, s);
+    }
+    div()
+        .min_w_0()
+        .step(Step {
+            size: s.of(step.size),
+            line: s.of(step.line),
+            weight: step.weight,
+        })
+        .text_color(ink)
+        .line_clamp(4)
+        .text_ellipsis()
+        .child(StyledText::new(said).with_highlights([(at, strong)]))
+}
+
 impl RenderOnce for Grid {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
@@ -90,8 +124,7 @@ impl RenderOnce for Grid {
                 .bottom(-s.of(space::s4()))
                 .left(relative(x))
                 .w(relative(w))
-                .rounded(s.of(radius::card()))
-                .bg(look.fill.slip)
+                .child(lifted(s.of(radius::card()), &look))
         });
         let pictured =
             !self.pictures.is_empty() && self.pictures.iter().all(|picture| !picture.is_none());
@@ -131,6 +164,9 @@ impl RenderOnce for Grid {
         let rows = self.rows.into_iter().enumerate().map(|(r, (name, cells))| {
             let sum = sums.get(r).copied().unwrap_or(false);
             let title = name.clone();
+            let whole = |c: &GridCell| c.figure == Some(0..c.words.len());
+            // Beside a large number, words stand at its height.
+            let tall = cells.iter().any(whole);
             div()
                 .flex()
                 .items_stretch()
@@ -146,41 +182,46 @@ impl RenderOnce for Grid {
                         .flex_none()
                         .py(s.of(space::s8()))
                         .pr(s.of(space::s12()))
+                        .when(tall, |el| el.pt(s.at(10.)))
                         .child(words(
                             name,
-                            if sum { text::label() } else { text::body() },
+                            if sum { text::label() } else { text::small() },
                             3,
                             if sum {
                                 look.ink.primary
                             } else {
-                                look.ink.secondary
+                                look.ink.tertiary
                             },
                             s,
                         )),
                 )
                 .children(cells.into_iter().enumerate().map(|(i, cell)| {
-                    let picked = self.pick == Some(i + 1);
                     let lit = trace.is(cell.source);
-                    let step = if cell.figure || sum {
-                        text::label()
-                    } else {
-                        text::body()
+                    let large = whole(&cell);
+                    let spoken = match cell.words.as_ref() {
+                        "" => format!("{title}: not known").into(),
+                        words => format!("{title}: {words}").into(),
                     };
-                    let ink = if cell.empty {
-                        look.ink.faint
-                    } else if cell.figure || picked || sum {
-                        look.ink.primary
+                    let said = if large {
+                        words(cell.words, text::title(), 2, look.ink.primary, s).figures()
                     } else {
-                        look.ink.secondary
+                        let ink = if sum {
+                            look.ink.primary
+                        } else {
+                            look.ink.secondary
+                        };
+                        let step = text::small();
+                        match cell.figure {
+                            Some(at) => with_figure(cell.words, at, step, ink, &look, s),
+                            None => words(cell.words, step, 4, ink, s),
+                        }
                     };
-                    let spoken = format!("{title}: {}", cell.words).into();
-                    let said =
-                        words(cell.words, step, 4, ink, s).when(cell.figure, |el| el.figures());
                     let el = div()
                         .id(("cell", (self.id as usize) << 16 | r << 6 | i))
                         .w(relative(share(i + 1)))
                         .flex_none()
                         .py(s.of(space::s8()))
+                        .when(tall && !large, |el| el.pt(s.at(10.)))
                         .px(out)
                         .child(
                             div()

@@ -527,8 +527,7 @@ impl Seed {
             self.crowd(40).await?;
             from = zephium_canvas_model::Point::new(1100., 1400.);
         } else {
-            self.workspace(&run.asked.chars().take(28).collect::<String>())
-                .await?;
+            self.workspace(&answer::short(&run.asked, 25)).await?;
         }
         let most = match moment {
             Moment::Asked | Moment::Offline => 0,
@@ -1483,7 +1482,11 @@ impl Replay {
                     remedies: vec![Remedy::TryAgain],
                 },
             ),
-            _ => (99, usize::MAX, Now::Done("An answer from 8 pages".into())),
+            _ => {
+                let pages = run.view(0, &Default::default(), &self.cards).pages();
+                let words = format!("An answer from {pages} pages");
+                (99, usize::MAX, Now::Done(words.into()))
+            }
         };
         let done = parts == usize::MAX;
         let mut question = run.question(self.from, read, &self.cards, done);
@@ -1550,12 +1553,8 @@ impl Replay {
                 let q = Rect::new(self.from.x, self.from.y, 360., 300.);
                 let (seen, least) = match moment {
                     Moment::Answer | Moment::Set | Moment::Arriving => {
-                        // As the window frames it: from its top.
-                        let mut seen = s.answer_bounds(cx).unwrap_or(q);
-                        let wide = WIDTH.with(|w| w.get()) - 360.;
-                        let zoom = (wide / (seen.size.x + 80.)).clamp(0.6, 1.);
-                        seen.size.y = seen.size.y.min(760. / zoom);
-                        (seen, 0.6)
+                        s.face_answer(cx);
+                        return;
                     }
                     Moment::Whole => {
                         s.show_everything(cx);
@@ -2132,7 +2131,6 @@ fn espresso_answer(
                 url: None,
                 live: true,
                 picture: None,
-                words: s(""),
             },
             answer::Source {
                 card: shop,
@@ -2142,7 +2140,6 @@ fn espresso_answer(
                 url: None,
                 live: true,
                 picture: None,
-                words: s(""),
             },
         ],
         next: (stage == 0).then(|| s("Comparing price and rating of 5 machines")),

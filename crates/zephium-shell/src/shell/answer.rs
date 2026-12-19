@@ -32,7 +32,7 @@ mod sheet;
 mod work;
 
 pub use layer::AnswerLayer;
-pub use read::{begins, shown};
+pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
 
 /// A citation: the place of a source in [`AnswerView::sources`], from 1.
@@ -53,8 +53,6 @@ pub struct Source {
     pub live: bool,
     /// What the open page looks like.
     pub picture: Option<Arc<RenderImage>>,
-    /// How the page begins.
-    pub words: SharedString,
 }
 
 #[derive(Clone)]
@@ -174,6 +172,11 @@ impl AnswerView {
         self.sources.get(usize::from(n).checked_sub(1)?)
     }
 
+    /// How many pages it was read from, however often each was read.
+    pub fn pages(&self) -> usize {
+        pages(self.sources.iter().filter_map(|s| s.url.as_deref()))
+    }
+
     fn controls(&self) -> HashMap<u16, i64> {
         self.blocks
             .iter()
@@ -183,6 +186,11 @@ impl AnswerView {
             })
             .collect()
     }
+}
+
+/// How many pages these addresses are.
+pub fn pages<'a>(addresses: impl Iterator<Item = &'a str>) -> usize {
+    addresses.collect::<std::collections::HashSet<_>>().len()
 }
 
 fn ranked(options: &[Candidate]) -> Vec<(usize, bool)> {
@@ -284,8 +292,6 @@ pub struct Hit {
     pub icon: Option<Arc<RenderImage>>,
     /// What it looks like, where it is open on the canvas.
     pub picture: Option<Arc<RenderImage>>,
-    /// What the search says is on it.
-    pub words: SharedString,
     pub fate: Fate,
 }
 

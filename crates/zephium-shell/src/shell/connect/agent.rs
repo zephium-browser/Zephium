@@ -156,12 +156,34 @@ impl Shell {
         })
     }
     /// How many pages the run has read.
+    /// The pages behind the answer, or those read so far; each once.
     fn pages_read(&self) -> usize {
-        self.connected
-            .agent
-            .projected
-            .as_ref()
-            .map_or(0, |r| r.pages_read())
+        let agent = &self.connected.agent;
+        let behind = agent.document.as_ref().map_or(0, |d| {
+            let pages = d.sources.iter().filter_map(|s| s.page.as_ref());
+            answer::pages(pages.map(|(url, _)| url.as_str()))
+        });
+        if behind > 0 {
+            return behind;
+        }
+        let Some(row) = &agent.projected else {
+            return 0;
+        };
+        let found = row.results.values().flatten();
+        let found = found.filter(|r| r.1 == answer::Fate::Read);
+        let opened: Vec<String> = row
+            .activity
+            .iter()
+            .filter_map(|a| match a {
+                Activity::Read(card, ..) => self.card_url(*card),
+                _ => None,
+            })
+            .collect();
+        answer::pages(
+            found
+                .map(|r| r.0.as_str())
+                .chain(opened.iter().map(String::as_str)),
+        )
     }
 
     /// What a stopped run finished and kept, as the field says it after
@@ -287,7 +309,9 @@ impl Shell {
             .projected
             .as_ref()
             .is_none_or(|old| !Arc::ptr_eq(old, row));
+        // One that was there before is left as the person last saw it.
         let frame_answer = changed
+            && (row.live || agent.live)
             && row.document.is_some()
             && (agent.document.is_none() || (!agent.done && row.state == p::TaskState::Done));
         if changed {
@@ -364,7 +388,8 @@ impl Shell {
         {
             let at = card.bounds.rect();
             self.connected.agent.shown = Some(id);
-            if self.place == Place::Canvas {
+            // Once there is something to read, the view stays with it.
+            if self.place == Place::Canvas && !self.answer_in_sight(cx) {
                 self.follow_card(at, cx)
             }
         }
@@ -426,7 +451,6 @@ impl Shell {
                                 .iter()
                                 .find(|(_, at)| at.as_deref() == Some(url))
                                 .and_then(|(card, _)| media.picture(*card)),
-                            words: item.text.clone().unwrap_or_default().into(),
                             fate: fate(url),
                         }
                     })
@@ -503,24 +527,11 @@ impl Shell {
         }
         if answer.is_some() && answer == row.answer {
             self.draw_answer(cx);
-            if frame_answer && let Some(rect) = self.answer_head(cx) {
-                self.follow(rect, 0.8, cx)
+            if frame_answer && !self.canvas.read(cx).touched() && self.place == Place::Canvas {
+                self.face_answer(cx)
             }
         } else {
             self.show_answer(None, cx)
-        }
-    }
-    /// The answer, or as much of its top as fits when it is tall.
-    fn answer_head(&self, cx: &gpui::App) -> Option<Rect> {
-        let mut rect = self.answer_bounds(cx)?;
-        let room = (self.area().free.size.y / 0.8 - 80.).max(200.);
-        rect.size.y = rect.size.y.min(room);
-        Some(rect)
-    }
-    /// Brings the answer into view, as the person asks for it.
-    fn frame_answer(&mut self, cx: &mut Context<Self>) {
-        if let Some(rect) = self.answer_head(cx) {
-            self.look_near(rect, 0.8, cx)
         }
     }
     /// Asks once per site for the icons results and sources are drawn with.
@@ -584,7 +595,6 @@ impl Shell {
                         .unwrap_or_else(|| s.summary())
                         .into(),
                     url: s.page.as_ref().map(|(u, _)| u.clone().into()),
-                    words: answer::begins(&s.text, title_of(s)),
                     picture: card.filter(|_| live).and_then(|id| media.picture(id)),
                     live,
                 }
@@ -663,7 +673,7 @@ impl Shell {
                 if self.place != Place::Canvas {
                     self.go_back(w, cx)
                 }
-                return self.frame_answer(cx);
+                return self.face_answer(cx);
             }
             _ => return,
         };
@@ -805,10 +815,6 @@ impl Shell {
             );
         }
     }
-}
-
-fn title_of(source: &core::Source) -> &str {
-    source.page.as_ref().map_or("", |(_, title)| title)
 }
 
 fn failure(error: runs::Error) -> Now {

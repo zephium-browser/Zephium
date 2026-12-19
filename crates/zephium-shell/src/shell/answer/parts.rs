@@ -103,6 +103,10 @@ pub(super) fn cited(part: &Part) -> Vec<Cite> {
 
 /// "eur left" as a heading would have it.
 pub(super) fn capital(s: &str) -> String {
+    // "iOS" and "eSIM" are written as they are.
+    if s.chars().nth(1).is_some_and(char::is_uppercase) {
+        return s.to_owned();
+    }
     let mut c = s.chars();
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),

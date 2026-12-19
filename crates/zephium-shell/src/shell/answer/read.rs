@@ -244,28 +244,47 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
     Some(Block { id: block.id, part })
 }
 
-/// How a page begins, after its own title, without the marks its words were
-/// kept with.
-pub fn begins(text: &str, title: &str) -> SharedString {
-    let lines = text.lines().map(str::trim);
-    let words: Vec<&str> = lines
-        .filter(|l| !l.is_empty() && *l != title)
-        .take(24)
-        .collect();
-    let mut tag = false;
-    let mut plain = String::new();
-    for c in words.join(" ").chars() {
-        match c {
-            '<' => tag = true,
-            '>' if tag => tag = false,
-            _ if !tag => plain.push(c),
-            _ => {}
-        }
+/// These words, or as many whole ones as `most` letters hold. It never ends
+/// on a little word that only leads to the next.
+pub fn short(words: &str, most: usize) -> String {
+    let words = words.trim();
+    if words.chars().count() <= most {
+        return words.to_owned();
     }
-    let words = plain
-        .chars()
-        .filter(|c| !matches!(c, '\\' | '[' | ']' | '|' | '#' | '*'));
-    words.take(420).collect::<String>().into()
+    let mut kept: Vec<&str> = Vec::new();
+    let mut long = 0;
+    for word in words.split_whitespace() {
+        long += word.chars().count() + usize::from(!kept.is_empty());
+        if long > most {
+            break;
+        }
+        kept.push(word);
+    }
+    while kept.len() > 2 && kept.last().is_some_and(|w| w.chars().count() < 4) {
+        kept.pop();
+    }
+    let cut = match kept.is_empty() {
+        true => words.chars().take(most).collect(),
+        false => kept.join(" "),
+    };
+    format!(
+        "{}…",
+        cut.trim_end_matches([',', ':', ';', '.', '-', '–', '—', ' '])
+    )
+}
+
+#[test]
+fn a_name_is_cut_between_words() {
+    assert_eq!(
+        short("Headphones for flights", 30),
+        "Headphones for flights"
+    );
+    let asked = "A weekend in Lisbon in March for two, flying from Berlin";
+    assert_eq!(short(asked, 30), "A weekend in Lisbon in March…");
+    assert_eq!(
+        short("Which of these is cheaper to run", 28),
+        "Which of these is cheaper…"
+    );
 }
 
 /// Model text is shown as written words: emphasis marks and inline source

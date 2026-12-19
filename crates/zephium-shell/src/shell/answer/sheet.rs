@@ -19,9 +19,9 @@ use super::parts::{cited, still};
 use super::*;
 
 /// The sheet, the room beside it, and the column its wide parts stand in.
-const LEAD: f32 = 520.;
-const GUTTER: f32 = 64.;
-const SIDE: f32 = 616.;
+pub(super) const LEAD: f32 = 512.;
+const GUTTER: f32 = 52.;
+const SIDE: f32 = 552.;
 /// How far parts under the sheet stand in from its edge.
 const INDENT: f32 = 28.;
 /// Where lines leave the sheet, and where the first part's name stands.
@@ -549,7 +549,7 @@ impl AnswerLayer {
             .map(|(s, n)| (n, s))
             .collect();
         pages.sort_by_key(|(n, _)| std::cmp::Reverse(counts.get(n).copied().unwrap_or(0)));
-        let total = pages.len();
+        let total = doc.pages();
         if total == 0 {
             return None;
         }
@@ -567,7 +567,6 @@ impl AnswerLayer {
                     site: source.site.clone(),
                     icon: self.tuned(&source.icon, &look),
                     picture,
-                    words: source.words.clone(),
                     found: found.get(&n).cloned().unwrap_or_default(),
                     face: PageFace::Plain,
                     lit: self.hover == Some(n),
@@ -641,9 +640,12 @@ impl AnswerView {
     /// What each source gave the answer, in one line: the first value taken
     /// from it, with its name.
     pub(super) fn found(&self) -> HashMap<Cite, SharedString> {
+        const SHORT: usize = 24;
         let mut out: HashMap<Cite, SharedString> = HashMap::new();
         let mut take = |n: Cite, name: &str, value: &str| {
-            if !super::parts::empty(value) {
+            // What would be cut off says nothing.
+            let fits = name.chars().count() + value.chars().count() <= SHORT;
+            if fits && !super::parts::empty(value) {
                 out.entry(n)
                     .or_insert_with(|| format!("{name}: {value}").into());
             }

@@ -25,7 +25,6 @@ pub struct Page {
     pub open: bool,
     pub picture: Option<PathBuf>,
     search: usize,
-    words: SharedString,
 }
 
 pub struct Run {
@@ -102,10 +101,6 @@ impl Run {
                     open: kind == "Page",
                     title: page.get(1)?.as_str()?.to_owned(),
                     picture: picture.exists().then_some(picture),
-                    words: answer::begins(
-                        source["text"].as_str().unwrap_or_default(),
-                        page.get(1)?.as_str()?,
-                    ),
                     search: cards
                         .iter()
                         .position(|c| c == card)
@@ -183,11 +178,6 @@ impl Run {
                     site: media::site_name(url).unwrap_or_default().into(),
                     icon: self.icon(url),
                     picture: None,
-                    words: pages
-                        .iter()
-                        .find(|p| p.url == *url)
-                        .map(|p| p.words.clone())
-                        .unwrap_or_default(),
                     fate: fate(url),
                 })
                 .collect();
@@ -295,7 +285,6 @@ impl Run {
                     url: Some(page.url.clone().into()),
                     live: cards.contains_key(&page.url),
                     picture: None,
-                    words: page.words.clone(),
                 },
                 None => Source {
                     card: None,
@@ -305,7 +294,6 @@ impl Run {
                     url: None,
                     live: false,
                     picture: None,
-                    words: "".into(),
                 },
             })
             .collect();

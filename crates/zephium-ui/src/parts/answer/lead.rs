@@ -17,7 +17,7 @@ use crate::tokens::{radius, space, text, ActiveLook, Depth};
 pub const PAD: f32 = 24.;
 const PICTURE: f32 = 232.;
 /// What is left for words on the sheet at its usual width.
-const ROOM: f32 = 472.;
+const ROOM: f32 = 464.;
 
 /// What an answer says first.
 #[derive(Clone, Default)]

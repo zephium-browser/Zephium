@@ -240,7 +240,6 @@ impl AnswerLayer {
                     site: hit.site.clone(),
                     icon: self.tuned(&hit.icon, &look),
                     picture,
-                    words: hit.words.clone(),
                     found: says(&hit.url).unwrap_or_default(),
                     face: match hit.fate {
                         Fate::Found => PageFace::Plain,

@@ -171,6 +171,35 @@ impl Shell {
         self.cards().iter().map(|c| c.bounds.rect()).collect()
     }
 
+    /// Brings the answer before the person with its words at their full size
+    /// and what belongs to it beside them, as far as there is room.
+    pub fn face_answer(&mut self, cx: &mut Context<Self>) {
+        let Some(answer) = self.answer_bounds(cx) else {
+            return;
+        };
+        self.followed = None;
+        let area = self.area();
+        let zoom = (area.free.size.x / sheet::LEAD).min(1.);
+        let room = area.free.size.scaled(1. / zoom);
+        let left = ((room.x - answer.size.x) / 2.).max(0.);
+        let off = (area.view.center() - area.free.origin).scaled(1. / zoom);
+        let to = Camera::new(answer.origin - Point::new(left, 0.) + off, zoom);
+        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        cx.notify();
+    }
+
+    /// Whether what the answer comes to can be read where the person is.
+    pub(in crate::shell) fn answer_in_sight(&self, cx: &gpui::App) -> bool {
+        let Some(answer) = self.answer_bounds(cx) else {
+            return false;
+        };
+        let now = self.canvas.read(cx).camera();
+        let says = Rect::new(answer.origin.x, answer.origin.y, sheet::LEAD, 200.);
+        self.place == crate::shell::Place::Canvas
+            && now.zoom() >= 0.5
+            && crate::shell::camera::shows(now, says, self.area())
+    }
+
     /// The answer's extent on the canvas.
     pub fn answer_bounds(&self, cx: &gpui::App) -> Option<Rect> {
         self.answer_layer.read(cx).bounds()
