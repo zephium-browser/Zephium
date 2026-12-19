@@ -160,7 +160,8 @@ impl Shell {
             .cards()
             .iter()
             .rev()
-            .find_map(|c| Some((c.id, product.subject(c.id)?.clone())))
+            .filter(|c| !product.state.canvas.run_cards.contains_key(&c.id))
+            .find_map(|c| Some((c.id, product.state.canvas.searches.get(&c.id)?.clone())))
         else {
             return;
         };
@@ -181,7 +182,7 @@ impl Shell {
             },
             cx,
         );
-        self.fill_map(id, Arc::new(subject), cx);
+        self.fill_map(id, subject, cx);
 
         self.search.update(cx, |l, cx| l.done(cx));
     }

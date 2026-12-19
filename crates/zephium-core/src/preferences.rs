@@ -3,82 +3,7 @@
 pub const CAPTURE_SHORTCUT: &str = "capture.shortcut";
 pub const SYSTEM_ADOPTED: &str = "system.adopted";
 
-pub const KEYS: &[&str] = &[
-    "appearance",
-    "search.engine",
-    "search.map",
-    "search.shortcuts",
-    "search.custom-url",
-    "search.suggestions",
-    "sidebar.mode",
-    "sidebar.width",
-    "ui.accent",
-    "ui.material",
-    "ui.reduce-motion",
-    "ui.newtab-greeting",
-    "ui.newtab-name",
-    "ui.newtab-clock",
-    "ui.newtab-clock-format",
-    "ui.newtab-tasks",
-    "ui.newtab-background",
-    "ui.newtab-image",
-    "ui.newtab-dim",
-    "ui.newtab-wordmark",
-    "ui.newtab-trackers",
-    "ui.newtab-focus",
-    "ui.tab-layout",
-    "onboarding",
-    "ai.enabled",
-    "outside.enabled",
-    "work.enabled",
-    "work.screenshots",
-    "ui.language",
-    "ui.density",
-    "ui.text-size",
-    "ui.contrast",
-    "search.history",
-    "tabs.new-position",
-    "tabs.after-close",
-    "tabs.switch-to-open",
-    "tabs.automatic-pip",
-    "tabs.startup",
-    "tabs.startup-pages",
-    "tabs.home",
-    "tabs.new-page",
-    "network.proxy",
-    "network.proxy-address",
-    "time.track",
-    "time.retention",
-    "focus.minutes",
-    "focus.breaks",
-    "focus.goal",
-    "focus.blocked",
-    "performance.sleep",
-    "performance.after",
-    "performance.memory",
-    "performance.exceptions",
-    "updates.auto-check",
-    "notice.desk-intro",
-    "notice.seen-version",
-    "notice.security-dismissed",
-    "ui.theme",
-    "ui.theme-custom",
-    "ui.window-tint",
-    "ui.font",
-    "ui.font-size",
-    "ui.code-font",
-    "tabs.archive",
-    "tabs.external-position",
-    "tabs.close-button",
-    "ui.theme-contrast",
-    "notes.enabled",
-    "tasks.enabled",
-    "time.enabled",
-    "work.favourite-models",
-    "zoom.default",
-    "privacy.smartscreen",
-    "home.mode",
-];
+pub use catalog::KEYS;
 
 /// SmartScreen ships on. Only an explicit persisted false disables the
 /// Windows controller requirement; malformed or missing settings keep it on.
@@ -208,25 +133,10 @@ pub fn feature_enabled(stored: impl Fn(&str) -> Option<String>, feature: &str) -
 }
 
 pub fn value_allowed(key: &str, value: &str) -> bool {
+    if let Some(pref) = Preference::named(key) {
+        return pref.spec().accepts(value);
+    }
     match key {
-        "search.shortcuts" => crate::search::ShortcutRegistry::from_setting(value).is_some(),
-        "search.custom-url" => value.is_empty() || crate::search::valid_template(value),
-        "search.engine" => crate::search::SearchEngine::from_id(value).is_some(),
-        "appearance" => matches!(value, "system" | "light" | "dark"),
-        "sidebar.mode" => matches!(value, "default" | "compact" | "hidden"),
-        "sidebar.width" => value
-            .parse::<u16>()
-            .is_ok_and(|width| (180..=460).contains(&width) && value == width.to_string()),
-        "ui.accent" => matches!(
-            value,
-            "graphite" | "sky" | "sage" | "rose" | "amber" | "teal" | "lavender" | "orchid"
-        ),
-        // What the window is made of. `auto` is the system's best glass; a
-        // system material the system cannot install falls back on its own.
-        "ui.material" => matches!(
-            value,
-            "auto" | "liquid_glass" | "vibrancy" | "acrylic" | "mica" | "mica_alt" | "none"
-        ),
         "ui.newtab-background" => matches!(value, "sky" | "image" | "plain"),
         // An admitted local blob, never a URL or a filesystem path. The media
         // protocol resolves it only inside the current profile's store.
@@ -239,87 +149,12 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         }
         "ui.newtab-clock-format" => matches!(value, "system" | "12h" | "24h"),
         "ui.tab-layout" => matches!(value, "vertical" | "horizontal"),
-        "ui.language" => LANGUAGES.contains(&value),
-        "ui.density" => matches!(value, "comfortable" | "compact"),
         // Retired for `ui.font-size`; still read once, by `migrations`.
         "ui.text-size" => matches!(value, "small" | "default" | "large"),
-        "ui.theme" => crate::theme::theme_allowed(value),
-        "ui.theme-custom" => value.is_empty() || crate::theme::parse_custom(value).is_some(),
-        "ui.window-tint" => value
-            .parse::<u8>()
-            .is_ok_and(|tint| tint <= 100 && value == tint.to_string()),
-        "ui.font" => matches!(value, "system" | "rounded" | "serif" | "mono"),
-        "ui.font-size" => matches!(value, "13" | "14" | "15"),
-        "ui.code-font" => CODE_FONTS.contains(&value),
-        "ui.theme-contrast" => crate::theme::contrast_allowed(value),
-        "tabs.new-position" => matches!(value, "end" | "after-current"),
-        // Where a link handed over by another application opens.
-        "tabs.external-position" => {
-            matches!(value, "new-tab" | "end" | "after-current" | "mini")
-        }
-        // How long a Today tab may sit unused before it closes into History.
-        "tabs.archive" => matches!(value, "never" | "12h" | "1d" | "7d"),
-        "tabs.close-button" => matches!(value, "hover" | "always"),
-        "tabs.after-close" => matches!(value, "next" | "previous" | "recent"),
-        // A new tab in front at launch; everything restored stays in the sidebar.
-        "tabs.startup" => matches!(value, "continue" | "new-tab" | "pages"),
-        // One web address per line, at most ten, none repeated.
-        "tabs.startup-pages" => {
-            let lines: Vec<&str> = value.lines().collect();
-            lines.len() <= MAX_STARTUP_PAGES
-                && !value.ends_with('\n')
-                && lines.iter().enumerate().all(|(index, line)| {
-                    crate::navigation::web_address(line).is_some_and(|page| {
-                        !lines[..index].iter().any(|earlier| {
-                            crate::navigation::web_address(earlier).as_ref() == Some(&page)
-                        })
-                    })
-                })
-        }
-        // The system's proxy, or one proxy of a kind at one address.
-        "network.proxy" => matches!(value, "system" | "http" | "socks5"),
-        "network.proxy-address" => value.is_empty() || crate::proxy::parse_address(value).is_some(),
-        "tabs.home" => value.is_empty() || home_page(value).is_some(),
-        "tabs.new-page" => value.is_empty() || new_tab_page(value).is_some(),
         "home.mode" => crate::home::HomeMode::from_setting(value).is_some(),
         // Native writes `pending` on a fresh install; chrome only ever
         // finishes it, or asks for it again to replay.
         "onboarding" => matches!(value, "pending" | "done"),
-        "time.retention" => matches!(value, "30" | "90" | "365"),
-        "focus.minutes" => value.parse::<u16>().is_ok_and(|minutes| {
-            value == minutes.to_string()
-                && (crate::time::MIN_FOCUS_MINUTES..=crate::time::MAX_FOCUS_MINUTES)
-                    .contains(&minutes)
-        }),
-        "focus.goal" => matches!(value, "30" | "60" | "120" | "180" | "240" | "360"),
-        "performance.after" => matches!(value, "5" | "15" | "30" | "60"),
-        "performance.memory" => matches!(value, "balanced" | "save-memory" | "keep-ready"),
-        // One site per line, each already in the form the shell matches on.
-        "focus.blocked" | "performance.exceptions" => {
-            let sites: Vec<&str> = value.lines().collect();
-            sites.len() <= crate::time::MAX_BLOCKED_SITES
-                && !value.ends_with('\n')
-                && sites.iter().enumerate().all(|(index, site)| {
-                    crate::time::normalize_site(site).as_deref() == Some(*site)
-                        && !sites[..index].contains(site)
-                })
-        }
-        // The models the person starred in Work's picker, one id per line.
-        "work.favourite-models" => {
-            let ids: Vec<&str> = value.lines().collect();
-            ids.len() <= 64
-                && !value.ends_with('\n')
-                && ids.iter().enumerate().all(|(index, id)| {
-                    !id.is_empty()
-                        && id.len() <= 160
-                        && id.bytes().all(|byte| byte.is_ascii_graphic())
-                        && !ids[..index].contains(id)
-                })
-        }
-        // The page zoom a site shows at until it has a level of its own.
-        "zoom.default" => value.parse::<u16>().is_ok_and(|percent| {
-            value == percent.to_string() && crate::zoom::DEFAULTS.contains(&percent)
-        }),
         // The Zephium version a notice was last acknowledged at.
         "notice.desk-intro" => value == "done",
         "notice.seen-version" | "notice.security-dismissed" => {
@@ -329,33 +164,8 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-'))
         }
-        "search.map" => matches!(value, "on" | "off"),
-        "search.suggestions"
-        | "ui.reduce-motion"
-        | "ui.newtab-greeting"
-        | "ui.newtab-name"
-        | "ui.newtab-clock"
-        | "ui.newtab-tasks"
-        | "ui.newtab-dim"
-        | "ui.newtab-wordmark"
-        | "ui.newtab-trackers"
-        | "ui.newtab-focus"
-        | "ai.enabled"
-        | "outside.enabled"
-        | "work.enabled"
-        | "notes.enabled"
-        | "tasks.enabled"
-        | "time.enabled"
-        | "work.screenshots"
-        | "ui.contrast"
-        | "search.history"
-        | "tabs.switch-to-open"
-        | "tabs.automatic-pip"
-        | "time.track"
-        | "performance.sleep"
-        | "updates.auto-check"
-        | "privacy.smartscreen"
-        | "focus.breaks" => {
+        "ui.newtab-greeting" | "ui.newtab-name" | "ui.newtab-clock" | "ui.newtab-tasks"
+        | "ui.newtab-dim" | "ui.newtab-wordmark" | "ui.newtab-trackers" | "ui.newtab-focus" => {
             matches!(value, "true" | "false")
         }
         _ => false,

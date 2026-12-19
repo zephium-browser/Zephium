@@ -345,7 +345,10 @@ impl Shell {
         let all = self.item("all", "Show everything", cx, |this, _, cx| {
             this.show_all(cx)
         });
-        let here = vec![note.sign(Sign::Note), all.sign(Sign::Whole).keys(keys("0"))];
+        let here = vec![
+            note.sign(Sign::Note),
+            all.sign(Sign::Whole).keys(self.shortcut("zoom.reset")),
+        ];
         let menu = Menu::new("canvas-menu", size::menu_wide());
         Some(if with.is_empty() {
             menu.group(here)

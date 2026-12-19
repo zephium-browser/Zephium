@@ -26,13 +26,13 @@ impl Render for DragLabel {
 #[derive(Default)]
 pub(super) struct Previews {
     pub reader: Option<Arc<zephium_search::Pictures>>,
-    images: HashMap<u64, Arc<RenderImage>>,
+    images: indexmap::IndexMap<u64, Arc<RenderImage>>,
     failed: HashSet<u64>,
     loading: HashMap<u64, Task<()>>,
 }
 impl Previews {
     pub fn clear(&mut self, cx: &mut Context<SearchLayer>) {
-        for image in self.images.drain().map(|(_, image)| image) {
+        for image in self.images.drain(..).map(|(_, image)| image) {
             cx.drop_image(image, None);
         }
         *self = Self::default();
@@ -96,19 +96,32 @@ impl SearchLayer {
             else {
                 continue;
             };
-            if self.previews.images.len() + self.previews.loading.len() >= 24 {
-                let Some(out) = slots.iter().find_map(|(j, r)| {
-                    let id = self.found[*j].0.id;
-                    (!visible.overlaps(*r) && self.previews.images.contains_key(&id)).then_some(id)
+            let side = if slot.size.x > 180. { 448 } else { 288 };
+            const BUDGET: usize = 18 << 20;
+            let reserved =
+                self.previews.loading.len() * 448 * 448 * 4 + side as usize * side as usize * 4;
+            let mut used = self
+                .previews
+                .images
+                .values()
+                .map(|img| crate::media::bytes(img))
+                .sum::<usize>();
+            while used + reserved > BUDGET
+                || self.previews.images.len() + self.previews.loading.len() >= 24
+            {
+                let Some(&out) = self.previews.images.keys().find(|&&candidate| {
+                    !slots
+                        .iter()
+                        .any(|(j, r)| self.found[*j].0.id == candidate && visible.overlaps(*r))
                 }) else {
-                    break;
+                    return;
                 };
-                if let Some(img) = self.previews.images.remove(&out) {
+                if let Some(img) = self.previews.images.shift_remove(&out) {
+                    used -= crate::media::bytes(&img);
                     cx.drop_image(img, None);
                 }
             }
             let reader = reader.clone();
-            let side = if slot.size.x > 180. { 448 } else { 288 };
             let task = cx.spawn(async move |this, cx| {
                 let image = async {
                     let bytes = reader.fetch(&pic).await.ok()?.image().bytes;

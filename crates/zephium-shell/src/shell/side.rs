@@ -66,7 +66,7 @@ pub struct SideState {
     /// A name from content already asked of the store.
     named: Option<(WorkspaceId, String)>,
     /// The apps' icons, each made once from its picture.
-    icons: RefCell<HashMap<ResourceId, (Arc<RenderImage>, AppIcon)>>,
+    icons: RefCell<crate::media::Cache<ResourceId, (Arc<RenderImage>, AppIcon), { 1 << 20 }>>,
 }
 
 impl SideState {
@@ -139,7 +139,8 @@ impl Shell {
             Some((of, icon)) if Arc::ptr_eq(of, &picture) => icon.clone(),
             _ => {
                 let icon = AppIcon::drawn(picture.clone());
-                icons.insert(app, (picture, icon.clone()));
+                let size = crate::media::bytes(&picture);
+                icons.insert(app, (picture, icon.clone()), size, drop);
                 icon
             }
         }
@@ -334,7 +335,7 @@ impl Shell {
                     Renaming::Workspace(w) => Some(workspace_key(*w)),
                     Renaming::Space => None,
                 }),
-            hide_keys: keys("\\"),
+            hide_keys: self.shortcut("sidebar.toggleCompact"),
             new_keys: None,
         };
         // One thing is chosen: what the window shows, or else where you are.
