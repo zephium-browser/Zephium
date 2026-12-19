@@ -1,7 +1,9 @@
 import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
+import { loadAccountButton } from "$features/account";
+import { loadMediaPlayer } from "$features/media";
 import type { MediaPlayerView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, tabFixture } from "$shared/testing/fixtures";
@@ -31,8 +33,18 @@ vi.mock("$shared/ipc/bindings", async () => {
     mediaPlayer: async () => ({ accepted: true, operation_id: "player" }),
   });
 });
+vi.mock("$features/media", async (original) => {
+  const views = await original<typeof import("$features/media")>();
+  return { loadMediaPlayer: vi.fn(views.loadMediaPlayer) };
+});
+vi.mock("$features/account", async (original) => {
+  const views = await original<typeof import("$features/account")>();
+  return { loadAccountButton: vi.fn(views.loadAccountButton) };
+});
 
 afterEach(() => {
+  vi.mocked(loadAccountButton).mockReset();
+  vi.mocked(loadMediaPlayer).mockReset();
   sidebar.setMode("default");
   mediaPlayer.dispose();
   favicons.dispose();
@@ -179,4 +191,78 @@ test("it plays or pauses, with a ring on the keyboard", async () => {
   expect(disc.matches(":focus-visible")).toBe(true);
   expect(getComputedStyle(disc).outlineStyle).toBe("solid");
   await screen.getByRole("button", { name: "Play: Night Drive" }).click();
+});
+
+test.each(["default", "compact"] as const)(
+  "the %s player can retry a failed import from the keyboard",
+  async (mode) => {
+    await page.viewport(900, 640);
+    await mediaPlayer.init();
+    const screen = await render(Shell);
+    sidebar.setMode(mode);
+    vi.mocked(loadMediaPlayer).mockRejectedValueOnce(new Error("player module path"));
+    emitNativeEvent("mediaPlayerChanged", view({ playing: false }));
+    const retry = screen.getByRole("button", { name: /Now playing.*Try again/ });
+    await expect.element(retry).toBeVisible();
+    expect(screen.container.textContent).not.toContain("player module path");
+    const button = retry.element() as HTMLButtonElement;
+    const column = screen.container.querySelector(".sidebar-browser-column")!;
+    expect(box(button).left).toBeGreaterThanOrEqual(box(column).left);
+    expect(box(button).right).toBeLessThanOrEqual(box(column).right);
+
+    emitNativeEvent("mediaPlayerChanged", view({ title: "Daybreak", playing: false }));
+    await settle();
+    expect(loadMediaPlayer).toHaveBeenCalledTimes(1);
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    const current = mode === "compact" ? "Play: Daybreak" : "Now playing";
+    await expect
+      .element(
+        screen.getByRole(mode === "compact" ? "button" : "region", { name: current, exact: true }),
+      )
+      .toBeVisible();
+    expect(loadMediaPlayer).toHaveBeenCalledTimes(2);
+    await expect.element(retry).not.toBeInTheDocument();
+  },
+);
+
+test("a late failed player import does not displace a later player", async () => {
+  let reject!: (error: Error) => void;
+  vi.mocked(loadMediaPlayer).mockReturnValueOnce(new Promise((_, fail) => (reject = fail)));
+  await mediaPlayer.init();
+  const screen = await render(Shell);
+  sidebar.setMode("compact");
+  emitNativeEvent("mediaPlayerChanged", view());
+  await expect.poll(() => vi.mocked(loadMediaPlayer).mock.calls.length).toBe(1);
+  emitNativeEvent("mediaPlayerChanged", null);
+  await settle();
+  emitNativeEvent("mediaPlayerChanged", view({ tab_id: "other", title: "Daybreak" }));
+  const next = screen.getByRole("button", { name: "Pause: Daybreak" });
+  await expect.element(next).toBeVisible();
+  reject(new Error("old module"));
+  await settle();
+  await expect.element(next).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: /Now playing.*Try again/ }))
+    .not.toBeInTheDocument();
+});
+
+test("a failed account import does not follow the user back to Work", async () => {
+  await surface.init();
+  await tabs.init();
+  const screen = await render(Shell);
+  vi.mocked(loadAccountButton)
+    .mockRejectedValueOnce(new Error("first import"))
+    .mockRejectedValueOnce(new Error("still unavailable"));
+  emitNativeEvent("uiCommand", "browser.work");
+  const retry = screen.getByRole("button", { name: /Account.*Try again/ });
+  await expect.element(retry).toBeVisible();
+  await retry.click();
+  await expect.poll(() => vi.mocked(loadAccountButton).mock.calls.length).toBe(2);
+  await expect.element(retry).toBeVisible();
+  emitNativeEvent("uiCommand", "browser.return");
+  await expect.element(retry).not.toBeInTheDocument();
+  emitNativeEvent("uiCommand", "browser.work");
+  await expect.element(screen.getByRole("button", { name: "Account", exact: true })).toBeVisible();
+  expect(loadAccountButton).toHaveBeenCalledTimes(3);
 });
