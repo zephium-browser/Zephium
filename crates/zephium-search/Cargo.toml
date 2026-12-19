@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+regex = "=1.12.4"
 zephium-core.workspace = true
 zephium-canvas-model.workspace = true
 zephium-account.workspace = true

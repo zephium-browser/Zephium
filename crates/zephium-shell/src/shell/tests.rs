@@ -97,6 +97,15 @@ fn run(test: impl FnOnce(&mut Bench) -> anyhow::Result<()>) -> anyhow::Result<()
     Ok(())
 }
 
+pub(super) fn with_map(
+    check: impl FnOnce(
+        &mut search::SearchLayer,
+        &mut Context<search::SearchLayer>,
+    ) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    run(|b| b.update(|s, _, cx| s.search.update(cx, check))?)
+}
+
 fn notes(b: &mut Bench, count: usize) -> anyhow::Result<Vec<(CardId, Bounds)>> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);

@@ -1,3 +1,9 @@
-<main><a href="/l/?uddg=https%3A%2F%2Fcoast.example.org%2Fwalk">
-<img src="https://images.example.org/shore.jpg" alt="Shore path"></a>
-<a href="https://coast.example.org/dunes"><img src="https://images.example.org/dune.jpg" alt="Dunes"></a></main>
+<!-- Hand-built image tiles. The thumbnail and source link can be siblings. -->
+<main><div class="tile-wrap">
+  <div class="tile tile--img"><a class="tile--img__media" href="/l/?uddg=https%3A%2F%2Fcoast.example.org%2Fwalk">
+    <img class="tile--img__img" src="https://images.example.org/shore.jpg" alt="Shore path"></a></div>
+  <div class="tile tile--img" data-testid="image-result">
+    <img class="tile--img__img" src="https://images.example.org/dune.jpg" alt="Dunes">
+    <a class="tile--img__title" href="https://coast.example.org/dunes">Dunes</a>
+  </div>
+</div></main>

@@ -20,7 +20,7 @@ impl SearchLayer {
                 let canvas = this.canvas.read(cx);
                 let free = canvas.entered().is_none();
                 if this.is_shown() && free && canvas.focus_handle(cx).is_focused(window) {
-                    this.go(Spot::Subject, cx);
+                    this.go(this.first_page(), cx);
                     this.focus.focus(window, cx);
                     cx.stop_propagation();
                 }
@@ -29,6 +29,10 @@ impl SearchLayer {
     }
 
     pub(super) fn go(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        if spot == Spot::Subject && self.query_only() {
+            return;
+        }
+        self.pin();
         self.cursor = Some(spot);
         self.over = None;
         if self.look.is_some() {
@@ -51,7 +55,8 @@ impl SearchLayer {
         if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
             return;
         }
-        let at = self.cursor.unwrap_or(Spot::Subject);
+        self.pin();
+        let at = self.cursor.unwrap_or_else(|| self.first_page());
         let way = match key.key.as_str() {
             "left" => Some(Way::Left),
             "right" => Some(Way::Right),
@@ -96,8 +101,28 @@ impl SearchLayer {
         true
     }
 
+    /// A question has no site. Enter and Space start at its first live result.
+    pub(super) fn first_page(&self) -> Spot {
+        if self.query_only() {
+            for (arm, laid) in self.laid.arms.iter().enumerate() {
+                for i in 0..laid.slots.len() {
+                    let spot = Spot::Cell(arm, i);
+                    if self.has_page(spot) {
+                        return spot;
+                    }
+                }
+            }
+        }
+        Spot::Subject
+    }
+
     /// What one press does.
     pub(super) fn press(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        let spot = if spot == Spot::Subject {
+            self.first_page()
+        } else {
+            spot
+        };
         match spot {
             Spot::Subject if self.wall().is_some() => {
                 if let Some(page) = self.engine_page() {

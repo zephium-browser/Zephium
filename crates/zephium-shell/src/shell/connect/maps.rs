@@ -8,6 +8,7 @@ use zephium_search::{Kind, Mode as M, Request, Subject};
 #[derive(Default)]
 pub(in crate::shell) struct Map {
     task: Option<Task<()>>,
+    media: Option<(Task<()>, Subscription)>,
     landing: Option<Subscription>,
     keep: HashMap<u64, Task<()>>,
     current: Option<p::CardId>,
@@ -58,7 +59,7 @@ impl Shell {
     #[cfg(feature = "check-app")]
     pub(in crate::shell) fn map_ended(&self) -> bool {
         let map = &self.connected.map;
-        map.task.is_none() && map.current.is_some()
+        map.task.is_none() && map.media.is_none() && map.current.is_some()
     }
     pub(in crate::shell) fn current_search(&self, id: p::CardId) -> bool {
         self.connected.map.current == Some(id)
@@ -98,8 +99,9 @@ impl Shell {
             let (tx, mut rx) = tokio::sync::watch::channel(None);
             // The join set aborts the request when the owner leaves the workspace.
             let mut work = tokio::task::JoinSet::new();
+            let first = host.clone();
             work.spawn(async move {
-                host.run(request, move |view| {
+                first.run(request, move |view| {
                     let subject = Arc::new(view.subject.clone());
                     tx.send_replace(Some((view.card, subject, view.places)));
                 }).await
@@ -117,7 +119,7 @@ impl Shell {
                     }
                 }
             };
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, w, cx| {
                 if let Some((id, s, places)) = rx.borrow_and_update().clone() {
                     this.fill_map(id, s, places, cx)
                 }
@@ -136,9 +138,97 @@ impl Shell {
                     this.open_page(url.to_string(), Origin::Field);
                 }
                 this.connected.map.task = None;
+                if let Ok(id) = result {
+                    this.read_map_media(id, host, w, cx);
+                }
             });
         }));
     }
+    pub(in crate::shell) fn leave_map(&mut self, cx: &mut Context<Self>) {
+        if self.connected.map.media.take().is_some() {
+            self.search.update(cx, |l, cx| l.media_done(cx));
+        }
+    }
+
+    fn read_map_media(
+        &mut self,
+        id: p::CardId,
+        host: zephium_host::cards::WorkspaceSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut found) = self.search.read(cx).subject().cloned() else {
+            return;
+        };
+        if found.engine().is_none()
+            || !found.request().parts.is_empty()
+            || found.hits().is_empty()
+            || self.place != Place::Canvas
+            || self.places.open.is_some()
+        {
+            return;
+        }
+        let visible = cx.observe(&self.canvas, |s, canvas, cx| {
+            let canvas = canvas.read(cx);
+            if !canvas.travelling()
+                && s.search
+                    .read(cx)
+                    .bounds()
+                    .is_none_or(|b| !b.overlaps(canvas.camera().visible(canvas.viewport())))
+            {
+                s.leave_map(cx);
+            }
+        });
+        // Give the first page its own frame. Leaving the map drops the task
+        // and its JoinSet, releasing the hidden view even during a slow load.
+        self.search.update(cx, |l, _| l.media_started());
+        let (drawn, wait) = tokio::sync::oneshot::channel();
+        window.on_next_frame(move |_, _| {
+            let _ = drawn.send(());
+        });
+        window.request_animation_frame();
+        let task = cx.spawn(async move |this, cx| {
+            if wait.await.is_err() {
+                return;
+            }
+            for kind in [Kind::Image, Kind::Video] {
+                let current = this.update(cx, |s, cx| {
+                    let canvas = s.canvas.read(cx);
+                    s.current_search(id)
+                        && s.place == Place::Canvas
+                        && s.places.open.is_none()
+                        && s.search
+                            .read(cx)
+                            .bounds()
+                            .is_some_and(|b| b.overlaps(canvas.camera().visible(canvas.viewport())))
+                });
+                if !matches!(current, Ok(true)) {
+                    break;
+                }
+                let reader = host.clone();
+                let original = found.clone();
+                let tab = search::reads::beside(std::time::Duration::from_secs(10), async move {
+                    reader.media(&original, kind).await.ok()
+                })
+                .await;
+                if let Some(subject) = tab {
+                    found = Arc::new(subject);
+                    let _ = this.update(cx, |s, cx| {
+                        if s.current_search(id) {
+                            s.search.update(cx, |l, cx| l.add_media(found.clone(), cx));
+                        }
+                    });
+                }
+            }
+            let _ = this.update(cx, |s, cx| {
+                if s.current_search(id) {
+                    s.leave_map(cx);
+                }
+            });
+        });
+        self.connected.map.media = Some((task, visible));
+    }
+
     fn fill_map(
         &mut self,
         id: p::CardId,
@@ -158,6 +248,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.connected.map.task = None;
+        self.leave_map(cx);
         self.connected.map.current = card;
         // Each search reads within its own bounds, so an opened one does not
         // go on with what the last one left.
@@ -180,6 +271,7 @@ impl Shell {
             if self.store.state.canvas.bindings.cards.contains_key(&card) {
                 return;
             }
+            self.leave_map(cx);
             self.connected.map.current = None;
             self.search.update(cx, |l, cx| l.clear(cx));
         }

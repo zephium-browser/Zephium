@@ -195,6 +195,10 @@ struct Now {
     sides: HashMap<Topic, bool>,
     /// The topics that have since gone to where more room was.
     moved: HashSet<Topic>,
+    // After interaction late answers can fill slots but cannot move targets.
+    pinned: bool,
+    media_pending: bool,
+    remeasure: bool,
     /// When each thing was first on the map.
     born: HashMap<u64, Instant>,
 }
@@ -380,6 +384,9 @@ impl SearchLayer {
             unfolded: HashSet::new(),
             sides: HashMap::new(),
             moved: HashSet::new(),
+            pinned: false,
+            media_pending: false,
+            remeasure: false,
             born: HashMap::new(),
         });
         self.slow = Some(cx.spawn(async move |this, cx| {
@@ -476,6 +483,9 @@ impl SearchLayer {
             unfolded: HashSet::new(),
             sides: HashMap::new(),
             moved: HashSet::new(),
+            pinned: false,
+            media_pending: false,
+            remeasure: false,
             born: HashMap::new(),
         });
         self.tell(cx);
@@ -504,6 +514,8 @@ impl SearchLayer {
     /// Whether the map still reads pages or pictures.
     pub fn reading(&self) -> bool {
         self.reads.reading()
+            || self.now.as_ref().is_some_and(|n| n.remeasure && !n.pinned)
+            || self.laid.moving()
     }
 
     /// Whether one thing is looked at without being opened.
@@ -561,17 +573,60 @@ impl SearchLayer {
         self.tell(cx);
     }
 
+    pub(super) fn media_started(&mut self) {
+        if let Some(now) = &mut self.now {
+            now.media_pending = true;
+        }
+    }
+
+    pub(super) fn add_media(&mut self, subject: Arc<Subject>, cx: &mut Context<Self>) {
+        let Some(now) = &mut self.now else { return };
+        now.subject = Some(subject);
+        if !now.pinned {
+            self.tell(cx);
+        }
+    }
+
+    pub(super) fn media_done(&mut self, cx: &mut Context<Self>) {
+        if let Some(now) = &mut self.now {
+            now.media_pending = false;
+            now.remeasure = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn revisit(&mut self, cx: &mut Context<Self>) {
+        if let Some(now) = &mut self.now
+            && now.subject.as_ref().is_some_and(|s| s.engine().is_some())
+        {
+            now.pinned = false;
+            now.remeasure = false;
+            self.tell(cx);
+        }
+    }
+
+    fn pin(&mut self) {
+        if let Some(now) = &mut self.now
+            && !now.story.branches.is_empty()
+        {
+            now.pinned = true;
+        }
+    }
+
     /// Tells the story of what is known now, and reads on where that helps.
     fn tell(&mut self, cx: &mut Context<Self>) {
         let Some(now) = &mut self.now else { return };
         if let Some(subject) = &now.subject {
-            let mut story = Story::new(subject, &now.details);
-            story.follow(&now.story);
+            let mut story = Story::with_pending(subject, &now.details, self.reads.pages.keys());
+            if subject.engine().is_none() {
+                story.follow(&now.story);
+            }
             now.story = story;
         } else {
             now.story.about.name = now.search.query.to_string();
             now.story.about.waiting = now.looking();
         }
+        self.reads.assign(&now.story);
         self.lay(cx);
     }
 
@@ -685,18 +740,4 @@ impl SearchLayer {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn modes_follow_the_words() {
-        assert_eq!(Mode::guess("macbook air m5 price"), Some(Mode::Shopping));
-        // Nothing is offered that has nothing to show.
-        assert_eq!(Mode::guess("Apple stock"), None);
-        assert_eq!(
-            Mode::guess("espresso machine under 300"),
-            Some(Mode::Shopping)
-        );
-        assert_eq!(Mode::guess("gpui"), None);
-    }
-}
+mod tests;

@@ -202,20 +202,42 @@ pub struct Story {
 
 /// The most pages read for one search.
 pub const MAX_READS: usize = 12;
+const ENGINE_READS: usize = 5;
 /// Prices stand on the pages, so more of them are worth reading.
 const SHOP_READS: usize = 18;
 
 impl Story {
     pub fn new(subject: &Subject, details: &Details) -> Self {
-        // Engine results arrive together. Decide what stands where from that
-        // page alone, including when reopening a map with cached details.
+        Self::with_pending(subject, details, std::iter::empty())
+    }
+
+    /// The two extra tabs share the first page's budget for reading links.
+    pub fn with_pending<'a>(
+        subject: &Subject,
+        details: &'a Details,
+        pending: impl Iterator<Item = &'a Url>,
+    ) -> Self {
+        // Decide what stands where from results alone, including when
+        // reopening a map with cached details.
         let empty = Details::default();
         let engine = subject.engine().is_some();
         let mut sorted = sort::Sorted::new(subject, if engine { &empty } else { details });
         let mut about = about::about(&mut sorted);
         let mut branches = sorted.branches(&about);
-        let wants = sorted.wants(&about, &branches);
+        let mut wants = sorted.wants(&about, &branches);
         if engine {
+            let used: HashSet<_> = details.0.keys().chain(pending).collect();
+            let mut left = ENGINE_READS.saturating_sub(used.len());
+            wants.retain(|url| {
+                if used.contains(url) {
+                    return true;
+                }
+                if left == 0 {
+                    return false;
+                }
+                left -= 1;
+                true
+            });
             about.waiting = about.url.as_ref().is_some_and(|u| wants.contains(u));
         }
         // Nobody waits for a page that will not be read.
@@ -254,7 +276,10 @@ impl Story {
                 if let Some(icon) = &d.icon {
                     about.icon = Some(icon.clone());
                 }
-                about.pictures.extend(d.picture.clone());
+                if let Some(picture) = &d.picture {
+                    about.pictures.retain(|p| p.url != picture.url);
+                    about.pictures.insert(0, picture.clone());
+                }
                 let price = d.price.as_ref().map(price);
                 let rating = d.rating.map(|(n, _)| format!("{}.{} of 5", n / 10, n % 10));
                 let date = d.published.as_deref().and_then(words::when);
@@ -262,7 +287,9 @@ impl Story {
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>();
-                about.end = (!facts.is_empty()).then(|| facts.join(" · "));
+                if !facts.is_empty() {
+                    about.end = Some(facts.join(" · "));
+                }
             }
         }
         for entry in self

@@ -120,7 +120,7 @@ impl<H: Capture> Check<'_, H> {
             record(&format!("search {n} look closed"), closed);
             self.key("escape")?;
             self.cx.update(|w, cx| map.focus(w, cx))?;
-            // The subject itself, which is a well-known site.
+            // Open the subject, or the first page answering a question.
             self.key("enter")?;
             let opened = self
                 .until(

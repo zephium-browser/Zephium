@@ -454,6 +454,7 @@ impl Shell {
                 let active = window.is_window_active();
                 zephium_ui::theme::set_caret_live(active, cx);
                 if !active {
+                    this.leave_map(cx);
                     this.field.suggestions = None;
                     this.picture_live(cx);
                 }
@@ -774,6 +775,7 @@ impl Shell {
     /// Frames the search on the canvas with the cards pulled out of it, as
     /// its sidebar row does.
     pub fn show_search(&mut self, cx: &mut Context<Self>) {
+        self.search.update(cx, |layer, cx| layer.revisit(cx));
         self.canvas.update(cx, |canvas, _| canvas.touch());
         let Some(mut b) = self.search.read(cx).bounds() else {
             return;
@@ -1072,6 +1074,7 @@ impl Shell {
                 self.board.borrow_mut().open = None;
                 self.carry(id, cx);
                 self.canvas.update(cx, |c, cx| c.enter(canvas_id(id), cx));
+                self.leave_map(cx);
                 self.place = Place::Opening(id);
             }
         }
@@ -1131,6 +1134,9 @@ impl Shell {
                     self.submit(Intent::SetOpen(id, false), window, cx);
                 }
                 self.place = Place::Canvas;
+                if left.is_some() {
+                    self.search.update(cx, |layer, cx| layer.revisit(cx));
+                }
                 self.board.borrow_mut().open = None;
                 if let Some(id) = self.remove_after.take() {
                     self.remove(vec![id], window, cx);

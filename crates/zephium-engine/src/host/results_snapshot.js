@@ -14,6 +14,7 @@ const parent = get(Node.prototype, "parentNode");
 const kind = get(Node.prototype, "nodeType");
 const substring = CharacterData.prototype.substringData;
 const test = RegExp.prototype.exec;
+const decode = decodeURIComponent;
 const select = (el, selector) => el && apply(one, el, [selector]);
 const attribute = (el, key) => (el && apply(attr, el, [key])) || "";
 const within = (el, selector) => apply(nearest, el, [selector]);
@@ -110,10 +111,13 @@ function results(engine) {
       return "0<main><p>" + escape(message) + "</p></main>";
   }
   const layout = layouts[engine];
-  const hits = apply(all, doc, [layout.hits]);
+  // A tab can still contain the previous results while its grid loads.
+  const images = apply(test, /[?&](?:ia=images|udm=2|tbm=isch)(?:&|$)/, [location.search]);
+  const videos = apply(test, /[?&](?:ia=videos|udm=7|tbm=vid)(?:&|$)/, [location.search]);
+  const hits = images || videos ? null : apply(all, doc, [layout.hits]);
   let html = "<main>",
     kept = 0;
-  for (let i = 0; i < 80 && kept < 20; i++) {
+  for (let i = 0; hits && i < 80 && kept < 20; i++) {
     const hit = apply(item, hits, [i]);
     if (!hit) break;
     if (within(hit, excluded)) continue;
@@ -163,31 +167,65 @@ function results(engine) {
   }
   // Only public links and image sources, never inline image bytes, scripts
   // or form values. Destination and ad checks still run in the parser.
-  const media = apply(all, doc, [
+  const media = videos ? null : apply(all, doc, [
+    images ? '.tile--img img,[data-testid*="image"] img,[data-docid] img,[data-lpage] img,a[href*="imgres"] img,main img[alt],#search img[alt]' :
     'main a[href] img[alt],#search a[href] img[alt],#rso img[alt],.tile--img img,[data-testid*="image"] img,[data-docid] img',
   ]);
   const skip = excluded + ',.result__icon,[data-testid*="favicon"],.XNo5Ab,.eqA2re,.notranslate';
-  for (let i = 0, count = 0; i < 80 && count < 12; i++) {
+  for (let i = 0, count = 0; media && i < 80 && count < 12; i++) {
     const img = apply(item, media, [i]);
     if (!img) break;
     if (within(img, skip)) continue;
-    const source = attribute(img, "data-src") || apply(currentSrc, img, []) || attribute(img, "src");
+    const tile = within(img, '.tile--img,[data-testid="image-result"],[data-lpage],[data-docid]');
+    const link = select(tile, '.tile--img__title a[href],a.tile--img__title,a[href^="http"]');
+    if (link && within(link, skip)) continue;
+    const target = attribute(within(img, "a[href]"), "href");
+    const href = attribute(tile, "data-lpage") || attribute(link, "href") || target;
+    if (href.length > 2048) continue;
+    let source = attribute(img, "data-iurl") || attribute(tile, "data-iurl") ||
+      attribute(img, "data-src") || apply(currentSrc, img, []) || attribute(img, "src");
+    // A grid may inline the thumbnail but link to the public original.
+    if (images && engine === "google" && target.length <= 2048 &&
+        apply(test, /^\/imgres\?/, [target]) && !apply(test, /^(?:https?:)?\/\//i, [source])) {
+      const match = apply(test, /[?&]imgurl=([^&]+)/, [target]);
+      if (match) {
+        try { source = apply(decode, undefined, [match[1]]); } catch (_) { continue; }
+      }
+    }
     const alt = attribute(img, "alt");
     if (!source || source.length > 2048 || alt.length > 300 ||
         !apply(test, /^(?:https?:)?\/\//i, [source]) ||
         apply(test, /favicon|\.ico(?:$|\?)|icons\.duckduckgo\.com/i, [source])) continue;
-    const href = attribute(within(img, "a[href]"), "href");
-    if (href.length > 2048) continue;
     const picture = '<img src="' + escape(source) + '" alt="' + escape(alt) + '">';
     const row = href ? '<a href="' + escape(href) + '">' + picture + '</a>' : picture;
     if (html.length + row.length > 650000) break;
     html += row;
+    if (images) kept++;
     count++;
   }
-  const extras = apply(all, doc, [
+  // Video tiles often have no heading link. Keep only the public target
+  // and its title, in the same shape as other results.
+  if (videos) {
+    const links = apply(all, doc, [
+      '.tile--vid a[href],.tile--video a[href],[data-testid*="video"] a[href],a[data-testid*="video"][href],#search a[href]:has(h3),#search a[href]:has([role="heading"]),#search a[href*="youtube.com/watch"],main a[href*="youtube.com/watch"],g-video a[href],[data-vid] a[href]',
+    ]);
+    for (let i = 0; i < 80 && kept < 8; i++) {
+      const link = apply(item, links, [i]);
+      if (!link) break;
+      if (within(link, skip)) continue;
+      const href = attribute(link, "href");
+      const title = words(select(link, 'h3,[role="heading"],.tile__title') || link, 300) ||
+        attribute(link, "aria-label") || attribute(select(link, "img"), "alt");
+      if (!href || href.length > 2048 || !title || title.length > 300 ||
+          !apply(test, /^(?:(?:https?:)?\/\/|\/(?:url\?|l\/\?))/i, [href])) continue;
+      html += '<article><h2><a href="' + escape(href) + '">' + escape(title) + '</a></h2></article>';
+      kept++;
+    }
+  }
+  const extras = images || videos ? null : apply(all, doc, [
     'aside a[href],#rhs a[href],main [data-testid*="video"] a[href],#search video a[href],#search a[href*="youtube.com/watch"],main [aria-label="Featured snippet"] a[href],#search .xpdopen .hgKElc a[href]',
   ]);
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; extras && i < 40; i++) {
     const a = apply(item, extras, [i]);
     if (!a) break;
     if (within(a, skip)) continue;

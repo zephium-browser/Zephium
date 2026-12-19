@@ -83,20 +83,21 @@ impl SearchLayer {
     fn still(
         &mut self,
         key: u64,
-        candidates: &[Found],
         waiting: bool,
         wide: f32,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Still {
-        match self.reads.look(key, candidates, waiting) {
+        match self.reads.look(key, waiting) {
             Seen::None => Still::None,
             Seen::Coming => {
-                self.load(candidates, (wide * 2.) as u32, cx);
+                if let Some(p) = self.reads.picture(key).cloned() {
+                    self.load(&p, (wide * 2.) as u32, cx);
+                }
                 Still::Coming
             }
             Seen::Ready(url) => {
-                self.reads.show(key, &url);
+                self.reads.show(&url);
                 let Some((image, ground, at)) = self.reads.ready(&url) else {
                     return Still::Coming;
                 };
@@ -198,9 +199,9 @@ impl SearchLayer {
             height: None,
             shape: None,
         };
-        self.load(std::slice::from_ref(&icon), reads::ICON, cx);
+        self.load(&icon, reads::ICON, cx);
         if self.reads.ready(&icon.url).is_some() {
-            self.reads.show(key(icon.url.as_str()), &icon.url);
+            self.reads.show(&icon.url);
         }
     }
 
@@ -225,19 +226,8 @@ impl SearchLayer {
             Topic::Views | Topic::Videos if first => size.x,
             _ => 120.,
         };
-        let shows = !matches!(
-            topic,
-            Topic::News
-                | Topic::Filings
-                | Topic::Papers
-                | Topic::Discussions
-                | Topic::Figures
-                | Topic::Money
-                | Topic::Picks
-                | Topic::Leaders
-        );
-        let picture = if shows {
-            self.still(key(&e.id), &e.pictures, e.waiting, wide, &sight.look, cx)
+        let picture = if reads::shows_picture(topic) {
+            self.still(key(&e.id), e.waiting, wide, &sight.look, cx)
         } else {
             Still::None
         };
@@ -497,6 +487,18 @@ impl SearchLayer {
                 t * self.light(Self::arm_of(spot))
             };
             let (face, name) = match spot {
+                Spot::Subject if self.query_only() => {
+                    let Some(now) = &self.now else { continue };
+                    let label = zephium_ui::parts::found::say(
+                        now.search.query.clone(),
+                        zephium_ui::tokens::text::title(),
+                        3,
+                        look.ink.primary,
+                        scale,
+                    );
+                    out.push(placed(label, sight.at(rect)).opacity(t).into_any_element());
+                    continue;
+                }
                 Spot::Subject => {
                     let Some(about) = self.now.as_ref().map(|n| n.story.about.clone()) else {
                         continue;
@@ -506,14 +508,7 @@ impl SearchLayer {
                     }
                     let still = match self.subject_seen() {
                         Seen::None => Still::None,
-                        _ => self.still(
-                            key("subject"),
-                            &about.pictures,
-                            about.waiting,
-                            map::SUBJECT,
-                            &look,
-                            cx,
-                        ),
+                        _ => self.still(key("subject"), about.waiting, map::SUBJECT, &look, cx),
                     };
                     let weak = cx.weak_entity();
                     let press: Handler = std::rc::Rc::new(move |_, cx| {
@@ -594,6 +589,23 @@ impl SearchLayer {
         out
     }
 
+    pub(super) fn settle(&mut self, cx: &mut Context<Self>) -> bool {
+        // Coalesce all finished reads into a single glide. Drawing can
+        // enqueue a fallback, so decide only after the visible items ran.
+        if !self.reads.reading()
+            && let Some(n) = &mut self.now
+            && n.remeasure
+            && !n.pinned
+            && !n.media_pending
+            && !n.looking()
+        {
+            n.remeasure = false;
+            self.lay(cx);
+            return true;
+        }
+        false
+    }
+
     /// Whether anything still comes in, fades or glides.
     fn moving(&mut self, look: &Look) -> bool {
         let pointed = self.over.or(self.cursor);
@@ -628,6 +640,7 @@ impl Render for SearchLayer {
         let root = div()
             .id("map")
             .track_focus(&self.focus)
+            .on_scroll(cx.listener(|this, _, _, _| this.pin()))
             .on_key_down(cx.listener(|this, e, window, cx| {
                 if this.focus.is_focused(window) {
                     this.key(e, window, cx);
@@ -668,6 +681,9 @@ impl Render for SearchLayer {
         }
         let lines = cables(self.lines(&sight), sight.scale);
         let things = self.things(&sight, cx);
+        if self.settle(cx) {
+            window.request_animation_frame();
+        }
         root.child(lines)
             .children(things)
             .children(self.panels(view.size, &sight, cx))

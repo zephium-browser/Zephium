@@ -1,7 +1,7 @@
 //! The subject: which result is the thing itself, and what is worth saying
 //! about it.
 
-use super::sort::{is_film, is_listing, is_shop, same, Sorted};
+use super::sort::{is_film, is_listing, is_shop, is_talk, same, Sorted};
 use super::words::{self, defines, describes, head, host, joined, label, names};
 use super::{who, About};
 use crate::{Detail, Hit, Item, Kind, Mode, Money, Picture, Value};
@@ -158,7 +158,7 @@ pub fn price(money: &Money) -> String {
 }
 
 fn reference(url: &Url) -> bool {
-    host(url).ends_with(".wikipedia.org")
+    matches!(host(url), "wikipedia.org" | "britannica.com") || host(url).ends_with(".wikipedia.org")
 }
 
 /// How surely this page is the thing that was searched for.
@@ -174,7 +174,7 @@ fn score(sorted: &Sorted, hit: &Hit, rank: usize) -> i32 {
         score += if root { 120 } else { 70 };
     } else if sorted.query.len() > 1
         && sorted.query.contains(&site)
-        && names(&item.title, &sorted.query)
+        && (names(&item.title, &sorted.query) || root && rank == 0 && joined(head(&title)) == site)
     {
         score += 60;
     }
@@ -210,6 +210,26 @@ fn from_item(sorted: &Sorted, item: &Item, about: &mut About) {
 
 pub(super) fn about(sorted: &mut Sorted) -> About {
     let request = sorted.subject.request();
+    let engine = sorted.subject.engine().is_some();
+    let words_only = || About {
+        name: request.query.clone(),
+        ..Default::default()
+    };
+    if engine
+        && (sorted.looking()
+            || sorted.pages.is_empty()
+            || request.mode != Mode::People
+                && zephium_map::read_query(&request.query).is_ok_and(|q| {
+                    !matches!(q.kind(), zephium_map::query::QueryKind::Place { .. })
+                })
+            || sorted.query.len() > 1
+                && sorted
+                    .query
+                    .iter()
+                    .any(|w| matches!(w.as_str(), "weekend" | "itinerary")))
+    {
+        return words_only();
+    }
     let query = words::asked(&request.query, request.mode).0;
     let query = words::spelled(&query, titles(sorted));
     let mut about = About {
@@ -226,7 +246,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         return about;
     }
     let now = &*sorted;
-    let best = |only: fn(&Item) -> bool| {
+    let best = |only: &dyn Fn(&Item) -> bool| {
         now.pages
             .iter()
             .copied()
@@ -238,11 +258,25 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
             .map(|(_, h)| h)
     };
     // Someone's film about a thing is not the thing.
-    let official = sorted.pages.iter().copied().find(|h| sorted.official(h));
-    let own = official.or_else(|| best(|i| !reference(&i.url) && !is_film(&i.url)));
+    let official = sorted
+        .pages
+        .iter()
+        .copied()
+        .find(|h| sorted.official(h) && !is_talk(&h.first.item.url));
+    let own = official.or_else(|| {
+        best(&|i| {
+            let site = joined(label(&i.url));
+            !reference(&i.url)
+                && !is_film(&i.url)
+                && (!engine
+                    || !is_shop(&i.url)
+                        && !is_talk(&i.url)
+                        && (sorted.query.contains(&site) || site == sorted.query.concat()))
+        })
+    });
     let whole = sorted.query.concat();
     // The encyclopedia's page may only have come with its picture.
-    let told = best(|i| reference(&i.url)).or_else(|| {
+    let told = best(&|i| reference(&i.url)).or_else(|| {
         sorted.images.iter().copied().find(|h| {
             let item = &h.first.item;
             let title = words::title(&item.title, &item.url, None);
@@ -269,6 +303,9 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         (own, _) => own.or(maker),
     };
     let Some(main) = own.or(told) else {
+        if engine {
+            return words_only();
+        }
         if sorted.mode() == Mode::Shopping {
             for_sale(sorted, &mut about);
         } else {
@@ -339,12 +376,17 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
             about.parts.insert(0, crate::Part { name, url });
         }
     }
-    if sorted.official(main) {
+    if own.is_some() && (engine || sorted.official(main)) {
+        let home = zephium_map::SiteKey::from_url(&item.url);
         for hit in &sorted.pages {
-            if matches!(
-                sorted.subject.recognition(hit),
-                Some((crate::Role::Part, crate::Evidence::SiteLink))
-            ) && about.parts.len() < zephium_map::results::MAX_SITELINKS
+            let page = &hit.first.item;
+            if page.id != item.id
+                && home.is_some()
+                && home == zephium_map::SiteKey::from_url(&page.url)
+                && !is_talk(&page.url)
+                && !is_film(&page.url)
+                && (engine || hit.first.evidence == crate::Evidence::SiteLink)
+                && about.parts.len() < zephium_map::results::MAX_SITELINKS
             {
                 let item = &hit.first.item;
                 about.parts.push(crate::Part {
@@ -357,8 +399,20 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
     } else {
         about.parts.truncate(crate::detail::MAX_PARTS);
     }
-    if sorted.subject.engine().is_some() && about.text.is_none() {
+    if engine && about.text.is_none() {
         about.text = item.text.as_deref().map(|text| words::brief(text, 210));
+    }
+    if engine && let (Some(_), Some(article)) = (own, told) {
+        let reference = &article.first.item;
+        about.parts.push(crate::Part {
+            name: sorted
+                .source(reference)
+                .unwrap_or_else(|| reference.title.clone()),
+            url: reference.url.clone(),
+        });
+    }
+    if engine {
+        about.end = item.published.as_deref().and_then(words::when);
     }
     let places = sorted.places(&about.name);
     about.pictures = pictures(sorted, main, own_detail, told_detail);

@@ -504,6 +504,26 @@ pub struct SearchView<'a> {
 pub use zephium_search::SearchPlaces;
 
 impl WorkspaceSearch {
+    /// Only the window holding the original map may open another engine tab.
+    pub async fn media(
+        &self,
+        subject: &Subject,
+        kind: zephium_search::Kind,
+    ) -> zephium_search::Result<Subject> {
+        if !self.search.visible.active_scope(self.scope)
+            || self.scope.profile != self.search.partition.profile()
+            || !self.search.can_map()
+        {
+            return Err(zephium_search::Error::Refused);
+        }
+        HiddenPage {
+            reader: &self.search,
+            engine: self.search.engine_choice(),
+        }
+        .media(subject, kind)
+        .await
+    }
+
     pub async fn suggest(
         &self,
         input: String,
@@ -541,19 +561,34 @@ mod tests {
     use super::*;
     use zephium_search::{Error, Mode};
 
-    struct EnginePage;
+    #[derive(Default)]
+    struct EnginePage(std::sync::atomic::AtomicUsize);
     impl ResultsSource for EnginePage {
         fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
             Box::pin(async move {
                 assert_eq!(
                     SearchEngine::of_results_url(&url),
                     Some(SearchEngine::Google)
                 );
+                let html = match url
+                    .query_pairs()
+                    .find(|(k, _)| k == "udm")
+                    .as_ref()
+                    .map(|(_, v)| v.as_ref())
+                {
+                    Some("2") => include_str!(
+                        "../../../zephium-map/tests/fixtures/results/google-pictures.html"
+                    ),
+                    Some("7") => include_str!(
+                        "../../../zephium-map/tests/fixtures/results/google-videos.html"
+                    ),
+                    _ => include_str!("../../../zephium-map/tests/fixtures/results/google.html"),
+                };
                 Ok(ResultsPage {
                     url,
                     truncated: false,
-                    html: include_str!("../../../zephium-map/tests/fixtures/results/google.html")
-                        .into(),
+                    html: html.into(),
                 })
             })
         }
@@ -592,9 +627,10 @@ mod tests {
         let mut original = map.clone();
         original.depth = Depth::Deeper;
         let watch = crate::watching::watch_request(&original);
-        for request in [map, agent, watch] {
+        for (request, in_front) in [(map, true), (agent, false), (watch, false)] {
+            let engine = EnginePage::default();
             let page = HiddenPage {
-                reader: &EnginePage,
+                reader: &engine,
                 engine: SearchEngine::Google,
             };
             let (subject, reader) = tokio::time::timeout(
@@ -604,8 +640,25 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+            assert_eq!(engine.0.load(Ordering::Relaxed), 1);
             assert!(reader.is_none());
             assert!(subject.at_address("https://tokio.rs/").is_some());
+            if in_front {
+                let page = HiddenPage {
+                    reader: &engine,
+                    engine: SearchEngine::Google,
+                };
+                let pictures = page
+                    .media(&subject, zephium_search::Kind::Image)
+                    .await
+                    .unwrap();
+                let full = page
+                    .media(&pictures, zephium_search::Kind::Video)
+                    .await
+                    .unwrap();
+                assert!(full.hits().len() > pictures.hits().len());
+                assert_eq!(engine.0.load(Ordering::Relaxed), 3);
+            }
         }
         let choice = runs::asks_deeper("Please look deeper into Rust").into();
         let once = runs::agent_search("Rust".into(), &choice);
@@ -621,7 +674,7 @@ mod tests {
         assert!(matches!(
             dispatch(
                 HiddenPage {
-                    reader: &EnginePage,
+                    reader: &EnginePage::default(),
                     engine: SearchEngine::Google
                 },
                 once,

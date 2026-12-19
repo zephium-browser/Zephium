@@ -10,20 +10,83 @@ use zephium_map_driver::{parse_results_page, MAX_RESULTS_SOURCE_BYTES};
 impl Request {
     pub fn engine_page(&self, engine: SearchEngine) -> Option<Url> {
         let mut url = engine.search(&self.query)?;
-        if self.parts == [Kind::Image] {
-            match engine {
-                SearchEngine::DuckDuckGo => {
-                    url.query_pairs_mut()
-                        .append_pair("ia", "images")
-                        .append_pair("iax", "images");
-                }
-                SearchEngine::Google => {
-                    url.query_pairs_mut().append_pair("udm", "2");
-                }
-                _ => {}
+        let kind = match self.parts.as_slice() {
+            [Kind::Image] => Kind::Image,
+            [Kind::Video] => Kind::Video,
+            _ => return address(&url).then_some(url),
+        };
+        match engine {
+            SearchEngine::DuckDuckGo => {
+                let tab = if kind == Kind::Image {
+                    "images"
+                } else {
+                    "videos"
+                };
+                url.query_pairs_mut()
+                    .append_pair("ia", tab)
+                    .append_pair("iax", tab);
             }
+            SearchEngine::Google => {
+                url.query_pairs_mut()
+                    .append_pair("udm", if kind == Kind::Image { "2" } else { "7" });
+            }
+            _ => {}
         }
-        Some(url)
+        address(&url).then_some(url)
+    }
+}
+
+fn media_tab(engine: SearchEngine, url: &Url) -> Option<Kind> {
+    url.query_pairs().find_map(
+        |(key, value)| match (engine, key.as_ref(), value.as_ref()) {
+            (SearchEngine::DuckDuckGo, "ia", "images")
+            | (SearchEngine::Google, "udm", "2")
+            | (SearchEngine::Google, "tbm", "isch") => Some(Kind::Image),
+            (SearchEngine::DuckDuckGo, "ia", "videos")
+            | (SearchEngine::Google, "udm", "7")
+            | (SearchEngine::Google, "tbm", "vid") => Some(Kind::Video),
+            _ => None,
+        },
+    )
+}
+
+/// A continuation is only offered to the window displaying the original map.
+impl HiddenPage<'_> {
+    async fn load(&self, request: &Request) -> Result<FirstLayer> {
+        let engine = self.engine;
+        let url = request.engine_page(engine).ok_or(Error::Invalid)?;
+        let query = request.query.clone();
+        let media = media_tab(engine, &url);
+        let page = tokio::time::timeout(Duration::from_secs(21), self.reader.load(url))
+            .await
+            .map_err(|_| Error::Unavailable)?
+            .map_err(failure)?;
+        check_results_url(engine, &page.url, &query).map_err(failure)?;
+        if media.is_some() && media != media_tab(engine, &page.url) {
+            return Err(Error::Refused);
+        }
+        tokio::task::spawn_blocking(move || extract(page, engine, query))
+            .await
+            .map_err(|_| Error::Unavailable)?
+    }
+
+    pub async fn media(&self, original: &Subject, kind: Kind) -> Result<Subject> {
+        if original.engine() != Some(self.engine)
+            || !matches!(self.engine, SearchEngine::DuckDuckGo | SearchEngine::Google)
+            || original.request.depth != Depth::Engine
+            || !original.request.parts.is_empty()
+            || original.hits().is_empty()
+            || original.folded()
+            || !matches!(kind, Kind::Image | Kind::Video)
+        {
+            return Err(Error::Refused);
+        }
+        let mut tab = original.request.clone();
+        tab.parts = vec![kind];
+        let layer = self.load(&tab).await?;
+        let mut enriched = original.clone();
+        collect(&mut enriched, layer, Some(kind), |_| {})?;
+        Ok(enriched)
     }
 }
 
@@ -88,7 +151,6 @@ fn extract(page: ResultsPage, engine: SearchEngine, query: String) -> Result<Fir
     if page.html.len() > MAX_RESULTS_SOURCE_BYTES {
         return Err(Error::Limit);
     }
-    check_results_url(engine, &page.url, &query).map_err(failure)?;
     let doc = parse_results_page(&page).map_err(|_| Error::Protocol)?;
     let query = read_query(&query).map_err(|_| Error::Invalid)?;
     match read_results(engine, page.url.host_str(), &query, &doc) {
@@ -103,10 +165,22 @@ fn extract(page: ResultsPage, engine: SearchEngine, query: String) -> Result<Fir
 fn collect(
     subject: &mut Subject,
     layer: FirstLayer,
+    tab: Option<Kind>,
     mut publish: impl FnMut(&Subject),
 ) -> Result<()> {
     let subject_name = subject.request.query.clone();
     let subject_videos = subject.request.accepts(Kind::Video);
+    let videos_only = tab == Some(Kind::Video)
+        || subject.request.parts == [Kind::Video]
+            && matches!(
+                subject.engine(),
+                Some(SearchEngine::DuckDuckGo | SearchEngine::Google)
+            );
+    let prefix = match tab {
+        Some(Kind::Image) => "picture",
+        Some(Kind::Video) => "video",
+        _ => "page",
+    };
     let mut rank = 0;
     let mut videos = layer.video;
     let mut social = layer.social;
@@ -118,12 +192,13 @@ fn collect(
                    evidence: Evidence,
                    brand: zephium_map::results::ResultBrand|
      -> Result<()> {
-        if !subject.request.accepts(kind) {
+        if tab.is_some_and(|t| t != kind) || !subject.request.accepts(kind) {
             return Ok(());
         }
         rank += 1;
+        let (published, text) = super::date::split(text);
         let item = Item {
-            id: format!("page-{rank}"),
+            id: format!("{prefix}-{rank}"),
             site: Site {
                 name: brand
                     .site
@@ -142,7 +217,7 @@ fn collect(
             picture,
             text,
             keep: Keep::Session,
-            published: None,
+            published,
             facts: vec![],
             about: vec![],
         };
@@ -175,6 +250,8 @@ fn collect(
             Kind::Discussion
         } else if subject_videos && let Some(i) = videos.iter().position(|v| v.url == row.url) {
             videos.remove(i);
+            Kind::Video
+        } else if videos_only {
             Kind::Video
         } else {
             Kind::Web
@@ -263,23 +340,15 @@ impl Source for HiddenPage<'_> {
         }
         let mut subject = Subject::new(request)?;
         subject.engine = Some(self.engine);
-        let query = subject.request.query.clone();
-        let engine = self.engine;
-        let url = subject.request.engine_page(engine).ok_or(Error::Invalid)?;
+
         subject.expected = [Kind::Web, Kind::Discussion, Kind::Video, Kind::Image]
             .into_iter()
             .filter(|k| subject.request.accepts(*k))
             .collect();
         publish(&subject);
-        let page = tokio::time::timeout(Duration::from_secs(21), self.reader.load(url))
-            .await
-            .map_err(|_| Error::Unavailable)?
-            .map_err(failure)?;
-        let layer = tokio::task::spawn_blocking(move || extract(page, engine, query))
-            .await
-            .map_err(|_| Error::Unavailable)??;
+        let layer = self.load(&subject.request).await?;
         subject.expected.clear();
-        collect(&mut subject, layer, publish)?;
+        collect(&mut subject, layer, None, publish)?;
         Ok(subject)
     }
 }

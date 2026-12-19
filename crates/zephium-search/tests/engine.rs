@@ -214,3 +214,97 @@ async fn late_prices_and_pictures_never_change_a_slot_or_start_more_reads() {
     assert_eq!(entry.rating, Some((46, None)));
     assert!(!entry.pictures.is_empty());
 }
+
+#[tokio::test]
+async fn the_two_tabs_extend_the_original_in_order_and_a_wall_is_local() {
+    struct Tab(&'static str, &'static str);
+    impl ResultsSource for Tab {
+        fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
+            assert_eq!(url.query(), Some(self.0));
+            Page(self.1).load(url)
+        }
+    }
+    for (engine, images, videos, pictures, films) in [
+        (
+            Google,
+            "q=coast&udm=2",
+            "q=coast&udm=7",
+            fixture!("results/google-pictures"),
+            fixture!("results/google-videos"),
+        ),
+        (
+            DuckDuckGo,
+            "q=coast&ia=images&iax=images",
+            "q=coast&ia=videos&iax=videos",
+            fixture!("results/duckduckgo-pictures"),
+            fixture!("results/duckduckgo-videos"),
+        ),
+    ] {
+        let web = read(
+            engine,
+            "<main><article><h2><a href='https://coast.org/'>Coast</a></h2></article></main>",
+            Request::new("coast", Mode::Everything),
+        )
+        .await
+        .unwrap();
+        assert_eq!(web.hits().len(), 1);
+        let wall = HiddenPage {
+            engine,
+            reader: &Tab(images, fixture!("search/google-sorry")),
+        };
+        assert!(matches!(
+            wall.media(&web, Kind::Image).await,
+            Err(Error::Wall(Wall::Challenge))
+        ));
+        let page = HiddenPage {
+            engine,
+            reader: &Tab(videos, films),
+        };
+        let video = page.media(&web, Kind::Video).await.unwrap();
+        assert_eq!(video.hits().len(), 3);
+        let tab = HiddenPage {
+            engine,
+            reader: &Tab(images, pictures),
+        };
+        let illustrated = tab.media(&web, Kind::Image).await.unwrap();
+        let full = page.media(&illustrated, Kind::Video).await.unwrap();
+        assert_eq!(full.hits().len(), 5);
+        assert!(full.at_address("https://coast.example.org/dunes").is_some());
+        assert_eq!(web.hits()[0].first.item.id, full.hits()[0].first.item.id);
+        let story = Story::new(&full, &Details::default());
+        assert_eq!(story.branch(Topic::Videos).unwrap().entries.len(), 2);
+        assert_eq!(story.branch(Topic::Pictures).unwrap().entries.len(), 1);
+        assert_eq!(story.about.pictures[0].url.path(), "/shore.jpg");
+    }
+}
+
+#[tokio::test]
+async fn the_maker_keeps_its_pages_and_the_shops_and_forums_stand_apart() {
+    let found = read(
+        Google,
+        include_str!("fixtures/camera.html"),
+        Request::new("sony a7c ii", Mode::Everything),
+    )
+    .await
+    .unwrap();
+    let story = Story::new(&found, &Details::default());
+    assert_eq!(
+        story.about.url.as_ref().unwrap().host_str(),
+        Some("electronics.sony.com")
+    );
+    assert!(story.about.parts.iter().any(|p| p.name == "Manual"));
+    assert!(story
+        .about
+        .parts
+        .iter()
+        .any(|p| p.url.host_str() == Some("en.wikipedia.org")));
+    assert_eq!(story.branch(Topic::Shops).unwrap().entries.len(), 2);
+    assert_eq!(story.branch(Topic::Discussions).unwrap().entries.len(), 2);
+    let views = &story.branch(Topic::Views).unwrap().entries;
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].when.as_deref(), Some("May 12, 2026"));
+    assert_eq!(
+        views[0].text.as_deref(),
+        Some("A city full of detail in a pocket-sized camera.")
+    );
+}

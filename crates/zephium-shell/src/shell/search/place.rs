@@ -43,6 +43,14 @@ pub(super) struct Laid {
     glide: Option<Glide>,
 }
 
+impl Laid {
+    pub(super) fn moving(&self) -> bool {
+        self.glide
+            .as_ref()
+            .is_some_and(|g| g.at.elapsed() < motion::fold())
+    }
+}
+
 /// A date's last word is its year.
 pub(super) fn year(when: &str) -> SharedString {
     let last = when.rsplit(' ').next().unwrap_or_default();
@@ -207,6 +215,15 @@ impl SearchLayer {
         })
     }
 
+    pub(super) fn query_only(&self) -> bool {
+        self.now.as_ref().is_some_and(|n| {
+            n.story.about.url.is_none()
+                && n.subject
+                    .as_ref()
+                    .is_some_and(|s| s.engine().is_some() && !s.hits().is_empty())
+        })
+    }
+
     /// The subject as it is shown, at any scale.
     pub(super) fn subject_card(
         &self,
@@ -268,8 +285,7 @@ impl SearchLayer {
         if about.url.is_none() && now.looking() {
             return Seen::None;
         }
-        self.reads
-            .look(key("subject"), &about.pictures, about.waiting)
+        self.reads.look(key("subject"), about.waiting)
     }
 
     pub(super) fn subject_picture(&self) -> Option<Arc<RenderImage>> {
@@ -280,7 +296,7 @@ impl SearchLayer {
     }
 
     pub(super) fn entry_seen(&self, e: &Entry) -> Seen {
-        self.reads.look(key(&e.id), &e.pictures, e.waiting)
+        self.reads.look(key(&e.id), e.waiting)
     }
 
     /// Things without a price or a picture say no more than the shops do.
@@ -332,11 +348,6 @@ impl SearchLayer {
                 .branches
                 .iter()
                 .any(|b| !b.topic.far() && !matches!(b.topic, Topic::Pictures | Topic::Other));
-        let first = |pictures: &[zephium_search::Picture]| {
-            let there = pictures.iter().find(|p| !self.reads.failed(p));
-            there.map(|p| p.url.clone())
-        };
-        let portrait = first(&now.story.about.pictures);
         for branch in &now.story.branches {
             let topic = branch.topic;
             let sold = matches!(topic, Topic::Products | Topic::Picks | Topic::Shops);
@@ -357,10 +368,7 @@ impl SearchLayer {
                     if topic != Topic::Pictures {
                         return true;
                     }
-                    let seen = self.entry_seen(&branch.entries[*i]);
-                    let same = first(&branch.entries[*i].pictures) == portrait;
-                    let again = same || seen != Seen::Coming && seen == subject_seen;
-                    seen != Seen::None && !again
+                    self.entry_seen(&branch.entries[*i]) != Seen::None
                 })
                 .take(MOST)
                 .collect();
@@ -387,7 +395,7 @@ impl SearchLayer {
             let hidden = there.len() - shown;
             let slots: Vec<usize> = there.into_iter().take(shown).collect();
             let entries = slots.iter().map(|i| &branch.entries[*i]);
-            let body = match topic {
+            let mut body = match topic {
                 Topic::Pictures => Body::Mosaic {
                     ratios: entries.map(|e| self.ratio(e)).collect(),
                     wish: if grid { ROWS[2] } else { ROWS[0] },
@@ -420,6 +428,16 @@ impl SearchLayer {
                         .collect(),
                 ),
             };
+            // While another tab is loading, keep the space a photograph
+            // already had. Close all the gaps together when reads settle.
+            if now.media_pending
+                && let Body::Rows(rows) = &mut body
+                && let Some(i) = self.laid.arms.iter().position(|a| a.topic == topic)
+            {
+                for (height, old) in rows.iter_mut().zip(&self.laid.map.arms[i].cells) {
+                    *height = height.max(old.size.y);
+                }
+            }
             let mut arm = Arm {
                 far: topic.far() || mode == Mode::Shopping && topic == Topic::Views,
                 wide: grid,
@@ -442,10 +460,19 @@ impl SearchLayer {
                 open,
             });
         }
+        // A far branch is only far when something stands beside it.
+        if ends[0] == 0. && ends[1] > 0. {
+            for (arm, plan) in arms.iter().zip(&mut plans) {
+                plan.far = false;
+                sides.insert(arm.topic, false);
+            }
+            ends.swap(0, 1);
+        }
         let mut moved = now.moved.clone();
         // Once all of it is there and nobody has unfolded anything, what ends
         // the longer column goes to the other.
         if !looking
+            && !now.media_pending
             && !self.narrow
             && now.unfolded.is_empty()
             && let Some(i) = better(&plans, &arms, ends)
@@ -458,7 +485,7 @@ impl SearchLayer {
             plans[i].far = !plans[i].far;
             sides.insert(arms[i].topic, plans[i].far);
         }
-        if !looking && !self.narrow {
+        if !looking && !now.media_pending && !self.narrow {
             grow(&mut plans, ends);
         }
         let still = match subject_seen {
@@ -466,13 +493,23 @@ impl SearchLayer {
             _ => Still::Coming,
         };
         let idle: Handler = std::rc::Rc::new(|_, _| ());
-        let subject = self
-            .subject_card(still, idle, Scale(1.), Hold::default(), true)
-            .map_or(1., |card| card.height(search::SUBJECT, cx));
+        let subject = if self.query_only() {
+            let step = zephium_ui::tokens::text::title();
+            let lines =
+                zephium_ui::parts::found::lines(&now.search.query, step, search::SUBJECT, 3, cx);
+            f32::from(step.line) * lines as f32
+        } else {
+            self.subject_card(still, idle, Scale(1.), Hold::default(), true)
+                .map_or(1., |card| card.height(search::SUBJECT, cx))
+        };
         let past = self.trail.len();
         let shown = past.min(self.past_shown() + 1);
         let plan = SearchPlan {
-            subject,
+            subject: if now.media_pending && !self.query_only() {
+                subject.max(self.laid.map.subject.size.y)
+            } else {
+                subject
+            },
             needs: self.needs_height(cx),
             parts: self.parts().count(),
             part: PartRow::HEIGHT,
@@ -575,11 +612,7 @@ impl SearchLayer {
     /// Whether something still glides. Forgets where it came from once it is
     /// there.
     pub(super) fn glides(&mut self) -> bool {
-        let moving = self
-            .laid
-            .glide
-            .as_ref()
-            .is_some_and(|g| g.at.elapsed() < motion::fold());
+        let moving = self.laid.moving();
         if !moving {
             self.laid.glide = None;
         }
