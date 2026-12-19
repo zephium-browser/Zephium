@@ -174,7 +174,7 @@ fn score(sorted: &Sorted, hit: &Hit, rank: usize) -> i32 {
         score += if root { 120 } else { 70 };
     } else if sorted.query.len() > 1
         && sorted.query.contains(&site)
-        && (names(&item.title, &sorted.query) || root && rank == 0 && joined(head(&title)) == site)
+        && (names(&item.title, &sorted.query) || root && joined(head(&title)) == site)
     {
         score += 60;
     }
@@ -267,20 +267,38 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         .iter()
         .copied()
         .find(|h| sorted.official(h) && !is_talk(&h.first.item.url));
+    let catalog = crate::catalog::exact(&request.query);
     let known = crate::known_site(&request.query);
+    // A project may use its short name alone ("rust gpui" → "GPUI").
+    // Require another site to name it in a path, e.g. a package registry.
+    let project = |item: &Item| {
+        let site = joined(label(&item.url));
+        item.url.path() == "/"
+            && site.len() >= 3
+            && sorted.query.contains(&site)
+            && joined(head(&item.title)) == site
+            && sorted.pages.iter().any(|other| {
+                let url = &other.first.item.url;
+                label(url) != label(&item.url)
+                    && url
+                        .path_segments()
+                        .is_some_and(|mut parts| parts.any(|part| part.eq_ignore_ascii_case(&site)))
+            })
+    };
     let own = official.or_else(|| {
         best(&|i| {
             let site = joined(label(&i.url));
-            known
-                .as_ref()
-                .is_none_or(|(_, url)| crate::matches_site(&i.url, url))
+            (!engine || crate::catalog::compatible(&catalog, &request.query, &i.url))
+                && known
+                    .as_ref()
+                    .is_none_or(|(_, url)| crate::matches_site(&i.url, url))
                 && !reference(&i.url)
                 && !is_film(&i.url)
                 && (!engine
                     || !is_shop(&i.url)
                         && !is_talk(&i.url)
                         && (sorted.query.contains(&site) || site == sorted.query.concat())
-                        && (names(&i.title, &sorted.query) || known.is_some()))
+                        && (names(&i.title, &sorted.query) || known.is_some() || project(i)))
         })
     });
     let whole = sorted.query.concat();
@@ -447,14 +465,22 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
     if engine {
         about.end = item.published.as_deref().and_then(words::when);
     }
-    about.official = own.is_some()
+    about.official = crate::catalog::compatible(&catalog, &request.query, &item.url)
+        && own.is_some()
         && item.kind == Kind::Web
         && !reference(&item.url)
         && (official.is_some()
             || known.is_some()
+            || project(item)
             || sorted.query.contains(&joined(label(&item.url)))
                 && names(&item.title, &sorted.query));
     if about.official {
+        if let Some(site) = catalog
+            .iter()
+            .find(|s| crate::catalog::agrees(**s, &item.url))
+        {
+            about.places = site.accounts().collect();
+        }
         crate::detail::organize(&mut about.parts);
         if let Some(d) = own_detail {
             about.add_links(d)
@@ -771,6 +797,12 @@ fn entity_about(sorted: &mut Sorted, entity: &crate::Entity, about: &mut About) 
         .collect();
     if let Some((home, _)) = sorted.subject.official() {
         about.official = true;
+        if let Some(site) = crate::catalog::exact(&sorted.subject.request().query)
+            .into_iter()
+            .find(|s| crate::catalog::agrees(*s, home))
+        {
+            about.places = site.accounts().collect();
+        }
         about.url = Some(home.clone());
         about.source = words::source(home, None);
     }

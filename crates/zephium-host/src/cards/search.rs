@@ -501,7 +501,8 @@ impl Search {
                 rows.insert(
                     0,
                     Suggestion {
-                        title: input.clone(),
+                        kind: None,
+                        title: answer.local(),
                         action: zephium_search::Action::Answer(answer),
                     },
                 );

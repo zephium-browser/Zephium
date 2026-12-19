@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-19",
+  "source": "Wikidata, P856, labels, aliases and account identifiers",
+  "license": "CC0-1.0",
+  "license_url": "https://www.wikidata.org/wiki/Wikidata:Licensing",
+  "endpoint": "https://qlever.dev/api/wikidata",
+  "active_origins": "https://raw.githubusercontent.com/zakird/crux-top-lists/a0a59c5ec8d35e19975f04c456719b14769698d7/data/global/current.csv.gz",
+  "bytes": 2097069,
+  "sha256": "27a90a107156dc4804182cd57ca0cc9119e41d48f813145b3a11581e74a8e59d",
+  "entries": 15928,
+  "aliases": 15767,
+  "accounts": 22111
+}

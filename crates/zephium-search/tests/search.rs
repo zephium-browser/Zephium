@@ -13,8 +13,8 @@ fn the_field_distinguishes_names_addresses_and_questions_without_leaking_a_profi
         [
             FieldEntry {
                 target: target.clone(),
-                title: "Lume".into(),
-                address: "https://lume.example.org/".into(),
+                title: "Luqme".into(),
+                address: "https://luqme.example.org/".into(),
             },
             FieldEntry {
                 target: FieldTarget::Card(1.into(), 2.into(), 3.into()),
@@ -32,8 +32,8 @@ fn the_field_distinguishes_names_addresses_and_questions_without_leaking_a_profi
         read("gpui.rs"),
         Action::Address("https://gpui.rs/".parse().unwrap())
     );
-    assert_eq!(read("LUME"), Action::Switch(target.clone()));
-    assert_eq!(read("lume.example.org"), Action::Switch(target));
+    assert_eq!(read("LUQME"), Action::Switch(target.clone()));
+    assert_eq!(read("luqme.example.org"), Action::Switch(target));
     assert!(matches!(read("how does it work"), Action::Question(_)));
     assert!(matches!(read("/morning"), Action::Command(_)));
     assert!(matches!(
@@ -48,22 +48,22 @@ fn the_field_distinguishes_names_addresses_and_questions_without_leaking_a_profi
     ] {
         assert!(field.understand(profile, refused).is_err());
     }
-    assert_eq!(field.understand(2.into(), "lume"), Err(Error::Refused));
+    assert_eq!(field.understand(2.into(), "luqme"), Err(Error::Refused));
     let web = WebSuggestions::parse(
         profile,
-        "lu",
-        br#"["lu",["luminous","/morning","javascript:alert(1)"]]"#,
+        "luq",
+        br#"["luq",["luqminous","/morning","javascript:alert(1)"]]"#,
     )
     .unwrap();
     let other = Field::new(2.into(), []);
     assert!(other
-        .suggest(2.into(), "lu", Some(&web))
+        .suggest(2.into(), "luq", Some(&web))
         .unwrap()
         .is_empty());
-    let hits = field.suggest(profile, "lu", Some(&web)).unwrap();
+    let hits = field.suggest(profile, "luq", Some(&web)).unwrap();
     assert!(matches!(hits[0].action, Action::Switch(_)));
     assert_eq!(hits.len(), 2);
-    assert_eq!(field.suggest(profile, "lum", Some(&web)).unwrap().len(), 1);
+    assert_eq!(field.suggest(profile, "luqm", Some(&web)).unwrap().len(), 1);
 }
 
 const START: &str = "event: start\r\ndata: {\"search\":\"s\",\"expect\":[\"web\"]}\r\n\r\n";

@@ -281,7 +281,13 @@ impl About {
                 .cloned(),
         );
         crate::detail::organize(&mut self.parts);
-        self.places.clone_from(&detail.accounts);
+        for account in &detail.accounts {
+            if let Some(known) = self.places.iter_mut().find(|p| p.name == account.name) {
+                known.clone_from(account)
+            } else {
+                self.places.push(account.clone())
+            }
+        }
     }
 }
 

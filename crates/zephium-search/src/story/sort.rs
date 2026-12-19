@@ -228,7 +228,7 @@ impl<'a> Sorted<'a> {
             self.subject.recognition(hit),
             Some((
                 Role::Official,
-                Evidence::EntityLink | Evidence::Domain { .. }
+                Evidence::Catalog | Evidence::EntityLink | Evidence::Domain { .. }
             ))
         )
     }

@@ -426,6 +426,7 @@ fn accounts(place: &zephium_map::Place) -> Vec<Part> {
         (Twitter, "X"),
         (Instagram, "Instagram"),
         (LinkedIn, "LinkedIn"),
+        (Reddit, "Reddit"),
     ] {
         if let Some(p) = place.social.iter().find(|p| {
             p.network == network

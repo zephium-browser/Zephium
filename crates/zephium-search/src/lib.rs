@@ -8,9 +8,11 @@ mod field;
 pub mod formula;
 mod instant;
 pub use instant::{answer_at, currency_query, instant, InstantAnswer, Rates};
+mod catalog;
 mod pictures;
 mod places;
 mod sites;
+pub use catalog::{sites_starting_with, SiteMatch};
 pub use sites::{known_site, matches_site};
 mod source;
 mod story;
@@ -53,3 +55,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Plain title for pages read through any transport.
 pub use zephium_public_fetch::page_title;
+
+#[cfg(feature = "check-pages")]
+pub mod capture;

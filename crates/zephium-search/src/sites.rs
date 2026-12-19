@@ -4,11 +4,11 @@
 //! Hosts double as keys into the window's bundled marks and profile icon
 //! cache. Looking up a name never contacts a site.
 use url::Url;
-const SITES: &[(&str, &str)] = &[
+pub(crate) const SITES: &[(&str, &str)] = &[
     ("Apple", "www.apple.com"),
     ("Amazon", "www.amazon.com"),
     ("Stripe", "stripe.com"),
-    ("Notion", "www.notion.so"),
+    ("Notion", "www.notion.com"),
     ("Linear", "linear.app"),
     ("GitHub", "github.com"),
     ("YouTube", "www.youtube.com"),
@@ -31,10 +31,14 @@ const SITES: &[(&str, &str)] = &[
 ];
 
 pub fn known_site(text: &str) -> Option<(&'static str, Url)> {
-    let (name, host) = SITES
+    if let Some((name, host)) = SITES
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(text.trim()))?;
-    Some((name, Url::parse(&format!("https://{host}/")).ok()?))
+        .find(|(name, _)| name.eq_ignore_ascii_case(text.trim()))
+    {
+        return Some((name, Url::parse(&format!("https://{host}/")).ok()?));
+    }
+    let site = crate::catalog::strong(text)?;
+    Some((site.name, site.url()?))
 }
 
 fn host(u: &Url) -> &str {
@@ -48,7 +52,7 @@ pub fn matches_site(url: &Url, home: &Url) -> bool {
         && (host(url) == host(home)
             || matches!(
                 (host(url), host(home)),
-                ("notion.com", "notion.so") | ("app.notion.com", "notion.so")
+                ("notion.so" | "app.notion.com", "notion.com")
             ))
 }
 
@@ -70,4 +74,40 @@ pub(crate) fn site_key(url: &Url) -> Option<&str> {
         return matches_site(url, &home).then_some(label);
     }
     Some(label)
+}
+
+// Additional public home addresses verified directly on 2026-12-19. They
+// are suggestions only. The catalog need not imply a site's ownership.
+pub(crate) const ALTERNATIVES: &[(&str, &str, &str)] = &[
+    ("Linear", "linear-solutions.com", "Access control systems"),
+    ("Notion", "notion.online", "Music and culture magazine"),
+    ("Arc", "arc.dev", "Remote hiring platform"),
+    ("Arc", "www.arc.io", "Commerce infrastructure platform"),
+];
+
+pub(crate) fn kind(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Apple" => "Consumer electronics company",
+        "Amazon" => "Online shopping platform",
+        "Stripe" => "Online payment platform",
+        "GitHub" => "Software development platform",
+        "Linear" => "Project management software",
+        "Notion" => "Team workspace software",
+        "YouTube" => "Video sharing platform",
+        "Google" => "Web search engine",
+        "Google Calendar" => "Online calendar service",
+        "Gmail" => "Email service",
+        "Slack" => "Team messaging service",
+        "ChatGPT" | "Claude" => "AI assistant",
+        "Figma" => "Interface design software",
+        "Netflix" => "Video streaming service",
+        "Spotify" => "Music streaming service",
+        "WhatsApp" | "Discord" => "Group messaging service",
+        "Instagram" => "Photo sharing platform",
+        "LinkedIn" => "Professional networking platform",
+        "Microsoft" => "Software and services company",
+        "Reddit" => "Social news platform",
+        "Wikipedia" => "Multilingual online encyclopedia",
+        _ => return None,
+    })
 }

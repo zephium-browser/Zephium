@@ -23,3 +23,10 @@ url = { workspace = true, features = ["serde"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+
+[features]
+check-pages = []
+
+[[example]]
+name = "replay_pages"
+required-features = ["check-pages"]

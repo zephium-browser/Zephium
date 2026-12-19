@@ -21,6 +21,7 @@ pub enum FromSource {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Evidence {
     Ranked,
+    Catalog,
     Domain {
         first: bool,
         sitelinks: bool,
@@ -290,11 +291,23 @@ impl Subject {
     }
 
     pub(crate) fn official(&self) -> Option<(&Url, Evidence)> {
+        let candidates = crate::catalog::exact(&self.request.query);
+        if !candidates.is_empty()
+            && let Some(result) = self.hits.iter().map(|h| &h.first.item).find(|item| {
+                item.kind == Kind::Web
+                    && candidates
+                        .iter()
+                        .any(|s| crate::catalog::agrees(*s, &item.url))
+            })
+        {
+            return Some((&result.url, Evidence::Catalog));
+        }
         let known = crate::known_site(&self.request.query);
         let agrees = |url: &Url| {
-            known
-                .as_ref()
-                .is_none_or(|(_, home)| crate::matches_site(url, home))
+            crate::catalog::compatible(&candidates, &self.request.query, url)
+                && known
+                    .as_ref()
+                    .is_none_or(|(_, home)| crate::matches_site(url, home))
         };
         if let Some(link) = self.entity.as_ref().and_then(|e| {
             e.links.iter().find(|l| {

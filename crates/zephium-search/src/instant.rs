@@ -10,12 +10,28 @@ use jiff::{
 };
 use regex::Regex;
 use std::sync::LazyLock;
+mod phrases;
 mod rates;
+mod wording;
 pub use rates::Rates;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstantAnswer {
+    Tip {
+        tip: i64,
+        total: i64,
+    },
+    Amount {
+        cents: i64,
+        code: String,
+    },
+    Difference {
+        from: String,
+        to: String,
+        minutes: i32,
+    },
     Time {
+        from: Option<String>,
         zone: String,
         origin: Option<Clock>,
         destination: Clock,
@@ -45,15 +61,25 @@ pub fn instant(input: &str, rates: Option<&Rates>) -> Option<InstantAnswer> {
 pub fn answer_at(input: &str, rates: Option<&Rates>, now: &Zoned) -> Option<InstantAnswer> {
     let s = normalized(input)?;
     let s = s.as_str();
+    if let Some(d) = dates(s, now.date()) {
+        return Some(d);
+    }
+    if s.starts_with("time difference ") {
+        return phrases::difference(s, now);
+    }
     if s.contains(|c: char| c.is_ascii_digit()) {
-        if let Some(result) = dates(s, now.date()) {
+        if let Some(result) = phrases::extra(s) {
             return Some(result);
         }
         if let Some((value, from, to)) = pair(s) {
             if let (Some(a), Some(b)) = (unit(from), unit(to)) {
                 return Some(InstantAnswer::Measure {
                     number: calculation::convert(&value, a, b)?,
-                    unit: b.to_owned(),
+                    unit: if a == "US cup" {
+                        format!("{b} (US cup)")
+                    } else {
+                        b.to_owned()
+                    },
                 });
             }
             return rates?.exchange(&value, from, to, now.timestamp());
@@ -109,6 +135,7 @@ fn unit(s: &str) -> Option<&'static str> {
         "f" | "°f" | "fahrenheit" => "°F",
         "k" | "kelvin" => "K",
         "l" | "liter" | "litres" | "liters" => "L",
+        "cup" | "cups" => "US cup",
         "ml" => "ml",
         "s" | "sec" | "seconds" | "sekund" => "s",
         "min" | "minutes" | "minut" => "min",
@@ -229,6 +256,10 @@ fn sum(s: &str) -> Option<String> {
 }
 fn dates(s: &str, today: Date) -> Option<InstantAnswer> {
     let date = |s: &str| match s {
+        "christmas" | "christmas day" | "weihnachten" | "noël" | "navidad" | "boże narodzenie" => {
+            let year = today.year() + i16::from(today.month() == 12 && today.day() > 25);
+            Date::new(year, 12, 25).ok()
+        }
         "today" | "dzisiaj" | "dziś" | "heute" | "hoy" | "aujourd'hui" => Some(today),
         _ if s.len() == 10 && s.as_bytes()[4] == b'-' => s.parse::<Date>().ok(),
         _ => None,
@@ -370,6 +401,7 @@ fn clock(s: &str, now: &Zoned) -> Option<InstantAnswer> {
         let z = now.with_time_zone(zone(place)?);
         let day_change = now.date().until((Unit::Day, z.date())).ok()?.get_days();
         return Some(InstantAnswer::Time {
+            from: None,
             zone: place.into(),
             origin: None,
             destination: calculation::clock(&z),
@@ -414,6 +446,7 @@ fn clock(s: &str, now: &Zoned) -> Option<InstantAnswer> {
         let (origin, destination, day_change) =
             calculation::between(date.to_datetime(time), from, to).ok()?;
         return Some(InstantAnswer::Time {
+            from: Some(a.into()),
             zone: b.into(),
             origin: Some(origin),
             destination,

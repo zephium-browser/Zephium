@@ -59,6 +59,7 @@ pub fn convert(value: &str, from: &str, to: &str) -> Option<String> {
             "F" => (2, 5. / 9., 459.67),
             "K" => (2, 1., 0.),
             "L" => (3, 1., 0.),
+            "US cup" => (3, 0.2365882365, 0.),
             "gal" => (3, 3.785411784, 0.),
             _ => return None,
         })

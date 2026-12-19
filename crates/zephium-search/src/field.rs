@@ -25,6 +25,7 @@ pub enum Action {
 
 pub struct Suggestion {
     pub title: String,
+    pub kind: Option<&'static str>,
     pub action: Action,
 }
 
@@ -32,6 +33,7 @@ impl Suggestion {
     pub fn shortcut(registry: &ShortcutRegistry, input: &str) -> Option<Self> {
         let (entry, q) = registry.active(input)?;
         Some(Self {
+            kind: None,
             title: entry.name.clone(),
             action: Action::Address(entry.resolve(&q)?),
         })
@@ -222,6 +224,66 @@ impl Field {
         )
     }
 
+    fn destinations(&self, q: &str) -> Vec<Suggestion> {
+        let mut matches = Vec::new();
+        let sites = crate::sites_starting_with(q);
+        let mut add = |name: &str, url: Url, kind: Option<&'static str>| {
+            if matches.iter().any(|s: &Suggestion| {
+                let Action::Address(prior) = &s.action else {
+                    return false;
+                };
+                prior == &url
+                    || s.title.eq_ignore_ascii_case(name)
+                        && (crate::matches_site(prior, &url)
+                            || zephium_map::SiteKey::from_url(prior)
+                                == zephium_map::SiteKey::from_url(&url))
+            }) {
+                return;
+            }
+            matches.push(Suggestion {
+                title: name.into(),
+                kind,
+                action: Action::Address(url),
+            });
+        };
+        for site in sites
+            .iter()
+            .filter(|s| s.name.eq_ignore_ascii_case(q) && crate::sites::kind(s.name).is_none())
+        {
+            if let Some(url) = site.url() {
+                add(site.name, url, Some(site.kind))
+            }
+        }
+        // A bare shortcut can suggest the site, but only a space activates it.
+        if !q.contains(' ')
+            && let Some(s) = self.shortcut(self.profile, &format!("{q} "))
+            && let Action::Address(url) = s.action
+        {
+            add(&s.title, url, Some("Site search"));
+        }
+        for (name, _) in crate::sites::SITES {
+            if name.to_ascii_lowercase().starts_with(q)
+                && let Some((_, url)) = crate::known_site(name)
+            {
+                let kind = crate::sites::kind(name);
+                add(name, url, kind)
+            }
+        }
+        for &(name, domain, kind) in crate::sites::ALTERNATIVES {
+            if name.to_ascii_lowercase().starts_with(q)
+                && let Ok(url) = Url::parse(&format!("https://{domain}/"))
+            {
+                add(name, url, Some(kind))
+            }
+        }
+        for site in sites {
+            if let Some(url) = site.url() {
+                add(site.name, url, Some(site.kind))
+            }
+        }
+        matches
+    }
+
     /// The caller can re-rank when web completions arrive. A late echo
     /// cannot change what Enter means, and web text is always a search.
     pub fn suggest(
@@ -233,6 +295,7 @@ impl Field {
         let action = self.understand(profile, input)?;
         if matches!(action, Action::Command(_) | Action::Mode(_)) {
             return Ok(vec![Suggestion {
+                kind: None,
                 title: input.trim().into(),
                 action,
             }]);
@@ -241,23 +304,59 @@ impl Field {
             return Ok(vec![shortcut]);
         }
         let q = normalized(input);
+        let typing = !web.is_some_and(|w| w.submitted && w.profile == profile && w.query == q);
+        let prefix = typing && q.chars().nth(1).is_some() && navigation::is_query(input);
+        let destinations = if prefix && !matches!(action, Action::Answer(..) | Action::Question(..))
+        {
+            self.destinations(&q)
+        } else {
+            Vec::new()
+        };
         let mut out = Vec::new();
+        if matches!(action, Action::Search(..))
+            && prefix
+            && (!destinations.is_empty() || web.is_none())
+        {
+            out.push(Suggestion {
+                title: input.trim().into(),
+                kind: None,
+                action: action.clone(),
+            });
+        }
         if matches!(
             action,
             Action::Address(_) | Action::Switch(_) | Action::Answer(_)
         ) {
-            let title = crate::known_site(input)
-                .map(|(name, _)| name.to_owned())
-                .or_else(|| {
-                    self.homes
-                        .get(&input.trim().to_ascii_lowercase())
-                        .map(|i| self.rows[*i].entry.title.clone())
-                })
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| input.trim().into());
-            out.push(Suggestion { title, action });
+            let title = if let Action::Answer(answer) = &action {
+                answer.local()
+            } else {
+                crate::known_site(input)
+                    .map(|(name, _)| name.to_owned())
+                    .or_else(|| {
+                        self.homes
+                            .get(&input.trim().to_ascii_lowercase())
+                            .map(|i| self.rows[*i].entry.title.clone())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| input.trim().into())
+            };
+            let kind = match &action {
+                Action::Address(url) => crate::sites::kind(&title).or_else(|| {
+                    crate::catalog::exact(input)
+                        .into_iter()
+                        .find(|s| crate::catalog::agrees(*s, url))
+                        .map(|s| s.kind)
+                }),
+                _ => None,
+            };
+            out.push(Suggestion {
+                title,
+                action,
+                kind,
+            });
             if navigation::is_query(input) {
                 out.push(Suggestion {
+                    kind: None,
                     title: input.trim().into(),
                     action: Action::Search(input.trim().into(), Mode::Everything),
                 });
@@ -290,6 +389,7 @@ impl Field {
             ranked.push((
                 score,
                 Suggestion {
+                    kind: None,
                     title: e.title.clone(),
                     action,
                 },
@@ -303,12 +403,15 @@ impl Field {
                 ranked.push((
                     score,
                     Suggestion {
+                        kind: None,
                         title: phrase.clone(),
                         action: Action::Search(phrase.clone(), Mode::Everything),
                     },
                 ));
             }
         }
+        // Personal matches precede catalog completions. A completion never
+        // changes the action selected by understand().
         ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         for (_, hit) in ranked {
             if !out.iter().any(|h: &Suggestion| {
@@ -320,6 +423,32 @@ impl Field {
                 }
             }
         }
+        let mut at = out
+            .iter()
+            .enumerate()
+            .find(|(i, r)| {
+                *i > 0 && matches!(r.action, Action::Search(..)) && normalized(&r.title) != q
+            })
+            .map_or(out.len(), |(i, _)| i);
+        for candidate in destinations {
+            if at >= MAX_RESULTS {
+                break;
+            }
+            if out.iter().any(|r| {
+                r.action == candidate.action
+                    || r.title.eq_ignore_ascii_case(&candidate.title)
+                        && match (&r.action, &candidate.action) {
+                            (Action::Switch(..), _) => true,
+                            (Action::Address(a), Action::Address(b)) => crate::matches_site(a, b),
+                            _ => false,
+                        }
+            }) {
+                continue;
+            }
+            out.insert(at, candidate);
+            at += 1;
+        }
+        out.truncate(MAX_RESULTS);
         Ok(out)
     }
 }
@@ -328,6 +457,7 @@ pub struct WebSuggestions {
     profile: ProfileId,
     query: String,
     phrases: Vec<String>,
+    submitted: bool,
 }
 
 impl WebSuggestions {
@@ -365,7 +495,9 @@ impl WebSuggestions {
                     .iter()
                     .map(|hit| hit.first.item.title.as_str()),
             );
-        Ok(Self::collect(profile, normalized(query), phrases))
+        let mut results = Self::collect(profile, normalized(query), phrases);
+        results.submitted = true;
+        Ok(results)
     }
 
     fn collect<'a>(
@@ -388,6 +520,7 @@ impl WebSuggestions {
             profile,
             query,
             phrases,
+            submitted: false,
         }
     }
 }
