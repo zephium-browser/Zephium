@@ -4,20 +4,28 @@ use zephium_canvas::model::Rect;
 
 /// Where the page's own controls stand.
 const LINK: f64 = 144.;
-const WORDS: f64 = 224.;
+pub(super) const WORDS: f64 = 224.;
 const ASK: f64 = 304.;
 
 impl Walk<'_> {
     pub(super) async fn first(&mut self, port: u16) -> Result<()> {
-        // Which windows the person has open while a scene runs doesn't matter
-        // to the next one.
+        self.front(0).await?;
+        // WebView2 fixes the route when it creates the first environment.
+        self.configure_proxy(0).await?;
         let two = self.two().await;
         scene("two windows", two);
         let private = self.private().await;
         scene("private window", private);
         let other = self.profiles(port).await;
         scene("another profile", other);
-        self.leave().await
+        let owner = self.at(0).update(|s, _, _| s.store.scope().0.profile)?;
+        let named = (1..self.eyes.len()).find(|&n| {
+            self.at(n)
+                .update(|s, _, _| !s.store.link.private && s.store.scope().0.profile != owner)
+                .unwrap_or(false)
+        });
+        self.leave(named.context("no named window for restore")?)
+            .await
     }
 
     async fn two(&mut self) -> Result<()> {
@@ -32,38 +40,24 @@ impl Walk<'_> {
         let shared = self.at(0).update(|s, _, _| s.workspace())?;
         let shared = shared.context("missing workspace")?;
 
-        self.at(0).key("cmd-n")?;
+        self.at(0).key(key!("n"))?;
         self.arrive("second window").await?;
+        self.front(1).await?;
         let (first, second) = (self.frame(0)?, self.frame(1)?);
         let apart = |i: usize| (second[i] - first[i]).abs();
-        record(
+        observed(
             "second window beside the first",
             apart(0) >= 20. && apart(1) >= 20. && apart(0) <= 60. && apart(1) <= 60.,
+            (first, second),
         );
         self.at(1).picture("30-second-window", None).await?;
         let own = self.at(1).update(|s, _, _| s.workspace())?;
-        record("own workspace", own.is_some() && own != Some(shared));
-
-        // Words in the field.
-        for (window, text) in [(0, "flights to Porto"), (1, "train to Graz")] {
-            self.at(window).update(|s, w, cx| {
-                s.new_field(w, cx);
-                s.type_in_field(text, w, cx);
-            })?;
-            self.pause(300).await;
-        }
-        let one = self.at(0).update(|s, _, cx| words(s, cx))?;
-        let other = self.at(1).update(|s, _, cx| words(s, cx))?;
-        record(
-            "own words in the field",
-            one == "flights to Porto" && other == "train to Graz",
+        let original = self.at(0).update(|s, _, _| s.workspace())?;
+        observed(
+            "own workspace",
+            own.is_some() && own != Some(shared) && original == Some(shared),
+            (shared, original, own),
         );
-        for window in [0, 1] {
-            self.at(window).update(|s, w, cx| {
-                s.type_in_field("", w, cx);
-                s.command(Command::Escape, w, cx);
-            })?;
-        }
 
         // The same workspace in both, each looked at in its own way.
         self.at(1)
@@ -71,6 +65,27 @@ impl Walk<'_> {
         let same = |s: &Shell| s.workspace() == Some(shared) && s.cards().len() == 2;
         ensure!(self.at(1).wait("same workspace in both", same).await?);
         self.pause(800).await;
+        // Both drafts are for the same workspace and field.
+        for (window, text) in [(0, "flights to Porto"), (1, "train to Graz")] {
+            self.at(window).update(|s, w, cx| {
+                draft(s, text, w, cx);
+            })?;
+            self.pause(300).await;
+        }
+        let one = self.at(0).update(|s, _, cx| words(s, cx))?;
+        let other = self.at(1).update(|s, _, cx| words(s, cx))?;
+        observed(
+            "own words in the field",
+            one == "flights to Porto" && other == "train to Graz",
+            (one.len(), other.len()),
+        );
+        for window in [0, 1] {
+            self.at(window).update(|s, w, cx| {
+                draft(s, "", w, cx);
+                s.command(Command::Escape, w, cx);
+            })?;
+        }
+
         let camera = |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
             let c = s.canvas.read(cx).camera();
             (c.center, c.zoom())
@@ -82,7 +97,11 @@ impl Walk<'_> {
         })?;
         self.pause(900).await;
         let (stayed, went) = (self.at(0).update(camera)?, self.at(1).update(camera)?);
-        record("own view of it", stayed == before && went != before);
+        observed(
+            "own view of it",
+            stayed == before && went != before,
+            (before, stayed, went),
+        );
 
         // An edit in one is there in the other.
         let note = self.at(1).update(|s, _, _| {
@@ -104,14 +123,22 @@ impl Walk<'_> {
         })?;
         let (note, bounds) = note.context("missing note")?;
         let moved = |s: &Shell| s.card(note).is_some_and(|c| c.bounds == bounds);
-        self.at(0).wait("moved card in both", moved).await?;
+        for n in [0, 1] {
+            self.at(n).wait("moved card in both", moved).await?;
+        }
         self.reads("note in both", 0, note, "Bread and figs")
             .await?;
         self.carried(page, shared).await
     }
 
     /// What the note's card says in this window.
-    async fn reads(&mut self, label: &str, window: usize, note: CardId, text: &str) -> Result<()> {
+    pub(super) async fn reads(
+        &mut self,
+        label: &str,
+        window: usize,
+        note: CardId,
+        text: &str,
+    ) -> Result<()> {
         let start = Instant::now();
         loop {
             let says = self.at(window).update(|s, _, cx| {
@@ -120,7 +147,7 @@ impl Walk<'_> {
                 Some(state.read(cx).text().to_string())
             })?;
             if says.as_deref() == Some(text) || start.elapsed() > Duration::from_secs(6) {
-                record(label, says.as_deref() == Some(text));
+                observed(label, says.as_deref() == Some(text), says.map(|s| s.len()));
                 return Ok(());
             }
             self.pause(50).await;
@@ -132,14 +159,14 @@ impl Walk<'_> {
         self.at(window).update(move |s, _, _| title(s, page))
     }
 
-    fn letter(&mut self, window: usize, page: CardId, letter: char) -> Result<()> {
+    pub(super) fn letter(&mut self, window: usize, page: CardId, letter: char) -> Result<()> {
         let host = self.at(window).host()?;
         let sent = host.borrow().letter(page, letter)?;
         sent();
         Ok(())
     }
 
-    fn press(&mut self, window: usize, page: CardId, y: f64) -> Result<()> {
+    pub(super) fn press(&mut self, window: usize, page: CardId, y: f64) -> Result<()> {
         let host = self.at(window).host()?;
         let sent = Capture::press(&*host.borrow(), page, y)?;
         sent();
@@ -159,7 +186,10 @@ impl Walk<'_> {
             zoom_percent: 100,
         };
         self.at(0).host()?.borrow().move_page(page, to)?;
+        let scrolled = |s: &Shell| said(&title(s, page), "at") == "900";
+        ensure!(self.at(0).wait("scrolled before move", scrolled).await?);
         self.press(0, page, WORDS)?;
+        self.pause(100).await;
         for letter in "por".chars() {
             self.letter(0, page, letter)?;
         }
@@ -178,27 +208,60 @@ impl Walk<'_> {
             ensure!(self.at(to).open(page).await?);
             let left = |s: &Shell| s.place == Place::Canvas && !s.pages.borrow().exists(page);
             self.at(from).wait("page left the other", left).await?;
+            // The transferred host carries a cached title. Require a fresh input
+            // event from the document in its new window before comparing it.
+            let (letter, expected) = if to == 1 {
+                ('t', "port")
+            } else {
+                ('o', "porto")
+            };
+            // No second click to put the caret back after the move.
+            self.letter(to, page, letter)?;
+            let changed = |s: &Shell| said(&title(s, page), "words") == expected;
+            self.at(to).wait("form edited after move", changed).await?;
             let after = self.title(to, page).await?;
-            for what in ["born", "at", "words", "answers"] {
-                let (was, is) = (said(&before, what), said(&after, what));
-                record(&format!("kept {what} {to}"), !was.is_empty() && was == is);
+            for (what, was) in [
+                ("born", said(&before, "born")),
+                ("at", "900".into()),
+                ("words", expected.into()),
+                ("answers", "0".into()),
+            ] {
+                let is = said(&after, what);
+                let found = if what == "at" {
+                    is.parse::<i32>().ok()
+                } else {
+                    None
+                };
+                observed(
+                    &format!("kept {what} {to}"),
+                    !was.is_empty() && was == is,
+                    (found, is.len(), is == was),
+                );
             }
+            let at = self.at(to).host()?.borrow().position(page)?;
+            let at = tokio::time::timeout(Duration::from_secs(3), at).await??;
+            observed(
+                "live scroll after move",
+                at.is_some_and(|p| p.scroll == 900),
+                at,
+            );
             let back = move |s: &Shell| s.page_state(page).is_some_and(|p| p.back);
             self.at(to).wait("kept history", back).await?;
             self.at(to).wait("asks where it is", asks).await?;
             let quiet = self.at(from).update(move |s, _, _| !asks(s))?;
-            record("no longer asks where it was", quiet);
+            observed("no longer asks where it was", quiet, from);
         }
         // The keyboard is still in the form.
-        self.letter(0, page, 't')?;
-        let kept = |s: &Shell| said(&title(s, page), "words") == "port";
+        self.letter(0, page, 's')?;
+        let kept = |s: &Shell| said(&title(s, page), "words") == "portos";
         self.at(0).wait("kept the keyboard", kept).await?;
         self.at(0).update(|s, _, cx| s.answer(Answer::Deny, cx))?;
         let once = |s: &Shell| said(&title(s, page), "answers") == "1" && !asks(s);
         self.at(0).wait("answered", once).await?;
         self.pause(800).await;
         let title = self.title(0, page).await?;
-        record("answered once", said(&title, "answers") == "1");
+        let count = said(&title, "answers").parse::<u32>().ok();
+        observed("answered once", count == Some(1), count);
         self.at(0).host()?.borrow_mut().back(page);
         let first = |s: &Shell| {
             said(&super::title(s, page), "part") == "one"

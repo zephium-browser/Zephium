@@ -7,7 +7,20 @@ use zephium_search::{Mode, Request};
 impl Walk<'_> {
     fn proxies(&self) -> Result<Vec<String>> {
         let named = std::env::var("ZEPHIUM_CHECK_PROXIES")?;
-        Ok(named.split(',').map(str::to_owned).collect())
+        let addresses: Vec<_> = named.split(',').map(str::to_owned).collect();
+        ensure!(
+            addresses.len() == 2
+                && addresses.iter().all(|a| a
+                    .parse::<std::net::SocketAddrV4>()
+                    .is_ok_and(|v| v.ip().is_loopback() && v.port() != 0))
+        );
+        Ok(addresses)
+    }
+
+    pub(super) async fn configure_proxy(&mut self, window: usize) -> Result<()> {
+        let proxy = self.proxies()?.remove(0);
+        self.set(window, Preference::ProxyAddress, &proxy).await?;
+        self.set(window, Preference::Proxy, "http").await
     }
 
     async fn heard(&self, label: &str, proxy: usize, host: &str) -> Result<bool> {
@@ -18,38 +31,60 @@ impl Walk<'_> {
                 return Ok(record(label, true));
             }
             if start.elapsed() > Duration::from_secs(8) {
-                println!("SEEN hosts {:?}", hosts.lines().collect::<Vec<_>>());
+                println!(
+                    "SEEN proxy {proxy} heard {} other hosts",
+                    hosts.lines().count()
+                );
                 return Ok(record(label, false));
             }
             self.pause(100).await;
         }
     }
 
-    /// The count a site keeps in a cookie, as the page shows it.
-    pub(super) async fn visits(&mut self, window: usize) -> Result<String> {
-        let url = "http://walk.check.test/cookie".to_owned();
-        let page = match self.at(window).update(|s, _, _| {
+    /// The server counts the cookie. Only the document can read the prior
+    /// local storage value. A load nonce prevents accepting a cached title.
+    pub(super) async fn visits(&mut self, window: usize) -> Result<(u32, Option<u32>)> {
+        let url = "http://walk.check.test/cookie";
+        let existing = self.at(window).update(|s, _, _| {
             s.cards()
                 .iter()
-                .find(|c| {
-                    s.page_state(c.id)
-                        .is_some_and(|p| p.url.ends_with("/cookie"))
-                })
+                .find(|c| s.page_state(c.id).is_some_and(|p| p.url == url))
                 .map(|c| c.id)
-        })? {
-            Some(page) => {
-                let old = self.at(window).update(move |s, _, _| title(s, page))?;
-                self.at(window).host()?.borrow_mut().reload(page);
-                let new = move |s: &Shell| title(s, page) != old;
-                self.at(window).wait("cookie page again", new).await?;
-                page
+        })?;
+        let (page, previous) = if let Some(page) = existing {
+            let previous = self
+                .at(window)
+                .update(|s, _, _| said(&title(s, page), "load"))?;
+            if !self
+                .at(window)
+                .update(|s, _, _| s.place == Place::Open(page))?
+            {
+                ensure!(self.at(window).open(page).await?);
             }
-            None => self.at(window).enter(&url).await?,
+            self.at(window).host()?.borrow_mut().reload(page);
+            (page, previous)
+        } else {
+            (self.at(window).enter(url).await?, String::new())
         };
-        let counted = |s: &Shell| !said(&title(s, page), "visits").is_empty();
-        self.at(window).wait("cookie page", counted).await?;
-        let title = self.at(window).update(move |s, _, _| title(s, page))?;
-        Ok(said(&title, "visits"))
+        let counted = |s: &Shell| {
+            let load = said(&title(s, page), "load");
+            !load.is_empty() && load != previous
+        };
+        ensure!(
+            self.at(window)
+                .wait("cookie and local storage read", counted)
+                .await?
+        );
+        let title = self.at(window).update(|s, _, _| title(s, page))?;
+        let stored = said(&title, "stored");
+        Ok((
+            said(&title, "visits").parse()?,
+            if stored == "empty" {
+                None
+            } else {
+                Some(stored.parse()?)
+            },
+        ))
     }
 
     /// An address that must not come up, and whose site must hear nothing.
@@ -69,7 +104,11 @@ impl Walk<'_> {
         let page = self.at(window).update(|s, _, _| new(s))?;
         let page = page.context("missing card")?;
         self.at(window).update(|s, w, cx| s.open(page, w, cx))?;
-        let failed = |s: &Shell| s.page_state(page).is_some_and(|p| p.failed);
+        let failed = |s: &Shell| {
+            s.place == Place::Open(page)
+                && s.page_state(page).is_some_and(|p| p.failed && !p.loading)
+                && s.proxy_notice(page)
+        };
         self.at(window).wait(label, failed).await?;
         Ok(())
     }
@@ -85,16 +124,15 @@ impl Walk<'_> {
     }
 
     pub(super) async fn private(&mut self) -> Result<()> {
-        use Preference::{Proxy, ProxyAddress};
-        let proxies = self.proxies()?;
-        ensure!(proxies.len() == 3);
-        self.set(0, ProxyAddress, &proxies[0]).await?;
-        self.set(0, Proxy, "http").await?;
-
+        self.front(0).await?;
         // What the window with the settings sends.
         let own = self.visits(0).await?;
         let again = self.visits(0).await?;
-        record("cookies kept", own == "1" && again == "2");
+        observed(
+            "cookies kept",
+            own == (1, None) && again == (2, Some(1)),
+            (own, again),
+        );
         self.heard("page by the proxy", 0, "walk.check.test")
             .await?;
         self.told("forget").await?;
@@ -111,29 +149,80 @@ impl Walk<'_> {
         })?;
         self.told("forget").await?;
 
-        self.at(0).key("cmd-shift-n")?;
+        self.at(0).key(key!("shift-n"))?;
         let window = self.arrive("private window").await?;
         let private = self.at(window).update(|s, _, _| s.store.link.private)?;
-        ensure!(record("it is private", private));
+        ensure!(observed("it is private", private, private));
+        self.front(window).await?;
         self.at(window).picture("31-private", None).await?;
         let mark = std::env::var("ZEPHIUM_CHECK_MARK")?;
-        let first = format!("http://walk.check.test/state?{mark}");
+        ensure!(mark.len() == 21 && mark.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let first = format!("{}{mark}/private", self.url);
         let page = self.at(window).enter(&first).await?;
+        self.at(window)
+            .wait("private resources loaded", |s| {
+                title(s, page) == "Private resources loaded"
+            })
+            .await?;
+        self.at(window)
+            .wait("private favicon decoded", |s| {
+                s.board.borrow().media.icon(page, None).is_some()
+            })
+            .await?;
+        let routes = self.told("routes").await?;
+        let counts = routes
+            .split_whitespace()
+            .map(str::parse::<u32>)
+            .collect::<Result<Vec<_>, _>>()?;
+        observed(
+            "page picture and favicon only through proxy",
+            counts.len() == 9
+                && counts
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .all(|r| r[0] > 0 && r[1..] == [0, 0]),
+            counts,
+        );
         self.at(window)
             .picture("31-private-page", Some(page))
             .await?;
-        self.heard("private page by the proxy", 0, "walk.check.test")
+        self.heard("private page by the proxy", 0, "127.0.0.1")
             .await?;
         let visits = self.visits(window).await?;
-        record("own cookies in private", visits == "1");
+        observed("own cookies in private", visits == (1, None), visits);
+        self.front(0).await?;
         let visits = self.visits(0).await?;
-        record("and none of them outside", visits == "3");
+        observed("and none of them outside", visits == (3, Some(2)), visits);
         self.at(0).back().await?;
         self.told("forget").await?;
 
+        self.front(window).await?;
         self.at(window).back().await?;
         self.at(window)
             .update(|s, _, _| s.new_note(format!("Note {mark}")))?;
+        let is_note = |s: &Shell| {
+            s.cards()
+                .iter()
+                .find(|c| matches!(c.kind, crate::model::CardKind::Note(_)))
+                .map(|c| c.id)
+        };
+        ensure!(
+            self.at(window)
+                .wait("private note written", |s| is_note(s).is_some())
+                .await?
+        );
+        let note = self
+            .at(window)
+            .update(|s, _, _| is_note(s))?
+            .context("no private note")?;
+        self.reads(
+            "private note contains marker",
+            window,
+            note,
+            &format!("Note {mark}"),
+        )
+        .await?;
         self.at(window)
             .host()?
             .borrow_mut()
@@ -150,26 +239,72 @@ impl Walk<'_> {
         self.heard("public card by the proxy", 0, "public.check.test")
             .await?;
 
-        // Another proxy while it is open, then one nobody answers at.
-        self.told("forget").await?;
-        self.set(0, ProxyAddress, &proxies[1]).await?;
-        self.at(window)
-            .enter("http://after.check.test/state")
-            .await?;
-        self.heard("page by the new proxy", 1, "after.check.test")
-            .await?;
-        self.at(window)
-            .host()?
-            .borrow_mut()
-            .fetch_icon("https://later.example.com/");
-        self.heard("icon by the new proxy", 1, "later.example.com")
-            .await?;
-        let old = self.told("heard?proxy=0").await?;
-        record("nothing more by the old one", old.trim().is_empty());
+        // A live WebKit store can switch routes. WebView2 must refuse
+        // changes until its environment exits.
+        let proxies = self.proxies()?;
+        #[cfg(target_os = "macos")]
+        let active = {
+            self.told("forget").await?;
+            self.set(0, Preference::ProxyAddress, &proxies[1]).await?;
+            self.at(window)
+                .enter("http://after.check.test/state")
+                .await?;
+            self.heard("page by the new proxy", 1, "after.check.test")
+                .await?;
+            self.at(window)
+                .host()?
+                .borrow_mut()
+                .fetch_icon("https://later.example.com/");
+            self.heard("icon by the new proxy", 1, "later.example.com")
+                .await?;
+            let old = self.told("heard?proxy=0").await?;
+            observed(
+                "nothing more by the old one",
+                old.trim().is_empty(),
+                old.lines().count(),
+            );
 
-        self.set(0, ProxyAddress, &proxies[2]).await?;
+            1
+        };
+        #[cfg(windows)]
+        let active = {
+            let change = SettingChange::Set(
+                Preference::ProxyAddress,
+                PreferenceValue::Text(proxies[1].clone()),
+            );
+            let receipt = self
+                .at(0)
+                .update(|s, _, _| s.store.link.ask(Ask::Set(change)).settled)?;
+            let result = tokio::time::timeout(Duration::from_secs(10), receipt).await??;
+            let refused = !matches!(result, zephium_host::contract::Outcome::Done(_));
+            observed("live proxy switch refused", refused, refused);
+            0
+        };
+        ensure!(self.told(&format!("stop?proxy={active}")).await? == "stopped");
+        let failure = self.outage(window).await;
+        ensure!(self.told(&format!("resume?proxy={active}")).await? == "ready");
+        scene("proxy outage", failure);
+        #[cfg(target_os = "macos")]
+        self.set(0, Preference::ProxyAddress, &proxies[0]).await?;
+        self.front(0).await?;
+        self.at(0).back().await?;
+
+        let handle = self.eyes[window].handle;
+        system::close(handle, self.cx)?;
+        self.gone(window, "private window closed").await?;
+        let left = self.told("disk").await?;
+        observed(
+            "nothing left on the disk",
+            left.trim() == "nothing",
+            left.trim(),
+        );
+        Ok(())
+    }
+
+    async fn outage(&mut self, window: usize) -> Result<()> {
         let here = format!("{}broken", self.url);
         for (n, at) in [(window, "private"), (0, "ordinary")] {
+            self.front(n).await?;
             for (what, url) in [
                 ("name", "http://broken.check.test/broken"),
                 ("address", here.as_str()),
@@ -178,20 +313,14 @@ impl Walk<'_> {
                 self.refused(&label, n, url).await?;
             }
         }
+        self.front(window).await?;
         self.at(window).picture("31-no-proxy", None).await?;
-        let direct = self.told("direct?path=broken").await?;
-        record("nothing sent directly", direct.trim() == "0");
-        self.set(0, ProxyAddress, &proxies[0]).await?;
-        self.at(0).back().await?;
-
-        let handle = self.eyes[window].handle;
-        system::close(handle, self.cx)?;
-        self.gone(window, "private window closed").await?;
-        let left = self.told("disk").await?;
-        if left.trim() != "nothing" {
-            println!("SEEN left {}", left.trim());
-        }
-        record("nothing left on the disk", left.trim() == "nothing");
+        let direct = self.told("direct").await?;
+        observed(
+            "nothing sent directly",
+            direct.trim() == "0",
+            direct.parse::<u32>().ok(),
+        );
         Ok(())
     }
 }

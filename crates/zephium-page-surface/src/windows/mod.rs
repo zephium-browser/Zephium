@@ -738,6 +738,22 @@ pub fn configure_frame(window: &Window) -> Result<()> {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Host {
+    pub(super) fn letter(&self, letter: char) -> Result<()> {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::Input::KeyboardAndMouse::GetFocus,
+        };
+        let page = self.page.as_ref().context("missing page")?;
+        ensure!(page.keyboard.get() && page.showing() && letter.is_ascii_alphabetic());
+        // Only the focused child of this check window, never global input.
+        unsafe {
+            let focus = GetFocus();
+            ensure!(IsChild(self.hwnd, focus).as_bool());
+            PostMessageW(Some(focus), WM_CHAR, WPARAM(letter as usize), LPARAM(1))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn click(&self, x: f64, y: f64) -> Result<()> {
         use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
         let page = self.page.as_ref().context("missing page")?;

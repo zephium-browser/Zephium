@@ -24,6 +24,13 @@ thread_local! {
     static OPENED: RefCell<Vec<Opened>> = const { RefCell::new(Vec::new()) };
 }
 
+fn observed(label: &str, passed: bool, found: impl std::fmt::Debug) -> bool {
+    if !passed {
+        println!("SEEN {label} {found:?}");
+    }
+    record(label, passed)
+}
+
 fn part() -> Option<String> {
     std::env::var("ZEPHIUM_CHECK_PART").ok()
 }
@@ -31,6 +38,9 @@ fn part() -> Option<String> {
 /// Whether this start walks through windows instead of one window's journey.
 pub fn asked() -> bool {
     part().is_some()
+        && std::env::args_os()
+            .take_while(|a| a != "--")
+            .any(|a| a == "--check-app")
 }
 
 pub fn opened(handle: AnyWindowHandle, shell: WeakEntity<Shell>, pages: &Rc<RefCell<Surfaces>>) {
@@ -62,7 +72,12 @@ struct Walk<'a> {
 }
 
 pub async fn walk(cx: &mut AsyncApp) {
-    if walk_part(cx).await.is_err() {
+    if let Err(error) = walk_part(cx).await {
+        println!(
+            "SEEN interrupted {:?} after {} windows ({error})",
+            part(),
+            OPENED.with_borrow(Vec::len)
+        );
         record("windows interrupted", false);
         cx.update(|cx| cx.quit());
     }
@@ -90,7 +105,7 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
 /// One scene may fail without hiding what the others show.
 fn scene(label: &str, done: Result<()>) {
     if let Err(why) = done {
-        println!("SCENE {label}: {why}");
+        println!("SEEN {label} interrupted ({why})");
         record(&format!("{label} interrupted"), false);
     }
 }
@@ -124,6 +139,11 @@ impl Walk<'_> {
                 break new;
             }
             if start.elapsed() > limit {
+                println!(
+                    "SEEN {label} after {:?}, {} windows encountered",
+                    start.elapsed(),
+                    self.eyes.len()
+                );
                 record(label, false);
                 anyhow::bail!("no window came");
             }
@@ -139,11 +159,10 @@ impl Walk<'_> {
             pages: new.pages,
         });
         let window = self.eyes.len() - 1;
-        while !self.eyes[window]
-            .shell
-            .read_with(self.cx, |s, _| s.runs().is_some() || s.store.link.private)?
-            && start.elapsed() < limit
-        {
+        while !self.at(window).host()?.borrow().policy_ready() {
+            if start.elapsed() >= limit {
+                anyhow::bail!("window {window} policy not ready after {limit:?}");
+            }
             self.pause(35).await;
         }
         let there = |s: &Shell| s.search_source().is_some();
@@ -162,6 +181,7 @@ impl Walk<'_> {
         let start = Instant::now();
         while !handle.update(self.cx, |_, w, _| w.is_window_active())? {
             if start.elapsed() > Duration::from_secs(4) {
+                println!("SEEN window {window} still inactive");
                 record("window in front", false);
                 anyhow::bail!("the window did not come to the front");
             }
@@ -186,6 +206,11 @@ impl Walk<'_> {
         let start = Instant::now();
         while handle.update(self.cx, |_, _, _| ()).is_ok() {
             if start.elapsed() > Duration::from_secs(12) {
+                println!(
+                    "SEEN {label} after {:?}, {} windows encountered",
+                    start.elapsed(),
+                    self.eyes.len()
+                );
                 record(label, false);
                 anyhow::bail!("the window did not close");
             }
@@ -212,11 +237,22 @@ impl Walk<'_> {
         let host = self.url.trim_start_matches("http://").trim_end_matches('/');
         let (host, what) = (host.to_owned(), what.to_owned());
         tokio::task::spawn_blocking(move || -> Result<String> {
-            let mut stream = std::net::TcpStream::connect(&host)?;
+            let token = std::env::var("ZEPHIUM_BUNDLE_CHECK")?;
+            ensure!(token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+            let mut stream =
+                std::net::TcpStream::connect_timeout(&host.parse()?, Duration::from_secs(3))?;
+            stream.set_write_timeout(Some(Duration::from_secs(3)))?;
             stream.set_read_timeout(Some(Duration::from_secs(20)))?;
-            write!(stream, "GET /check/{what} HTTP/1.0\r\n\r\n")?;
+            write!(
+                stream,
+                "GET /check/{what} HTTP/1.0\r\nX-Check: {token}\r\n\r\n"
+            )?;
             let mut reply = String::new();
-            stream.read_to_string(&mut reply)?;
+            stream.take(8193).read_to_string(&mut reply)?;
+            ensure!(
+                reply.len() <= 8192 && reply.starts_with("HTTP/1.0 200 "),
+                "bad harness reply"
+            );
             let body = reply.split_once("\r\n\r\n").context("no answer")?.1;
             Ok(body.to_owned())
         })
@@ -235,6 +271,14 @@ fn title(s: &Shell, page: CardId) -> String {
     s.page_state(page)
         .map(|p| p.title.clone())
         .unwrap_or_default()
+}
+
+// set_value suppresses InputEvent::Change, including the draft writer.
+fn draft(s: &mut Shell, text: &str, window: &mut Window, cx: &mut Context<Shell>) {
+    s.new_field(window, cx);
+    s.field.input.update(cx, |input, cx| {
+        input.replace_all(text.to_owned(), window, cx);
+    });
 }
 
 fn words(s: &Shell, cx: &gpui::App) -> String {

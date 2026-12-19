@@ -19,6 +19,7 @@ struct Session {
     windows: Vec<Link>,
     retiring: Vec<Closing>,
     restoring: Vec<SavedWindow>,
+    last_closed: Option<SavedWindow>,
     clean: bool,
     check: bool,
     dispatcher: Dispatcher,
@@ -198,6 +199,7 @@ impl Desktop {
                 windows: Vec::new(),
                 retiring: Vec::new(),
                 restoring: saved.clone(),
+                last_closed: None,
                 clean: true,
                 check,
                 dispatcher,
@@ -309,6 +311,9 @@ impl Desktop {
                 .map(|w| w.pages.clone()),
             window,
         );
+        if !core.private() {
+            s.last_closed = None;
+        }
         s.windows.push(Link {
             handle: window.window_handle(),
             app,
@@ -364,6 +369,18 @@ impl Desktop {
     }
 
     async fn request(&self, request: Request, saved: Option<SavedWindow>, cx: &mut AsyncApp) {
+        // An immediate reopen must not race the previous writer's slot or
+        // the named profile's registration and product lock.
+        let retiring = self
+            .0
+            .borrow()
+            .session
+            .as_ref()
+            .map(|s| s.retiring.clone())
+            .unwrap_or_default();
+        for closing in retiring {
+            closing.wait().await;
+        }
         let source = match request {
             Request::NewWindowFrom(id) => Some(id),
             Request::Private(id) | Request::OtherProfile(id) | Request::Profile(id, _) => id,
@@ -385,6 +402,13 @@ impl Desktop {
             }
             link.cloned()
         };
+        let saved = saved.or_else(|| {
+            let state = self.0.borrow();
+            let s = state.session.as_ref()?;
+            (s.windows.is_empty() && matches!(request, Request::NewWindow | Request::Show(_)))
+                .then(|| s.last_closed.clone())
+                .flatten()
+        });
         if let Err(error) = self.open(request, saved, origin.as_ref(), cx).await {
             let message = if error.to_string() == zephium_host::settings::PROXY_ERROR {
                 zephium_host::settings::PROXY_ERROR
@@ -829,12 +853,38 @@ impl Desktop {
         } else {
             None
         };
-        let (writer, _) = link.save(cx);
+        let (writer, saved) = link.save(cx);
+        if s.windows.is_empty() && link.profile == s.profiles[0].core.profile().id() {
+            s.last_closed = saved;
+        }
+        // Keep the shared store owner and any named owner still serving
+        // private windows. A window being opened also holds its owner's Rc.
+        let named = s
+            .profiles
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, p)| {
+                p.core.profile().id() == link.owner
+                    && Rc::strong_count(&p.core) == 1
+                    && !s.windows.iter().any(|w| w.owner == link.owner)
+            })
+            .map(|(i, _)| i)
+            .map(|i| s.profiles.remove(i));
+        let prior = if named.is_some() {
+            s.retiring.clone()
+        } else {
+            Vec::new()
+        };
         let drain = link.finish(writer);
         let closing = Closing::new(async move {
             let mut clean = drain.await;
-            if let Some(private) = private {
-                clean &= private
+            for profile in private.into_iter().chain(named) {
+                for closing in &prior {
+                    clean &= closing.wait().await;
+                }
+                profile.core.begin_shutdown();
+                clean &= profile
                     .finish(Instant::now() + Duration::from_secs(8))
                     .await;
             }
@@ -858,6 +908,10 @@ impl Desktop {
             return Some(closing);
         }
         let deadline = Instant::now() + Duration::from_secs(8);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if zephium_shell::check::windows::asked() {
+            println!("DRAIN");
+        }
         std::thread::spawn(move || {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             eprintln!("Browser shutdown timed out");

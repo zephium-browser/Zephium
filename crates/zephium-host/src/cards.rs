@@ -1194,8 +1194,11 @@ impl CardHost {
 
         self.engine.forget_profile_proxy(self.profile.id(), public);
         let mut erased = true;
-        if self.profile.private {
-            for id in [self.profile.id(), public] {
+        // The shared engine outlives a joined profile. Retire its disposable
+        // public views too, keeping the named profile's persistent data.
+        if !self.primary {
+            let private = self.profile.private.then_some(self.profile.id());
+            for id in private.into_iter().chain([public]) {
                 let (send, receive) = oneshot::channel();
                 self.engine.erase_profile_data(
                     id,

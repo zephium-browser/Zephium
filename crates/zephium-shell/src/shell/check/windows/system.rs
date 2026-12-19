@@ -15,9 +15,18 @@ pub(super) fn close(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        handle.update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(actions::CloseWindow), cx);
-        })
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        let (hwnd, _) = native(handle, cx)?;
+        // SAFETY: post WM_CLOSE only to this check window. Dispatching the
+        // global shortcut here would close whichever window is in front.
+        ensure!(
+            unsafe { PostMessageW(hwnd, 0x0010, 0, 0) } != 0,
+            "close not posted"
+        );
+        Ok(())
     }
 }
 
@@ -30,6 +39,13 @@ pub(super) fn place(handle: AnyWindowHandle, at: [f64; 4], cx: &mut AsyncApp) ->
         let window = native(handle, cx)?;
         // SAFETY: as above.
         unsafe {
+            let screen: Option<&objc2::runtime::AnyObject> = objc2::msg_send![&*window, screen];
+            let screen = screen.context("no window display")?;
+            let area: NSRect = objc2::msg_send![screen, visibleFrame];
+            let w = w.min(area.size.width);
+            let h = h.min(area.size.height);
+            let x = area.origin.x + x.min(area.size.width - w);
+            let y = area.origin.y + y.min(area.size.height - h);
             let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
             let _: () = objc2::msg_send![&*window, setFrame: frame, display: true];
         }
@@ -37,11 +53,45 @@ pub(super) fn place(handle: AnyWindowHandle, at: [f64; 4], cx: &mut AsyncApp) ->
     }
     #[cfg(windows)]
     {
-        let _ = (x, y);
-        handle.update(cx, |_, window, _| {
-            window.resize(gpui::size(gpui::px(w as f32), gpui::px(h as f32)));
-        })
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MoveWindow(
+                hwnd: isize,
+                x: i32,
+                y: i32,
+                width: i32,
+                height: i32,
+                repaint: i32,
+            ) -> i32;
+        }
+        let (hwnd, scale) = native(handle, cx)?;
+        let area = cx
+            .update(|cx| cx.primary_display().map(|d| d.visible_bounds()))
+            .context("no primary display")?;
+        let width = f64::from(f32::from(area.size.width));
+        let height = f64::from(f32::from(area.size.height));
+        let (w, h) = (w.min(width), h.min(height));
+        let x = f64::from(f32::from(area.origin.x)) + x.min(width - w);
+        let y = f64::from(f32::from(area.origin.y)) + y.min(height - h);
+        let [x, y, w, h] = [x, y, w, h].map(|v| (v * scale).round() as i32);
+        // SAFETY: the live check window on its owning thread, outside GPUI updates.
+        ensure!(
+            unsafe { MoveWindow(hwnd, x, y, w, h, 1) } != 0,
+            "move refused"
+        );
+        Ok(())
     }
+}
+
+#[cfg(windows)]
+fn native(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(isize, f64)> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    handle.update(cx, |_, window, _| {
+        let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window)?.as_raw() else {
+            anyhow::bail!("no check window")
+        };
+        Ok((raw.hwnd.get(), f64::from(window.scale_factor())))
+    })?
 }
 
 #[cfg(target_os = "macos")]
@@ -106,13 +156,16 @@ pub(super) fn quit() {
                 transactionID: 0i32
             ];
             let mut error: *mut AnyObject = std::ptr::null_mut();
-            let reply: Option<Retained<AnyObject>> = msg_send![
+            const NO_REPLY_NEVER_INTERACT: usize = 0x01 | 0x10;
+            let _reply: Option<Retained<AnyObject>> = msg_send![
                 &*event,
-                sendEventWithOptions: 1usize,
+                sendEventWithOptions: NO_REPLY_NEVER_INTERACT,
                 timeout: 5f64,
                 error: &mut error
             ];
-            if reply.is_none() {
+            // kAENoReply has no reply descriptor on success.
+            if !error.is_null() {
+                println!("SEEN self quit send returned an error");
                 record("quit event sent", false);
             }
         }
@@ -128,12 +181,12 @@ pub(super) fn quit() {
             fire,
             std::ptr::null_mut(),
         );
+        if timer.is_null() {
+            println!("SEEN self quit timer unavailable");
+            record("quit event sent", false);
+            return;
+        }
         CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
         CFRelease(timer);
     }
-}
-
-#[cfg(windows)]
-pub(super) fn quit() {
-    // The end of a session is sent by the system alone.
 }

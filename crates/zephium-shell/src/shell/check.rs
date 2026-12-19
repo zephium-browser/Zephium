@@ -89,12 +89,16 @@ fn record(label: &str, passed: bool) -> bool {
 /// What the window shows, for a wait that gave up.
 fn seen(s: &Shell, cx: &gpui::App) -> String {
     let pages = s.pages.borrow();
-    let cards = s.cards().iter().map(|card| {
+    let cards = s.cards().iter().take(6).map(|card| {
         let (id, b) = (card.id, card.bounds);
         let shown = (pages.exists(id), pages.presented(id));
         format!(
-            "{} {shown:?} at {},{} {}x{}",
-            card.title, b.x, b.y, b.width, b.height
+            "card {id:?} {shown:?} at {},{} {}x{}, page {:?}",
+            b.x,
+            b.y,
+            b.width,
+            b.height,
+            s.page_state(id).map(|p| (p.loading, p.failed, p.failure))
         )
     });
     let camera = s.canvas.read(cx).camera();
@@ -171,11 +175,8 @@ impl<H: Capture> Check<'_, H> {
         self.pause(400).await;
         for (theme, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
             let file = format!("{name}-{theme}");
-            if self
-                .capture(&file, appearance, live, held.clone())
-                .await
-                .is_err()
-            {
+            if let Err(why) = self.capture(&file, appearance, live, held.clone()).await {
+                println!("SEEN picture {file} unavailable ({why})");
                 record(&format!("picture {file}"), false);
             }
         }

@@ -139,6 +139,7 @@ pub mod measure;
 /// The window's keys. Pages on macOS hand these to the shell first.
 pub fn bind_keys(cx: &mut gpui::App) {
     use actions::*;
+    cx.on_action(|_: &Quit, cx| cx.quit());
     places::keys::bind_defaults(cx);
     let at = Some("Shell");
     cx.bind_keys([
@@ -157,7 +158,6 @@ pub fn bind_keys(cx: &mut gpui::App) {
 #[cfg(target_os = "macos")]
 pub fn install_menus(cx: &mut gpui::App) {
     use actions::*;
-    cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowOthers, cx| cx.unhide_other_apps());

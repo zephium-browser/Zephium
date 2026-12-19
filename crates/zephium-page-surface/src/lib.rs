@@ -399,6 +399,11 @@ impl Surface {
         self.native.press(x, y)
     }
 
+    #[cfg(windows)]
+    pub fn replay_letter(&self, letter: char) -> Result<()> {
+        self.native.letter(letter)
+    }
+
     /// A letter from the keyboard, to whatever has it in the page's window.
     #[cfg(target_os = "macos")]
     pub fn replay_letter(&self, letter: char) -> Result<platform::Sent> {

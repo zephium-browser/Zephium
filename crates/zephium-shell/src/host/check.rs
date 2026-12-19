@@ -145,6 +145,14 @@ impl crate::check::Capture for Surfaces {
 }
 
 impl Surfaces {
+    pub(crate) fn retains_page(&self, id: CardId) -> bool {
+        self.main.as_ref().is_some_and(|m| m.borrow().has_page(id))
+    }
+
+    pub(crate) fn policy_ready(&self) -> bool {
+        self.main.as_ref().is_some_and(|m| m.borrow().core.ready())
+    }
+
     /// A letter typed while this page is in front of its window.
     pub(crate) fn letter(&self, id: CardId, letter: char) -> Result<Press> {
         let surface = self.surfaces.get(&id).map(|(_, s)| s);
@@ -156,8 +164,8 @@ impl Surfaces {
         }
         #[cfg(target_os = "windows")]
         {
-            let _ = (surface, letter);
-            anyhow::bail!("letters are sent on macOS")
+            surface.replay_letter(letter)?;
+            Ok(Box::new(|| ()))
         }
     }
 }

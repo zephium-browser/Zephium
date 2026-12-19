@@ -141,6 +141,16 @@ fn asked_by_event() -> bool {
         let events: Retained<AnyObject> =
             msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
         let event: Option<Retained<AnyObject>> = msg_send![&*events, currentAppleEvent];
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if zephium_shell::check::windows::asked()
+            && let Some(event) = event.as_ref()
+        {
+            let class: u32 = msg_send![&**event, eventClass];
+            let id: u32 = msg_send![&**event, eventID];
+            if class.to_be_bytes() == *b"aevt" && id.to_be_bytes() == *b"quit" {
+                println!("PASS system quit received");
+            }
+        }
         event.is_some()
     }
 }
