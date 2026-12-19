@@ -1071,6 +1071,19 @@ async fn private_settings_follow_the_named_owner_and_refuse_writes() {
             .unwrap(),
         Outcome::Refused(Refusal::Scope)
     ));
+    // Nor can it change what the owner allows sites.
+    let blocking = Ask::Site(crate::sites::SiteAsk::Blocking(false));
+    assert!(matches!(
+        link.ask(blocking).settled.await.unwrap(),
+        Outcome::Refused(Refusal::Scope)
+    ));
+    assert!(private
+        .controls
+        .ask(crate::sites::SiteAsk::Blocking(false))
+        .unwrap()
+        .await
+        .unwrap()
+        .is_err());
     let mut changes = link.changes();
     done(&mut b, set(ProxyAddress, Text("127.0.0.1:8282".into()))).await;
     tokio::time::timeout(Duration::from_secs(3), async {

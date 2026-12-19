@@ -157,9 +157,6 @@ impl Service {
     }
     fn apply(&self, ask: SiteAsk, old: &SiteState) -> Result<SiteState> {
         let id = self.partition.profile();
-        if matches!(self.partition, Partition::Ephemeral(_)) {
-            return Err("Private pages don’t keep site settings.");
-        }
         let origin = match &ask {
             SiteAsk::List
             | SiteAsk::Revoke(_)

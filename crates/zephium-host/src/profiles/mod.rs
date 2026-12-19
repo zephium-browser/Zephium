@@ -154,6 +154,33 @@ fn settle(
     view(store, id)
 }
 
+/// A picture the person chose, small and square as it is kept.
+pub fn photo(path: &std::path::Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    const BAD: &str = "Choose a local image up to 32 MB.";
+    const LIMIT: u64 = 32 << 20;
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|_| BAD)?;
+    let meta = file.metadata().map_err(|_| BAD)?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err(BAD);
+    }
+    let mut v = Vec::with_capacity(meta.len() as usize);
+    file.take(meta.len() + 1)
+        .read_to_end(&mut v)
+        .map_err(|_| BAD)?;
+    if v.len() as u64 != meta.len() {
+        return Err(BAD);
+    }
+    zephium_store::prepare_avatar_photo(&v).map_err(|_| "Choose a smaller image.")
+}
+
 pub(crate) fn new(
     store: Arc<SqliteStore>,
     id: ProfileId,
@@ -275,35 +302,7 @@ pub(crate) fn new(
                 if path.is_some() != (avatar.style == ProfileAvatarStyle::Photo) {
                     return Err("Choose a picture for this avatar.");
                 }
-                let photo = path
-                    .map(|path| {
-                        use std::io::Read;
-                        const BAD: &str = "Choose a local image up to 32 MB.";
-                        const LIMIT: u64 = 32 << 20;
-                        let mut options = std::fs::File::options();
-                        options.read(true);
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::OpenOptionsExt;
-                            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-                        }
-                        let file = options.open(path).map_err(|_| BAD)?;
-                        let meta = file.metadata().map_err(|_| BAD)?;
-                        if !meta.is_file() || meta.len() > LIMIT {
-                            return Err(BAD);
-                        }
-                        let mut v = Vec::with_capacity(meta.len() as usize);
-                        file.take(meta.len() + 1)
-                            .read_to_end(&mut v)
-                            .map_err(|_| BAD)?;
-                        if v.len() as u64 != meta.len() {
-                            return Err(BAD);
-                        }
-                        zephium_store::prepare_avatar_photo(&v)
-                            .map(Arc::new)
-                            .map_err(|_| "Choose a smaller image.")
-                    })
-                    .transpose()?;
+                let photo = path.map(|path| photo(&path).map(Arc::new)).transpose()?;
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
                 store.save_profile_avatar(
                     target,

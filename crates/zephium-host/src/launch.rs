@@ -69,6 +69,10 @@ pub enum Request {
     NewWindowFrom(u64),
     Private(Option<u64>),
     OtherProfile(Option<u64>),
+    /// The window of this profile: the last one it has open, or a new one.
+    Profile(Option<u64>, zephium_core::ids::ProfileId),
+    /// Closes everything this profile has open, so it can be removed.
+    CloseProfile(Option<u64>, zephium_core::ids::ProfileId),
     Show(Vec<Target>),
     QuitCheck,
 }
