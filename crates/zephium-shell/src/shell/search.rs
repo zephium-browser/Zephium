@@ -13,6 +13,7 @@ mod keys;
 mod panels;
 mod place;
 mod reads;
+mod wires;
 
 pub use ink::Picture;
 pub(super) use ink::{lines_element, picture, source_line, spark, Ink, Z};

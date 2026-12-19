@@ -379,3 +379,15 @@ impl WorkspaceSearch {
             .await
     }
 }
+
+/// Reads public pages and pictures with no profile behind it, for a map that
+/// is shown without its window.
+pub async fn public_pictures() -> zephium_search::Pictures {
+    use zephium_public_fetch::{PublicReader, RouteSource};
+    let routes = RouteSource::new(&tokio::runtime::Handle::current());
+    routes.set_app_proxy(None);
+    let mut ready = routes.changed();
+    // Without a route yet, the first reads say so themselves.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ready.changed()).await;
+    zephium_search::Pictures::new(&PublicReader::new(Default::default(), routes))
+}

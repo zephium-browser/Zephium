@@ -306,7 +306,7 @@ pub(in crate::shell) fn lines_element(lines: Vec<Line>) -> AnyElement {
                 } else {
                     (point(a.x, a.y + px(dy)), point(e.x, e.y - px(dy)))
                 };
-                let mut path = gpui::PathBuilder::stroke(px(1.25));
+                let mut path = gpui::PathBuilder::stroke(zephium_ui::tokens::line::link());
                 path.move_to(a);
                 if l.bends.is_some() {
                     for v in l.bends.iter().flatten() {
@@ -319,7 +319,7 @@ pub(in crate::shell) fn lines_element(lines: Vec<Line>) -> AnyElement {
                 if let Ok(path) = path.build() {
                     window.paint_path(path, l.color);
                 }
-                let r = px(2.5);
+                let r = zephium_ui::tokens::line::link() * 2.;
                 let mut dot = gpui::PathBuilder::fill();
                 dot.move_to(point(e.x + r, e.y));
                 dot.arc_to(point(r, r), px(0.), false, true, point(e.x - r, e.y));

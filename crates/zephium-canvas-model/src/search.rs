@@ -20,7 +20,7 @@ const APART: f32 = 34.;
 const UNDER: f32 = 12.;
 pub const HEAD: f32 = 20.;
 pub const MORE: f32 = 26.;
-pub const CELL_GAP: f32 = 8.;
+pub const CELL_GAP: f32 = 12.;
 /// Between the pictures of a mosaic.
 pub const SEAM: f32 = 6.;
 /// A card that stands for an earlier search.
@@ -176,7 +176,7 @@ fn cells(body: &Body, width: f32) -> Vec<Rect> {
             count,
         } => {
             let across = (*across).max(1);
-            let gap = CELL_GAP * 1.5;
+            let gap = CELL_GAP;
             let w = (width - gap * (across - 1) as f32) / across as f32;
             (0..*count)
                 .map(|i| {

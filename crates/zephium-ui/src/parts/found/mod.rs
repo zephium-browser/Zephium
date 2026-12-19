@@ -6,14 +6,16 @@
 
 mod cable;
 mod entry;
+mod figures;
+mod goods;
 mod picture;
 mod subject;
 
 pub use cable::{cables, Cable};
-pub use entry::{
-    Film, Line, Offer, Paper, Past, Plate, Product, Remark, Series, Shelf, View, ViewKind,
-};
-pub use picture::{Pane, Still};
+pub use entry::{Film, Line, Past, Plate, Remark, Shelf, View, ViewKind};
+pub use figures::{Paper, Series};
+pub use goods::{Offer, Product};
+pub use picture::{ground_for, Pane, Still};
 pub use subject::{PartRow, SubjectCard};
 
 use gpui::prelude::FluentBuilder as _;

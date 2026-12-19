@@ -10,12 +10,11 @@ use gpui::{
 use url::Url;
 use zephium_canvas::model::{search as map, Camera};
 use zephium_search::{Entry, Picture as Found};
-use zephium_ui::material::mix;
 use zephium_ui::movement::arrival;
 use zephium_ui::parts::card::Hold;
 use zephium_ui::parts::found::{
-    cables, heading, more, Cable, Film, Line, Offer, Paper, PartRow, Past, Plate, Product, Remark,
-    Scale, Series, Shelf, Source, Still, View, ViewKind,
+    cables, heading, more, Film, Line, Offer, Paper, PartRow, Past, Plate, Product, Remark, Scale,
+    Series, Shelf, Source, Still, View, ViewKind,
 };
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Handler};
 use zephium_ui::sign::Sign;
@@ -58,20 +57,20 @@ impl Render for CarriedName {
 }
 
 /// How the canvas lies under the window in this frame.
-struct Sight {
+pub(super) struct Sight {
     camera: Camera,
     view: Rect,
     seen: Rect,
     scale: Scale,
-    look: Look,
+    pub look: Look,
 }
 
 impl Sight {
-    fn at(&self, world: Rect) -> Rect {
+    pub fn at(&self, world: Rect) -> Rect {
         let r = self.camera.project(world, self.view);
         r.translated(Point::default() - self.view.origin)
     }
-    fn point(&self, world: Point) -> gpui::Point<Pixels> {
+    pub fn point(&self, world: Point) -> gpui::Point<Pixels> {
         let p = self.camera.screen(world, self.view) - self.view.origin;
         point(px(p.x), px(p.y))
     }
@@ -150,7 +149,7 @@ impl SearchLayer {
     }
 
     /// How far a thing has come in since it was first there.
-    fn arrived(&self, spot: Spot, look: &Look) -> f32 {
+    pub(super) fn arrived(&self, spot: Spot, look: &Look) -> f32 {
         if look.reduce_motion {
             return 1.;
         }
@@ -167,7 +166,7 @@ impl SearchLayer {
         })
     }
 
-    fn arm_of(spot: Spot) -> Option<usize> {
+    pub(super) fn arm_of(spot: Spot) -> Option<usize> {
         match spot {
             Spot::Cell(arm, _) | Spot::More(arm) => Some(arm),
             _ => None,
@@ -175,7 +174,7 @@ impl SearchLayer {
     }
 
     /// How bright an arm is while something is pointed at.
-    fn light(&self, arm: Option<usize>) -> f32 {
+    pub(super) fn light(&self, arm: Option<usize>) -> f32 {
         let on = self.path.and_then(Self::arm_of);
         if on.is_none() || on == arm {
             1.
@@ -481,103 +480,6 @@ impl SearchLayer {
             })
     }
 
-    /// The lines of the map, the pointed one bright and over the others.
-    fn lines(&self, sight: &Sight) -> Vec<Cable> {
-        let look = &sight.look;
-        let on = self.path.and_then(Self::arm_of);
-        let map = &self.laid.map;
-        // Solid, so lines that share a way do not add up.
-        let solid = |ink: gpui::Hsla| look.tone.well.blend(ink);
-        let link = solid(look.link);
-        let mut out: Vec<(bool, Cable)> = Vec::new();
-        let on_screen = |points: &[Point]| {
-            points
-                .iter()
-                .map(|p| {
-                    sight.point(
-                        self.world(Rect {
-                            origin: *p,
-                            size: Point::default(),
-                        })
-                        .origin,
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        for (a, arm) in map.arms.iter().enumerate() {
-            let t = self.arrived(Spot::Cell(a, 0), look);
-            let Some(head) = self.head(a) else { continue };
-            let off = head.origin.y - arm.head.origin.y;
-            let mut points = arm.cable.clone();
-            // Its end follows the heading while that glides.
-            if points.len() > 2 {
-                for p in points.iter_mut().rev().take(2) {
-                    p.y += off;
-                }
-            }
-            let bright = on == Some(a);
-            let ink = if bright {
-                mix(link, solid(look.ink.secondary), self.back.part())
-            } else {
-                let rest = if on.is_some() {
-                    self.light(Some(a))
-                } else {
-                    1.
-                };
-                solid(look.link.opacity(rest * t))
-            };
-            out.push((
-                bright,
-                Cable {
-                    points: on_screen(&points),
-                    ink,
-                    dot: true,
-                },
-            ));
-        }
-        out.sort_by_key(|(bright, _)| *bright);
-        let quiet = |points: Vec<gpui::Point<Pixels>>| Cable {
-            points,
-            ink: link,
-            dot: false,
-        };
-        let mut all: Vec<Cable> = Vec::new();
-        if let Some((top, end)) = map.stem {
-            // Down along the parts, and over to each row of them.
-            let left = map.parts[0].origin.x;
-            for rect in map.parts.iter().filter(|r| r.origin.x == left) {
-                let at = Point::new(top.x, rect.center().y);
-                let over = Point::new(left - 2., at.y);
-                all.push(quiet(on_screen(&if at.y == end.y {
-                    vec![top, at, over]
-                } else {
-                    vec![at, over]
-                })));
-            }
-        }
-        all.extend(
-            map.past
-                .iter()
-                .filter(|p| p.1.len() > 1)
-                .map(|(_, c)| quiet(on_screen(c))),
-        );
-        all.extend(out.into_iter().map(|(_, cable)| cable));
-        // Cards kept from the map stay tied to what they came from.
-        for (key, card) in &self.pulled {
-            if let Some(from) = self.slot_of(*key) {
-                all.push(Cable {
-                    points: tie(sight.at(from), sight.at(*card))
-                        .into_iter()
-                        .map(|p| point(px(p.x), px(p.y)))
-                        .collect(),
-                    ink: link,
-                    dot: true,
-                });
-            }
-        }
-        all
-    }
-
     fn draw_past(&self, i: usize, sight: &Sight) -> Option<(Past, String)> {
         let n = self.trail.len();
         let shown = self.past_shown();
@@ -658,7 +560,12 @@ impl SearchLayer {
             }
             let lit = self.over == Some(spot) || self.cursor == Some(spot);
             let t = self.arrived(spot, &look);
-            let mut seen = t * self.light(Self::arm_of(spot));
+            // The subject is on every path.
+            let mut seen = if spot == Spot::Subject {
+                t
+            } else {
+                t * self.light(Self::arm_of(spot))
+            };
             let (face, name) = match spot {
                 Spot::Subject => {
                     let Some(about) = self.now.as_ref().map(|n| n.story.about.clone()) else {
@@ -789,35 +696,6 @@ impl SearchLayer {
             .as_ref()
             .is_some_and(|n| n.born.values().any(|at| at.elapsed() < whole));
         self.glides() || turning || arriving || self.reads.arriving(motion::fold())
-    }
-}
-
-/// A right-angled way from one thing to another, leaving and arriving at the
-/// sides that face each other.
-fn tie(a: Rect, b: Rect) -> Vec<Point> {
-    let (from, to) = (a.center(), b.center());
-    if b.end().y <= a.origin.y || b.origin.y >= a.end().y {
-        let down = b.origin.y >= a.end().y;
-        let y0 = if down { a.end().y } else { a.origin.y };
-        let y1 = if down { b.origin.y } else { b.end().y };
-        let middle = (y0 + y1) / 2.;
-        vec![
-            Point::new(from.x, y0),
-            Point::new(from.x, middle),
-            Point::new(to.x, middle),
-            Point::new(to.x, y1),
-        ]
-    } else {
-        let right = b.origin.x >= a.end().x;
-        let x0 = if right { a.end().x } else { a.origin.x };
-        let x1 = if right { b.origin.x } else { b.end().x };
-        let middle = (x0 + x1) / 2.;
-        vec![
-            Point::new(x0, from.y),
-            Point::new(middle, from.y),
-            Point::new(middle, to.y),
-            Point::new(x1, to.y),
-        ]
     }
 }
 

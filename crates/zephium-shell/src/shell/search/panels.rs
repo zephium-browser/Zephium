@@ -60,7 +60,7 @@ type Act = fn(&mut SearchLayer, &mut Context<SearchLayer>);
 fn act(act: Act, cx: &Context<SearchLayer>) -> impl Fn(&mut Window, &mut App) + 'static {
     let weak = cx.weak_entity();
     move |_, cx| {
-        let _ = weak.update(cx, |this, cx| act(this, cx));
+        let _ = weak.update(cx, act);
     }
 }
 

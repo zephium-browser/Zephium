@@ -61,6 +61,11 @@ impl SearchLayer {
         match (way, key.key.as_str()) {
             (Some(_), _) if self.cursor.is_none() => self.go(at, cx),
             (Some(way), _) => self.go(self.laid.map.next(at, way), cx),
+            // With several marked, what is asked for is to compare them.
+            (_, "enter") if self.marked.len() > 1 && !self.comparing => {
+                self.comparing = true;
+                cx.notify();
+            }
             (_, "enter") => self.press(at, cx),
             (_, "space") => self.peek(at, cx),
             (_, "k") => self.choose(at, true, None, cx),

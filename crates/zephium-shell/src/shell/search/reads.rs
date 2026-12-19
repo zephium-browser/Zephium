@@ -158,7 +158,7 @@ fn ground(image: &RenderImage) -> Option<Hsla> {
             light.1 += a;
         }
         let dark = light.1 > 0. && light.0 / light.1 < 150.;
-        return Some(gpui::hsla(0., 0., if dark { 0.97 } else { 0.1 }, 1.));
+        return Some(zephium_ui::parts::found::ground_for(dark));
     }
     let first = rim[0];
     let near = |p: &[u8; 4]| (0..3).all(|i| p[i].abs_diff(first[i]) <= 7) && p[3] > 250;

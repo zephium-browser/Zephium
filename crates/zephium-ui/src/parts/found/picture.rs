@@ -35,6 +35,15 @@ impl Still {
     }
 }
 
+/// What a mark that has no ground of its own is seen on.
+pub fn ground_for(dark_mark: bool) -> Hsla {
+    if dark_mark {
+        gpui::white().blend(gpui::black().opacity(0.03))
+    } else {
+        gpui::black().blend(gpui::white().opacity(0.1))
+    }
+}
+
 /// A picture in a place of its own size.
 #[derive(IntoElement)]
 pub struct Pane {

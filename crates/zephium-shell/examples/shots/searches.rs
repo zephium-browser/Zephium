@@ -106,18 +106,9 @@ pub fn nothing() -> anyhow::Result<Vec<Recorded>> {
 }
 
 pub fn reader() -> Option<Pictures> {
-    use zephium_public_fetch::{PublicReader, RouteSource};
     std::env::var_os("SHOTS_READ")?;
-    let routes = RouteSource::new(&tokio::runtime::Handle::current());
-    routes.set_app_proxy(None);
-    let mut ready = routes.changed();
-    tokio::runtime::Handle::current().block_on(async {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ready.changed()).await;
-    });
-    Some(Pictures::new(&PublicReader::new(
-        Default::default(),
-        routes,
-    )))
+    let runtime = tokio::runtime::Handle::current();
+    Some(runtime.block_on(zephium_host::cards::public_pictures()))
 }
 
 pub fn keys() -> Vec<String> {

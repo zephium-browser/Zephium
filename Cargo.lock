@@ -10481,7 +10481,6 @@ dependencies = [
  "zephium-engine",
  "zephium-host",
  "zephium-page-surface",
- "zephium-public-fetch",
  "zephium-search",
  "zephium-ui",
 ]

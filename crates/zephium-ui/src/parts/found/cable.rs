@@ -61,7 +61,7 @@ pub fn cables(cables: Vec<Cable>, scale: Scale) -> impl IntoElement {
         move |bounds, _, window, _: &mut App| {
             for mut cable in cables {
                 for at in &mut cable.points {
-                    *at = *at + bounds.origin;
+                    *at += bounds.origin;
                 }
                 paint_cable(&cable, scale, window);
             }
