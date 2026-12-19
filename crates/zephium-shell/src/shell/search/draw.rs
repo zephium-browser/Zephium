@@ -685,10 +685,7 @@ impl Render for SearchLayer {
                     this.choose(carried.spot(), true, Some(world), cx);
                 }
             }));
-        let (camera, view) = {
-            let canvas = self.canvas.read(cx);
-            (canvas.camera(), canvas.viewport())
-        };
+        let (camera, view) = *self.frame.read(cx);
         if self.now.is_none() || view.size.x < 1. {
             return root;
         }

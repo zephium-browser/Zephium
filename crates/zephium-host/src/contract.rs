@@ -16,6 +16,7 @@ pub struct Prompts {
     pub entries: Vec<crate::cards::Prompt>,
 }
 mod pages;
+pub(crate) use pages::AppViews;
 pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
 pub use runs::{RunAsk, RunsView};
 mod saves;
@@ -47,7 +48,10 @@ pub struct Feeds {
     pub memory: Feed<owner::State<crate::memory::Memory>>,
 
     pub runs: Feed<RunsView>,
+    pub searches: crate::cards::SearchFeed,
     pub pages: Feed<PagesView>,
+    /// A live view holds the entry. Its value is the engine’s audio flag.
+    pub app_sound: Feed<BTreeMap<ResourceId, bool>>,
     pub places: Feed<Places>,
     pub canvas: Feed<CanvasView>,
     pub attention: Feed<Attention>,
@@ -63,6 +67,7 @@ pub struct Places {
     pub visits: Arc<BTreeMap<WorkspaceId, i64>>,
     pub removed_workspace: Option<WorkspaceId>,
     pub apps: Vec<App>,
+    pub sidebar_scroll: u32,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -103,6 +108,13 @@ pub struct CanvasView {
     pub scope: Scope,
     pub workspace: Workspace,
     pub cards: Arc<[Arc<Card>]>,
+    /// In the person's order, includes runs and kept answers from run_cards.
+    pub outline: Arc<[CardId]>,
+    pub app_pages: Arc<[AppPage]>,
+    pub front_app: Option<ResourceId>,
+    // Compatibility for the full-page presenter, outside the canvas collection.
+    app_views: Arc<BTreeMap<CardId, Card>>,
+    visible: Option<Arc<std::collections::BTreeSet<CardId>>>,
     pub groups: Arc<Vec<Group>>,
     pub connections: Arc<Vec<(CardId, CardId)>>,
     pub positions: Arc<BTreeMap<CardId, (ItemId, PagePosition)>>,
@@ -130,8 +142,33 @@ impl CanvasView {
             _ => None,
         })
     }
+    pub fn app(&self, view: CardId) -> Option<&AppPage> {
+        self.app_pages.iter().find(|p| p.view == view)
+    }
+    pub fn front(&self) -> Option<CardId> {
+        self.app_pages
+            .iter()
+            .find(|p| p.open && Some(p.app) == self.front_app)
+            .map(|p| p.view)
+            .or_else(|| {
+                self.cards
+                    .iter()
+                    .filter(|c| c.open)
+                    .max_by_key(|c| c.changed)
+                    .map(|c| c.id)
+            })
+    }
+    pub fn row(&self, id: CardId) -> Option<&Card> {
+        self.run_cards
+            .get(&id)
+            .or_else(|| self.cards.iter().find(|c| c.id == id).map(AsRef::as_ref))
+    }
     pub fn card(&self, id: CardId) -> Option<&Card> {
-        self.cards.iter().find(|c| c.id == id).map(AsRef::as_ref)
+        self.cards
+            .iter()
+            .find(|c| c.id == id)
+            .map(AsRef::as_ref)
+            .or_else(|| self.app_views.get(&id))
     }
 }
 
@@ -151,6 +188,15 @@ pub enum Ask {
     Memory(crate::memory::MemoryAsk),
     Run(RunAsk),
     Edit(Intent),
+    App(AppAction),
+    SidebarScroll(u32),
+    ReorderRow {
+        card: CardId,
+        after: Option<CardId>,
+    },
+    KeepAnswer(CardId, bool),
+    /// Issued cards whose full content the window currently needs.
+    Visible(Vec<CardId>),
     Note {
         note: Option<ResourceId>,
         text: ropey::Rope,
@@ -290,6 +336,8 @@ pub struct Window {
     passwords: owner::Line<crate::passwords::PasswordAsk>,
     system: crate::passwords::System,
     runs: Arc<runs::Book>,
+    searches: std::sync::Weak<crate::cards::Searches>,
+    app_views: AppViews,
     service: Product,
     media: Arc<crate::cards::MediaStore>,
     feeds: Feeds,
@@ -339,6 +387,15 @@ impl Window {
         }
     }
 
+    pub fn stop_search(&self, id: ResourceId) -> bool {
+        let issued = self
+            .feeds
+            .searches
+            .borrow()
+            .iter()
+            .any(|r| r.id == id && r.scope.profile == self.issued.canvas.scope.profile);
+        issued && self.searches.upgrade().is_some_and(|owner| owner.stop(id))
+    }
     pub fn feeds(&self) -> &Feeds {
         &self.feeds
     }
@@ -376,7 +433,9 @@ impl Window {
                         | Intent::PageChanged { .. }
                         | Intent::CreateWorkspace(_)
                         | Intent::RenameWorkspace(_)
-                ) | Ask::Position(..)
+                ) | Ask::Visible(_)
+                    | Ask::SidebarScroll(_)
+                    | Ask::Position(..)
                     | Ask::Draft(..)
                     | Ask::Download(_)
                     | Ask::Note { .. }
@@ -401,7 +460,10 @@ impl Window {
         }
         let base = matches!(
             ask,
-            Ask::Run(RunAsk::Start(_))
+            Ask::App(AppAction::Make(_) | AppAction::Keep(..) | AppAction::Reorder(..))
+                | Ask::ReorderRow { .. }
+                | Ask::KeepAnswer(..)
+                | Ask::Run(RunAsk::Start(_))
                 | Ask::Edit(
                     Intent::RenameWorkspace(_)
                         | Intent::SaveSpace(_)

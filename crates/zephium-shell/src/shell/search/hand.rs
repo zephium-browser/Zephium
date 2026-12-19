@@ -99,7 +99,7 @@ impl SearchLayer {
     pub fn a_picture(&self, cx: &gpui::App) -> Option<(Point, String)> {
         let canvas = self.canvas.read(cx);
         let (camera, view) = (canvas.camera(), canvas.viewport());
-        self.spots().into_iter().find_map(|spot| {
+        self.spots().find_map(|spot| {
             self.carried_picture(spot)?;
             let at = camera.screen(self.world(self.rect(spot)?).center(), view);
             let inside = view

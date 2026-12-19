@@ -3,7 +3,7 @@
 `vendor/gpui-fast` and `vendor/gpui-fast-d3d11` are the crates.io packages
 `gpui-fast` 0.1.23 and `gpui-fast-d3d11` 0.1.23 (Apache-2.0,
 <https://github.com/longbridge/gpui-fast>), copied unchanged from the registry
-and then patched as below. Every other gpui-fast crate comes from crates.io.
+and then patched as below. The Apple renderer and Windows window integration have their own UPSTREAM.md files.
 
 ## Purpose
 
@@ -49,8 +49,16 @@ paint order decides what covers a page on both platforms.
 - A cutout is drawn as a bordered quad: the quad pass skips plain opaque
   rectangles, which the opaque pass draws, so a plain one erased nothing.
 
-macOS and the Metal renderer are untouched; nothing on macOS calls the new
-hook.
+## Canvas rendering
+
+- Background tag 4 draws a phased dot lattice with antialiasing and fading
+  intermediate dots. Metal and D3D11 share the existing background layout.
+- Retained subtrees distinguish offset reads during layout from later reads.
+  Splicing revalidates the former before and after laying out gaps. Later reads
+  still force a rebuild, as an earlier gap can change an offset in prepaint.
+- Short clamped labels that fit as shaped skip per-character truncation.
+- The profiler counts entity renders per thread. Test support exposes the
+  existing window shaping counters for the headless measurement tool.
 
 ## Updating
 

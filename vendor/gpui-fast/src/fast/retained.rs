@@ -108,6 +108,8 @@ pub(crate) struct RetainedSubtree {
     /// none of it changed, the subtree can be drawn again around nested
     /// subtrees that are built again. See [`crate::fast::splice`].
     pub(crate) own_dependencies: RenderDependencies,
+    /// An offset read after layout can depend on an earlier sibling’s prepaint.
+    pub(crate) late_offset: bool,
     /// The scroll offsets the subtree's render read itself, outside nested
     /// subtrees, when it was rendered: unlike offsets read while it was
     /// prepainted or painted, they shape the elements it built, a scroll
@@ -875,6 +877,7 @@ impl Window {
                 context: record.context.clone(),
                 dependencies: record.dependencies.written_up_to(writes_now),
                 own_dependencies: record.own_dependencies.written_up_to(writes_now),
+                late_offset: record.late_offset,
                 render_offset_reads: record.render_offset_reads.clone(),
                 render_dependencies: record
                     .render_dependencies
@@ -997,6 +1000,7 @@ impl Window {
                 }),
                 dependencies: RenderDependencies::default(),
                 own_dependencies: RenderDependencies::default(),
+                late_offset: false,
                 render_offset_reads: None,
                 render_dependencies: None,
                 hover_dependencies: Rc::new([]),
@@ -1048,6 +1052,7 @@ impl Window {
             }
             return None;
         };
+        let late_offset = crate::fast::layers::invalidate::read_an_offset(&dependencies.own);
         let render_offset_reads = layout_dependencies
             .as_ref()
             .map(|layout| layout.own.offset_reads.clone());
@@ -1079,6 +1084,7 @@ impl Window {
         record.context = Rc::new(context);
         record.dependencies = dependencies.all;
         record.own_dependencies = dependencies.own;
+        record.late_offset = late_offset;
         record.render_offset_reads = render_offset_reads;
         record.render_dependencies = dependencies.render;
         record.layout_keys = layout_keys.into();
@@ -1160,6 +1166,7 @@ impl Window {
         }
         record.hover_dependencies = hovers;
         record.own_hovers = own.into();
+        record.late_offset |= crate::fast::layers::invalidate::read_an_offset(&dependencies.own);
         record.dependencies = record.dependencies.union(&dependencies.all);
         record.own_dependencies = record.own_dependencies.union(&dependencies.own);
     }
@@ -1513,6 +1520,7 @@ fn reuse_deferred_prepaint(
             context: record.context.clone(),
             dependencies: record.dependencies.written_up_to(writes_now),
             own_dependencies: record.own_dependencies.written_up_to(writes_now),
+            late_offset: record.late_offset,
             render_offset_reads: record.render_offset_reads.clone(),
             render_dependencies: record
                 .render_dependencies

@@ -20,7 +20,7 @@ fn rect(b: Bounds<Pixels>) -> Rect {
     }
 }
 
-struct Prepared {
+pub(super) struct Prepared {
     frame: CardFrame,
     view: Option<AnyElement>,
     over: Option<AnyElement>,
@@ -68,7 +68,7 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) -> Vec<Prepared> {
         self.viewport = rect(area);
-        self.tick(window, cx);
+        self.publish(cx);
         // Both are asked, so both forget what has come to rest.
         let (slides, lifts) = (self.settle_moves(), self.settle_lifts());
         if slides || lifts {
@@ -80,17 +80,30 @@ impl Canvas {
             origin: self.camera.world(rect(clip).origin, self.viewport),
             size: rect(clip).size.scaled(zoom.recip()),
         };
-        let mut visible = self.culling.update(&self.scene.cards, world, zoom);
         let opened = self.entered();
+        let visible = self.culling.update(&self.scene.cards, world, zoom);
+        let mut changed = false;
         if let Some(id) = opened {
-            visible.retain(|v| *v != id && self.progress < 1.);
-            visible.push(id);
+            let ids = visible
+                .iter()
+                .copied()
+                .filter(|v| *v != id && self.progress < 1.)
+                .chain([id]);
+            if ids.clone().ne(self.visible.iter().copied()) {
+                self.visible.clear();
+                self.visible.extend(ids);
+                changed = true;
+            }
             self.culling.near.insert(id);
+        } else if visible != self.visible {
+            self.visible.clear();
+            self.visible.extend_from_slice(visible);
+            changed = true;
         }
-        if visible != self.visible {
-            self.visible.clone_from(&visible);
-            cx.emit(Visible(visible.clone()));
+        if changed {
+            cx.emit(Visible(self.visible.clone()));
         }
+        let visible = &self.visible;
         self.views.retain(|id, _| self.culling.near.contains(id));
         let detail = |id| {
             if Some(id) == opened {
@@ -114,9 +127,10 @@ impl Canvas {
             );
         }
         self.images.sync(requests, visible_count, cx);
-        let mut pages = Vec::new();
-        let mut prepared = Vec::with_capacity(visible.len());
-        for id in visible {
+        let mut pages = std::mem::take(&mut self.placements);
+        let mut prepared = std::mem::take(&mut self.prepared);
+        prepared.reserve(visible.len());
+        for &id in visible {
             let Some(card) = self.shown(id) else {
                 continue;
             };
@@ -135,7 +149,7 @@ impl Canvas {
                 text_size(
                     self.style.text_size,
                     scale,
-                    self.travel.is_some() || self.settle.is_some(),
+                    self.travel.is_some() || self.manipulating(),
                 )
             });
             let frame = CardFrame {
@@ -172,7 +186,7 @@ impl Canvas {
                         clip: visible,
                         scale,
                         display_scale: window.scale_factor(),
-                        moving: self.travel.is_some() || self.settle.is_some(),
+                        moving: self.travel.is_some() || self.manipulating(),
                         destination: self.travel.map(|travel| {
                             let camera = travel.to().camera;
                             (camera.project(card, self.viewport), camera.zoom())
@@ -181,13 +195,18 @@ impl Canvas {
                     });
                 }
             }
-            let view = if detail == Detail::Full || window.is_a11y_active() {
-                let view = (detail == Detail::Full).then(|| {
-                    self.views
-                        .entry(id)
-                        .or_insert_with(|| self.cards.full(id, window, cx))
-                        .clone()
-                });
+            let view = if detail != Detail::Full {
+                None
+            } else if let Some(view) = self.views.get(&id) {
+                Some(view.clone())
+            } else {
+                let view = self.cards.full(id, window, cx);
+                if let Some(v) = &view {
+                    self.views.insert(id, v.clone());
+                }
+                view
+            };
+            let view = if view.is_some() || window.is_a11y_active() {
                 let mut element = div()
                     .id({
                         let mut key = [0; 20];
@@ -221,14 +240,16 @@ impl Canvas {
             });
             prepared.push(Prepared { frame, view, over });
         }
-        self.cards.pages(&pages, window, cx);
+        self.cards.pages(&pages, self.manipulating(), window, cx);
+        pages.clear();
+        self.placements = pages;
         prepared
     }
 
     fn paint(
-        &self,
+        &mut self,
         area: Bounds<Pixels>,
-        prepared: Vec<Prepared>,
+        mut prepared: Vec<Prepared>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -256,7 +277,7 @@ impl Canvas {
                 }
             }
         }
-        for Prepared { frame, view, over } in prepared {
+        for Prepared { frame, view, over } in prepared.drain(..) {
             let b = bounds(frame.bounds);
             self.cards.paint(&frame, window, cx);
             if let Some(mut view) = view {
@@ -268,6 +289,8 @@ impl Canvas {
                 over.paint(window, cx);
             }
         }
+        // Keep only the allocation. Elements belong to this frame.
+        self.prepared = prepared;
         if let Some(gesture) = &self.gesture {
             match &gesture.kind {
                 input::Kind::Marquee(_) => window.paint_quad(quad(
@@ -303,35 +326,34 @@ impl Canvas {
         while step * zoom < 14. {
             step *= 2.;
         }
-        let world = self.camera.visible(self.viewport);
-        let side = (1.6 * zoom.sqrt()).clamp(1., 2.4);
-        let start_x = (world.origin.x / step).floor() as i64;
-        let start_y = (world.origin.y / step).floor() as i64;
-        let end_x = (world.end().x / step).ceil() as i64;
-        let end_y = (world.end().y / step).ceil() as i64;
-        if (end_x - start_x) * (end_y - start_y) > 20_000 {
-            return;
-        }
-        for gy in start_y..=end_y {
-            for gx in start_x..=end_x {
-                let p = self.camera.screen(
-                    Point::new(gx as f32 * step, gy as f32 * step),
-                    self.viewport,
-                );
-                let dot = Bounds::new(
-                    point(px(p.x - side / 2.), px(p.y - side / 2.)),
-                    size(px(side), px(side)),
-                );
-                if area.intersects(&dot) {
-                    window.paint_quad(quad(dot, px(side), color, 0., color, Default::default()));
-                }
-            }
-        }
+        let origin = self.camera.screen(Point::default(), self.viewport) - self.viewport.origin;
+        let pitch = step * zoom;
+        let scale = window.scale_factor();
+        let phase = [origin.x, origin.y].map(|p| p.rem_euclid(2. * pitch) * scale);
+        let radius = (1.6 * zoom.sqrt()).clamp(1., 2.4) * scale / 2.;
+        let detail = ((pitch - 14.) / 10.).clamp(0., 1.);
+        window.paint_quad(fill(
+            area,
+            gpui::pattern_dots(color, pitch * scale, radius, phase, detail),
+        ));
     }
 }
 
 impl Render for Canvas {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.travel.is_some() && !self.tick_pending {
+            self.tick_pending = true;
+            let canvas = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = canvas.update(cx, |this, cx| {
+                    this.tick_pending = false;
+                    if this.travel.is_some() {
+                        this.tick(cx);
+                        cx.notify();
+                    }
+                });
+            });
+        }
         let prepare = cx.weak_entity();
         let paint = prepare.clone();
         let label = self

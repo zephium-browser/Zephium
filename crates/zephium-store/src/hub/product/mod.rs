@@ -9,6 +9,7 @@ use zephium_core::product::*;
 
 mod canvas;
 mod edits;
+mod home;
 mod migrate;
 mod records;
 pub use records::{ProductEdit, RecordRows, RecordTable};
@@ -102,7 +103,8 @@ impl ProductStore {
         let lock = super::store_lock::acquire_file(&root.join(format!(".product-{profile}.lock")))
             .map_err(|_| Error::Conflict)?;
         let path = root.join(format!("product-{profile}.sqlite"));
-        if !filesystem::regular_file_exists(&path).map_err(error)? {
+        let existing = filesystem::regular_file_exists(&path).map_err(error)?;
+        if !existing {
             migrate::create(&path, profile, source, progress).map_err(error)?;
         }
         let check = filesystem::read_only(&path).map_err(error)?;
@@ -113,7 +115,7 @@ impl ProductStore {
         filesystem::configure(&db).map_err(error)?;
         crate::migrations::verify_product(&db).map_err(error)?;
         revision(&db, profile).map_err(error)?;
-        Self::upgrade(db, profile, root, Some(lock))
+        Self::upgrade(db, profile, root, Some(lock), existing)
     }
 
     pub fn private(root: &Path, profile: ProfileId) -> std::result::Result<Self, Error> {
@@ -130,7 +132,7 @@ impl ProductStore {
             .map_err(error)?;
         tx.pragma_update(None, "user_version", 56).map_err(error)?;
         tx.commit().map_err(error)?;
-        Self::upgrade(db, profile, root, None)
+        Self::upgrade(db, profile, root, None, false)
     }
 
     fn upgrade(
@@ -138,92 +140,26 @@ impl ProductStore {
         profile: ProfileId,
         root: &Path,
         lock: Option<std::fs::File>,
+        existing: bool,
     ) -> std::result::Result<Self, Error> {
-        if db
+        let version = db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .map_err(error)?
-            == 56
-        {
-            let tx = db.transaction().map_err(error)?;
-            tx.execute_batch(include_str!("edits.sql")).map_err(error)?;
-            crate::migrations::verify_product(&tx).map_err(error)?;
-            tx.commit().map_err(error)?;
-        }
-        if db
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .map_err(error)?
-            == 57
-        {
-            let tx = db.transaction().map_err(error)?;
-            tx.execute_batch(include_str!("window.sql"))
+            .map_err(error)?;
+        if version < 65 {
+            let backup = existing
+                .then(|| migrate::verified_copy(&db, root, profile))
+                .transpose()
                 .map_err(error)?;
-            crate::migrations::verify_product(&tx).map_err(error)?;
-            tx.commit().map_err(error)?;
-        }
-        if db
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .map_err(error)?
-            == 58
-        {
             let tx = db.transaction().map_err(error)?;
-            tx.execute_batch(include_str!("workflow_spaces.sql"))
-                .map_err(error)?;
-            crate::migrations::verify_product(&tx).map_err(error)?;
+            for (step, sql) in crate::migrations::PRODUCT_STEPS {
+                if step > version {
+                    tx.execute_batch(sql).map_err(error)?;
+                }
+            }
+            home::release_addresses(&tx).map_err(error)?;
+            migrate::verify(&tx, profile).map_err(error)?;
             tx.commit().map_err(error)?;
-        }
-        if db
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .map_err(error)?
-            == 59
-        {
-            let tx = db.transaction().map_err(error)?;
-            tx.execute_batch(include_str!("checkpoints.sql"))
-                .map_err(error)?;
-            crate::migrations::verify_product(&tx).map_err(error)?;
-            tx.commit().map_err(error)?;
-        }
-        if db
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .map_err(error)?
-            == 60
-        {
-            let tx = db.transaction().map_err(error)?;
-            tx.execute_batch(include_str!("records.sql"))
-                .map_err(error)?;
-            crate::migrations::verify_product(&tx).map_err(error)?;
-            tx.commit().map_err(error)?;
-        }
-        if db
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .map_err(error)?
-            == 61
-        {
-            let tx = db.transaction().map_err(error)?;
-            tx.execute_batch(include_str!("drafts.sql"))
-                .map_err(error)?;
-            crate::migrations::verify_product(&tx).map_err(error)?;
-            tx.commit().map_err(error)?;
-        }
-        if db
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .map_err(error)?
-            == 62
-        {
-            let tx = db.transaction().map_err(error)?;
-            tx.execute_batch(include_str!("today.sql")).map_err(error)?;
-            crate::migrations::verify_product(&tx).map_err(error)?;
-            tx.commit().map_err(error)?;
-        }
-        if db
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .map_err(error)?
-            == 63
-        {
-            let tx = db.transaction().map_err(error)?;
-            tx.execute_batch(include_str!("windows.sql"))
-                .map_err(error)?;
-            crate::migrations::verify_product(&tx).map_err(error)?;
-            tx.commit().map_err(error)?;
+            drop(backup);
         }
         Ok(Self {
             db,
@@ -279,6 +215,7 @@ fn read(
         canvas::workspace(db, id, Some(scope.space)).map_err(error)?;
     }
     match query {
+            Query::Outline => scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|home::outline(db,w)).map(View::Outline),
             Query::Field => canvas::field(db).map(View::Field),
             Query::Workspace(id)=>canvas::workspace(db,id,None).map(View::Workspace),
             Query::Card(id)=>scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|canvas::card(db,w,id)).map(View::Card),
@@ -378,7 +315,8 @@ impl ProductEdit<'_> {
     ) -> std::result::Result<Operation, Error> {
         let tx = self.tx;
         let current = revision(tx, scope.profile).map_err(error)?;
-        if !(0..=current).contains(&expected)
+        if matches!(&intent,CanvasEdit::FinishSearch{opened,..} if *opened!=expected)
+            || !(0..=current).contains(&expected)
             || (expected < current && intent.conflicts(tx, scope, expected).map_err(error)?)
         {
             return Err(Error::Conflict);

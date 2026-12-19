@@ -449,28 +449,34 @@ fn measure_text(
         if let Some(max_lines) = text_style.line_clamp
             && let Some(wrap_width) = wrap_width
         {
-            let truncated = line_wrapper.truncate_wrapped_line(
-                text.clone(),
-                wrap_width,
-                max_lines,
-                &truncation_affix,
-                runs,
-                truncate_from,
-            );
             let room = Room::Lines {
                 wrap_width,
                 max_lines: max_lines.max(1),
             };
-            truncation::fit(
-                text,
-                runs,
-                truncated,
-                &truncation_affix,
-                truncate_from,
-                room,
-                font_size,
-                window,
-            )
+            // On a change of scale, avoid measuring each character of a
+            // label that already fits. Keep long passages on the bounded path.
+            if text.len() <= 1024 && truncation::fits(text, runs, room, font_size, window) {
+                (text.clone(), Cow::Borrowed(runs))
+            } else {
+                let truncated = line_wrapper.truncate_wrapped_line(
+                    text.clone(),
+                    wrap_width,
+                    max_lines,
+                    &truncation_affix,
+                    runs,
+                    truncate_from,
+                );
+                truncation::fit(
+                    text,
+                    runs,
+                    truncated,
+                    &truncation_affix,
+                    truncate_from,
+                    room,
+                    font_size,
+                    window,
+                )
+            }
         } else if let Some(unclipped) = window
             .text_system()
             .shape_text(text.clone(), font_size, runs, None, None)
@@ -1055,13 +1061,13 @@ impl WindowTextSystem {
     /// Lines shaped by the platform, and the time that took, since the last
     /// [`Self::reset_shaping_stats`]. Lines answered from the cache do not count.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn shaping_stats(&self) -> (u64, std::time::Duration) {
+    pub fn shaping_stats(&self) -> (u64, std::time::Duration) {
         self.line_layout_cache.shaping.stats()
     }
 
     /// Zeroes the counters reported by [`Self::shaping_stats`].
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn reset_shaping_stats(&self) {
+    pub fn reset_shaping_stats(&self) {
         self.line_layout_cache.shaping.reset()
     }
 }

@@ -130,7 +130,60 @@ pub(super) fn guess(view: &AnswerView) -> Point {
     Point::new(width, left.max(right))
 }
 
+pub(super) struct Plan {
+    narrow: bool,
+    under: Vec<u16>,
+    beside: Vec<u16>,
+    pages_far: bool,
+    pages: Vec<Cite>,
+    found: HashMap<Cite, SharedString>,
+    cards: Vec<CardId>,
+}
+
 impl AnswerLayer {
+    fn sheet_plan(&mut self, doc: &AnswerView, narrow: bool) -> Rc<Plan> {
+        if let Some(plan) = &self.plan
+            && plan.narrow == narrow
+        {
+            return plan.clone();
+        }
+        let (under, beside, pages_far) = self.columns(doc, narrow);
+        let mut counts: HashMap<Cite, usize> = HashMap::new();
+        for n in doc.blocks.iter().flat_map(|b| cited(&b.part)) {
+            *counts.entry(n).or_default() += 1;
+        }
+        let found = doc.found();
+        let mut seen = HashSet::new();
+        let mut pages: Vec<(Cite, &Source)> = doc
+            .sources
+            .iter()
+            .zip(1..)
+            .filter(|(s, _)| s.url.as_ref().is_some_and(|u| seen.insert(u.clone())))
+            .map(|(s, n)| (n, s))
+            .collect();
+        pages.sort_by_key(|(n, _)| std::cmp::Reverse(counts.get(n).copied().unwrap_or(0)));
+
+        let cards = doc
+            .sources
+            .iter()
+            .zip(1..)
+            .filter(|(s, n)| s.live && counts.contains_key(n))
+            .filter_map(|(s, _)| s.card)
+            .collect();
+        let pages = pages.into_iter().map(|(n, _)| n).collect();
+        let plan = Rc::new(Plan {
+            narrow,
+            under,
+            beside,
+            pages_far,
+            pages,
+            found,
+            cards,
+        });
+        self.plan = Some(plan.clone());
+        plan
+    }
+
     /// Which column a part stands in. It keeps the one it was given.
     /// The last is whether the pages stand in the far one.
     fn columns(&mut self, view: &AnswerView, narrow: bool) -> (Vec<u16>, Vec<u16>, bool) {
@@ -191,18 +244,23 @@ impl AnswerLayer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some((doc, at)), Some(paper)) = (self.doc.clone(), self.bounds()) else {
-            return;
-        };
-        self.cables_in(&doc, at, sight, lines);
-        // Its true height is known only once it has been drawn.
-        if self.extent.get().is_some() && !sight.sees(paper) {
+        let Some(paper) = self.bounds() else { return };
+        let visible = self.extent.get().is_none() || sight.sees(paper);
+        if !visible && self.cards.is_empty() {
             return;
         }
+        let Some((doc, at)) = self.doc.clone() else {
+            return;
+        };
         let s = sight.scale;
         let (front, aside) = split(sight.wide());
         let (narrow, aside) = (aside.is_none(), aside.unwrap_or(SIDE));
-        let (under, beside, pages_far) = self.columns(&doc, narrow);
+        let plan = self.sheet_plan(&doc, narrow);
+        self.cables_in(&doc, at, sight, lines);
+        if !visible {
+            return;
+        }
+        let pages_far = plan.pages_far;
         let lead: Probe = Default::default();
         #[cfg(feature = "check-app")]
         {
@@ -216,7 +274,7 @@ impl AnswerLayer {
             false => self.pages(&doc, 3, front - INDENT, sight, cx),
         };
         let mut ends: [Vec<Probe>; 2] = Default::default();
-        let mut column = |this: &mut Self, ids: Vec<u16>, far: bool, cx: &mut Context<Self>| {
+        let mut column = |this: &mut Self, ids: &[u16], far: bool, cx: &mut Context<Self>| {
             let width = if far { aside } else { front - INDENT };
             let blocks = doc.blocks.iter().filter(|b| ids.contains(&b.id));
             let mut out: Vec<AnyElement> = Vec::new();
@@ -229,8 +287,8 @@ impl AnswerLayer {
             }
             out
         };
-        let mut below = column(self, under, false, cx);
-        let mut side = column(self, beside, true, cx);
+        let mut below = column(self, &plan.under, false, cx);
+        let mut side = column(self, &plan.beside, true, cx);
         if let Some((pages, end)) = pages {
             ends[usize::from(pages_far)].push(end);
             if pages_far { &mut side } else { &mut below }.push(pages);
@@ -344,13 +402,7 @@ impl AnswerLayer {
             .question
             .iter()
             .flat_map(|q| q.pages.iter().map(|p| p.0));
-        let cited: HashSet<Cite> = doc.blocks.iter().flat_map(|b| cited(&b.part)).collect();
-        let sources = doc
-            .sources
-            .iter()
-            .zip(1..)
-            .filter(|(_, n)| cited.contains(n));
-        let cards = sources.filter(|(s, _)| s.live).filter_map(|(s, _)| s.card);
+        let cards = self.plan.iter().flat_map(|plan| plan.cards.iter().copied());
         let lit = self.hover.and_then(|n| doc.source(n)).and_then(|s| s.card);
         for card in own.chain(cards).filter(|c| seen.insert(*c)) {
             let Some(page) = self.cards.get(&card) else {
@@ -363,6 +415,12 @@ impl AnswerLayer {
             }
             let level = at.y + LEVEL;
             let trunk = at.x - 44.;
+            if !sight.sees(
+                Rect::between(Point::new(right.min(trunk), y), Point::new(at.x, level))
+                    .expand(Point::new(OFF, OFF)),
+            ) {
+                continue;
+            }
             let mut points = vec![(right, y)];
             if (y - level).abs() > 1. {
                 points.extend([(trunk, y), (trunk, level)]);
@@ -570,21 +628,8 @@ impl AnswerLayer {
         const BETWEEN: f32 = 16.;
         let (s, look) = (sight.scale, sight.look);
         let wide = (width - BETWEEN * (across as f32 - 1.)) / across as f32;
-        let mut counts: HashMap<Cite, usize> = HashMap::new();
-        for n in doc.blocks.iter().flat_map(|b| cited(&b.part)) {
-            *counts.entry(n).or_default() += 1;
-        }
-        let found = doc.found();
-        let mut seen = HashSet::new();
-        let mut pages: Vec<(Cite, &Source)> = doc
-            .sources
-            .iter()
-            .zip(1..)
-            .filter(|(s, _)| s.url.as_ref().is_some_and(|u| seen.insert(u.clone())))
-            .map(|(s, n)| (n, s))
-            .collect();
-        pages.sort_by_key(|(n, _)| std::cmp::Reverse(counts.get(n).copied().unwrap_or(0)));
-        let total = doc.pages();
+        let plan = self.plan.clone()?;
+        let total = plan.pages.len();
         if total == 0 {
             return None;
         }
@@ -592,8 +637,11 @@ impl AnswerLayer {
         let more = total.saturating_sub(shown);
         let end: Probe = Default::default();
         let trace = self.trace(cx);
-        let mut tiles: Vec<AnyElement> = pages
-            .into_iter()
+        let mut tiles: Vec<AnyElement> = plan
+            .pages
+            .iter()
+            .copied()
+            .filter_map(|n| Some((n, doc.source(n)?)))
             .take(shown)
             .map(|(n, source)| {
                 let picture = self.page_look(Some(source), cx);
@@ -602,7 +650,7 @@ impl AnswerLayer {
                     site: source.site.clone(),
                     icon: self.tuned(&source.icon, &look),
                     picture,
-                    found: found.get(&n).cloned().unwrap_or_default(),
+                    found: plan.found.get(&n).cloned().unwrap_or_default(),
                     face: PageFace::Plain,
                     lit: self.hover == Some(n),
                     turning: self.turning,

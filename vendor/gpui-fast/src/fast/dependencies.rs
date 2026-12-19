@@ -817,6 +817,8 @@ pub(crate) fn note_update(entities: &mut EntityMap, entity_id: EntityId) {
 /// a write to it. See [`note_update`].
 #[inline(always)]
 pub(crate) fn render_next(entities: &mut EntityMap, entity_id: EntityId) {
+    #[cfg(feature = "profiler")]
+    crate::profiler::VIEW_RENDERS.with(|n| n.set(n.get().wrapping_add(1)));
     entities.access_log.rendering = Some(entity_id);
 }
 

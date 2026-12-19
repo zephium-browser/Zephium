@@ -67,7 +67,7 @@ impl Product {
         &self,
         host: Arc<H>,
     ) -> w::RunService<H> {
-        w::RunService::new(self.writer.clone(), host)
+        w::RunService::new(self.writer.for_runs(), host)
     }
     pub(crate) fn runner(
         &self,

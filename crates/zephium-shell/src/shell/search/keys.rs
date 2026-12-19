@@ -228,7 +228,7 @@ impl SearchLayer {
             return;
         }
         self.sheet = high;
-        let spots = self.spots().into_iter();
+        let spots = self.spots();
         let marked = spots.filter(|s| self.spot_key(*s).is_some_and(|k| self.marked.contains(&k)));
         if let Some(rect) = marked
             .filter_map(|s| self.laid.map.rect(s))
@@ -303,10 +303,7 @@ impl SearchLayer {
     /// Keeps everything that is marked.
     pub(super) fn keep_marked(&mut self, cx: &mut Context<Self>) {
         for key in std::mem::take(&mut self.marked) {
-            let spot = self
-                .spots()
-                .into_iter()
-                .find(|s| self.spot_key(*s) == Some(key));
+            let spot = self.spots().find(|s| self.spot_key(*s) == Some(key));
             if let Some(spot) = spot {
                 self.choose(spot, true, None, cx);
             }

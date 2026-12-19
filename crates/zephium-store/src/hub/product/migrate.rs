@@ -10,6 +10,42 @@ use zephium_core::{
     work::environment::WorkEnvironmentReference as Ref,
 };
 
+pub(super) fn verify(db: &Connection, profile: ProfileId) -> Result<()> {
+    migrations::verify_product(db)?;
+    revision(db, profile)?;
+    require(!db.prepare("PRAGMA foreign_key_check")?.exists([])?)?;
+    require(db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? == "ok")
+}
+
+pub(super) struct CopyGuard(std::path::PathBuf);
+impl Drop for CopyGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Keep a checked, WAL-inclusive copy until the upgrade commits or rolls back.
+pub(super) fn verified_copy(db: &Connection, root: &Path, profile: ProfileId) -> Result<CopyGuard> {
+    let path = root.join(format!(".product-{profile}-{}.tmp", ResourceId::generate()));
+    let guard = CopyGuard(path);
+    let mut copy = filesystem::open_database(&guard.0)?;
+    {
+        let backup = Backup::new(db, &mut copy)?;
+        loop {
+            match backup.step(256)? {
+                StepResult::Done => break,
+                StepResult::More => continue,
+                _ => return Err(DbError::InvalidQuery),
+            }
+        }
+    }
+    copy.execute_batch("PRAGMA journal_mode=DELETE;")?;
+    verify(&copy, profile)?;
+    require(revision(&copy, profile)? == revision(db, profile)?)?;
+    copy.close().map_err(|(_, e)| e)?;
+    Ok(guard)
+}
+
 fn session_for(root: &Path, profile: ProfileId) -> Result<SessionState> {
     let db = filesystem::read_only(&root.join("meta.sqlite"))?;
     migrations::validate_current(&db, migrations::META)?;

@@ -262,43 +262,8 @@ fn draw_ring(stroke: f32) -> String {
     )
 }
 
-/// How many dots of the canvas stand in one drawing, each way.
-const DOTS: usize = 10;
-
-/// The side of one drawing of the canvas's dots.
-pub fn dots_side() -> Pixels {
-    size::grid() * DOTS as f32
-}
-
-/// A square full of the canvas's dots, drawn once and laid side by side.
-pub fn dots() -> SharedString {
-    "dots.svg".into()
-}
-
-fn draw_dots() -> String {
-    let (step, dot) = (f32::from(size::grid()), f32::from(line::dot()));
-    let side = f32::from(dots_side());
-    let places = (0..DOTS * DOTS).map(|i| ((i % DOTS) as f32 * step, (i / DOTS) as f32 * step));
-    let circles: String = places
-        .map(|(x, y)| {
-            let round = dot / 2.;
-            format!(
-                r#"<circle cx="{}" cy="{}" r="{round}"/>"#,
-                x + round,
-                y + round
-            )
-        })
-        .collect();
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="0 0 {side} {side}">{circles}</svg>"#
-    )
-}
-
-/// What is drawn for `path`: an icon at a given stroke, a ring or the dots.
+/// What is drawn for `path`: an icon at a given stroke or a ring.
 pub(crate) fn drawn(path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-    if path == "dots.svg" {
-        return Ok(Some(Cow::Owned(draw_dots().into_bytes())));
-    }
     let ring = path.strip_prefix("ring/");
     if let Some(stroke) = ring.and_then(|rest| rest.strip_suffix(".svg")) {
         return Ok(Some(Cow::Owned(draw_ring(stroke.parse()?).into_bytes())));

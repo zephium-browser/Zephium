@@ -19,9 +19,9 @@ use super::example::{self, Album};
 use super::gather::{Day, Done, Left, Start};
 use super::plan::{listed, Item, RESULTS};
 use super::DayLayer;
+use crate::shell::paint;
 use crate::shell::places::words::say_day;
 use crate::shell::places::{DayNeed, TaskRow, TaskState};
-use crate::shell::{paint, Shell};
 
 /// How wide a finished thing's picture is, as a part of its height.
 const PICTURE: f32 = 1.15;
@@ -261,7 +261,7 @@ impl Sheet {
 impl DayLayer {
     /// Reads the pictures of the examples for a first day and lets them go
     /// after it.
-    fn keep_album(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn keep_album(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !shown {
             if let Some(album) = self.album.take() {
                 album.forget(window, cx);
@@ -400,25 +400,15 @@ impl DayLayer {
 impl Render for DayLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div().absolute().inset_0();
-        let Some(shell) = self.shell.upgrade() else {
+        let Some(sheet) = self.sheet.clone() else {
             return root;
         };
-        let (day, corner, wide, today) = {
-            let shell: &Shell = shell.read(cx);
-            (
-                shell.day(),
-                shell.day_corner(),
-                shell.day_width(),
-                shell.today(),
-            )
-        };
-        self.keep_album(!day.starts.is_empty(), window, cx);
-        let canvas = self.canvas.read(cx);
-        let (camera, view) = (canvas.camera(), canvas.viewport());
+        let (day, plan, today, corner) = (&sheet.day, &sheet.plan, sheet.today, sheet.corner);
+        let (camera, view) = *self.frame.read(cx);
         if view.size.x < 1. {
             return root;
         }
-        let plan = day.plan(wide);
+
         let on_screen = camera.project(
             Rect::new(corner.x, corner.y, plan.size.x, plan.size.y),
             view,
@@ -428,6 +418,7 @@ impl Render for DayLayer {
         if !Rect::new(at.x, at.y, on_screen.size.x, on_screen.size.y).overlaps(room) {
             return root;
         }
+        self.keep_album(!day.starts.is_empty(), window, cx);
         let sheet = Sheet {
             look: cx.look(),
             near: Near(camera.zoom()),
@@ -436,39 +427,53 @@ impl Render for DayLayer {
         };
         let (look, near) = (sheet.look, sheet.near);
         let high = f32::from(text::heading().line + space::s4() + text::body().line);
-        let title = sheet
-            .place(Rect::new(0., 0., plan.size.x, high))
-            .flex()
-            .flex_col()
-            .gap(near.of(space::s4()))
-            .child(
-                sheet
-                    .line(day.name.clone(), text::heading(), look.ink.primary)
-                    .id("day-name")
-                    .role(Role::Heading)
-                    .aria_label(day.name.clone()),
-            )
-            .child(sheet.line(day.about.clone(), text::body(), look.ink.tertiary));
-        let lists = plan.lists.iter().map(|(at, name)| {
-            let hold = Hold::default();
-            let piece = piece_at(hold, near, &look).size_full().child(
-                sheet
-                    .line(*name, text::label(), look.ink.secondary)
-                    .pl(near.of(space::s16()))
-                    .pt(near.of(space::s12())),
-            );
-            sheet.place(*at).child(close_at(piece, hold, near, &look))
+        let visible = camera.visible(view);
+        let sees = |r: Rect| visible.overlaps(r.translated(corner));
+        let header = Rect::new(0., 0., plan.size.x, high);
+        let title = sees(header).then(|| {
+            sheet
+                .place(header)
+                .flex()
+                .flex_col()
+                .gap(near.of(space::s4()))
+                .child(
+                    sheet
+                        .line(day.name.clone(), text::heading(), look.ink.primary)
+                        .id("day-name")
+                        .role(Role::Heading)
+                        .aria_label(day.name.clone()),
+                )
+                .child(sheet.line(day.about.clone(), text::body(), look.ink.tertiary))
         });
-        let heads = plan.heads.iter().map(|(at, name)| {
-            let words = sheet.line(*name, text::label(), look.ink.secondary);
-            sheet.place(*at).child(words)
-        });
+        let lists = plan
+            .lists
+            .iter()
+            .filter(|(at, _)| sees(*at))
+            .map(|(at, name)| {
+                let hold = Hold::default();
+                let piece = piece_at(hold, near, &look).size_full().child(
+                    sheet
+                        .line(*name, text::label(), look.ink.secondary)
+                        .pl(near.of(space::s16()))
+                        .pt(near.of(space::s12())),
+                );
+                sheet.place(*at).child(close_at(piece, hold, near, &look))
+            });
+        let heads = plan
+            .heads
+            .iter()
+            .filter(|(at, _)| sees(*at))
+            .map(|(at, name)| {
+                let words = sheet.line(*name, text::label(), look.ink.secondary);
+                sheet.place(*at).child(words)
+            });
         let lists: Vec<_> = lists.chain(heads).collect();
         let items: Vec<_> = plan
             .items
             .iter()
-            .filter_map(|placed| self.item(*placed, &day, today, &sheet, cx))
+            .filter(|(_, r)| sees(*r))
+            .filter_map(|placed| self.item(*placed, day, today, &sheet, cx))
             .collect();
-        root.child(title).children(lists).children(items)
+        root.children(title).children(lists).children(items)
     }
 }

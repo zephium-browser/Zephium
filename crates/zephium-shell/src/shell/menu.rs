@@ -8,6 +8,7 @@ use zephium_ui::parts::sidebar::RowKey;
 use zephium_ui::parts::{menu_at, Flyout, Menu, MenuItem};
 
 use super::Shell;
+use crate::model::CardId;
 
 /// What the menu is about.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,7 +22,21 @@ pub(super) enum Subject {
 /// The menu and what it was opened for last.
 pub(super) struct Pointed {
     subject: Subject,
+    selected: Vec<CardId>,
+    _selection: Option<gpui::Subscription>,
     pub(super) flyout: Entity<Flyout>,
+}
+
+// The menu distinguishes one, two, and more. Only the first two cases
+// use the identities, for opening one card or a pair.
+fn selected(canvas: &zephium_canvas::Canvas) -> impl Iterator<Item = CardId> + '_ {
+    canvas
+        .selection
+        .ids
+        .iter()
+        .take(3)
+        .copied()
+        .map(CardId::from)
 }
 
 impl Shell {
@@ -41,7 +56,32 @@ impl Shell {
             }
         };
         flyout.update(cx, |flyout, cx| flyout.open_at(at, window, cx));
-        self.menu = Some(Pointed { subject, flyout });
+        let mut cards = Vec::new();
+        let selection = (subject == Subject::Canvas).then(|| {
+            cards.extend(selected(self.canvas.read(cx)));
+            let shell = cx.weak_entity();
+            gpui::App::observe(cx, &self.canvas, move |canvas, cx| {
+                let Some(shell) = shell.upgrade() else { return };
+                let Some(menu) = shell.read(cx).menu.as_ref() else {
+                    return;
+                };
+                if menu.selected.iter().copied().ne(selected(canvas.read(cx))) {
+                    shell.update(cx, |shell, cx| {
+                        if let Some(menu) = &mut shell.menu {
+                            menu.selected.clear();
+                            menu.selected.extend(selected(canvas.read(cx)));
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+        });
+        self.menu = Some(Pointed {
+            subject,
+            flyout,
+            selected: cards,
+            _selection: selection,
+        });
         cx.notify();
     }
 
@@ -73,9 +113,13 @@ impl Shell {
         let menu = self.menu.as_ref()?;
         let (subject, flyout) = (menu.subject, menu.flyout.clone());
         let menu: Menu = match subject {
-            Subject::Canvas => self.canvas_menu(cx),
+            Subject::Canvas => self.canvas_menu(&menu.selected, cx),
             Subject::Row(key) => self.row_menu(key, cx),
         }?;
-        menu_at(&flyout, menu, window, cx)
+        let element = menu_at(&flyout, menu, window, cx);
+        if element.is_none() {
+            self.menu = None;
+        }
+        element
     }
 }

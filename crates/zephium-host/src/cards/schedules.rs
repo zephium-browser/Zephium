@@ -237,8 +237,8 @@ impl Schedules {
                     if last.is_some_and(|t| t >= now) {
                         continue;
                     }
-                    if Clock::due_since(schedule, last, now)
-                        && self.start(*scope, *id, schedule).await.is_err()
+                    if let Some(when) = occurrence(schedule, last, now)
+                        && self.start(*scope, *id, schedule, when).await.is_err()
                     {
                         // Keep the occurrence due across midnight if another workflow owns the slot.
                         if let Some(yesterday) = now.0.add_days(-1) {
@@ -271,8 +271,14 @@ impl Schedules {
         }
         Ok(out)
     }
-    async fn start(&self, scope: Scope, id: ResourceId, schedule: &Schedule) -> Result<(), Error> {
-        if self.book.playback.0.lock().is_ok_and(|a| a.is_some()) {
+    async fn start(
+        &self,
+        scope: Scope,
+        id: ResourceId,
+        schedule: &Schedule,
+        (day, minute): (Date, u16),
+    ) -> Result<(), Error> {
+        if !self.jobs.enabled(false) || self.book.playback.0.lock().is_ok_and(|a| a.is_some()) {
             return Err(Error::Capacity);
         }
         let View::Workflow(detail) = self.service.read(scope, Query::Workflow(id)).await? else {
@@ -293,6 +299,22 @@ impl Schedules {
             None,
         )
         .map_err(|_| Error::Unavailable)?;
+        let rev = self.service.snapshot(scope).await?.revision;
+        let claim = self
+            .service
+            .edit(
+                place,
+                rev,
+                zephium_product::CanvasEdit::ClaimWorkflow {
+                    workflow: detail.workflow.clone(),
+                    day,
+                    minute,
+                },
+            )
+            .await?;
+        if claim.changes.is_empty() {
+            return Ok(());
+        }
         self.book
             .play(host, detail.workflow, true)
             .map_err(|_| Error::Capacity)
@@ -318,6 +340,21 @@ impl Schedules {
         Ok(scope)
     }
 }
+fn occurrence(
+    schedule: &Schedule,
+    last: Option<(Date, u16)>,
+    now: (Date, u16),
+) -> Option<(Date, u16)> {
+    if !Clock::due_since(schedule, last, now) {
+        return None;
+    }
+    let minute = u16::from(schedule.hour) * 60 + u16::from(schedule.minute);
+    (0..=7)
+        .filter_map(|days| now.0.add_days(-days))
+        .map(|day| (day, minute))
+        .find(|&at| at <= now && Clock::due_since(schedule, None, at))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,6 +367,10 @@ mod tests {
             weekdays: vec![1, 3, 5],
         };
         let wake = (monday.add_days(8).unwrap(), 5);
+        assert_eq!(
+            occurrence(&schedule, Some((monday, 479)), wake),
+            Some((monday.add_days(7).unwrap(), 480))
+        );
         assert!(Clock::due_since(&schedule, Some((monday, 479)), wake));
         assert!(!Clock::due_since(&schedule, Some(wake), wake));
         assert!(!Clock::due_since(&schedule, None, wake));

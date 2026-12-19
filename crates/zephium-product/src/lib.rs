@@ -185,6 +185,7 @@ enum Request {
 
 #[derive(Clone)]
 pub struct ProductService {
+    suggest_names: bool,
     requests: mpsc::Sender<Request>,
     changes: broadcast::Sender<Operation>,
     suggested: watch::Sender<u64>,
@@ -298,6 +299,7 @@ impl ProductService {
             .map_err(|_| Error::Unavailable)?;
         ready.await.map_err(|_| Error::Unavailable)??;
         Ok(Self {
+            suggest_names: false,
             requests,
             changes,
             suggested,
@@ -354,6 +356,14 @@ impl ProductService {
         }
     }
 
+    /// Plans may suggest names. Only the person can rename a workspace.
+    pub fn for_runs(&self) -> Self {
+        Self {
+            suggest_names: true,
+            ..self.clone()
+        }
+    }
+
     /// Resolves after commit. Only overlapping edits invalidate a stale base.
     pub async fn submit(
         &self,
@@ -361,7 +371,11 @@ impl ProductService {
         expected: Revision,
         intent: Intent,
     ) -> Result<Operation, Error> {
-        self.edit(scope, expected, CanvasEdit::Intent(intent)).await
+        let edit = match intent {
+            Intent::RenameWorkspace(name) if self.suggest_names => CanvasEdit::SuggestName(name),
+            other => CanvasEdit::Intent(other),
+        };
+        self.edit(scope, expected, edit).await
     }
 
     pub async fn field_drafts(
@@ -486,9 +500,11 @@ mod service_tests {
             first.submit(scope, 0, Intent::Today).await,
             Err(Error::Conflict)
         );
-        let op = first.submit(scope, 1, Intent::Today).await.unwrap();
-        assert_eq!(op.revision, 2);
-        assert_eq!(events.recv().await.unwrap(), op);
+        assert!(op.workspace.is_some());
+        let today = first.submit(scope, 1, Intent::Today).await.unwrap();
+        assert_eq!(today.workspace, op.workspace);
+        assert_eq!(today.revision, op.revision);
+        assert!(events.is_empty());
         let here = Scope {
             workspace: op.workspace,
             ..scope

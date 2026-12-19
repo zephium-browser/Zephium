@@ -10,8 +10,10 @@ use super::*;
 /// The answer and its run, drawn over the canvas in world space.
 pub struct AnswerLayer {
     pub(in crate::shell) question: Option<QuestionCard>,
+    frame: Entity<(Camera, Rect)>,
     pub(super) canvas: Entity<Canvas>,
-    pub(in crate::shell) doc: Option<(AnswerView, Point)>,
+    pub(in crate::shell) doc: Option<(std::rc::Rc<AnswerView>, Point)>,
+    pub(super) plan: Option<std::rc::Rc<super::sheet::Plan>>,
     pub(super) now: Option<(u64, Now)>,
     /// What the controls were set to when the words were written.
     pub(super) written: HashMap<u16, i64>,
@@ -117,10 +119,11 @@ impl Sight {
 
 impl AnswerLayer {
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&canvas, |_, _, cx| cx.notify()).detach();
         Self {
+            frame: canvas.read(cx).projection.frame.clone(),
             canvas,
             doc: None,
+            plan: None,
             question: None,
             now: None,
             written: Default::default(),
@@ -251,7 +254,8 @@ impl AnswerLayer {
         {
             self.first = Some(First::of(view));
         }
-        self.doc = doc;
+        self.doc = doc.map(|(view, at)| (std::rc::Rc::new(view), at));
+        self.plan = None;
         cx.notify();
     }
 
@@ -394,7 +398,7 @@ impl AnswerLayer {
         if self.written.is_empty() {
             self.written = view.controls();
         }
-        let mut next = view.clone();
+        let mut next = (*view).clone();
         let mut changed = false;
         for b in &mut next.blocks {
             if b.id == block
@@ -508,10 +512,7 @@ pub(super) fn row_tops(order: &[(usize, bool)]) -> (Vec<(usize, f32)>, Option<f3
 impl Render for AnswerLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div().absolute().top_0().left_0().size_full();
-        let (camera, view): (Camera, Rect) = {
-            let c = self.canvas.read(cx);
-            (c.camera(), c.viewport())
-        };
+        let (camera, view): (Camera, Rect) = *self.frame.read(cx);
         if view.size.x < 1. {
             return root;
         }

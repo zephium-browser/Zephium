@@ -2,6 +2,8 @@
 
 pub mod answer;
 pub mod ask;
+#[cfg(any(test, feature = "measure"))]
+mod bench;
 #[path = "../host/binding.rs"]
 mod binding;
 mod board;
@@ -344,6 +346,7 @@ pub struct Shell {
     pages: Rc<RefCell<Surfaces>>,
     board: Rc<RefCell<Board>>,
     canvas: Entity<Canvas>,
+    projection: zephium_canvas::Projection,
     chrome: Chrome,
     focus: FocusHandle,
     field: FieldState,
@@ -587,6 +590,7 @@ impl Shell {
             store,
             pages,
             board,
+            projection: canvas.read(cx).projection.clone(),
             canvas,
             chrome,
             focus: cx.focus_handle(),
@@ -1294,9 +1298,12 @@ impl Shell {
         Rc::downgrade(&self.pages)
     }
     pub(crate) fn prepare_pages(&self, wanted: &[CardId], w: &mut Window, cx: &mut gpui::App) {
-        self.pages
-            .borrow_mut()
-            .prepare(&self.store.link, wanted, w, cx)
+        let mut pages = self.pages.borrow_mut();
+        if self.canvas.read(cx).manipulating() {
+            pages.cancel_requests(wanted);
+        } else {
+            pages.prepare(&self.store.link, wanted, w, cx);
+        }
     }
     pub(crate) fn give_keyboard(&self, w: &mut Window, cx: &mut gpui::App) {
         let front = self.open_page_id().filter(|id| {
@@ -1389,7 +1396,11 @@ impl Shell {
     fn picture_soon(&mut self, id: CardId, after: Duration, cx: &mut Context<Self>) {
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(after).await;
-            let _ = this.update(cx, |this, _| {
+            let _ = this.update(cx, |this, cx| {
+                if this.canvas.read(cx).manipulating() {
+                    this.picture_soon(id, motion::open(), cx);
+                    return;
+                }
                 this.captures.remove(&id);
                 if this.pages.borrow().presented(id) {
                     this.pages.borrow_mut().capture(id);
@@ -1401,6 +1412,9 @@ impl Shell {
 
     /// Pictures of every page live now.
     fn picture_live(&mut self, cx: &mut Context<Self>) {
+        if self.canvas.read(cx).manipulating() {
+            return;
+        }
         let mut ids: Vec<CardId> = self.board.borrow().reveals.keys().copied().collect();
         ids.extend(self.place.card());
         ids.extend(self.front.beside.as_ref().map(|b| b.card));
@@ -1498,6 +1512,9 @@ impl Shell {
     /// How much is still seen of what lies on the canvas beside its cards
     /// while one of them opens over it.
     fn beside_card(&self, cx: &Context<Self>) -> f32 {
+        if self.place == Place::Canvas {
+            return 1.;
+        }
         (1. - self.canvas.read(cx).opening() / motion::beside_gone()).clamp(0., 1.)
     }
 

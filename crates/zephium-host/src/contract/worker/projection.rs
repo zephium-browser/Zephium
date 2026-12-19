@@ -22,9 +22,7 @@ impl Worker {
         else {
             return Err(Error::Missing);
         };
-        if ws.day.is_none() {
-            self.sidebar = ws.space;
-        }
+        self.sidebar = ws.space;
         scope.space = ws.space;
         self.service
             .edit(
@@ -48,24 +46,14 @@ impl Worker {
         let month = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ][(month as usize + 11) % 12];
-        card.title = format!("{} · {day} {month}{stale}", card.title);
+        let suffix = format!(" · {day} {month}{stale}");
+        if !card.title.ends_with(&suffix) {
+            card.title.push_str(&suffix);
+        }
     }
 
     pub(super) async fn load(&mut self, scope: p::Scope) -> Result<State> {
         let mut snap = self.service.snapshot(scope).await?;
-        if self.sidebar != scope.space {
-            let menu = self
-                .service
-                .snapshot(p::Scope {
-                    space: self.sidebar,
-                    workspace: None,
-                    ..scope
-                })
-                .await?;
-            snap.active = menu.active;
-            snap.removed_workspace = menu.removed_workspace;
-        }
-
         let mut raw = snap.canvas.take().ok_or(Error::Missing)?;
         if self.slot != 0 {
             raw.workspace.camera = *self
@@ -93,6 +81,7 @@ impl Worker {
             space: self.sidebar,
             spaces: snap.spaces,
             apps: snap.apps,
+            sidebar_scroll: snap.home.sidebar_scroll,
             active: snap.active.iter().map(WorkspaceRow::from).collect(),
             removed_workspace: snap.removed_workspace,
         };
@@ -103,6 +92,11 @@ impl Worker {
             groups: Arc::new(raw.groups),
             connections: Arc::new(raw.connections),
             cards: Default::default(),
+            outline: raw.outline.into(),
+            app_pages: Default::default(),
+            front_app: None,
+            app_views: Default::default(),
+            visible: None,
             positions: Default::default(),
             addresses: Default::default(),
             files: Default::default(),
@@ -118,12 +112,14 @@ impl Worker {
         };
         let mut cards = Vec::with_capacity(raw.cards.len());
         for mut c in raw.cards {
-            if self.details(&mut canvas, &mut c).await? {
+            let metadata = raw.pages.remove(&c.id);
+            let visible = c.open;
+            if self.details(&mut canvas, &mut c, metadata, visible).await? {
                 cards.push(Arc::new(c));
             }
         }
         canvas.cards = cards.into();
-        self.anonymous(&mut canvas).await?;
+        canvas.bind_apps(*snap.home);
         let attention = self.attention(scope, revision).await?;
         Ok(State {
             revision,
@@ -211,12 +207,19 @@ impl Worker {
         Ok(())
     }
 
-    async fn details(&self, v: &mut CanvasView, c: &mut Card) -> Result<bool> {
+    async fn details(
+        &self,
+        v: &mut CanvasView,
+        c: &mut Card,
+        metadata: Option<PageMetadata>,
+        visible: bool,
+    ) -> Result<bool> {
         let scope = v.scope;
         let card = c.id;
         if self.slot != 0 {
             c.open = self.fronts.get(&v.workspace.id) == Some(&card);
         }
+        let visible = visible && v.visible.as_ref().is_none_or(|ids| ids.contains(&card));
         let bindings = Arc::make_mut(&mut v.bindings);
         bindings.cards.insert(card, c.changed);
         if matches!(
@@ -229,6 +232,14 @@ impl Worker {
         match c.kind {
             CardKind::Page(id) => {
                 bindings.pages.insert(card);
+                if let Some(page) = metadata {
+                    if page.anonymous {
+                        bindings.anonymous.insert(card);
+                    }
+                    Arc::make_mut(&mut v.positions).insert(card, (id, page.position));
+                    Arc::make_mut(&mut v.addresses).insert(card, page.url);
+                    return Ok(true);
+                }
                 let View::Page {
                     url, scroll, zoom, ..
                 } = self.service.read(scope, Query::Page(id)).await?
@@ -249,6 +260,8 @@ impl Worker {
                     Arc::make_mut(&mut v.addresses).insert(card, url);
                 }
             }
+            CardKind::WorkflowBoard(_) if !visible => return Ok(false),
+            CardKind::Search(_) | CardKind::File(_) | CardKind::Piece(_) if !visible => {}
             CardKind::Piece(id) => match self.service.read(scope, Query::Piece(id)).await {
                 Ok(View::Piece(reading)) => {
                     Self::date_piece(c, &reading);
@@ -321,6 +334,7 @@ impl Worker {
             return Ok(());
         }
         let mut menu = false;
+        let mut outline = false;
         let mut attention = false;
         let mut changes = op.changes;
         let mut refresh = Vec::new();
@@ -350,10 +364,11 @@ impl Worker {
         changes.extend(refresh);
         for change in changes {
             match change {
-                Change::Task(_)
-                | Change::Knowledge(_)
-                | Change::Learned(_)
-                | Change::Workflow(_) => attention = true,
+                Change::Task(_) => {
+                    attention = true;
+                    outline = true;
+                }
+                Change::Knowledge(_) | Change::Learned(_) | Change::Workflow(_) => attention = true,
                 Change::Resource(_) => {}
                 Change::Space(_) => {
                     menu = true;
@@ -367,13 +382,14 @@ impl Worker {
                 }
                 Change::Groups(w) => {
                     if Some(w) == scope.workspace {
-                        let raw = self
+                        let mut raw = self
                             .service
                             .snapshot(scope)
                             .await?
                             .canvas
                             .ok_or(Error::Missing)?;
                         let v = Arc::make_mut(&mut state.canvas);
+                        v.outline = raw.outline.into();
                         if *v.groups != raw.groups {
                             v.groups = Arc::new(raw.groups)
                         }
@@ -384,12 +400,16 @@ impl Worker {
                         let old: BTreeMap<_, _> =
                             v.cards.iter().map(|c| (c.id, c.clone())).collect();
                         for mut card in raw.cards {
+                            let id = card.id;
                             if let Some(c) = old.get(&card.id)
                                 && c.changed == card.changed
                                 && c.group == card.group
                             {
                                 cards.push(c.clone());
-                            } else if self.details(v, &mut card).await? {
+                            } else if self
+                                .details(v, &mut card, raw.pages.remove(&id), true)
+                                .await?
+                            {
                                 cards.push(Arc::new(card))
                             }
                         }
@@ -407,6 +427,7 @@ impl Worker {
                     let v = Arc::make_mut(&mut state.canvas);
                     v.revision = op.revision;
                     let index = v.cards.iter().position(|c| c.id == id);
+                    outline |= card.is_none() || !v.bindings.cards.contains_key(&id);
                     if let Some(mut c) = card {
                         if matches!(c.kind, CardKind::Page(_))
                             && (!v.bindings.cards.contains_key(&id)
@@ -414,7 +435,7 @@ impl Worker {
                         {
                             self.anonymous(v).await?;
                         }
-                        if !self.details(v, &mut c).await? {
+                        if !self.details(v, &mut c, None, true).await? {
                             continue;
                         }
                         if v.pieces.contains_key(&id)
@@ -501,6 +522,14 @@ impl Worker {
                 }
             }
         }
+        if outline {
+            let View::Outline(rows) = self.service.read(scope, Query::Outline).await? else {
+                return Err(Error::Unavailable);
+            };
+            if rows != state.canvas.outline.as_ref() {
+                Arc::make_mut(&mut state.canvas).outline = rows.into();
+            }
+        }
         if attention {
             let mut next = self.attention(scope, op.revision).await?;
             next.revision = state.attention.revision;
@@ -532,11 +561,100 @@ impl Worker {
             active: snap.active.iter().map(WorkspaceRow::from).collect(),
             removed_workspace: snap.removed_workspace,
             apps: snap.apps,
+            sidebar_scroll: snap.home.sidebar_scroll,
         };
+        if state.canvas.app_pages.as_ref() != snap.home.pages
+            || state.canvas.front_app != snap.home.app
+        {
+            Arc::make_mut(&mut state.canvas).bind_apps(*snap.home);
+        }
         if *state.places != next {
             next.revision = snap.revision;
             state.places = Arc::new(next);
         }
+        Ok(())
+    }
+}
+
+impl CanvasView {
+    fn bind_apps(&mut self, home: Home) {
+        let bindings = Arc::make_mut(&mut self.bindings);
+        for id in self.app_views.keys() {
+            bindings.pages.remove(id);
+            Arc::make_mut(&mut self.positions).remove(id);
+            Arc::make_mut(&mut self.addresses).remove(id);
+        }
+        self.front_app = home
+            .app
+            .filter(|_| home.workspace == Some(self.workspace.id));
+        self.app_pages = home.pages.into();
+        let mut views = BTreeMap::new();
+        for app in self.app_pages.iter().filter(|a| a.open) {
+            bindings.pages.insert(app.view);
+            Arc::make_mut(&mut self.positions).insert(app.view, (app.page, app.saved.position));
+            Arc::make_mut(&mut self.addresses).insert(app.view, app.saved.url.clone());
+            // Only for the existing full-page lookup. Never insert into bindings.cards.
+            views.insert(
+                app.view,
+                Card {
+                    id: app.view,
+                    kind: CardKind::Page(app.page),
+                    title: app.title.clone(),
+                    origin: Origin::App(app.app),
+                    group: GroupId::from(0),
+                    bounds: Bounds {
+                        x: 0,
+                        y: 0,
+                        width: 0,
+                        height: 0,
+                    },
+                    placed_by: PlacedBy::System,
+                    open: self.front_app == Some(app.app),
+                    changed: self.revision,
+                },
+            );
+        }
+        self.app_views = Arc::new(views);
+    }
+}
+
+impl Worker {
+    pub(super) async fn visible(&self, state: &mut State, ids: Vec<CardId>) -> Result<()> {
+        let wanted: std::collections::BTreeSet<_> = ids.into_iter().collect();
+        if state.canvas.visible.as_deref() == Some(&wanted) {
+            return Ok(());
+        }
+        let v = Arc::make_mut(&mut state.canvas);
+        v.visible = None;
+        Arc::make_mut(&mut v.searches).retain(|id, _| wanted.contains(id));
+        Arc::make_mut(&mut v.search_places).retain(|id, _| wanted.contains(id));
+        Arc::make_mut(&mut v.files).retain(|id, _| wanted.contains(id));
+        Arc::make_mut(&mut v.pieces).retain(|id, _| wanted.contains(id));
+        Arc::make_mut(&mut v.boards).retain(|id, _| wanted.contains(id));
+        for &id in &wanted {
+            let Some(mut c) = v.row(id).cloned() else {
+                continue;
+            };
+            if !matches!(
+                c.kind,
+                CardKind::File(_)
+                    | CardKind::Piece(_)
+                    | CardKind::WorkflowBoard(_)
+                    | CardKind::Search(_)
+            ) || v.searches.contains_key(&id)
+                || v.files.contains_key(&id)
+                || v.boards.contains_key(&id)
+                || v.pieces.contains_key(&id)
+            {
+                continue;
+            }
+            if self.details(v, &mut c, None, true).await?
+                && let Some(i) = v.cards.iter().position(|row| row.id == id)
+            {
+                Arc::make_mut(&mut v.cards)[i] = Arc::new(c);
+            }
+        }
+        v.visible = Some(Arc::new(wanted));
         Ok(())
     }
 }

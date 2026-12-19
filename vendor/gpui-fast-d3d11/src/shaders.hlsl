@@ -411,6 +411,16 @@ float4 background_color(PreparedBackground prepared, Background background, Boun
             color.a *= saturate(0.5 - distance);
             break;
         }
+        case 4: {
+            float pitch = background.gradient_angle_or_pattern_height;
+            float2 phase = float2(background.colors[0].percentage, background.colors[1].percentage);
+            float2 delta = position - bounds.origin - phase;
+            float2 cell = round(delta / pitch);
+            float2 odd = abs(cell - 2.0 * round(cell * 0.5));
+            float coverage = saturate(background.colors[0].color.h + 0.5 - length(delta - pitch * cell));
+            color.a *= coverage * (max(odd.x, odd.y) > 0.5 ? background.colors[0].color.s : 1.0);
+            break;
+        }
         case 3: {
             // checkerboard
             float cell_size = background.gradient_angle_or_pattern_height;

@@ -236,7 +236,7 @@ fn paint_map(
             paint::line(
                 window,
                 cx,
-                &card.title,
+                card.title.clone(),
                 point(
                     at.left() + near.of(space::s8()),
                     mark.bottom() + near.of(space::s2()),

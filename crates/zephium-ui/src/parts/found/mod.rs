@@ -41,9 +41,9 @@ impl Scale {
     pub fn at(self, length: f32) -> Pixels {
         px(length * self.0)
     }
-    fn step(self, step: Step) -> Step {
+    pub fn step(self, step: Step) -> Step {
         Step {
-            size: self.of(step.size),
+            size: (self.of(step.size) * 2.).round() / 2.,
             line: self.of(step.line),
             weight: step.weight,
         }
