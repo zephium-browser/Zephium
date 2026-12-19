@@ -345,7 +345,7 @@ impl Shell {
                 s.connected.workflow.recorder = Some(Rc::new(rec));
                 s.recording(
                     Some(flow::RecorderView {
-                        command: "Recording".into(),
+                        command: "".into(),
                         steps,
                         started: Instant::now(),
                         paused: false,
@@ -592,7 +592,9 @@ impl Shell {
     }
     pub(super) fn frame_board(&mut self, cx: &mut Context<Self>) {
         if let Some(rect) = self.connected.workflow.rect {
-            self.look_at(rect, cx)
+            // Its values can be read from the first moment, even when the
+            // whole of it does not fit.
+            self.look_near(rect, 0.8, cx)
         }
     }
     pub(in crate::shell) fn project_pieces(&mut self, cx: &mut Context<Self>) {
@@ -624,7 +626,11 @@ impl Shell {
                 rows.push(view);
             }
             let view = flow::BoardView {
-                command: flow.command.clone().into(),
+                command: if flow.name.trim().is_empty() {
+                    flow.command.clone().into()
+                } else {
+                    flow.name.clone().into()
+                },
                 summary: result.summary.clone().into(),
                 when: if rows
                     .iter()
@@ -693,8 +699,10 @@ impl Shell {
             Some(_) => Reading::Text(piece.value.clone().into()),
             None => Reading::Picture,
         };
-        let (y, m, d) = civil(piece.captured_ms.div_euclid(86400000));
-        let since = format!("{y:04}-{m:02}-{d:02}").into();
+        let since = super::place::day_of(piece.captured_ms).map_or_else(
+            || "earlier".into(),
+            |day| places::words::say_day(day, self.today()).into(),
+        );
         let fresh = if piece.stale {
             flow::Fresh::Stale {
                 since,

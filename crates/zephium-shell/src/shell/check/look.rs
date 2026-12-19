@@ -6,12 +6,11 @@ use places::{TaskRow, TaskState, TasksView};
 
 fn task(id: u128, title: &str, state: TaskState, detail: &str, ws: Option<WorkspaceId>) -> TaskRow {
     TaskRow {
-        id: id.into(),
-        title: title.to_owned().into(),
-        state,
         detail: detail.to_owned().into(),
         workspace: ws.map(|w| (w, "Coastal walks".into())),
-        by: None,
+        run: true,
+        agent: true,
+        ..TaskRow::new(id.into(), title.to_owned(), state)
     }
 }
 

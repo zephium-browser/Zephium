@@ -726,7 +726,7 @@ impl Shell {
     }
 
     /// The address of a card the run opened.
-    fn card_url(&self, card: p::CardId) -> Option<String> {
+    pub(super) fn card_url(&self, card: p::CardId) -> Option<String> {
         self.board.borrow().faces.get(&card)?.url.clone()
     }
 

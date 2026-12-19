@@ -133,6 +133,7 @@ impl Host {
             key("new", u32::from(b'T'), false),
             key("close", u32::from(b'W'), false),
             key("sidebar", 0xDC, false),
+            key("downloads", u32::from(b'J'), false),
             key("recent", 0x09, false),
             key("reload", u32::from(b'R'), false),
         ]);
@@ -144,6 +145,7 @@ impl Host {
             "new" => Command::New,
             "close" => Command::Close,
             "sidebar" => Command::Sidebar,
+            "downloads" => Command::Downloads,
             "recent" => Command::Recent,
             "reload" => Command::Reload,
             _ => return None,
@@ -535,6 +537,9 @@ impl Pages for Host {
             return None;
         }
         self.core.runs(self.search.clone())
+    }
+    fn product(&self) -> Option<zephium_host::product::ProductService> {
+        Some(self.core.product())
     }
     fn search_pictures(&self) -> Option<zephium_search::Pictures> {
         self.core.search_pictures()

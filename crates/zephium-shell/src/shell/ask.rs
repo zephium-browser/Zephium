@@ -1,17 +1,19 @@
-//! Questions a page asks: one family of sheets that hang from the page bar
-//! of the page that asked, in plain words, with the safe answer on the right
-//! and Return and Escape doing the obvious thing.
+//! Questions a page or an agent asks: one family of sheets at the page they
+//! belong to. The first line says who asks and for what; the safe answer
+//! stands in the corner, and Escape always gives it.
 
-use gpui::prelude::FluentBuilder as _;
-use gpui::StatefulInteractiveElement as _;
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    div, px, AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, SharedString, Styled,
+    canvas, div, point, px, size as area, AnyElement, AppContext as _, Bounds, Context, Entity,
+    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled,
 };
 use gpui_component::input::{InputEvent, InputState};
-use zephium_ui::look::{radius, space, text, Elevation};
-use zephium_ui::style::TextStyled;
-use zephium_ui::{Button, ButtonKind, ButtonSize, Icon, IconName};
+use zephium_ui::parts::{Ask, Avatar, Button, ButtonKind, ListRow, TextField, Tone, Typed as _};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
 use super::Shell;
 use crate::model::CardId;
@@ -176,9 +178,26 @@ impl Shell {
         let Some(card) = self.place.card() else {
             return;
         };
-        let Some(i) = self.asking.iter().position(|a| a.card == card) else {
-            return;
-        };
+        if let Some(i) = self.asking.iter().position(|a| a.card == card) {
+            self.reply(i, answer, cx);
+        }
+    }
+
+    /// Refuses a question from somewhere else than its page. Anything but a
+    /// refusal is answered at the page itself, where it can be seen.
+    pub(super) fn refuse(&mut self, card: CardId, id: u64, cx: &mut Context<Self>) {
+        if let Some(i) = self
+            .asking
+            .iter()
+            .position(|a| a.card == card && a.id == id)
+        {
+            let answer = refusal(&self.asking[i].question);
+            self.reply(i, answer, cx);
+        }
+    }
+
+    fn reply(&mut self, i: usize, answer: Answer, cx: &mut Context<Self>) {
+        let card = self.asking[i].card;
         let id = self.asking[i].id;
         let question = self.asking[i].question.clone();
         match self.settle(id, &question, &answer) {
@@ -237,16 +256,12 @@ impl Shell {
         let Some(q) = self.asking.iter().find(|a| a.card == card) else {
             return false;
         };
-        let answer = match q.question {
-            Question::Access(_) => Answer::Deny,
-            Question::Certificate { .. } => Answer::Back,
-            _ => Answer::Cancel,
-        };
+        let answer = refusal(&q.question);
         self.answer(answer, cx);
         true
     }
 
-    /// The answer Return gives: the right-hand button.
+    /// The answer Return gives, where it can do no harm.
     pub(super) fn accept_question(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(card) = self.place.card() else {
             return false;
@@ -267,7 +282,11 @@ impl Shell {
         ) {
             return false;
         }
-        let answer = primary(&q.question).1;
+        let answer = match q.question {
+            // What was written there would be lost.
+            Question::Dialog { leaving: true, .. } => Answer::Cancel,
+            _ => primary(&q.question).1,
+        };
         self.answer(answer, cx);
         true
     }
@@ -278,411 +297,362 @@ impl Shell {
         cw: f32,
         top: f32,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
+    ) -> Option<(AnyElement, Bounds<Pixels>)> {
         let card = self.place.card()?;
         let a = self.asking.iter().find(|a| a.card == card)?;
         let waiting = self.asking.iter().filter(|a| a.card == card).count() - 1;
-        let look = self.look;
-        let p = look.palette;
-        let width = (cw - 48.).min(452.);
-        let x = (cw - width) / 2.;
-        let (glyph, tone, title, detail) = words(a, &p);
-        let warn = matches!(a.question, Question::Certificate { .. });
+        let look = cx.look();
+        let width = size::ask().min(px(cw) - space::s24());
+        let (sign, tone, asks, means) = words(a);
         let shell = cx.entity().downgrade();
         let ticket = a.id;
-        let button = |id: &'static str, label: SharedString, kind: ButtonKind, answer: Answer| {
+        // Only the question that is shown can be answered, and only at its page.
+        let act = |answer: Answer| {
             let shell = shell.clone();
-            let button = Button::new(id, label)
-                .kind(kind)
-                .size(ButtonSize::Large)
-                .on_click(move |_, cx| {
-                    let _ = shell.update(cx, |this, cx| {
-                        if this.place.card() != Some(card)
-                            || this
-                                .asking
-                                .iter()
-                                .find(|q| q.card == card)
-                                .is_none_or(|q| q.id != ticket)
-                        {
-                            return;
-                        }
-                        if answer == Answer::Proceed && this.asks_for_words() {
-                            this.send_words(cx);
-                        } else {
-                            this.answer(answer.clone(), cx);
-                        }
-                    });
+            move |_: &mut gpui::Window, cx: &mut gpui::App| {
+                let _ = shell.update(cx, |this, cx| {
+                    if this.place.card() != Some(card)
+                        || this
+                            .asking
+                            .iter()
+                            .find(|q| q.card == card)
+                            .is_none_or(|q| q.id != ticket)
+                    {
+                        return;
+                    }
+                    if answer == Answer::Proceed && this.asks_for_words() {
+                        this.send_words(cx);
+                    } else {
+                        this.answer(answer.clone(), cx);
+                    }
                 });
+            }
+        };
+        let button = |id: &'static str, label: &'static str, kind: ButtonKind, answer: Answer| {
+            let button = Button::new(id, label).kind(kind).on_press(act(answer));
             #[cfg(all(debug_assertions, feature = "check-app"))]
             let button =
                 super::check::locate(button, a.buttons[usize::from(id == "ask-second")].clone());
-            button
+            button.into_any_element()
         };
-        let (second_label, second) = secondary(&a.question);
-        let (first_label, first) = primary(&a.question);
-        // With accounts to choose, the accounts lead and the way out is quiet.
-        let quiet = matches!(&a.question, Question::SignIn { accounts } if !accounts.is_empty());
-        let accounts = match &a.question {
-            Question::SignIn { accounts } => accounts.clone(),
-            _ => Vec::new(),
+        let mut sheet = Ask::new(("question", ticket as usize), sign, asks)
+            .tone(tone)
+            .width(width);
+        sheet = match &a.question {
+            // What a page wrote is kept apart from what Zephium says.
+            Question::Dialog {
+                text,
+                leaving: false,
+                ..
+            }
+            | Question::Prompt { text, .. }
+                if !text.trim().is_empty() =>
+            {
+                sheet.inside(
+                    div()
+                        .id("page-words")
+                        .max_h(text::body().line * 8.)
+                        .overflow_y_scroll()
+                        .text_color(look.ink.primary)
+                        .child(text.clone()),
+                )
+            }
+            _ => sheet.means(means),
         };
-        let height_guess = 132. + accounts.len().min(3) as f32 * 44. + a.inputs.len() as f32 * 60.;
-        let words_in = (!a.inputs.is_empty()).then(|| {
-            let labels: &[&str] = match a.question {
-                Question::Credentials { .. } => &["Name", "Password"],
-                _ => &["Answer"],
-            };
-            div().pl(px(52.)).flex().flex_col().gap(space::S8).children(
-                a.inputs.iter().zip(labels).map(|(input, label)| {
-                    zephium_ui::field::TextInput::new(input, *label).focused(false)
-                }),
-            )
-        });
-
-        let body = div()
-            .flex()
-            .gap(space::S16)
-            .child(
+        if let Question::SignIn { accounts } = &a.question
+            && !accounts.is_empty()
+        {
+            let rows = accounts.iter().take(3).enumerate().map(|(i, name)| {
+                let row = ListRow::new(("account", i), name.clone())
+                    .lead(Avatar::new(name.clone()))
+                    .on_press(act(Answer::Account(i)));
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                if i == 0 {
+                    return super::check::locate(row, a.buttons[2].clone()).into_any_element();
+                }
+                row.into_any_element()
+            });
+            sheet = sheet.inside(div().flex().flex_col().mx(-space::s8()).children(rows));
+        }
+        let labels: &[&'static str] = match a.question {
+            Question::Credentials { .. } => &["Name", "Password"],
+            _ => &["Answer"],
+        };
+        let inner = width - space::s16() * 2. - size::control_l() - space::s12();
+        for (input, label) in a.inputs.iter().zip(labels) {
+            sheet = sheet.inside(TextField::new(input, *label, inner));
+        }
+        if waiting > 0 {
+            sheet = sheet.aside(
                 div()
-                    .flex_none()
-                    .size(px(36.))
-                    .rounded(radius::PANEL)
-                    .bg(tone.opacity(0.12))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(glyph).size(px(18.)).color(tone)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S4)
-                    .child(
-                        div()
-                            .text_step(text::CALLOUT)
-                            .text_color(p.text.tertiary)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(a.site.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_step(text::READING)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.primary)
-                            .child(title),
-                    )
-                    .children(detail.map(|d| {
-                        div()
-                            .text_step(text::BODY)
-                            .text_color(p.text.secondary)
-                            .line_clamp(4)
-                            .child(d)
-                    })),
-            );
-
-        let list = (!accounts.is_empty()).then(|| {
-            div().flex().flex_col().gap(space::S2).pl(px(52.)).children(
-                accounts.iter().take(3).enumerate().map(|(i, name)| {
-                    let row = div()
-                        .id(("account", i))
-                        .role(gpui::Role::Button)
-                        .aria_label(SharedString::from(format!("Sign in as {name}")))
-                        .h(px(44.))
-                        .px(space::S8)
-                        .flex()
-                        .items_center()
-                        .gap(space::S8)
-                        .rounded(radius::BUTTON)
-                        .border_1()
-                        .border_color(p.separator)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.control.fill).border_color(p.control.border))
-                        .active(move |s| s.bg(p.control.pressed))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.answer(Answer::Account(i), cx)),
-                        )
-                        .child(
-                            div()
-                                .size(px(24.))
-                                .rounded_full()
-                                .bg(p.accent_tint)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_step(text::SUBHEAD)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.link)
-                                .child(
-                                    name.chars()
-                                        .next()
-                                        .map(|c| c.to_uppercase().to_string())
-                                        .unwrap_or_default(),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_step(text::BODY)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text.primary)
-                                .child(name.clone()),
-                        )
-                        .child(
-                            Icon::new(IconName::ArrowRight)
-                                .size(px(12.))
-                                .color(p.text.tertiary),
-                        );
-                    #[cfg(all(debug_assertions, feature = "check-app"))]
-                    let row = row.relative().when(i == 0, |el| {
-                        let target = a.buttons[2].clone();
-                        el.child(
-                            gpui::canvas(
-                                |_, _, _| (),
-                                move |bounds, _, _, _| target.set(Some(bounds.center())),
-                            )
-                            .absolute()
-                            .inset_0(),
-                        )
-                    });
-                    row
-                }),
-            )
-        });
-
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap(space::S8)
-            .child(
-                div()
-                    .flex_1()
-                    .text_step(text::SUBHEAD)
-                    .text_color(p.text.tertiary)
-                    .when(waiting > 0, |el| {
-                        el.child(if waiting == 1 {
-                            "1 more question".to_string()
-                        } else {
-                            format!("{waiting} more questions")
-                        })
+                    .step(text::small())
+                    .text_color(look.ink.tertiary)
+                    .child(if waiting == 1 {
+                        "1 more question".to_owned()
+                    } else {
+                        format!("{waiting} more questions")
                     }),
-            )
-            .when(
-                !matches!(
-                    a.question,
-                    Question::Certificate {
-                        can_continue: false,
-                        ..
-                    }
-                ),
-                |el| {
-                    el.child(button(
-                        "ask-second",
-                        second_label,
-                        if quiet {
-                            ButtonKind::Ghost
-                        } else {
-                            ButtonKind::Secondary
-                        },
-                        second,
-                    ))
-                },
-            )
-            .child(button(
-                "ask-first",
-                first_label,
-                if quiet {
-                    ButtonKind::Ghost
-                } else {
-                    ButtonKind::Primary
-                },
-                first,
-            ));
-
-        let sheet = div()
-            .id("question")
-            .absolute()
-            .left(px(x))
-            .top(px(top))
-            .w(px(width))
-            .flex()
-            .flex_col()
-            .gap(space::S16)
-            .p(space::S20)
-            .rounded_b(radius::WINDOW)
-            .bg(if look.is_dark() {
-                p.surface.overlay
-            } else {
-                p.surface.content
-            })
-            .border_1()
-            .border_t_0()
-            .border_color(if look.is_dark() {
-                p.separator
-            } else {
-                p.control.border.opacity(0.6)
-            })
-            .shadow(look.depth(Elevation::Popover))
-            .occlude()
-            .when(warn, |el| {
-                el.border_t_2().border_color(p.status.danger.opacity(0.7))
-            })
-            .child(body)
-            .children(list)
-            .children(words_in)
-            .child(actions);
-        let bounds = gpui::Bounds::new(
-            gpui::point(px(x), px(top)),
-            gpui::size(px(width), px(height_guess)),
+            );
+        }
+        let (first_label, first) = primary(&a.question);
+        let (second_label, second) = secondary(&a.question);
+        // The answer that gives something away stands beside the corner; what
+        // changes nothing stands in it.
+        let gives = matches!(
+            a.question,
+            Question::Access(_)
+                | Question::Download { .. }
+                | Question::Dialog { leaving: true, .. }
         );
-        Some((sheet.into_any_element(), bounds))
+        let accounts = matches!(&a.question, Question::SignIn { accounts } if !accounts.is_empty());
+        let only = matches!(
+            a.question,
+            Question::Certificate {
+                can_continue: false,
+                ..
+            }
+        );
+        sheet = if gives {
+            sheet
+                .answer(button("ask-first", first_label, ButtonKind::Usual, first))
+                .answer(button("ask-second", second_label, ButtonKind::Main, second))
+        } else {
+            let (quiet, strong) = if accounts {
+                (ButtonKind::Bare, ButtonKind::Usual)
+            } else if matches!(a.question, Question::Certificate { .. } | Question::Stuck) {
+                (ButtonKind::Bare, ButtonKind::Main)
+            } else {
+                (ButtonKind::Usual, ButtonKind::Main)
+            };
+            if !only {
+                sheet = sheet.answer(button("ask-second", second_label, quiet, second));
+            }
+            sheet.answer(button("ask-first", first_label, strong, first))
+        };
+        Some(self.hang(sheet, width, cw, top))
+    }
+
+    /// Hangs a sheet under the bar of what it belongs to, and says which part
+    /// of the page it covers.
+    fn hang(&self, sheet: Ask, width: Pixels, cw: f32, top: f32) -> (AnyElement, Bounds<Pixels>) {
+        let at = point(((px(cw) - width) / 2.).round(), px(top) + space::s8());
+        let tall = self.sheet_height.clone();
+        // Its words say how high it is; until they have, it keeps more than
+        // it needs.
+        let height = match tall.get() {
+            h if h > 0. => px(h),
+            _ => size::ask(),
+        };
+        let el = div()
+            .absolute()
+            .left(at.x)
+            .top(at.y)
+            .child(sheet)
+            .child(measured(tall));
+        (el.into_any_element(), Bounds::new(at, area(width, height)))
     }
 }
 
-fn words(
-    a: &Asking,
-    p: &zephium_ui::look::Palette,
-) -> (IconName, gpui::Hsla, SharedString, Option<SharedString>) {
+/// Notes how high the thing around it came out.
+pub(super) fn measured(height: Rc<Cell<f32>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let now = f32::from(bounds.size.height);
+            if (height.replace(now) - now).abs() > 0.5 {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// A question in words: its sign, how grave it is, who asks for what, and
+/// what that means.
+pub(super) fn words(a: &Asking) -> (Sign, Tone, SharedString, SharedString) {
+    let who = if a.site.is_empty() {
+        "This page"
+    } else {
+        a.site.as_str()
+    };
+    let plain =
+        |sign, asks: String, means: &str| (sign, Tone::Plain, asks.into(), means.to_owned().into());
     match &a.question {
         Question::Access(what) => {
-            let (glyph, thing) = match what {
-                Access::Camera => (IconName::Video, "your camera"),
-                Access::Microphone => (IconName::Mic, "your microphone"),
-                Access::CameraAndMicrophone => (IconName::Video, "your camera and microphone"),
-                Access::Location => (IconName::Globe, "your location"),
-                Access::Notifications => (IconName::Alert, "to send you notifications"),
-                Access::Clipboard => (IconName::Note, "what you copied"),
+            let (sign, wants) = match what {
+                Access::Camera => (Sign::Video, "use your camera"),
+                Access::Microphone => (Sign::Speak, "use your microphone"),
+                Access::CameraAndMicrophone => (Sign::Video, "use your camera and microphone"),
+                Access::Location => (Sign::Pin, "know where you are"),
+                Access::Notifications => (Sign::Bell, "send you notifications"),
+                Access::Clipboard => (Sign::Copy, "read what you copied"),
             };
-            let title = if matches!(what, Access::Notifications) {
-                format!("Wants {thing}")
-            } else {
-                format!("Wants to use {thing}")
-            };
-            (glyph, p.accent, title.into(), Some("Only while this page is open. You can change it from the page bar.".into()))
+            plain(
+                sign,
+                format!("{who} wants to {wants}"),
+                "Only while this page is open.",
+            )
         }
-        Question::SignIn { accounts } => (
-            IconName::User,
-            p.accent,
-            "Sign in with a saved account".into(),
-            (accounts.is_empty()).then(|| "No saved account for this site yet.".into()),
+        Question::SignIn { accounts } => plain(
+            Sign::Person,
+            format!("Sign in to {who} with a saved account"),
+            if accounts.is_empty() {
+                "No account is saved for this site yet."
+            } else {
+                ""
+            },
         ),
         Question::Certificate { problem, .. } => (
-            IconName::Lock,
-            p.status.danger,
-            "This connection is not private".into(),
-            Some(format!("{problem} Someone could be reading or changing what you send. Go back unless you know why this happens.").into()),
+            Sign::Lock,
+            Tone::Bad,
+            format!("The connection to {who} is not private").into(),
+            format!(
+                "{} Someone could be reading or changing what you send. Go back unless you know \
+                 why this happens.",
+                sentence(problem)
+            )
+            .into(),
         ),
-        Question::Download { name, size } => (
-            IconName::File,
-            p.accent,
-            name.clone().into(),
-            Some(match size {
-                Some(s) => format!("{} · Goes to Downloads", super::human_size(*s)).into(),
-                None => "Goes to Downloads".into(),
-            }),
-        ),
-        Question::Files { multiple, kinds } => (
-            IconName::Folder,
-            p.accent,
-            if *multiple {
-                "Choose files to upload".into()
-            } else {
-                "Choose a file to upload".into()
+        Question::Download { name, size } => plain(
+            Sign::Download,
+            format!("{who} wants to save “{name}”"),
+            &match size {
+                Some(s) => format!("{}, to Downloads.", super::human_size(*s)),
+                None => "It goes to Downloads.".into(),
             },
-            (!kinds.is_empty()).then(|| kinds.join(", ").into()),
+        ),
+        Question::Files { multiple, kinds } => plain(
+            Sign::Folder,
+            if *multiple {
+                format!("{who} asks for files")
+            } else {
+                format!("{who} asks for a file")
+            },
+            &if kinds.is_empty() {
+                "It gets only what you choose.".to_owned()
+            } else {
+                format!(
+                    "It takes {}. It gets only what you choose.",
+                    kinds.join(", ")
+                )
+            },
         ),
         Question::Credentials {
             proxy,
             insecure,
             retry,
         } => (
-            IconName::Lock,
-            if *insecure || *retry { p.status.warning } else { p.accent },
+            Sign::Lock,
+            if *insecure || *retry {
+                Tone::Wait
+            } else {
+                Tone::Plain
+            },
             if *proxy {
-                "Sign in to your network's proxy".into()
+                "Your network’s proxy asks for a name and password".into()
             } else {
-                "Sign in to this site".into()
+                format!("{who} asks for a name and password").into()
             },
-            Some(
-                if *retry {
-                    "That name or password was not accepted. Try again."
-                } else if *insecure {
-                    "This connection is not private: others on the network could see what you type."
-                } else if *proxy {
-                    "The proxy asks for a name and password before pages can load."
-                } else {
-                    "The site asks for a name and password."
-                }
-                .into(),
+            if *retry {
+                "That name or password was not accepted. Try again."
+            } else if *insecure {
+                "This connection is not private: others on the network could see what you type."
+            } else if *proxy {
+                "Pages can load once it has them."
+            } else {
+                "They go only to this site."
+            }
+            .into(),
+        ),
+        Question::Prompt { .. } => plain(Sign::Comment, format!("{who} asks you to write"), ""),
+        Question::Dialog { leaving: true, .. } => plain(
+            Sign::Comment,
+            format!(
+                "Leave {}?",
+                if a.site.is_empty() { "this page" } else { who }
             ),
+            "What you entered may not be saved.",
         ),
-        Question::Prompt { text, .. } => (
-            IconName::Comment,
-            p.text.secondary,
-            if text.trim().is_empty() {
-                "The page asks you to type something".into()
+        Question::Dialog { confirm, .. } => plain(
+            Sign::Comment,
+            if *confirm {
+                format!("{who} asks")
             } else {
-                text.clone().into()
+                format!("{who} says")
             },
-            None,
+            "",
         ),
-        Question::Dialog {
-            text,
-            confirm: _,
-            leaving,
-        } => (
-            IconName::Comment,
-            p.text.secondary,
-            if *leaving {
-                "Leave this page?".into()
-            } else {
-                text.clone().into()
-            },
-            leaving.then(|| "What you entered may not be saved.".into()),
-        ),
-        Question::Stuck => (
-            IconName::Alert,
-            p.text.secondary,
-            "This page is not responding".into(),
-            Some("You can wait for it, or stop it and load it again.".into()),
+        Question::Stuck => plain(
+            Sign::Warning,
+            format!("{who} is not responding"),
+            "You can wait for it, or stop it and load it again.",
         ),
     }
 }
 
-fn primary(q: &Question) -> (SharedString, Answer) {
-    match q {
-        Question::Access(_) => ("Allow".into(), Answer::Allow),
-        Question::SignIn { .. } => ("Not now".into(), Answer::Cancel),
-        Question::Certificate { .. } => ("Go back".into(), Answer::Back),
-        Question::Download { .. } => ("Save".into(), Answer::Save),
-        Question::Files { .. } => ("Choose…".into(), Answer::Choose),
-        Question::Dialog { leaving: true, .. } => ("Leave".into(), Answer::Proceed),
-        Question::Dialog { .. } => ("OK".into(), Answer::Proceed),
-        Question::Credentials { .. } => ("Sign in".into(), Answer::Proceed),
-        Question::Prompt { .. } => ("OK".into(), Answer::Proceed),
-        Question::Stuck => ("Wait".into(), Answer::Cancel),
+/// Ends in a full stop, whatever wrote it.
+fn sentence(words: &str) -> String {
+    let words = words.trim();
+    if words.is_empty() || words.ends_with(['.', '!', '?']) {
+        words.to_owned()
+    } else {
+        format!("{words}.")
     }
 }
 
-fn secondary(q: &Question) -> (SharedString, Answer) {
+/// The answer that changes nothing.
+fn refusal(q: &Question) -> Answer {
     match q {
-        Question::Access(_) => ("Don't allow".into(), Answer::Deny),
-        Question::SignIn { .. } => ("Never for this site".into(), Answer::Deny),
-        Question::Certificate { .. } => ("Continue anyway".into(), Answer::Proceed),
-        Question::Download { .. } => ("Cancel".into(), Answer::Cancel),
-        Question::Files { .. } => ("Cancel".into(), Answer::Cancel),
+        Question::Access(_) => Answer::Deny,
+        Question::Certificate { .. } => Answer::Back,
+        _ => Answer::Cancel,
+    }
+}
+
+/// What that answer is called where its page is not in sight.
+pub(super) fn refusal_name(q: &Question) -> &'static str {
+    match q {
+        Question::Certificate { .. } => "Go back",
+        Question::Dialog { leaving: true, .. } => "Stay",
+        Question::Stuck => "Wait",
+        Question::Access(_) => "Don’t allow",
+        _ => "Refuse",
+    }
+}
+
+fn primary(q: &Question) -> (&'static str, Answer) {
+    match q {
+        Question::Access(_) => ("Allow", Answer::Allow),
+        Question::SignIn { .. } => ("Not now", Answer::Cancel),
+        Question::Certificate { .. } => ("Go back", Answer::Back),
+        Question::Download { .. } => ("Save", Answer::Save),
+        Question::Files { .. } => ("Choose…", Answer::Choose),
+        Question::Dialog { leaving: true, .. } => ("Leave", Answer::Proceed),
+        Question::Dialog { .. } => ("OK", Answer::Proceed),
+        Question::Credentials { .. } => ("Sign in", Answer::Proceed),
+        Question::Prompt { .. } => ("OK", Answer::Proceed),
+        Question::Stuck => ("Wait", Answer::Cancel),
+    }
+}
+
+fn secondary(q: &Question) -> (&'static str, Answer) {
+    match q {
+        Question::Access(_) => ("Don’t allow", Answer::Deny),
+        Question::SignIn { .. } => ("Never for this site", Answer::Deny),
+        Question::Certificate { .. } => ("Continue anyway", Answer::Proceed),
+        Question::Download { .. } => ("Don’t save", Answer::Cancel),
         Question::Dialog {
             confirm: false,
             leaving: false,
             ..
-        } => ("Dismiss".into(), Answer::Cancel),
-        Question::Credentials { .. } | Question::Prompt { .. } => ("Cancel".into(), Answer::Cancel),
-        Question::Dialog { leaving: true, .. } => ("Stay".into(), Answer::Cancel),
-        Question::Dialog { .. } => ("Cancel".into(), Answer::Cancel),
-        Question::Stuck => ("Stop the page".into(), Answer::Proceed),
+        } => ("Dismiss", Answer::Cancel),
+        Question::Dialog { leaving: true, .. } => ("Stay", Answer::Cancel),
+        Question::Files { .. }
+        | Question::Credentials { .. }
+        | Question::Prompt { .. }
+        | Question::Dialog { .. } => ("Cancel", Answer::Cancel),
+        Question::Stuck => ("Stop the page", Answer::Proceed),
     }
 }
 
@@ -739,83 +709,127 @@ impl Shell {
         cw: f32,
         ch: f32,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
+    ) -> Option<(AnyElement, Bounds<Pixels>)> {
         self.prune_outside();
         let &(id, ref req) = self.outside.front()?;
-        let p = self.look.palette;
-        let width = (cw - 40.).min(480.);
-        let top = super::board::TOP;
-        let height = (ch - top - 32.).min(340.);
-        let x = (cw - width) / 2.;
+        let look = cx.look();
+        let width = (size::ask() + space::s32() * 2.).min(px(cw) - space::s24());
         let button = |key: &'static str, label: &'static str, allow: bool| {
             let weak = cx.entity().downgrade();
             Button::new(key, label)
                 .disabled(self.connected.permission_reply.is_some())
-                .size(ButtonSize::Large)
                 .kind(if allow {
-                    ButtonKind::Secondary
+                    ButtonKind::Usual
                 } else {
-                    ButtonKind::Primary
+                    ButtonKind::Main
                 })
-                .on_click(move |_, cx| {
+                .on_press(move |_, cx| {
                     let _ = weak.update(cx, |s, cx| s.answer_outside(id, allow, cx));
                 })
         };
-        let sheet = div()
-            .id("outside-permission")
-            .absolute()
-            .left(px(x))
-            .top(px(top))
-            .w(px(width))
-            .h(px(height))
-            .p(space::S20)
-            .flex()
-            .flex_col()
-            .gap(space::S12)
-            .rounded_b(radius::WINDOW)
-            .border_1()
-            .border_color(p.separator)
-            .bg(p.surface.overlay)
-            .shadow(self.look.depth(Elevation::Popover))
-            .occlude()
-            .child(
-                div()
-                    .text_step(text::READING)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("An outside agent needs permission"),
-            )
-            .child(
-                div()
-                    .text_step(text::SUBHEAD)
-                    .text_color(p.text.secondary)
-                    .child(format!("Run {}", req.run)),
-            )
-            .child(
-                div()
-                    .id(("outside-details", id))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .overflow_x_scroll()
-                    .text_step(text::BODY)
-                    .child(req.detail.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(space::S8)
-                    .when(req.can_allow, |el| {
-                        el.child(button("allow-once", "Allow once", true))
-                    })
-                    .child(button("refuse-agent", "Don’t allow", false)),
+        let name = self
+            .places_task(req.run)
+            .map(|task| format!("{}, an agent from outside,", task.title))
+            .unwrap_or_else(|| "An agent from outside".into());
+        let mut sheet = Ask::new(
+            ("outside-permission", id as usize),
+            Sign::Agent,
+            format!("{name} asks for permission"),
+        )
+        .tone(Tone::Wait)
+        .width(width)
+        .means(if req.can_allow {
+            "This once. Allow it only if you asked for exactly this."
+        } else {
+            "It can’t be allowed from here."
+        })
+        .inside(
+            div()
+                .id(("outside-details", id))
+                .max_h(px(ch) / 3.)
+                .overflow_y_scroll()
+                .overflow_x_scroll()
+                .px(space::s12())
+                .py(space::s8())
+                .rounded(radius::groove())
+                .bg(look.fill.quiet)
+                .step(text::small())
+                .text_color(look.ink.primary)
+                .child(req.detail.clone()),
+        );
+        if req.can_allow {
+            sheet = sheet.answer(button("allow-once", "Allow once", true));
+        }
+        sheet = sheet.answer(button("refuse-agent", "Don’t allow", false));
+        Some(self.hang(sheet, width, cw, super::board::TOP))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all() -> Vec<Question> {
+        let dialog = |confirm, leaving| Question::Dialog {
+            text: "words".into(),
+            confirm,
+            leaving,
+        };
+        vec![
+            Question::Access(Access::Camera),
+            Question::SignIn { accounts: vec![] },
+            Question::Certificate {
+                problem: "Its certificate has expired".into(),
+                can_continue: true,
+            },
+            Question::Download {
+                name: "a.zip".into(),
+                size: None,
+            },
+            Question::Files {
+                multiple: false,
+                kinds: vec![],
+            },
+            dialog(false, false),
+            dialog(true, false),
+            dialog(false, true),
+            Question::Credentials {
+                proxy: false,
+                insecure: false,
+                retry: false,
+            },
+            Question::Prompt {
+                text: "words".into(),
+                default: String::new(),
+            },
+            Question::Stuck,
+        ]
+    }
+
+    #[test]
+    fn a_refusal_never_grants_anything_and_every_question_says_who_asks() {
+        for question in all() {
+            assert!(
+                matches!(
+                    refusal(&question),
+                    Answer::Deny | Answer::Back | Answer::Cancel
+                ),
+                "{question:?}"
             );
-        Some((
-            sheet.into_any_element(),
-            gpui::Bounds::new(
-                gpui::point(px(x), px(top)),
-                gpui::size(px(width), px(height)),
-            ),
-        ))
+            let a = Asking {
+                card: 1.into(),
+                id: 1,
+                site: "news.example".into(),
+                question,
+                inputs: vec![],
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                buttons: Default::default(),
+                _subs: vec![],
+            };
+            let (_, _, asks, means) = words(&a);
+            assert!(asks.contains("news.example"), "{asks}");
+            assert!(means.is_empty() || means.ends_with('.'), "{means}");
+            assert!(!means.contains("expired Someone"), "{means}");
+        }
     }
 }

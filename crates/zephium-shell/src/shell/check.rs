@@ -16,7 +16,7 @@ use zephium_ui::Appearance;
 
 pub(super) type Target = Rc<Cell<Option<gpui::Point<gpui::Pixels>>>>;
 
-pub(super) fn locate(button: zephium_ui::Button, target: Target) -> impl gpui::IntoElement {
+pub(super) fn locate(button: impl gpui::IntoElement, target: Target) -> impl gpui::IntoElement {
     use gpui::{ParentElement, Styled};
     gpui::div().relative().flex_none().child(button).child(
         gpui::canvas(

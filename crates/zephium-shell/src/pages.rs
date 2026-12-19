@@ -97,6 +97,11 @@ pub trait Pages {
     fn runs(&self) -> Option<runs::Runs> {
         None
     }
+    /// What is stored for this profile, for what the window's own link does
+    /// not carry yet: suggestions to remember.
+    fn product(&self) -> Option<zephium_host::product::ProductService> {
+        None
+    }
     fn workflows(
         &self,
         _scope: zephium_core::product::Scope,
