@@ -79,8 +79,6 @@ struct State {
     registered: Option<Shortcut>,
     recording: bool,
     double_tap: DoubleTap,
-    /// Identifies the pending retry, so a change to the shortcut or a
-    /// recording session retires it instead of letting it take one back.
     retry: u64,
 }
 
@@ -200,9 +198,6 @@ fn unregister(app: &AppHandle, shortcut: &Shortcut) {
     let _ = app.global_shortcut().unregister(*shortcut);
 }
 
-/// A global shortcut is one system-wide resource. A second Zephium instance,
-/// started from another data directory, can hold it first, so keep trying
-/// while this instance runs and take it back once that one exits.
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 
@@ -251,8 +246,6 @@ fn schedule_retry(app: &AppHandle) {
     });
 }
 
-/// Runs on the main thread, so a shortcut the person just changed or released
-/// for recording is never taken back by an older retry.
 fn reconcile(app: &AppHandle, generation: u64) {
     let Some(trigger) = app.try_state::<Trigger>() else {
         return;
@@ -274,8 +267,6 @@ fn reconcile(app: &AppHandle, generation: u64) {
         drop(state);
         crate::write_diagnostic(format_args!("launcher: shortcut reclaimed"));
     } else if state.registered.map(|registered| registered.id()) != Some(shortcut.id()) {
-        // A newer choice settled while this registration ran; it does not
-        // belong to the person anymore.
         drop(state);
         unregister(app, &shortcut);
     }

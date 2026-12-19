@@ -44,10 +44,14 @@
   });
 
   async function refresh() {
+    const previous = trigger;
     try {
-      trigger = await commands.launcherTrigger();
+      const current = await commands.launcherTrigger();
+      if (disposed || recording || previous !== trigger) return;
+      trigger = current;
+      failed = false;
     } catch {
-      failed = true;
+      if (!disposed && previous === trigger) failed = true;
     }
   }
 
@@ -140,7 +144,7 @@
   // Permission is granted in System Settings, which tells nobody; look
   // again while this page is waiting for it, and only then.
   $effect(() => {
-    if (!waiting) return;
+    if (!trigger || recording || applying || (!waiting && trigger.registered)) return;
     const poll = setInterval(() => {
       if (document.visibilityState === "visible") void refresh();
     }, 1500);

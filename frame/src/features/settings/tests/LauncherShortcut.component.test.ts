@@ -128,3 +128,11 @@ test("double tap says what it is waiting for, and where to grant it", async () =
     .element(screen.getByText(/never clashes with a shortcut/u), { timeout: 4000 })
     .toBeVisible();
 });
+
+test("an unavailable shortcut becomes ready with double tap off", async () => {
+  const ready = trigger("CmdOrCtrl+Shift+Space");
+  native.state.mockResolvedValueOnce({ ...ready, registered: false }).mockResolvedValue(ready);
+  const screen = await render(LauncherShortcut);
+  await expect.element(screen.getByText(/Not active/u)).toBeVisible();
+  await expect.element(screen.getByText("Works from any app."), { timeout: 4000 }).toBeVisible();
+});
