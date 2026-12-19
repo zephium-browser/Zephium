@@ -213,7 +213,20 @@ impl<'a> Sorted<'a> {
         let said = detail.and_then(|d| d.site.as_deref()).or_else(|| {
             Some(item.site.name.as_str()).filter(|s| !s.contains('.') || s.contains(' '))
         });
-        words::source(&item.url, said)
+        words::source(self.really(item), said)
+    }
+
+    /// An address that only forwards does not say whose story it is, but the
+    /// same story may have been found at its own.
+    fn really<'b>(&'b self, item: &'b Item) -> &'b Url {
+        if !forwards(&item.url) {
+            return &item.url;
+        }
+        let told = joined(&item.title);
+        let all = self.subject.hits().iter().flat_map(Hit::records);
+        all.map(|r| &r.item)
+            .find(|i| !forwards(&i.url) && told.len() > 20 && joined(&i.title).starts_with(&told))
+            .map_or(&item.url, |i| &i.url)
     }
 
     /// Pictures the search itself found on the page at `url`.
