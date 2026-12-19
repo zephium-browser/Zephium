@@ -58,6 +58,7 @@
     ].find((candidate) => candidate.dataset.extensionInstall === request.runtime.install_id);
     if (button === undefined || button.disabled) return;
     if (!extensions.consumeActionShortcut(request.projection_revision)) return;
+    if (action.presents_popup) holdWhilePopupOpen();
     void extensions.invoke(profileId, tabId, action, anchor(button));
   });
 </script>
