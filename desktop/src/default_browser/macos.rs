@@ -1,6 +1,8 @@
 //! LaunchServices owns the default browser. Asking changes nothing by itself:
 //! macOS shows its own confirmation, and the answer is read back afterwards.
 
+use std::sync::{Arc, Mutex};
+
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::NSWorkspace;
@@ -52,23 +54,21 @@ pub(crate) fn request(done: Box<dyn FnOnce() + Send>) {
         return;
     };
     let workspace = NSWorkspace::sharedWorkspace();
-    let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
-    let https_done = std::sync::Arc::clone(&done);
+    let done = Arc::new(Mutex::new(Some(done)));
+    let https_done = Arc::clone(&done);
     let https_own = own.clone();
     let https = RcBlock::new(move |_error: *mut NSError| finish(&https_done));
     // http carries the consent prompt and makes Zephium the default web
     // browser; https is set after it so both schemes agree.
     let http = RcBlock::new(move |error: *mut NSError| {
-        if !succeeded(error) {
-            finish(&done);
-            return;
-        }
-        NSWorkspace::sharedWorkspace()
-            .setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
-                &https_own,
-                ns_string!("https"),
-                Some(&https),
-            );
+        after_http(error.is_null(), &done, || {
+            NSWorkspace::sharedWorkspace()
+                .setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
+                    &https_own,
+                    ns_string!("https"),
+                    Some(&https),
+                );
+        });
     });
     workspace.setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
         &own,
@@ -77,29 +77,47 @@ pub(crate) fn request(done: Box<dyn FnOnce() + Send>) {
     );
 }
 
-/// Whether macOS's answer to a scheme request lets the next one follow. A
-/// person who keeps the current browser answers with an error, and https must
-/// not be taken silently after http was refused.
-fn succeeded(error: *mut NSError) -> bool {
-    error.is_null()
+type Completion = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+fn after_http(success: bool, done: &Completion, request_https: impl FnOnce()) {
+    if success {
+        request_https();
+    } else {
+        finish(done);
+    }
 }
 
-/// Runs the request's answer once, whichever completion arrives first.
-fn finish(done: &std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>) {
-    if let Some(done) = done.lock().ok().and_then(|mut slot| slot.take()) {
-        done();
+fn finish(done: &Completion) {
+    let callback = done.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(callback) = callback {
+        callback();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     #[test]
-    fn a_refused_http_request_does_not_take_https() {
-        assert!(succeeded(std::ptr::null_mut()));
-        // Only the pointer's nullness is read, so a dangling one is never
-        // dereferenced.
-        assert!(!succeeded(std::ptr::NonNull::<NSError>::dangling().as_ptr()));
+    fn refusing_http_finishes_without_requesting_https() {
+        let (tx, rx) = mpsc::channel();
+        let done: Completion = Mutex::new(Some(Box::new(move || tx.send(()).unwrap())));
+        after_http(false, &done, || panic!("unexpected HTTPS request"));
+        rx.try_recv().unwrap();
+        finish(&done);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn accepting_http_waits_for_https_to_finish() {
+        let (tx, rx) = mpsc::channel();
+        let done: Completion = Mutex::new(Some(Box::new(move || tx.send(()).unwrap())));
+        let mut requested = false;
+        after_http(true, &done, || requested = true);
+        assert!(requested);
+        assert!(rx.try_recv().is_err());
+        finish(&done);
+        rx.try_recv().unwrap();
     }
 }
