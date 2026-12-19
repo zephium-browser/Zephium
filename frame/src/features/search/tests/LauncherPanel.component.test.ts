@@ -102,7 +102,12 @@ const visit = (title: string, url: string): SearchResult => ({
   action: { type: "OpenUrl", url },
 });
 
-async function reply(query: string, results: SearchResult[], completion: string | null = null) {
+async function reply(
+  query: string,
+  results: SearchResult[],
+  completion: string | null = null,
+  pending = false,
+) {
   await vi.waitFor(() => expect(native.search.mock.calls.at(-1)?.[0]).toBe(query));
   const owner = { ...native.context, request_id: native.search.mock.calls.at(-1)![1] };
   emitNativeEvent("searchChanged", {
@@ -110,7 +115,7 @@ async function reply(query: string, results: SearchResult[], completion: string 
     query,
     results,
     completion,
-    pending: false,
+    pending,
   });
   return owner;
 }
@@ -133,6 +138,40 @@ test("Enter before any answer arrives runs once, against that exact request", as
     results: [search("rust"), search("rust book")],
   });
   expect(native.run).toHaveBeenCalledTimes(1);
+});
+
+test("a click on a kept row waits for the row in a later part of the answer", async () => {
+  const screen = await render(LauncherPanel, { props: { context, destinations } });
+  const input = screen.getByRole("combobox");
+  await input.fill("rust");
+  await reply("rust", [search("rust"), visit("Rust Book", "https://doc.rust-lang.org/book/")]);
+
+  // A replacement is in flight; the previous rows stay on screen and clickable.
+  await input.fill("rust b");
+  await screen.getByRole("option", { name: /Rust Book/u }).click();
+  expect(native.run).not.toHaveBeenCalled();
+
+  // The first part of the answer carries only the local rows; history follows.
+  const owner = await reply(
+    "rust b",
+    [search("rust b"), visit("Rust Blog", "https://blog.rust-lang.org/")],
+    null,
+    true,
+  );
+  emitNativeEvent("searchChanged", {
+    context: owner,
+    query: "rust b",
+    results: [search("rust b"), visit("Rust Book", "https://doc.rust-lang.org/book/")],
+    completion: null,
+    pending: false,
+  });
+  await vi.waitFor(() =>
+    expect(native.run).toHaveBeenCalledExactlyOnceWith(
+      { type: "OpenUrl", url: "https://doc.rust-lang.org/book/" },
+      owner,
+      false,
+    ),
+  );
 });
 
 test("ArrowUp from the typed action selects and runs the last suggestion", async () => {
