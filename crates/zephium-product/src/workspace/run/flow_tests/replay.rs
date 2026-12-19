@@ -9,7 +9,7 @@ use zephium_agentic::lead::{
 };
 
 const LOCAL: &str = "http://127.0.0.1:8787";
-const QUESTIONS: [(&str, &str); 4] = [
+const ORIGINAL: [(&str, &str); 4] = [
     (
         "cars",
         "Which of these is cheaper to run for a year: a Tesla Model 3 or a VW ID.3 in Germany, 12,000 km?",
@@ -115,28 +115,52 @@ async fn once(lead: &LeadModel, words: &str, pages: &str) -> Value {
     };
     let mut run = service.start(scope, request).await.unwrap();
     let began = std::time::Instant::now();
-    let planned = model::request(
-        &run.state,
-        lead,
-        json!({}),
-        json!([]),
-        true,
-        model::Stage::Look,
-    )
-    .unwrap();
-    let mut turn = model::start(lead, planned, || {});
     let mut failed = None;
-    while let Some(call) = turn.calls.recv().await {
-        for (tool, _) in model::parse(call).unwrap_or_default() {
-            if let Ok(tool @ Tool::Plan { .. }) = tool
-                && let Err(e) = run.execute(tool).await
-            {
-                failed = Some(format!("plan: {e:?}"));
+    let mut refused = vec![];
+    for _ in 0..2 {
+        let planned = model::request(
+            &run.state,
+            lead,
+            json!({}),
+            json!([]),
+            true,
+            model::Stage::Look,
+        )
+        .unwrap();
+        let mut turn = model::start(lead, planned, || {});
+        let mut reasons = vec![];
+        while let Some(call) = turn.calls.recv().await {
+            for (tool, _) in model::parse(call).unwrap_or_default() {
+                match tool {
+                    Ok(
+                        tool @ Tool::Plan {
+                            design: Some(_), ..
+                        },
+                    ) => {
+                        take_why();
+                        if run.execute(tool).await.is_err() {
+                            reasons.push(take_why().unwrap_or_else(|| "invalid plan".into()));
+                        }
+                    }
+                    Err(reason) => reasons.push(reason),
+                    _ => {}
+                }
             }
         }
+        if !matches!(turn.end.join_next().await, Some(Ok(Ok(_)))) {
+            failed = Some("plan failed".into());
+            break;
+        }
+        if run.answer().design.is_some() {
+            run.state.refusal = None;
+            break;
+        }
+        reasons.push("Call look again with the corrected plan.".into());
+        refused.push(reasons.join("; "));
+        run.state.refusal = refused.last().cloned();
     }
-    if !matches!(turn.end.join_next().await, Some(Ok(Ok(_)))) {
-        failed = Some("plan failed".into());
+    if run.answer().design.is_none() {
+        failed.get_or_insert("invalid plan".into());
     }
     let planned = began.elapsed().as_millis();
     let mut sources: Vec<Source> = serde_json::from_str(pages).unwrap();
@@ -146,12 +170,21 @@ async fn once(lead: &LeadModel, words: &str, pages: &str) -> Value {
     run.queries.push(words.into());
     // There is nothing more to find here.
     run.dug = true;
-    let mut refused = vec![];
+    let mut verdict_ms = None;
     while run.status_now() == TaskState::Running && failed.is_none() {
         match tokio::time::timeout(Duration::from_secs(150), run.advance(lead)).await {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => failed = Some(format!("{e:?}")),
             Err(_) => failed = Some("too slow".into()),
+        }
+        if verdict_ms.is_none()
+            && run
+                .answer()
+                .blocks()
+                .iter()
+                .any(|b| matches!(b.part, Part::Text { .. }))
+        {
+            verdict_ms = Some(began.elapsed().as_millis());
         }
         if let Some(r) = &run.state.refusal
             && refused.last() != Some(r)
@@ -181,6 +214,7 @@ async fn once(lead: &LeadModel, words: &str, pages: &str) -> Value {
         "done": run.status_now() == TaskState::Done,
         "tokens": *meter.tokens.lock().unwrap(),
         "planned_ms": planned,
+        "verdict_ms": verdict_ms,
         "ms": began.elapsed().as_millis(),
         "plan": run.state.plan,
         "failed": failed,
@@ -200,8 +234,19 @@ fn answers_from_pages_that_were_read() {
     assert!((1..=100).contains(&times));
     std::fs::create_dir_all(&out).unwrap();
     let only = std::env::var("AGENT_ONLY").unwrap_or_default();
+    // The question set is frozen before writing. Its answer key stays
+    // separate and is never part of a request.
+    let mut questions = ORIGINAL.to_vec();
+    let extra = std::fs::read_to_string(pages.join("questions.tsv")).unwrap_or_default();
+    for line in extra.lines() {
+        let [_, name, words] = line.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("expected group, name and question");
+        };
+        assert!(!name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric()));
+        questions.push((name, words));
+    }
     let jobs: Vec<(usize, &str, &str)> = (1..=times)
-        .flat_map(|n| QUESTIONS.map(|(name, words)| (n, name, words)))
+        .flat_map(|n| questions.iter().map(move |&(name, words)| (n, name, words)))
         .filter(|(_, name, _)| only.is_empty() || only.split(',').any(|o| o == *name))
         .collect();
     let next = AtomicUsize::new(0);

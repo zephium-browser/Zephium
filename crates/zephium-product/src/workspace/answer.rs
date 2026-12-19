@@ -404,6 +404,11 @@ pub enum Part {
     },
     Control {
         label: String,
+        #[serde(default)]
+        unit: String,
+        /// Stored settings are integer ticks, including bounds and step.
+        #[serde(default)]
+        decimals: u8,
         input: Input,
         #[serde(deserialize_with = "whole_number")]
         value: i64,
@@ -453,12 +458,30 @@ pub struct Ranked {
     pub score: i64,
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ControlFormat {
+    unit: String,
+    decimals: u8,
+    language: String,
+}
+
+impl ControlFormat {
+    pub fn display(&self, ticks: i64, legacy_unit: &str) -> String {
+        let unit = if self.unit.is_empty() {
+            legacy_unit
+        } else {
+            &self.unit
+        };
+        formula::setting(ticks, self.decimals, unit, &self.language)
+    }
+}
+
 /// Projections use the same positions and citations as their source block.
 /// The recommendation refers to a row in the sorted comparison.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Output {
     Static,
-    Control(i64),
+    Control(i64, ControlFormat),
     /// The case shown (0 the text itself) and the numbers it quotes.
     Lead {
         case: usize,
@@ -673,6 +696,16 @@ impl Answer {
                     "end the table with the deciding row, a calculated cell per option".into(),
                 ));
             };
+            let cited = |op: &Op| matches!(op, Op::Money { .. } | Op::Value { .. });
+            if totals
+                .iter()
+                .skip(1)
+                .any(|c| matches!(c, Cell::Calculated(ops) if !ops.iter().any(cited)))
+            {
+                return Err(why(
+                    "cite each option’s own deciding input with sN in its formula".into(),
+                ));
+            }
             for id in 1..=plan.controls.len() as u16 {
                 if !totals
                     .iter()
@@ -774,7 +807,12 @@ impl Answer {
                 .blocks
                 .iter()
                 .filter_map(|b| match &b.part {
-                    Part::Control { input, value, .. } => Some((b.id, (input, *value))),
+                    Part::Control {
+                        input,
+                        value,
+                        decimals,
+                        ..
+                    } => Some((b.id, (input, *value, *decimals))),
                     _ => None,
                 })
                 .collect(),
@@ -840,10 +878,17 @@ impl Answer {
                 input,
                 label,
                 value,
+                unit,
+                decimals,
             } = &block.part
             {
                 require(safe(label, 100) && input.accepts(*value))?;
-                ctx.controls.insert(block.id, (input, *value));
+                require(
+                    maybe(unit, 24)
+                        && *decimals <= 6
+                        && (*decimals == 0 || !matches!(input, Input::Choice(_))),
+                )?;
+                ctx.controls.insert(block.id, (input, *value, *decimals));
             }
         }
         for block in &self.blocks {
@@ -863,7 +908,7 @@ impl Answer {
 
 struct Context<'a> {
     sources: &'a [Source],
-    controls: BTreeMap<u16, (&'a Input, i64)>,
+    controls: BTreeMap<u16, (&'a Input, i64, u8)>,
     left: usize,
 }
 
@@ -918,12 +963,11 @@ impl<'a> Context<'a> {
                 Constant(n) => i128::from(*n) * ONE,
                 Millionths(n) => i128::from(*n),
                 Control(id) => {
-                    i128::from(
-                        self.controls
-                            .get(id)
-                            .ok_or_else(|| why(format!("control {id} is not published")))?
-                            .1,
-                    ) * ONE
+                    let (_, ticks, decimals) = self
+                        .controls
+                        .get(id)
+                        .ok_or_else(|| why(format!("control {id} is not published")))?;
+                    i128::from(*ticks) * ONE / 10_i128.pow(u32::from(*decimals))
                 }
                 Value { source, number } => {
                     self.check(
@@ -1008,7 +1052,21 @@ impl<'a> Context<'a> {
         lead: &mut Option<Part>,
     ) -> Result<Output> {
         match part {
-            Part::Control { value, .. } => return Ok(Output::Control(*value)),
+            Part::Control {
+                value,
+                unit,
+                decimals,
+                ..
+            } => {
+                return Ok(Output::Control(
+                    *value,
+                    ControlFormat {
+                        unit: unit.clone(),
+                        decimals: *decimals,
+                        language: design.map_or("en", |d| &d.language).into(),
+                    },
+                ))
+            }
             Part::Text {
                 title,
                 text,
@@ -1242,7 +1300,7 @@ impl<'a> Context<'a> {
 
     fn shortlist(&self, id: u16, options: &[Pick], strict: bool) -> Result<Output> {
         require((2..=8).contains(&options.len()))?;
-        let &(input, setting) = self.controls.get(&id).ok_or(Error::Invalid)?;
+        let &(input, setting, decimals) = self.controls.get(&id).ok_or(Error::Invalid)?;
         let mut rows = Vec::new();
         let mut pages = Vec::new();
         for option in options {
@@ -1273,8 +1331,9 @@ impl<'a> Context<'a> {
                 (Input::Range { min, .. } | Input::Number { min, .. }, None, Some(price))
                     if *min >= 0 =>
                 {
-                    let cents = usd_cents(price).ok_or(Error::Invalid)?;
-                    let limit = setting.checked_mul(100).ok_or(Error::Invalid)?;
+                    let cents = i128::from(usd_cents(price).ok_or(Error::Invalid)?)
+                        * 10_i128.pow(u32::from(decimals));
+                    let limit = i128::from(setting) * 100;
                     let amount = fact(price);
                     self.check(&amount, true)?;
                     require(listed_price(&source.text, &name.text, price))?;
@@ -1758,11 +1817,16 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
         if holds(f.source, &f.text) {
             return;
         }
-        if let Some(at) = (1..=sources.len()).find(|&i| holds(i as Citation, &f.text)) {
+        let pinned = f.text.contains(char::is_numeric)
+            && sources
+                .get(usize::from(f.source).wrapping_sub(1))
+                .is_some_and(|s| !list(s));
+        if !pinned && let Some(at) = (1..=sources.len()).find(|&i| holds(i as Citation, &f.text)) {
             f.source = at as Citation;
             return;
         }
-        let order = std::iter::once(usize::from(f.source)).chain(1..=sources.len());
+        let order = std::iter::once(usize::from(f.source))
+            .chain(1..=if pinned { 0 } else { sources.len() });
         for at in order {
             if let Some(s) = sources.get(at.wrapping_sub(1))
                 && !(pages && list(s))
@@ -1795,9 +1859,20 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                         });
                     }
                     if let Cell::Observed(f) = cell {
+                        // A single quoted observation may arrive in the same
+                        // notation as a formula. It still needs its own page.
+                        if f.text.starts_with('s')
+                            && let Ok(ops) = formula::parse(&f.text)
+                            && let [Op::Money { source, text }] = ops.as_slice()
+                            && (f.source == 0 || f.source == *source)
+                        {
+                            f.source = *source;
+                            f.text.clone_from(text);
+                        }
                         cite(f);
                         // Said in other words: cited to a page that says it.
                         if !said(f)
+                            && !f.text.contains(char::is_numeric)
                             && let Some(at) =
                                 (1..=sources.len()).find(|i| told(*i as Citation, &f.text))
                         {
@@ -2185,10 +2260,10 @@ pub(super) fn plain(part: &Part, output: &Output, language: &str) -> Option<Stri
             })
             .collect::<Vec<_>>()
             .join("\n"),
-        (Part::Control { label, input, .. }, Output::Control(n)) => {
+        (Part::Control { label, input, .. }, Output::Control(n, format)) => {
             let set = match input {
                 Input::Choice(list) => list.get(usize::try_from(*n).ok()?)?.clone(),
-                _ => n.to_string(),
+                _ => format.display(*n, ""),
             };
             format!("Set by the person: {label}: {set}")
         }
@@ -2212,8 +2287,32 @@ pub(super) fn plain(part: &Part, output: &Output, language: &str) -> Option<Stri
     Some(lines.trim().to_owned()).filter(|l| !l.is_empty())
 }
 
-/// Whether two texts say the same in other words.
+/// Whether another block already covers this table or text.
 fn repeats(a: &Part, b: &Part) -> bool {
+    if let (
+        Part::Table {
+            columns: left,
+            rows: x,
+            ..
+        },
+        Part::Table {
+            columns: right,
+            rows: y,
+            ..
+        },
+    ) = (a, b)
+    {
+        let headings = |rows: &[Vec<Cell>]| {
+            rows.iter()
+                .filter_map(|row| match row.first()? {
+                    Cell::Label(label) => Some(label.to_lowercase()),
+                    _ => None,
+                })
+                .collect::<HashSet<_>>()
+        };
+        let (x, y) = (headings(x), headings(y));
+        return left == right && (x.is_subset(&y) || y.is_subset(&x));
+    }
     let stems = |p: &Part| -> Option<HashSet<String>> {
         let Part::Text { title, text, .. } = p else {
             return None;
@@ -2480,12 +2579,12 @@ mod tests {
         let input = Input::Number { min: 0, max: 3000 };
         let mut ctx = Context {
             sources: &[],
-            controls: BTreeMap::from([(2, (&input, 2400))]),
+            controls: BTreeMap::from([(2, (&input, 2400, 0))]),
             left: 64,
         };
         let fits = vec![Op::Constant(2199), Op::Control(2), Op::Le];
         assert_ne!(ctx.eval(&fits, None).unwrap(), 0);
-        ctx.controls.insert(2, (&input, 1800));
+        ctx.controls.insert(2, (&input, 1800, 0));
         assert_eq!(ctx.eval(&fits, None), Ok(0));
         assert_eq!(
             ctx.eval(&vec![Op::Control(2), Op::Constant(1499), Op::Sub], None),

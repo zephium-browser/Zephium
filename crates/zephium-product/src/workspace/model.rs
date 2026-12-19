@@ -58,6 +58,17 @@ pub(super) enum Tool {
         what: String,
         source: Citation,
     },
+    Explain {
+        title: String,
+        why: String,
+        change: String,
+        #[serde(default)]
+        disagreement: String,
+        sources: Vec<Citation>,
+    },
+    Insufficient {
+        sources: Vec<Citation>,
+    },
     Finish {},
 }
 
@@ -76,6 +87,8 @@ impl Tool {
             Self::Workflow { .. } => "workflow",
             Self::Publish { .. } => "publish",
             Self::Learned { .. } => "learned",
+            Self::Explain { .. } => "explain",
+            Self::Insufficient { .. } => "insufficient",
             Self::Finish {} => "finish",
         }
     }
@@ -117,9 +130,9 @@ fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
             "language":string,
             "choice":{"type":"string","enum":["least","most","recommend","none"]},
             "options":{"type":"array","items":string,"maxItems":11},
-            "inputs":{"type":"string","enum":["usage_and_rate","budget","people_nights_budget","people_nights","none","custom"]},
-            "controls":{"type":"array","items":string,"maxItems":3},
-            "steps":{"type":"array","items":string,"minItems":2,"maxItems":4},
+            "inputs":{"type":"string","enum":["fixed","adjustable"],"description":"fixed for measurements, published terms and per-unit comparisons. adjustable only for a user scenario."},
+            "controls":{"type":"array","items":string,"maxItems":3,"description":"Empty for fixed comparisons. Only assumptions shared across options, never the fact sought."},
+            "steps":{"type":"array","items":string,"minItems":2,"description":"At least two short strings, one per fact","maxItems":4},
             "searches":{"type":"array","minItems":1,"maxItems":4,"items":{
                 "type":"object",
                 "properties":{"step":integer,"query":string},
@@ -199,109 +212,50 @@ const RULES: &str = "You work inside Zephium, a browser that answers on a canvas
 
 /// Turn one: decide what to find out. Reading follows without a model.
 const LOOK: &str = r#"
-A search for the person's own words is already running. Call look once, with:
-- language: language code of the answer (en, de, fr, pl, etc.).
-- choice: least or most if a calculated measure decides between options (cheaper to run = least, longest range = most). recommend for a request to choose by needs such as best headphones. none for information, a trip, a cost breakdown or how two tools compare without asking for a winner.
-- options: for least or most, list only the competing options named by the person in order. Never a difference, total or measure. Otherwise [].
-- inputs: usage_and_rate for running costs, even if the person states the yearly distance. budget when choosing what to buy within a limit. people_nights_budget or people_nights for travel. none for factual comparisons and explanations. custom for other calculations.
-- controls: [] except for custom inputs, where you list up to three short adjustable input labels with units. Only include inputs that change a calculation or pick.
-- name: what this is about, as on a folder, in 2 to 4 words ("Headphones for flights", "Weekend in Lisbon").
-- steps: 2 to 4 steps in plain words, under 50 characters each. Each names facts that have to be found ("Comfort with glasses", "Electricity price in Germany"), and together they hold every number the answer is worked out from. No step for comparing, adding up or deciding.
-- searches: 3 or 4 more searches that together can settle the question, each {"step":n,"query":"..."} with the number of the step it serves, counted from 1. Every step has one. Each covers a different need, in the words a careful person would type, with the year, place, model names and units that matter:
-  a choice between things to buy: tests for the exact need; the current price of each of the two or three options you expect to win, by model name; the one property that decides (weight, comfort, battery).
-  a trip: the real fare on that route in that month; the price of a room there in that month; what food and getting around cost; what to see, by area.
-  comparing tools: how each one works, from its own documentation, one search each; measured numbers or a project that uses it for this purpose.
-  costs: the rate (price per unit, in that country, now), and for each option by name its use as measured in a test, one search each.
-  how something works or what happened: the primary source, then an independent account.
-  Search in the language of the place when the facts are local to it ("Strompreis kWh 2026 Haushalt"), and name the site that would know when you know it ("ADAC Autokosten").
-- trust: 6 to 10 site names ("example.com") a careful expert would believe on this question: those who test or measure, the makers, the shops or operators that set the price, official bodies. No sites that only repeat others. Their results are read first.
-- open: at most 2 full https addresses you are certain exist and that hold a deciding fact: the official documentation or product page of what is asked about. Empty if unsure.
-If the person gave an address, call web_fetch with it instead.
-A source marked earlier_answer is the answer the person asks further about: plan and search only for what it does not hold yet."#;
+If given an address, open it with web_fetch. Otherwise call look once. A search for the person's words is already running.
+language: answer language code. name: a short folder name. choice: least or most for a single deciding measure, recommend for choosing by needs, none for explanation, planning, breakdown or comparison without a winner. For least/most options must contain every named alternative in order, one short name per option. Otherwise options [].
+inputs: fixed and controls: [] by default. Published facts and their ratios are fixed even when calculated. Never turn a measure, option, test condition or comparison period into a control.
+For a personal scenario choose adjustable and list only the shared assumptions the person can change (up to three short labels): quantities of use and common variable rates for ongoing costs, group size, duration and spending limit for a plan, or budget for a recommendation. If specific controls are requested, use just those.
+steps: always give a JSON array with 2 to 4 separate strings, one for each fact to establish, e.g. ["Check the test conditions","Find the results"]. Cover all inputs. searches: one precise local query per step with its step number from 1, using relevant names, dates, places and units. trust: domains of primary and independent sources. open: up to two certain public HTTPS sources. For follow-ups seek only what the earlier answer lacks. Correct any refusal."#;
+
+const CALCULATE: &str = r#"
+Publish blocks {"id":n,"part":{...}} from numbered pages. Replace refused parts under their original ids. Start with design.controls in order from id 1, then one table. Use all controls. Give numeric controls their real values, unit and decimal places (0 to 6), starting at the person's input or a cited observation. Examples:
+{"kind":"control","label":"Sheets","unit":"","decimals":0,"input":{"number":{"min":1,"max":500}},"value":80}
+{"kind":"control","label":"Paper rate","unit":"EUR/sheet","decimals":4,"input":{"range":{"min":0,"max":1,"step":0.0001}},"value":0.0235}
+c1, c2 are actual values. Formulas use + - * / < <= == and if(condition,yes,no). s3("16 g") copies a single number with its unit exactly from page 3. Use this for every measured input. Only counts, conversions and user inputs may be constants. Cite page defaults in an observed row. An observed cell is {"observed":{"text":"16 g","source":3}} with six words at most. Use sN only inside formulas.
+"#;
 
 const RANKED: &str = r#"
-Work out the requested measure from the numbered pages. Publish the planned controls followed by one deciding table, done:true. Blocks are {"id":n,"part":{...}}. The answer already supplies the lead, the difference and the pick from the last row. Omit text, figures, pick and extra columns. When refused, correct only the missing parts under their original ids.
+Use columns ["", ...design.options] exactly. Compare the same test, version, currency, period and basis. End with the requested measure as a calculated cell in the same unit per option, even for simple values or ties. Each must cite its own evidence. Apply controls in that row. Example with no controls:
+{"kind":"table","title":"Dry mass","columns":["","A","B"],"rows":[[{"label":"Mass"},{"calculated":"s2(\"16 g\")","unit":"g"},{"calculated":"s4(\"21 g\")","unit":"g"}]]}
+Split compound measures into cited components and convert before comparing. For a cost per item divide total by count. Show inputs to multi-step calculations as short observed rows. Do not add a separate row for a fact that is already the result. Publish only controls and table with done:true. Code supplies verdict and pick. If comparable evidence is absent, call insufficient instead with all relevant page numbers. Keep the agreed scope when sources use different assumptions."#;
 
-Controls have ids 1, 2, ... in design.controls order. Include units in labels. All values, limits and steps are integers. Start at the person's numbers, otherwise use the measured input from a page.
-{"kind":"control","label":"Distance per year (km)","input":{"range":{"min":1000,"max":50000,"step":500}},"value":15000}
-For power price use hundredths of a cent per kWh: multiply EUR/kWh by 10000 (0.2871 becomes 2871). Label it "Power price (0.01 ct/kWh)" in the person's language, use step 1 and divide c2 by 10000 in totals.
-
-Table: use exactly ["", ...design.options] as columns where specified. Compare like with like, same test, version, currency, period. Name the scope and assumptions in the title and short row headings. Show the observed inputs with sources, intermediate quantities and finally a calculated total per option with identical units. Use figures actually read, NO unsourced guesses. Example structure:
-{"kind":"table","title":"Annual home charging, electricity only","columns":["","A","B"],"rows":[[{"label":"Measured use"},{"observed":{"text":"14.9 kWh/100 km","source":3}},{"observed":{"text":"15.3 kWh/100 km","source":4}}],[{"label":"Annual electricity"},{"calculated":"c1 / 100 * s3(\"14.9 kWh\") * c2 / 10000","unit":"EUR"},{"calculated":"c1 / 100 * s4(\"15.3 kWh\") * c2 / 10000","unit":"EUR"}]]}
-Formulas: + - * / and parentheses, c1 is control 1, s3("14.9 kWh") is a number with its unit copied exactly from page 3. Use all controls in the totals. Use only counts and unit conversions as constants. Keep every observed cell under seven words. Cite the page giving the initial unit price in its own row."#;
-
-/// Resolve the inputs and the main table before asking for prose. The
-/// writer sees only the shapes needed at this step.
-const INPUTS: &str = r#"
-Publish each planned control and the main table from the numbered pages now. Use done:false. Use two publish calls if necessary. No other blocks this turn. Each block is {"id":n,"part":{...}}. Controls have ids 1, 2, ... in design.controls order. The table uses the next id. Give every control its initial value from the question or from evidence. Whole integers only. Examples:
-{"kind":"control","label":"People","input":{"number":{"min":1,"max":8}},"value":2}
-{"kind":"control","label":"Budget (USD)","input":{"range":{"min":0,"max":800,"step":1}},"value":400}
-Use all planned controls in the table. Formulas use + - * / < <= == and if(condition,yes,no). c1 is control 1. s3("$199") is a number with its unit or currency copied exactly from page 3. Only counts, conversions and the person's own numbers may be constants. Never invent or assume prices. In an observed cell write at most SIX words, with the exact numbers and the right source. If refused, correct the missing parts now under their original ids."#;
+const EXPLAIN: &str = r#"
+Call explain once in the answer language. Example: "The test measures only the dry material." "Humidity can affect the reading because the material absorbs moisture." Write practical context that stays true as inputs move. Use generic terms, never the column headings. Give the basis for the comparison and a concrete change in assumptions that would affect it. A common multiplier alone cannot reverse an order. Disagreement is empty unless two pages genuinely conflict. Cite the relevant pages. Do not identify or rank alternatives, even indirectly. No option names, quantities, digits, prices or formulas anywhere, even in the title."#;
 
 const RECOMMEND: &str = r#"
-Compare named options in columns, best fit for the person's needs first. Give the real prices, the special need, main job and downside each a row. Include pick as a formula returning the best eligible column, 0 if none. Follow the budget, with < for 'under'. Example with budget c1:
-{"kind":"table","title":"How they compare","columns":["","A","B"],"rows":[[{"label":"Price"},{"observed":{"text":"$199","source":3}},{"observed":{"text":"$149","source":5}}],[{"label":"Weight"},{"observed":{"text":"250 g","source":3}},{"observed":{"text":"280 g","source":5}}]],"pick":"if(s3(\"$199\") < c1, 1, if(s5(\"$149\") < c1, 2, 0))"}"#;
+Compare options as columns, best fit first. Include price, fit, performance and a drawback. Pick the best eligible column by formula, zero if none. Respect strict limits. Example:
+{"kind":"table","title":"Options","columns":["","A","B"],"rows":[[{"label":"Price"},{"observed":{"text":"$39","source":3}},{"observed":{"text":"$27","source":5}}]],"pick":"if(s3(\"$39\") < c1, 1, if(s5(\"$27\") < c1, 2, 0))"}"#;
 
 const TOTAL: &str = r#"
-Show the calculations in a table, no pick. For costs add a total of the known costs and a row for budget minus that same total. Clearly label partial totals, rates that are only examples and the low end of ranges. Leave unpriced items out of sums. Example for people c1, nights c2 and budget c3:
-{"kind":"table","title":"Known costs","columns":["Item","Cost"],"rows":[[{"label":"Fares"},{"calculated":"c1 * s2(\"€95\")","unit":"EUR"}],[{"label":"Shared room"},{"calculated":"c2 * s3(\"€120\")","unit":"EUR"}],[{"label":"Total"},{"calculated":"c1 * s2(\"€95\") + c2 * s3(\"€120\")","unit":"EUR"}],[{"label":"Remaining"},{"calculated":"c3 - c1 * s2(\"€95\") - c2 * s3(\"€120\")","unit":"EUR"}]]}"#;
+Show the calculations without a pick. Label partial estimates and range endpoints. Sum known costs and subtract the same total from any spending limit. Example:
+{"kind":"table","title":"Print job","columns":["Item","Cost"],"rows":[[{"label":"Total"},{"calculated":"c1 * c2 + s2(\"€6\")","unit":"EUR"}]]}"#;
 
 const ANSWER: &str = r#"
-You write the answer from the numbered sources below, as parts laid out on the canvas. The person sees the parts of a publish call the moment you send it, so send the answer in three calls:
-1. the planned controls (ids 1, 2, 3 in order) and the lead
-2. figures, when two or three numbers decide, and the main part (table, plan or diagram)
-3. the supporting parts (chart, a second table or text, image), with done:true
-Aim for 5 to 8 parts in all. Publish only what helps the person decide or act. Work with what was read; a fact that stays missing is said in the part it belongs to.
-
-What makes the answer worth having:
-- For recommend, ALWAYS publish an options table with pick as a formula using the budget if given. Use matching cases in the lead. For none, omit pick.
-- For other leads, decide. The lead's title is the verdict, with the name or the number in it (under 70 characters). Its text is at most two sentences: why this one for this person with what it costs, and the main reason someone would choose differently. Never "it depends" alone.
-- Answer every condition the person set (budget, dates, people, distance, the special need), each visibly.
-- Compare on the criteria that decide this question: 5 to 8 rows, the deciding ones first, each telling the options apart. Never a row that is the same or unknown for most options; never only two rows.
-- Give the question the parts it needs:
-  a choice between things to buy: a budget control with a range around the options' prices; a table of 3 or 4 named options with price, the person's special need, how well it does the main job, and its downside, which is a fault that testers or owners name ("Case is bulky"), never a rating or praise; the picture of your pick.
-  a trip: use all planned controls including budget, with a formula for the remaining budget (budget control minus calculated costs); a cost table ending in the total and what is left of the budget, with travel, room, food and getting around; a plan by day (days:true) with named places grouped by area and what they cost; what to book first and why.
-  tools or methods: a table of what separates them for this use; a diagram of how each one gets the work done; when to take the other one.
-  running costs: controls for use and for the price of a unit, starting at the person's number; figures with each option's total and the difference; a chart of the totals; a table with the measured use, the unit price and the other costs that differ.
-- Rest the verdict on two pages that do not copy each other when there are two, and prefer who measured over who repeats. If options come out the same, say what else tells them apart.
-- Say in words exactly what a sum uses: the low end of a range is the low end, an average is an average, an allowance is an allowance. A heading never holds a number a control changes ("Room, all nights", not "Room for 2 nights").
-- Compare like with like: the same test, version, currency and period for every option. If the pages only have unlike figures, say which way that tilts the result.
-- Use real prices, rates and dates from the pages. Prefer the newest source ("dated") and the maker, shop, operator or official body. Say the month of a price when it matters.
-- If two sources disagree on something that matters, say so in a short text part titled "Where the sources disagree", with both values. If something important could not be found, say it in the part it belongs to, or in a short text part of its own. Never mention tools, searches, sources by number, or how you worked.
-- Write money in the answer’s language, preserving the original currency.
-- Write every sentence yourself: a row or line of a page is never quoted inside a text.
-- Plain words a friend who knows the subject would use. No filler. Each thing is said once: no part repeats the lead, and a doubt is told once.
-- A source marked earlier_answer is the answer the person asks further about. Answer the new question with what is new, building on it without saying it again. Never cite it; cite the pages it rests on, which are among the sources.
-- Write everything in the language of the answer, with its way to write numbers and units: "19,2 kWh je 100 km" on a page is "19.2 kWh/100 km" in an English cell.
-- After a correction from the person, republish the parts it changes under the same id, and say in the lead what you now assume.
-
-Facts. Every fact is {"text":"...","source":n} with the number of the source that says it. Numbers, prices and names are copied exactly as that source writes them. In a table cell the few words around them may be yours: at most 6 plain words that make sense on their own beside the row heading and mean what the source says ("You build accessibility yourself"), never code, symbols or half a sentence. Elsewhere a fact is copied word for word. Never write what you know but did not read; leave that row out. Money in titles and texts must be on a page or worked out with {1}.
-
-A block is {"id":n,"part":{"kind":...}}, ids from 1.
-text {"kind":"text","title":"...","text":"...","sources":[n],"cases":[{"when":"formula","title":"...","text":"..."}],"values":[{"value":"formula","unit":"EUR"}]}. The first text is the lead. cases and values are optional. The first case whose formula holds replaces title and text: give one case per outcome a control can lead to. {1}, {2} show the values. No markdown.
-figures {"kind":"figures","items":[{"label":"Battery","fact":{"text":"30 hours","source":2}},{"label":"Total for two","amount":{"value":"formula","unit":"EUR"}}]}: 2 or 3 numbers that decide, each with a digit in it, labels under 24 characters, facts under 20. No words as figures: without such numbers leave this part out.
-control {"kind":"control","label":"Budget (USD)","input":{"range":{"min":200,"max":600,"step":10}},"value":450}, or "input":{"number":{"min":1,"max":6}} for people or nights, or "input":{"choice":["Comfort","Noise cancelling"]} with value 0 for the first. Publish exactly the planned controls with their ids. All values, limits and steps are WHOLE integers. Use every control in a formula that changes the result. For a number input omit step. For a range include step and choose min so that value is reachable. For electricity price in hundredths of a cent, convert EUR/kWh to an integer by multiplying by 10000 (e.g. 0.2845 becomes 2845), then use c2 / 10000 in totals.
-table {"kind":"table","title":"...","columns":["","Option A","Option B"],"rows":[[{"label":"Price"},{"observed":{"text":"$349.99","source":3}},{"observed":{"text":"$279","source":5}}]],"pick":"formula"}. Column 0 holds row headings. Compare options as columns (2 to 4 of them, short names). pick is the number of the recommended column. Give one only where the person chooses between options, as a formula that follows the controls; never in a cost split or a table of facts. A cell is {"label":"..."} (headings only), {"observed":fact} or {"calculated":"formula","unit":"EUR"}. For a budget or cost split, use rows for the items and columns like "", "Cost", "Basis", name each row by what it is ("Room, low end" and "Room, high end", never two rows of one name), and end with a calculated total: a cost table without one is refused.
-chart {"kind":"chart","title":"Cost per year","unit":"EUR","points":[{"label":{"text":"Model 3","source":2},"value":"formula"}]}: the same measure for 2 to 6 options; use it when the numbers really differ.
-plan {"kind":"plan","title":"...","days":true,"items":[{"text":"Alfama and the castle in the morning, Belém by tram 15E after lunch","source":4}],"tasks":false}: with days:true, item n is day n; write each item yourself in one or two sentences with the real places, times and prices of the cited page. tasks:true offers things to do as tasks.
-diagram {"kind":"diagram","title":"How it fits","nodes":[{"id":"a","label":"Rust code","note":"short detail","source":n}],"edges":[{"from":"a","to":"b","label":"calls"}]}: 4 to 10 nodes, left to right, for how something works or moves.
-image {"kind":"image","source":n,"alt":"Sony WH-1000XM6"}: the picture a source with "picture":true names for itself. Use one when the question is about a thing or place and that page is about it.
-excerpt {"kind":"excerpt","quote":fact}: one short quotation that settles a point.
-
-Formulas are text: numbers, + - * /, <=, >=, ==, and, or, if(condition, yes, no), min(a, b), max(a, b); c2 is the value of control 2; s4("$349.99") is an amount copied exactly from source 4 (one number with its unit or currency; decimals are exact). Of a range like "60 to 140 €" take one end, as s7("60 €"). Every price, rate or measure in a calculation must be written as sN("..."); type only counts, unit changes (100, 12, 365) and the person's own numbers.
-- Pick by budget c1, best first: "if(s4(\"$349.99\") <= c1, 1, if(s5(\"$279\") <= c1, 2, 0))". The lead's cases use the same conditions, in the same order.
-- Pick by a choice c2: "if(c2 == 0, 1, 2)".
-- Cost a year for c1 km at c2 hundredths of a cent per kWh: "c1 / 100 * s3(\"14.9 kWh\") * c2 / 10000".
-- Trip total for c1 people and c2 nights: "c1 * s2(\"€95\") + c2 * s3(\"€120\")".
-Work the total out once and use the same formula everywhere it appears, and compare it with the person's budget.
-
-If "refused" is present, it names the parts that were not shown and why: publish corrected versions of only those parts under the same ids, with done:true. Parts listed as published are already on the canvas."#;
+Publish only new, useful blocks {"id":n,"part":{...}}. Correct refused parts under the same ids. Finish with done:true. Build on earlier answers, citing the underlying pages. Use plain words in the answer language and its currency conventions. Meet every condition. Prefer comparable, recent primary evidence. Identify gaps, assumptions and disagreements. Every fact is {"text":"...","source":n} from numbered page n. Copy numbers and names exactly. Never invent them.
+The first text is the lead. Give a clear answer in its short title and explain why in two sentences. For a recommendation the lead already follows the pick. Add only supporting context. Never repeat a published table. Add the useful supporting parts for this question.
+text {"kind":"text","title":"...","text":"...","sources":[1],"cases":[{"when":"formula","title":"...","text":"..."}],"values":[{"value":"formula","unit":"EUR"}]}. Optional cases override title and text at first match. Optional values replace {1}, {2}. No markdown.
+table {"kind":"table","title":"...","columns":["","A","B"],"rows":[[{"label":"Finish"},{"observed":{"text":"Matte","source":3}},{"observed":{"text":"Gloss","source":5}}]]}. Compare on distinct criteria with short cells.
+plan {"kind":"plan","title":"...","days":false,"items":[{"text":"...","source":4}],"tasks":false}. Write specific steps in your own words. Use days:true for a schedule grouped by day, tasks:true for actionable tasks.
+diagram {"kind":"diagram","title":"...","nodes":[{"id":"a","label":"...","note":"...","source":2}],"edges":[{"from":"a","to":"b","label":"..."}]} for processes, four to ten nodes.
+image {"kind":"image","source":2,"alt":"..."} when that page has picture:true. excerpt {"kind":"excerpt","quote":fact} for a decisive short quotation.
+chart {"kind":"chart","title":"...","unit":"mm","points":[{"label":fact,"value":"formula"}]} for comparable measurements. figures {"kind":"figures","items":[{"label":"Width","fact":{"text":"18 mm","source":2}}]} for two or three decisive figures."#;
 
 /// For a run that may act, beside answering.
 const ACTIONS: &str = "Use actions (use, workflow, note, arrange) only for work the person asked for, one use or workflow per reply.";
 
 /// For the one turn that may still look for what is missing.
-const MISSING: &str = "First check that the pages hold every number the answer is worked out from, for every option (for running costs: what each one uses and the price of a unit). If any is missing, only get those now: read_results where an unread result clearly has it, otherwise one web_search for each missing fact, in the language of the place. If none is missing, ";
+const MISSING: &str = "First check that the pages hold every number the answer is worked out from, for every option. If any is missing, only get those now: read_results where an unread result clearly has it, otherwise one web_search for each missing fact, in the language of the place. If none is missing, ";
 
 /// Where a run stands when a turn begins.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -331,20 +285,25 @@ pub(super) fn request(
     let acts = !results || offers || run.acts();
     let design = run.answer.design.as_ref();
     let ranked = design.is_some_and(Design::ranked);
-    let inputs = !acts && !ranked && design.is_some_and(|d| !d.controls.is_empty());
+    let explaining = run.answer.has_verdict() && matches!(stage, Stage::Write { call: 1.., .. });
+    let inputs = !acts
+        && !ranked
+        && design.is_some_and(|d| d.choice == Choice::Recommend || !d.controls.is_empty());
     let building = inputs && run.answer.missing_parts().is_some();
     let system = vec![WorkModelSystemBlock {
         text: match (look, acts) {
             (true, _) => format!("{RULES}\n{LOOK}"),
-            (false, _) if ranked => format!("{RULES}\n{RANKED}"),
+            (false, _) if explaining => format!("{RULES}\n{EXPLAIN}"),
+            (false, _) if ranked => format!("{RULES}\n{CALCULATE}{RANKED}"),
             (false, _) if building => {
                 let table = if design.is_some_and(|d| d.choice == Choice::Recommend) {
                     RECOMMEND
                 } else {
                     TOTAL
                 };
-                format!("{RULES}\n{INPUTS}\n{table}")
+                format!("{RULES}\n{CALCULATE}\n{table}")
             }
+            _ if inputs => format!("{RULES}\n{ANSWER}"),
             (_, true) => format!("{RULES}\n{ANSWER}\n{ACTIONS}"),
             _ => format!("{RULES}\n{ANSWER}\nCall note only when the person asked for a note."),
         },
@@ -382,6 +341,24 @@ pub(super) fn request(
         if !run.plan.is_empty() {
             tools.retain(|t| t.name != "web_fetch");
         }
+    }
+    if explaining {
+        let words = json!({"type":"string"});
+        tools = vec![WorkModelTool {
+            name: "explain".into(),
+            description: "Explain the comparison without restating the result.".into(),
+            strict: false,
+            schema: json!({"type":"object","properties":{
+                "title":words, "why":words, "change":words, "disagreement":words,
+                "sources":{"type":"array","items":{"type":"integer"},"minItems":1,"maxItems":16}
+            },"required":["title","why","change","disagreement","sources"],"additionalProperties":false}),
+        }];
+    } else if ranked && !look {
+        tools.retain(|t| matches!(t.name.as_str(), "publish" | "web_search" | "read_results"));
+        tools.push(WorkModelTool {
+            name: "insufficient".into(), description: "Comparable figures were not found. Identify the missing evidence without a winner or amount.".into(), strict:false,
+            schema:json!({"type":"object","properties":{"sources":{"type":"array","items":{"type":"integer"}}},"required":["sources"],"additionalProperties":false}),
+        });
     }
     let boundary = PageDataBoundary::for_run(run.key.run.bytes());
     let mut parts = vec![Text(run.words())];
@@ -426,8 +403,13 @@ pub(super) fn request(
         parts.push(Text(boundary.evidence(source.to_string())));
     }
     for block in run.answer.blocks() {
+        if explaining && matches!(block.part, Part::Text { .. }) {
+            continue;
+        }
+        let mut published = json!(block);
+        require(scale_control(&mut published["part"], false))?;
         parts.push(Text(
-            boundary.evidence(json!({"published":block}).to_string()),
+            boundary.evidence(json!({"published":published}).to_string()),
         ));
     }
     let mut context = json!({"workspace":outline,"actions":actions,"plan":run.plan,
@@ -443,12 +425,15 @@ pub(super) fn request(
     }
     if let (true, Stage::Write { call, .. }) = (results, stage) {
         let next = match call {
-            _ if ranked => "publish the planned controls and deciding table. No text or pick. done:true",
-            _ if building => "publish the missing planned controls and complete table now. done:false",
-            _ if inputs => "the controls and table are published. Finish with the lead (cases matching pick where present), and the other useful parts such as a plan by day for a trip, or an image for a purchase. done:true",
-            0 => "call 1 of 3: the controls and the lead, done:false",
-            1 => "call 2 of 3: the figures and the main part, done:false",
-            _ => "the last call, done:true, with what the question still lacks: for a trip the plan by day with named places; for costs the chart of the totals; for a thing to buy the picture of your pick; for a method the diagram",
+            _ if explaining => "Give the cited context now.",
+            _ if ranked => "Complete the deciding table or report insufficient evidence.",
+            _ if building => "Publish the controls and main table only. done:false",
+            _ if inputs && design.is_some_and(|d| d.choice == Choice::Recommend) => {
+                "The lead and table are published. Finish with supporting context only. done:true"
+            }
+            _ if inputs => "Publish the lead and supporting parts only. done:true",
+            0 => "Start with the lead and build the answer.",
+            _ => "Finish what is missing. done:true",
         };
         let check = if dig && call == 0 { MISSING } else { "" };
         context["next"] = json!(format!("{check}{next}"));
@@ -479,7 +464,7 @@ pub(super) fn request(
         }),
         native_search: false,
         parallel_tools: true,
-        tool_choice: if matches!(stage, Stage::Write { stuck: true, .. }) {
+        tool_choice: if !explaining && matches!(stage, Stage::Write { stuck: true, .. }) {
             WorkModelToolChoice::Named("publish".into())
         } else {
             WorkModelToolChoice::Required
@@ -606,19 +591,16 @@ pub(super) fn parse(call: WorkModelToolCall) -> Result<Vec<Asked>> {
         "look" => {
             let steps = list(arguments["steps"].take());
             let searches = served(&steps, &list(arguments["searches"].take()));
-            let controls = match arguments["inputs"].as_str() {
-                Some("usage_and_rate") => json!(["usage per period", "price per unit"]),
-                Some("budget") => json!(["budget"]),
-                Some("people_nights_budget") => json!(["people", "nights", "budget"]),
-                Some("people_nights") => json!(["people", "nights"]),
-                Some("none") => json!([]),
-                _ => json!(list(arguments["controls"].take())),
+            let controls = if arguments["inputs"] == "fixed" {
+                vec![]
+            } else {
+                list(arguments["controls"].take())
             };
             let design = arguments.get("choice").cloned().map(|choice| json!({
                 "choice":choice, "options":list(arguments["options"].take()), "controls":controls, "language":arguments["language"].take()
             }));
             let plan = json!({"steps":steps,"name":arguments["name"].take(),"design":design});
-            let mut asked = vec![one("plan", plan, false)];
+            let mut asked = vec![one("plan", plan, true)];
             for (step, query) in searches {
                 let search = json!({"query":query,"step":step});
                 asked.push(one("web_search", search, false));
@@ -638,7 +620,11 @@ pub(super) fn parse(call: WorkModelToolCall) -> Result<Vec<Asked>> {
                 .into_iter()
                 .take(MAX_CALLS)
                 .map(|block| {
-                    let block = whole(block);
+                    let mut block = whole(block);
+                    if let Some(part) = block.get_mut("part")
+                        && !scale_control(part, true) {
+                        return (Err("control: use real numeric bounds, value and step with up to six decimal places".into()), true);
+                    }
                     let needed = needed(&block["part"]);
                     one("publish", json!({"block":block}), needed)
                 })
@@ -657,7 +643,7 @@ const FIRST_SEARCHES: usize = 4;
 
 /// The plan's searches, each with the step it serves, counted from 1. A step
 /// that promises a fact and has no search is searched for in its own words:
-/// "German electricity rates" beside three searches about cars.
+/// This keeps an input from being lost.
 fn served(steps: &[Value], searches: &[Value]) -> Vec<(Option<usize>, String)> {
     let stems = |words: &str| -> std::collections::HashSet<String> {
         words
@@ -759,4 +745,55 @@ fn whole(mut block: Value) -> Value {
         return json!({"id":id,"part":block});
     }
     block
+}
+
+/// The writer works in actual units. Only storage and the native dial
+/// use integer ticks. Never silently round an observation to fit a scale.
+fn scale_control(part: &mut Value, to_ticks: bool) -> bool {
+    if part.get("kind").and_then(Value::as_str) != Some("control") {
+        return true;
+    }
+    if to_ticks
+        && let Some(input) = part.get_mut("input").and_then(Value::as_object_mut)
+        && input.get("number").is_some_and(|n| n.get("step").is_some())
+        && input.len() == 1
+        && let Some(range) = input.remove("number")
+    {
+        input.insert("range".into(), range);
+    }
+    let Some(places) = part.get("decimals").and_then(Value::as_u64) else {
+        return true;
+    };
+    if places > 6 {
+        return false;
+    }
+    if places == 0 {
+        return true;
+    }
+    let factor = 10_f64.powi(places as i32);
+    for path in [
+        "/value",
+        "/input/number/min",
+        "/input/number/max",
+        "/input/range/min",
+        "/input/range/max",
+        "/input/range/step",
+    ] {
+        let Some(v) = part.pointer_mut(path) else {
+            continue;
+        };
+        let Some(n) = v.as_f64() else {
+            return false;
+        };
+        *v = if to_ticks {
+            let ticks = (n * factor).round();
+            if ticks.abs() >= 1e15 || ticks / factor != n {
+                return false;
+            }
+            json!(ticks as i64)
+        } else {
+            json!(n / factor)
+        };
+    }
+    true
 }

@@ -469,8 +469,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .filter(|s| safe(s, 80))
                     .take(5)
                     .collect();
-                require(steps.len() >= 2)?;
-                require(design.as_ref().is_none_or(Design::valid))?;
+                if steps.len() < 2 {
+                    return Err(why("give two to four nonempty steps".into()));
+                }
+                if design.as_ref().is_some_and(|d| !d.valid()) {
+                    return Err(why("provide a language code, up to three short controls and either no options or two to eleven distinct names under 64 bytes".into()));
+                }
                 self.state.answer.design = design;
                 self.state.plan = steps.clone();
                 self.events.push(Event::Plan(steps));
@@ -756,6 +760,56 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.log(Activity::Learned(source));
             }
             Tool::Publish { block } => self.publish(block).await?,
+            Tool::Explain {
+                title,
+                why: reason,
+                change,
+                disagreement,
+                sources,
+            } => {
+                require(
+                    self.answer().has_verdict()
+                        && safe(&title, 160)
+                        && safe(&reason, 1024)
+                        && safe(&change, 1024)
+                        && (disagreement.is_empty()
+                            || (safe(&disagreement, 1024)
+                                && sources.iter().any(|id| Some(id) != sources.first())))
+                        && sources
+                            .iter()
+                            .all(|n| self.state.source(*n).is_ok_and(|s| s.page.is_some())),
+                )?;
+                let id = (100..=164)
+                    .find(|id| !self.answer().blocks().iter().any(|b| b.id == *id))
+                    .ok_or(Error::Capacity)?;
+                let text = [reason, change, disagreement]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let block = Block {
+                    id,
+                    part: Part::Text {
+                        title,
+                        text,
+                        sources,
+                        cases: vec![],
+                        values: vec![],
+                    },
+                };
+                self.answer().check_context(&block)?;
+                self.publish_checked(block).await?;
+            }
+            Tool::Insufficient { sources } => {
+                require(
+                    !sources.is_empty()
+                        && sources
+                            .iter()
+                            .all(|n| self.state.source(*n).is_ok_and(|s| s.page.is_some())),
+                )?;
+                let block = self.answer().abstain(sources)?;
+                self.publish_checked(block).await?;
+            }
             Tool::Finish {} => {
                 // An incomplete comparison can be continued, but must never
                 // be marked done with an unsupported pick or inert controls.
@@ -765,6 +819,25 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     }
                     return Err(why(reason));
                 }
+                if !self.answer().insufficient() && self.answer().design.is_some() {
+                    self.answer()
+                        .tried(&self.state.sources, &self.state.request.words)?;
+                }
+                if self
+                    .answer()
+                    .design
+                    .as_ref()
+                    .is_some_and(|d| d.choice == Choice::Recommend)
+                    && !self
+                        .answer()
+                        .blocks()
+                        .iter()
+                        .any(|b| matches!(&b.part,Part::Text{title,..} if !title.is_empty()))
+                {
+                    return Err(why(
+                        "publish a cited text lead with a short title, matching the pick".into(),
+                    ));
+                }
                 // An answer from several pages is built, not only written.
                 let pages = self.pages();
                 let built = self
@@ -772,7 +845,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .blocks()
                     .iter()
                     .any(|b| !matches!(b.part, Part::Control { .. } | Part::Text { .. }));
-                if pages >= 2 && !built {
+                if pages >= 2 && !built && !self.answer().insufficient() {
                     return Err(why(
                         "publish the table, plan, diagram or chart the question needs".into(),
                     ));
@@ -976,14 +1049,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
-    pub(super) async fn publish(&mut self, mut block: Block) -> Result<()> {
+    pub(super) async fn publish(&mut self, block: Block) -> Result<()> {
+        if self.answer().accepts(&block)? {
+            self.publish_checked(block).await?;
+        }
+        Ok(())
+    }
+
+    async fn publish_checked(&mut self, mut block: Block) -> Result<()> {
         if let Part::Image { source, .. } = block.part
             && !matches!(self.state.source(source)?.kind, CardKind::Image(_))
         {
             return self.picture(block, source);
-        }
-        if !self.answer().accepts(&block)? {
-            return Ok(());
         }
         answer::fit(&mut block.part);
         // A table without its total has no point; anything else it lacks is

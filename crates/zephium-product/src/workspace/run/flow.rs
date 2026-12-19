@@ -56,6 +56,7 @@ pub(super) struct Turn {
     calls: usize,
     /// It says what to find out; what it asks for is no second look.
     look: bool,
+    explaining: bool,
     done: bool,
     /// Parts that read a control not published yet.
     waiting: Vec<Block>,
@@ -234,15 +235,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Whether the run has yet to say what it will find out. A question
     /// about cards or work the person named starts from those instead.
     pub(super) fn looks_first(&self) -> bool {
-        self.host.reads_results()
-            && !self.looked
-            && self.state.plan.is_empty()
-            && !self.state.steered()
-            && self.pages() == 0
-            && self.state.refusal.is_none()
-            && self.state.chosen().next().is_none()
-            && self.state.request.workflows.is_empty()
-            && !self.state.request.workspace
+        self.retry_plan && !self.looked
+            || self.host.reads_results()
+                && !self.looked
+                && self.state.plan.is_empty()
+                && !self.state.steered()
+                && self.pages() == 0
+                && self.state.refusal.is_none()
+                && self.state.chosen().next().is_none()
+                && self.state.request.workflows.is_empty()
+                && !self.state.request.workspace
     }
 
     /// Searches for the person's own words while the model thinks, when
@@ -734,6 +736,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }),
             calls: 0,
             look,
+            explaining: self.answer().has_verdict() && self.calls > 0,
             done: false,
             waiting: vec![],
             alone: None,
@@ -759,6 +762,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         }
         let planning = turn.look && call.name == "look";
+        if turn.explaining != (call.name == "explain") {
+            return Ok(());
+        }
         let name = call.name.clone();
         let asked = match model::parse(call) {
             Ok(asked) => asked,
@@ -767,6 +773,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         self.trace(|| format!("call {name}, {} in it", asked.len()));
         for (tool, needed) in asked {
+            if planning
+                && self.answer().design.is_none()
+                && matches!(tool, Ok(Tool::WebSearch { .. } | Tool::WebFetch { .. }))
+            {
+                continue;
+            }
             let Some(turn) = self.turn.as_mut() else {
                 return Ok(());
             };
@@ -776,6 +788,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     turn.reasons.push(reason);
                 }
                 Ok(Tool::Finish {}) => turn.finish = true,
+                Ok(tool @ Tool::Explain { .. }) if !turn.done => {
+                    self.carry_out(tool, true, false).await?;
+                }
+                Ok(Tool::Explain { .. }) => {}
+                Ok(tool @ Tool::Insufficient { .. }) => {
+                    turn.finish = true;
+                    self.carry_out(tool, true, false).await?;
+                }
+                Ok(Tool::Plan { design: None, .. }) if planning => {
+                    turn.reasons
+                        .push("look needs language, choice, options and controls".into());
+                }
                 Ok(tool @ (Tool::Use { .. } | Tool::Workflow { .. })) => turn.alone = Some(tool),
                 Ok(tool) => {
                     // Only what the model asks for after reading; pages the
@@ -793,8 +817,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         // A malformed look must not fall through to an unconstrained
         // writing turn after its searches return.
-        if planning && self.answer().design.is_none() {
-            return Err(Error::Unavailable);
+        if planning
+            && self.answer().design.is_none()
+            && let Some(turn) = self.turn.as_mut()
+        {
+            turn.broken = true;
         }
         Ok(())
     }
@@ -861,6 +888,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let ended = match ended {
             Ok(ended) => ended,
             // The connection broke after the answer was written: it stands.
+            Err(Error::Model(_)) if turn.explaining => {
+                return self.execute(Tool::Finish {}).await;
+            }
             Err(Error::Model(_)) if turn.finish && turn.done => model::Ended::default(),
             Err(e) => return Err(e),
         };
@@ -885,6 +915,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             turn.broken = true;
         }
         self.budget()?;
+        if turn.look && turn.broken && self.answer().design.is_none() {
+            if self.retry_plan {
+                return Err(Error::Unavailable);
+            }
+            self.retry_plan = true;
+            self.looked = false;
+            turn.reasons
+                .push("Call look again with the corrected plan.".into());
+            self.state.refusal = Some(truncate(&turn.reasons.join("; "), 1500).0);
+            return Ok(());
+        }
         if let Some(tool) = turn.alone.take() {
             if turn.calls == 1 {
                 take_why();
@@ -923,9 +964,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 turn.finish = false;
             }
         }
+        if self.answer().has_verdict() && !turn.look {
+            turn.finish = turn.explaining && (turn.done || self.stalls >= 1);
+        }
+        if self.answer().insufficient() {
+            turn.finish = true;
+        }
         if turn.finish && !reading {
             take_why();
             if !turn.broken
+                && !self.answer().insufficient()
                 && self.repairs == 0
                 && self
                     .answer()

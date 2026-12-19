@@ -113,16 +113,19 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                 .collect(),
             tasks: *tasks,
         },
-        (P::Control { label, input, .. }, O::Control(value)) => Part::Control {
+        (P::Control { label, input, .. }, O::Control(value, format)) => Part::Control {
             label: label.clone().into(),
             value: *value,
             input: match input {
                 Input::Choice(v) => InputKind::Choice(v.iter().cloned().map(Into::into).collect()),
-                Input::Number { min, max } => InputKind::Number {
+                Input::Number { min, max } => InputKind::Range {
+                    step: 1,
+                    format: format.clone(),
                     min: *min,
                     max: *max,
                 },
                 Input::Range { min, max, step } => InputKind::Range {
+                    format: format.clone(),
                     min: *min,
                     max: *max,
                     step: *step,

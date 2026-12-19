@@ -111,9 +111,11 @@ pub(super) fn local(text: &str, language: &str) -> String {
 pub(super) fn display(sign: &str, digits: &str, language: &str) -> String {
     let code = language.split(['-', '_']).next().unwrap_or("");
     let group = match code {
-        "de" | "es" | "it" | "el" | "da" | "hr" | "nl" | "tr" => '.',
+        "de" | "es" | "it" | "id" | "ro" | "sr" | "vi" | "sl" | "ca" | "el" | "da" | "hr"
+        | "nl" | "tr" => '.',
         "fr" => ' ',
-        "ru" | "uk" | "pl" | "sv" | "fi" | "cs" | "sk" | "hu" | "nb" | "no" => ' ',
+        "ru" | "uk" | "pl" | "bg" | "lt" | "et" | "lv" | "sv" | "fi" | "cs" | "sk" | "hu"
+        | "nb" | "no" => ' ',
         "pt" if language == "pt-BR" => '.',
         "pt" => ' ',
         _ => return format!("{sign}{digits}"),
@@ -126,6 +128,9 @@ pub(super) fn display(sign: &str, digits: &str, language: &str) -> String {
             _ => c,
         })
         .collect();
+    if sign.is_empty() {
+        return number;
+    }
     match (code, language) {
         ("nl", _) | (_, "pt-BR") => format!("{sign} {number}"),
         ("tr", _) => format!("{sign}{number}"),

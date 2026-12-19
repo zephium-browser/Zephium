@@ -66,9 +66,13 @@ pub enum Cell {
 
 #[derive(Clone)]
 pub enum InputKind {
-    Number { min: i64, max: i64 },
     Choice(Vec<SharedString>),
-    Range { min: i64, max: i64, step: i64 },
+    Range {
+        min: i64,
+        max: i64,
+        step: i64,
+        format: crate::pages::runs::ControlFormat,
+    },
 }
 
 /// One option of a comparison.

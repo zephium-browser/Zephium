@@ -172,6 +172,20 @@ pub(super) fn precise(value: i128, unit: &str, language: &str, close: bool) -> O
     Some(with_unit(value, &digits, unit, language))
 }
 
+pub(super) fn setting(ticks: i64, decimals: u8, unit: &str, language: &str) -> String {
+    let factor = 10_u64.pow(u32::from(decimals));
+    let n = ticks.unsigned_abs();
+    let mut digits = grouped(&(n / factor).to_string());
+    if decimals > 0 {
+        digits.push_str(&format!(
+            ".{:0width$}",
+            n % factor,
+            width = usize::from(decimals)
+        ));
+    }
+    with_unit(i128::from(ticks), &digits, unit, language)
+}
+
 fn with_unit(value: i128, number: &str, unit: &str, language: &str) -> String {
     let sign = if value < 0 { "−" } else { "" };
     let unit = unit.trim();
@@ -181,11 +195,12 @@ fn with_unit(value: i128, number: &str, unit: &str, language: &str) -> String {
         "USD" | "$" => "$",
         "GBP" | "£" => "£",
         _ => {
+            let number = super::money::display("", number, language);
             return match unit {
                 "" => format!("{sign}{number}"),
                 "%" => format!("{sign}{number}%"),
                 _ => format!("{sign}{number} {unit}"),
-            }
+            };
         }
     };
     let amount = super::money::display(symbol, number, language);

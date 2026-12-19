@@ -496,7 +496,7 @@ impl RunView {
             for out in doc.outputs.values() {
                 bytes += size_of_val(out)
                     + match out {
-                        Output::Static | Output::Control(_) => 0,
+                        Output::Static | Output::Control(..) => 0,
                         Output::Lead { values, .. } | Output::Chart(values) => {
                             size_of_val(values.as_slice())
                         }

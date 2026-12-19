@@ -34,9 +34,76 @@ impl Design {
     }
 }
 
-const TEMPLATE: &str = "use exactly title \"{winner} · {amount}\" and text \"{runner} · {other} · Δ {difference}\". The table fills these. No cases, values or other text.";
+mod language;
 
 impl Answer {
+    pub(crate) fn has_verdict(&self) -> bool {
+        self.design.as_ref().is_some_and(Design::ranked)
+            && self
+                .blocks
+                .iter()
+                .any(|b| matches!(b.part, Part::Table { pick: Some(_), .. }))
+    }
+
+    pub(crate) fn insufficient(&self) -> bool {
+        self.design.as_ref().is_some_and(Design::ranked) && !self.has_verdict()
+            && self.blocks.iter().any(|b| matches!(&b.part, Part::Text { text, .. } if text == language::unknown(self.language())))
+    }
+
+    pub(crate) fn abstain(&self, sources: Vec<Citation>) -> Result<Block> {
+        require(self.design.as_ref().is_some_and(Design::ranked) && !self.has_verdict())?;
+        Ok(Block {
+            id: 100,
+            part: Part::Text {
+                title: String::new(),
+                text: language::unknown(self.language()).into(),
+                sources,
+                cases: vec![],
+                values: vec![],
+            },
+        })
+    }
+
+    pub(crate) fn check_context(&self, block: &Block) -> Result<()> {
+        if let Part::Text {
+            title,
+            text,
+            cases,
+            values,
+            ..
+        } = &block.part
+        {
+            let words = format!("{title} {text}").to_lowercase();
+            let names = self.blocks.iter().find_map(|b| match &b.part {
+                Part::Table { columns, .. } => columns.get(1..),
+                _ => None,
+            });
+            let lead = self
+                .blocks
+                .iter()
+                .find(|b| matches!(b.part, Part::Text { .. }));
+            if !self.has_verdict()
+                || lead.is_none_or(|b| b.id == block.id)
+                || !cases.is_empty()
+                || !values.is_empty()
+                || words.contains(char::is_numeric)
+                || words.contains(['{', '}', '$', '€', '£', '¥', '%'])
+                || names.is_some_and(|options| {
+                    options.iter().any(|name| {
+                        let name = name.to_lowercase();
+                        words.match_indices(&name).any(|(at, _)| {
+                            !words[..at].ends_with(char::is_alphanumeric)
+                                && !words[at + name.len()..].starts_with(char::is_alphanumeric)
+                        })
+                    })
+                })
+            {
+                return Err(why("Use only qualitative context. Remove digits, currency symbols and every column name, even from the title. Refer to the method and assumptions instead.".into()));
+            }
+        }
+        Ok(())
+    }
+
     /// A ranked lead is published atomically with the table. Nothing from
     /// the writer can name a winner while the numbers are still missing.
     pub(crate) fn accepts(&self, block: &Block) -> Result<bool> {
@@ -44,28 +111,33 @@ impl Answer {
             return Ok(true);
         };
         match &block.part {
-            Part::Text {
-                title,
-                text,
-                cases,
-                values,
-                ..
-            } if plan.ranked() => {
-                if title != "{winner} · {amount}"
-                    || text != "{runner} · {other} · Δ {difference}"
-                    || !cases.is_empty()
-                    || !values.is_empty()
-                {
-                    return Err(why(TEMPLATE.into()));
-                }
-                return Ok(false);
+            Part::Text { .. } if plan.ranked() => {
+                return Err(why("The verdict is calculated. Omit text.".into()))
             }
-            Part::Control { .. } if !(1..=plan.controls.len()).contains(&usize::from(block.id)) => {
+            Part::Table { .. }
+                if plan.ranked()
+                    && self.has_verdict()
+                    && !self
+                        .blocks
+                        .iter()
+                        .any(|b| b.id == block.id && matches!(b.part, Part::Table { .. })) =>
+            {
                 return Err(why(
-                    "publish only the planned controls, ids starting at 1".into()
-                ));
+                    "replace the deciding table under its original id".into()
+                ))
             }
-            Part::Control { .. } => {}
+            Part::Control { .. } => {
+                if !(1..=plan.controls.len()).contains(&usize::from(block.id)) {
+                    return Err(why(
+                        "publish only the planned controls, ids starting at 1".into()
+                    ));
+                }
+            }
+            _ if plan.ranked() && !matches!(block.part, Part::Table { .. }) => {
+                return Err(why(
+                    "only the deciding table, controls and explanation belong here".into(),
+                ))
+            }
             // A collision with an existing control is handled by place().
             _ if usize::from(block.id) <= plan.controls.len()
                 && !self.blocks.iter().any(|b| b.id == block.id) =>
@@ -79,6 +151,9 @@ impl Answer {
 
     pub(crate) fn missing_parts(&self) -> Option<String> {
         let d = self.design.as_ref()?;
+        if self.insufficient() {
+            return None;
+        }
         let idle = self.idle_controls();
         let mut missing = vec![];
         for (i, label) in d.controls.iter().enumerate() {
@@ -110,6 +185,63 @@ impl Answer {
         (!missing.is_empty()).then(|| format!("publish {}", missing.join(" and ")))
     }
 
+    /// Shopping has a calculated column too. Publish the choice with its
+    /// evidence before a writer can supply (or fail to supply) commentary.
+    fn recommendation(&self, outputs: &BTreeMap<u16, Output>) -> Option<Part> {
+        if self.design.as_ref()?.choice != Choice::Recommend {
+            return None;
+        }
+        let (table, selected) = self.blocks.iter().find_map(|block| {
+            let Part::Table { pick: Some(_), .. } = &block.part else {
+                return None;
+            };
+            let Output::Table(_, selected) = outputs.get(&block.id)? else {
+                return None;
+            };
+            Some((&block.part, *selected))
+        })?;
+        let Part::Table {
+            title,
+            columns,
+            rows,
+            ..
+        } = table
+        else {
+            return None;
+        };
+        let mut sources = Vec::new();
+        let mut details = Vec::new();
+        for row in rows {
+            for (i, cell) in row.iter().enumerate().skip(1) {
+                let Cell::Observed(fact) = cell else { continue };
+                if selected.is_some_and(|n| n != i) {
+                    continue;
+                }
+                if !sources.contains(&fact.source) && sources.len() < 16 {
+                    sources.push(fact.source);
+                }
+                if selected.is_some() && details.len() < 3 && !details.contains(&fact.text.as_str())
+                {
+                    details.push(fact.text.as_str());
+                }
+            }
+        }
+        if sources.is_empty() {
+            return None;
+        }
+        let (title, text) = match selected {
+            Some(i) => (columns.get(i)?.clone(), details.join(" · ")),
+            None => (title.clone(), language::no_match(self.language()).into()),
+        };
+        Some(Part::Text {
+            title,
+            text,
+            sources,
+            cases: vec![],
+            values: vec![],
+        })
+    }
+
     pub(crate) fn refresh(
         &mut self,
         sources: &[Source],
@@ -117,7 +249,7 @@ impl Answer {
     ) -> Result<BTreeMap<u16, Output>> {
         let mut lead = None;
         let mut outputs = self.evaluate(sources, request, &mut lead)?;
-        if let Some(part) = lead {
+        if let Some(part) = lead.or_else(|| self.recommendation(&outputs)) {
             let id = self
                 .blocks
                 .iter()
@@ -198,18 +330,20 @@ pub(super) fn rank(
     let winner = &columns[first];
     let runner = &columns[second];
     let (title, text) = if best == next {
-        (format!("{winner} = {runner}"), cells[first].clone())
+        (
+            ranked
+                .iter()
+                .take_while(|(_, n)| *n == best)
+                .map(|(i, _)| columns[*i].as_str())
+                .collect::<Vec<_>>()
+                .join(" = "),
+            language::tie(language, &cells[first]),
+        )
     } else {
         let title = format!("{winner} · {}", cells[first]);
         let difference = show(gap)?;
         let other = &cells[second];
-        let text = match language {
-            "en" => {
-                let relation = if most { "more" } else { "less" };
-                format!("{difference} {relation} than {runner} ({other}).")
-            }
-            _ => format!("{runner} · {other} · Δ {difference}"),
-        };
+        let text = language::gap(language, most, &difference, runner, other);
         (title, text)
     };
     require(safe(&title, 160) && safe(&text, 4096))?;

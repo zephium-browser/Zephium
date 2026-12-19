@@ -465,6 +465,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             asked: std::collections::HashSet::new(),
             stalls: 0,
             repairs: 0,
+            retry_plan: false,
             looked: false,
             named: false,
             told: false,
@@ -487,7 +488,11 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     async fn load(&self, key: Key) -> Result<State> {
         let bytes = self.host.load(key).await?;
         require(bytes.len() <= 512 * 1024)?;
-        let state: State = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+        let mut state: State = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+        // Recreate translated leads saved with an earlier sentence format.
+        if state.answer.has_verdict() {
+            state.answer.refresh(&state.sources, &state.request.words)?;
+        }
         state.validate(key)?;
         Ok(state)
     }
@@ -731,6 +736,7 @@ pub struct Run<H> {
     repairs: u8,
     /// The run said what it will find out, that it reads, that it writes:
     /// each once.
+    retry_plan: bool,
     looked: bool,
     named: bool,
     told: bool,

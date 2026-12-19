@@ -435,7 +435,7 @@ fn a_pick_needs_a_choice_and_follows_the_controls() {
         panic!()
     };
     assert_eq!(title, "Car A · 140 €");
-    assert_eq!(text, "Car B · 230 € · Δ 90 €");
+    assert_eq!(text, "Das sind 90 € weniger als bei Car B (230 €).");
     let mut doc = Document {
         answer,
         sources: sources.to_vec(),
@@ -959,7 +959,118 @@ fn words_do_not_stand_against_the_sums() {
         assert!(matches!(outputs[&2], Output::Table(_, Some(2))));
         let lead = &answer.blocks().last().unwrap().part;
         assert!(
-            matches!(lead,Part::Text {title,text,..} if title=="B · 18.88 kWh" && text=="0.001 kWh more than C (18.879 kWh).")
+            matches!(lead,Part::Text {title,text,..} if title=="B · 18.88 kWh" && text=="That’s 0.001 kWh more than C (18.879 kWh).")
+        );
+        for text in ["B wins.", "It costs €5.", "The difference is {1}."] {
+            let context = block(
+                101,
+                json!({"kind":"text","title":"Basis","text":text,"sources":[1]}),
+            );
+            assert!(answer.check_context(&context).is_err());
+        }
+    }
+}
+
+#[test]
+fn the_dial_and_the_calculation_share_the_same_decimal_scale() {
+    let parse = |value: f64| {
+        let call = WorkModelToolCall {
+            id: "1".into(),
+            name: "publish".into(),
+            arguments: json!({"blocks":[{"id":1,"part":{
+                "kind":"control","label":"Rate","unit":"EUR/kWh","decimals":4,
+                "value":value, "input":{"range":{"min":0,"max":1,"step":0.0001}}
+            }}]}),
+        };
+        model::parse(call).unwrap().remove(0).0
+    };
+    assert!(parse(0.36181).is_err());
+    let Ok(Tool::Publish { block }) = parse(0.3618) else {
+        panic!()
+    };
+    let mut answer = Answer::default();
+    answer.put(block).unwrap();
+    answer.put(serde_json::from_value(json!({"id":2,"part":{
+        "kind":"table","columns":["","Cost"],"rows":[[{"label":"Total"},{"calculated":"c1 * 50","unit":"EUR"}]]
+    }})).unwrap()).unwrap();
+    let mut saved: Answer = serde_json::from_slice(&encoded(&answer).unwrap()).unwrap();
+    let values = saved.render(&[], "").unwrap();
+    let Output::Control(ticks, format) = &values[&1] else {
+        panic!()
+    };
+    assert_eq!(format.display(*ticks, ""), "€0.3618/kWh");
+    assert!(matches!(&values[&2],Output::Table(rows,_) if rows[0][1] == "€18.09"));
+    saved.design = Some(Design {
+        choice: Choice::None,
+        controls: vec!["Rate".into()],
+        options: vec![],
+        language: "fr".into(),
+    });
+    saved.set(1, 3200).unwrap();
+    let values = saved.render(&[], "").unwrap();
+    let Output::Control(ticks, format) = &values[&1] else {
+        panic!()
+    };
+    assert_eq!(format.display(*ticks, ""), "0,3200 €/kWh");
+    assert!(matches!(&values[&2],Output::Table(rows,_) if rows[0][1]=="16 €"));
+}
+
+#[tokio::test]
+async fn a_refused_look_is_retried_once_before_writing() {
+    let bad = || {
+        (
+            0,
+            vec![(
+                "look",
+                json!({"steps":["One"], "choice":"least","options":["A","B"],"language":"en"}),
+            )],
+        )
+    };
+    let (_dir, service, mut run, lead, script) = run(vec![bad(), bad()]).await;
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Err(e) = run.advance(&lead).await {
+                break e;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, Error::Unavailable);
+    {
+        let requests = script.1.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].messages.iter().any(|m| matches!(m,WorkModelMessage::User(parts) if parts.iter().any(|p| matches!(p,WorkModelPart::Text(t) if t.contains("two to four nonempty steps"))))));
+    }
+    assert!(run.answer_card().is_none());
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn the_recommendation_is_cited_and_follows_the_budget_without_prose() {
+    let sources = [page("Large $50"), page("Small $20")];
+    let mut answer = Answer::default();
+    answer.design = Some(Design {
+        choice: Choice::Recommend,
+        controls: vec!["Budget".into()],
+        options: vec![],
+        language: "en".into(),
+    });
+    for block in [
+        json!({"id":1,"part":{"kind":"control","label":"Budget","unit":"USD","input":{"number":{"min":0,"max":60}},"value":60}}),
+        json!({"id":2,"part":{"kind":"table","title":"Sizes","columns":["","Large","Small"],"rows":[[{"label":"Price"},{"observed":{"text":"$50","source":1}},{"observed":{"text":"$20","source":2}}]],"pick":"if(s1(\"$50\") <= c1, 1, if(s2(\"$20\") <= c1, 2, 0))"}}),
+    ] {
+        answer.put(serde_json::from_value(block).unwrap()).unwrap();
+    }
+    for (n, expected, refs) in [
+        (60, "Large", vec![1]),
+        (35, "Small", vec![2]),
+        (0, "Sizes", vec![1, 2]),
+    ] {
+        answer.set(1, n).unwrap();
+        answer.refresh(&sources, "").unwrap();
+        assert!(
+            matches!(&answer.blocks().last().unwrap().part,Part::Text {title,sources,..} if title==expected && *sources==refs)
         );
     }
 }

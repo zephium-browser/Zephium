@@ -371,7 +371,7 @@ impl<H: Capture> Check<'_, H> {
             let d = s.connected.agent.document.as_ref()?;
             let control = d.answer.blocks().iter().find_map(|b| match &b.part {
                 crate::pages::runs::Part::Control { input, .. } => {
-                    let Output::Control(now) = d.outputs.get(&b.id)? else {
+                    let Output::Control(now, _) = d.outputs.get(&b.id)? else {
                         return None;
                     };
                     let next = match input {

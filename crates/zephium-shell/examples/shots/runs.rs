@@ -233,7 +233,9 @@ impl Run {
             .take(parts)
             .filter_map(|b| {
                 let out = match &b.part {
-                    Part::Control { .. } => Output::Control(*controls.get(&b.id)?),
+                    Part::Control { .. } => {
+                        Output::Control(*controls.get(&b.id)?, Default::default())
+                    }
                     Part::Text { cases, values, .. } => Output::Lead {
                         case: cases
                             .iter()

@@ -34,8 +34,8 @@ use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::{page_reader, WebviewEngine};
 pub use zephium_product::workspace::{
-    Activity, Block, Cell, Control, Document, Effect, Error, Event, Fetch, Input, Key, Op, Output,
-    Part, Permission, Request, Result, Selection, Source,
+    Activity, Block, Cell, Control, ControlFormat, Document, Effect, Error, Event, Fetch, Input,
+    Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
 };
 use zephium_product::{
     self as p,

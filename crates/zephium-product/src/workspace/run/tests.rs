@@ -352,6 +352,8 @@ async fn failed_recalculation_and_false_evidence_leave_the_document_intact() {
     run.publish(Block {
         id: 1,
         part: Part::Control {
+            unit: String::new(),
+            decimals: 0,
             label: "People".into(),
             input: Input::Number { min: 0, max: 10 },
             value: 2,
@@ -487,6 +489,8 @@ async fn cited_options_reopen_and_filter_by_exact_price_without_a_client() {
     run.publish(Block {
         id: 1,
         part: Part::Control {
+            unit: String::new(),
+            decimals: 0,
             label: "Budget (USD)".into(),
             input: Input::Range {
                 min: 100,
@@ -599,6 +603,8 @@ async fn priority_changes_the_recommendation_only_with_matching_page_quotes() {
     run.publish(Block {
         id: 1,
         part: Part::Control {
+            unit: String::new(),
+            decimals: 0,
             label: "Priority".into(),
             input: Input::Choice(vec!["Rendering".into(), "Reuse".into()]),
             value: 0,
@@ -817,7 +823,7 @@ async fn only_the_planned_options_can_win_even_after_reopening() {
     let saved = service.document(scope, card).await.unwrap();
     assert!(matches!(saved.outputs[&2], Output::Table(_, Some(2))));
     let words = run.state.written().unwrap();
-    assert!(words.contains("B · $15\n$5 less than A ($20)."));
+    assert!(words.contains("B · $15\nThat’s $5 less than A ($20)."));
     assert!(words.contains("Recommended: B"));
     service.product.close().await.unwrap();
 }
