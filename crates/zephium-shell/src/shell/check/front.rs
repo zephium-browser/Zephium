@@ -139,7 +139,19 @@ impl<H: Capture> Check<'_, H> {
     #[cfg(windows)]
     async fn fullscreen(&mut self, id: CardId) -> Result<()> {
         let before = self.update(|s, w, _| (s.place, s.sidebar.target(), w.is_fullscreen()))?;
-        self.host()?.borrow().click(id, &self.url, 464.)?;
+        // A loaded page can still be on its way to the screen, and takes no
+        // press until it is there.
+        let since = std::time::Instant::now();
+        loop {
+            let pressed = self.host()?.borrow().click(id, &self.url, 464.);
+            if pressed.is_ok() {
+                break;
+            }
+            if since.elapsed() > std::time::Duration::from_secs(2) {
+                return pressed;
+            }
+            self.pause(20).await;
+        }
         // The page measures its own viewport after the window changes size.
         ensure!(
             self.wait("page fills the screen", |s| {
@@ -162,7 +174,7 @@ impl<H: Capture> Check<'_, H> {
             .await?
         );
         let after = self.update(|s, w, _| (s.place, s.sidebar.target(), w.is_fullscreen()))?;
-        record("same page, sidebar and window", before == after);
+        record("same page and sidebar and window", before == after);
         Ok(())
     }
 
