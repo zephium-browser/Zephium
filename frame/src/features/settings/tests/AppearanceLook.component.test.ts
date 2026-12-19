@@ -172,6 +172,36 @@ test("the mode pictures choose the mode by click and by arrow keys", async () =>
   await page.screenshot({ path: `${shots}/mode-nord-light-glass.png` });
 });
 
+test("the mode pictures mirror the sideways arrows in a right-to-left window", async () => {
+  await page.viewport(1100, 1200);
+  native.settings = { appearance: "dark", "ui.theme": "nord", "ui.material": "liquid_glass" };
+  document.documentElement.dataset.theme = "light";
+  document.documentElement.dataset.material = "liquid_glass";
+  document.documentElement.dir = "rtl";
+  try {
+    await preferences.init();
+    const screen = await render(AppearanceStage);
+    const modes = screen.getByRole("radiogroup", { name: "Appearance" });
+    const dark = modes.getByRole("radio", { name: "Dark" });
+    await dark.click();
+    await expect.poll(() => native.settings.appearance).toBe("dark");
+    const press = (key: string) =>
+      (dark.element() as HTMLElement).dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true }),
+      );
+    // In a right-to-left row the left arrow is the next picture and the right
+    // arrow the previous; up and down keep their meaning.
+    press("ArrowLeft");
+    await expect.poll(() => native.settings.appearance).toBe("system");
+    press("ArrowRight");
+    await expect.poll(() => native.settings.appearance).toBe("dark");
+    press("ArrowDown");
+    await expect.poll(() => native.settings.appearance).toBe("system");
+  } finally {
+    document.documentElement.removeAttribute("dir");
+  }
+});
+
 test("the mode pictures fit a narrow window", async () => {
   await page.viewport(520, 900);
   native.settings = { appearance: "system", "ui.theme": "gruvbox", "ui.material": "none" };
