@@ -155,33 +155,45 @@ pub(super) fn shown(value: i128, unit: &str) -> Option<String> {
 }
 
 /// A calculated value written out with its unit, as a person would write it.
-pub(super) fn written(value: i128, unit: &str) -> Option<String> {
+pub(super) fn written(value: i128, unit: &str, language: &str) -> Option<String> {
     let bare = shown(value, "")?;
-    let (sign, digits) = match bare.strip_prefix(['-', '−']) {
-        Some(digits) => ("−", digits),
-        None => ("", bare.as_str()),
-    };
+    let digits = bare.trim_start_matches(['-', '−']);
     let (head, tail) = digits.split_at(digits.find('.').unwrap_or(digits.len()));
-    let number = grouped(head) + tail;
-    // "EUR/kWh" keeps what the money is for behind the number.
-    let (money, per) = unit.trim().split_once('/').unwrap_or((unit.trim(), ""));
-    let sign_of = match money.trim() {
+    Some(with_unit(value, &(grouped(head) + tail), unit, language))
+}
+
+pub(super) fn precise(value: i128, unit: &str, language: &str, close: bool) -> Option<String> {
+    let mut magnitude = value.checked_abs()?;
+    if !close && matches!(unit, "EUR" | "USD" | "GBP" | "€" | "$" | "£") {
+        let cent = ONE / 100;
+        magnitude = magnitude.checked_add(cent / 2)? / cent * cent;
+    }
+    let digits = exact(magnitude)?;
+    Some(with_unit(value, &digits, unit, language))
+}
+
+fn with_unit(value: i128, number: &str, unit: &str, language: &str) -> String {
+    let sign = if value < 0 { "−" } else { "" };
+    let unit = unit.trim();
+    let (money, per) = unit.split_once('/').unwrap_or((unit, ""));
+    let symbol = match money.trim() {
         "EUR" | "€" => "€",
         "USD" | "$" => "$",
         "GBP" | "£" => "£",
-        _ => "",
+        _ => {
+            return match unit {
+                "" => format!("{sign}{number}"),
+                "%" => format!("{sign}{number}%"),
+                _ => format!("{sign}{number} {unit}"),
+            }
+        }
     };
-    if !per.is_empty() && !sign_of.is_empty() {
-        return Some(format!("{sign}{sign_of}{number}/{}", per.trim()));
+    let amount = super::money::display(symbol, number, language);
+    if per.is_empty() {
+        format!("{sign}{amount}")
+    } else {
+        format!("{sign}{amount}/{}", per.trim())
     }
-    Some(match unit.trim() {
-        "" => format!("{sign}{number}"),
-        "EUR" | "€" => format!("{sign}€{number}"),
-        "USD" | "$" => format!("{sign}${number}"),
-        "GBP" | "£" => format!("{sign}£{number}"),
-        "%" => format!("{sign}{number}%"),
-        unit => format!("{sign}{number} {unit}"),
-    })
 }
 
 /// Reads a written formula into the same short program the parts store.
@@ -524,9 +536,9 @@ mod tests {
             (2220, "kWh", "2,220 kWh"),
             (1234567, "", "1,234,567"),
         ] {
-            assert_eq!(written(value * ONE, unit).as_deref(), Some(text));
+            assert_eq!(written(value * ONE, unit, "en").as_deref(), Some(text));
         }
-        assert_eq!(written(6_290_000, "EUR").as_deref(), Some("€6.29"));
+        assert_eq!(written(6_290_000, "EUR", "en").as_deref(), Some("€6.29"));
     }
 
     #[test]

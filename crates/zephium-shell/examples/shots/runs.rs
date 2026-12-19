@@ -354,7 +354,8 @@ fn eval(formula: &Formula, controls: &HashMap<u16, i64>) -> Option<i64> {
             Op::Control(id) => *controls.get(id)? as f64,
             Op::Money { text, .. } => number(text)?,
             Op::Unit(_) => continue,
-            Op::Field(_) => return None,
+            // The last row decides these two, which the sample answers don't use.
+            Op::Field(_) | Op::Least | Op::Most => return None,
             Op::Add => two(&mut stack).map(|(b, a)| a + b)?,
             Op::Sub => two(&mut stack).map(|(b, a)| a - b)?,
             Op::Mul => two(&mut stack).map(|(b, a)| a * b)?,

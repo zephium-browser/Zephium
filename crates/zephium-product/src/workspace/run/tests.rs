@@ -457,6 +457,7 @@ async fn cited_options_reopen_and_filter_by_exact_price_without_a_client() {
     let mut run = original.start(scope, request).await.unwrap();
     let key = run.key();
     run.execute(Tool::Plan {
+        design: None,
         name: Some("Two kettles".into()),
         steps: vec!["Check listings".into(), "Compare prices".into()],
     })
@@ -747,5 +748,76 @@ async fn an_address_opens_once_and_a_site_only_a_few_times() {
         .filter(|a| **a == Activity::Refused)
         .count();
     assert_eq!(refused, 2);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_the_planned_options_can_win_even_after_reopening() {
+    let (_dir, service, scope, mut request) = setup().await;
+    request.words = "Which subscription costs less?".into();
+    request.selected[0].quote = Some("A costs $10 plus $2 a month. B costs $3 a month.".into());
+    let mut run = service.start(scope, request.clone()).await.unwrap();
+    run.execute(Tool::Plan {
+        name: None,
+        steps: vec!["Check fees".into(), "Check monthly rates".into()],
+        design: Some(Design {
+            choice: Choice::Least,
+            options: vec!["A".into(), "B".into()],
+            language: "en".into(),
+            controls: vec!["Months".into()],
+        }),
+    })
+    .await
+    .unwrap();
+    run.read(request.selected[0].clone()).await.unwrap();
+    let block = |id: u16, part: Value| -> Block {
+        serde_json::from_value(json!({"id":id,"part":part})).unwrap()
+    };
+    let wrong = block(
+        3,
+        json!({"kind":"text","title":"B wins","text":"Choose B","sources":[1]}),
+    );
+    assert_eq!(run.publish(wrong).await, Err(Error::Invalid));
+    assert!(run.answer_card().is_none());
+    run.publish(block(
+        1,
+        json!({"kind":"control","label":"Months","input":{"number":{"min":1,"max":36}},"value":12}),
+    ))
+    .await
+    .unwrap();
+    let table = json!({"kind":"table","columns":["","A","B"],"pick":2,"rows":[[
+        {"label":"Total"},
+        {"calculated":"s1(\"$10\") + c1 * s1(\"$2\")","unit":"USD"},
+        {"calculated":"c1 * s1(\"$3\")","unit":"USD"}
+    ]]});
+    let mut extra = table.clone();
+    extra["columns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Difference"));
+    extra["rows"][0]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"calculated":"c1 - s1(\"$10\")","unit":"USD"}));
+    assert_eq!(run.publish(block(2, extra)).await, Err(Error::Invalid));
+    run.publish(block(2, table)).await.unwrap();
+    run.execute(Tool::Finish {}).await.unwrap();
+    run.save().await.unwrap();
+    let card = run.answer_card().unwrap().0;
+    let mut doc = service.document(scope, card).await.unwrap();
+    assert!(matches!(doc.outputs[&2], Output::Table(_, Some(1))));
+    doc.recalculate(1, 10).unwrap();
+    assert!(matches!(doc.outputs[&2], Output::Table(_, None)));
+    assert!(doc
+        .answer
+        .blocks()
+        .iter()
+        .any(|b| matches!(&b.part,Part::Text {title,..} if title=="A = B")));
+    run.adjust(1, 5).await.unwrap();
+    let saved = service.document(scope, card).await.unwrap();
+    assert!(matches!(saved.outputs[&2], Output::Table(_, Some(2))));
+    let words = run.state.written().unwrap();
+    assert!(words.contains("B · $15\n$5 less than A ($20)."));
+    assert!(words.contains("Recommended: B"));
     service.product.close().await.unwrap();
 }

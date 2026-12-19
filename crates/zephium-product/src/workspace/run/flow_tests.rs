@@ -7,6 +7,8 @@ use std::sync::{
 };
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile, work::model::*};
 
+mod replay;
+
 /// Serves a search with six results; each page takes a moment.
 struct Web {
     product: ProductService,
@@ -152,15 +154,8 @@ fn model(script: Arc<Script>) -> LeadModel {
     }
 }
 
-async fn run(
-    replies: Vec<Reply>,
-) -> (
-    tempfile::TempDir,
-    RunService<Web>,
-    Run<Web>,
-    LeadModel,
-    Arc<Script>,
-) {
+/// An empty profile with a space and a workspace in it.
+async fn opened() -> (tempfile::TempDir, ProductService, Scope) {
     let directory = tempfile::tempdir().unwrap();
     let product = ProductService::open(
         directory.path().into(),
@@ -191,6 +186,19 @@ async fn run(
         .await
         .unwrap();
     scope.workspace = op.workspace;
+    (directory, product, scope)
+}
+
+async fn run(
+    replies: Vec<Reply>,
+) -> (
+    tempfile::TempDir,
+    RunService<Web>,
+    Run<Web>,
+    LeadModel,
+    Arc<Script>,
+) {
+    let (directory, product, scope) = opened().await;
     let service = RunService::new(
         product.clone(),
         Arc::new(Web {
@@ -394,33 +402,55 @@ fn a_pick_needs_a_choice_and_follows_the_controls() {
             .unwrap()
     };
     let costs = json!([[{"label":"A year"}, year("40 €", "10 kWh"), year("30 €", "20 kWh")]]);
+    answer.design = Some(Design {
+        language: "de".into(),
+        controls: vec!["Trips".into()],
+        choice: Choice::Least,
+        options: vec!["Car A".into(), "Car B".into()],
+    });
     let mut two = table(costs.clone(), json!(["", "Car A", "Car B"]), 1);
-    assert_eq!(answer.choice(&mut two, &sources), None);
+    assert_eq!(answer.choice(&mut two).unwrap(), None);
     answer.put(Block { id: 2, part: two }).unwrap();
-    let picked = |answer: &Answer| {
-        let outputs = answer.render(&sources, "").unwrap();
+    let picked = |answer: &mut Answer| {
+        let outputs = answer.refresh(&sources, "").unwrap();
         let Output::Table(_, pick) = outputs[&2] else {
             panic!("no table")
         };
         pick
     };
-    assert_eq!(picked(&answer), Some(1));
+    assert_eq!(picked(&mut answer), Some(1));
     // Without any trips the other one costs less, and with one they tie.
     answer.set(1, 0).unwrap();
-    assert_eq!(picked(&answer), Some(2));
+    assert_eq!(picked(&mut answer), Some(2));
     answer.set(1, 1).unwrap();
-    assert_eq!(picked(&answer), None);
+    assert_eq!(picked(&mut answer), None);
 
-    // A pick the sums speak against is left out, and so is one in a split.
+    // A contrary pick is overwritten, including one supplied as a formula.
     answer.set(1, 10).unwrap();
     let mut wrong = table(costs, json!(["", "Car A", "Car B"]), 2);
-    assert!(answer.choice(&mut wrong, &sources).is_some());
+    answer.choice(&mut wrong).unwrap();
+    answer.put(Block { id: 2, part: wrong }).unwrap();
+    assert_eq!(picked(&mut answer), Some(1));
+    let Part::Text { title, text, .. } = &answer.blocks().last().unwrap().part else {
+        panic!()
+    };
+    assert_eq!(title, "Car A · 140 €");
+    assert_eq!(text, "Car B · 230 € · Δ 90 €");
+    let mut doc = Document {
+        answer,
+        sources: sources.to_vec(),
+        outputs: BTreeMap::new(),
+        request: String::new(),
+    };
+    doc.outputs = doc.answer.render(&doc.sources, "").unwrap();
+    let changes = doc.recalculate(1, 0).unwrap();
+    assert!(changes.iter().any(|e| matches!(e, Event::Part(Block { part: Part::Text {title, ..}, .. }, _) if title == "Car B · 30 €")));
+    let mut answer = doc.answer;
+    answer.design = None;
     let split = json!([[{"label":"Fuel"}, year("40 €", "10 kWh"), {"observed":{"text":"10 kWh","source":1}}]]);
     let mut split = table(split, json!(["", "Cost", "Basis"]), 1);
-    assert_eq!(answer.choice(&mut split, &sources), None);
-    for part in [wrong, split] {
-        assert!(matches!(part, Part::Table { pick: None, .. }));
-    }
+    assert_eq!(answer.choice(&mut split).unwrap(), None);
+    assert!(matches!(split, Part::Table { pick: None, .. }));
 }
 
 #[tokio::test]
@@ -661,7 +691,7 @@ fn a_cost_table_is_worked_out_to_its_total_or_sent_back() {
         {"label":"Ticket","fact":{"text":"7.25 euros","source":2}},
     ]}))
     .unwrap();
-    answer::one_way(&mut text, true);
+    answer::one_way(&mut text, "en");
     let mut answer = Answer::default();
     answer
         .put(Block {
@@ -888,34 +918,48 @@ fn words_do_not_stand_against_the_sums() {
         serde_json::from_value(json!({"id":id,"part":part})).unwrap()
     };
     let mut answer = Answer::default();
-    let year = |used: &str| json!({"calculated":format!("120 * s1(\"{used}\") * s1(\"0.36 €\")"),"unit":"EUR"});
-    let table = json!({"kind":"table","columns":["","Tesla Model 3","VW ID.3"],
-        "rows":[[{"label":"A year"}, year("18.52 kWh"), year("18.88 kWh")]]});
-    answer.put(block(2, table)).unwrap();
-    let mut says = |title: &str, text: &str| {
-        let lead = json!({"kind":"text","title":title,"text":text,"sources":[1]});
-        answer.put(block(1, lead)).unwrap();
-        answer.belied(&sources)
-    };
-    let (id, reason, part) = says("VW ID.3 is slightly cheaper to charge", "It is.").unwrap();
-    assert_eq!(id, 1);
-    assert!(reason.contains("it is Tesla Model 3"));
+    answer.design = Some(Design {
+        language: "en".into(),
+        choice: Choice::Most,
+        options: vec!["A".into(), "B".into(), "C".into()],
+        controls: vec![],
+    });
     for (title, text) in [
-        ("Model 3 is cheaper than the ID.3", "By a little."),
-        ("The Model 3 wins", "It is the cheaper one to charge."),
-        ("ID.3 is not cheaper", "By a little."),
-        ("ID.3 against Model 3: which is cheaper", "Close."),
-        ("ID.3 has more room", "Both charge fast."),
+        ("VW ID.3 is slightly cheaper to charge", "It is."),
+        ("Verdict", "Der ID.3 ist günstiger. Mehr dazu unten."),
+        ("{runner} wins", "{winner} {amount} {other} {difference}"),
     ] {
-        assert!(says(title, text).is_none(), "{title}");
+        let lead = block(
+            1,
+            json!({"kind":"text","title":title,"text":text,"sources":[1]}),
+        );
+        assert!(answer.accepts(&lead).is_err());
     }
-    assert!(says("Verdict", "Der ID.3 ist günstiger. Mehr dazu unten.").is_some());
-    // What takes its place passes the same check and says both amounts.
-    answer.put(Block { id, part }).unwrap();
-    assert!(answer.belied(&sources).is_none());
-    let outputs = answer.render(&sources, "").unwrap();
-    let Output::Lead { values, .. } = &outputs[&1] else {
-        panic!("no amounts")
+    let table = |unit: &str| {
+        block(
+            2,
+            json!({"kind":"table","columns":["","A","B","C"],
+        "pick":"if(s1(\"18.52 kWh\") <= 20, 1, 3)",
+        "rows":[[{"label":"Energy"},
+        {"calculated":"s1(\"18.52 kWh\")","unit":"kWh"},
+        {"calculated":"s1(\"18.88 kWh\")","unit":unit},
+        {"calculated":"s1(\"18.88 kWh\") - 0.001","unit":"kWh"}]]}),
+        )
     };
-    assert!(values.len() == 2 && values[0] < values[1], "{values:?}");
+    for unit in ["km", "kWh"] {
+        let mut b = table(unit);
+        answer.choice(&mut b.part).unwrap();
+        answer.put(b).unwrap();
+        let result = answer.refresh(&sources, "");
+        if unit == "km" {
+            assert!(result.is_err());
+            continue;
+        }
+        let outputs = result.unwrap();
+        assert!(matches!(outputs[&2], Output::Table(_, Some(2))));
+        let lead = &answer.blocks().last().unwrap().part;
+        assert!(
+            matches!(lead,Part::Text {title,text,..} if title=="B · 18.88 kWh" && text=="0.001 kWh more than C (18.879 kWh).")
+        );
+    }
 }

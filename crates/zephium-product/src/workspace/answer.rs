@@ -1,10 +1,12 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
+mod verdict;
 use super::comparison::{around, as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
-use super::money::{measured, tidy};
+use super::money::measured;
 use super::*;
 use std::collections::{BTreeMap, HashSet};
+pub(crate) use verdict::{Choice, Design};
 use zephium_core::work::{artifact::*, comparison::*, context::truncate};
 
 pub type Citation = u16;
@@ -32,6 +34,9 @@ pub enum Op {
     Field(String),
     /// What a worked out cell counts. It changes nothing in the sum.
     Unit(String),
+    /// Rank the final row, only valid as a table pick.
+    Least,
+    Most,
     Add,
     Sub,
     Mul,
@@ -433,6 +438,8 @@ pub struct Block {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Answer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) design: Option<Design>,
     #[serde(default)]
     written_for: BTreeMap<u16, i64>,
     blocks: Vec<Block>,
@@ -467,6 +474,10 @@ pub enum Output {
 }
 
 impl Answer {
+    pub(super) fn language(&self) -> &str {
+        self.design.as_ref().map_or("en", |d| &d.language)
+    }
+
     pub fn written_for(&self) -> &BTreeMap<u16, i64> {
         &self.written_for
     }
@@ -570,7 +581,7 @@ impl Answer {
         }
         if clash {
             let used = self.blocks.iter().map(|b| b.id).max().unwrap_or(0);
-            return Some(used.max(100) + 1);
+            return used.max(100).checked_add(1);
         }
         Some(block.id)
     }
@@ -600,7 +611,7 @@ impl Answer {
                 let mut next = self.clone();
                 next.set(b.id, n)?;
                 take_why();
-                match next.render(sources, request) {
+                match next.refresh(sources, request) {
                     Ok(then) => {
                         moves |= then
                             .iter()
@@ -627,95 +638,10 @@ impl Answer {
         Ok(())
     }
 
-    /// What each formula comes to with the controls as they stand.
-    fn worth(&self, sources: &[Source], exprs: &[Formula]) -> Option<Vec<i128>> {
-        let mut ctx = Context {
-            sources,
-            controls: self
-                .blocks
-                .iter()
-                .filter_map(|b| match &b.part {
-                    Part::Control { input, value, .. } => Some((b.id, (input, *value))),
-                    _ => None,
-                })
-                .collect(),
-            left: 8192,
-        };
-        exprs.iter().map(|e| ctx.eval(e, None).ok()).collect()
-    }
-
-    /// A text that calls one option the cheaper one while every cost worked
-    /// out in a table says another is. Returns the text's id, what to say
-    /// about it, and the same part as the sums have it.
-    pub(super) fn belied(&self, sources: &[Source]) -> Option<(u16, String, Part)> {
-        let (columns, sums) = self.blocks.iter().find_map(|b| {
-            let Part::Table { columns, rows, .. } = &b.part else {
-                return None;
-            };
-            let sums: Vec<(&Vec<Cell>, Vec<i128>)> = rows
-                .iter()
-                .filter_map(|row| Some((row, self.worth(sources, &paid(row, columns.len())?)?)))
-                .collect();
-            (columns.len() > 2 && !sums.is_empty()).then_some((columns, sums))
-        })?;
-        let (row, last) = sums.last()?;
-        let low = last.iter().min()?;
-        let least = last.iter().position(|v| v == low)?;
-        if last.iter().filter(|v| *v == low).count() > 1 {
-            return None;
-        }
-        self.blocks.iter().find_map(|b| {
-            let Part::Text {
-                title,
-                text,
-                sources,
-                cases,
-                ..
-            } = &b.part
-            else {
-                return None;
-            };
-            let first = text.split_inclusive(". ").next().unwrap_or(text);
-            let named = called_cheaper(title, &columns[1..])
-                .or_else(|| called_cheaper(first, &columns[1..]))?;
-            if !cases.is_empty() || sums.iter().any(|(_, v)| v.iter().min() == v.get(named)) {
-                return None;
-            }
-            let (says, is) = (&columns[named + 1], &columns[least + 1]);
-            let values: Vec<Amount> = row
-                .iter()
-                .skip(1)
-                .filter_map(|c| match c {
-                    Cell::Calculated(ops) => match ops.split_last()? {
-                        (Op::Unit(unit), sum) => Some(Amount {
-                            value: sum.to_vec(),
-                            unit: unit.clone(),
-                        }),
-                        _ => None,
-                    },
-                    _ => None,
-                })
-                .collect();
-            let each = columns[1..].iter().enumerate();
-            let each: Vec<_> = each.map(|(i, c)| format!("{c} {{{}}}", i + 1)).collect();
-            Some((
-                b.id,
-                format!("text {} calls {says} the cheaper one, but by the sums in the table it is {is}: write that text again under the same id, with {is} as the cheaper one", b.id),
-                Part::Text {
-                    title: is.clone(),
-                    text: format!("{}.", each.join(", ")),
-                    sources: sources.clone(),
-                    cases: vec![],
-                    values,
-                },
-            ))
-        })
-    }
-
     /// Keeps a table's pick only where there is a choice between options,
     /// and makes one that was written as a number follow the controls.
     /// Returns what the lead has to know.
-    pub(super) fn choice(&self, part: &mut Part, sources: &[Source]) -> Option<String> {
+    pub(super) fn choice(&self, part: &mut Part) -> Result<Option<String>> {
         let Part::Table {
             columns,
             rows,
@@ -723,9 +649,53 @@ impl Answer {
             ..
         } = part
         else {
-            return None;
+            return Ok(None);
         };
-        let wanted = pick.clone()?;
+        let decided = self.design.as_ref().map(|d| d.choice);
+        if decided == Some(Choice::None) {
+            *pick = None;
+            return Ok(None);
+        }
+        let calculated = |row: &Vec<Cell>| {
+            columns.len() >= 3
+                && row.len() == columns.len()
+                && row.iter().skip(1).all(|c| matches!(c, Cell::Calculated(_)))
+        };
+        if let Some(plan) = self.design.as_ref().filter(|d| d.ranked()) {
+            if !plan.options.is_empty() && columns.get(1..) != Some(&plan.options[..]) {
+                return Err(why(format!(
+                    "use only the planned option columns in order: {:?}",
+                    plan.options
+                )));
+            }
+            let Some(totals) = rows.last().filter(|r| calculated(r)) else {
+                return Err(why(
+                    "end the table with the deciding row, a calculated cell per option".into(),
+                ));
+            };
+            for id in 1..=plan.controls.len() as u16 {
+                if !totals
+                    .iter()
+                    .any(|c| matches!(c, Cell::Calculated(ops) if ops.contains(&Op::Control(id))))
+                {
+                    return Err(why(format!("use c{id} in the deciding row")));
+                }
+            }
+            *pick = Some(vec![if decided == Some(Choice::Least) {
+                Op::Least
+            } else {
+                Op::Most
+            }]);
+            return Ok(None);
+        }
+        if rows.iter().any(calculated) && pick.is_some() {
+            return Err(why(
+                "a calculated comparison needs least or most in the plan".into(),
+            ));
+        }
+        let Some(wanted) = pick.clone() else {
+            return Ok(None);
+        };
         let says = |i: usize| {
             let told =
                 |r: &&Vec<Cell>| matches!(r.get(i), Some(Cell::Observed(_) | Cell::Calculated(_)));
@@ -741,7 +711,7 @@ impl Answer {
             .count();
         if (1..columns.len()).filter(|i| says(*i)).count() < 2 || sums == 1 {
             *pick = None;
-            return None;
+            return Ok(None);
         }
         let controls: Vec<(u16, &Input, &str)> = self
             .blocks
@@ -752,27 +722,8 @@ impl Answer {
             })
             .collect();
         let [Op::Constant(n)] = wanted[..] else {
-            return None;
+            return Ok(None);
         };
-        let moved = |ops: &Formula| ops.iter().any(|op| matches!(op, Op::Control(_)));
-        // The last row worked out for every option decides: the least money.
-        let costs = rows
-            .iter()
-            .rev()
-            .find_map(|row| paid(row, columns.len()).filter(|all| all.iter().any(moved)));
-        if let Some(costs) = costs {
-            let now = self.worth(sources, &costs);
-            let least = now.as_ref().and_then(|now| {
-                let least = now.iter().min()?;
-                let mut at = now.iter().enumerate().filter(|(_, v)| *v == least);
-                let first = at.next()?.0;
-                at.next().is_none().then_some(first as i64 + 1)
-            });
-            let follows = cheapest(&costs).filter(|_| least == Some(n));
-            let left_out = follows.is_none();
-            *pick = follows;
-            return left_out.then(|| NO_PICK.into());
-        }
         // Within a budget the pick stands as long as it can be paid.
         let budget = controls
             .iter()
@@ -797,7 +748,7 @@ impl Answer {
                 Op::Constant(0),
                 Op::If,
             ]);
-            return None;
+            return Ok(None);
         }
         // A choice of what matters has to be able to change it.
         if controls
@@ -805,9 +756,9 @@ impl Answer {
             .any(|(_, input, _)| matches!(input, Input::Choice(_)))
         {
             *pick = None;
-            return Some(NO_PICK.into());
+            return Ok(Some(NO_PICK.into()));
         }
-        None
+        Ok(None)
     }
 
     /// Whole bars would misstate these numbers.
@@ -856,6 +807,26 @@ impl Answer {
         sources: &[Source],
         request: &str,
     ) -> Result<BTreeMap<u16, Output>> {
+        let mut lead = None;
+        let values = self.evaluate(sources, request, &mut lead)?;
+        if let Some(part) = lead {
+            require(
+                self.blocks
+                    .iter()
+                    .find(|b| matches!(b.part, Part::Text { .. }))
+                    .is_some_and(|b| b.part == part),
+            )?;
+        }
+        Ok(values)
+    }
+
+    fn evaluate(
+        &self,
+        sources: &[Source],
+        request: &str,
+        lead: &mut Option<Part>,
+    ) -> Result<BTreeMap<u16, Output>> {
+        require(self.design.as_ref().is_none_or(Design::valid))?;
         require(self.blocks.len() <= 64 && encoded(self)?.len() <= 64 * 1024)?;
         let mut values = BTreeMap::new();
         let mut ctx = Context {
@@ -876,10 +847,14 @@ impl Answer {
             }
         }
         for block in &self.blocks {
-            let value = ctx.project(&block.part, request).map_err(|e| match e {
-                Error::Invalid => why_or(|| format!("block {}: {}", block.id, block.part.shape())),
-                e => e,
-            })?;
+            let value = ctx
+                .project(&block.part, request, self.design.as_ref(), lead)
+                .map_err(|e| match e {
+                    Error::Invalid => {
+                        why_or(|| format!("block {}: {}", block.id, block.part.shape()))
+                    }
+                    e => e,
+                })?;
             require(values.insert(block.id, value).is_none())?;
         }
         Ok(values)
@@ -980,6 +955,7 @@ impl<'a> Context<'a> {
                     })?
                 }
                 Unit(_) => continue,
+                Least | Most => return Err(Error::Invalid),
                 Field(label) => {
                     let v = row
                         .and_then(|r| r.values.iter().find(|v| v.field == *label))
@@ -1024,7 +1000,13 @@ impl<'a> Context<'a> {
         formula::whole(self.eval(expr, None)?).ok_or(Error::Invalid)
     }
 
-    fn project(&mut self, part: &Part, request: &str) -> Result<Output> {
+    fn project(
+        &mut self,
+        part: &Part,
+        request: &str,
+        design: Option<&Design>,
+        lead: &mut Option<Part>,
+    ) -> Result<Output> {
         match part {
             Part::Control { value, .. } => return Ok(Output::Control(*value)),
             Part::Text {
@@ -1156,7 +1138,10 @@ impl<'a> Context<'a> {
                         && units.iter().all(|u| maybe(u, 24)),
                 )?;
                 let mut out = Vec::new();
-                for row in rows {
+                let mut totals = Vec::new();
+                let language = design.map_or("en", |d| d.language.as_str());
+                let ranked = matches!(pick.as_deref(), Some([Op::Least | Op::Most]));
+                for (r, row) in rows.iter().enumerate() {
                     if row.len() != columns.len() {
                         return Err(why(format!(
                             "a row has {} cells for {} columns",
@@ -1175,8 +1160,11 @@ impl<'a> Context<'a> {
                             }
                             Cell::Calculated(expr) => {
                                 let value = self.eval(expr, None)?;
+                                if ranked && r + 1 == rows.len() {
+                                    totals.push((i, value));
+                                }
                                 match expr.last() {
-                                    Some(Op::Unit(unit)) => formula::written(value, unit),
+                                    Some(Op::Unit(unit)) => formula::written(value, unit, language),
                                     _ => formula::shown(
                                         value,
                                         units.get(i).map_or("", String::as_str),
@@ -1191,6 +1179,26 @@ impl<'a> Context<'a> {
                         });
                     }
                     out.push(cells);
+                }
+                if ranked {
+                    require(design.is_some_and(Design::ranked))?;
+                    if lead.is_some() {
+                        return Err(why(
+                            "keep one deciding table, replace it under its original id".into(),
+                        ));
+                    }
+                    let most = matches!(pick.as_deref(), Some([Op::Most]));
+                    require(design.is_some_and(|d| (d.choice == Choice::Most) == most))?;
+                    let (pick, part) = verdict::rank(
+                        columns,
+                        &rows[rows.len() - 1],
+                        &totals,
+                        most,
+                        language,
+                        &mut out[rows.len() - 1],
+                    )?;
+                    *lead = Some(part);
+                    return Ok(Output::Table(out, pick));
                 }
                 let pick = match pick {
                     Some(expr) => {
@@ -1448,7 +1456,7 @@ fn amounts(text: &str) -> Vec<(String, i128)> {
 /// An amount the words state that no source and not the person gave, and
 /// that is not worked out where the person can see it.
 fn unsourced_amount(words: &str, sources: &[Source], request: &str) -> Option<String> {
-    let stated = amounts(words);
+    let stated = amounts(&money::tidy(words, false));
     if stated.is_empty() {
         return None;
     }
@@ -1560,105 +1568,6 @@ pub(super) fn unsupported(part: &Part, sources: &[Source], request: &str) -> Res
 
 const NO_PICK: &str =
     "the pick was left out: write it as a formula that follows the controls, or leave it";
-
-/// The sums of a row that gives every option's cost in money.
-fn paid(row: &[Cell], columns: usize) -> Option<Vec<Formula>> {
-    let money = |c: &Cell| match c {
-        Cell::Calculated(ops) => match ops.split_last() {
-            Some((Op::Unit(u), sum))
-                if matches!(u.as_str(), "EUR" | "USD" | "GBP" | "€" | "$" | "£") =>
-            {
-                Some(sum.to_vec())
-            }
-            _ => None,
-        },
-        _ => None,
-    };
-    let all: Option<Vec<Formula>> = row.iter().skip(1).map(money).collect();
-    all.filter(|all| !all.is_empty() && all.len() + 1 == columns)
-}
-
-/// The option that `said` calls the cheaper one, where that is plain: the
-/// only one named before the word, or the only one after it.
-fn called_cheaper(said: &str, options: &[String]) -> Option<usize> {
-    const CHEAPER: &[&str] = &[
-        "cheaper",
-        "cheapest",
-        "less expensive",
-        "costs less",
-        "cost less",
-        "costs the least",
-        "lower cost",
-        "lowest cost",
-        "günstiger",
-        "günstigste",
-        "billiger",
-        "billigste",
-        "kostet weniger",
-        "moins cher",
-        "coûte moins",
-        "más barat",
-        "cuesta menos",
-        "più economic",
-        "costa meno",
-        "mais barat",
-        "custa menos",
-        "goedkoper",
-        "tańsz",
-    ];
-    const NOT: &[&str] = &[
-        "not", "isn't", "isn’t", "no", "nicht", "kein", "keine", "pas", "non", "não", "niet", "nie",
-    ];
-    let said = said.to_lowercase();
-    let words = |s: &str| -> Vec<String> {
-        s.to_lowercase()
-            .split_whitespace()
-            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_owned())
-            .filter(|w| !w.is_empty())
-            .collect()
-    };
-    if words(&said).iter().any(|w| NOT.contains(&w.as_str())) {
-        return None;
-    }
-    let at = CHEAPER.iter().filter_map(|c| said.find(c)).min()?;
-    let names: Vec<Vec<String>> = options.iter().map(|o| words(o)).collect();
-    // What sets an option's name apart from the others.
-    let own = |i: usize, w: &String| {
-        w.chars().count() > 1
-            && w.chars().any(char::is_alphabetic)
-            && !names
-                .iter()
-                .enumerate()
-                .any(|(j, n)| j != i && n.contains(w))
-    };
-    let only = |part: &str| -> Option<Option<usize>> {
-        let part = words(part);
-        let mut named =
-            (0..names.len()).filter(|&i| names[i].iter().any(|w| own(i, w) && part.contains(w)));
-        match (named.next(), named.next()) {
-            (None, _) => Some(None),
-            (Some(i), None) => Some(Some(i)),
-            _ => None,
-        }
-    };
-    only(&said[..at])?.or(only(&said[at..]).flatten())
-}
-
-/// The column whose sum is the least, none when two are.
-fn cheapest(costs: &[Formula]) -> Option<Formula> {
-    let mut out = Formula::new();
-    for (i, own) in costs.iter().enumerate() {
-        out.push(Op::Constant(i as i64 + 1));
-        for other in costs.iter().enumerate().filter(|(j, _)| *j != i) {
-            out.extend(other.1.iter().chain(own).cloned());
-            out.extend([Op::Le, Op::Constant(0), Op::Eq, Op::Mul]);
-        }
-        if i > 0 {
-            out.push(Op::Add);
-        }
-    }
-    (costs.len() > 1 && out.len() <= MAX_OPS).then_some(out)
-}
 
 /// Two rows of one name are told apart by the words that differ in them:
 /// "Room, two nights, low end".
@@ -2175,10 +2084,10 @@ pub(super) fn unworked(part: &Part, sources: &[Source]) -> Option<(String, bool)
 /// Writes every amount of money in a part the same way. A quotation keeps
 /// its own.
 /// English answers take measures from other languages in their own way.
-pub(super) fn one_way(part: &mut Part, english: bool) {
+pub(super) fn one_way(part: &mut Part, language: &str) {
     let set = |words: &mut String| {
-        *words = tidy(words, true);
-        if english {
+        *words = money::local(words, language);
+        if language == "en" {
             *words = measured(words);
         }
     };
@@ -2234,7 +2143,7 @@ pub(super) fn one_way(part: &mut Part, english: bool) {
 }
 
 /// What a part says, as plain lines for whoever asks further.
-pub(super) fn plain(part: &Part, output: &Output) -> Option<String> {
+pub(super) fn plain(part: &Part, output: &Output, language: &str) -> Option<String> {
     let lines = match (part, output) {
         (
             Part::Text {
@@ -2256,7 +2165,7 @@ pub(super) fn plain(part: &Part, output: &Output) -> Option<String> {
             };
             let mut said = format!("{title}\n{text}");
             for (i, (amount, n)) in values.iter().zip(worth).enumerate() {
-                let words = formula::written(i128::from(*n) * ONE, &amount.unit)?;
+                let words = formula::written(i128::from(*n) * ONE, &amount.unit, language)?;
                 said = said.replace(&format!("{{{}}}", i + 1), &words);
             }
             said
@@ -2267,7 +2176,9 @@ pub(super) fn plain(part: &Part, output: &Output) -> Option<String> {
             .filter_map(|(f, n)| {
                 let words = match (&f.fact, &f.amount, n) {
                     (Some(fact), ..) => fact.text.clone(),
-                    (None, Some(a), Some(n)) => formula::written(i128::from(*n) * ONE, &a.unit)?,
+                    (None, Some(a), Some(n)) => {
+                        formula::written(i128::from(*n) * ONE, &a.unit, language)?
+                    }
                     _ => return None,
                 };
                 Some(format!("{}: {words}", f.label))

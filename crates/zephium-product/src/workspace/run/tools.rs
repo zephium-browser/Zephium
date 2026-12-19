@@ -454,7 +454,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn execute(&mut self, tool: Tool) -> Result<()> {
         let key = self.key();
         match tool {
-            Tool::Plan { steps, name } => {
+            Tool::Plan {
+                steps,
+                name,
+                design,
+            } => {
                 // A plan already shown stays; it is not worth a turn.
                 if !self.state.plan.is_empty() {
                     return Ok(());
@@ -466,6 +470,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .take(5)
                     .collect();
                 require(steps.len() >= 2)?;
+                require(design.as_ref().is_none_or(Design::valid))?;
+                self.state.answer.design = design;
                 self.state.plan = steps.clone();
                 self.events.push(Event::Plan(steps));
                 self.name_workspace(name.as_deref()).await?;
@@ -751,6 +757,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::Publish { block } => self.publish(block).await?,
             Tool::Finish {} => {
+                // An incomplete comparison can be continued, but must never
+                // be marked done with an unsupported pick or inert controls.
+                if let Some(reason) = self.answer().missing_parts() {
+                    if self.calls >= 5 {
+                        return Err(Error::Unavailable);
+                    }
+                    return Err(why(reason));
+                }
                 // An answer from several pages is built, not only written.
                 let pages = self.pages();
                 let built = self
@@ -762,14 +776,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     return Err(why(
                         "publish the table, plan, diagram or chart the question needs".into(),
                     ));
-                }
-                // Words against the sums are written again once; then the
-                // sums speak for themselves.
-                if let Some((id, reason, part)) = self.answer().belied(&self.state.sources) {
-                    if !std::mem::replace(&mut self.belied, true) {
-                        return Err(why(reason));
-                    }
-                    self.publish(Block { id, part }).await?;
                 }
                 // A control that moves nothing is not offered to the person.
                 let mut answer = self.answer().clone();
@@ -976,11 +982,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return self.picture(block, source);
         }
+        if !self.answer().accepts(&block)? {
+            return Ok(());
+        }
         answer::fit(&mut block.part);
         // A table without its total has no point; anything else it lacks is
         // asked for once.
         let unworked = answer::unworked(&block.part, &self.state.sources);
-        let total = unworked.as_ref().is_some_and(|u| u.1);
+        // Never let pruning turn an intermediate row into the verdict.
+        let total = unworked
+            .as_ref()
+            .is_some_and(|u| u.1 || self.answer().design.as_ref().is_some_and(Design::ranked));
         let mut lacks: Vec<_> = unworked
             .map(|u| u.0)
             .into_iter()
@@ -1036,7 +1048,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if matches!(&block.part, Part::Figures { items } if items.is_empty()) {
             return Ok(());
         }
-        if let Some(note) = self.answer().choice(&mut block.part, &self.state.sources) {
+        if let Some(note) = self.answer().choice(&mut block.part)? {
             self.dropped = Some(note);
         }
         // The lead is written in the person's language, also where the
@@ -1049,11 +1061,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 said.push_str(text);
             }
         }
-        answer::one_way(&mut block.part, super::super::money::english(&said));
+        let language = self.answer().design.as_ref().map_or_else(
+            || if money::english(&said) { "en" } else { "" },
+            |d| d.language.as_str(),
+        );
+        answer::one_way(&mut block.part, language);
         answer::unsupported(&block.part, &self.state.sources, &self.state.words())?;
         let mut answer = self.answer().clone();
         answer.put(block.clone())?;
-        let mut values = match answer.render(&self.state.sources, &self.state.request.words) {
+        let mut values = match answer.refresh(&self.state.sources, &self.state.request.words) {
             // A quote is a garnish: one that cannot stand is left out.
             Err(Error::Invalid) if matches!(block.part, Part::Excerpt { .. }) => {
                 self.dropped = Some(
@@ -1113,10 +1129,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.log(Activity::Answer(item.id));
         }
         let before = self.outputs()?;
-        self.state.answer = answer;
-        for b in self.state.answer.blocks() {
+        let old = std::mem::replace(&mut self.state.answer, answer);
+        for (i, b) in self.state.answer.blocks().iter().enumerate() {
             let output = values.remove(&b.id).ok_or(Error::Invalid)?;
-            if b.id == block.id || before.get(&b.id) != Some(&output) {
+            if b.id == block.id
+                || old.blocks().get(i) != Some(b)
+                || before.get(&b.id) != Some(&output)
+            {
                 self.events.push(Event::Part(b.clone(), output));
             }
         }

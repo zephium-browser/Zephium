@@ -1,5 +1,4 @@
-//! One way to write money: "€7.25", "€60–140", "€0.39/kWh", however the
-//! page that names it writes it.
+//! Normalize prices for evidence matching and format them for the answer.
 use super::formula;
 
 const BEFORE: [(&str, &str); 7] = [
@@ -54,7 +53,14 @@ fn amount(text: &str) -> Option<Amount<'_>> {
         at = mark.len() + blank(&text[mark.len()..]);
         sign = Some(*s);
     }
-    let run = digits(&text[at..])?;
+    let mut run = digits(&text[at..])?;
+    while let Some(rest) = text[at + run.len()..].strip_prefix([' ', ' ']) {
+        let Some(next) = digits(rest) else { break };
+        if next.bytes().take_while(u8::is_ascii_digit).count() != 3 {
+            break;
+        }
+        run = &text[at..text.len() - rest.len() + next.len()];
+    }
     let len = at + run.len();
     let rest = &text[len..];
     if sign.is_some() {
@@ -93,6 +99,41 @@ fn number(run: &str, rest: &str) -> Option<String> {
 /// Money as one answer writes it. `kept` leaves "from €60 to €140" a
 /// sentence; without it every range is drawn together, to compare words.
 pub(super) fn tidy(text: &str, kept: bool) -> String {
+    format_text(text, kept, "en")
+}
+
+pub(super) fn local(text: &str, language: &str) -> String {
+    format_text(text, true, language)
+}
+
+/// Only the presentation changes. The evidence and the calculator still
+/// use the original number and currency.
+pub(super) fn display(sign: &str, digits: &str, language: &str) -> String {
+    let code = language.split(['-', '_']).next().unwrap_or("");
+    let group = match code {
+        "de" | "es" | "it" | "el" | "da" | "hr" | "nl" | "tr" => '.',
+        "fr" => ' ',
+        "ru" | "uk" | "pl" | "sv" | "fi" | "cs" | "sk" | "hu" | "nb" | "no" => ' ',
+        "pt" if language == "pt-BR" => '.',
+        "pt" => ' ',
+        _ => return format!("{sign}{digits}"),
+    };
+    let number: String = digits
+        .chars()
+        .map(|c| match c {
+            ',' => group,
+            '.' => ',',
+            _ => c,
+        })
+        .collect();
+    match (code, language) {
+        ("nl", _) | (_, "pt-BR") => format!("{sign} {number}"),
+        ("tr", _) => format!("{sign}{number}"),
+        _ => format!("{number} {sign}"),
+    }
+}
+
+fn format_text(text: &str, kept: bool, language: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
@@ -105,7 +146,7 @@ pub(super) fn tidy(text: &str, kept: bool) -> String {
             && !(last.is_some_and(char::is_whitespace)
                 && c.is_ascii_digit()
                 && beyond.is_some_and(|c| c.is_ascii_digit()));
-        if starts && let Some((words, len)) = written(here, &text[..at], kept) {
+        if starts && let Some((words, len)) = written(here, &text[..at], kept, language) {
             out.push_str(&words);
             at += len;
         } else {
@@ -116,7 +157,7 @@ pub(super) fn tidy(text: &str, kept: bool) -> String {
     out
 }
 
-fn written(here: &str, before: &str, kept: bool) -> Option<(String, usize)> {
+fn written(here: &str, before: &str, kept: bool, language: &str) -> Option<(String, usize)> {
     let a = amount(here)?;
     let ends = |rest: &str| {
         // "$3.5 million" and "€40k" are said as they stand.
@@ -154,15 +195,19 @@ fn written(here: &str, before: &str, kept: bool) -> Option<(String, usize)> {
         }
         let sentence = kept && before.to_lowercase().ends_with("from ");
         let words = if sentence {
-            format!("{sign}{low} to {sign}{high}")
+            format!(
+                "{} to {}",
+                display(sign, &low, language),
+                display(sign, &high, language)
+            )
         } else {
-            format!("{sign}{low}–{high}")
+            display(sign, &format!("{low}–{high}"), language)
         };
         return Some((words, a.len + joint.len() + b.len));
     }
     let (sign, rest) = (a.sign?, &here[a.len..]);
     ends(rest).then_some(())?;
-    Some((format!("{sign}{}", number(a.run, rest)?), a.len))
+    Some((display(sign, &number(a.run, rest)?, language), a.len))
 }
 
 /// Units a page writes behind a number; a comma before them may be a
@@ -278,7 +323,7 @@ pub(super) fn english(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{english, measured, tidy};
+    use super::{english, local, measured, tidy};
 
     #[test]
     fn a_measure_reads_as_an_english_answer_writes_it() {
@@ -326,6 +371,16 @@ mod tests {
             assert_eq!(tidy(to, true), to);
         }
         assert_eq!(tidy("from 60 to 140 €", false), "from €60–140");
+        for (language, text) in [
+            ("de", "1.234,56 €"),
+            ("fr", "1 234,56 €"),
+            ("pl", "1 234,56 €"),
+        ] {
+            assert_eq!(local("€1,234.56", language), text);
+            assert_eq!(tidy(text, false), "€1,234.56");
+        }
+        assert_eq!(local("€0.3618/kWh", "de"), "0,3618 €/kWh");
+        assert_eq!(local("$60–140", "fr"), "60–140 $");
         for same in [
             "20-25 minutes",
             "A$300 or 1 200 €",

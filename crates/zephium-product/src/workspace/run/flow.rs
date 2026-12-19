@@ -758,6 +758,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if turn.calls > model::MAX_CALLS {
             return Ok(());
         }
+        let planning = turn.look && call.name == "look";
         let name = call.name.clone();
         let asked = match model::parse(call) {
             Ok(asked) => asked,
@@ -789,6 +790,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.carry_out(tool, needed, false).await?
                 }
             }
+        }
+        // A malformed look must not fall through to an unconstrained
+        // writing turn after its searches return.
+        if planning && self.answer().design.is_none() {
+            return Err(Error::Unavailable);
         }
         Ok(())
     }
@@ -901,6 +907,21 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             // nothing: the answer is there.
             let same = self.answer().blocks().len() <= turn.blocks && turn.reasons.is_empty();
             turn.finish |= same || self.calls >= 5;
+            if self.calls < 5
+                && self
+                    .answer()
+                    .design
+                    .as_ref()
+                    .is_some_and(|d| !d.ranked() && !d.controls.is_empty())
+                && self.answer().missing_parts().is_none()
+                && !self
+                    .answer()
+                    .blocks()
+                    .iter()
+                    .any(|b| matches!(b.part, Part::Text { .. }))
+            {
+                turn.finish = false;
+            }
         }
         if turn.finish && !reading {
             take_why();

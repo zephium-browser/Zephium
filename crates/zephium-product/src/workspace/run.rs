@@ -89,7 +89,7 @@ impl State {
             .answer
             .blocks()
             .iter()
-            .filter_map(|b| answer::plain(&b.part, outputs.get(&b.id)?))
+            .filter_map(|b| answer::plain(&b.part, outputs.get(&b.id)?, self.answer.language()))
         {
             if out.len() + line.len() + 1 > MAX_EARLIER_WORDS {
                 break;
@@ -238,8 +238,8 @@ impl Document {
     pub fn recalculate(&mut self, id: u16, value: i64) -> Result<Vec<Event>> {
         let mut next = self.answer.clone();
         next.set(id, value)?;
-        let outputs = next.render(&self.sources, &self.request)?;
-        let changed = changes(&next, &self.outputs, &outputs);
+        let outputs = next.refresh(&self.sources, &self.request)?;
+        let changed = changes(&self.answer, &next, &self.outputs, &outputs);
         self.answer = next;
         self.outputs = outputs;
         Ok(changed)
@@ -247,6 +247,7 @@ impl Document {
 }
 
 fn changes(
+    old: &Answer,
     answer: &Answer,
     before: &BTreeMap<u16, Output>,
     after: &BTreeMap<u16, Output>,
@@ -254,9 +255,11 @@ fn changes(
     answer
         .blocks()
         .iter()
-        .filter_map(|b| {
+        .zip(old.blocks())
+        .filter_map(|(b, prior)| {
             let value = after.get(&b.id)?;
-            (before.get(&b.id) != Some(value)).then(|| Event::Part(b.clone(), value.clone()))
+            (prior != b || before.get(&b.id) != Some(value))
+                .then(|| Event::Part(b.clone(), value.clone()))
         })
         .collect()
 }
@@ -464,7 +467,6 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             repairs: 0,
             looked: false,
             named: false,
-            belied: false,
             told: false,
             written: false,
             calls: 0,
@@ -731,8 +733,6 @@ pub struct Run<H> {
     /// each once.
     looked: bool,
     named: bool,
-    /// A text was sent back for saying the opposite of the sums.
-    belied: bool,
     told: bool,
     written: bool,
     /// Publish calls behind the answer, and whether more pages were asked
@@ -920,7 +920,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut answer = self.state.answer.clone();
         answer.set(id, n)?;
         let before = self.outputs()?;
-        let after = answer.render(&self.state.sources, &self.state.request.words)?;
+        let after = answer.refresh(&self.state.sources, &self.state.request.words)?;
         if before == after {
             return Ok(vec![]);
         }
@@ -936,7 +936,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Err(e);
         }
         self.failed = false;
-        Ok(changes(self.answer(), &before, &after))
+        Ok(changes(&old, self.answer(), &before, &after))
     }
 
     pub async fn advance(&mut self, model: &LeadModel) -> Result<Vec<Event>> {
