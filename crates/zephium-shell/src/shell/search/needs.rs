@@ -92,7 +92,7 @@ impl SearchLayer {
     }
 
     /// Whether it costs no more than may be spent.
-    fn affordable(&self, e: &Entry) -> bool {
+    pub(super) fn affordable(&self, e: &Entry) -> bool {
         let price = e.price.as_ref().and_then(|p| p.amount.parse::<f32>().ok());
         self.budget.zip(price).is_none_or(|(most, p)| p <= most)
     }
