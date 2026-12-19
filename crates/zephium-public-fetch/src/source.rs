@@ -658,13 +658,16 @@ async fn other_requests_take_the_chosen_proxy_or_are_not_sent() {
     routes.set_app_proxy(zephium_core::proxy::from_settings("http", &address));
     let heard = tokio::spawn(async move {
         let (mut stream, _) = proxy.accept().await.unwrap();
-        let mut bytes = [0; 64];
-        let n = stream.read(&mut bytes).await.unwrap();
+        // Closing with words unread resets the connection on Windows.
+        let mut heard = Vec::new();
+        while !heard.ends_with(b"\r\n\r\n") {
+            assert_ne!(stream.read_buf(&mut heard).await.unwrap(), 0);
+        }
         stream
             .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
             .await
             .unwrap();
-        String::from_utf8_lossy(&bytes[..n]).into_owned()
+        String::from_utf8_lossy(&heard).into_owned()
     });
     for service in [false, true] {
         let builder = reqwest::Client::builder();
