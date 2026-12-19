@@ -76,7 +76,7 @@ export type PreferenceKey = keyof typeof defaults;
 // WebKitGTK admits 32 requests per context; lazy modules must not lose that race.
 const WEBKITGTK_STARTUP_CONCURRENCY = 8;
 const STARTUP_TIMEOUT_MS = 2000;
-let shortcutDefaults = $state.raw<SearchShortcut[]>([]);
+let shortcutDefaults = $state.raw<SearchShortcut[] | null>(null);
 const values = $state<Record<PreferenceKey, string>>({ ...defaults });
 let pending = $state<PreferenceKey | null>(null);
 let failed = $state(false);
@@ -89,18 +89,22 @@ const versions = $state<Partial<Record<PreferenceKey, number>>>({});
 const reading = $state<Partial<Record<PreferenceKey, Promise<void>>>>({});
 const shortcuts = $derived.by(() => {
   const stored = values["search.shortcuts"];
-  if (!stored) return shortcutDefaults;
+  if (!stored) return shortcutDefaults ?? [];
   try {
     return JSON.parse(stored) as SearchShortcut[];
   } catch {
-    return shortcutDefaults;
+    return shortcutDefaults ?? [];
   }
 });
 export const searchShortcuts = () => shortcuts;
 export const value = (key: PreferenceKey) => values[key];
 export const saving = () => pending !== null;
 export const saveFailed = () => failed;
-export const unread = (key: PreferenceKey) => initialized && versions[key] === undefined;
+const storedUnread = (key: PreferenceKey) => initialized && versions[key] === undefined;
+// An empty setting uses the bundled shortcuts. A saved "[]" is an editable empty list.
+export const unread = (key: PreferenceKey) =>
+  storedUnread(key) ||
+  (key === "search.shortcuts" && initialized && !values[key] && shortcutDefaults === null);
 export const retrying = (key: PreferenceKey) => reading[key] !== undefined;
 /** AI: models, agents and dictation. Off, no AI surface is shown. */
 export const aiEnabled = () => values["ai.enabled"] !== "false";
@@ -130,6 +134,13 @@ function apply(key: PreferenceKey, next: string) {
   values[key] = next;
   versions[key] = (versions[key] ?? 0) + 1;
 }
+async function readShortcutDefaults(generation: number, timeout: number, signal?: AbortSignal) {
+  const result = await observe(commands.searchShortcutDefaults(), timeout, signal);
+  if (generation === epoch && result.state === "received" && Array.isArray(result.value))
+    shortcutDefaults = result.value;
+  return result.state;
+}
+
 async function initialize(generation: number, signal: AbortSignal) {
   const updated: Partial<Record<PreferenceKey, true>> = {};
   const unsubscribe = await events.uiCommand.listen(({ payload }) => {
@@ -165,9 +176,7 @@ async function initialize(generation: number, signal: AbortSignal) {
       if (key === undefined) return;
       try {
         if (key === "shortcutCatalogue") {
-          const result = await observe(commands.searchShortcutDefaults(), remaining, signal);
-          if (result.state === "timeout") return;
-          if (generation === epoch && result.state === "received") shortcutDefaults = result.value;
+          if ((await readShortcutDefaults(generation, remaining, signal)) === "timeout") return;
         } else if (!updated[key]) {
           const stored = await observe(commands.settingGet(key), remaining, signal);
           if (stored.state === "timeout") return;
@@ -215,7 +224,7 @@ export function dispose() {
   stop?.();
   stop = null;
   pending = null;
-  shortcutDefaults = [];
+  shortcutDefaults = null;
   failed = false;
   for (const key of Object.keys(defaults) as PreferenceKey[]) {
     values[key] = defaults[key];
@@ -238,9 +247,13 @@ export function retryRead(key: PreferenceKey): Promise<void> {
 
 async function readMissing(key: PreferenceKey, generation: number) {
   try {
-    const result = await observe(commands.settingGet(key), STARTUP_TIMEOUT_MS, lifetime?.signal);
-    if (generation === epoch && result.state === "received" && unread(key) && pending !== key)
-      apply(key, result.value ?? defaults[key]);
+    if (storedUnread(key)) {
+      const result = await observe(commands.settingGet(key), STARTUP_TIMEOUT_MS, lifetime?.signal);
+      if (generation !== epoch || result.state !== "received" || pending === key) return;
+      if (storedUnread(key)) apply(key, result.value ?? defaults[key]);
+    }
+    if (key === "search.shortcuts" && unread(key))
+      await readShortcutDefaults(generation, STARTUP_TIMEOUT_MS, lifetime?.signal);
   } catch {
     // A synchronous transport failure leaves the row available for another try.
   }
@@ -290,10 +303,10 @@ export async function set(key: PreferenceKey, next: string) {
 async function reset(keys: PreferenceKey[]): Promise<boolean> {
   if (!initialized || saving()) return false;
   const generation = epoch;
-  const missing = keys.filter(unread);
+  const missing = keys.filter(storedUnread);
   if (missing.length) {
     await Promise.all(missing.map(retryRead));
-    if (generation !== epoch || saving() || missing.some(unread)) return false;
+    if (generation !== epoch || saving() || missing.some(storedUnread)) return false;
   }
   for (const key of keys) {
     if (values[key] === defaults[key]) continue;

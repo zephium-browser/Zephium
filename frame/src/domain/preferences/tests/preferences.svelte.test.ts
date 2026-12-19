@@ -237,6 +237,59 @@ describe("preference observation lifecycle", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("retries a missing shortcut catalogue without rereading the saved setting", async () => {
+    const preferences = await import("../preferences.svelte");
+    native.shortcuts.mockRejectedValueOnce(new Error("offline"));
+    await preferences.init();
+    const key = "search.shortcuts";
+    expect(preferences.unread(key)).toBe(true);
+    native.get.mockClear();
+    let reply!: (entries: unknown[]) => void;
+    native.shortcuts.mockImplementationOnce(
+      () => new Promise<unknown[]>((resolve) => (reply = resolve)),
+    );
+    const task = preferences.retryRead(key);
+    expect(preferences.retryRead(key)).toBe(task);
+    expect(preferences.retrying(key)).toBe(true);
+    native.listener?.({ payload: "preference.search.shortcuts=[]" });
+    expect(preferences.unread(key)).toBe(false);
+    reply([{ id: "late" }]);
+    await task;
+    expect(preferences.searchShortcuts()).toEqual([]);
+    expect(native.get).not.toHaveBeenCalled();
+    expect(native.shortcuts).toHaveBeenCalledTimes(2);
+    expect(native.set).not.toHaveBeenCalled();
+    preferences.dispose();
+  });
+
+  it("a late catalogue cannot complete a newer document's read", async () => {
+    const preferences = await import("../preferences.svelte");
+    const key = "search.shortcuts";
+    native.shortcuts.mockRejectedValue(new Error("offline"));
+    await preferences.init();
+    let finish!: (entries: unknown[]) => void;
+    native.shortcuts.mockImplementationOnce(
+      () => new Promise<unknown[]>((resolve) => (finish = resolve)),
+    );
+    const old = preferences.retryRead(key);
+    expect(preferences.retrying(key)).toBe(true);
+    preferences.dispose();
+    await old;
+    await preferences.init();
+    finish([{ id: "late" }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(preferences.unread(key)).toBe(true);
+    expect(preferences.searchShortcuts()).toEqual([]);
+    native.shortcuts.mockResolvedValueOnce(null);
+    await preferences.retryRead(key);
+    expect(preferences.unread(key)).toBe(true);
+    // Reset needs the persisted value, even if the display catalogue is offline.
+    expect(await preferences.resetAll()).toBe(true);
+    expect(native.set).not.toHaveBeenCalled();
+    preferences.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("retires a retry with its document", async () => {
     const preferences = await import("../preferences.svelte");
     const key = "tabs.automatic-pip";
