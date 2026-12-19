@@ -306,7 +306,13 @@ impl AnswerLayer {
             .extent
             .get()
             .unwrap_or_else(|| super::sheet::guess(view));
-        Some(Rect::new(at.x, at.y, size.x, size.y))
+        // On its way to another width it already counts as that wide.
+        let wants = super::sheet::wide(view);
+        let rests = self
+            .wide
+            .is_some_and(|(_, to, since)| to == wants && eased(since) >= 1.);
+        let wide = if rests { size.x } else { wants };
+        Some(Rect::new(at.x, at.y, wide, size.y))
     }
 
     /// Remembers where rows and bars were, so they travel to where they go,

@@ -12,7 +12,7 @@ use crate::movement::arrival;
 use crate::parts::card::{frame, pane_corner};
 use crate::parts::found::{Pane, Still};
 use crate::parts::Typed as _;
-use crate::tokens::{radius, space, text, ActiveLook, Depth, Look};
+use crate::tokens::{radius, space, text, ActiveLook, Depth, Look, Step};
 
 /// The room inside the sheet.
 pub const PAD: f32 = 28.;
@@ -77,19 +77,44 @@ fn measured(high: std::rc::Rc<std::cell::Cell<f32>>, s: Scale) -> impl IntoEleme
 }
 
 impl Far {
+    /// The largest letters its name fits in, with half of it left for what
+    /// it goes on to say.
+    fn largest(&self, wide: f32, high: f32) -> Step {
+        /// How wide a letter is, as a part of its size.
+        const LETTER: f32 = 0.58;
+        let room = if self.says.is_empty() {
+            high
+        } else {
+            high / 2.
+        };
+        let fits = |step: &Step| {
+            let across = wide / (f32::from(step.size) * LETTER);
+            let longest = self.name.split(' ').map(|w| w.chars().count()).max();
+            let lines = (self.name.chars().count() as f32 / across * 1.15).ceil();
+            longest.unwrap_or(0) as f32 <= across && lines * f32::from(step.line) <= room
+        };
+        let steps = [
+            text::display(),
+            text::heading(),
+            text::title(),
+            text::small(),
+        ];
+        steps.into_iter().find(fits).unwrap_or(text::caption())
+    }
+
     /// Its picture and its name fill it, in letters that can be read.
     fn face(self, look: &Look, s: Scale) -> Div {
         let (wide, high) = (self.size.0 * s.0, self.size.1 * s.0);
         let pictured = !self.picture.is_none();
+        let pad = (wide * 0.06).clamp(4., 16.);
+        let shown = if pictured { high * 0.58 } else { 0. };
         let mut step = match wide {
-            w if w >= 190. && !pictured => text::heading(),
+            _ if !pictured => self.largest(wide - pad * 2., high - pad * 2.),
             w if w >= 190. => text::title(),
             w if w >= 90. => text::small(),
             _ => text::caption(),
         };
         step.weight = text::title().weight;
-        let shown = if pictured { high * 0.58 } else { 0. };
-        let pad = (wide * 0.06).clamp(4., 16.);
         let lines = ((high - shown - pad * 2.) / f32::from(step.line)).floor();
         let one = Scale(1.);
         div()
@@ -112,9 +137,11 @@ impl Far {
             })
             .when(lines >= 1., |el| {
                 let lines = lines.min(8.) as usize;
-                let name = words(self.name, step, lines.min(3), look.ink.primary, one);
                 let more = text::body();
-                let left = high - shown - pad * 2. - f32::from(step.line) * 3.;
+                let half = (lines / 2).max(1);
+                let most = if self.says.is_empty() { lines } else { half };
+                let name = words(self.name, step, most, look.ink.primary, one);
+                let left = high - shown - pad * 2. - f32::from(step.line) * most as f32;
                 let left = (left / f32::from(more.line)).floor().max(0.) as usize;
                 let said = !pictured && !self.says.is_empty() && left > 1;
                 el.child(
@@ -199,7 +226,7 @@ impl RenderOnce for Lead {
         let (first, then) = (look.ink.primary, look.ink.secondary);
         let told = !(asked.is_empty() && title.is_empty() && why.is_empty());
         // Words that are the whole answer are its headline.
-        let alone = title.is_empty() && why.chars().count() <= 160;
+        let alone = title.is_empty() && why.chars().count() <= 320;
         let says = div()
             .flex_1()
             .min_w_0()
@@ -288,10 +315,11 @@ impl RenderOnce for Figures {
         let trace = self.trace;
         // One size for all of them, so none looks more important than it is.
         let short = self.items.iter().all(|f| f.value.chars().count() <= SHORT);
-        let step = if short {
-            text::heading()
-        } else {
-            text::title()
+        let step = match (short, self.items.len()) {
+            // One number is the answer.
+            (true, 1) => text::display(),
+            (true, _) => text::heading(),
+            _ => text::title(),
         };
         // Each takes the room it needs where all of them fit on one line.
         let each = self.items.iter().map(|f| {

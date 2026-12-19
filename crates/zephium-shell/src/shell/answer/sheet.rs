@@ -19,7 +19,7 @@ use super::parts::{cited, still};
 use super::*;
 
 /// One fact, words to read, and things against each other.
-const FACT: f32 = 460.;
+pub(super) const FACT: f32 = 460.;
 const READ: f32 = 640.;
 const WIDE: f32 = 880.;
 /// The room an answer may come to need.
@@ -94,7 +94,7 @@ fn fact(view: &AnswerView) -> bool {
 }
 
 /// How wide the sheet is for what it holds.
-fn wide(view: &AnswerView) -> f32 {
+pub(super) fn wide(view: &AnswerView) -> f32 {
     if fact(view) {
         return FACT;
     }
@@ -180,7 +180,7 @@ impl AnswerLayer {
     }
 
     /// Where the sheet stands, as a question or as an answer.
-    pub(super) fn paper(&self) -> Option<Rect> {
+    pub(in crate::shell) fn paper(&self) -> Option<Rect> {
         self.bounds().or_else(|| {
             let q = self.question.as_ref()?;
             let size = self.extent.get().unwrap_or(Point::new(READ, 320.));
@@ -675,6 +675,10 @@ impl AnswerLayer {
                 .children(drawn.act)
         });
         // What names its pages in its own cells says them no second time.
+        // The sheet's own foot names them where one part rests on pages.
+        let lead = first(doc).1.or(first(doc).0);
+        let cites = |b: &&Block| Some(b.id) != lead && !super::parts::cited(&b.part).is_empty();
+        let many = doc.blocks.iter().filter(cites).count() > 1;
         let says = matches!(
             block.part,
             Part::Text { .. } | Part::Excerpt { .. } | Part::Image { .. } | Part::Pair(_)
@@ -695,7 +699,7 @@ impl AnswerLayer {
                 }))
                 .children(head)
                 .child(drawn.body)
-                .when(says && !drawn.cites.is_empty(), |el| {
+                .when(says && many && !drawn.cites.is_empty(), |el| {
                     el.child(self.origins(doc, &drawn.cites, sight, cx))
                 })
                 .into_any_element(),

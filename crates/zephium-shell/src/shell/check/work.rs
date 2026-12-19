@@ -98,6 +98,11 @@ impl<H: Capture> Check<'_, H> {
                 s.cards()
                     .iter()
                     .filter(|c| s.store.subject(c.id).is_none())
+                    // A search of a run is words on the sheet, not a card.
+                    .filter(|c| {
+                        let of_run = s.run_cards().get(&c.id);
+                        !of_run.is_some_and(|c| matches!(c.kind, p::CardKind::Search(_)))
+                    })
                     .map(|c| c.bounds.rect()),
             );
             let sheet = Rect::new(

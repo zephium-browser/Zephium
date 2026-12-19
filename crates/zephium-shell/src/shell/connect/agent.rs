@@ -397,10 +397,7 @@ impl Shell {
             && let Some(card) = self.card(id)
         {
             let page = card.bounds.rect();
-            let asked = cards
-                .values()
-                .find(|c| c.kind == p::CardKind::AgentSession(key.run))
-                .map(|c| Rect::new(c.bounds.x as f32, c.bounds.y as f32, 360., 300.));
+            let asked = self.answer_layer.read(cx).paper();
             self.connected.agent.shown = Some(id);
             // What was asked stays in sight beside the page. Once there is
             // something to read, the view stays with it.

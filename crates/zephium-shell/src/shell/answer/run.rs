@@ -102,10 +102,28 @@ impl Shell {
         let search = self.search.read(cx);
         let mut taken = search.taken();
         taken.extend(search.bounds());
+        // The sheet says what a run searched for, and the pages the run opens
+        // come to lie beside it. Neither may push it away.
+        let runs = self.run_cards();
+        let of_run = |c: &crate::model::Card| match runs.get(&c.id) {
+            Some(card) => matches!(card.kind, zephium_host::product::CardKind::Search(_)),
+            None => self.is_run_card(c),
+        };
         taken.extend(
             self.cards()
                 .iter()
-                .filter(|c| c.id != card && self.store.subject(c.id).is_none())
+                .filter(|c| c.id != card && self.store.subject(c.id).is_none() && !of_run(c))
+                .map(|c| c.bounds.rect()),
+        );
+        let free = clear_place(at, taken.clone());
+        if free == at {
+            return at;
+        }
+        // Something of the person's is in the way, so the pages count too.
+        let pages = self.cards().iter().filter(|c| self.is_run_card(c));
+        taken.extend(
+            pages
+                .filter(|c| matches!(c.kind, crate::model::CardKind::Page(_)))
                 .map(|c| c.bounds.rect()),
         );
         clear_place(at, taken)
@@ -221,6 +239,8 @@ impl Shell {
     /// it as its width allows. A small one stands a little over the middle.
     pub fn face_answer(&mut self, cx: &mut Context<Self>) {
         const ABOVE: f32 = 0.4;
+        // A longer one still grows, so it begins near the top at once.
+        const MOST: f32 = 72.;
         let Some(answer) = self.answer_bounds(cx) else {
             return;
         };
@@ -230,7 +250,10 @@ impl Shell {
         let room = area.free.size.scaled(1. / zoom);
         let free = Point::new(
             (room.x - answer.size.x).max(0.) / 2.,
-            (room.y - answer.size.y).max(0.) * ABOVE,
+            match (room.y - answer.size.y).max(0.) * ABOVE {
+                above if answer.size.x <= sheet::FACT => above,
+                above => above.min(MOST),
+            },
         );
         let off = (area.view.center() - area.free.origin).scaled(1. / zoom);
         let to = Camera::new(answer.origin - free + off, zoom);

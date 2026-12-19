@@ -159,8 +159,14 @@ impl Listings {
                             .flex_col()
                             .gap(s.of(space::s8()))
                             .child(div().flex_none().h(s.at(wide * 0.64)).child(shown))
-                            .children(item.price(look, s))
-                            .child(item.says(2, look, s))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap(s.of(space::s12()))
+                                    .child(item.says(2, look, s).flex_1())
+                                    .children(item.price(look, s)),
+                            )
                             .child(item.from(lit, look, s));
                         let corner = s.of(radius::groove());
                         self.trace
