@@ -117,6 +117,19 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
+    /// Says what the run did, for a check that did not go as it should.
+    async fn history(&mut self) -> Result<()> {
+        let run = self.update(|s, _, _| Some((s.runs()?, s.connected.agent.key?)))?;
+        if let Some((runs, key)) = run
+            && let Ok(log) = runs.history(key).await
+        {
+            for step in log {
+                println!("HISTORY {}", step.words());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn agent(&mut self, port: u16) -> Result<()> {
         self.fresh().await?;
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
@@ -139,14 +152,22 @@ impl<H: Capture> Check<'_, H> {
         // The sheet names the site, never its address.
         let site = media::site_name(&self.url).context("check site")?;
         for (calls, choice) in [(2, FlowIntent::DoItMyself), (5, FlowIntent::AllowOnce)] {
-            ensure!(
-                self.wait("host permission", |s| script.calls() == calls
-                    && s.flow.stop.as_ref().is_some_and(|q| q.site.as_ref() == site
-                        && q.target.is_none()
-                        && q.kind == flow::Consequence::Irreversible
-                        && q.step.contains("Compare body")))
-                    .await?
-            );
+            let asks = self
+                .wait("host permission", |s| {
+                    script.calls() == calls
+                        && s.flow.stop.as_ref().is_some_and(|q| {
+                            q.site.as_ref() == site
+                                && q.target.is_none()
+                                && q.kind == flow::Consequence::Irreversible
+                                && q.step.contains("Compare body")
+                        })
+                })
+                .await?;
+            if !asks {
+                println!("SEEN {} of {calls} turns", script.calls());
+                self.history().await?;
+                anyhow::bail!("no permission asked");
+            }
             if calls == 2 {
                 self.picture("12-permission", None).await?;
                 // The run goes on while the person looks somewhere else.
@@ -363,14 +384,7 @@ impl<H: Capture> Check<'_, H> {
             }
             if ended || started.elapsed() > Duration::from_secs(280) {
                 self.picture(&name(5, "interrupted"), None).await?;
-                let history = self.update(|s, _, _| Some((s.runs()?, s.connected.agent.key?)))?;
-                if let Some((runs, key)) = history
-                    && let Ok(log) = runs.history(key).await
-                {
-                    for step in log {
-                        println!("HISTORY {}", step.words());
-                    }
-                }
+                self.history().await?;
                 anyhow::bail!("run ended");
             }
             self.pause(80).await;

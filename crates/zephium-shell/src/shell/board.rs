@@ -254,7 +254,7 @@ impl Cards for Painter {
         let state = board.runs.get(&id).map(|(state, _)| run_state(*state));
         let least = match state {
             Some(RunState::Working(_) | RunState::Waiting) => FOLLOWED,
-            _ if board.needed == Some(id) => FOLLOWED,
+            _ if board.needed == Some(id) || board.in_use == Some(id) => FOLLOWED,
             _ => READABLE,
         };
         (slot.size.x / board.doc_width >= least).then_some(slot)
@@ -475,7 +475,12 @@ impl Cards for Painter {
             }
             let mut layers = vec![element];
             shown.insert(id);
-            let presented = pages.presented(id);
+            // Nothing is seen of a page on the canvas before it has loaded,
+            // or it would flash white. What was seen once stays.
+            let blank = entered.is_none()
+                && board.loading.contains(&id)
+                && !board.reveals.contains_key(&id);
+            let presented = pages.presented(id) && !blank;
             // A page that comes beside another moves by itself, and a picture
             // fading over it would not keep up.
             let comes = second && board.first_laid.is_some();
@@ -518,7 +523,6 @@ impl Cards for Painter {
                             .w(slot.size.width)
                             .h(slot.size.height)
                             .overflow_hidden()
-                            .bg(tone)
                             .map(|el| match picture {
                                 Some(picture) => el.child(
                                     img(picture).w_full().h_full().object_fit(ObjectFit::Cover),
@@ -526,7 +530,9 @@ impl Cards for Painter {
                                 None => {
                                     let icon = board.icon(id, face.site.as_deref());
                                     let near = p.scale;
-                                    el.child(
+                                    // Only without a picture: under one, the
+                                    // ground would darken the page as both fade.
+                                    el.bg(tone).child(
                                         canvas(
                                             |_, _, _| (),
                                             move |at, _, window, cx| {

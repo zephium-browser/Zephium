@@ -36,7 +36,7 @@ impl AnswerLayer {
                 .zip(longs)
                 .enumerate()
                 .map(|(i, ((name, source, value), long))| look::Bar {
-                    name: name.clone(),
+                    name: capital(name).into(),
                     value: quantity(*value, unit).into(),
                     long,
                     source: Some(*source),

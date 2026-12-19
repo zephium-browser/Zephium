@@ -306,8 +306,8 @@ fn flow_shot(shot: Shot) -> bool {
     )
 }
 
-const ISLANDS: [&str; 9] = [
-    "rest", "works", "opened", "asks", "page", "done", "failed", "hears", "says",
+const ISLANDS: [&str; 10] = [
+    "rest", "works", "opened", "asks", "page", "done", "failed", "hears", "says", "hover",
 ];
 
 thread_local! {
@@ -1371,6 +1371,17 @@ fn render(
                     _ => {}
                 }
             })?;
+            if ISLANDS[kind as usize] == "hover" {
+                // On the second page of the first row.
+                let over = gpui::MouseMoveEvent {
+                    position: gpui::point(px(841.), px(200.)),
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                };
+                cx.update_window(any, |_, window, cx| {
+                    window.dispatch_event(gpui::PlatformInput::MouseMove(over), cx);
+                })?;
+            }
             for _ in 0..10 {
                 wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;

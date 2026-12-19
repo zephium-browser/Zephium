@@ -147,9 +147,8 @@ impl Walk<'_> {
         let start = Instant::now();
         loop {
             let at = self.at(0).update(|s, _, cx| {
-                (s.cleared == zephium_ui::tokens::size::field_bar()
-                    && !s.canvas.read(cx).travelling())
-                .then(|| view(s, cx))
+                (s.cleared == s.island.settled() && !s.canvas.read(cx).travelling())
+                    .then(|| view(s, cx))
             })?;
             if let Some(at) = at {
                 println!("SEEN view before field {:?} after {at:?}", stood[0].camera);

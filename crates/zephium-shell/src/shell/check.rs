@@ -936,6 +936,14 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
+    // Only the written run, for work on what a run shows.
+    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "agent") {
+        if check.agent(port).await.is_err() {
+            record("agent interrupted", false);
+        }
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if check.needs_you().await.is_err() {
         record("needs you interrupted", false);
     }

@@ -5,7 +5,7 @@ use gpui::{Context, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_ui::tokens::{motion, size, space};
 
-use super::board::FOLLOWED;
+use super::board::{FOLLOWED, READABLE};
 use super::{camera, canvas_id, join, Place, Shell};
 use crate::model::{self as m, CanvasBounds as _, CardId};
 
@@ -73,7 +73,8 @@ impl Shell {
     }
 
     /// Lets the page on this card have the pointer and the keyboard where it
-    /// lies, or gives both back to the canvas.
+    /// lies, or gives both back to the canvas. One too small to be read is
+    /// brought nearer.
     pub(super) fn use_here(
         &mut self,
         card: Option<CardId>,
@@ -82,7 +83,15 @@ impl Shell {
     ) {
         self.board.borrow_mut().in_use = card;
         match card {
-            Some(id) => self.pages.borrow_mut().focus(id, window, cx),
+            Some(id) => {
+                self.pages.borrow_mut().focus(id, window, cx);
+                let at = self.card(id).map(|card| card.bounds.rect());
+                let zoom = self.canvas.read(cx).camera().zoom();
+                let page = self.board.borrow().doc_width;
+                if let Some(at) = at.filter(|at| at.size.x * zoom < READABLE * page) {
+                    self.look_near(at, READABLE, cx);
+                }
+            }
             None => self.focus_canvas(window, cx),
         }
         self.canvas.update(cx, |_, cx| cx.notify());

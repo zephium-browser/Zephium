@@ -139,7 +139,10 @@ impl Far {
                 let lines = lines.min(8.) as usize;
                 let more = text::body();
                 let half = (lines / 2).max(1);
-                let most = if self.says.is_empty() { lines } else { half };
+                let most = match pictured || self.says.is_empty() {
+                    true => lines,
+                    false => half,
+                };
                 let name = words(self.name, step, most, look.ink.primary, one);
                 let left = high - shown - pad * 2. - f32::from(step.line) * most as f32;
                 let left = (left / f32::from(more.line)).floor().max(0.) as usize;

@@ -18,7 +18,7 @@ use zephium_ui::parts::{
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Look, Step};
 
-use super::{bounds, Board, Face, Kind, READABLE};
+use super::{bounds, Board, Face, Kind};
 use crate::shell::{head, paint, CardId, Shell};
 
 /// The smallest a name is drawn, however far the view draws back.
@@ -479,10 +479,8 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
     let look = cx.look();
     let loads = face.kind == Kind::Page && board.loading.contains(&id);
     let run = board.runs.get(&id);
-    let near = plan.pane.size.width / px(board.doc_width) >= READABLE;
     let used = board.in_use == Some(id);
     let tools = face.kind == Kind::Page
-        && near
         && plan.head >= size::badge()
         && (used || frame.over && run.is_none());
     if !loads && run.is_none() && !tools {
@@ -500,7 +498,7 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
         .items_center()
         .children(loads.then(|| RunMark::new(RunState::Working(Turning::Going)).size(plan.mark())))
         .child(div().flex_1())
-        .children(tools.then(|| tools_for(id, used, board, &look)))
+        .children(tools.then(|| tools_for(id, used, plan.head, board, &look)))
         .children(run.map(|(state, words)| {
             let state = run_state(*state);
             div()
@@ -527,7 +525,7 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
 }
 
 /// Using the page where it lies, or opening it whole.
-fn tools_for(id: CardId, used: bool, board: &Board, look: &Look) -> impl IntoElement {
+fn tools_for(id: CardId, used: bool, high: Pixels, board: &Board, look: &Look) -> impl IntoElement {
     let on = |act: fn(&mut Shell, CardId, &mut Window, &mut Context<Shell>)| {
         let shell = board.shell.clone();
         move |window: &mut Window, cx: &mut App| {
@@ -538,6 +536,8 @@ fn tools_for(id: CardId, used: bool, board: &Board, look: &Look) -> impl IntoEle
         .flex()
         .flex_none()
         .items_center()
+        // Inside the card's own edge.
+        .h(high - line::edge() * 4.)
         .pl(space::s8())
         // The card's name goes on under it.
         .bg(look.tone.raised)
