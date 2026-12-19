@@ -108,6 +108,10 @@ impl RenderOnce for KeyHint {
         let mut caps: Vec<String> = Vec::new();
         let mut word = false;
         for c in self.0.chars() {
+            if c.is_whitespace() {
+                word = false;
+                continue;
+            }
             let letter = c.is_ascii_alphanumeric();
             match caps.last_mut() {
                 Some(cap) if letter && word => cap.push(c),

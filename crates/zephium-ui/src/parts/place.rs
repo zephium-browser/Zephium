@@ -60,6 +60,8 @@ impl RenderOnce for PlaceHead {
             .flex()
             .flex_none()
             .items_end()
+            // Every place's name stands at the same height, whatever is beside it.
+            .min_h(size::control_m() + space::s2())
             .gap(space::s12())
             .px(space::s12())
             .child(
@@ -107,6 +109,11 @@ impl Compose {
             sign: Sign::Add,
             end: Vec::new(),
         }
+    }
+    /// What the line does, when it adds nothing.
+    pub fn sign(mut self, sign: Sign) -> Self {
+        self.sign = sign;
+        self
     }
     pub fn end(mut self, end: impl IntoElement) -> Self {
         self.end.push(end.into_any_element());
@@ -164,7 +171,8 @@ impl RenderOnce for Compose {
     }
 }
 
-/// The head of a group of rows: what they have in common and how many.
+/// The head of a group of rows: what they have in common, and how many when
+/// that is worth knowing.
 #[derive(IntoElement)]
 pub struct GroupHead {
     id: ElementId,
@@ -209,7 +217,10 @@ impl RenderOnce for GroupHead {
         } else {
             look.ink.secondary
         };
-        let spoken = SharedString::from(format!("{}, {}", self.name, self.count));
+        let spoken = match self.count {
+            0 => self.name.clone(),
+            count => format!("{}, {count}", self.name).into(),
+        };
         let line = div()
             .id(self.id)
             .flex()
@@ -223,13 +234,15 @@ impl RenderOnce for GroupHead {
             .text_color(ink)
             .when(self.tone != Tone::Plain, |el| el.child(Dot(self.tone)))
             .child(self.name)
-            .child(
-                div()
-                    .step(text::caption())
-                    .figures()
-                    .text_color(look.ink.tertiary)
-                    .child(self.count.to_string()),
-            )
+            .when(self.count > 0, |el| {
+                el.child(
+                    div()
+                        .step(text::caption())
+                        .figures()
+                        .text_color(look.ink.tertiary)
+                        .child(self.count.to_string()),
+                )
+            })
             .when_some(self.open, |el, open| {
                 el.child(
                     Glyph::new(if open { Sign::Down } else { Sign::Next })
@@ -385,6 +398,7 @@ impl RenderOnce for PlaceRow {
             look.fill.quiet.opacity(0.6)
         };
         let shown = here && !self.actions.is_empty() && self.editor.is_none();
+        let editing = self.editor.is_some();
         let name = match self.editor {
             Some(editor) => div().flex_1().min_w_0().child(editor),
             None => div()
@@ -432,6 +446,12 @@ impl RenderOnce for PlaceRow {
             .px(space::s12())
             .rounded(radius::groove())
             .bg(warm.tone(rest, over, look.fill.quiet_pressed))
+            .when(editing, |el| {
+                el.bg(look.tone.raised).child(edge_layer(
+                    radius::groove(),
+                    Edge::closed(look.focus.opacity(0.7), line::edge()),
+                ))
+            })
             .step(text::body())
             .children(self.lead.map(|lead| {
                 apart(div())

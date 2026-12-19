@@ -72,7 +72,12 @@ impl RenderOnce for SettingRow {
             .flex_none()
             .gap(space::s12())
             .px(space::s12())
-            .py(space::s8() + space::s2())
+            // A bare name needs less room than one with a sentence under it.
+            .py(if about.is_some() {
+                space::s8() + space::s2()
+            } else {
+                space::s2()
+            })
             .child(
                 div()
                     .flex()
