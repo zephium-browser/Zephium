@@ -4522,6 +4522,13 @@ fn execute_tab_menu_action(
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
         "bookmark" => dispatch_operation(app, &shell, tab_action(TabAction::Bookmark)),
+        // Every eligible tab of the space, not only the armed one; the shell
+        // names the folder and adds its pages.
+        "bookmarkAll" => dispatch_operation(
+            app,
+            &shell,
+            Command::Run("bookmark.addAll".to_owned()),
+        ),
         "closeOthers" => dispatch_operation(app, &shell, tab_action(TabAction::CloseOthers)),
         "closeBelow" => dispatch_operation(app, &shell, tab_action(TabAction::CloseBelow)),
         "keep" => dispatch_operation(app, &shell, keep(true)),
@@ -6731,7 +6738,7 @@ const BOOKMARK_MENU_ACTION_IDS: [&str; 6] = [
     "bookmarkmenu.removeFolder",
 ];
 
-const TAB_MENU_ACTION_IDS: [&str; 14] = [
+const TAB_MENU_ACTION_IDS: [&str; 15] = [
     "tabmenu.reload",
     "tabmenu.duplicate",
     "tabmenu.copyLink",
@@ -6746,6 +6753,7 @@ const TAB_MENU_ACTION_IDS: [&str; 14] = [
     "tabmenu.unmute",
     "tabmenu.stopCapture",
     "tabmenu.clearSiteData",
+    "tabmenu.bookmarkAll",
 ];
 const TAB_MENU_CLEAR_SITE_DATA: usize = 13;
 
@@ -6945,6 +6953,7 @@ fn build_tab_menu(
     let duplicate = item(1, "Duplicate Tab", context.page)?;
     let copy_link = item(2, "Copy Link", context.page)?;
     let bookmark = item(3, "Bookmark Tab", context.page)?;
+    let bookmark_all = item(14, "Bookmark All Tabs", context.page)?;
     let clear_site_data = item(
         TAB_MENU_CLEAR_SITE_DATA,
         "Clear Data for This Site…",
@@ -6986,6 +6995,7 @@ fn build_tab_menu(
         &duplicate,
         &copy_link,
         &bookmark,
+        &bookmark_all,
         &clear_site_data,
         &first,
         &keep,
@@ -9716,7 +9726,8 @@ mod tests {
                 "tabmenu.mute",
                 "tabmenu.unmute",
                 "tabmenu.stopCapture",
-                "tabmenu.clearSiteData"
+                "tabmenu.clearSiteData",
+                "tabmenu.bookmarkAll"
             ]
         );
         assert_eq!(
