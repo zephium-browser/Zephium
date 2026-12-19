@@ -14,6 +14,7 @@ const defaults = {
   "sidebar.mode": "default",
   "ui.accent": "graphite",
   "ui.material": "auto",
+  "ui.windows-title-bar": "false",
   "ui.reduce-motion": "false",
   "ui.newtab-greeting": "false",
   "ui.newtab-name": "false",

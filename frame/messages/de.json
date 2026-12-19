@@ -167,6 +167,8 @@
   "settings_material_mica_alt": "Mica Alt",
   "settings_material_none": "Keine",
   "settings_motion": "Bewegung",
+  "settings_windows_title_bar": "Windows-Titelleiste immer anzeigen",
+  "settings_windows_title_bar_desc": "Die Schaltflächen bleiben auch bei ausgeblendeter Seitenleiste sichtbar. Starte Zephium neu, um die Änderung zu übernehmen.",
   "settings_reduce_motion": "Bewegung reduzieren",
   "settings_reduce_motion_desc": "Halte Übergänge dezent. Deine Systemeinstellung hat immer Vorrang.",
   "settings_newtab_content": "Inhalt",
