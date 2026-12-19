@@ -18,9 +18,23 @@ type Pair = (Arc<RenderImage>, Arc<RenderImage>);
 #[derive(Default)]
 pub struct Icons {
     tuned: RefCell<Cache<(usize, bool), Pair, { 4 << 20 }>>,
+    /// The marks that come with the app, by site.
+    marks: RefCell<std::collections::HashMap<String, Option<Arc<RenderImage>>>>,
 }
 
 impl Icons {
+    /// The mark that comes with the app for a site, if it has one.
+    pub fn bundled(&self, site: &str) -> Option<Arc<RenderImage>> {
+        let mut marks = self.marks.borrow_mut();
+        if marks.len() > 512 {
+            marks.clear();
+        }
+        marks
+            .entry(site.to_owned())
+            .or_insert_with(|| crate::media::bundled_mark(site).map(Arc::new))
+            .clone()
+    }
+
     /// The icon as it should be drawn on this appearance's tiles.
     pub fn tune(&self, icon: Arc<RenderImage>, dark: bool) -> Arc<RenderImage> {
         let key = (Arc::as_ptr(&icon) as usize, dark);
@@ -93,7 +107,8 @@ pub fn adapt(icon: &RenderImage, dark: bool) -> Option<RenderImage> {
     if !lost {
         return None;
     }
-    let out = if r.colour < 0.32 {
+    // A tile keeps its own colours; only a bare mark changes its tone.
+    let out = if r.colour < 0.32 && r.cover < 0.92 {
         flip(&img)
     } else {
         rim(

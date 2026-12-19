@@ -125,8 +125,7 @@ impl ResultsSource for Search {
 
 type Index = ((Scope, i64, u64, u64), Arc<Field>, SearchEngine, bool);
 
-/// A subject is a durable card. Its live results use the search layout,
-/// translated by the card's centre. Drop a running future to cancel its read.
+/// A subject is a durable card. Drop a running future to cancel its read.
 #[derive(Clone)]
 pub struct Search {
     store: Arc<SqliteStore>,
@@ -398,6 +397,8 @@ pub struct WorkspaceSearch {
     revision: i64,
 }
 
+/// What a search has found so far, and the card that stands for it. Where it
+/// is drawn is for whoever draws it.
 pub struct SearchView<'a> {
     pub card: product::CardId,
     pub subject: &'a Subject,
@@ -425,4 +426,16 @@ impl WorkspaceSearch {
             .run(self.scope, self.revision, request, publish)
             .await
     }
+}
+
+/// Reads public pages and pictures with no profile behind it, for a map that
+/// is shown without its window.
+pub async fn public_pictures() -> zephium_search::Pictures {
+    use zephium_public_fetch::{PublicReader, RouteSource};
+    let routes = RouteSource::new(&tokio::runtime::Handle::current());
+    routes.set_app_proxy(None);
+    let mut ready = routes.changed();
+    // Without a route yet, the first reads say so themselves.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ready.changed()).await;
+    zephium_search::Pictures::new(&PublicReader::new(Default::default(), routes))
 }

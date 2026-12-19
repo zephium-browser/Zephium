@@ -1,0 +1,129 @@
+//! Pictures on the map, which are never a grey box: until one is there its
+//! place is a calm tone, and one that never comes leaves no place behind.
+
+use std::sync::Arc;
+
+use gpui::{
+    canvas, div, img, point, px, size, App, Bounds, Hsla, IntoElement, ObjectFit, ParentElement,
+    Pixels, RenderImage, RenderOnce, Styled, StyledImage as _, Window,
+};
+
+use super::Scale;
+use crate::material::edge_layer;
+use crate::parts::card::pane_edge;
+use crate::tokens::ActiveLook;
+
+/// A picture on its way.
+#[derive(Clone, Default)]
+pub enum Still {
+    /// There is none, so nothing keeps a place for it.
+    #[default]
+    None,
+    Coming,
+    Ready {
+        image: Arc<RenderImage>,
+        /// The tone around a thing photographed alone. It is shown whole on it.
+        ground: Option<Hsla>,
+        /// How far it has come in, from 0 to 1.
+        seen: f32,
+    },
+}
+
+impl Still {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+/// What a mark that has no ground of its own is seen on.
+pub fn ground_for(dark_mark: bool) -> Hsla {
+    if dark_mark {
+        gpui::white().blend(gpui::black().opacity(0.03))
+    } else {
+        gpui::black().blend(gpui::white().opacity(0.1))
+    }
+}
+
+/// How much of what a tall picture loses is lost above: faces are up there.
+const ABOVE: f32 = 0.15;
+
+/// Fills its place with the picture. What does not fit is cut evenly at the
+/// sides, but mostly below.
+fn cover(image: Arc<RenderImage>, corner: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |place, _, window, _| {
+            let real = image.size(0);
+            let (w, h) = (real.width.0 as f32, real.height.0 as f32);
+            if w < 1. || h < 1. {
+                return;
+            }
+            let by = (f32::from(place.size.width) / w).max(f32::from(place.size.height) / h);
+            let whole = size(px(w * by), px(h * by));
+            let over = place.size - whole;
+            let above = if h >= w { ABOVE } else { 0.5 };
+            let from = point(over.width * 0.5, over.height * above);
+            let bounds = Bounds::new(place.origin + from, whole);
+            // A picture the window cannot hold now is tried again when drawn.
+            let _ = window.paint_image(place, bounds, corner.into(), image, 0, false);
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// A picture in a place of its own size.
+#[derive(IntoElement)]
+pub struct Pane {
+    pub still: Still,
+    pub corner: Pixels,
+    pub scale: Scale,
+}
+
+impl RenderOnce for Pane {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let corner = self.scale.of(self.corner);
+        let place = div()
+            .relative()
+            .size_full()
+            .flex_none()
+            .rounded(corner)
+            .overflow_hidden();
+        match self.still {
+            Still::None => place,
+            Still::Coming => place.bg(look.ink.primary.opacity(0.035)),
+            Still::Ready {
+                image,
+                ground,
+                seen,
+            } => {
+                let shown = match ground {
+                    Some(_) => img(image)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(corner)
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    None => cover(image, corner).into_any_element(),
+                };
+                place
+                    .bg(look.ink.primary.opacity(0.035))
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .rounded(corner)
+                            .opacity(seen)
+                            .bg(ground.unwrap_or(gpui::transparent_black()))
+                            .child(shown),
+                    )
+                    .child(edge_layer(corner, pane_edge(&look)))
+            }
+        }
+    }
+}

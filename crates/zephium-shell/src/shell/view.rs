@@ -47,6 +47,11 @@ impl Render for Shell {
             }
             window.request_animation_frame();
         }
+        let one_column = self.map_narrow();
+        if self.search.read(cx).is_narrow() != one_column {
+            let search = self.search.clone();
+            cx.defer(move |cx| search.update(cx, |l, cx| l.set_narrow(one_column, cx)));
+        }
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
         if let Some(material) = &mut self.material {
@@ -143,7 +148,10 @@ impl Render for Shell {
                 .overflow_hidden()
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
-        let offers = (empty > 0.01 && self.place == Place::Canvas).then(|| {
+        let offers = (empty > 0.01
+            && self.place == Place::Canvas
+            && !self.search.read(cx).is_shown())
+        .then(|| {
             // It steps back while the field is open over it.
             let strong = empty * (1. - 0.75 * self.field_part());
             self.render_offers(well, strong, cx)

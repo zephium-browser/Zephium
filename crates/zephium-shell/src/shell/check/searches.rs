@@ -1,0 +1,102 @@
+//! Real searches, one after another, as a person sees them: looking, what
+//! arrives, a look, a page opened and left, and the fold of the last search.
+use super::*;
+use crate::shell::field::Pick;
+
+impl<H: Capture> Check<'_, H> {
+    /// One picture of this moment, in the colours the window has.
+    async fn moment(&mut self, name: &str) -> Result<()> {
+        let now = self.update(|_, _, cx| cx.look().appearance)?;
+        self.capture(name, now, None, None).await
+    }
+
+    async fn until(&mut self, seconds: u64, done: impl Fn(&Shell, &gpui::App) -> bool) -> bool {
+        let start = Instant::now();
+        loop {
+            match self.update(|s, _, cx| done(s, cx)) {
+                Ok(false) if start.elapsed() < Duration::from_secs(seconds) => self.pause(40).await,
+                Ok(done) => return done,
+                Err(_) => return false,
+            }
+        }
+    }
+
+    pub(super) async fn searches(&mut self, asked: &str) -> Result<()> {
+        self.fresh().await?;
+        for (i, words) in asked.split('|').enumerate() {
+            let n = i + 1;
+            let name = |what: &str| format!("real-{n}-{what}");
+            let reader = zephium_host::cards::public_pictures().await;
+            self.host()?.borrow_mut().hold_active();
+            self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
+            let start = Instant::now();
+            // A temporary profile reads nothing for the map by itself.
+            self.update(|s, _, cx| s.search.update(cx, |l, _| l.set_reader(Some(reader))))?;
+            self.moment(&name("a-looking")).await?;
+            let found = self
+                .until(30, |s, cx| s.search.read(cx).subject().is_some())
+                .await;
+            record(&format!("search {n} found"), found);
+            println!("STEP {n} found {}", start.elapsed().as_millis());
+            self.moment(&name("b-first")).await?;
+            self.pause(900).await;
+            self.moment(&name("c-arriving")).await?;
+            let done = self
+                .until(40, |s, cx| {
+                    let layer = s.search.read(cx);
+                    s.map_ended() && !layer.reading()
+                })
+                .await;
+            record(&format!("search {n} complete"), done);
+            println!("STEP {n} complete {}", start.elapsed().as_millis());
+            self.picture(&name("d-map"), None).await?;
+
+            let map = self.update(|s, _, cx| s.search.read(cx).focus())?;
+            self.cx.update(|w, cx| map.focus(w, cx))?;
+            for key in ["right", "right", "down", "space"] {
+                self.key(key)?;
+                self.pause(160).await;
+            }
+            self.picture(&name("e-look"), None).await?;
+            self.key("escape")?;
+            let closed = self.until(2, |s, cx| !s.search.read(cx).peeking()).await;
+            record(&format!("search {n} look closed"), closed);
+            self.key("escape")?;
+            self.cx.update(|w, cx| map.focus(w, cx))?;
+            // The subject itself, which is a well-known site.
+            self.key("enter")?;
+            let opened = self
+                .until(
+                    15,
+                    |s, _| matches!(s.place, Place::Open(id) if s.pages.borrow().presented(id)),
+                )
+                .await;
+            record(&format!("search {n} page opened"), opened);
+            if opened {
+                self.pause(1500).await;
+                self.picture(&name("f-page"), None).await?;
+                self.back().await?;
+            }
+            self.pause(700).await;
+            self.picture(&name("g-back"), None).await?;
+        }
+        // The first one again, as its row in the sidebar opens it.
+        let reader = zephium_host::cards::public_pictures().await;
+        let first = self.update(|s, _, cx| {
+            let first = s.cards().iter().find(|c| s.subject(c.id).is_some())?.id;
+            s.go_to(first, cx);
+            Some(first)
+        })?;
+        self.update(|s, _, cx| s.search.update(cx, |l, _| l.set_reader(Some(reader))))?;
+        let again = self
+            .until(15, |s, cx| {
+                let layer = s.search.read(cx);
+                layer.card() == first && !layer.reading()
+            })
+            .await;
+        record("search reopened", again);
+        self.pause(2500).await;
+        self.picture("real-again", None).await?;
+        Ok(())
+    }
+}

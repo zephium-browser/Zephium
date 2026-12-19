@@ -572,7 +572,6 @@ impl Shell {
     pub(super) fn result_saved(
         &mut self,
         search: CardId,
-        found: u64,
         keep: bool,
         done: Option<Done>,
         window: &mut Window,
@@ -582,7 +581,6 @@ impl Shell {
         if let Some(id) = card
             && self.current_search(search)
         {
-            self.pulled.insert(found, id);
             self.link_search(cx);
             if !keep {
                 self.open_result_page(id, window, cx)

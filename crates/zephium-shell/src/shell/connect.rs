@@ -8,9 +8,8 @@ use zephium_host::cards::outside;
 use zephium_host::product as p;
 
 mod agent;
-mod maps;
+pub(super) mod maps;
 mod place;
-pub(super) mod projection;
 mod workflows;
 
 #[derive(Default)]
@@ -80,7 +79,6 @@ impl Shell {
         self.board.borrow_mut().runs.clear();
         self.show_answer(None, cx);
         self.set_run(None, window, cx);
-        self.pulled.clear();
         self.search.update(cx, |l, cx| l.clear(cx));
         self.show_panel(None, cx);
         self.connected.permission_reply = None;
