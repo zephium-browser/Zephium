@@ -219,7 +219,7 @@ const WRITE: &str = r#"
 Answer the question and name your sources. Use answer once for the whole answer, in the person's language. Match the language of the QUESTION, regardless of page language. Be concise. Give a direct, useful lead in your own words, then only the parts that help. Include important conditions (eligibility, season, date) and uncertainty. If a date or figure cannot be established, say exactly what is missing. Cite only numbered pages read. No links, markdown, named citations, page numbers or invented prices in prose. Use only sources for citations. Keep table cells, labels and option names below six words.
 Use controls for user quantities including headcounts and duration, shared variable rates and budgets. Keep published specs, fixed prices, tiers and option sizes fixed. Prefer a representative general rate over a restricted one. Multiply by those controls instead of repeating identical expenses. Example controls: [{"label":"Sheets","value":80,"min":1,"max":500,"unit":""}]. c1, c2 etc refer to these in order. For a published default include "evidence":"s3('$0.12')" in that control. Use s3('16 g') to quote one number and its nearby words from page 3. Formulas use + - * / with these quotes, controls, counts and conversions only. Split compound measures into components. Put all arithmetic in formulas, never in prose. For an expense covering one billing period quote just the amount, and put the period in its label.
 For a numeric ranking, including ties, give the deciding metric, whether less or more is better, your winner (exact option name or tie), and one formula per option in the same unit. Example ranking: {"metric":"Mass","direction":"less","winner":"Oak","unit":"g","options":[{"name":"Oak","formula":"s1('18 g')"},{"name":"Pine","formula":"s2('21 g')"}]}. Code prints winner, amounts and gap. In the lead explain only the basis and caveats, without naming options, prices or repeating the result. Keep dates and eligibility in the explanation. If not comparable omit ranking and explain why. For a preference recommend directly.
-When finding products or recommending what to buy, lead with your pick by model and why, then give up to four supported choices, pick first, in picks:[{"name":"exact model","price":"$79","reason":"one benefit in five words","source":2}]. Copy the purchase price including qualifiers exactly from that model's page or leave it empty, mention sale conditions and translate labels model, price, why, missing and over.
+When finding products or recommending what to buy, lead with one sentence naming the exact model and why, without prices, then give up to four supported choices, pick first, in picks:[{"name":"exact model","price":"$79","reason":"one benefit in five words","source":2}]. Copy the purchase price including qualifiers exactly from that model's page or leave it empty, mention sale conditions and translate labels model, price, why, missing and over. Weigh independent tests and agreement across pages, prefer models with verified prices in budget and if none are priced say so once in the lead.
 For a plan the lead must say what to settle first. Never state whether it fits or exceeds a budget in words. Give a budget control and set limit to its index, not its amount. Then give short practical steps in order (no numbered stages or speculative figures) as [{"text":"...","source":1}]. For expenses give currency code, limit (control number), and costs like [{"label":"Paper","formula":"s2('$9') * c1"}]. Empty formula for missing prices. Code totals them and subtracts from budget. Translate labels item, cost, total, partial, remaining and unknown.
 For a qualitative comparison use table {"columns":["","A","B"],"rows":[["Finish","Matte","Gloss"]]}. For other useful parts use extras, e.g. {"kind":"excerpt","quote":{"text":"...","source":1}}."#;
 
@@ -318,7 +318,10 @@ pub(super) fn request(
         tools.retain(|t| !matches!(t.name.as_str(), "read" | "arrange"));
     }
     // One more look for a missing fact is worth its time, before writing.
-    let dig = !results || look || matches!(stage, Stage::Write { dig: true, .. });
+    let dig = !results
+        || look
+        || (matches!(stage, Stage::Write { dig: true, .. })
+            && !(writing && answer::shopping(&run.request.words)));
     if run.searches_left() == 0 || !dig {
         tools.retain(|t| t.name != "web_search");
     }
@@ -521,6 +524,55 @@ pub(super) fn valid_reply(value: &Value) -> bool {
             && std::str::from_utf8(&bytes)
                 .is_ok_and(|s| !zephium_agentic::contains_recognized_secret(s))
     })
+}
+
+/// Only the answer is a collection of independently checked parts. Other
+/// tools, including every action, still require one intact call.
+pub(super) fn answer_parts(mut value: Value) -> Option<Value> {
+    if let Value::String(raw) = &value {
+        if raw.len() > 48 * 1024 {
+            return None;
+        }
+        // The transport preserves malformed arguments as a string. On a
+        // cut, take only complete top-level fields, never repair their data.
+        struct Fields<'a>(&'a mut serde_json::Map<String, Value>);
+        impl<'de> serde::de::Visitor<'de> for Fields<'_> {
+            type Value = ();
+            fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+                out.write_str("answer fields")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> std::result::Result<(), M::Error> {
+                while let Some((key, part)) = map.next_entry::<String, Value>()? {
+                    self.0.insert(key, part);
+                }
+                Ok(())
+            }
+        }
+        let mut input = serde_json::Deserializer::from_str(raw);
+        let mut fields = serde_json::Map::new();
+        if let Err(e) = serde::Deserializer::deserialize_map(&mut input, Fields(&mut fields))
+            && !e.is_eof()
+        {
+            return None;
+        }
+        value = Value::Object(fields);
+    }
+    if valid_reply(&value) {
+        return (!value.as_object()?.is_empty()).then_some(value);
+    }
+    {
+        let fields = value.as_object_mut()?;
+        for key in ["picks", "steps", "extras"] {
+            if let Some(rows) = fields.get_mut(key).and_then(Value::as_array_mut) {
+                rows.retain(valid_reply);
+            }
+        }
+        fields.retain(|_, part| valid_reply(part));
+    }
+    (!value.as_object()?.is_empty() && valid_reply(&value)).then_some(value)
 }
 
 /// Reads a call. One call may carry a plan with its searches, or several

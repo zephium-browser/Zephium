@@ -1486,3 +1486,144 @@ fn quoted_ceilings_and_sale_prices_survive_without_borrowing_another_models_pric
     assert_eq!(rows[1][1], "$149.00");
     assert_eq!(rows[2][1], "Price unavailable");
 }
+
+#[test]
+fn shopping_checks_the_price_column_and_keeps_model_variants_separate() {
+    let sources = [
+        page("The Studio A4 is light. Studio A4C has better sound. Travel 2 folds flat. Travel 3 is small."),
+        page("Model | Use | Price\nStudio A4 | Flights | $278\nStudio A4C | Home | $140\nTravel 2 | Commute | $10/month\nTravel 3 | Travel | $40 off"),
+        page("Studio A4 is light. Studio A4C is comfortable."),
+    ];
+    let request = "Find me headphones under $300";
+    let reply = json!({
+        "lead":"I'd pick Studio A4 for comfort. Another pair costs $999.",
+        "sources":[1],"picks":[
+            {"name":"Studio A4","reason":"Light","source":1},
+            {"name":"Travel 2","reason":"Folds flat","source":1},
+            {"name":"Travel 3","reason":"Small","source":1},
+            {"name":"Studio A4C","reason":"Better sound","source":1}
+        ]
+    });
+    let (a, _) = answer::check(&reply, &sources, request, &[1, 2, 3]);
+    let out = a.render(&sources, request).unwrap();
+    assert!(
+        matches!(&a.blocks()[0].part,Part::Text{text,..} if text=="I'd pick Studio A4 for comfort.")
+    );
+    assert!(
+        matches!(&a.blocks()[1].part,Part::Table{rows,..} if matches!(&rows[0][1],Cell::Observed(f) if f.source==2))
+    );
+    let Output::Table(rows, _) = &out[&8] else {
+        panic!()
+    };
+    assert_eq!(rows[0][1], "$278");
+    assert_eq!(rows[1][1], "$140");
+    assert!(rows[2..].iter().all(|r| r[1] == "Price unavailable"));
+}
+
+#[test]
+fn a_cut_answer_keeps_complete_fields_and_never_takes_a_budget_as_a_price() {
+    let sources = [page(
+        "Quiet 4\n$178.99at Shop\nQuiet 4C is among the best headphones under $300.",
+    )];
+    let request = "Find me headphones under $300";
+    let reply = model::answer_parts(json!(r#"{"sources":[1],"lead":"I would choose Quiet 4 for the fit.","picks":[{"name":"Quiet 4","source":1,"reason":"Good fit"},{"name":"Quiet 4C","source":1,"reason":"Light","price":"$300"}],"details":"cu"#)).unwrap();
+    let (a, _) = answer::check(&reply, &sources, request, &[1]);
+    assert!(
+        matches!(&a.blocks()[1].part, Part::Table {rows,..} if matches!(&rows[0][1], Cell::Observed(f) if f.source == 1))
+    );
+    assert!(
+        matches!(&a.render(&sources,request).unwrap()[&8],Output::Table(rows,_) if rows[0][1]=="$178.99" && rows[1][1]=="Price unavailable")
+    );
+}
+
+#[tokio::test]
+async fn a_refused_correction_keeps_a_checked_table_without_a_lead() {
+    let first = json!({"sources":[1],"picks":[
+        {"name":"Kettle 0","source":1,"reason":"Quick boiling"}
+    ]});
+    let (_directory, service, mut run, lead, script) = run(vec![
+        (0, vec![("answer", first)]),
+        (
+            0,
+            vec![("answer", json!({"sources":[1],"lead":"It costs $999."}))],
+        ),
+    ])
+    .await;
+    run.state.sources = vec![page("Kettle 0 costs $39.")];
+    run.dug = true;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while run.status_now() == TaskState::Running {
+            run.advance(&lead).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(script.1.lock().unwrap().len(), 2);
+    let outputs = run.outputs().unwrap();
+    assert_eq!(outputs.len(), 1);
+    assert!(matches!(&outputs[&8], Output::Table(rows, _) if rows[0][1] == "$39"));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_prices_get_one_search_and_three_attempts_including_failures() {
+    let reply = || {
+        (
+            0,
+            vec![(
+                "answer",
+                json!({
+                    "lead":"I would pick Kettle 0 for quick boiling.",
+                    "sources":[1],"picks":[
+                        {"name":"Kettle 0","source":1,"reason":"Quick boiling"},
+                        {"name":"Kettle 1","source":1,"reason":"Small"}
+                    ]
+                }),
+            )],
+        )
+    };
+    let (_directory, service, mut run, lead, script) = run(vec![reply(), reply()]).await;
+    run.state
+        .sources
+        .push(page("Kettle 0 boils quickly. Kettle 1 is small."));
+    run.state
+        .record
+        .push(Activity::Search(run.state.sources[0].card));
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while run.status_now() == TaskState::Running {
+            run.advance(&lead).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(script.1.lock().unwrap().len(), 2);
+    assert_eq!(run.state.searches(), 2);
+    assert_eq!(service.host.read.lock().unwrap().len(), 3);
+    assert!(
+        matches!(&run.outputs().unwrap()[&8],Output::Table(rows,_) if rows[0][1]=="$09.50" && rows[1][1]=="Price unavailable")
+    );
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn no_prices_keeps_the_writers_recommendation_and_one_explanation() {
+    let sources = [page("Studio 4 is light. Studio 5 folds flat.")];
+    let (a, _) = answer::check(
+        &json!({
+            "lead":"I would pick Studio 4 for comfort. Price unavailable.",
+            "sources":[1],"picks":[
+                {"name":"Studio 4","source":1,"reason":"Light"},
+                {"name":"Studio 5","source":1,"reason":"Folds flat"}
+            ]
+        }),
+        &sources,
+        "Recommend headphones under $300",
+        &[1],
+    );
+    let Part::Text { text, .. } = &a.blocks()[0].part else {
+        panic!()
+    };
+    assert!(text.starts_with("I would pick Studio 4 for comfort."));
+    assert_eq!(text.matches("prices").count(), 1);
+    assert!(!text.contains("Price unavailable"));
+}

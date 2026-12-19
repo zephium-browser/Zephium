@@ -46,9 +46,30 @@ impl Answer {
                 .any(|b| matches!(b.part, Part::Table { pick: Some(_), .. }))
     }
 
+    pub(in crate::workspace) fn only_fallback(&self) -> bool {
+        matches!(&self.blocks[..], [Block { part: Part::Text { text, .. }, .. }]
+            if text == language::unknown(self.language()))
+    }
+
     pub(crate) fn insufficient(&self) -> bool {
-        self.design.as_ref().is_some_and(|d| d.ranked() || d.choice == Choice::None) && !self.has_verdict()
-            && self.blocks.iter().any(|b| matches!(&b.part, Part::Text { text, .. } if text == language::unknown(self.language())))
+        let comparison = self
+            .design
+            .as_ref()
+            .is_some_and(|d| d.ranked() || d.choice == Choice::None);
+        if !comparison || self.has_verdict() {
+            return false;
+        }
+        let lead = self.blocks.iter().find_map(|b| match &b.part {
+            Part::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        match lead {
+            Some(text) => text == language::unknown(self.language()),
+            None => self
+                .blocks
+                .iter()
+                .any(|b| matches!(b.id, 7 | 8) && matches!(b.part, Part::Table { pick: None, .. })),
+        }
     }
 
     /// The calculated lead already names the options and the result.

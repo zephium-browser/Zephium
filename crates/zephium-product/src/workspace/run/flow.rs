@@ -486,7 +486,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.work.since = None;
                     // The person's own words find the general pages; the plan's
                     // searches find its facts.
-                    let first = self.state.serves.iter().all(|(c, _)| *c != s.card)
+                    let first = self.state.draft.is_none()
+                        && self.state.serves.iter().all(|(c, _)| *c != s.card)
                         && self.state.plan.len() > 2;
                     self.choose(s.card, if first { 2 } else { 3 }).await?;
                 }
@@ -558,7 +559,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ) => {
                         self.events.push(Event::Result(search, url, Fetch::Failed));
                         // Another result of the same search takes its place.
-                        if self.turn.is_none() || self.pages() < 6 {
+                        if self.state.draft.is_none() && (self.turn.is_none() || self.pages() < 6) {
                             self.choose(search, 1).await?;
                         }
                     }
@@ -630,6 +631,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         else {
             return Ok(());
         };
+        // A price lookup spends at most three reads, including failures.
+        let pricing = self.state.draft.is_some();
         let opened = self.opened_pages().await?;
         let busy = self.state.fetches.len() + self.state.queue.len();
         // What is looked for late is what is missing: it has room of its own.
@@ -660,7 +663,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut watched = opened.len();
         for url in next {
             let url = String::from(url);
-            if watched < MAX_WATCHED && most > 1 && watched < self.state.searches() {
+            if !pricing && watched < MAX_WATCHED && most > 1 && watched < self.state.searches() {
                 let tool = Tool::WebFetch {
                     url: url.clone(),
                     parent: Some(search),
@@ -763,12 +766,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         let planning = turn.look && call.name == "look";
         if turn.writing {
-            if call.name == "answer" && turn.reply.is_none() && model::valid_reply(&call.arguments)
-            {
-                turn.reply = Some(call.arguments);
+            if call.name == "answer" && turn.reply.is_none() {
+                turn.reply = model::answer_parts(call.arguments);
                 return Ok(());
             }
             if self.dug
+                || answer::shopping(&self.state.request.words)
                 || turn.reply.is_some()
                 || !matches!(call.name.as_str(), "web_search" | "read_results")
             {
@@ -1017,42 +1020,62 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Keep a usable first answer private until the one joint correction lands.
     async fn finish_answer(&mut self, reply: Option<Value>) -> Result<()> {
         let pages = self.read_pages();
-        let (mut answer, issues) = answer::check(
+        let (mut answer, mut issues) = answer::check(
             reply.as_ref().unwrap_or(&Value::Null),
             &self.state.sources,
             &self.state.words(),
             &pages,
         );
-        if !issues.is_empty() && self.repairs == 0 && !self.retry_plan && self.budget().is_ok() {
-            self.state.refusal = Some(
-                truncate(
-                    &format!(
-                        "Correct the whole answer once. {}. Previous draft: {}",
-                        issues.join("; "),
-                        reply.unwrap_or_default()
-                    ),
-                    6000,
-                )
-                .0,
-            );
+        let retry = self.repairs == 0 && !self.retry_plan && self.budget().is_ok();
+        if retry
+            && !self.dug
+            && !self.private()
+            && self.state.searches() > 0
+            && self.state.searches_left() > 0
+            && let Some(query) = answer.price_query()
+        {
+            match self.execute(Tool::WebSearch { query, step: None }).await {
+                Ok(()) => issues.push(
+                    "Use any new listings for the same models, keeping supported choices.".into(),
+                ),
+                Err(Error::Invalid | Error::Capacity | Error::Unavailable) => {
+                    take_why();
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if retry && !issues.is_empty() {
+            let correction = match reply {
+                Some(v) => format!(
+                    "Correct the whole answer once. {}. Previous draft: {v}",
+                    issues.join("; ")
+                ),
+                None => format!(
+                    "No complete answer arrived. Call answer once with a short lead. {}",
+                    issues.join(" ")
+                ),
+            };
+            self.state.refusal = Some(truncate(&correction, 6000).0);
             self.repairs = 1;
             self.dug = true;
             self.state.draft = Some(answer);
             return Ok(());
         }
         if let Some(first) = self.state.draft.take()
-            && ((!issues.is_empty()
-                && !answer.has_verdict()
-                && first.blocks().len() >= answer.blocks().len())
+            && !answer.has_verdict()
+            && (answer.only_fallback()
+                || !issues.is_empty()
+                    && (first.blocks().len() > answer.blocks().len()
+                        || answer.insufficient() && !first.insufficient())
                 || (first.blocks().iter().any(|b| b.id == 7)
-                    && !answer.has_verdict()
                     && !answer.blocks().iter().any(|b| b.id == 7)))
         {
             answer = first;
         }
         self.state.refusal = None;
         let values = answer.render(&self.state.sources, &self.state.request.words)?;
-        self.show_answer(answer, values, 100).await?;
+        let changed = answer.blocks().first().ok_or(Error::Invalid)?.id;
+        self.show_answer(answer, values, changed).await?;
         self.complete().await
     }
 

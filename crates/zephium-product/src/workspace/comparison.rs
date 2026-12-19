@@ -606,6 +606,9 @@ fn stands_at(text: &str, value: &str) -> Option<usize> {
 
 pub(super) fn contains_value(text: &str, value: &str) -> bool {
     stands_at(&plainly(text), &plainly(value)).is_some()
+        // Store labels sometimes run into a price. Match only a complete
+        // currency token, never a prefix or the digits of a different sum.
+        || (is_money(value) && super::money::prices(text).any(|(raw, _, _)| raw == value))
         || (is_money(value) && {
             let (text, value) = (tidy(text, false), tidy(value, false));
             stands_at(&plainly(&text), &plainly(&value)).is_some() || ends_a_range(&text, &value)

@@ -1,6 +1,7 @@
 //! Compile one proposed answer. Only checked parts enter the durable document.
 mod picks;
 use super::*;
+pub(in crate::workspace) use picks::shopping;
 use serde_json::{json, Value};
 
 fn words(v: &Value) -> &str {
@@ -790,6 +791,9 @@ pub(in crate::workspace) fn check(
     }
     if draft.cites.is_empty() {
         draft.issues.push("Name the numbered pages used.".into());
+        if let [page] = pages {
+            draft.cite(*page);
+        }
     }
     draft.parts(v);
     if draft.cites.is_empty() {
@@ -845,7 +849,7 @@ pub(in crate::workspace) fn check(
     {
         details.id = 100;
     }
-    if !draft.answer.blocks.iter().any(|b| b.id == 100) {
+    if draft.answer.blocks.is_empty() {
         let text = verdict::language::unknown(language);
         draft.put(100, draft.text(String::new(), text.into()));
     }
