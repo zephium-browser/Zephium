@@ -126,43 +126,54 @@ pub(super) fn outline(db: &Connection, w: WorkspaceId) -> Result<Vec<CardId>> {
     .collect()
 }
 
-pub(super) fn name(db: &Connection, w: WorkspaceId, hint: Option<&str>) -> Result<()> {
-    if !contains(
+/// A name from what was kept, once there are two such things.
+pub(super) fn name(db: &Connection, w: WorkspaceId) -> Result<()> {
+    if !unnamed(db, w)? {
+        return Ok(());
+    }
+    let kept = db
+        .prepare_cached(&format!(
+            "SELECT c.title FROM placements p JOIN cards c ON c.id=p.card
+        WHERE p.workspace=?1 AND p.removed=0 AND {KEPT} ORDER BY p.ordinal,c.id"
+        ))?
+        .query_map([w.to_string()], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>>>()?;
+    if kept.len() > 1
+        && let Some(label) = kept.iter().find(|t| speaks(t))
+    {
+        take(db, w, label)?;
+    }
+    Ok(())
+}
+
+/// A name an agent chose for the work it does here. It knows what the work is
+/// about, so it needs no second thing, but a person's name always stays.
+pub(super) fn suggest(db: &Connection, w: WorkspaceId, label: &str) -> Result<()> {
+    if speaks(label) && unnamed(db, w)? {
+        take(db, w, label)?;
+    }
+    Ok(())
+}
+
+fn unnamed(db: &Connection, w: WorkspaceId) -> Result<bool> {
+    contains(
         db,
         "SELECT 1 FROM workspaces WHERE id=?1 AND day IS NULL AND name=''",
         w,
-    )? {
-        return Ok(());
-    }
-    let mut stmt = db.prepare_cached(&format!(
-        "SELECT c.title FROM placements p JOIN cards c ON c.id=p.card
-        WHERE p.workspace=?1 AND p.removed=0 AND {KEPT} ORDER BY p.ordinal,c.id"
-    ))?;
-    let mut names = stmt.query_map([w.to_string()], |r| r.get::<_, String>(0))?;
-    let Some(first) = names.next().transpose()? else {
-        return Ok(());
-    };
-    let Some(second) = names.next().transpose()? else {
-        return Ok(());
-    };
-    let candidates = hint
-        .map(str::to_owned)
-        .into_iter()
-        .chain([first, second])
-        .map(Ok)
-        .chain(names);
-    for label in candidates {
-        let label = label?;
-        let label = label.trim();
-        if !label.is_empty() && label != "Untitled" && !address(label) && !label.contains("://") {
-            let (title, _) = zephium_core::work::context::truncate(label, 1024);
-            db.execute(
-                "UPDATE workspaces SET name=?2 WHERE id=?1 AND name=''",
-                params![w.to_string(), title],
-            )?;
-            break;
-        }
-    }
+    )
+}
+
+fn speaks(label: &str) -> bool {
+    let label = label.trim();
+    !label.is_empty() && label != "Untitled" && !address(label) && !label.contains("://")
+}
+
+fn take(db: &Connection, w: WorkspaceId, label: &str) -> Result<()> {
+    let (title, _) = zephium_core::work::context::truncate(label.trim(), 1024);
+    db.execute(
+        "UPDATE workspaces SET name=?2 WHERE id=?1 AND name=''",
+        params![w.to_string(), title],
+    )?;
     Ok(())
 }
 
@@ -356,7 +367,7 @@ impl Edit<'_> {
         if remember {
             self.remember(w, window::Step::KeptAnswer(card, !kept))?;
         }
-        name(self.db, w, None)?;
+        name(self.db, w)?;
         self.changes.push(Change::Groups(w));
         self.touch(w)
     }

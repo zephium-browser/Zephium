@@ -127,8 +127,7 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             assert_eq!(canvas.workspace.name, "A7C II and A7 III");
             continue;
         }
-        // One question does not name a workspace; its second kept thing does.
-        assert_eq!(canvas.workspace.name, "");
+        assert_eq!(canvas.workspace.name, "Compare the A7C II and A7 III");
         let history = service.history(run.key()).await.unwrap();
         for step in [Activity::Declined, Activity::Paused, Activity::Continued] {
             assert_eq!(history.contains(&step), check);

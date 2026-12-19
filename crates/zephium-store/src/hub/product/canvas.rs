@@ -453,7 +453,7 @@ impl Edit<'_> {
                 params![self.next, key, id.to_string()],
             )?;
         }
-        home::name(db, w, None)?;
+        home::name(db, w)?;
         self.touch(w)
     }
 
@@ -514,7 +514,7 @@ impl Edit<'_> {
         {
             self.rehome(task, dst)?;
         }
-        home::name(db, dst, None)?;
+        home::name(db, dst)?;
         self.touch(src)?;
         self.touch(dst)
     }
@@ -669,7 +669,7 @@ impl Edit<'_> {
                     "UPDATE cards SET title=?2 WHERE id=?1",
                     params![id.to_string(), title],
                 )?;
-                home::name(db, w, None)?;
+                home::name(db, w)?;
                 return self.refresh(id);
             }
             Intent::SearchFinished { card: id, results } => {
