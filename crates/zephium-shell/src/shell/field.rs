@@ -21,7 +21,7 @@ use zephium_ui::{Glyph, Icon, IconName, Keys};
 
 use super::search::Mode;
 use super::{Chrome, Place, SearchAsked, Shell};
-use crate::model::{CardId, CardKind, Origin, ResourceId, WorkspaceId};
+use crate::model::{CardId, CardKind, Origin, ResourceId, Title, WorkspaceId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
@@ -42,7 +42,7 @@ pub enum Pick {
     Workspace(WorkspaceId),
     App(ResourceId),
     Note(String),
-    Workflow(u64),
+    Workflow(ResourceId),
     Record,
     Agent(String),
     /// What the finished run made.
@@ -54,13 +54,6 @@ pub struct Row {
     pub glyph: Glyph,
     pub title: SharedString,
     pub detail: SharedString,
-}
-
-/// Where a draft was typed: the workspace, and a new card or an open page.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Place2 {
-    Stored(FieldPlace),
-    Preview(Option<WorkspaceId>, Target),
 }
 
 /// What was typed and not sent, with where the caret and selection were.
@@ -94,11 +87,11 @@ pub struct FieldState {
     /// under it stays away.
     pub hosts_stop: bool,
     /// Where the words in the input were typed.
-    at: Place2,
+    at: Option<FieldPlace>,
     /// Words typed elsewhere and not sent, by where they were typed.
-    drafts: VecDeque<(Place2, Draft)>,
+    drafts: VecDeque<(FieldPlace, Draft)>,
     /// Words sent to the agent, cleared once the run is accepted.
-    pending: Option<(Place2, String)>,
+    pending: Option<(FieldPlace, String)>,
     /// The open page's address as the field was given it: not a draft.
     address: Option<String>,
 }
@@ -120,7 +113,7 @@ impl FieldState {
             folded: false,
             motion: ui::Motion::default(),
             hosts_stop: false,
-            at: Place2::Preview(None, Target::New),
+            at: None,
             drafts: VecDeque::new(),
             pending: None,
             address: None,
@@ -131,7 +124,7 @@ impl FieldState {
         for (place, text) in drafts {
             let end = text.len();
             self.drafts.push_back((
-                Place2::Stored(place),
+                place,
                 Draft {
                     text,
                     selection: end..end,
@@ -141,7 +134,7 @@ impl FieldState {
         }
     }
 
-    fn take(&mut self, at: Place2) -> Option<Draft> {
+    fn take(&mut self, at: FieldPlace) -> Option<Draft> {
         let i = self.drafts.iter().position(|v| v.0 == at)?;
         self.drafts.remove(i).map(|v| v.1)
     }
@@ -172,7 +165,9 @@ impl FieldState {
 
     /// Empties the field: the words were sent, or the person cleared them.
     pub fn clear(&mut self, window: &mut Window, cx: &mut gpui::App) {
-        self.take(self.at);
+        if let Some(at) = self.at {
+            self.take(at);
+        }
         if !self.text(cx).is_empty() {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
         }
@@ -195,24 +190,21 @@ impl FieldState {
     }
 
     /// Moves the input to the draft of `at`, keeping the one it held.
-    fn move_to(&mut self, at: Place2, window: &mut Window, cx: &mut gpui::App) {
-        if at == self.at {
+    fn move_to(&mut self, at: FieldPlace, window: &mut Window, cx: &mut gpui::App) {
+        if Some(at) == self.at {
             return;
         }
         let kept = self
             .draft(cx)
             .filter(|d| Some(&d.text) != self.address.as_ref());
         self.address = None;
-        match kept {
-            Some(d) => {
-                self.drafts.push_front((self.at, d));
+        if let Some(previous) = self.at.replace(at) {
+            self.take(previous);
+            if let Some(d) = kept {
+                self.drafts.push_front((previous, d));
                 self.drafts.truncate(MAX_FIELD_DRAFTS);
             }
-            None => {
-                self.take(self.at);
-            }
         }
-        self.at = at;
         let next = self.take(at);
         self.rows.clear();
         self.highlight = 0;
@@ -232,8 +224,14 @@ impl FieldState {
 
     /// The words were accepted where they were typed: they are no longer a
     /// draft there.
-    fn forget(&mut self, at: Place2, words: &str, window: &mut Window, cx: &mut gpui::App) -> bool {
-        if self.at == at {
+    fn forget(
+        &mut self,
+        at: FieldPlace,
+        words: &str,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        if self.at == Some(at) {
             if self.text(cx) == words {
                 self.clear(window, cx);
                 return true;
@@ -308,18 +306,14 @@ impl Shell {
     }
 
     fn save_field(&self, cx: &gpui::App) {
-        if let Place2::Stored(place) = self.field.at {
+        if let Some(place) = self.field.at {
             let text = self.field.text(cx);
             let body = if Some(&text) == self.field.address.as_ref() {
                 String::new()
             } else {
                 text
             };
-            self.enqueue(
-                self.scope,
-                crate::model::Job::Draft(place, body),
-                crate::model::After::Sync,
-            );
+            self.enqueue(crate::model::Ask::Draft(place, body));
         }
     }
 
@@ -330,47 +324,31 @@ impl Shell {
         window: &mut Window,
         cx: &mut gpui::App,
     ) {
-        self.field.forget(Place2::Stored(place), text, window, cx);
+        self.field.forget(place, text, window, cx);
     }
 
-    fn sent_field(&mut self, at: Place2, words: &str, window: &mut Window, cx: &mut gpui::App) {
-        if self.field.forget(at, words, window, cx)
-            && let Place2::Stored(place) = at
-        {
-            self.enqueue(
-                self.scope,
-                crate::model::Job::Draft(place, String::new()),
-                crate::model::After::Sync,
-            );
+    fn sent_field(&mut self, at: FieldPlace, words: &str, window: &mut Window, cx: &mut gpui::App) {
+        if self.field.forget(at, words, window, cx) {
+            self.enqueue(crate::model::Ask::Draft(at, String::new()));
         }
     }
 
     /// Where words typed in the field now belong.
-    fn field_place(&self) -> Place2 {
-        let target = match (self.place, self.field.target) {
-            (Place::Canvas, _) => Target::New,
-            (_, t) => t,
+    fn field_place(&self) -> Option<FieldPlace> {
+        let workspace = self.workspace()?;
+        let page = match (self.place, self.field.target) {
+            (Place::Canvas, _) | (_, Target::New) => None,
+            (_, Target::Page(id)) => Some(id),
         };
-        if let Some(product) = self.store.product()
-            && let Some(workspace) = product.state.native.workspace
-        {
-            let page = match target {
-                Target::New => None,
-                Target::Page(id) => match product.state.bindings.cards.get(&id) {
-                    Some((id, _)) => Some(*id),
-                    None => return Place2::Preview(self.workspace(), target),
-                },
-            };
-            return Place2::Stored(FieldPlace { workspace, page });
-        }
-        Place2::Preview(self.workspace(), target)
+        Some(FieldPlace { workspace, page })
     }
 
     /// Keeps the field's words with the place they were typed in: leaving a
     /// workspace or page keeps them there, coming back brings them back.
     pub(super) fn sync_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.field_place();
-        self.field.move_to(at, window, cx);
+        if let Some(at) = self.field_place() {
+            self.field.move_to(at, window, cx);
+        }
     }
 
     /// Cmd/Ctrl+L: the field, for the open page's address or a new card.
@@ -378,7 +356,10 @@ impl Shell {
         if let Some(id) = self.open_page_id() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
             let url = self
-                .info
+                .store
+                .state
+                .pages
+                .cards
                 .get(&id)
                 .map(|i| i.url.clone())
                 .unwrap_or_default();
@@ -434,7 +415,7 @@ impl Shell {
         {
             return false;
         }
-        let chosen = self.canvas.read(cx).selection.focus;
+        let chosen = self.canvas.read(cx).selection.focus.map(CardId::from);
         if let Some(note) = chosen
             .and_then(|id| self.notes.get(&id))
             .map(|v| v.0.clone())
@@ -456,7 +437,7 @@ impl Shell {
         let typed = self.field.text(cx);
         let words = typed.trim();
         let mut rows = Vec::new();
-        let can_ask = self.field.target == Target::New && self.store.product().is_some();
+        let can_ask = self.field.target == Target::New;
         if words.is_empty() && can_ask && self.result_ready() {
             rows.push(Row {
                 pick: Pick::Result,
@@ -516,7 +497,8 @@ impl Shell {
                         title: words.to_owned().into(),
                         detail: "Search".into(),
                     });
-                    if can_ask && let Some(product) = self.store.product() {
+                    if can_ask {
+                        let product = &self.store;
                         let profile = product.scope().0.profile;
                         let field = zephium_search::Field::new(profile, []);
                         agent_first = matches!(
@@ -563,7 +545,7 @@ impl Shell {
                     if hay.contains(&lower) && rows.len() < 6 {
                         let glyph = match board.icon(c.id, face.site.as_deref()) {
                             Some(icon) => Glyph::Image(icon),
-                            None => card_icon(c.kind).into(),
+                            None => card_icon(&c.kind).into(),
                         };
                         rows.push(Row {
                             pick: Pick::Card(c.id),
@@ -573,7 +555,7 @@ impl Shell {
                         });
                     }
                 }
-                for w in &self.snap.active {
+                for w in &self.store.state.places.active {
                     if w.title().to_lowercase().contains(&lower)
                         && Some(w.id) != self.workspace()
                         && rows.len() < 7
@@ -590,7 +572,7 @@ impl Shell {
                         });
                     }
                 }
-                for a in &self.snap.apps {
+                for a in &self.store.state.places.apps {
                     if a.title.to_lowercase().starts_with(&lower) && rows.len() < 8 {
                         let site = crate::media::site(&a.url);
                         rows.push(Row {
@@ -665,7 +647,8 @@ impl Shell {
 
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.field.target;
-        let at = self.field_place();
+        let Some(at) = self.field_place() else { return };
+        self.show_panel(None, cx);
         if let (Pick::Search { words, .. }, Target::New, true) = (&pick, target, self.draw_searches)
         {
             let mode = self.field_mode(cx);
@@ -690,42 +673,28 @@ impl Shell {
         }
         let typed = self.field.text(cx);
         self.field.close(window, cx);
-        if let Place2::Stored(place) = at
-            && let Some(product) = self.store.product()
-        {
-            use crate::model::{After, Draft, Intent, Job, Open};
-            let creation = match (&pick, target) {
-                (Pick::Go(url) | Pick::Search { url, .. }, Target::New) => Some((
-                    Intent::Open {
-                        content: Open::Page {
-                            url: url.clone(),
-                            title: String::new(),
-                        },
-                        origin: Origin::Field,
-                    },
-                    After::Page(Origin::Field, None),
-                )),
-                (Pick::Note(text), _) => Some((
-                    Intent::CreateObject(Draft::Note { text: text.clone() }),
-                    After::Note,
-                )),
-                _ => None,
-            };
-            if let Some((intent, after)) = creation {
-                if product
-                    .send(
-                        self.scope,
-                        Job::Edit(intent),
-                        After::Sent(place, typed, Box::new(after)),
-                    )
-                    .is_err()
-                {
-                    self.notice("Couldn’t save. Your words are still in the field", cx);
-                }
-                cx.notify();
-                return;
-            }
-        }
+        use crate::model::{Ask, Intent, Open};
+        let create = |this: &mut Self, ask, words: String, cx: &mut Context<Self>| {
+            let page = matches!(&ask, Ask::Edit(Intent::Open { .. }));
+            let asked = this.store.link.from_field(at, ask);
+            this.track(
+                asked,
+                false,
+                Some(Box::new(move |this, done, w, cx| {
+                    if done.is_some() {
+                        this.accepted_creation(at, &words, w, cx);
+                        if page {
+                            this.page_saved(Origin::Field, None, done, w, cx)
+                        } else {
+                            this.note_saved(done, w, cx)
+                        }
+                    } else {
+                        this.notice("Couldn’t save. Your words are still in the field", cx)
+                    }
+                })),
+            );
+            cx.notify();
+        };
         // Sent words stop being a draft once what they asked for is under way;
         // the agent's only once its run is accepted.
         let mut sent = true;
@@ -735,17 +704,18 @@ impl Shell {
                 self.return_focus(window, cx);
             }
             (Pick::Go(url) | Pick::Search { url, .. }, Target::New) => {
-                if let Some(id) = self.open_page(url, Origin::Field, window, cx) {
-                    self.touch(id);
-                    if self.place == Place::Canvas {
-                        self.bring_into_view(id, cx);
-                        self.focus_canvas(window, cx);
-                    } else {
-                        self.open_card(id, window, cx);
-                    }
-                } else {
-                    sent = false;
-                }
+                return create(
+                    self,
+                    Ask::Edit(Intent::Open {
+                        content: Open::Page {
+                            url,
+                            title: String::new(),
+                        },
+                        origin: Origin::Field,
+                    }),
+                    typed,
+                    cx,
+                );
             }
             (Pick::Agent(words), _) => {
                 sent = false;
@@ -766,7 +736,17 @@ impl Shell {
             }
             (Pick::Workspace(w), _) => self.switch_workspace(w, window, cx),
             (Pick::App(app), _) => self.open_app(app, window, cx),
-            (Pick::Note(text), _) => self.new_note(text, window, cx),
+            (Pick::Note(text), _) => {
+                return create(
+                    self,
+                    Ask::Note {
+                        note: None,
+                        text: text.into(),
+                    },
+                    typed,
+                    cx,
+                )
+            }
             (Pick::Workflow(id), _) => {
                 self.flow_intent(super::flow::FlowIntent::Run(id), cx);
             }
@@ -808,20 +788,10 @@ impl Shell {
             .iter()
             .find(|c| c.origin == Origin::App(app))
             .map(|c| c.id);
-        let id = match existing {
-            Some(id) => Some(id),
-            None => {
-                let url = self
-                    .snap
-                    .apps
-                    .iter()
-                    .find(|a| a.id == app)
-                    .map(|a| a.url.clone());
-                url.and_then(|url| self.open_page(url, Origin::App(app), window, cx))
-            }
-        };
-        if let Some(id) = id {
+        if let Some(id) = existing {
             self.open_card(id, window, cx);
+        } else if let Some(app) = self.store.state.places.apps.iter().find(|a| a.id == app) {
+            self.open_page(app.url.clone(), Origin::App(app.id));
         }
     }
 
@@ -1194,12 +1164,8 @@ impl Shell {
         let left = ((w - col) / 2.).round();
         let items = self.today_items();
         // Today is named by its date; any other empty workspace by its name.
-        let named = self
-            .snap
-            .canvas
-            .as_ref()
-            .filter(|c| c.workspace.day.is_none())
-            .map(|c| c.workspace.title().to_owned());
+        let named = (self.store.state.canvas.workspace.day.is_none())
+            .then(|| self.store.state.canvas.workspace.title().to_owned());
         let title = named.clone().unwrap_or_else(today_line);
         let subtitle = if named.is_some() {
             "Nothing here yet. What you search, open or ask lands on this canvas."
@@ -1284,7 +1250,10 @@ impl Shell {
                                         let id = t.id;
                                         let failed = t.state == super::places::TaskState::Failed;
                                         div()
-                                            .id(("waits", id))
+                                            .id(zephium_ui::element_id(
+                                                b"wait",
+                                                u128::from_be_bytes(id.bytes()),
+                                            ))
                                             .role(gpui::Role::Button)
                                             .aria_label(t.title.clone())
                                             .flex()
@@ -1501,12 +1470,8 @@ impl Shell {
     /// walk it.
     pub(super) fn today_items(&self) -> Vec<TodayItem> {
         let mut items = Vec::new();
-        let workspace = self
-            .snap
-            .canvas
-            .as_ref()
-            .filter(|c| c.workspace.day.is_none())
-            .map(|c| c.workspace.title().to_owned());
+        let workspace = (self.store.state.canvas.workspace.day.is_none())
+            .then(|| self.store.state.canvas.workspace.title().to_owned());
         let day = workspace.is_none();
         // A name nobody chose says nothing to start from.
         let named = workspace.filter(|n| !n.starts_with("New workspace"));
@@ -1572,7 +1537,7 @@ impl Shell {
 
     fn take_start(&mut self, start: &Start, window: &mut Window, cx: &mut Context<Self>) {
         match start.kind {
-            StartKind::Note => self.new_note(start.text.to_string(), window, cx),
+            StartKind::Note => self.new_note(start.text.to_string()),
             _ => self.type_in_field(&start.text, window, cx),
         }
     }
@@ -1587,9 +1552,12 @@ impl Shell {
         let glyph = b
             .icon(id, site.as_deref())
             .map(Glyph::Image)
-            .unwrap_or_else(|| card_icon(card.kind).into());
+            .unwrap_or_else(|| card_icon(&card.kind).into());
         let url = self
-            .info
+            .store
+            .state
+            .pages
+            .cards
             .get(&id)
             .map(|i| i.url.clone())
             .unwrap_or_default();
@@ -1657,7 +1625,9 @@ impl Shell {
     /// Workspaces worth going back to from an empty Today, latest first.
     pub(super) fn continue_list(&self) -> Vec<WorkspaceId> {
         let mut list: Vec<_> = self
-            .snap
+            .store
+            .state
+            .places
             .active
             .iter()
             .filter(|w| Some(w.id) != self.workspace())
@@ -1690,7 +1660,10 @@ impl Shell {
             };
             let cards = peek.cards.clone();
             div()
-                .id(("continue", w))
+                .id(zephium_ui::element_id(
+                    b"cont",
+                    u128::from_be_bytes(w.bytes()),
+                ))
                 .role(gpui::Role::Button)
                 .aria_label(SharedString::from(peek.name.clone()))
                 .w(px(tile_w))
@@ -1770,7 +1743,7 @@ impl Shell {
 /// One offer of an empty workspace.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum TodayItem {
-    Task(u64),
+    Task(ResourceId),
     Continue(WorkspaceId),
     Start(Start),
 }
@@ -1796,12 +1769,18 @@ fn path_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn card_icon(kind: CardKind) -> IconName {
+pub fn card_icon(kind: &CardKind) -> IconName {
     match kind {
         CardKind::Search(_) | CardKind::Page(_) => IconName::Globe,
         CardKind::Note(_) => IconName::Note,
-        CardKind::Image(_) => IconName::Image,
-        CardKind::File(_) => IconName::File,
+        CardKind::Image(_) | CardKind::Piece(_) => IconName::Image,
+        CardKind::File(_)
+        | CardKind::Answer(_)
+        | CardKind::AgentSession(_)
+        | CardKind::WorkflowBoard(_)
+        | CardKind::Table(_)
+        | CardKind::Objective(_)
+        | CardKind::Artifact { .. } => IconName::File,
     }
 }
 
@@ -1839,16 +1818,4 @@ fn today_line() -> String {
     format!("{weekday}, {d} {month}")
 }
 
-/// Days since 1970-01-01 to a calendar date.
-pub fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
+pub use zephium_host::contract::civil;

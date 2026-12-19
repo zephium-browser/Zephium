@@ -78,6 +78,10 @@ impl Canvas {
             visible.push(id);
             self.culling.near.insert(id);
         }
+        if visible != self.visible {
+            self.visible.clone_from(&visible);
+            cx.emit(Visible(visible.clone()));
+        }
         self.views.retain(|id, _| self.culling.near.contains(id));
         let detail = |id| {
             if Some(id) == opened {
@@ -167,7 +171,12 @@ impl Canvas {
                         .clone()
                 });
                 let mut element = div()
-                    .id(("card", id))
+                    .id({
+                        let mut key = [0; 20];
+                        key[..4].copy_from_slice(b"card");
+                        key[4..].copy_from_slice(&id.to_be_bytes());
+                        gpui::ElementId::OpaqueId(key)
+                    })
                     .role(Role::ListBoxOption)
                     .aria_label(self.cards.label(id))
                     .aria_selected(frame.selected)

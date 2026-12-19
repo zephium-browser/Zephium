@@ -18,7 +18,7 @@ use super::board::TOP;
 use super::field::card_icon;
 use super::side::{drag_area, keys};
 use super::{Chrome, Command, Place, Shell, SIDEBAR};
-use crate::model::CardKind;
+use crate::model::{CardKind, Title};
 
 /// Below this width the sidebar steps aside for the canvas.
 const NARROW: f32 = 880.;
@@ -68,14 +68,15 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        let top = self.render_top(cw, window, cx);
+        let placed = self.places.open.is_some();
+        let top = (!placed).then(|| self.render_top(cw, window, cx)).flatten();
         let corner = self.render_corner(cx);
         let caption = (self.chrome == Chrome::Windows).then(|| caption_buttons(window, &look));
         let switcher = self.render_switcher(cw, ch, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
-        let question = (self.top.value() > 0.99)
+        let question = (self.top.value() > 0.99 && !placed)
             .then(|| self.render_question(cw, TOP, cx))
             .flatten()
             .map(|(el, b)| {
@@ -100,7 +101,7 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        let panel = self.render_panel(cw, ch, cx).map(|(el, b)| {
+        let panel = self.render_panel(cw, ch, window, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -119,12 +120,11 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        if self.connected.message.is_some() {
-            overlays.push(gpui::Bounds::new(
-                point(px(24.), px(50.)),
-                gpui::size(px(390.), px(38.)),
-            ));
-        }
+        let notices = self.render_notices(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let stopped = self.render_stopped(cx);
         let overlays: Vec<_> = overlays
             .into_iter()
             .map(|mut b| {
@@ -162,9 +162,11 @@ impl Render for Shell {
                 div()
                     .id("canvas-layer")
                     .when(
-                        self.place
-                            .card()
-                            .is_some_and(|id| self.pages.borrow().presented(id)),
+                        placed
+                            || self
+                                .place
+                                .card()
+                                .is_some_and(|id| self.pages.borrow().presented(id)),
                         |layer| {
                             layer
                                 .role(gpui::Role::Group)
@@ -211,6 +213,7 @@ impl Render for Shell {
                         }),
                     ),
             )
+            .children(panel)
             .children(top)
             .children(corner)
             .children(stop)
@@ -221,77 +224,9 @@ impl Render for Shell {
             .children(grab)
             .children(recorder)
             .children(review)
-            .children(panel)
             .children(downloads)
-            .when(
-                self.place
-                    .card()
-                    .is_some_and(|id| self.board.borrow().crashed.contains(&id)),
-                |el| {
-                    let weak = cx.weak_entity();
-                    el.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::S12)
-                                    .bg(p.surface.overlay)
-                                    .rounded(radius::BUTTON)
-                                    .p(space::S12)
-                                    .occlude()
-                                    .child("This page stopped working.")
-                                    .child(Button::new("reload-stopped", "Reload").on_click(
-                                        move |w, cx| {
-                                            let _ = weak.update(cx, |s, cx| {
-                                                s.command(Command::Reload, w, cx)
-                                            });
-                                        },
-                                    )),
-                            ),
-                    )
-                },
-            )
-            .when_some(
-                self.store.product().and_then(|v| v.saves().warning()),
-                |el, message| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(space::S16)
-                            .left(space::S16)
-                            .bg(p.surface.overlay)
-                            .rounded(radius::BUTTON)
-                            .p(space::S12)
-                            .child(message),
-                    )
-                },
-            )
-            .when_some(self.connected.message, |el, message| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(50.))
-                        .left(px(24.))
-                        .bg(p.surface.overlay)
-                        .rounded(radius::BUTTON)
-                        .occlude()
-                        .child(Button::new("notice", message).on_click({
-                            let weak = cx.weak_entity();
-                            move |_, cx| {
-                                let _ = weak.update(cx, |s, cx| {
-                                    s.connected.message = None;
-                                    cx.notify()
-                                });
-                            }
-                        })),
-                )
-            })
+            .children(stopped)
+            .children(notices)
             .children(permission)
             .children(menu)
             .child(frame_end);
@@ -315,6 +250,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleSidebar, w, cx| this.command(Command::Sidebar, w, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &Downloads, w, cx| this.command(Command::Downloads, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &NextRecent, w, cx| this.cycle_recent(1, w, cx)))
             .on_action(cx.listener(|this, _: &PreviousRecent, w, cx| this.cycle_recent(-1, w, cx)))
             .on_action(cx.listener(|this, _: &Reload, w, cx| this.command(Command::Reload, w, cx)))
@@ -326,11 +264,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &GroupSelected, _, cx| {
                 let selection = &this.canvas.read(cx).selection.ids;
                 if this.place == Place::Canvas && selection.len() > 1 {
-                    this.enqueue(
-                        this.scope,
-                        crate::model::Job::Group(selection.iter().copied().collect()),
-                        crate::model::After::Sync,
-                    );
+                    this.group(this.canvas_selection(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &Undo, w, cx| this.undo(w, cx)))
@@ -348,9 +282,11 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
                 if !this.outside.is_empty()
-                    || (!this.field.focused(window, cx)
-                        && (this.flow_key(key, cx) || key == "enter" && this.accept_question(cx)))
-                    || this.type_on_canvas(&e.keystroke, window, cx)
+                    || this.places.open.is_none()
+                        && (!this.field.focused(window, cx)
+                            && (this.flow_key(key, cx)
+                                || key == "enter" && this.accept_question(cx))
+                            || this.type_on_canvas(&e.keystroke, window, cx))
                 {
                     cx.stop_propagation();
                 }
@@ -382,7 +318,14 @@ impl Shell {
         let p = look.palette;
         let card = self.card(id)?.clone();
         let page = matches!(card.kind, CardKind::Page(_));
-        let info = self.info.get(&id).cloned().unwrap_or_default();
+        let info = self
+            .store
+            .state
+            .pages
+            .cards
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
         let hidden = self.sidebar.target() < 0.5;
         let lead = if hidden && self.chrome == Chrome::Mac {
             78.
@@ -493,11 +436,7 @@ impl Shell {
                     .h(px(1.))
                     .bg(p.separator),
             );
-        if page
-            && self.store.product().is_some()
-            && self.flow.grab.is_none()
-            && !self.connected.workflow.pointing
-        {
+        if page && self.flow.grab.is_none() && !self.connected.workflow.pointing {
             bar = bar.child(
                 div()
                     .absolute()
@@ -565,13 +504,14 @@ impl Shell {
         if self.place != Place::Canvas {
             return;
         }
-        let selected = self.canvas.read(cx).selection.ids.clone();
+        let selected = &self.canvas.read(cx).selection.ids;
         let mut entries = Vec::new();
-        if selected.len() == 1 {
-            let id = selected.iter().next().copied().unwrap_or_default();
+        if selected.len() == 1
+            && let Some(&id) = selected.first()
+        {
             entries.push(
                 Entry::action("Open", move |this, window, cx| {
-                    this.open_card(id, window, cx)
+                    this.open_card(id.into(), window, cx)
                 })
                 .icon(IconName::Maximize),
             );
@@ -579,23 +519,16 @@ impl Shell {
         if selected.len() > 1 {
             entries.push(
                 Entry::action("Group", |this, _, cx| {
-                    let selection: Vec<_> =
-                        this.canvas.read(cx).selection.ids.iter().copied().collect();
-                    this.enqueue(
-                        this.scope,
-                        crate::model::Job::Group(selection),
-                        crate::model::After::Sync,
-                    );
+                    let selection: Vec<_> = this.canvas_selection(cx);
+                    this.group(selection);
                 })
                 .icon(IconName::Cards)
                 .keys(keys("G")),
             );
         }
         entries.push(
-            Entry::action("New note", |this, window, cx| {
-                this.new_note(String::new(), window, cx)
-            })
-            .icon(IconName::Note),
+            Entry::action("New note", |this, _, _| this.new_note(String::new()))
+                .icon(IconName::Note),
         );
         entries.push(
             Entry::action("Show everything", |this, _, cx| this.show_all(cx))
@@ -622,13 +555,7 @@ impl Shell {
         let look = self.look;
         let p = look.palette;
         let lead = if self.chrome == Chrome::Mac { 80. } else { 10. };
-        let title: SharedString = self
-            .snap
-            .canvas
-            .as_ref()
-            .map(|c| c.workspace.title().to_owned())
-            .unwrap_or_default()
-            .into();
+        let title: SharedString = self.store.state.canvas.workspace.title().to_owned().into();
         // It ends before the field begins, however long the name.
         let field = self.field_width(self.size.0);
         let room = ((self.size.0 - field) / 2. - 16. - lead - 12.).max(96.);
@@ -708,7 +635,7 @@ impl Shell {
             let face = board.faces.get(id);
             let title = face.map(|f| f.title.clone()).unwrap_or_default();
             let picture = board.media.picture(*id);
-            let kind = self.card(*id).map(|c| c.kind);
+            let kind = self.card(*id).map(|c| &c.kind);
             let icon = face
                 .and_then(|f| board.icon(*id, f.site.as_deref()))
                 .map(Glyph::Image)
@@ -716,7 +643,10 @@ impl Shell {
             let lit = i == at;
             let id = *id;
             div()
-                .id(("switch", id))
+                .id(zephium_ui::element_id(
+                    b"swit",
+                    u128::from_be_bytes(id.bytes()),
+                ))
                 .w(px(tile.0))
                 .flex()
                 .flex_col()

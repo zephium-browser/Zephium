@@ -4,14 +4,13 @@ use super::*;
 use gpui::{point, px, size};
 use places::{TaskRow, TaskState, TasksView};
 
-fn task(id: u64, title: &str, state: TaskState, detail: &str, ws: Option<WorkspaceId>) -> TaskRow {
+fn task(id: u128, title: &str, state: TaskState, detail: &str, ws: Option<WorkspaceId>) -> TaskRow {
     TaskRow {
-        id,
-        title: title.to_owned().into(),
-        state,
         detail: detail.to_owned().into(),
         workspace: ws.map(|w| (w, "Coastal walks".into())),
-        by: None,
+        run: true,
+        agent: true,
+        ..TaskRow::new(id.into(), title.to_owned(), state)
     }
 }
 
@@ -142,9 +141,9 @@ impl<H: Capture> Check<'_, H> {
             "Research for the GPUI video: rendering, memory and the feel of a fast interface";
         self.update(|s, w, cx| {
             s.field.close(w, cx);
-            let _ = s.submit(Intent::RenameWorkspace(long.into()), w, cx);
+            s.submit(Intent::RenameWorkspace(long.into()), w, cx);
             for text in NOTES {
-                s.new_note(text.into(), w, cx);
+                s.new_note(text.into());
             }
         })?;
         ensure!(self.wait("forty cards", |s| s.cards().len() >= 40).await?);
@@ -157,8 +156,8 @@ impl<H: Capture> Check<'_, H> {
             .await?;
         // Laid out as a person would: a band per subject, a few loose notes.
         self.update(|s, w, cx| {
-            let mut cards: Vec<_> = s.cards().iter().map(|c| (c.id, c.bounds)).collect();
-            cards.sort_by_key(|(id, _)| *id);
+            let cards: Vec<_> = s.cards().iter().map(|c| (c.id, c.bounds)).collect();
+
             let bands = [0..9, 9..20, 20..26, 26..32, 32..40];
             let mut places = Vec::new();
             let mut y = 0;
@@ -173,7 +172,7 @@ impl<H: Capture> Check<'_, H> {
                         ..*b
                     };
                     tallest = tallest.max(at.y + i32::from(b.height));
-                    places.push((*id, at.rect()));
+                    places.push((canvas_id(*id), at.rect()));
                 }
                 y = tallest + 120;
             }
@@ -181,22 +180,17 @@ impl<H: Capture> Check<'_, H> {
                 .update(cx, |_, cx| cx.emit(CanvasIntent::Place(places)));
             let ids: Vec<_> = cards.iter().map(|(id, _)| *id).collect();
             for band in &bands[..4] {
-                s.enqueue(
-                    s.scope,
-                    m::Job::Group(ids[band.clone()].to_vec()),
-                    m::After::Sync,
-                );
+                s.group(ids[band.clone()].to_vec());
             }
             s.focus_canvas(w, cx);
         })?;
         self.wait("five groups", |s| {
-            s.snap.canvas.as_ref().is_some_and(|c| {
-                c.outline()
-                    .iter()
-                    .filter(|(_, cards)| cards.len() > 1)
-                    .count()
-                    >= 4
-            })
+            let c = &s.store.state.canvas;
+            c.outline()
+                .iter()
+                .filter(|(_, cards)| cards.len() > 1)
+                .count()
+                >= 4
         })
         .await?;
         self.update(|s, _, cx| s.show_all(cx))?;
@@ -215,31 +209,39 @@ impl<H: Capture> Check<'_, H> {
         self.pause(400).await;
 
         // More than one space, with the switcher open.
-        let first = self.update(|s, _, _| s.scope.space)?;
+        let first = self.update(|s, _, _| s.store.state.places.space)?;
         self.update(|s, w, cx| s.create_space(w, cx))?;
         ensure!(
-            self.wait("second space", |s| s.snap.spaces.len() >= 2)
+            self.wait("second space", |s| s.store.state.places.spaces.len() >= 2)
                 .await?
         );
         self.update(|s, w, cx| {
-            if let Some(space) = s.snap.spaces.iter().find(|x| x.id != first).cloned() {
-                s.enqueue(
-                    m::Scope {
-                        space: space.id,
-                        workspace: None,
-                    },
-                    m::Job::Edit(Intent::SaveSpace(m::Space {
+            if let Some(space) = s
+                .store
+                .state
+                .places
+                .spaces
+                .iter()
+                .find(|x| x.id != first)
+                .cloned()
+            {
+                s.enqueue(m::Ask::Edit(Intent::SaveSpace(
+                    zephium_core::product::Space {
                         name: "Making videos".into(),
                         ..space
-                    })),
-                    m::After::Sync,
-                );
+                    },
+                )));
             }
             s.side.renaming = None;
             s.escape(w, cx);
         })?;
         self.wait("space named", |s| {
-            s.snap.spaces.iter().any(|x| x.name == "Making videos")
+            s.store
+                .state
+                .places
+                .spaces
+                .iter()
+                .any(|x| x.name == "Making videos")
         })
         .await?;
         self.update(|s, w, cx| s.space_menu(w, cx))?;
@@ -248,7 +250,8 @@ impl<H: Capture> Check<'_, H> {
             s.close_menu(cx);
             s.select_space(first, w, cx);
         })?;
-        self.wait("first space", |s| s.scope.space == first).await?;
+        self.wait("first space", |s| s.store.state.places.space == first)
+            .await?;
         Ok(())
     }
 }

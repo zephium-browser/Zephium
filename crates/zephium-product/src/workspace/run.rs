@@ -156,6 +156,7 @@ impl Request {
 }
 
 /// A card read has no execution, approval or model authority.
+#[derive(Clone)]
 pub struct Document {
     pub answer: Answer,
     pub sources: Vec<Source>,
@@ -390,6 +391,9 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         Ok(state)
     }
 
+    pub async fn uncertain(&self, key: Key) -> Result<bool> {
+        Ok(self.load(key).await?.dispatching)
+    }
     /// Also available when an uncertain effect blocks continuation.
     pub async fn history(&self, key: Key) -> Result<Vec<Activity>> {
         Ok(self.progress(key).await?.1)
@@ -441,6 +445,16 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     /// surviving capability. A dispatched write needs host reconciliation.
     pub async fn resume(&self, key: Key) -> Result<Run<H>> {
         let scope = key.scope();
+        // Recovery can have paused the task after the last checkpoint. Take
+        // the base before validation so concurrent changes still conflict.
+        let revision = self
+            .product
+            .snapshot(Scope {
+                workspace: None,
+                ..scope
+            })
+            .await?
+            .revision;
         let View::Task(task) = self.product.read(scope, Query::Task(key.run)).await? else {
             return Err(Error::Missing);
         };
@@ -469,6 +483,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             return Err(Error::Unknown);
         }
         let mut run = self.attach(state);
+        run.state.revision = revision;
         if !run.state.plan.is_empty() {
             run.events.push(Event::Plan(run.state.plan.clone()));
         }

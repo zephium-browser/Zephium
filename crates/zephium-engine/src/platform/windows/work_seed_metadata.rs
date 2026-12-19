@@ -159,15 +159,15 @@ impl WorkSeedMetadata {
         let site = site_digest(registrable_site)?;
         let mut stores = Vec::new();
         for name in self.entry_names()? {
-            if let Some((known_site, descriptor)) = parse_descriptor_name(&name)? {
-                if known_site == site {
-                    if !self.read_stamp(&self.path.join(&name))? {
-                        return Err(());
-                    }
-                    stores.push(descriptor);
-                    if stores.len() > MAX_STORES_PER_SITE {
-                        return Err(());
-                    }
+            if let Some((known_site, descriptor)) = parse_descriptor_name(&name)?
+                && known_site == site
+            {
+                if !self.read_stamp(&self.path.join(&name))? {
+                    return Err(());
+                }
+                stores.push(descriptor);
+                if stores.len() > MAX_STORES_PER_SITE {
+                    return Err(());
                 }
             }
         }

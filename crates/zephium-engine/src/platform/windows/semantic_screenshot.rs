@@ -763,10 +763,8 @@ fn capture_person_frame_native(
         )
         .is_ok()
     };
-    if !dispatched {
-        if let Some((completion, _, _, _)) = pending.borrow_mut().take() {
-            complete_frame(completion, None);
-        }
+    if !dispatched && let Some((completion, _, _, _)) = pending.borrow_mut().take() {
+        complete_frame(completion, None);
     }
     dispatched
 }

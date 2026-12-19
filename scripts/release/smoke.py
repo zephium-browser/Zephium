@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Exercise only the freshly built application, isolated from installed sessions."""
+import contextlib
+import os
+from pathlib import Path
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+from bundle import ROOT, EXE, version
+
+
+@contextlib.contextmanager
+def installed():
+    build = ROOT / "target/release/bundle"
+    if sys.platform == "darwin":
+        app = build / "macos/Zephium.app"
+        subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
+        yield app / "Contents/MacOS" / EXE
+    elif sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") == "true":
+        # Installer acceptance changes per-user browser registration. CI only.
+        setup = build / "nsis" / f"Zephium_{version()}_x64-setup.exe"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "Zephium 2"
+            subprocess.run(f'"{setup}" /S /D={directory}', check=True, timeout=240)
+            try:
+                yield directory / f"{EXE}.exe"
+            finally:
+                subprocess.run(f'"{directory / "uninstall.exe"}" /S _?={directory}',
+                               check=True, timeout=60)
+                # _?= runs the uninstaller in place. Windows locks its own image.
+                if any(path.name != "uninstall.exe" for path in directory.glob("*")):
+                    raise RuntimeError("Setup left files behind after uninstall")
+    elif sys.platform == "win32":
+        # Outside disposable runners leave all browser registrations alone.
+        yield build.parent / f"{EXE}.exe"
+    else:
+        raise RuntimeError("Use macOS or Windows")
+
+
+def rows(root):
+    databases = list((root / "product").glob("product-*.sqlite"))
+    if not databases:
+        return []
+    db, = databases
+    # A clean quit leaves one finished file, which is read without its log.
+    closed = not db.with_name(db.name + "-wal").exists()
+    mode = "?mode=ro&immutable=1" if closed else "?mode=ro"
+    with contextlib.closing(sqlite3.connect(db.as_uri() + mode, uri=True, timeout=1)) as con:
+        return con.execute("""
+            SELECT w.id, w.day, c.id, p.url FROM pages p
+            JOIN cards c ON json_extract(c.kind,'$.Page')=p.id
+            JOIN placements l ON l.card=c.id
+            JOIN live_workspaces w ON w.id=l.workspace
+            WHERE l.removed=0 AND w.day IS NOT NULL AND w.archived=0
+            ORDER BY p.url
+        """).fetchall()
+
+
+def check(exe, root, token):
+    env = dict(os.environ, ZEPHIUM_BUNDLE_CHECK=token)
+    cmd = [exe, "--temporary"]
+    urls = ["https://cold.invalid/", "https://warm.invalid/"]
+    first = subprocess.Popen([*cmd, urls[0]], env=env)
+    try:
+        for count in (1, 2):
+            if count == 2:
+                subprocess.run([*cmd, urls[1]], env=env, check=True, timeout=15)
+            end = time.monotonic() + 120
+            while time.monotonic() < end:
+                if first.poll() is not None:
+                    raise RuntimeError("The first instance exited early")
+                try:
+                    snapshot = rows(root)
+                    if [row[3] for row in snapshot] == urls[:count]:
+                        break
+                except sqlite3.OperationalError:
+                    pass  # The first transaction may still be creating the schema.
+                time.sleep(0.2)
+            else:
+                raise RuntimeError("External pages did not arrive in Today")
+        if snapshot[0][:2] != snapshot[1][:2] or not list(root.glob(".session-*")):
+            raise RuntimeError("Expected one live Today session")
+        subprocess.run([*cmd, "--quit-check"], env=env, check=True, timeout=15)
+        if status := first.wait(timeout=120):
+            raise RuntimeError(f"The first instance ended with {status}")
+        if list(root.glob(".session-*")):
+            raise RuntimeError("The session was still open after a quit")
+        if (after := rows(root)) != snapshot:
+            raise RuntimeError(f"Stored cards changed: {len(snapshot)} before, {len(after)} after")
+        print("PASS  Cold launch, second launch, Today, clean quit and stored cards")
+    finally:
+        if first.poll() is None:
+            first.kill()
+            first.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    with installed() as browser:
+        nonce = secrets.token_hex(16)
+        directory = Path(tempfile.gettempdir()) / f"zephium-check-{nonce}"
+        directory.mkdir(mode=0o700)
+        try:
+            check(browser, directory, nonce)
+        finally:
+            shutil.rmtree(directory)

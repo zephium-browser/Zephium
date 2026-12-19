@@ -94,7 +94,7 @@ pub fn register() -> bool {
         return false;
     };
     let exe = exe.display().to_string();
-    let open = format!("\"{exe}\" \"%1\"");
+    let open = format!("\"{exe}\" -- \"%1\"");
     let icon = format!("\"{exe}\",0");
     let Registration { client, prog_id } = registration();
     let (client_key, capabilities) = (registration().client_key(), registration().capabilities());

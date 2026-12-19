@@ -280,12 +280,10 @@ impl EngineHost {
                         let mut resident = url.clone();
                         if resident.set_scheme(target.as_url().scheme()).is_ok()
                             && resident.set_port(target.as_url().port()).is_ok()
-                        {
-                            if let Ok(target) =
+                            && let Ok(target) =
                                 zephium_agentic::ContextNavigationTarget::parse(resident.as_str())
-                            {
-                                targets.push(target);
-                            }
+                        {
+                            targets.push(target);
                         }
                     }
                 }
@@ -337,10 +335,9 @@ fn work_presence_targets(
                 .set_scheme(if descriptor.https { "https" } else { "http" })
                 .is_ok()
             && url.set_port(Some(descriptor.port)).is_ok()
+            && let Ok(target) = zephium_agentic::ContextNavigationTarget::parse(url.as_str())
         {
-            if let Ok(target) = zephium_agentic::ContextNavigationTarget::parse(url.as_str()) {
-                targets.push(target);
-            }
+            targets.push(target);
         }
     }
     targets

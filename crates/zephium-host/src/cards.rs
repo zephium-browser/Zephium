@@ -3,6 +3,7 @@ pub mod outside;
 mod pages;
 mod pressure;
 pub mod runs;
+pub mod schedules;
 mod search;
 pub mod workflows;
 pub use pages::*;
@@ -12,7 +13,7 @@ use crate::{blocker_service, profile, webext, ProfileDirectory, ShutdownOutcome}
 use anyhow::{ensure, Context, Result};
 use raw_window_handle::HasWindowHandle;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock, Weak},
     time::{Duration, Instant},
 };
@@ -21,13 +22,12 @@ use zephium_blocker_service::ManagedBlocker;
 use zephium_core::{
     blocker::{BlockerSitePreferences, ContentPolicyGeneration, PreparedBlockerSites},
     ids::ProfileId,
-    permissions::PagePermissionCatalog,
     ports::{blocker::*, engine::*, store::*},
     profiles::ProfileKind,
     runtime_security::RuntimeSecurityAdvisories,
     session::{PersistedProfile, SessionState},
 };
-use zephium_engine::{InitialUserContent, MainThreadDispatch, WebviewEngine};
+use zephium_engine::{InitialUserContent, WebviewEngine};
 use zephium_product::ProductService;
 pub use zephium_store::MediaStore;
 use zephium_store::SqliteStore;
@@ -45,6 +45,16 @@ impl SessionMarker {
 }
 
 pub struct Profile {
+    pub migration: Option<crate::migration::Migration>,
+    pub extensions: crate::extensions::ExtensionOwner,
+    pub credentials: crate::credentials::CredentialOwner,
+    pub profiles: crate::profiles::ProfileOwner,
+    retirement: crate::profiles::Native,
+    pub bookmarks: crate::bookmarks::Bookmarks,
+    zoom: Arc<crate::page_tools::Zoom>,
+    pub settings: crate::settings::SettingsOwner,
+    keys: Arc<crate::keymap::Keymap>,
+    pub history: Arc<crate::history::History>,
     dir: ProfileDirectory,
     store: Arc<SqliteStore>,
     partition: Partition,
@@ -55,9 +65,11 @@ pub struct Profile {
     /// The binary dispatches the blocker helpers, see [`Profile::prepare_for_shell`].
     helper: bool,
     sites: Arc<BlockerSitePreferences>,
-    permissions: Arc<PagePermissionCatalog>,
+    pub controls: crate::sites::Sites,
+    permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
     product: ProductService,
     jobs: Arc<workflows::Jobs>,
+    pub(crate) runs: Arc<runs::Book>,
 }
 
 pub enum Event {
@@ -70,7 +82,7 @@ pub enum Event {
     Failed,
 }
 
-fn emit(tx: &async_channel::Sender<Event>, event: Event) {
+pub(crate) fn emit(tx: &async_channel::Sender<Event>, event: Event) {
     if tx.try_send(event).is_err() {
         tx.close();
     }
@@ -78,6 +90,10 @@ fn emit(tx: &async_channel::Sender<Event>, event: Event) {
 
 impl ProfileDirectory {
     pub fn throwaway() -> Result<(Self, tempfile::TempDir)> {
+        Self::throwaway_in(&std::env::temp_dir())
+    }
+
+    pub(crate) fn throwaway_in(base: &Path) -> Result<(Self, tempfile::TempDir)> {
         let mut builder = tempfile::Builder::new();
         builder.prefix("zephium-two-");
         #[cfg(unix)]
@@ -85,24 +101,26 @@ impl ProfileDirectory {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        let dir = builder.tempdir()?;
+        let dir = builder.tempdir_in(base)?;
+        #[cfg(windows)]
+        crate::private_windows::keep_private(dir.path())?;
         Ok((Self::temporary(&dir)?, dir))
     }
 
-    pub fn development() -> Result<Self> {
+    pub fn installed() -> Result<Self> {
         #[cfg(target_os = "macos")]
         let base = std::env::home_dir()
             .context("home")?
             .join("Library/Application Support");
         #[cfg(windows)]
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("local data")?);
-        Self::development_in(base)
+        Self::installed_in(base, crate::launch::identifier())
     }
-    fn development_in(base: PathBuf) -> Result<Self> {
+    fn installed_in(base: PathBuf, id: &str) -> Result<Self> {
         ensure!(base.is_absolute(), "local data");
-        Self::private(base.join("app.zephium.two-dev"))
+        Self::private(base.join(id))
     }
-    fn private(path: PathBuf) -> Result<Self> {
+    pub(crate) fn private(path: PathBuf) -> Result<Self> {
         let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         let builder = {
@@ -118,6 +136,25 @@ impl ProfileDirectory {
         }
         Self::open(path)
     }
+}
+
+pub(crate) fn load_permissions(
+    store: &SqliteStore,
+    profile: ProfileId,
+) -> Result<zephium_core::permissions::PagePermissionCatalog> {
+    let (send, recv) = std::sync::mpsc::channel();
+    ensure!(store.load_page_permission_catalog(
+        profile,
+        Box::new(move |v| {
+            let _ = send.send(v);
+        })
+    ));
+    let PagePermissionCatalogLoadOutcome::Loaded(permissions) =
+        recv.recv_timeout(Duration::from_secs(8))?
+    else {
+        anyhow::bail!("permission catalog")
+    };
+    Ok(permissions)
 }
 
 fn registry(store: &SqliteStore) -> Result<PersistedProfile> {
@@ -138,12 +175,16 @@ fn registry(store: &SqliteStore) -> Result<PersistedProfile> {
         anyhow::bail!("profile unavailable")
     };
     ensure!(
-        state.profiles.len() == 1
+        !state.profiles.is_empty()
             && state.items.is_empty()
-            && state.profiles[0].kind == ProfileKind::Named,
+            && state.spaces.is_empty()
+            && state
+                .profiles
+                .iter()
+                .all(|p| p.kind != ProfileKind::Incognito),
         "foreign session"
     );
-    Ok(state.profiles[0].clone())
+    crate::profiles::selected(store, &state).context("profile unavailable")
 }
 
 pub const PREPARE_BLOCKER: &str = "--prepare-blocker-cache";
@@ -263,6 +304,7 @@ impl Profile {
     /// profile opens, so the window never waits for it and this process only
     /// reads the result.
     pub async fn prepare_for_shell(dir: ProfileDirectory) -> Result<Self> {
+        let (dir, migration) = crate::migration::installed(dir).await?;
         // Cache presence is a hint only. The normal worker still validates
         // the entire record and falls back to authenticated sources.
         let seed = if dir
@@ -286,6 +328,7 @@ impl Profile {
             Some(cmd.spawn()?)
         };
         let mut profile = Self::prepare(dir).await?;
+        profile.migration = migration;
         profile.seed = seed;
         profile.helper = true;
         Ok(profile)
@@ -339,18 +382,7 @@ impl Profile {
                 ProfileDirectory::private(root.join("product"))?;
                 let store = Arc::new(SqliteStore::open(&root)?);
                 let profile = registry(&store)?;
-                let (send, recv) = std::sync::mpsc::channel();
-                ensure!(store.load_page_permission_catalog(
-                    profile.id,
-                    Box::new(move |v| {
-                        let _ = send.send(v);
-                    })
-                ));
-                let PagePermissionCatalogLoadOutcome::Loaded(permissions) =
-                    recv.recv_timeout(Duration::from_secs(8))?
-                else {
-                    anyhow::bail!("permission catalog")
-                };
+                let permissions = load_permissions(&store, profile.id)?;
                 let (send, recv) = std::sync::mpsc::channel();
                 ensure!(store.load_profile_blocker_sites(
                     profile.id,
@@ -375,14 +407,65 @@ impl Profile {
         let product = ProductService::open(dir.path.join("product"), profile, None)
             .await
             .map_err(|_| anyhow::anyhow!("product database"))?;
+        let validator = Arc::new(OnceLock::new());
+        let retirement = crate::profiles::Native::default();
+        let (settings, keys, zoom, profiles) = tokio::task::spawn_blocking({
+            let store = store.clone();
+            let validator = validator.clone();
+            let retirement = retirement.clone();
+            move || {
+                let profiles =
+                    crate::profiles::new(store.clone(), partition.profile(), retirement)?;
+                crate::settings::load(store.clone(), validator).map(|(settings, keys)| {
+                    (
+                        settings,
+                        keys,
+                        Arc::new(crate::page_tools::levels(store, partition.profile())),
+                        profiles,
+                    )
+                })
+            }
+        })
+        .await?
+        .map_err(anyhow::Error::msg)?;
+        let blocker = Arc::new(OnceLock::new());
+        let (grant, permissions) = tokio::sync::watch::channel(Some(permissions));
         Ok(Self {
+            migration: None,
+            retirement,
+            extensions: crate::extensions::new(
+                &dir.path,
+                partition.profile(),
+                validator.clone(),
+                dir.temporary,
+            ),
+            controls: crate::sites::new(
+                store.clone(),
+                partition,
+                grant,
+                blocker.clone(),
+                validator.clone(),
+            ),
+            bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
+            jobs: Arc::new(workflows::Jobs::new(settings.feed())),
+            settings,
+            keys,
+            zoom: zoom.clone(),
+            profiles,
+            credentials: crate::credentials::CredentialOwner::new(),
+            history: Arc::new(crate::history::History::new(
+                store.clone(),
+                partition,
+                product.clone(),
+                Arc::downgrade(&zoom),
+            )),
             dir,
             store,
             partition,
             product,
-            jobs: Default::default(),
-            validator: Default::default(),
-            blocker: Default::default(),
+            runs: Default::default(),
+            validator,
+            blocker,
             seed: None,
             helper: false,
             permissions,
@@ -391,7 +474,7 @@ impl Profile {
     }
     pub async fn begin_session(&self) -> Result<(SessionMarker, bool)> {
         let file = self.dir.path.join(format!(".session-{}", self.id()));
-        tokio::task::spawn_blocking(move || {
+        let session = tokio::task::spawn_blocking(move || -> Result<_> {
             let interrupted = match std::fs::File::create_new(&file) {
                 Ok(f) => {
                     f.sync_all()?;
@@ -408,7 +491,13 @@ impl Profile {
             };
             Ok((SessionMarker(file), interrupted))
         })
-        .await?
+        .await??;
+        if session.1 {
+            runs::recover(&self.product, self.id())
+                .await
+                .map_err(|_| anyhow::anyhow!("Could not restore paused runs"))?;
+        }
+        Ok(session)
     }
 
     pub async fn close(self) -> bool {
@@ -416,6 +505,31 @@ impl Profile {
             .await
     }
     async fn close_until(self, deadline: Instant) -> bool {
+        let drained = if let Some(history) = Arc::into_inner(self.history) {
+            tokio::time::timeout_at(deadline.into(), history.drain())
+                .await
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        let drained = tokio::time::timeout_at(deadline.into(), async {
+            let (a, b, c, d, e) = tokio::join!(
+                self.bookmarks.drain(),
+                self.settings.drain(),
+                self.controls.drain(),
+                self.profiles.drain(),
+                self.extensions.drain()
+            );
+            let z = if let Some(z) = Arc::into_inner(self.zoom) {
+                z.drain().await
+            } else {
+                false
+            };
+            a && b && c && d && e && z
+        })
+        .await
+        .unwrap_or(false)
+            && drained;
         let product = self.product.close().await.is_ok();
         let stopped = tokio::task::spawn_blocking(move || {
             let blocker = self
@@ -429,7 +543,7 @@ impl Profile {
         })
         .await
         .unwrap_or(false);
-        product && stopped
+        drained && product && stopped
     }
     pub fn id(&self) -> ProfileId {
         self.partition.profile()
@@ -442,17 +556,31 @@ impl Profile {
     }
 }
 
+fn sensitive_page(url: &str) -> bool {
+    #[cfg(debug_assertions)]
+    if zephium_engine::page_reader::camera_page(url) {
+        return false;
+    }
+    zephium_product::sites::site_of(url)
+        .is_none_or(|site| zephium_product::sites::is_sensitive(&site))
+}
+
 pub struct CardHost {
+    pub downloads: Arc<crate::downloads::Library>,
     profile: Profile,
     engine: Arc<WebviewEngine>,
     outside: Option<outside::Owner>,
     pressure: tokio::task::JoinHandle<()>,
+    schedules: tokio::task::JoinHandle<()>,
     startup: tokio::task::JoinHandle<()>,
     stop: oneshot::Sender<()>,
     search: Search,
 }
 
 impl CardHost {
+    pub fn profile(&self) -> &Profile {
+        &self.profile
+    }
     pub fn start(
         mut profile: Profile,
         window: &dyn HasWindowHandle,
@@ -489,24 +617,30 @@ impl CardHost {
             .map_err(anyhow::Error::msg)?,
         );
         ensure!(profile.validator.set(Arc::downgrade(&engine)).is_ok());
+        engine.set_proxy(profile.settings.latest().value.proxy());
+        ensure!(profile
+            .retirement
+            .set((Arc::downgrade(&engine), tx.clone()))
+            .is_ok());
+        let weak = Arc::downgrade(&engine);
+        profile.keys.attach_engine(Box::new(move |keys| {
+            if let Some(engine) = weak.upgrade() {
+                engine.set_shortcuts(keys)
+            }
+        }));
         let id = profile.id();
-        let downloads = tx.clone();
-        let source = Arc::downgrade(&engine);
-        let partition = profile.partition;
+        let downloads = Arc::new(crate::downloads::Library::new(
+            Arc::downgrade(&engine),
+            profile.partition,
+            tx.clone(),
+        ));
+        let library = Arc::downgrade(&downloads);
         ensure!(
             engine.initialize_downloads(profile.store.clone(), move |p| {
-                use zephium_core::downloads::{DownloadCall, DownloadCompletion};
                 if p == id
-                    && let Some(engine) = source.upgrade()
+                    && let Some(library) = library.upgrade()
                 {
-                    let sink = downloads.clone();
-                    engine.download_call(
-                        partition,
-                        DownloadCall::Updates,
-                        DownloadCompletion::new(move |update| {
-                            emit(&sink, Event::Downloads(update))
-                        }),
-                    );
+                    library.changed();
                 }
             })
         );
@@ -519,14 +653,7 @@ impl CardHost {
         // retrofitted with the isolated reader.
         engine.set_page_reader(Some({
             zephium_engine::page_reader::PageReaderPolicy {
-                sensitive: Arc::new(|url| {
-                    #[cfg(debug_assertions)]
-                    if zephium_engine::page_reader::camera_page(url) {
-                        return false;
-                    }
-                    zephium_product::sites::site_of(url)
-                        .is_none_or(|site| zephium_product::sites::is_sensitive(&site))
-                }),
+                sensitive: Arc::new(sensitive_page),
                 human_input: Arc::new(move |item| touched.touched(item)),
             }
         }));
@@ -538,7 +665,14 @@ impl CardHost {
                 emit(&notify, Event::Panel)
             }
         }));
-        let pages = CardPages::new(engine.clone(), &profile, panels, public, visible.clone());
+        let pages = CardPages::new(
+            engine.clone(),
+            &profile,
+            panels,
+            public,
+            visible.clone(),
+            Arc::downgrade(&downloads),
+        );
         let search = Search::new(&profile, hidden, engine.clone(), pages.ready.clone());
         let outside = (!profile.dir.temporary).then(|| {
             outside::Owner::start(
@@ -550,6 +684,7 @@ impl CardHost {
                 tx.clone(),
             )
         });
+        let schedules = schedules::start(&profile, engine.clone(), pages.ready.clone());
         let pressure = tokio::spawn(pressure::monitor(tx.clone()));
         let (stop, shutdown) = oneshot::channel();
         let startup = tokio::spawn({
@@ -575,11 +710,13 @@ impl CardHost {
         });
         Ok((
             Self {
+                downloads,
                 profile,
                 engine,
                 startup,
                 stop,
                 pressure,
+                schedules,
                 outside,
                 search,
             },
@@ -594,14 +731,26 @@ impl CardHost {
         self.search.clone()
     }
 
+    pub fn begin_shutdown(&self) {
+        self.profile.jobs.stopping.send_replace(true);
+    }
+
     pub async fn shutdown(self, deadline: Instant) -> ShutdownOutcome {
         self.pressure.abort();
+        self.schedules.abort();
         let _ = self.stop.send(());
         self.search.stop();
         let jobs = self.profile.jobs.shutdown().await;
         let outside = match self.outside {
             Some(owner) => owner.join().await,
             None => true,
+        };
+        let downloads = if let Some(downloads) = Arc::into_inner(self.downloads) {
+            tokio::time::timeout_at(deadline.into(), downloads.drain())
+                .await
+                .unwrap_or(false)
+        } else {
+            false
         };
         self.engine.set_page_reader(None);
         let started = self.startup.await.is_ok();
@@ -615,7 +764,7 @@ impl CardHost {
             Ok(Ok(true))
         );
         let stopped = self.profile.close_until(deadline).await;
-        if jobs && outside && started && engine && stopped {
+        if jobs && outside && started && engine && stopped && downloads {
             ShutdownOutcome::Clean
         } else {
             ShutdownOutcome::Unclean
@@ -726,7 +875,8 @@ mod tests {
     #[tokio::test]
     async fn development_registry_survives_reopen_and_never_uses_an_installed_identity() {
         let base = tempfile::tempdir().unwrap();
-        let open = || ProfileDirectory::development_in(base.path().into()).unwrap();
+        let open =
+            || ProfileDirectory::installed_in(base.path().into(), "app.zephium.two-dev").unwrap();
         assert_eq!(open().path.file_name().unwrap(), "app.zephium.two-dev");
         let mut identity = None;
         for _ in 0..2 {
@@ -824,3 +974,7 @@ async fn cold_profile_measurement() {
     }
     assert!(profile.close().await);
 }
+
+pub use zephium_engine::MainThreadDispatch;
+#[cfg(target_os = "macos")]
+pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};

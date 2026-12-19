@@ -1113,3 +1113,91 @@ fn malformed_detail_rolls_back_the_canvas_change() {
     assert_eq!(store.read(s, day(), Query::Snapshot).unwrap(), before);
     assert!(store.read_records(s.profile).unwrap().is_empty());
 }
+
+#[test]
+fn sidebar_undo_survives_reopen_in_removal_order_per_space() {
+    let (dir, mut db, s) = setup();
+    let other = Scope {
+        space: 8.into(),
+        workspace: None,
+        ..s
+    };
+    let mut second = snapshot(&db, s, day()).spaces.remove(0);
+    second.id = other.space;
+    apply(&mut db, other, day(), Intent::SaveSpace(second));
+    let mut remove = |scope, name: &str| {
+        let workspace =
+            apply(&mut db, scope, day(), Intent::CreateWorkspace(name.into())).workspace;
+        apply(
+            &mut db,
+            Scope { workspace, ..scope },
+            day(),
+            Intent::RemoveWorkspace,
+        );
+        workspace
+    };
+    let first = remove(s, "One");
+    let last = remove(s, "Two");
+    let separate = remove(other, "Elsewhere");
+    drop(db);
+    let mut db = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    let workspace = snapshot(&db, s, day()).removed_workspace;
+    assert_eq!(workspace, last);
+    apply(
+        &mut db,
+        Scope { workspace, ..s },
+        day(),
+        Intent::UndoRemoveWorkspace,
+    );
+    assert_eq!(snapshot(&db, s, day()).removed_workspace, first);
+    assert_eq!(snapshot(&db, other, day()).removed_workspace, separate);
+}
+
+#[test]
+fn older_notes_keep_their_identity_and_trashed_notes_stay_off_the_canvas() {
+    let source = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let scope = scope();
+    let mut hub = crate::hub::Hub::open(source.path().to_owned()).unwrap();
+    hub.save(&SessionState {
+        profiles: vec![PersistedProfile {
+            id: scope.profile,
+            name: "Local".into(),
+            kind: ProfileKind::Named,
+        }],
+        spaces: vec![PersistedSpace {
+            id: scope.space,
+            profile: scope.profile,
+            name: "Personal".into(),
+            look: Default::default(),
+        }],
+        active_space: Some(scope.space),
+        ..Default::default()
+    })
+    .unwrap();
+    let note = ResourceId::generate();
+    let db = hub.profile_conn(scope.profile).unwrap();
+    for (id, trashed) in [(note, false), (ResourceId::generate(), true)] {
+        db.execute(r#"INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text)
+            VALUES(?1,'note',1,'Plans',1,?2,1,1,'{"title":"Plans","pinned":true,"content":{"kind":"note","document":{"version":1,"document":{"type":"doc","content":[{"type":"paragraph"}]}}},"related":[]}','plans')"#,params![id.to_string(),trashed]).unwrap();
+    }
+    drop(hub);
+    let store = ProductStore::open(dest.path(), scope.profile, Some(source.path())).unwrap();
+    let workspace = snapshot(&store, scope, day()).active[0].id;
+    let canvas = snapshot(
+        &store,
+        Scope {
+            workspace: Some(workspace),
+            ..scope
+        },
+        day(),
+    )
+    .canvas
+    .unwrap();
+    assert_eq!(canvas.cards.len(), 1);
+    assert_eq!(canvas.cards[0].kind, CardKind::Note(note));
+    assert!(matches!(
+        store.read(scope, day(), Query::Resource(note)),
+        Ok(View::Resource(_))
+    ));
+}

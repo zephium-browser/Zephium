@@ -1817,6 +1817,25 @@ fn usd_cents(price: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn budget_uses_the_same_checked_calculator_for_preview_and_save() {
+        use super::*;
+        let input = Input::Number { min: 0, max: 3000 };
+        let mut ctx = Context {
+            sources: &[],
+            controls: BTreeMap::from([(2, (&input, 2400))]),
+            left: 64,
+        };
+        let fits = vec![Op::Constant(2199), Op::Control(2), Op::Le];
+        assert_ne!(ctx.eval(&fits, None).unwrap(), 0);
+        ctx.controls.insert(2, (&input, 1800));
+        assert_eq!(ctx.eval(&fits, None), Ok(0));
+        assert_eq!(
+            ctx.eval(&vec![Op::Control(2), Op::Constant(1499), Op::Sub], None),
+            Ok(301 * ONE)
+        );
+        assert!(ctx.eval(&vec![Op::Control(2), Op::Add], None).is_err());
+    }
+    #[test]
     fn saved_parts_read_back_and_loose_shapes_are_read_strictly() {
         use super::{Op, Part};
         let table: Part = serde_json::from_value(serde_json::json!({

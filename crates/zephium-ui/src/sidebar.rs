@@ -11,7 +11,6 @@
 //! open in the window, and a ring is where the keyboard is in the sidebar.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -29,6 +28,7 @@ use crate::icon::{Glyph, Icon, IconName};
 use crate::look::{line, radius, size, space, text, ActiveLook, Elevation, Look, Palette};
 use crate::motion::{Spring, SELECT};
 use crate::overlay::Tooltip;
+use crate::parts::sidebar::names;
 use crate::style::TextStyled;
 
 /// Pitch of one row. Rows touch: the pitch is the row.
@@ -45,13 +45,7 @@ const TILE_GAP: Pixels = space::S6;
 /// Room for a short date, so Today's day lines up from day to day.
 const DATE_W: Pixels = px(44.);
 
-/// Which row: a workspace, or something in the open workspace's outline.
-/// The owner chooses the numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RowKey {
-    Workspace(u64),
-    Item(u64),
-}
+pub use crate::parts::sidebar::{OutlineKey, RowKey};
 
 /// What leads a row: its own mark, or the state of the agent it is.
 #[derive(Clone)]
@@ -68,7 +62,7 @@ pub struct SidebarApp {
 
 #[derive(Clone)]
 pub struct WorkspaceRow {
-    pub key: u64,
+    pub key: u128,
     /// Its name, or what its first card is called. Empty while it has neither.
     pub name: SharedString,
     /// The day, for Today.
@@ -79,7 +73,7 @@ pub struct WorkspaceRow {
 
 #[derive(Clone)]
 pub struct OutlineRow {
-    pub key: u64,
+    pub key: OutlineKey,
     pub title: SharedString,
     /// The title describes the card instead of naming it, like "Empty note".
     pub described: bool,
@@ -112,7 +106,7 @@ pub struct SidebarModel {
     pub space: SharedString,
     pub workspaces: Vec<WorkspaceRow>,
     /// The workspace you are in.
-    pub current: Option<u64>,
+    pub current: Option<u128>,
     pub outline: Vec<OutlineRow>,
     /// Every card in the open workspace, folded or not.
     pub cards: usize,
@@ -145,7 +139,7 @@ impl SidebarModel {
     }
 
     /// The selected card's row, when exactly one is selected.
-    pub fn selected(&self) -> Option<u64> {
+    pub fn selected(&self) -> Option<OutlineKey> {
         let mut it = self.outline.iter().filter(|r| r.selected);
         let first = it.next()?;
         it.next().is_none().then_some(first.key)
@@ -214,7 +208,7 @@ impl Pill {
 /// A key pressed while the sidebar has the keyboard.
 pub type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 /// What a quick look at another workspace shows, made when it opens.
-pub type PeekView = Rc<dyn Fn(u64, &mut Window, &mut App) -> AnyElement>;
+pub type PeekView = Rc<dyn Fn(u128, &mut Window, &mut App) -> AnyElement>;
 
 #[derive(Default, Clone)]
 pub struct SidebarActions {
@@ -224,11 +218,11 @@ pub struct SidebarActions {
     pub on_new_workspace: Option<Handler>,
     /// A row was clicked, with the click count.
     pub on_row: Option<ValueHandler<(RowKey, usize)>>,
-    pub on_fold: Option<ValueHandler<u64>>,
+    pub on_fold: Option<ValueHandler<OutlineKey>>,
     /// A row's menu was asked for, at this point in the window.
     pub on_menu: Option<ValueHandler<(RowKey, Point<Pixels>)>>,
     /// A workspace was dragged to this place in the list.
-    pub on_reorder: Option<ValueHandler<(u64, usize)>>,
+    pub on_reorder: Option<ValueHandler<(u128, usize)>>,
     pub on_hide: Option<Handler>,
     pub on_needs_you: Option<Handler>,
     pub on_tasks: Option<Handler>,
@@ -583,39 +577,6 @@ fn state_color(state: AgentState, p: &Palette) -> gpui::Hsla {
     }
 }
 
-/// Names that tell siblings apart: the title, then its kind, then its place.
-fn names<'a>(rows: impl Iterator<Item = (&'a str, &'static str)>) -> Vec<SharedString> {
-    let rows: Vec<_> = rows.collect();
-    let mut seen: HashMap<&str, usize> = HashMap::new();
-    for (t, _) in &rows {
-        *seen.entry(t).or_default() += 1;
-    }
-    let mut kinds: HashMap<(&str, &str), usize> = HashMap::new();
-    for (t, k) in &rows {
-        *kinds.entry((t, k)).or_default() += 1;
-    }
-    let mut nth: HashMap<(&str, &str), usize> = HashMap::new();
-    rows.iter()
-        .map(|&(t, k)| {
-            if seen[t] == 1 {
-                return t.to_owned().into();
-            }
-            let same = kinds[&(t, k)];
-            let kinded = if k.is_empty() {
-                t.to_owned()
-            } else {
-                format!("{t}, {k}")
-            };
-            if same == 1 {
-                return kinded.into();
-            }
-            let n = nth.entry((t, k)).or_default();
-            *n += 1;
-            format!("{kinded}, {n} of {same}").into()
-        })
-        .collect()
-}
-
 /// A square tile for an app: the site's own icon on a small raised plate.
 pub fn app_tile(
     id: impl Into<ElementId>,
@@ -713,7 +674,7 @@ fn spot(
 
 #[derive(Clone)]
 struct DragWorkspace {
-    key: u64,
+    key: u128,
     name: SharedString,
 }
 
@@ -906,7 +867,7 @@ impl RenderOnce for Sidebar {
                 _ => None,
             };
             let row = Row {
-                id: ("ws", key).into(),
+                id: crate::element_id(b"work", key),
                 key: RowKey::Workspace(key),
                 title: if w.name.is_empty() {
                     "Empty workspace".into()
@@ -961,7 +922,7 @@ impl RenderOnce for Sidebar {
             let row = match (&a.peek, here || m.renaming.is_some()) {
                 (Some(peek), false) => {
                     let peek = peek.clone();
-                    HoverCard::new(("peek", key))
+                    HoverCard::new(crate::element_id(b"peek", key))
                         .anchor(gpui::Anchor::LeftCenter)
                         .open_delay(crate::motion::PEEK_DELAY)
                         .appearance(false)
@@ -1010,7 +971,7 @@ impl RenderOnce for Sidebar {
             let fold = r.fold.map(|(open, rest)| {
                 let h = a.on_fold.clone();
                 div()
-                    .id(("fold", key))
+                    .id(key.element(b"fold"))
                     .role(Role::Button)
                     .aria_label(if open { "Fold" } else { "Unfold" })
                     .aria_expanded(open)
@@ -1045,7 +1006,7 @@ impl RenderOnce for Sidebar {
                     .into_any_element()
             });
             let row = Row {
-                id: ("item", key).into(),
+                id: key.element(b"item"),
                 key: RowKey::Item(key),
                 title: r.title.clone(),
                 name,
@@ -1326,30 +1287,6 @@ fn pill(y: f32, color: gpui::Hsla, total: f32, list: &ScrollHandle, h: Pixels) -
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sibling_names_are_told_apart_only_where_they_collide() {
-        let got = names(
-            [
-                ("Lisbon", "page"),
-                ("Notes", "note"),
-                ("Notes", "page"),
-                ("Draft", "note"),
-                ("Draft", "note"),
-            ]
-            .into_iter(),
-        );
-        assert_eq!(
-            got,
-            [
-                "Lisbon",
-                "Notes, note",
-                "Notes, page",
-                "Draft, note, 1 of 2",
-                "Draft, note, 2 of 2"
-            ]
-        );
-    }
 
     #[test]
     fn a_long_workspace_list_is_bounded_with_a_half_row() {

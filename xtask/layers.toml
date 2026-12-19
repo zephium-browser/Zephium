@@ -35,11 +35,10 @@ zephium-search = [3, "account canvas-model core map map-driver public-fetch"]
 zephium-product = [4, "agentic agents control core search store"]
 zephium-workflows = [5, "agentic core engine product"]
 
-zephium-host = [7, "account agentic agents blocker blocker-service control core engine page-assist product public-fetch search store webext webext-macos workflows"]
+zephium-host = [7, "account agentic agents blocker blocker-service control credentials core engine import page-assist product public-fetch search store update-transport updater webext webext-macos workflows"]
 zephium-canvas = [7, "canvas-model"]
 zephium-page-surface = [7, "core engine"]
 zephium-ui = [7, ""]
 zephium-shell = [8, "canvas canvas-model core host page-surface ui"]
-zephium-native = [8, "core page-surface"]
 
 xtask = [8, "blocker core map map-driver public-fetch"]

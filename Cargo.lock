@@ -2816,8 +2816,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40c4466236cb0d02818afc625222bf6189ae9b4e8013c57c6df3cadaab304d39"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2926,8 +2924,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast-d3d11"
 version = "0.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9bc27ced73eaaed02d6285aac2e3790e2d190fa40281aacc0e128707df40bdf7"
 dependencies = [
  "anyhow",
  "etagere",
@@ -10232,7 +10228,9 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "block2 0.6.2",
+ "html5ever 0.39.0",
  "image",
+ "indexmap",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -10240,6 +10238,8 @@ dependencies = [
  "objc2-service-management",
  "raw-window-handle",
  "reqwest",
+ "ropey",
+ "rusqlite",
  "serde",
  "serde_json",
  "specta",
@@ -10254,12 +10254,16 @@ dependencies = [
  "zephium-blocker-service",
  "zephium-control",
  "zephium-core",
+ "zephium-credentials",
  "zephium-engine",
+ "zephium-import",
  "zephium-page-assist",
  "zephium-product",
  "zephium-public-fetch",
  "zephium-search",
  "zephium-store",
+ "zephium-update-transport",
+ "zephium-updater",
  "zephium-webext",
  "zephium-webext-macos",
  "zephium-workflows",
@@ -10308,28 +10312,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zephium-native"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "gpui-fast",
- "gpui-fast-platform",
- "libc",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "objc2-web-kit",
- "raw-window-handle",
- "tempfile",
- "tokio",
- "windows 0.61.3",
- "wry",
- "zephium-core",
- "zephium-engine",
- "zephium-page-surface",
-]
-
-[[package]]
 name = "zephium-notes"
 version = "0.1.0"
 dependencies = [
@@ -10363,17 +10345,24 @@ name = "zephium-page-surface"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "gpui-fast",
+ "gpui-fast-platform",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "objc2-web-kit",
  "raw-window-handle",
+ "tempfile",
+ "tokio",
  "webview2-com",
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-core 0.62.2",
  "windows-numerics 0.2.0",
+ "wry",
  "zephium-core",
  "zephium-engine",
 ]
@@ -10464,20 +10453,21 @@ dependencies = [
 
 [[package]]
 name = "zephium-shell"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "embed-resource",
  "gpui-base",
  "gpui-component",
  "gpui-fast",
  "gpui-fast-platform",
  "image",
+ "indexmap",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "raw-window-handle",
- "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -10488,7 +10478,6 @@ dependencies = [
  "zephium-canvas",
  "zephium-canvas-model",
  "zephium-core",
- "zephium-engine",
  "zephium-host",
  "zephium-page-surface",
  "zephium-search",
@@ -10500,6 +10489,7 @@ name = "zephium-store"
 version = "0.1.0"
 dependencies = [
  "image",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",
@@ -10525,6 +10515,8 @@ dependencies = [
  "gpui-fast",
  "gpui-fast-platform",
  "image",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -10545,6 +10537,7 @@ name = "zephium-updater"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "libc",
  "minisign-verify",
  "reqwest",
  "semver",

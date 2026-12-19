@@ -1405,3 +1405,109 @@ mod import_bound_tests {
         );
     }
 }
+
+impl Hub {
+    pub(crate) fn edit_visit(&mut self, profile: ProfileId, edit: crate::VisitEdit) -> Option<i64> {
+        use crate::VisitEdit::*;
+        use zephium_core::browsing_data::{is_site_name, site_origin};
+        if !self.registry.contains(&profile)
+            || self.degraded_profiles.contains(&profile)
+            || self.recovery_required.is_some()
+        {
+            return None;
+        }
+        if let Record(url) = edit {
+            if url == "about:blank" || !navigation::is_allowed_str(&url) {
+                return None;
+            }
+            self.record_visits([(profile, url, String::new())]).ok()?;
+            // Do not run connection maintenance between the insert and reading
+            // the connection-local identity used for the later title.
+            return Some(self.profiles.get(&profile)?.last_insert_rowid());
+        }
+        if !matches!(edit, Title(..)) {
+            self.discard_session_backup(profile).ok()?
+        }
+        let tx = self.profile_conn(profile).ok()?.transaction().ok()?;
+        let n = match edit {
+            Title(id, title) if title.len() <= 4096 => {
+                let title = sanitize_page_title(&title);
+                if title.is_empty() {
+                    return Some(0);
+                }
+                let n = tx
+                    .execute("UPDATE history SET title=? WHERE id=?", params![title, id])
+                    .ok()?;
+                enforce_history_budget(&tx).ok()?;
+                n
+            }
+            Remove(id) => {
+                tx.execute("DELETE FROM page_favicons WHERE page=(SELECT url FROM history WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM history WHERE url=page AND id<>?1)",[id]).ok()?;
+                tx.execute("DELETE FROM history WHERE id=?", [id]).ok()?
+            }
+            Range { start, end } if start >= 0 && start < end => {
+                for (table, column) in [
+                    ("search_queries", "last_used"),
+                    ("page_favicons", "fetched_at"),
+                    ("site_zoom", "set_at"),
+                ] {
+                    tx.execute(
+                        &format!("DELETE FROM {table} WHERE {column}>=? AND {column}<?"),
+                        [start, end],
+                    )
+                    .ok()?;
+                }
+                tx.execute(
+                    "DELETE FROM history WHERE visited_at>=? AND visited_at<?",
+                    [start, end],
+                )
+                .ok()?
+            }
+            Site(site) if is_site_name(&site) => {
+                // Walk in primary-key order. Bound memory even for a whole profile.
+                let mut n = 0;
+                for (table, column) in [
+                    ("history", "url"),
+                    ("page_favicons", "page"),
+                    ("site_zoom", "site"),
+                ] {
+                    let mut read=tx.prepare(&format!("SELECT rowid,{column} FROM {table} WHERE rowid>? ORDER BY rowid LIMIT 128")).ok()?;
+                    let mut delete = tx
+                        .prepare(&format!("DELETE FROM {table} WHERE rowid=?"))
+                        .ok()?;
+                    let mut last = i64::MIN;
+                    loop {
+                        let mut ids = Vec::new();
+                        let before = last;
+                        let mut rows = read.query([last]).ok()?;
+                        while let Some(row) = rows.next().ok()? {
+                            last = row.get(0).ok()?;
+                            let value: String = row.get(1).ok()?;
+                            if if table == "site_zoom" {
+                                zephium_core::browsing_data::host_is_on_site(&value, &site)
+                            } else {
+                                site_origin(&value, &site).is_some()
+                            } {
+                                ids.push(last)
+                            }
+                        }
+                        drop(rows);
+                        if last == before {
+                            break;
+                        }
+                        for id in ids {
+                            let changed = delete.execute([id]).ok()?;
+                            if table == "history" {
+                                n += changed
+                            }
+                        }
+                    }
+                }
+                n
+            }
+            _ => return None,
+        };
+        tx.commit().ok()?;
+        Some(n as i64)
+    }
+}

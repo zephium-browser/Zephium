@@ -268,12 +268,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return None;
         }
         let since = self.work.since?;
+        if self.work.cards.iter().any(|id| !self.public_card(*id)) {
+            return None;
+        }
         if self.closing {
             return Some(since + Duration::from_secs(5));
-        }
-        let selected = &self.state.request.selected;
-        if selected.iter().any(|s| self.work.cards.contains(&s.card)) {
-            return None;
         }
         // A search still out was asked for because something is missing.
         let searching = self
@@ -354,6 +353,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
+    fn public_card(&self, card: CardId) -> bool {
+        self.state
+            .record
+            .iter()
+            .any(|a| matches!(a,Activity::Opened(id)|Activity::Search(id) if *id==card))
+    }
     fn chosen(&self, card: CardId) -> bool {
         self.state.request.selected.iter().any(|s| s.card == card)
     }
@@ -363,12 +368,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn begin(&mut self, mut s: Selection) -> Result<BoxFuture<'static, Landed>> {
         let key = self.key();
         let item = card(&self.product, key.scope(), s.card).await?;
-        let mode = if self
-            .state
-            .record
-            .iter()
-            .any(|a| matches!(a, Activity::Opened(id) | Activity::Search(id) if *id == s.card))
-        {
+        let mode = if self.public_card(s.card) {
             ReadMode::Public
         } else {
             ReadMode::Workspace
@@ -417,10 +417,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             {
                 return Landed::Page(s, Box::new(item), found);
             }
-            let read =
-                tokio::time::timeout(Duration::from_secs(60), host.read(key, mode, s.clone()))
-                    .await
-                    .unwrap_or(Err(Error::Unavailable));
+            let read = tokio::time::timeout(
+                if mode == ReadMode::Workspace {
+                    zephium_core::work::runtime::WORK_HUMAN_WAIT
+                } else {
+                    Duration::from_secs(60)
+                },
+                host.read(key, mode, s.clone()),
+            )
+            .await
+            .unwrap_or(Err(Error::Unavailable));
             Landed::Card(s, Box::new(item), mode, read)
         }))
     }

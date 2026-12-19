@@ -312,7 +312,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 biased;
                 cmd=self.recv.recv()=>{
                     cancel.send_replace(true);
-                    let status=tokio::time::timeout(Duration::from_secs(15),work).await.unwrap_or(Err(Error::Unknown));
+                    let grace=if matches!(cmd,Some(Command::Pause)){3}else{15};
+                    let status=tokio::time::timeout(Duration::from_secs(grace),work).await.unwrap_or(Err(Error::Unknown));
                     (status,cmd)
                 }
                 status=&mut work=>(status,None),

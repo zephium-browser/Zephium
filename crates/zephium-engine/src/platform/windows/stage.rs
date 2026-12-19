@@ -76,6 +76,16 @@ struct AppliedPlacement {
     raised: Option<bool>,
 }
 
+impl AppliedPlacement {
+    /// Whether a picture of the page would show it. A page drawn into the
+    /// window's own composition has no `container`, so no rectangle either.
+    fn pictured(self, container: bool) -> bool {
+        self.window_visible == Some(true)
+            && self.controller_visible == Some(true)
+            && (!container || self.container_rect.is_some())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PlacementDelta {
     window_visibility: bool,
@@ -752,11 +762,8 @@ impl Stage {
                 && state.ready.contains(&id)
                 && !state.visibility_uncertain.contains(&id)
                 && state.views.get(&id).is_some_and(|view| {
-                    let placement = view.applied.get();
                     view.consecutive_failures.get() == 0
-                        && placement.container_rect.is_some()
-                        && placement.window_visible == Some(true)
-                        && placement.controller_visible == Some(true)
+                        && view.applied.get().pictured(view.container.is_some())
                 });
             if ready && departing {
                 state.departure = Some(id);
@@ -1313,7 +1320,7 @@ impl CoverContent {
         });
         if let Some((_, _, bgra)) = &mut bitmap {
             let bg = ground.0.to_le_bytes();
-            for pixel in bgra.chunks_exact_mut(4) {
+            for pixel in bgra.as_chunks_mut::<4>().0 {
                 let a = u16::from(pixel[3]);
                 for i in 0..3 {
                     pixel[i] =
@@ -2690,6 +2697,34 @@ mod tests {
         drop(layout);
         stage.state.borrow_mut().visible.clear();
         assert!(!stage.wants_visible(visible));
+    }
+
+    #[test]
+    fn a_composed_page_can_be_pictured_without_a_container() {
+        let shown = AppliedPlacement {
+            window_visible: Some(true),
+            controller_visible: Some(true),
+            ..AppliedPlacement::default()
+        };
+        assert!(shown.pictured(false));
+        assert!(!shown.pictured(true));
+        let placed = AppliedPlacement {
+            container_rect: Some((10, 20, 800, 600)),
+            ..shown
+        };
+        assert!(placed.pictured(true));
+        for hidden in [
+            AppliedPlacement {
+                window_visible: Some(false),
+                ..placed
+            },
+            AppliedPlacement {
+                controller_visible: None,
+                ..placed
+            },
+        ] {
+            assert!(!hidden.pictured(true) && !hidden.pictured(false));
+        }
     }
 
     #[test]

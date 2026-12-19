@@ -7,6 +7,8 @@ pub mod default_browser;
 pub mod diagnostics;
 pub mod keymap;
 pub mod login_item;
+#[cfg(windows)]
+mod private_windows;
 mod profile;
 mod raster;
 mod webext;
@@ -20,8 +22,23 @@ pub enum ShutdownOutcome {
     Unclean,
 }
 
-// The window still owns the product worker until it moves into this host.
+pub mod contract;
 pub mod product {
     pub use zephium_core::product::*;
-    pub use zephium_product::{sites::site_name, CanvasEdit, Learning, ProductService, Proposal};
+    pub use zephium_product::{
+        sites::site_name, CanvasEdit, Learning, Pending, ProductService, Proposal, TOLD,
+    };
 }
+pub mod launch;
+pub use zephium_updater as updater;
+pub mod bookmarks;
+pub mod credentials;
+pub mod downloads;
+pub mod history;
+pub mod owner;
+pub mod page_tools;
+pub mod profiles;
+pub mod settings;
+pub mod sites;
+pub use webext::management as extensions;
+pub mod migration;

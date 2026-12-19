@@ -45,7 +45,11 @@ pub async fn read_page(
     reader: &PublicReader,
     url: Url,
     deadline: Instant,
+    allows: &(dyn Fn(&Url) -> bool + Sync),
 ) -> Result<(Url, PageWords), PageRefusal> {
+    if !allows(&url) {
+        return Err(PageRefusal::Read(ReadRefusal::NotPublicHttps));
+    }
     let session = reader.session();
     let mut address = url.clone();
     address.set_path("/robots.txt");
@@ -58,7 +62,7 @@ pub async fn read_page(
         deadline,
     };
     // A site without rules, or whose rules cannot be read, is asked anyway.
-    let rules = match session.read(robots).await {
+    let rules = match session.read_with_redirect_policy(robots, allows).await {
         Ok(body) => Robots::parse(&String::from_utf8_lossy(&body.bytes)),
         Err(_) => Robots::default(),
     };
@@ -73,7 +77,7 @@ pub async fn read_page(
                 max_bytes: PAGE_BYTES,
                 deadline,
             },
-            &|next| next.origin() != url.origin() || rules.allows(next),
+            &|next| allows(next) && (next.origin() != url.origin() || rules.allows(next)),
         )
         .await;
     let body = page.map_err(PageRefusal::Read)?;

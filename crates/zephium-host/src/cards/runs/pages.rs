@@ -34,6 +34,9 @@ impl Drop for Waiting<'_> {
     }
 }
 
+pub(super) fn public_page(url: &url::Url) -> bool {
+    page_reader::public_target(url.as_str()) && !super::super::sensitive_page(url.as_str())
+}
 impl Web {
     pub async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.wanted.fetch_add(1, Ordering::SeqCst);
@@ -60,14 +63,18 @@ impl Web {
         other: Option<zephium_search::ResultReader>,
     ) -> Result<Found> {
         let deadline = Instant::now() + Duration::from_secs(8);
-        let own = match fetch::read_page(self.reader().await, url.clone(), deadline).await {
+        let own = match fetch::read_page(self.reader().await, url.clone(), deadline, &public_page)
+            .await
+        {
             Ok((at, page)) => match zephium_agentic::wall_address_reason(&at) {
                 None => Some(found(page)),
                 Some(zephium_agentic::WorkReadFailure::Consent) => None,
                 Some(_) => return Err(Error::Unavailable),
             },
             // The site asks not to be read this way.
-            Err(PageRefusal::Robots) => return Err(Error::Unavailable),
+            Err(PageRefusal::Robots | PageRefusal::Read(fetch::ReadRefusal::RedirectRefused)) => {
+                return Err(Error::Unavailable)
+            }
             Err(PageRefusal::Read(_) | PageRefusal::Empty) => None,
         };
         let length = |f: &Found| f.passages.iter().map(|p| p.text.len()).sum::<usize>();

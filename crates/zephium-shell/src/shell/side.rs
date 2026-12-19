@@ -14,19 +14,22 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use zephium_ui::activity::AgentState;
 use zephium_ui::look::{radius, space, text, Elevation, Look};
 use zephium_ui::sidebar::{
-    Band, Foot, Lead, OutlineRow, Pill, Pills, RowKey, Sidebar, SidebarActions, SidebarApp,
-    SidebarModel, WorkspaceRow,
+    Band, Foot, Lead, OutlineKey, OutlineRow, Pill, Pills, RowKey, Sidebar, SidebarActions,
+    SidebarApp, SidebarModel, WorkspaceRow,
 };
 use zephium_ui::style::TextStyled;
 use zephium_ui::{Glyph, IconName};
 
 use super::field::card_icon;
 use super::{Chrome, Place, Shell, SIDEBAR};
-use crate::model::{self as m, CardId, CardKind, GroupId, Intent, MoveTo, Scope, WorkspaceId};
+use crate::model::{
+    self as m, CanvasBounds, CardId, CardKind, Destination, GroupId, Intent, Outline, Title,
+    WorkspaceId,
+};
 
 /// The outline's rows that are not cards: the agent at work, the search.
-const RUN_ROW: u64 = u64::MAX;
-const SEARCH_ROW: u64 = u64::MAX - 1;
+const RUN_ROW: OutlineKey = OutlineKey::Slot(0);
+const SEARCH_ROW: OutlineKey = OutlineKey::Slot(1);
 /// A workspace with no more cards than this shows its groups open.
 const ALL_OPEN: usize = 12;
 
@@ -54,8 +57,6 @@ pub struct SideState {
     menu: Option<RowKey>,
     /// Where the space's name was last drawn, for its menu.
     space_at: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
-    /// Workspaces removed from here, newest last, for undo.
-    removed: Vec<WorkspaceId>,
     /// A workspace to rename once the window has moved into it.
     rename_on_arrival: Option<WorkspaceId>,
     /// A name from content already asked of the store.
@@ -77,7 +78,6 @@ impl SideState {
             revealed: (None, None),
             menu: None,
             space_at: Rc::default(),
-            removed: Vec::new(),
             rename_on_arrival: None,
             named: None,
         }
@@ -114,7 +114,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws) = self.snap.active.iter().find(|x| x.id == w) else {
+        let Some(ws) = self.store.state.places.active.iter().find(|x| x.id == w) else {
             return;
         };
         if ws.day.is_some() {
@@ -141,10 +141,12 @@ impl Shell {
 
     pub(super) fn rename_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self
-            .snap
+            .store
+            .state
+            .places
             .spaces
             .iter()
-            .find(|s| s.id == self.scope.space)
+            .find(|s| s.id == self.store.state.places.space)
             .map(|s| s.name.clone())
             .unwrap_or_default();
         self.start_rename(Renaming::Space, name, window, cx);
@@ -185,7 +187,7 @@ impl Shell {
 
     fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(intent) = self.take_rename(cx) {
-            let _ = self.submit(intent, window, cx);
+            self.submit(intent, window, cx);
         }
         cx.notify();
     }
@@ -202,10 +204,12 @@ impl Shell {
             }
             Renaming::Space => {
                 let mut space = self
-                    .snap
+                    .store
+                    .state
+                    .places
                     .spaces
                     .iter()
-                    .find(|s| s.id == self.scope.space)?
+                    .find(|s| s.id == self.store.state.places.space)?
                     .clone();
                 space.name = name;
                 Some(Intent::SaveSpace(space))
@@ -215,7 +219,7 @@ impl Shell {
 
     pub fn save_before_quit(&mut self, cx: &gpui::App) {
         if let Some(intent) = self.take_rename(cx) {
-            self.enqueue(self.scope, m::Job::Edit(intent), m::After::Sync);
+            self.enqueue(m::Ask::Edit(intent));
         }
         self.save_camera(cx);
     }
@@ -253,13 +257,13 @@ impl Shell {
     /// The name the open workspace takes from its first card: the question
     /// asked, the first page's title, a note's first line.
     fn content_name(&self) -> Option<String> {
-        let canvas = self.snap.canvas.as_ref()?;
+        let canvas = &self.store.state.canvas;
         if canvas.workspace.day.is_some() {
             return None;
         }
         let board = self.board.borrow();
-        canvas.outline().into_iter().find_map(|(g, cards)| {
-            let lead = cards.iter().find(|c| c.id == g.id).or(cards.first())?;
+        canvas.outline().into_iter().find_map(|(_, cards)| {
+            let lead = cards.first()?;
             let face = board.faces.get(&lead.id).map(|f| f.title.to_string());
             face.as_deref()
                 .and_then(as_name)
@@ -269,9 +273,7 @@ impl Shell {
 
     /// Gives an unnamed workspace the name of its first card, once.
     fn name_from_content(&mut self) {
-        let Some(c) = self.snap.canvas.as_ref() else {
-            return;
-        };
+        let c = &self.store.state.canvas;
         let w = c.workspace.id;
         if c.workspace.day.is_some()
             || chosen(&c.workspace.name).is_some()
@@ -286,20 +288,22 @@ impl Shell {
             return;
         }
         self.side.named = Some((w, name.clone()));
-        if self.store.product().is_some() {
-            self.enqueue(
-                self.scope,
-                m::Job::Edit(Intent::RenameWorkspace(name)),
-                m::After::Sync,
-            );
-        }
+        self.enqueue(m::Ask::Edit(Intent::RenameWorkspace(name)));
     }
 
     /// The card selected on the canvas or open in the window.
     fn selected_cards(&self, cx: &Context<Self>) -> HashSet<CardId> {
         match self.place {
             Place::Open(id) | Place::Opening(id) => HashSet::from([id]),
-            _ => self.canvas.read(cx).selection.ids.iter().copied().collect(),
+            _ => self
+                .canvas
+                .read(cx)
+                .selection
+                .ids
+                .iter()
+                .copied()
+                .map(CardId::from)
+                .collect(),
         }
     }
 
@@ -307,7 +311,9 @@ impl Shell {
     fn sidebar_model(&self, window: &Window, cx: &mut Context<Self>) -> SidebarModel {
         let board = self.board.borrow();
         let apps = self
-            .snap
+            .store
+            .state
+            .places
             .apps
             .iter()
             .map(|a| {
@@ -323,10 +329,12 @@ impl Shell {
             })
             .collect();
         let space: SharedString = self
-            .snap
+            .store
+            .state
+            .places
             .spaces
             .iter()
-            .find(|s| s.id == self.scope.space)
+            .find(|s| s.id == self.store.state.places.space)
             .map(|s| s.name.clone())
             .unwrap_or_default()
             .into();
@@ -334,11 +342,13 @@ impl Shell {
         let runs = self.workspace_runs();
         let derived = self.content_name();
         let workspaces = self
-            .snap
+            .store
+            .state
+            .places
             .active
             .iter()
             .map(|w| WorkspaceRow {
-                key: w.id,
+                key: u128::from_be_bytes(w.id.bytes()),
                 name: if w.day.is_some() {
                     "Today".into()
                 } else {
@@ -348,7 +358,7 @@ impl Shell {
                         .unwrap_or_default()
                         .into()
                 },
-                today: w.day.as_deref().and_then(short_day),
+                today: w.day.and_then(|day| short_day(&day.to_string())),
                 run: runs.get(&w.id).copied(),
             })
             .collect();
@@ -369,8 +379,9 @@ impl Shell {
                 selected: false,
             });
         }
-        let mut count = 0;
-        if let Some(canvas) = &self.snap.canvas {
+        let count;
+        {
+            let canvas = &self.store.state.canvas;
             count = canvas.cards.len();
             if let Some((query, mode, _)) = self.search.read(cx).summary() {
                 outline.push(OutlineRow {
@@ -396,7 +407,7 @@ impl Shell {
                     .map(|f| f.title.to_string())
                     .filter(|t| !t.trim().is_empty())
                     .or_else(|| Some(card.title.clone()).filter(|t| !t.trim().is_empty()));
-                let (title, described) = match (title, card.kind) {
+                let (title, described) = match (title, &card.kind) {
                     (Some(t), CardKind::Note(_)) if t == "Note" => ("Empty note".into(), true),
                     (Some(t), _) => (t, false),
                     (None, CardKind::Note(_)) => ("Empty note".into(), true),
@@ -407,7 +418,7 @@ impl Shell {
                     ),
                     (None, _) => ("File".into(), true),
                 };
-                let glyph: Glyph = match card.kind {
+                let glyph: Glyph = match &card.kind {
                     CardKind::Search(_) => IconName::Search.into(),
                     CardKind::Note(_) => IconName::Note.into(),
                     kind => board
@@ -426,8 +437,8 @@ impl Shell {
                     }
                 });
                 OutlineRow {
-                    key: id,
-                    title: if self.store.product().is_some_and(|p| p.unsaved(card)) {
+                    key: OutlineKey::Record(super::canvas_id(id)),
+                    title: if self.store.unsaved(card) {
                         format!("Unsaved · {title}").into()
                     } else {
                         title.into()
@@ -436,9 +447,15 @@ impl Shell {
                     kind: match card.kind {
                         CardKind::Page(_) => "page",
                         CardKind::Note(_) => "note",
-                        CardKind::Image(_) => "picture",
+                        CardKind::Image(_) | CardKind::Piece(_) => "picture",
                         CardKind::File(_) => "file",
                         CardKind::Search(_) => "search",
+                        CardKind::Answer(_)
+                        | CardKind::AgentSession(_)
+                        | CardKind::WorkflowBoard(_)
+                        | CardKind::Table(_)
+                        | CardKind::Objective(_)
+                        | CardKind::Artifact { .. } => "card",
                     },
                     // An agent at work leads with its state; once done, the
                     // card is itself again.
@@ -453,7 +470,7 @@ impl Shell {
                 }
             };
             for (g, cards) in canvas.outline() {
-                let Some(lead) = cards.iter().find(|c| c.id == g.id).or(cards.first()) else {
+                let Some(lead) = cards.first() else {
                     continue;
                 };
                 if cards.len() == 1 {
@@ -481,7 +498,7 @@ impl Shell {
 
         let keyboard = self.side.focus.is_focused(window) && window.last_input_was_keyboard();
         let renaming = self.side.renaming.as_ref().and_then(|(r, _, _)| match r {
-            Renaming::Workspace(w) => Some(RowKey::Workspace(*w)),
+            Renaming::Workspace(w) => Some(RowKey::Workspace(u128::from_be_bytes(w.bytes()))),
             Renaming::Space => None,
         });
         let open = self.places.open;
@@ -489,7 +506,7 @@ impl Shell {
             apps,
             space,
             workspaces,
-            current,
+            current: current.map(|w| u128::from_be_bytes(w.bytes())),
             outline,
             cards: count,
             foot: Foot {
@@ -562,7 +579,7 @@ impl Shell {
         }
 
         let editor = model.renaming.and_then(|k| match k {
-            RowKey::Workspace(w) => self.editor(Renaming::Workspace(w), cx),
+            RowKey::Workspace(w) => self.editor(Renaming::Workspace(w.into()), cx),
             RowKey::Item(_) => None,
         });
         let space_editor = self.editor(Renaming::Space, cx);
@@ -650,11 +667,16 @@ impl Shell {
             })),
             on_reorder: Some(Rc::new(move |(ws, to), w, cx| {
                 let _ = weak7.update(cx, |this, cx| {
-                    let _ = this.submit(Intent::Reorder { workspace: ws, to }, w, cx);
+                    let _ = w;
+                    this.enqueue(m::Ask::Reorder {
+                        workspace: ws.into(),
+                        to,
+                    });
+                    cx.notify();
                 });
             })),
             on_hide: on(|this, _, cx| this.toggle_sidebar(cx)),
-            on_needs_you: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Tasks), cx)),
+            on_needs_you: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Needs), cx)),
             on_tasks: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Tasks), cx)),
             on_system: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Knows), cx)),
             on_person: Some(Rc::new(move |b, w, cx| {
@@ -670,7 +692,7 @@ impl Shell {
                         return div().into_any_element();
                     };
                     let this = shell.read(cx);
-                    quick_look(&this.peek(id), &this.look)
+                    quick_look(&this.peek(id.into()), &this.look)
                 }
             })),
         }
@@ -687,9 +709,9 @@ impl Shell {
         self.side.pointer = true;
         self.side.rename_on_arrival = None;
         match key {
-            RowKey::Workspace(id) if clicks >= 2 => self.rename_workspace(id, window, cx),
+            RowKey::Workspace(id) if clicks >= 2 => self.rename_workspace(id.into(), window, cx),
             RowKey::Workspace(id) => {
-                self.switch_workspace(id, window, cx);
+                self.switch_workspace(id.into(), window, cx);
                 self.side.focus.focus(window, cx);
             }
             RowKey::Item(RUN_ROW) => {
@@ -703,7 +725,9 @@ impl Shell {
                 }
                 self.show_search(cx);
             }
-            RowKey::Item(id) => {
+            RowKey::Item(OutlineKey::Slot(_)) => return,
+            RowKey::Item(OutlineKey::Record(id)) => {
+                let id = CardId::from(id);
                 if clicks >= 2 || self.place != Place::Canvas {
                     self.open_card(id, window, cx);
                 } else {
@@ -716,11 +740,12 @@ impl Shell {
     }
 
     /// Opens or closes a group; `open` forces one way.
-    fn toggle_fold(&mut self, lead: CardId, open: Option<bool>, cx: &mut Context<Self>) {
-        let Some(canvas) = &self.snap.canvas else {
+    fn toggle_fold(&mut self, lead: OutlineKey, open: Option<bool>, cx: &mut Context<Self>) {
+        let canvas = &self.store.state.canvas;
+        let OutlineKey::Record(lead) = lead else {
             return;
         };
-        let Some(g) = canvas.card(lead).map(|c| c.group) else {
+        let Some(g) = canvas.card(lead.into()).map(|c| c.group) else {
             return;
         };
         let now = self.model_open(g);
@@ -730,7 +755,7 @@ impl Shell {
     }
 
     fn model_open(&self, g: GroupId) -> bool {
-        let count = self.snap.canvas.as_ref().map_or(0, |c| c.cards.len());
+        let count = self.cards().len();
         self.side
             .folds
             .get(&g)
@@ -797,7 +822,7 @@ impl Shell {
                 let Some(cur) = self.side.cursor else { return };
                 self.side.pointer = false;
                 match cur {
-                    RowKey::Workspace(w) => self.switch_workspace(w, window, cx),
+                    RowKey::Workspace(w) => self.switch_workspace(w.into(), window, cx),
                     RowKey::Item(id) => {
                         self.row_clicked(RowKey::Item(id), 2, window, cx);
                         self.side.pointer = false;
@@ -822,9 +847,10 @@ impl Shell {
     /// Takes a row away: a workspace until undone, a card as the canvas does.
     fn remove_row(&mut self, key: RowKey, window: &mut Window, cx: &mut Context<Self>) {
         match key {
-            RowKey::Workspace(w) => self.remove_workspace(w, window, cx),
-            RowKey::Item(RUN_ROW | SEARCH_ROW) => {}
-            RowKey::Item(id) => {
+            RowKey::Workspace(w) => self.remove_workspace(w.into(), window, cx),
+            RowKey::Item(OutlineKey::Slot(_)) => {}
+            RowKey::Item(OutlineKey::Record(id)) => {
+                let id = CardId::from(id);
                 self.remove(vec![id], window, cx);
                 self.side.cursor = None;
             }
@@ -832,7 +858,7 @@ impl Shell {
     }
 
     fn remove_workspace(&mut self, w: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws) = self.snap.active.iter().find(|x| x.id == w) else {
+        let Some(ws) = self.store.state.places.active.iter().find(|x| x.id == w) else {
             return;
         };
         if ws.day.is_some() {
@@ -840,7 +866,9 @@ impl Shell {
         }
         if Some(w) == self.workspace()
             && let Some(today) = self
-                .snap
+                .store
+                .state
+                .places
                 .active
                 .iter()
                 .find(|x| x.day.is_some())
@@ -849,12 +877,7 @@ impl Shell {
             self.switch_workspace(today, window, cx);
         }
         self.side.cursor = None;
-        self.side.removed.push(w);
-        self.enqueue(
-            self.scope,
-            m::Job::Edit(Intent::RemoveWorkspace(w)),
-            m::After::Sync,
-        );
+        self.enqueue(m::Ask::RemoveWorkspace(w));
         self.side.focus.focus(window, cx);
         cx.notify();
     }
@@ -865,15 +888,11 @@ impl Shell {
         if !self.side.focus.is_focused(window) {
             return false;
         }
-        let Some(w) = self.side.removed.pop() else {
+        let Some(w) = self.store.state.places.removed_workspace else {
             return false;
         };
-        self.enqueue(
-            self.scope,
-            m::Job::Edit(Intent::UndoRemoveWorkspace(w)),
-            m::After::Sync,
-        );
-        self.side.cursor = Some(RowKey::Workspace(w));
+        self.enqueue(m::Ask::RestoreWorkspace(w));
+        self.side.cursor = Some(RowKey::Workspace(u128::from_be_bytes(w.bytes())));
         cx.notify();
         true
     }
@@ -891,8 +910,11 @@ impl Shell {
         let remove_keys = keys("⌫");
         match key {
             RowKey::Workspace(id) => {
+                let id = WorkspaceId::from(id);
                 let day = self
-                    .snap
+                    .store
+                    .state
+                    .places
                     .active
                     .iter()
                     .find(|w| w.id == id)
@@ -920,8 +942,9 @@ impl Shell {
                     );
                 }
             }
-            RowKey::Item(RUN_ROW | SEARCH_ROW) => return,
-            RowKey::Item(id) => {
+            RowKey::Item(OutlineKey::Slot(_)) => return,
+            RowKey::Item(OutlineKey::Record(id)) => {
+                let id = CardId::from(id);
                 let Some(card) = self.card(id).cloned() else {
                     return;
                 };
@@ -940,11 +963,12 @@ impl Shell {
                     })
                     .icon(IconName::Canvas),
                 );
-                let url = match self.store.content(card.kind) {
-                    Some(m::Content::Page { url }) => Some(url),
-                    _ => self.info.get(&id).map(|i| i.url.clone()),
-                }
-                .filter(|u| !u.is_empty());
+                let url = self
+                    .store
+                    .address(card.id)
+                    .map(str::to_owned)
+                    .or_else(|| self.store.state.pages.cards.get(&id).map(|i| i.url.clone()))
+                    .filter(|u| !u.is_empty());
                 if let Some(url) = url {
                     entries.push(
                         Entry::action("Copy link", move |_, _, cx| {
@@ -953,41 +977,48 @@ impl Shell {
                         .icon(IconName::Link),
                     );
                 }
-                if self.store.product().is_some() {
-                    entries.push(Entry::Header("Move to".into()));
-                    let here = self.workspace();
-                    for w in self
-                        .snap
-                        .active
-                        .iter()
-                        .filter(|w| Some(w.id) != here)
-                        .take(8)
-                    {
-                        let to = w.id;
-                        let name = if w.day.is_some() {
-                            "Today".to_owned()
-                        } else {
-                            chosen(&w.name).unwrap_or("Empty workspace").to_owned()
-                        };
-                        entries.push(Entry::action(name, move |this, _, cx| {
-                            this.move_cards(vec![id], MoveTo::Workspace(to), cx)
-                        }));
-                    }
-                    if let Some(name) = self
-                        .board
-                        .borrow()
-                        .faces
-                        .get(&id)
-                        .and_then(|f| as_name(&f.title))
-                        .or_else(|| as_name(&card.title))
-                    {
-                        entries.push(
-                            Entry::action("New workspace", move |this, _, cx| {
-                                this.move_cards(vec![id], MoveTo::New(name.clone()), cx)
-                            })
-                            .icon(IconName::Plus),
-                        );
-                    }
+                entries.push(Entry::Header("Move to".into()));
+                let here = self.workspace();
+                for w in self
+                    .store
+                    .state
+                    .places
+                    .active
+                    .iter()
+                    .filter(|w| Some(w.id) != here)
+                    .take(8)
+                {
+                    let to = w.id;
+                    let name = if w.day.is_some() {
+                        "Today".to_owned()
+                    } else {
+                        chosen(&w.name).unwrap_or("Empty workspace").to_owned()
+                    };
+                    entries.push(Entry::action(name, move |this, _, cx| {
+                        this.move_cards(vec![id], Destination::Existing(to), cx)
+                    }));
+                }
+                if let Some(name) = self
+                    .board
+                    .borrow()
+                    .faces
+                    .get(&id)
+                    .and_then(|f| as_name(&f.title))
+                    .or_else(|| as_name(&card.title))
+                {
+                    entries.push(
+                        Entry::action("New workspace", move |this, _, cx| {
+                            this.move_cards(
+                                vec![id],
+                                Destination::New {
+                                    space: this.store.state.places.space,
+                                    name: name.clone(),
+                                },
+                                cx,
+                            )
+                        })
+                        .icon(IconName::Plus),
+                    );
                 }
                 entries.push(Entry::Separator);
                 entries.push(
@@ -1003,25 +1034,21 @@ impl Shell {
         self.open_menu("Sidebar row", At::At(at), entries, window, cx);
     }
 
-    fn move_cards(&mut self, cards: Vec<CardId>, to: MoveTo, cx: &mut Context<Self>) {
-        self.enqueue(
-            self.scope,
-            m::Job::Edit(Intent::Move { cards, to }),
-            m::After::Sync,
-        );
+    fn move_cards(&mut self, cards: Vec<CardId>, to: Destination, cx: &mut Context<Self>) {
+        self.enqueue(m::Ask::Edit(Intent::Move { cards, to }));
         cx.notify();
     }
 
     /// Every space, to switch to in one choice, and making or naming one.
     pub(super) fn space_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use super::menu::{Entry, Place as At};
-        let current = self.scope.space;
+        let current = self.store.state.places.space;
         let mut entries = vec![Entry::Header("Spaces".into())];
-        for space in &self.snap.spaces {
+        for space in &self.store.state.places.spaces {
             let id = space.id;
             entries.push(
                 Entry::action(space.name.clone(), move |this, window, cx| {
-                    if id != this.scope.space {
+                    if id != this.store.state.places.space {
                         this.select_space(id, window, cx);
                     }
                 })
@@ -1074,12 +1101,8 @@ impl Shell {
 
     /// What a quick look at another workspace shows.
     pub(super) fn peek(&self, w: WorkspaceId) -> Peek {
-        let snap = self.store.snapshot(Scope {
-            space: self.scope.space,
-            workspace: Some(w),
-        });
         let board = self.board.borrow();
-        let (name, cards) = match snap.ok().and_then(|s| s.canvas) {
+        let (name, cards) = match self.preview(w) {
             Some(c) => (
                 chosen(&c.workspace.name)
                     .unwrap_or(c.workspace.title())
@@ -1087,10 +1110,7 @@ impl Shell {
                 c.cards
                     .iter()
                     .map(|card| {
-                        let site = match self.store.content(card.kind) {
-                            Some(crate::model::Content::Page { url }) => crate::media::site(&url),
-                            _ => None,
-                        };
+                        let site = self.store.address(card.id).and_then(crate::media::site);
                         PeekCard {
                             rect: card.bounds.rect(),
                             picture: board.media.picture(card.id),
@@ -1120,7 +1140,7 @@ fn run_state(now: &super::answer::Now) -> AgentState {
         Now::Stopping => AgentState::Stopping,
         Now::Stopped(_) => AgentState::Stopped,
         Now::Failed { .. } => AgentState::Failed,
-        Now::NotSetUp => AgentState::Waiting,
+        Now::NotSetUp | Now::NeedsPage(_) => AgentState::Waiting,
         Now::Done(_) => AgentState::Done,
     }
 }

@@ -13,13 +13,12 @@ pub struct NoteView {
 }
 
 /// The note's text changed.
-pub struct Edited(pub String);
+pub struct Edited(pub gpui_base::input::Rope);
 
 impl EventEmitter<Edited> for NoteView {}
 
 impl NoteView {
-    pub fn new(text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let text = text.to_owned();
+    pub fn new(text: gpui::SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Write something")
@@ -27,7 +26,7 @@ impl NoteView {
         });
         let sub = cx.subscribe(&state, |this: &mut Self, state, event, cx| {
             if let InputEvent::Change = event {
-                let text = state.read(cx).value().to_string();
+                let text = state.read(cx).text().clone();
                 cx.emit(Edited(text));
                 let _ = this;
             }
@@ -37,7 +36,7 @@ impl NoteView {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
-            let end = s.value().len();
+            let end = s.text().len();
             s.set_selected_range(end..end, cx);
             s.focus(window, cx);
         });

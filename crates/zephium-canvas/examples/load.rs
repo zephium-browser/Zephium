@@ -111,7 +111,7 @@ impl Cards for Load {
 fn fixtures() -> Result<(Scene, Load)> {
     let mut scene = Scene::default();
     let mut images = Vec::new();
-    for id in 0_u64..500 {
+    for id in 0_u128..500 {
         let x = (id % 25) as f32 * 228.;
         let y = (id / 25) as f32 * 172.;
         let h = if id.is_multiple_of(10) { 152. } else { 124. };
@@ -131,7 +131,7 @@ fn fixtures() -> Result<(Scene, Load)> {
             })
             .write_to(&mut data, ImageFormat::Png)?;
             images.push(Image {
-                key: id,
+                key: images.len() as u64,
                 bytes: data.into_inner().into(),
             });
         }

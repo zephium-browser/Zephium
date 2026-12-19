@@ -1,46 +1,81 @@
 use super::*;
-use m::{After, Job, Update};
+use std::sync::Arc;
+use zephium_host::contract::{
+    Ask, Asked, Attention, CanvasView, Done, Frame, Outcome, PendingView, Places, Refusal, Ticket,
+};
+
+type Resume = Box<dyn FnOnce(&mut Shell, Option<Done>, &mut Window, &mut Context<Shell>)>;
+pub(crate) struct Waiting {
+    asked: Asked,
+    resume: Option<Resume>,
+    quiet: bool,
+}
+
+pub(super) struct Models {
+    places: Entity<Arc<Places>>,
+    canvas: Entity<Arc<CanvasView>>,
+    attention: Entity<Arc<Attention>>,
+    pending: Entity<Arc<PendingView>>,
+    pages: Entity<Arc<zephium_host::contract::PagesView>>,
+    runs: Entity<Arc<zephium_host::contract::RunsView>>,
+    scheduled: bool,
+}
+impl Models {
+    pub(super) fn new(frame: &Frame, cx: &mut Context<Shell>) -> Self {
+        Self {
+            places: cx.new(|_| frame.places.clone()),
+            canvas: cx.new(|_| frame.canvas.clone()),
+            attention: cx.new(|_| frame.attention.clone()),
+            pending: cx.new(|_| frame.pending.clone()),
+            pages: cx.new(|_| frame.pages.clone()),
+            runs: cx.new(|_| frame.runs.clone()),
+            scheduled: false,
+        }
+    }
+}
+fn apply<T: 'static>(model: &Entity<Arc<T>>, value: &Arc<T>, cx: &mut Context<Shell>) -> bool {
+    if Arc::ptr_eq(model.read(cx), value) {
+        return false;
+    }
+    model.update(cx, |v, cx| {
+        *v = value.clone();
+        cx.notify()
+    });
+    true
+}
 
 impl Shell {
+    pub fn external(&mut self, target: zephium_host::launch::Target, _cx: &mut Context<Self>) {
+        self.then(Ask::External(target), |this, done, w, cx| {
+            if let Some(id) = done.and_then(|d| d.card) {
+                this.touch(id);
+                this.open_card(id, w, cx);
+            } else {
+                this.notice("Couldn’t open this item. Try again.", cx)
+            }
+        });
+    }
     pub fn search_source(&self) -> Option<zephium_host::cards::WorkspaceSearch> {
-        let (scope, rev) = self.store.product()?.scope();
+        let (scope, rev) = self.store.scope();
         Some(self.pages.borrow().search()?.workspace(scope, rev))
     }
 
     pub fn subject(&self, id: CardId) -> Option<zephium_host::cards::SearchView<'_>> {
-        let (card, subject) = self.store.product()?.subject(id)?;
-        let Bounds {
-            x,
-            y,
-            width,
-            height,
-        } = self.card(id)?.bounds;
-        zephium_host::cards::SearchView::at(
-            card,
-            subject?,
-            zephium_host::product::Bounds {
-                x,
-                y,
-                width,
-                height,
-            },
-        )
+        zephium_host::cards::SearchView::at(id, self.store.subject(id)?, self.card(id)?.bounds)
     }
 
     pub fn piece(&self, card: CardId) -> Option<&zephium_core::product::Piece> {
-        self.store.product()?.piece(card)
+        self.store.piece(card)
     }
 
     pub fn runs(&self) -> Option<crate::pages::runs::Runs> {
         self.pages.borrow().runs()
     }
-    pub fn run_cards(
-        &self,
-    ) -> Option<&std::collections::BTreeMap<CardId, zephium_core::product::Card>> {
-        Some(&self.store.product()?.state.run_cards)
+    pub fn run_cards(&self) -> &indexmap::IndexMap<CardId, zephium_core::product::Card> {
+        &self.store.state.canvas.run_cards
     }
     pub fn workflows(&self) -> Option<crate::pages::workflows::Workflows> {
-        let (scope, _) = self.store.product()?.scope();
+        let (scope, _) = self.store.scope();
         let card = self
             .place
             .card()
@@ -114,9 +149,7 @@ impl Shell {
     }
 
     pub fn save_camera(&self, cx: &gpui::App) {
-        let Some(product) = self.store.product() else {
-            return;
-        };
+        let product = &self.store;
         let canvas = self.canvas.read(cx);
         if canvas.entered().is_some() {
             return;
@@ -127,48 +160,46 @@ impl Shell {
             y: camera.center.y.round() as i32,
             zoom_milli: (camera.zoom() * 1000.).round().clamp(1., 65535.) as u16,
         };
-        if self
-            .snap
-            .canvas
-            .as_ref()
-            .is_some_and(|c| c.workspace.camera != value)
-            && product
-                .send(self.scope, Job::Edit(Intent::Camera(value)), After::Sync)
-                .is_err()
-        {
-            eprintln!("Camera save refused");
+
+        let view = &product.state.canvas;
+        let workspace = view.workspace.id;
+        let previous = product
+            .camera
+            .get()
+            .filter(|(w, ..)| *w == workspace)
+            .map_or(view.workspace.camera, |(_, _, c)| c);
+        if previous != value {
+            let ticket = self.enqueue(Ask::Edit(Intent::Camera(value)));
+            product.camera.set(Some((workspace, ticket, value)));
         }
     }
-
     pub(super) fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(product) = self.store.product_mut() else {
-            return;
-        };
-        self.field.restore(std::mem::take(&mut product.drafts));
+        let product = &mut self.store;
+        self.field.restore(std::mem::take(&mut product.link.drafts));
         self.pages
-            .borrow()
-            .bind_cards(product.state.bindings.clone());
-        self.pages.borrow_mut().bind_positions(product);
-        let changes = product.updates.clone();
+            .borrow_mut()
+            .bind(&product.link, cx.weak_entity());
+        let mut changes = product.link.changes();
+        changes.mark_changed();
         self.updates = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Ok(update) = changes.recv().await {
+            while changes.changed().await.is_ok() {
                 if this
-                    .update_in(cx, |this, window, cx| this.committed(update, window, cx))
+                    .update_in(cx, |this, window, cx| {
+                        if !this.models.scheduled {
+                            this.models.scheduled = true;
+                            cx.on_next_frame(window, |this, window, cx| {
+                                this.apply_frame(window, cx)
+                            });
+                        }
+                    })
                     .is_err()
                 {
-                    return;
+                    break;
                 }
             }
-            let _ = this.update(cx, |this, cx| {
-                if let Some(product) = this.store.product() {
-                    product.saves().disconnected();
-                    cx.notify();
-                }
-            });
         }));
         self.restore_open(window, cx);
     }
-
     fn restore_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self
             .cards()
@@ -181,101 +212,234 @@ impl Shell {
         }
     }
 
-    pub(super) fn enqueue(&self, scope: Scope, job: Job, after: After) {
-        let child = match &after {
-            After::Page(_, Some(child)) => Some(*child),
-            _ => None,
-        };
-        if let Some(product) = self.store.product()
-            && let Err(error) = product.send(scope, job, after)
-        {
-            if let Some(child) = child {
-                self.pages.borrow_mut().reject(child)
+    pub(super) fn enqueue(&self, ask: Ask) -> Ticket {
+        let quiet = matches!(
+            ask,
+            Ask::Position(..) | Ask::Draft(..) | Ask::Edit(Intent::PageChanged { .. })
+        );
+        self.track(self.store.link.ask(ask), quiet, None)
+    }
+    pub(super) fn group(&self, cards: Vec<CardId>) {
+        self.enqueue(Ask::Edit(Intent::Split {
+            cards,
+            name: "Group".into(),
+        }));
+    }
+    pub(super) fn then(
+        &self,
+        ask: Ask,
+        resume: impl FnOnce(&mut Self, Option<Done>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.track(self.store.link.ask(ask), false, Some(Box::new(resume)));
+    }
+    pub(super) fn track(&self, asked: Asked, quiet: bool, resume: Option<Resume>) -> Ticket {
+        let ticket = asked.ticket;
+        self.waiting_edits.borrow_mut().push(Waiting {
+            asked,
+            resume,
+            quiet,
+        });
+        ticket
+    }
+    pub(super) fn preview(&self, w: WorkspaceId) -> Option<&zephium_core::product::Canvas> {
+        if let Some(preview) = self.store.previews.get(&w) {
+            return preview.as_deref();
+        }
+        if self.store.requested.get().is_none() {
+            self.store.requested.set(Some(w));
+            let revision = self.store.state.revision;
+            let asked = self.store.link.ask(Ask::Peek(w));
+            self.track(
+                asked,
+                true,
+                Some(Box::new(move |this, done, _, cx| {
+                    this.store.requested.set(None);
+                    if this.store.state.revision == revision {
+                        let previews = &mut this.store.previews;
+                        let value = done.and_then(|d| d.preview).filter(|c| !c.cards.is_empty());
+                        // Three Continue tiles, plus pinned and hovered workspaces.
+                        if value.is_some()
+                            && previews.values().flatten().count() >= 5
+                            && let Some(i) = previews.values().rposition(Option::is_some)
+                        {
+                            previews.shift_remove_index(i);
+                        }
+                        previews.insert(w, value);
+                    }
+                    cx.notify()
+                })),
+            );
+        }
+        None
+    }
+
+    fn apply_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.models.scheduled = false;
+        // Only consume replies already published before taking this frame.
+        let mut ready = Vec::new();
+        self.waiting_edits.get_mut().retain_mut(|e| {
+            let outcome = match e.asked.settled.try_recv() {
+                Ok(outcome) => outcome,
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return true,
+                Err(_) => Outcome::Failed(m::Error::Unavailable),
+            };
+            ready.push((e.asked.ticket, outcome, e.quiet, e.resume.take()));
+            false
+        });
+        let old = self.store.state.clone();
+        let frame = self.store.link.advance();
+        let places = apply(&self.models.places, &frame.places, cx);
+        let canvas = apply(&self.models.canvas, &frame.canvas, cx);
+        let attention = apply(&self.models.attention, &frame.attention, cx);
+        let pending = apply(&self.models.pending, &frame.pending, cx);
+        let mut rollback = false;
+        for (ticket, outcome, _, _) in &ready {
+            let count = self.store.placing.len();
+            self.store.placing.retain(|_, (t, _)| t != ticket);
+            rollback |= self.store.placing.len() != count;
+            if let Some((workspace, t, _)) = self.store.camera.get()
+                && t == *ticket
+            {
+                self.store.camera.set(None);
+                if workspace == frame.canvas.workspace.id && !matches!(outcome, Outcome::Done(_)) {
+                    self.restore_camera(frame.canvas.workspace.camera, cx);
+                }
             }
-            eprintln!("Workspace change refused ({error:?})");
+        }
+        if old.revision != frame.revision || old.canvas.scope != frame.canvas.scope {
+            self.store.previews.clear();
+        }
+        self.store.state = frame.clone();
+        if !self.store.placing.is_empty() && !canvas && !rollback {
+            Arc::make_mut(&mut self.store.state).canvas = old.canvas.clone();
+        } else {
+            self.store.show_placing();
+        }
+        if apply(&self.models.pages, &frame.pages, cx) {
+            self.pages.borrow_mut().drawn = frame.pages.clone();
+            let mut board = self.board.borrow_mut();
+            board.loading.clear();
+            board.crashed.clear();
+            for (&id, page) in &frame.pages.cards {
+                if old
+                    .pages
+                    .cards
+                    .get(&id)
+                    .is_some_and(|before| before.url != page.url)
+                {
+                    board.media.forget(id, cx);
+                    board.reveals.remove(&id);
+                }
+                if page.loading {
+                    board.loading.insert(id);
+                }
+                if page.gone {
+                    board.crashed.insert(id);
+                    board.reveals.remove(&id);
+                }
+            }
+            drop(board);
+            for (&id, page) in &frame.pages.cards {
+                if !page.loading
+                    && !page.gone
+                    && !page.failed
+                    && old
+                        .pages
+                        .cards
+                        .get(&id)
+                        .is_none_or(|p| p.loading || p.navigation != page.navigation)
+                {
+                    self.picture_soon(id, Duration::from_millis(600), cx);
+                }
+            }
+            self.canvas.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        }
+        if canvas || rollback {
+            self.canvas_changed(&old.canvas, window, cx);
+        }
+        let runs = apply(&self.models.runs, &frame.runs, cx);
+        if places
+            || attention
+            || old.canvas.scope != frame.canvas.scope
+            || !Arc::ptr_eq(&old.canvas.run_cards, &frame.canvas.run_cards)
+            || !Arc::ptr_eq(&old.canvas.boards, &frame.canvas.boards)
+            || !Arc::ptr_eq(&old.canvas.pieces, &frame.canvas.pieces)
+            || !Arc::ptr_eq(&old.canvas.searches, &frame.canvas.searches)
+        {
+            self.project_work(window, cx);
+        } else if runs {
+            self.project_runs(window, cx);
+        }
+        if places || pending || attention {
+            cx.notify()
+        }
+        for (ticket, outcome, quiet, resume) in ready {
+            self.run_settled(ticket, &outcome, window, cx);
+            let done = match outcome {
+                Outcome::Done(done) => Some(done),
+                Outcome::Refused(Refusal::Superseded) => continue,
+                Outcome::Refused(_) | Outcome::Failed(_) => {
+                    if !quiet {
+                        self.connected.open_task = None;
+                        self.notice("The workspace change could not be saved", cx);
+                    }
+                    None
+                }
+            };
+            if let Some(resume) = resume {
+                resume(self, done, window, cx)
+            }
         }
     }
 
-    fn committed(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(product) = self.store.product_mut() else {
-            return;
-        };
-        let (after, card, reveal) = match update {
-            Update::Saving => {
-                cx.notify();
-                return;
-            }
-            Update::Peek(snap) => {
-                product.peek(Some(snap));
-                cx.notify();
-                return;
-            }
-            Update::PeekFailed => {
-                product.peek(None);
-                return;
-            }
-            Update::Failed(e, after) => {
-                if let After::Page(_, Some(child)) = after {
-                    self.pages.borrow_mut().reject(child)
-                }
-                self.connected.open_task = None;
-                self.notice("The workspace change could not be saved", cx);
-                eprintln!("Workspace change failed ({e:?})");
-                return;
-            }
-            Update::Committed(state, after, card) => {
-                if state.snapshot.revision < self.snap.revision {
-                    return;
-                }
-                let live: std::collections::HashSet<_> = state
-                    .snapshot
-                    .canvas
-                    .iter()
-                    .flat_map(|canvas| canvas.cards.iter().map(|card| card.id))
-                    .collect();
-                for old in self.snap.canvas.iter().flat_map(|c| &c.cards) {
-                    if product.piece(old.id).map(|p| p.picture)
-                        != state.pieces.get(&old.id).map(|p| p.picture)
-                    {
-                        self.board.borrow_mut().media.forget(old.id, cx);
-                        self.decoding.remove(&old.id);
-                    }
-                    if self.scope != state.scope
-                        || !live.contains(&old.id)
-                        || product.state.bindings.anonymous.contains(&old.id)
-                            != state.bindings.anonymous.contains(&old.id)
-                    {
-                        self.pages.borrow_mut().close(old.id);
-                        self.info.remove(&old.id);
-                        self.board.borrow_mut().media.forget(old.id, cx);
-                        self.decoding.remove(&old.id);
-                    }
-                }
-                let switched = self.scope != state.scope;
-                self.scope = state.scope;
-                let reveal = if matches!(after, After::Sync) && product.state.native == state.native
+    fn restore_camera(&self, c: m::Camera, cx: &mut Context<Self>) {
+        let camera = Camera::new(
+            Point::new(c.x as f32, c.y as f32),
+            c.zoom_milli as f32 / 1000.,
+        );
+        self.canvas.update(cx, |v, cx| v.set_camera(camera, cx));
+    }
+    fn canvas_changed(&mut self, old: &CanvasView, window: &mut Window, cx: &mut Context<Self>) {
+        let state = &self.store.state.canvas;
+        let switched = old.scope != state.scope;
+        if !Arc::ptr_eq(&old.bindings, &state.bindings) {
+            for id in old.bindings.pages.iter() {
+                if switched
+                    || !state.bindings.pages.contains(id)
+                    || old.bindings.anonymous.contains(id) != state.bindings.anonymous.contains(id)
                 {
-                    state
-                        .bindings
-                        .anonymous
-                        .difference(&product.state.bindings.anonymous)
-                        .copied()
-                        .max()
-                } else {
-                    None
-                };
-                self.pages.borrow().bind_cards(state.bindings.clone());
-                product.state = *state;
-                self.pages.borrow_mut().bind_positions(product);
-                if switched {
-                    self.disconnect_workspace(window, cx);
+                    self.board.borrow_mut().media.forget(*id, cx);
+                    self.reads.remove(id);
                 }
-                (after, card, reveal)
             }
-        };
+        }
+        if !Arc::ptr_eq(&old.bindings, &state.bindings)
+            || !Arc::ptr_eq(&old.positions, &state.positions)
+        {
+            self.pages
+                .borrow_mut()
+                .bind(&self.store.link, cx.weak_entity());
+        }
+        let reveal =
+            (!switched && self.place == Place::Canvas && !state.bindings.anonymous.is_empty())
+                .then(|| {
+                    state
+                        .cards
+                        .iter()
+                        .rev()
+                        .find(|c| {
+                            state.bindings.anonymous.contains(&c.id)
+                                && !old.bindings.anonymous.contains(&c.id)
+                        })
+                        .map(|c| c.id)
+                })
+                .flatten();
+        if switched {
+            self.disconnect_workspace(window, cx);
+        }
         let entered = self.place.card();
-        self.sync(window, cx);
-        self.project_work(window, cx);
+        self.sync(Some(old), window, cx);
         if let Some(id) = reveal
             && let Some((card, _)) = self.surroundings(id)
         {
@@ -304,102 +468,80 @@ impl Shell {
             self.frame_cards(window, cx);
             self.focus_canvas(window, cx);
         }
-        let after = if let After::Sent(place, text, inner) = after {
-            self.accepted_creation(place, &text, window, cx);
-            *inner
-        } else {
-            after
-        };
-        match after {
-            After::Sent(..) => (),
-            After::Switch | After::Space | After::Workspace => {
-                self.frame_cards(window, cx);
-                self.restore_open(window, cx);
-                // A new space is named at once; a new workspace takes its
-                // name from what is put in it.
-                if matches!(after, After::Space) {
-                    self.rename_space(window, cx)
-                }
-            }
-            After::Result(search, found, keep) => {
-                if let Some(id) = card
-                    && self.current_search(search)
-                {
-                    self.pulled.insert(found, id);
-                    self.link_search(cx);
-                    if !keep {
-                        self.open_result_page(id, window, cx)
-                    }
-                }
-            }
-            After::Page(origin, child) => {
-                let Some(id) = card else { return };
-                self.touch(id);
-                if let Some(child) = child {
-                    let adopted = self.pages.borrow_mut().adopt(child, id);
-                    if child.0 == 0 || (adopted && self.pages.borrow().foreground(id)) {
-                        self.open_card(id, window, cx)
-                    }
-                } else if matches!(origin, Origin::App(_)) || self.place != Place::Canvas {
-                    self.open_card(id, window, cx)
-                } else {
-                    self.bring_into_view(id, cx);
-                    // The next address may already be on its way.
-                    if !self.field.focused(window, cx) {
-                        self.focus_canvas(window, cx);
-                    }
-                }
-            }
-            After::Visit(id) => {
-                if self
-                    .store
-                    .product()
-                    .is_some_and(|p| !p.state.bindings.anonymous.contains(&id))
-                {
-                    self.enter_card(id, window, cx);
-                }
-            }
-            After::Note => {
-                if let Some(id) = card {
-                    self.open_card(id, window, cx);
-                }
-            }
-            After::Undo | After::Media | After::Sync => {}
-        }
     }
-
-    pub(super) fn load_picture(
+    pub(super) fn switched(
         &mut self,
-        id: CardId,
-        bytes: std::sync::Arc<[u8]>,
+        done: Option<Done>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.board.borrow().media.picture(id).is_some() || self.decoding.contains_key(&id) {
-            return;
+        if done.is_some_and(|d| d.workspace == self.workspace()) {
+            self.frame_cards(window, cx);
+            self.restore_open(window, cx);
         }
-        let task = cx
-            .background_executor()
-            .spawn(async move { media::decode(&bytes, 1600) });
-        self.decoding.insert(
-            id,
-            cx.spawn(async move |this, cx| {
-                let picture = task.await;
-                let _ = this.update(cx, |this, cx| {
-                    this.decoding.remove(&id);
-                    if let Some(picture) = picture
-                        && this.card(id).is_some()
-                    {
-                        this.board.borrow_mut().media.set_picture(
-                            id,
-                            std::sync::Arc::new(picture),
-                            cx,
-                        );
-                        this.project_pieces(cx);
-                        cx.notify()
-                    }
-                });
-            }),
-        );
+    }
+    pub(super) fn result_saved(
+        &mut self,
+        search: CardId,
+        found: u64,
+        keep: bool,
+        done: Option<Done>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let card = done.and_then(|d| d.card);
+        if let Some(id) = card
+            && self.current_search(search)
+        {
+            self.pulled.insert(found, id);
+            self.link_search(cx);
+            if !keep {
+                self.open_result_page(id, window, cx)
+            }
+        }
+    }
+    pub(super) fn page_saved(
+        &mut self,
+        origin: Origin,
+        child: Option<Child>,
+        done: Option<Done>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = done
+            .and_then(|d| d.card)
+            .filter(|id| self.card(*id).is_some())
+        else {
+            if let Some(child) = child {
+                self.pages.borrow_mut().reject(child)
+            }
+            return;
+        };
+        self.touch(id);
+        if let Some(child) = child {
+            let adopted = self.pages.borrow_mut().adopt(child, id);
+            if child.0 == 0 || (adopted && self.pages.borrow().foreground(id)) {
+                self.open_card(id, window, cx)
+            }
+        } else if matches!(origin, Origin::App(_)) || self.place != Place::Canvas {
+            self.open_card(id, window, cx)
+        } else {
+            self.bring_into_view(id, cx);
+            // The next address may already be on its way.
+            if !self.field.focused(window, cx) {
+                self.focus_canvas(window, cx);
+            }
+        }
+    }
+    pub(super) fn note_saved(
+        &mut self,
+        done: Option<Done>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = done.and_then(|d| d.card) {
+            self.open_card(id, window, cx)
+        }
     }
 }
 

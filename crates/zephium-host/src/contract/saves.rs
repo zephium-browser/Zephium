@@ -1,0 +1,502 @@
+//! A writing ticket is never replaced. A retry yields to newer typing.
+use super::*;
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, MutexGuard},
+};
+use tokio::sync::Notify;
+
+pub(super) struct Command {
+    pub scope: Scope,
+    pub base: Option<Revision>,
+    pub ask: Ask,
+    pub clear: Option<FieldPlace>,
+    pending: Pending,
+    reply: oneshot::Sender<Outcome>,
+}
+#[derive(Default)]
+struct State {
+    serial: u64,
+    revision: Revision,
+    edits: VecDeque<Command>,
+    writing: Option<Pending>,
+    running: Vec<Pending>,
+    rejected: Vec<(Scope, Pending, Ask)>,
+    failures: u32,
+    refused: bool,
+    closed: bool,
+}
+#[derive(Clone)]
+pub(super) struct Queue {
+    pub runs: watch::Sender<Arc<RunsView>>,
+    pub pages: watch::Sender<Arc<PagesView>>,
+    state: Arc<Mutex<State>>,
+    wake: Arc<Notify>,
+    pub changed: watch::Sender<u64>,
+    pending: watch::Sender<Arc<PendingView>>,
+}
+impl Ask {
+    fn target(&self, scope: Scope) -> Target {
+        match self {
+            Self::Draft(place, _) => Target::Draft(*place),
+            Self::Position(id, ..) => Target::Page(*id),
+            Self::Note { note: Some(id), .. } => Target::Note(*id),
+            Self::Place(moves) => Target::Cards(moves.iter().map(|m| m.0).collect()),
+            Self::Visit(id, _)
+            | Self::Edit(Intent::PageChanged { card: id, .. } | Intent::SetOpen(id, _)) => {
+                Target::Cards(Arc::new([*id]))
+            }
+            Self::Remove(ids)
+            | Self::Edit(Intent::Move { cards: ids, .. } | Intent::Split { cards: ids, .. }) => {
+                Target::Cards(ids.as_slice().into())
+            }
+            Self::Edit(Intent::SaveSpace(s)) => Target::Space(s.id),
+            Self::Edit(Intent::Camera(_)) => {
+                scope.workspace.map_or(Target::Profile, Target::Camera)
+            }
+            Self::Enter(w)
+            | Self::Peek(w)
+            | Self::Reorder { workspace: w, .. }
+            | Self::RemoveWorkspace(w)
+            | Self::RestoreWorkspace(w) => Target::Workspace(*w),
+            Self::Today(s) => Target::Space(*s),
+            _ => scope.workspace.map_or(Target::Profile, Target::Workspace),
+        }
+    }
+    pub(super) fn replaceable(&self) -> bool {
+        matches!(
+            self,
+            Self::Draft(..)
+                | Self::Position(..)
+                | Self::Place(_)
+                | Self::Note { note: Some(_), .. }
+                | Self::Edit(Intent::Camera(_) | Intent::PageChanged { .. })
+        )
+    }
+    pub(super) fn retryable(&self) -> bool {
+        self.replaceable()
+            || matches!(
+                self,
+                Self::Note { .. }
+                    | Self::Remove(_)
+                    | Self::Undo
+                    | Self::Reorder { .. }
+                    | Self::RemoveWorkspace(_)
+                    | Self::RestoreWorkspace(_)
+                    | Self::NewSpace(_)
+                    | Self::External(_)
+                    | Self::Decide { .. }
+                    | Self::Remember(_)
+                    | Self::Edit(
+                        Intent::Open {
+                            origin: Origin::Field,
+                            ..
+                        } | Intent::RenameWorkspace(_)
+                            | Intent::SaveSpace(_)
+                            | Intent::CreateWorkspace(_)
+                            | Intent::Move { .. }
+                            | Intent::Split { .. }
+                            | Intent::SetOpen(..)
+                            | Intent::SaveTask(_)
+                            | Intent::Complete(_)
+                            | Intent::Reviewed(_)
+                    )
+            )
+    }
+    fn written(&self) -> bool {
+        matches!(
+            self,
+            Self::Note { note: Some(_), .. }
+                | Self::Draft(..)
+                | Self::Edit(Intent::RenameWorkspace(_) | Intent::SaveSpace(_))
+        )
+    }
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Draft(a, _), Self::Draft(b, _)) => a == b,
+            (Self::Position(a, url, _), Self::Position(b, other, _)) => a == b && url == other,
+            (Self::Place(a), Self::Place(b)) => a.iter().map(|v| v.0).eq(b.iter().map(|v| v.0)),
+            (Self::Note { note: Some(a), .. }, Self::Note { note: Some(b), .. }) => a == b,
+            (Self::Edit(a), Self::Edit(b)) => match (a, b) {
+                (Intent::PageChanged { card: a, .. }, Intent::PageChanged { card: b, .. }) => {
+                    a == b
+                }
+                (Intent::Camera(_), Intent::Camera(_))
+                | (Intent::RenameWorkspace(_), Intent::RenameWorkspace(_)) => true,
+                (Intent::SaveSpace(a), Intent::SaveSpace(b)) => a.id == b.id,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+impl Queue {
+    pub fn new(revision: Revision) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State {
+                revision,
+                ..Default::default()
+            })),
+            runs: watch::channel(Arc::default()).0,
+            pages: watch::channel(Arc::default()).0,
+            wake: Default::default(),
+            changed: watch::channel(0).0,
+            pending: watch::channel(Arc::new(PendingView {
+                revision,
+                ..Default::default()
+            }))
+            .0,
+        }
+    }
+    pub fn pending(&self) -> Feed<PendingView> {
+        self.pending.subscribe()
+    }
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    pub fn revision(&self) -> Revision {
+        self.lock().revision
+    }
+    pub(super) fn publish_pages(
+        &self,
+        canvas: &Feed<CanvasView>,
+        scope: Scope,
+        cards: std::collections::HashMap<CardId, Arc<PageState>>,
+    ) {
+        let _guard = self.lock();
+        if canvas.borrow().scope != scope {
+            return;
+        }
+        if self.pages.send_if_modified(|old| {
+            if old.cards == cards {
+                return false;
+            }
+            *old = Arc::new(PagesView {
+                revision: old.revision.wrapping_add(1),
+                cards,
+            });
+            true
+        }) {
+            self.signal();
+        }
+    }
+    pub fn frame(&self, feeds: &Feeds) -> Arc<Frame> {
+        let q = self.lock();
+        Arc::new(Frame {
+            runs: feeds.runs.borrow().clone(),
+            pages: feeds.pages.borrow().clone(),
+            revision: q.revision,
+            places: feeds.places.borrow().clone(),
+            canvas: feeds.canvas.borrow().clone(),
+            attention: feeds.attention.borrow().clone(),
+            pending: feeds.pending.borrow().clone(),
+        })
+    }
+    pub fn publish(&self, revision: Revision, f: impl FnOnce()) {
+        let mut q = self.lock();
+        f();
+        q.revision = revision;
+        self.signal();
+    }
+    fn signal(&self) {
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+    fn update(&self, q: &State) {
+        let warning = if q.refused || !q.rejected.is_empty() {
+            Some("Some changes couldn’t be saved")
+        } else if q.failures > 0 {
+            Some("Changes aren’t saved yet. Retrying…")
+        } else {
+            None
+        };
+        let entries = q
+            .writing
+            .iter()
+            .chain(q.running.iter())
+            .chain(q.edits.iter().map(|e| &e.pending))
+            .chain(q.rejected.iter().map(|e| &e.1))
+            .cloned()
+            .collect();
+        let value = PendingView {
+            revision: q.revision,
+            entries,
+            warning,
+        };
+        self.pending.send_if_modified(|old| {
+            if **old == value {
+                false
+            } else {
+                *old = Arc::new(value);
+                true
+            }
+        });
+        self.signal();
+    }
+    pub fn text(&self, scope: Scope, id: ResourceId) -> Option<ropey::Rope> {
+        let q = self.lock();
+        q.edits
+            .iter()
+            .rev()
+            .map(|e| (e.scope, &e.ask))
+            .chain(q.rejected.iter().map(|e| (e.0, &e.2)))
+            .find_map(|(s, a)| match a {
+                Ask::Note {
+                    note: Some(n),
+                    text,
+                } if *n == id && s == scope => Some(text.clone()),
+                _ => None,
+            })
+    }
+    pub fn push(
+        &self,
+        scope: Scope,
+        base: Option<Revision>,
+        ask: Ask,
+        clear: Option<FieldPlace>,
+        allowed: bool,
+    ) -> Asked {
+        let (reply, settled) = oneshot::channel();
+        let mut q = self.lock();
+        q.serial += 1;
+        let ticket = Ticket(q.serial);
+        let asked = Asked { ticket, settled };
+        if !allowed || q.closed {
+            let outcome = if !allowed {
+                Outcome::Refused(Refusal::Scope)
+            } else {
+                q.refused = true;
+                Outcome::Failed(Error::Unavailable)
+            };
+            let _ = reply.send(outcome);
+            self.update(&q);
+            return asked;
+        }
+        q.rejected.retain(|(s, _, a)| *s != scope || !ask.same(a));
+        if ask.replaceable()
+            && let Some(i) = q
+                .edits
+                .iter()
+                .enumerate()
+                .rev()
+                .take_while(|(_, e)| e.scope == scope && e.ask.replaceable())
+                .find_map(|(i, e)| ask.same(&e.ask).then_some(i))
+            && let Some(old) = q.edits.remove(i)
+        {
+            let _ = old.reply.send(Outcome::Refused(Refusal::Superseded));
+        }
+        let count = q.edits.len() + q.rejected.len();
+        if count >= MAX_SELECTION + MAX_FIELD_DRAFTS
+            || count >= MAX_SELECTION && !ask.written()
+            || q.edits.len() >= 256 && !ask.retryable()
+        {
+            q.refused |= !matches!(ask, Ask::Peek(_));
+            let _ = reply.send(Outcome::Refused(Refusal::Busy));
+        } else {
+            let pending = Pending {
+                ticket,
+                target: ask.target(scope),
+                state: PendingState::Queued,
+            };
+            q.edits.push_back(Command {
+                scope,
+                base,
+                ask,
+                clear,
+                pending,
+                reply,
+            });
+            self.wake.notify_one();
+        }
+        self.update(&q);
+        asked
+    }
+    pub async fn next(&self) -> Option<Command> {
+        loop {
+            {
+                let mut q = self.lock();
+                if let Some(mut cmd) = q.edits.pop_front() {
+                    cmd.pending.state = PendingState::Writing;
+                    q.writing = Some(cmd.pending.clone());
+                    self.update(&q);
+                    return Some(cmd);
+                }
+                if q.closed {
+                    return None;
+                }
+            }
+            self.wake.notified().await;
+        }
+    }
+    pub fn retry(&self, mut cmd: Command, error: Error) -> Option<Command> {
+        let mut q = self.lock();
+        q.failures = q.failures.saturating_add(1);
+        if cmd.ask.replaceable()
+            && q.edits
+                .iter()
+                .take_while(|e| e.scope == cmd.scope && e.ask.replaceable())
+                .any(|e| e.ask.same(&cmd.ask))
+        {
+            q.writing = None;
+            q.failures = 0;
+            let _ = cmd.reply.send(Outcome::Refused(Refusal::Superseded));
+        } else if (error == Error::Conflict && q.failures > 3) || (q.closed && q.failures > 2) {
+            return Some(cmd);
+        } else {
+            q.writing = None;
+            cmd.pending.state = PendingState::Failed(error);
+            q.edits.push_front(cmd);
+        }
+        self.update(&q);
+        None
+    }
+    pub fn start_run(&self) {
+        let mut q = self.lock();
+        if let Some(p) = q.writing.take() {
+            q.running.push(p);
+        }
+    }
+    pub fn finish_run(&self, cmd: Command, outcome: Outcome) {
+        let mut q = self.lock();
+        q.running.retain(|p| p.ticket != cmd.pending.ticket);
+        let _ = cmd.reply.send(outcome);
+        self.update(&q);
+    }
+    pub fn complete(&self, cmd: Command, outcome: Outcome) {
+        let mut q = self.lock();
+        q.writing = None;
+        q.failures = 0;
+        if let Outcome::Done(done) = &outcome {
+            // Ordered renames in this queue build on each other. A different
+            // writer's intervening change still conflicts at the store.
+            if cmd.base.is_some() {
+                for next in &mut q.edits {
+                    if next.scope == cmd.scope && next.ask.same(&cmd.ask) {
+                        next.base = Some(done.revision);
+                    }
+                }
+            }
+            if let Some(place) = cmd.clear {
+                q.serial += 1;
+                let pending = Pending {
+                    ticket: Ticket(q.serial),
+                    target: Target::Draft(place),
+                    state: PendingState::Queued,
+                };
+                q.edits.push_front(Command {
+                    scope: cmd.scope,
+                    base: None,
+                    ask: Ask::Draft(place, String::new()),
+                    clear: None,
+                    pending,
+                    reply: oneshot::channel().0,
+                });
+            }
+        } else {
+            let gone = matches!(outcome, Outcome::Failed(Error::Missing));
+            if !gone && cmd.ask.written() {
+                if !q
+                    .edits
+                    .iter()
+                    .any(|e| e.scope == cmd.scope && e.ask.same(&cmd.ask))
+                {
+                    let error = match &outcome {
+                        Outcome::Failed(e) => *e,
+                        Outcome::Refused(Refusal::Stale) => Error::Conflict,
+                        _ => Error::Invalid,
+                    };
+                    q.rejected.push((
+                        cmd.scope,
+                        Pending {
+                            state: PendingState::Failed(error),
+                            ..cmd.pending
+                        },
+                        cmd.ask,
+                    ));
+                }
+            } else {
+                q.refused |= q.closed && !gone && !matches!(cmd.ask, Ask::Peek(_));
+            }
+        }
+        self.update(&q);
+        let _ = cmd.reply.send(outcome);
+        self.signal();
+    }
+    pub fn retry_refresh(&self) -> bool {
+        let mut q = self.lock();
+        if q.closed {
+            return false;
+        }
+        q.failures = q.failures.saturating_add(1);
+        self.update(&q);
+        true
+    }
+    pub fn refreshed(&self) {
+        let mut q = self.lock();
+        q.failures = 0;
+        self.update(&q);
+    }
+    pub async fn pause(&self) {
+        let n = self.lock().failures;
+        if n > 0 {
+            tokio::select! {
+                _=tokio::time::sleep(Duration::from_millis(100<<n.min(5)))=>{},
+                _=self.wake.notified()=>{},
+            }
+        }
+    }
+    pub fn close(&self) {
+        let mut q = self.lock();
+        q.closed = true;
+        q.failures = 0;
+        self.wake.notify_one();
+    }
+    pub fn disconnect(&self) {
+        let mut q = self.lock();
+        if q.closed && q.edits.is_empty() && q.writing.is_none() {
+            return;
+        }
+        q.closed = true;
+        q.refused = true;
+        q.writing = None;
+        for cmd in q.edits.drain(..) {
+            let _ = cmd.reply.send(Outcome::Failed(Error::Unavailable));
+        }
+        self.update(&q);
+    }
+    pub fn clean(&self) -> bool {
+        let q = self.lock();
+        !q.refused
+            && q.running.is_empty()
+            && q.rejected.is_empty()
+            && q.edits.is_empty()
+            && q.writing.is_none()
+    }
+}
+
+impl Queue {
+    pub fn project_runs(&self, scope: Scope, runs: &RunsView) {
+        let entries = runs.scoped(scope);
+        if self.runs.send_if_modified(|old| {
+            let same = match (&old.workflow, &entries.workflow) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            if same
+                && old.entries.len() == entries.entries.len()
+                && old
+                    .entries
+                    .iter()
+                    .all(|(id, r)| entries.entries.get(id).is_some_and(|n| Arc::ptr_eq(r, n)))
+            {
+                return false;
+            }
+            *old = Arc::new(entries);
+            true
+        }) {
+            self.signal();
+        }
+    }
+}

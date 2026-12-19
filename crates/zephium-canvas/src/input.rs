@@ -110,13 +110,7 @@ impl Canvas {
                 } else {
                     self.selection.focus = Some(id);
                 }
-                let original = self
-                    .selection
-                    .ids
-                    .iter()
-                    .filter_map(|&id| Some((id, self.scene.cards.rect(id)?)))
-                    .collect();
-                Kind::Move(original)
+                Kind::Move(self.selection.cards(&self.scene.cards))
             }
         } else {
             if !e.modifiers.shift {
@@ -274,20 +268,15 @@ impl Canvas {
                         _ => (Direction::Down, Point::new(0., 8.)),
                     };
                     if mods.alt {
-                        let edits = self
-                            .selection
-                            .ids
-                            .iter()
-                            .filter_map(|&id| {
-                                let r = self.scene.cards.rect(id)?;
-                                let r = if mods.shift {
-                                    resize(r, delta)
-                                } else {
-                                    r.translated(delta)
-                                };
-                                r.valid().then_some((id, r))
-                            })
-                            .collect::<Vec<_>>();
+                        let mut edits = self.selection.cards(&self.scene.cards);
+                        edits.retain_mut(|(_, r)| {
+                            *r = if mods.shift {
+                                resize(*r, delta)
+                            } else {
+                                r.translated(delta)
+                            };
+                            r.valid()
+                        });
                         if !edits.is_empty() {
                             cx.emit(Intent::Place(edits));
                         }

@@ -25,7 +25,7 @@ impl Shell {
         // before the first closing frame, only for this visit.
         self.connected.map.landing = Some(cx.observe(&self.canvas, move |this, canvas, cx| {
             if this.place == Place::Closing(page)
-                && canvas.read(cx).entered() == Some(page)
+                && canvas.read(cx).entered() == Some(crate::shell::canvas_id(page))
                 && canvas.read(cx).travelling()
             {
                 this.connected.map.landing = None;
@@ -120,17 +120,15 @@ impl Shell {
             }
             l.sync(s.clone(), rows, cx);
         });
-        let source = self.local(id);
+
         self.pulled = self
             .cards()
             .iter()
             .filter_map(|c| {
-                if !matches!(c.origin,Origin::Card(parent) if Some(parent)==source) {
+                if c.origin.parent() != Some(id) {
                     return None;
                 }
-                let Content::Page { url } = self.store.content(c.kind)? else {
-                    return None;
-                };
+                let url = self.store.address(c.id)?;
                 let index = s.hits().iter().position(|h| {
                     h.first.item.url.as_str() == url
                         || (h.first.item.kind == Kind::Image
@@ -151,19 +149,19 @@ impl Shell {
             return;
         }
         if let Some((card, _)) = &self.connected.map.current {
-            if self.local(*card).is_some() {
+            if self.store.state.canvas.bindings.cards.contains_key(card) {
                 return;
             }
             self.connected.map.current = None;
             self.search.update(cx, |l, cx| l.clear(cx));
         }
-        let Some(product) = self.store.product() else {
-            return;
-        };
-        let Some((id, subject)) = self.cards().iter().rev().find_map(|c| {
-            let (id, subject) = product.subject(c.id)?;
-            Some((id, subject?.clone()))
-        }) else {
+        let product = &self.store;
+        let Some((id, subject)) = self
+            .cards()
+            .iter()
+            .rev()
+            .find_map(|c| Some((c.id, product.subject(c.id)?.clone())))
+        else {
             return;
         };
         let mode = match subject.request().mode {
@@ -215,10 +213,7 @@ impl Shell {
         if let Some(page) = self
             .cards()
             .iter()
-            .find(|c| {
-                matches!(c.origin,Origin::Card(source) if Some(source)==self.local(*id))
-                    && matches!(self.store.content(c.kind),Some(Content::Page{url}) if url==target)
-            })
+            .find(|c| c.origin.parent() == Some(*id) && self.store.address(c.id) == Some(target))
             .map(|c| c.id)
         {
             if !e.keep {
@@ -244,13 +239,7 @@ impl Shell {
         {
             bounds = bounds.translated(Point::new(0., -430.))
         }
-        let b = Bounds::from_rect(bounds);
-        let pos = p::Bounds {
-            x: b.x,
-            y: b.y,
-            width: b.width,
-            height: b.height,
-        };
+        let pos = Bounds::from_rect(bounds);
         if image
             && item.keep == zephium_search::Keep::Always
             && let Some(pic) = item.picture.clone()
@@ -276,13 +265,12 @@ impl Shell {
                         return;
                     }
                     if let Ok(p::Intent::Open { content, origin }) = edit {
-                        s.enqueue(
-                            s.scope,
-                            m::Job::Native(p::Intent::Open {
+                        s.then(
+                            m::Ask::Edit(p::Intent::Open {
                                 content: p::Open::Batch(vec![(content, Some(pos))]),
                                 origin,
                             }),
-                            m::After::Result(card, found, true),
+                            move |this, d, w, cx| this.result_saved(card, found, true, d, w, cx),
                         );
                     } else {
                         s.notice("Couldn’t keep the picture", cx);
@@ -298,11 +286,10 @@ impl Shell {
             s.keep(*id, &[(&item.id, Some(pos))])
         };
         if let Ok(edit) = edit {
-            self.enqueue(
-                self.scope,
-                m::Job::Native(edit),
-                m::After::Result(*id, e.id, e.keep),
-            )
+            let (card, found, keep) = (*id, e.id, e.keep);
+            self.then(m::Ask::Edit(edit), move |this, d, w, cx| {
+                this.result_saved(card, found, keep, d, w, cx)
+            });
         }
     }
 }

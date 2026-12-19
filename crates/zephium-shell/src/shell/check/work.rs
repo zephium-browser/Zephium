@@ -150,11 +150,11 @@ impl<H: Capture> Check<'_, H> {
             .await?
         );
         self.picture("13-agent", None).await?;
-        let (runs, key, id, local) = self
+        let (runs, key, id) = self
             .update(|s, _, cx| {
                 let a = &s.connected.agent;
                 let id = a.answer?;
-                let result = (s.runs()?, a.key?, id, s.local(id)?);
+                let result = (s.runs()?, a.key?, id);
                 s.answer_layer
                     .update(cx, |l, cx| l.set_control(2, 1600, cx));
                 Some(result)
@@ -184,7 +184,7 @@ impl<H: Capture> Check<'_, H> {
                 && doc.answer.written_for().get(&2) == Some(&2400),
         );
         self.picture("14-budget", None).await?;
-        self.update(|_, _, cx| cx.emit(AnswerIntent::Rewrite(local)))?;
+        self.update(|_, _, cx| cx.emit(AnswerIntent::Rewrite(id)))?;
         ensure!(
             self.wait("opening rewritten", |s| s
                 .connected
@@ -219,7 +219,9 @@ impl<H: Capture> Check<'_, H> {
     pub(super) async fn live_agent(&mut self, words: &str, n: u8) -> Result<()> {
         // The last run closes its journal after its answer is shown.
         for _ in 0..250 {
-            if self.update(|s, _, _| s.connected.agent.driver.is_none())? {
+            if self
+                .update(|s, _, _| !s.connected.agent.live && s.connected.agent.start.is_none())?
+            {
                 break;
             }
             self.pause(80).await;
@@ -280,16 +282,20 @@ impl<H: Capture> Check<'_, H> {
                                 || s.pages.borrow().presented(c.id))
                     })
                 };
-                let fates = |fate| a.results.values().flatten().any(|r| r.1 == fate);
+                let fates = |fate| {
+                    a.projected
+                        .as_ref()
+                        .is_some_and(|v| v.results.values().flatten().any(|r| r.1 == fate))
+                };
                 (
-                    !a.plan.is_empty(),
+                    a.projected.as_ref().is_some_and(|v| !v.plan.is_empty()),
                     marked(flow::RunState::Working) || fates(answer::Fate::Reading),
                     marked(flow::RunState::Done) || fates(answer::Fate::Read),
                     a.document
                         .as_ref()
                         .is_some_and(|d| !d.answer.blocks().is_empty()),
                     a.done && a.load.is_none() && a.document.is_some(),
-                    a.driver.is_none() && !a.done,
+                    !a.live && a.start.is_none() && !a.done,
                 )
             })?;
             if planned && !plan {
@@ -333,15 +339,13 @@ impl<H: Capture> Check<'_, H> {
             let answer = s.answer_bounds(cx);
             let run = s
                 .run_cards()
-                .and_then(|r| {
-                    r.values()
-                        .filter(|c| !matches!(c.kind, p::CardKind::Answer(_)))
-                        .map(|c| {
-                            let b = c.bounds;
-                            Rect::new(b.x as f32, b.y as f32, b.width.into(), b.height.into())
-                        })
-                        .reduce(join)
+                .values()
+                .filter(|c| !matches!(c.kind, p::CardKind::Answer(_)))
+                .map(|c| {
+                    let b = c.bounds;
+                    Rect::new(b.x as f32, b.y as f32, b.width.into(), b.height.into())
                 })
+                .reduce(join)
                 .into_iter()
                 .chain(answer)
                 .reduce(join);
@@ -403,7 +407,10 @@ impl<H: Capture> Check<'_, H> {
         self.submit(&url, |p| matches!(p,Pick::Go(u) if u==&url))?;
         ensure!(
             self.wait("workflow page", |s| s.cards().iter().any(|c| s
-                .info
+                .store
+                .state
+                .pages
+                .cards
                 .get(&c.id)
                 .is_some_and(|i| i.url == url && !i.failed && !i.loading)
                 && s.pages.borrow().presented(c.id)))
@@ -489,33 +496,37 @@ impl<H: Capture> Check<'_, H> {
             self.wait("workflow saved", |s| s.flow.review.is_none()
                 && !s.flow.workflows.is_empty()
                 && s.connected.workflow.rect.is_some()
-                && s.store.product().is_some_and(|p| p.state.pieces.keys().any(
-                    |id| s.card(*id).is_some_and(|c| c.origin == Origin::Card(page))
-                )))
-            .await?
+                && s.store.state.canvas.pieces.keys().any(|id| s
+                    .card(*id)
+                    .is_some_and(|c| c.origin == Origin::Card(page))))
+                .await?
         );
         let count = |s: &Shell| {
-            s.store.product().map_or(0, |p| {
-                p.state
-                    .tasks
-                    .values()
-                    .filter(|(t, _)| {
-                        matches!(t.context.owner, p::Owner::Workflow(_))
-                            && t.state == p::TaskState::Done
-                    })
-                    .count()
-            })
+            let p = &s.store;
+            p.state
+                .attention
+                .tasks
+                .values()
+                .filter(|(t, _)| {
+                    matches!(t.context.owner, p::Owner::Workflow(_))
+                        && t.state == p::TaskState::Done
+                })
+                .count()
         };
         let before = self.update(|s, _, _| count(s))?;
-        self.submit("/recording", |p| matches!(p, Pick::Workflow(_)))?;
+        let command = self
+            .update(|s, _, _| s.flow.workflows.first().map(|w| w.command.to_string()))?
+            .context("workflow")?;
+        self.submit(&command, |p| matches!(p, Pick::Workflow(_)))?;
         ensure!(
             self.wait("workflow run", |s| count(s) > before
                 && s.running.is_none()
-                && s.store.product().is_some_and(|p| p
+                && s.store
                     .state
+                    .canvas
                     .pieces
                     .values()
-                    .any(|v| !v.stale && v.value.contains("Coastal walks"))))
+                    .any(|v| !v.stale && v.value.contains("Coastal walks")))
                 .await?
         );
         self.picture("18-board", None).await
@@ -532,7 +543,10 @@ impl<H: Capture> Check<'_, H> {
                 .iter()
                 .find(|c| {
                     s.pages.borrow().presented(c.id)
-                        && s.info
+                        && s.store
+                            .state
+                            .pages
+                            .cards
                             .get(&c.id)
                             .is_some_and(|i| i.url == url && !i.failed && !i.loading)
                 })
@@ -614,12 +628,32 @@ impl<H: Capture> Check<'_, H> {
     pub(super) async fn places(&mut self) -> Result<()> {
         ensure!(self.wait("tasks", |s| s.has_places().0).await?);
         self.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+        // Written as a person does, done, and brought back.
+        self.update(|s, w, cx| {
+            let task = super::super::places::words::read("Dry the boots tomorrow", s.today());
+            s.place_intent(PlaceIntent::Write { task, agent: false }, w, cx)
+        })?;
+        let boots = |s: &Shell| {
+            s.store
+                .state
+                .attention
+                .tasks
+                .values()
+                .find(|(t, _)| t.title == "Dry the boots")
+                .map(|(t, _)| (t.id, t.state))
+        };
+        ensure!(self.wait("task written", |s| boots(s).is_some()).await?);
         self.picture("19-tasks", None).await?;
-        let scope = self
-            .update(|s, _, _| s.store.product().map(|p| p.scope().0))?
-            .context("product")?;
+        let (id, _) = self.update(|s, _, _| boots(s))?.context("task")?;
+        self.update(|s, w, cx| s.place_intent(PlaceIntent::Complete(id), w, cx))?;
+        ensure!(
+            self.wait("task done", |s| boots(s)
+                .is_some_and(|(_, state)| state == p::TaskState::Done))
+                .await?
+        );
+        let scope = self.update(|s, _, _| s.store.scope().0)?;
         // A fact is proposed first and known only once it is accepted.
-        let product = self.host()?.borrow().product();
+        let product = self.host()?.borrow().product()?;
         let proposal = product
             .propose(
                 scope,
@@ -634,22 +668,35 @@ impl<H: Capture> Check<'_, H> {
             .await
             .ok()
             .context("proposal")?;
-        self.pause(200).await;
+        ensure!(
+            self.wait("suggestion shown", |s| s
+                .store
+                .state
+                .attention
+                .suggestions
+                .contains_key(&proposal))
+                .await?
+        );
         ensure!(record(
             "proposal waits",
             !self.update(|s, _, _| s.has_places().1)?
         ));
-        ensure!(product
-            .decide(scope, proposal, true)
-            .await
-            .is_ok_and(|op| op.is_some()));
+        self.update(|s, _, cx| s.show_panel(Some(Panel::Needs), cx))?;
+        self.picture("20-needs", None).await?;
+        self.update(|s, w, cx| {
+            let keep = PlaceIntent::Decide {
+                suggestion: proposal,
+                keep: true,
+            };
+            s.place_intent(keep, w, cx)
+        })?;
         ensure!(self.wait("knowledge", |s| s.has_places().1).await?);
         let id = self
             .update(|s, _, cx| {
                 s.show_panel(Some(Panel::Knows), cx);
                 s.store
-                    .product()?
                     .state
+                    .attention
                     .facts
                     .iter()
                     .find_map(|(&k, (f, _))| (f.text == "Prefer coastal walks").then_some(k))
@@ -669,17 +716,17 @@ impl<H: Capture> Check<'_, H> {
         ensure!(
             self.wait("knowledge corrected", |s| s
                 .store
-                .product()
-                .and_then(|p| p.state.facts.get(&id))
+                .state
+                .attention
+                .facts
+                .get(&id)
                 .is_some_and(|(f, _)| f.text == "Prefer short walks"))
                 .await?
         );
         self.update(|s, w, cx| s.place_intent(PlaceIntent::Forget(id), w, cx))?;
         ensure!(
             self.wait("knowledge forgotten", |s| !s.has_places().1
-                && s.store
-                    .product()
-                    .is_some_and(|p| !p.state.facts.contains_key(&id)))
+                && !s.store.state.attention.facts.contains_key(&id))
                 .await?
         );
         self.update(|s, _, cx| s.show_panel(None, cx))

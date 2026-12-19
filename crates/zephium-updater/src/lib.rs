@@ -1,6 +1,8 @@
 //! Signed release staging. The installer receives bytes only after a second
 //! verification of the same anonymous file. Recovery never supplies authority.
 mod artifact;
+mod install;
+pub use install::{State, Updates};
 #[cfg(any(windows, test))]
 mod recovery;
 
@@ -41,8 +43,9 @@ impl Pending {
 #[cfg(windows)]
 pub use recovery::retained_version;
 
-pub async fn check(
+async fn check(
     current: &Version,
+    status: &tokio::sync::watch::Sender<State>,
     #[cfg(windows)] recovery_path: std::path::PathBuf,
 ) -> Result<Option<Pending>, String> {
     let settings: Value = serde_json::from_str(include_str!("../../../packaging/release.json"))
@@ -93,6 +96,23 @@ pub async fn check(
     let platform = &manifest["platforms"][format!("{os}-{}", std::env::consts::ARCH)];
     let url = reqwest::Url::parse(platform["url"].as_str().ok_or("missing release asset")?)
         .map_err(|_| "invalid release URL")?;
+    let target = if cfg!(windows) {
+        "windows-x86_64-nsis"
+    } else {
+        "darwin-aarch64-app"
+    };
+    let name = if cfg!(windows) {
+        "Zephium-Windows-x64-setup.exe"
+    } else {
+        "Zephium-macOS-arm64.app.tar.gz"
+    };
+    let base = endpoint
+        .strip_suffix("latest/download/latest.json")
+        .ok_or("invalid release endpoint")?;
+    if url.as_str() != format!("{base}download/v{version}/{name}") {
+        return Err("unexpected release asset".into());
+    }
+    status.send_replace(State::Available);
     let signature = platform["signature"]
         .as_str()
         .ok_or("missing release signature")?
@@ -115,6 +135,9 @@ pub async fn check(
         Some(payload) => payload,
         None => artifact::download(&url, key, signature).await?,
     };
+    if !payload.bound_to(&version, target) {
+        return Err("wrong signed release identity".into());
+    }
     Ok(Some(Pending {
         version,
         payload,

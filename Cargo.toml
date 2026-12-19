@@ -3,6 +3,8 @@ resolver = "2"
 members = ["crates/*", "xtask"]
 exclude = [
     "vendor/adblock",
+    "vendor/gpui-fast",
+    "vendor/gpui-fast-d3d11",
     "vendor/gpui-fast-windows",
     "vendor/tauri-plugin-updater",
     "vendor/wry",
@@ -35,6 +37,7 @@ zephium-account = { path = "crates/zephium-account", version = "=0.1.0" }
 zephium-core = { path = "crates/zephium-core", version = "=0.1.0" }
 zephium-credentials = { path = "crates/zephium-credentials", version = "=0.1.0" }
 zephium-host = { path = "crates/zephium-host", version = "=0.1.0" }
+zephium-updater = { path = "crates/zephium-updater", version = "=0.1.0" }
 zephium-engine = { path = "crates/zephium-engine", version = "=0.1.0" }
 zephium-private-fs = { path = "crates/zephium-private-fs", version = "=0.1.0" }
 zephium-store = { path = "crates/zephium-store", version = "=0.1.0" }
@@ -67,6 +70,9 @@ tough = { version = "=0.24.0", default-features = false }
 # process-isolation policy reproducible without relying on mutable forks.
 [patch.crates-io]
 adblock = { path = "vendor/adblock" }
+# Windows page composition: see vendor/gpui-fast/UPSTREAM.md.
+gpui-fast = { path = "vendor/gpui-fast" }
+gpui-fast-d3d11 = { path = "vendor/gpui-fast-d3d11" }
 # Windows frame scheduling: see vendor/gpui-fast-windows/UPSTREAM.md.
 gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
 wry = { path = "vendor/wry" }

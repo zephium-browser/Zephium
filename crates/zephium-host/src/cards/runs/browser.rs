@@ -106,6 +106,9 @@ impl Runs {
 }
 impl Host {
     async fn page(&self, key: Key, mode: ReadMode, s: Selection, url: String) -> Result<Reading> {
+        if super::super::sensitive_page(&url) {
+            return Err(Error::Invalid);
+        }
         let url = page_url(&url);
         // Pages the run opened are brought into view one after another.
         let _turn = match mode {
@@ -115,15 +118,21 @@ impl Host {
         let visible = &self.runs.visible;
         let revision = (mode == ReadMode::Workspace).then_some(s.changed);
         let current = || visible.page(key.scope(), s.card, revision);
-        let started = Instant::now();
+        let mut started = Instant::now();
         let mut asked = None::<Instant>;
         let page = loop {
             self.runs.check(key)?;
-            if self
-                .selected
-                .get(&s.card)
-                .is_some_and(|p| Some(*p) != current())
-            {
+            if mode == ReadMode::Workspace && current().is_none() {
+                visible
+                    .wait_for_page(key.scope(), s.card, s.changed, &self.events)
+                    .await?;
+                started = Instant::now();
+            }
+            if self.selected.get(&s.card).is_some_and(|p| {
+                current().is_none_or(|now| {
+                    p.item != now.item || p.epoch != now.epoch || p.anonymous != now.anonymous
+                })
+            }) {
                 return Err(Error::Stale);
             }
             if let Some(page) = current() {
@@ -146,6 +155,7 @@ impl Host {
             }
             tokio::time::sleep(Duration::from_millis(60)).await;
         };
+        let _read = visible.reading(page)?;
         let valid = || {
             current() == Some(page) && page_reader::matches_document(page.item, page.epoch, &url)
         };
@@ -275,6 +285,7 @@ impl Host {
             return Err(Error::Invalid);
         }
         let visible = self.runs.visible.clone();
+        let _lease = visible.reading(page)?;
         let read = page_reader::planned_read(page.item, o.step.read).ok_or(Error::Stale)?;
         let valid = move || {
             !*cancel.borrow()
@@ -424,7 +435,7 @@ impl w::Host for Host {
     async fn read_result(&self, key: Key, search: Option<CardId>, url: String) -> Result<w::Found> {
         self.runs.check(key)?;
         let address = url::Url::parse(&page_url(&url)).map_err(|_| Error::Invalid)?;
-        if !page_reader::public_target(address.as_str()) {
+        if !pages::public_page(&address) {
             return Err(Error::Invalid);
         }
         let reader = match search {
@@ -443,6 +454,9 @@ impl w::Host for Host {
     async fn picture(&self, key: Key, url: String) -> Result<Vec<u8>> {
         self.runs.check(key)?;
         let address = url::Url::parse(&url).map_err(|_| Error::Invalid)?;
+        if !pages::public_page(&address) {
+            return Err(Error::Invalid);
+        }
         self.web.picture(address).await
     }
     fn present(&self, key: Key, card: CardId) {
@@ -649,7 +663,16 @@ impl p::connected::CardReader for Reader {
     ) -> std::result::Result<String, p::Error> {
         use p::Error::{Conflict, Invalid, Missing, Unavailable};
         let runs = (self.0)().filter(|r| r.scope == scope).ok_or(Missing)?;
-        runs.current().map_err(|_| Conflict)?;
+        // A connected reader loses access when its window leaves this scope,
+        // even though the profile can keep its own runs alive.
+        let authorized = || {
+            runs.current().is_ok()
+                && runs.visible.active_scope(scope)
+                && !*runs.jobs.stopping.borrow()
+        };
+        if !authorized() {
+            return Err(Conflict);
+        }
         let View::Card(Some(item)) = runs.product.read(scope, Query::Card(card)).await? else {
             return Err(Missing);
         };
@@ -674,9 +697,13 @@ impl p::connected::CardReader for Reader {
                 else {
                     return Err(Missing);
                 };
+                if super::super::sensitive_page(&url) {
+                    return Err(Invalid);
+                }
                 let url = page_url(&url);
                 let current = || runs.visible.page(scope, card, Some(changed));
                 let page = current().ok_or(Conflict)?;
+                let _lease = runs.visible.reading(page).map_err(|_| Conflict)?;
                 let valid = || {
                     current() == Some(page)
                         && page_reader::readable(page.item)
@@ -705,7 +732,9 @@ impl p::connected::CardReader for Reader {
             }
             _ => return Err(Invalid),
         }
-        runs.current().map_err(|_| Conflict)?;
+        if !authorized() {
+            return Err(Conflict);
+        }
         if !safe(&text) {
             return Err(Invalid);
         }

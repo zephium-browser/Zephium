@@ -1,0 +1,652 @@
+use super::*;
+use crate::{launch, ProfileDirectory};
+
+async fn open() -> (tempfile::TempDir, Profile, Window, Writer) {
+    let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let (link, writer) = Window::connect(&profile).await.unwrap();
+    (temp, profile, link, writer)
+}
+async fn reopen(temp: &tempfile::TempDir) -> (Profile, Window, Writer) {
+    let profile = Profile::prepare(ProfileDirectory::temporary(temp).unwrap())
+        .await
+        .unwrap();
+    let (link, writer) = Window::connect(&profile).await.unwrap();
+    (profile, link, writer)
+}
+async fn done(link: &mut Window, ask: Ask) -> Done {
+    let Outcome::Done(d) = link.ask(ask).settled.await.unwrap() else {
+        panic!("write failed")
+    };
+    link.advance();
+    assert!(link.current().revision >= d.revision);
+    d
+}
+async fn note(link: &mut Window, text: &str) -> (CardId, ResourceId) {
+    let id = done(
+        link,
+        Ask::Note {
+            note: None,
+            text: text.into(),
+        },
+    )
+    .await
+    .card
+    .unwrap();
+    let CardKind::Note(note) = link.current().canvas.card(id).unwrap().kind else {
+        panic!()
+    };
+    (id, note)
+}
+fn change(id: ResourceId, text: &str) -> Ask {
+    Ask::Note {
+        note: Some(id),
+        text: text.into(),
+    }
+}
+fn page() -> Ask {
+    Ask::Edit(Intent::Open {
+        content: Open::Page {
+            url: "https://example.org/".into(),
+            title: "Page".into(),
+        },
+        origin: Origin::Field,
+    })
+}
+async fn text(link: &Window, id: CardId) -> Arc<str> {
+    let Content::Note(text) = link.content(id).await.unwrap() else {
+        panic!()
+    };
+    text
+}
+
+#[tokio::test]
+async fn external_pages_and_files_leave_the_active_project_and_survive_quit() {
+    let (temp, profile, mut link, writer) = open().await;
+    let today = link.current().canvas.workspace.id;
+    done(
+        &mut link,
+        Ask::Edit(Intent::CreateWorkspace("Project".into())),
+    )
+    .await;
+    assert_ne!(today, link.current().canvas.workspace.id);
+    let file = temp.path().join("sample.txt");
+    std::fs::write(&file, b"plain text").unwrap();
+    for target in [
+        launch::Target::Page("https://cold.invalid/".parse().unwrap()),
+        launch::Target::File(file),
+    ] {
+        link.ask(Ask::External(target));
+    }
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    let canvas = &link.current().canvas;
+    assert_eq!(today, canvas.workspace.id);
+    assert_eq!(canvas.cards.len(), 2);
+    assert!(canvas.cards.iter().all(|c| c.origin == Origin::External));
+    assert!(canvas
+        .addresses
+        .values()
+        .any(|url| url == "https://cold.invalid/"));
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn newest_text_survives_backpressure_and_a_rejected_store_transaction() {
+    let (temp, profile, mut link, writer) = open().await;
+    let (card, id) = note(&mut link, "first").await;
+    let invalid = link.ask(change(id, &"x".repeat(65537)));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(5), invalid.settled)
+            .await
+            .unwrap()
+            .unwrap(),
+        Outcome::Refused(Refusal::Invalid)
+    ));
+    let pending = link.feeds().pending.borrow().clone();
+    assert!(pending.warning.is_some());
+    assert!(pending
+        .entries
+        .iter()
+        .any(|e| e.ticket == invalid.ticket && e.state == PendingState::Failed(Error::Invalid)));
+    done(&mut link, change(id, "valid")).await;
+    let ws = link.current().canvas.workspace.id;
+    let mut previews = Vec::new();
+    for _ in 0..256 {
+        previews.push(link.ask(Ask::Peek(ws)));
+    }
+    let mut full = link.ask(Ask::Peek(ws));
+    assert!(matches!(
+        full.settled.try_recv(),
+        Ok(Outcome::Refused(Refusal::Busy))
+    ));
+    let mut tickets = Vec::new();
+    for n in 0..1000 {
+        tickets.push(link.ask(change(id, &format!("edited {n}"))));
+    }
+    assert!(link
+        .feeds()
+        .pending
+        .borrow()
+        .entries
+        .iter()
+        .any(|e| e.target == Target::Note(id)));
+    assert!(writer.finish().await);
+    assert!(link.feeds().pending.borrow().entries.is_empty());
+    assert!(matches!(
+        tickets.pop().unwrap().settled.await,
+        Ok(Outcome::Done(_))
+    ));
+    for ticket in tickets {
+        assert!(matches!(
+            ticket.settled.await,
+            Ok(Outcome::Refused(Refusal::Superseded))
+        ))
+    }
+    for ticket in previews {
+        assert!(matches!(ticket.settled.await, Ok(Outcome::Done(_))))
+    }
+    assert!(matches!(
+        link.ask(change(id, "too late")).settled.await,
+        Ok(Outcome::Failed(Error::Unavailable))
+    ));
+    assert!(link.feeds().pending.borrow().warning.is_some());
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert_eq!(&*text(&link, card).await, "edited 999");
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn a_person_typing_wins_over_an_agent_and_one_failure_is_not_forever() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let (card, id) = note(&mut link, "first").await;
+    let scope = link.current().canvas.scope;
+    let service = profile.product();
+    for n in 0..16 {
+        let now = service.snapshot(scope).await.unwrap();
+        service
+            .edit(
+                scope,
+                now.revision,
+                CanvasEdit::Note {
+                    note: Some(id),
+                    text: format!("agent {n}"),
+                },
+            )
+            .await
+            .unwrap();
+        done(&mut link, change(id, &format!("person {n}"))).await;
+        assert_eq!(&*text(&link, card).await, format!("person {n}"));
+    }
+    // Plain bytes, even with an image name, are an ordinary file. A
+    // truncated PNG exercises the decoder refusal that this test needs.
+    done(
+        &mut link,
+        Ask::Media("image/png".into(), b"no".to_vec(), (0, 0)),
+    )
+    .await;
+    assert!(matches!(
+        link.ask(Ask::Media(
+            "image/png".into(),
+            b"\x89PNG\r\n\x1a\n".to_vec(),
+            (0, 0)
+        ))
+        .settled
+        .await,
+        Ok(Outcome::Refused(Refusal::Invalid))
+    ));
+    let late = Intent::PageChanged {
+        card: 999_999.into(),
+        url: "https://example.org/".into(),
+        title: "Late".into(),
+    };
+    assert!(matches!(
+        link.ask(Ask::Edit(late)).settled.await,
+        Ok(Outcome::Refused(Refusal::Scope))
+    ));
+    assert_eq!(link.feeds().pending.borrow().warning, None);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+#[tokio::test]
+async fn busy_store_retries_the_last_keystroke_on_quit() {
+    let (temp, profile, mut link, writer) = open().await;
+    let (card, id) = note(&mut link, "first").await;
+    let path = temp
+        .path()
+        .join("product")
+        .join(format!("product-{}.sqlite", profile.id()));
+    let mut connection = rusqlite::Connection::open(path).unwrap();
+    let lock = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let mut pending = link.feeds().pending.clone();
+    let before = link.ask(change(id, "before"));
+    tokio::time::timeout(
+        Duration::from_secs(12),
+        pending.wait_for(|v| {
+            v.warning.is_some()
+                && v.entries.iter().any(|e| {
+                    e.ticket == before.ticket && matches!(e.state, PendingState::Failed(_))
+                })
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let after = link.ask(change(id, "after"));
+    drop(lock);
+    drop(connection);
+    assert!(writer.finish().await);
+    assert!(matches!(after.settled.await, Ok(Outcome::Done(_))));
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert_eq!(&*text(&link, card).await, "after");
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+#[tokio::test]
+async fn page_position_and_place_drafts_survive_metadata_and_relaunch() {
+    let (temp, profile, mut link, writer) = open().await;
+    let card = done(&mut link, page()).await.card.unwrap();
+    let page = link.current().canvas.positions[&card].0;
+    let position = PagePosition {
+        scroll: 831,
+        zoom_percent: 125,
+    };
+    let url = "https://example.org/".to_owned();
+    link.positions().save(page, url.clone(), position);
+    link.ask(Ask::Edit(Intent::PageChanged {
+        card,
+        url,
+        title: "Later".into(),
+    }));
+    let canvas = FieldPlace {
+        workspace: link.current().canvas.workspace.id,
+        page: None,
+    };
+    let on_page = FieldPlace {
+        page: Some(card),
+        ..canvas
+    };
+    link.positions().save(
+        page,
+        "https://example.org/older".into(),
+        PagePosition {
+            scroll: 0,
+            zoom_percent: 100,
+        },
+    );
+    for (place, text) in [(canvas, "sent"), (on_page, "keep me")] {
+        link.ask(Ask::Draft(place, text.into()));
+    }
+    link.from_field(
+        canvas,
+        Ask::Note {
+            note: None,
+            text: "sent".into(),
+        },
+    );
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert_eq!(link.drafts, vec![(on_page, "keep me".into())]);
+    assert_eq!(link.current().canvas.positions[&card], (page, position));
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+#[tokio::test]
+async fn queued_edits_are_durable_before_the_window_receiver_drains() {
+    let (temp, profile, mut link, writer) = open().await;
+    done(&mut link, Ask::Edit(Intent::CreateWorkspace("One".into()))).await;
+    let (card, id) = note(&mut link, "").await;
+    let page = done(&mut link, page()).await.card.unwrap();
+    let (removed, _) = note(&mut link, "remove this").await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 2)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = png.into_inner();
+    let op = profile
+        .product()
+        .edit(
+            link.current().canvas.scope,
+            link.current().revision,
+            CanvasEdit::Media {
+                name: "sample.png".into(),
+                bytes: bytes.clone(),
+                center: (10, 20),
+            },
+        )
+        .await
+        .unwrap();
+    let mut canvas = link.feeds().canvas.clone();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        canvas.wait_for(|v| v.revision >= op.revision),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    link.advance();
+    let camera = Camera {
+        x: 45,
+        y: -12,
+        zoom_milli: 850,
+    };
+    let bounds = Bounds {
+        x: 398,
+        y: -783,
+        width: 720,
+        height: 480,
+    };
+    for ask in [
+        Ask::Place(vec![(page, Bounds { x: 100, ..bounds })]),
+        Ask::Place(vec![(page, bounds)]),
+        Ask::Remove(vec![removed]),
+        Ask::Edit(Intent::RenameWorkspace("Renamed".into())),
+        Ask::Edit(Intent::SetOpen(page, true)),
+        Ask::Edit(Intent::Camera(camera)),
+    ]
+    .into_iter()
+    .chain((0..23).map(|i| change(id, &format!("edit {i}"))))
+    {
+        link.ask(ask);
+    }
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    let canvas = &link.current().canvas;
+    assert_eq!(canvas.workspace.name, "Renamed");
+    assert_eq!(canvas.cards.len(), 3);
+    let image = canvas
+        .cards
+        .iter()
+        .find(|c| matches!(c.kind, CardKind::Image(_)))
+        .unwrap();
+    assert!(matches!(link.content(image.id).await,Ok(Content::Media(stored)) if *stored==bytes));
+    assert_eq!(canvas.workspace.camera, camera);
+    assert!(canvas
+        .cards
+        .iter()
+        .any(|c| c.open && c.bounds == bounds && matches!(c.kind, CardKind::Page(_))));
+    assert_eq!(&*text(&link, card).await, "edit 22");
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn a_move_publishes_one_card_before_the_reply() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let (a, _) = note(&mut link, "a").await;
+    note(&mut link, "b").await;
+    let first = link.current().clone();
+    let bounds = Bounds {
+        x: 901,
+        ..first.canvas.card(a).unwrap().bounds
+    };
+    let ask = link.ask(Ask::Place(vec![(a, bounds)]));
+    let Outcome::Done(receipt) = ask.settled.await.unwrap() else {
+        panic!()
+    };
+    let feeds = link.feeds();
+    assert!(Arc::ptr_eq(&first.places, &feeds.places.borrow()));
+    assert!(Arc::ptr_eq(&first.attention, &feeds.attention.borrow()));
+    let next = feeds.canvas.borrow().clone();
+    assert_eq!(next.revision, receipt.revision);
+    assert!(Arc::ptr_eq(&first.canvas.groups, &next.groups));
+    assert!(Arc::ptr_eq(&first.canvas.connections, &next.connections));
+    assert_eq!(next.card(a).unwrap().bounds, bounds);
+    for (old, new) in first.canvas.cards.iter().zip(next.cards.iter()) {
+        assert_eq!(Arc::ptr_eq(old, new), old.id != a);
+    }
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn previous_workspace_is_not_a_read_or_write_grant() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let (card, id) = note(&mut link, "private").await;
+    let previous = link.current().canvas.workspace.id;
+    done(
+        &mut link,
+        Ask::Edit(Intent::CreateWorkspace("Other".into())),
+    )
+    .await;
+    for q in [
+        Query::Card(card),
+        Query::Resource(id),
+        Query::Workspace(previous),
+    ] {
+        assert_eq!(link.read(q).await, Err(Error::Missing));
+    }
+    for a in [
+        change(id, "lost"),
+        Ask::Remove(vec![card]),
+        Ask::Draft(
+            FieldPlace {
+                workspace: previous,
+                page: None,
+            },
+            "lost".into(),
+        ),
+        Ask::Edit(Intent::Open {
+            content: Open::Reference {
+                kind: CardKind::Note(id),
+                title: String::new(),
+            },
+            origin: Origin::Field,
+        }),
+    ] {
+        assert!(matches!(
+            link.ask(a).settled.await,
+            Ok(Outcome::Refused(Refusal::Scope))
+        ));
+    }
+    done(&mut link, Ask::Enter(previous)).await;
+    assert_eq!(&*text(&link, card).await, "private");
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn renames_stay_ordered_and_a_late_commit_cannot_erase_the_next_draft() {
+    let (temp, profile, mut link, writer) = open().await;
+    done(&mut link, Ask::Edit(Intent::CreateWorkspace("One".into()))).await;
+    let place = FieldPlace {
+        workspace: link.current().canvas.workspace.id,
+        page: None,
+    };
+    let rename = |s: &str| Ask::Edit(Intent::RenameWorkspace(s.into()));
+    let first = link.ask(rename("Two"));
+    let second = link.ask(rename("Three"));
+    link.ask(Ask::Draft(place, "sent".into()));
+    link.from_field(
+        place,
+        Ask::Note {
+            note: None,
+            text: "sent".into(),
+        },
+    );
+    link.ask(Ask::Draft(place, "still typing".into()));
+    for ticket in [first, second] {
+        assert!(matches!(ticket.settled.await, Ok(Outcome::Done(_))));
+    }
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert_eq!(link.current().canvas.workspace.name, "Three");
+    assert_eq!(link.drafts, vec![(place, "still typing".into())]);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn a_background_rename_after_the_issued_frame_is_a_conflict() {
+    let (_temp, profile, mut link, writer) = open().await;
+    done(&mut link, Ask::Edit(Intent::CreateWorkspace("One".into()))).await;
+    let frame = link.current();
+    let op = profile
+        .product()
+        .submit(
+            frame.canvas.scope,
+            frame.revision,
+            Intent::RenameWorkspace("Two".into()),
+        )
+        .await
+        .unwrap();
+    let mut feed = link.feeds().canvas.clone();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        feed.wait_for(|v| v.revision >= op.revision),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let stale = link.ask(Ask::Edit(Intent::RenameWorkspace("Three".into())));
+    assert!(matches!(
+        stale.settled.await,
+        Ok(Outcome::Refused(Refusal::Stale))
+    ));
+    assert_eq!(link.advance().canvas.workspace.name, "Two");
+    done(&mut link, Ask::Edit(Intent::RenameWorkspace("Four".into()))).await;
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+fn written(owner: Owner) -> Task {
+    Task {
+        id: ResourceId::generate(),
+        title: "Water the plants".into(),
+        notes: String::new(),
+        due: Some("2026-12-21".parse().unwrap()),
+        due_time: None,
+        deadline: None,
+        repeat: None,
+        project: None,
+        state: TaskState::Ready,
+        run: false,
+        review: false,
+        context: TaskContext {
+            owner,
+            workspace: None,
+            cards: vec![],
+            source: None,
+            watch: None,
+        },
+    }
+}
+async fn refused(link: &Window, ask: Ask) {
+    assert!(matches!(
+        link.ask(ask).settled.await,
+        Ok(Outcome::Refused(Refusal::Scope))
+    ));
+}
+
+#[tokio::test]
+async fn a_window_writes_the_tasks_it_lists_and_no_run() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let save = |task: &Task| Ask::Edit(Intent::SaveTask(Box::new(task.clone())));
+    let task = written(Owner::Agent);
+    done(&mut link, save(&task)).await;
+    // From another workspace, after others have changed things.
+    done(
+        &mut link,
+        Ask::Edit(Intent::CreateWorkspace("Other".into())),
+    )
+    .await;
+    let later = Task {
+        title: "Water them all".into(),
+        ..task.clone()
+    };
+    done(&mut link, save(&later)).await;
+    assert_eq!(
+        link.current().attention.tasks[&task.id].0.title,
+        later.title
+    );
+
+    let mut other = later.clone();
+    other.context.owner = Owner::Person;
+    refused(&link, save(&other)).await;
+    refused(
+        &link,
+        save(&Task {
+            run: true,
+            ..written(Owner::Agent)
+        }),
+    )
+    .await;
+    refused(&link, save(&written(Owner::OutsideAgent(task.id)))).await;
+    refused(&link, Ask::Edit(Intent::Reviewed(task.id))).await;
+    refused(&link, Ask::Edit(Intent::Complete(ResourceId::generate()))).await;
+    done(&mut link, Ask::Edit(Intent::Complete(task.id))).await;
+    assert_eq!(
+        link.current().attention.tasks[&task.id].0.state,
+        TaskState::Done
+    );
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn a_suggestion_is_kept_only_when_the_person_says_so() {
+    use zephium_product::{Learning, Proposal};
+    let (_temp, profile, mut link, writer) = open().await;
+    let scope = link.current().canvas.scope;
+    let mut changes = link.changes();
+    for text in ["Flies from Berlin", "Likes window seats"] {
+        let learning = Learning {
+            text: text.into(),
+            source: "Script".into(),
+            by: Owner::Agent,
+            applies: AppliesTo::Profile,
+            links: vec![],
+        };
+        profile
+            .product()
+            .propose(scope, Proposal::Learn(learning))
+            .await
+            .unwrap();
+    }
+    while link.advance().attention.suggestions.len() < 2 {
+        changes.changed().await.unwrap();
+    }
+    let ids: Vec<_> = link
+        .current()
+        .attention
+        .suggestions
+        .keys()
+        .copied()
+        .collect();
+    assert!(link.current().attention.facts.is_empty());
+    for (suggestion, keep) in [(ids[0], false), (ids[1], true)] {
+        done(&mut link, Ask::Decide { suggestion, keep }).await;
+    }
+    let now = link.current().attention.clone();
+    assert!(now.suggestions.is_empty());
+    assert_eq!(now.facts.len(), 1);
+    let again = Ask::Decide {
+        suggestion: ids[0],
+        keep: true,
+    };
+    refused(&link, again).await;
+    done(&mut link, Ask::Remember("My sister is Marta".into())).await;
+    assert_eq!(link.current().attention.facts.len(), 2);
+    assert!(matches!(
+        link.ask(Ask::Remember(" ".into())).settled.await,
+        Ok(Outcome::Refused(Refusal::Invalid))
+    ));
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}

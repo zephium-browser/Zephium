@@ -2,7 +2,7 @@ use super::*;
 fn png(width: u32, height: u32, noise: bool) -> Vec<u8> {
     let mut bytes = vec![0; width as usize * height as usize * 4];
     let mut seed = 0x1254_ae31_u32;
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
         for value in &mut pixel[..3] {
             seed ^= seed << 13;
             seed ^= seed >> 17;
@@ -69,7 +69,7 @@ fn output_sink_refuses_before_growth_and_keeps_exact_limit() {
 #[test]
 fn fractional_125_percent_area_preserves_a_centered_impulse() {
     let mut source = vec![0_u8; 5 * 4];
-    for pixel in source.chunks_exact_mut(4) {
+    for pixel in source.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
     source[8..11].fill(255);

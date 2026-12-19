@@ -1,6 +1,6 @@
 //! The window's content: sidebar, canvas, open card and field, as one view.
-//! It reads its data and asks for every change through [`model::Store`], and
-//! shows pages through [`pages::Pages`].
+//! It reads its data and asks for every change through [`model::Product`], and
+//! shows pages through [`pages::Surfaces`].
 
 pub mod material;
 pub mod media;
@@ -22,3 +22,7 @@ pub use shell::{
     actions, answer, ask, bind_keys, civil, downloads, flow, places, search, Chrome, Command,
     SearchAsked, Shell,
 };
+
+/// Only installed builds check for updates. Observe this global for changes.
+pub struct UpdateStatus(pub zephium_host::updater::State);
+impl gpui::Global for UpdateStatus {}

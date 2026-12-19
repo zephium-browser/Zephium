@@ -5,3 +5,8 @@ unfold-more
 plus-sign
 fit-to-screen
 layout-grid
+arrow-up-02
+shopping-bag-01
+headphones
+airplane-01
+pdf-01

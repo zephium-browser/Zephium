@@ -16,7 +16,7 @@ use zephium_ui::Appearance;
 
 pub(super) type Target = Rc<Cell<Option<gpui::Point<gpui::Pixels>>>>;
 
-pub(super) fn locate(button: zephium_ui::Button, target: Target) -> impl gpui::IntoElement {
+pub(super) fn locate(button: impl gpui::IntoElement, target: Target) -> impl gpui::IntoElement {
     use gpui::{ParentElement, Styled};
     gpui::div().relative().flex_none().child(button).child(
         gpui::canvas(
@@ -47,7 +47,7 @@ pub trait Capture {
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
-    fn product(&self) -> zephium_host::product::ProductService;
+    fn product(&self) -> Result<zephium_host::product::ProductService>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
     /// Ends the page as choosing to end an unresponsive one does.
@@ -504,8 +504,7 @@ impl<H: Capture> Check<'_, H> {
         ensure!(
             self.wait("address card", |s| {
                 s.cards().iter().any(|c| {
-                    c.origin == Origin::Field
-                        && matches!(s.store.content(c.kind),Some(Content::Page{url:u}) if u==url)
+                    c.origin == Origin::Field && s.store.address(c.id).is_some_and(|u| u == url)
                 })
             })
             .await?
@@ -515,15 +514,16 @@ impl<H: Capture> Check<'_, H> {
             .read_with(self.cx, |s, _| {
                 s.cards()
                     .iter()
-                    .find(
-                        |c| matches!(s.store.content(c.kind),Some(Content::Page{url:u}) if u==url),
-                    )
+                    .find(|c| s.store.address(c.id).is_some_and(|u| u == url))
                     .map(|c| c.id)
             })?
             .context("missing card")?;
         let ready = |s: &Shell| {
             s.pages.borrow().presented(page)
-                && s.info
+                && s.store
+                    .state
+                    .pages
+                    .cards
                     .get(&page)
                     .is_some_and(|i| i.url == url && !i.failed && !i.loading)
                 && s.card(page).is_some_and(|c| c.title == "Field notes")
@@ -560,7 +560,10 @@ impl<H: Capture> Check<'_, H> {
                     c.origin == Origin::Card(page)
                         && c.title == title
                         && s.card(page).is_some_and(|p| p.group == c.group)
-                        && s.info
+                        && s.store
+                            .state
+                            .pages
+                            .cards
                             .get(&c.id)
                             .is_some_and(|i| i.url == child_url && !i.failed && !i.loading)
                 })
@@ -576,7 +579,7 @@ impl<H: Capture> Check<'_, H> {
                 .filter(|c| c.origin == Origin::Card(page))
                 .count()
                 == 2
-                && s.snap.canvas.as_ref().is_some_and(|c| c.groups.len() == 1)
+                && s.store.state.canvas.groups.len() == 1
         })
         .await?;
         self.picture("05-group", None).await?;
@@ -600,7 +603,13 @@ impl<H: Capture> Check<'_, H> {
         let note = |s: &Shell, text: &str| {
             s.cards()
                 .iter()
-                .find(|c| matches!(s.store.content(c.kind),Some(Content::Note{text:t}) if t==text))
+                .find(|c| {
+                    s.board
+                        .borrow()
+                        .faces
+                        .get(&c.id)
+                        .is_some_and(|f| f.body.as_deref() == Some(text))
+                })
                 .map(|c| c.id)
         };
         ensure!(
@@ -632,13 +641,13 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, w, cx| {
             s.focus_canvas(w, cx);
             s.canvas.update(cx, |_, cx| {
-                cx.emit(CanvasIntent::Place(vec![(id, moved.rect())]))
+                cx.emit(CanvasIntent::Place(vec![(canvas_id(id), moved.rect())]))
             });
         })?;
         if self
             .wait("personal placement", |s| {
                 s.card(id)
-                    .is_some_and(|c| c.bounds == moved && c.placed_by == PlacedBy::Person)
+                    .is_some_and(|c| c.bounds == moved && c.placed_by == m::PlacedBy::Person)
             })
             .await?
         {
@@ -660,8 +669,8 @@ impl<H: Capture> Check<'_, H> {
             .context("missing page")?;
         self.update(|s, _, cx| {
             s.canvas.update(cx, |canvas, cx| {
-                canvas.selection.select(other, false);
-                canvas.selection.select(id, true);
+                canvas.selection.select(canvas_id(other), false);
+                canvas.selection.select(canvas_id(id), true);
                 cx.notify();
             })
         })?;
@@ -692,9 +701,8 @@ impl<H: Capture> Check<'_, H> {
         }
         self.update(Shell::create_workspace)?;
         self.wait("new workspace", |s| {
-            s.snap.canvas.as_ref().is_some_and(|c| {
-                c.workspace.id != today && c.workspace.day.is_none() && c.cards.is_empty()
-            })
+            let c = &s.store.state.canvas;
+            c.workspace.id != today && c.workspace.day.is_none() && c.cards.is_empty()
         })
         .await?;
         self.picture("09-new-workspace", None).await?;
@@ -704,10 +712,7 @@ impl<H: Capture> Check<'_, H> {
         })?;
         self.wait("Today", |s| {
             s.workspace() == Some(today)
-                && s.snap
-                    .canvas
-                    .as_ref()
-                    .is_some_and(|c| c.workspace.day.is_some())
+                && s.store.state.canvas.workspace.day.is_some()
                 && !cards.is_empty()
                 && cards.iter().all(|id| s.card(*id).is_some())
         })
@@ -786,10 +791,8 @@ pub async fn run<H: Capture>(
         record("notes interrupted", false);
     }
     check.workspaces(today).await?;
-    let profile = check
-        .update(|s, _, _| s.store.product().map(|p| p.scope().0.profile))?
-        .context("temporary profile")?;
-    ensure!(zephium_engine::workflow::check_fixture(profile, port));
+    let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
+    ensure!(zephium_page_surface::check_fixture(profile, port));
     let search = std::env::var("ZEPHIUM_SEARCH_ORIGIN")?;
     ensure!(
         search == check.url.trim_end_matches('/')
