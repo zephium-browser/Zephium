@@ -181,6 +181,8 @@ impl Shell {
             .bind(&product.link, cx.weak_entity());
         let mut changes = product.link.changes();
         changes.mark_changed();
+        // The first frame is drawn as the person set things.
+        self.browser_changed(window, cx);
         self.updates = Some(cx.spawn_in(window, async move |this, cx| {
             while changes.changed().await.is_ok() {
                 if this
@@ -288,6 +290,7 @@ impl Shell {
         });
         let old = self.store.state.clone();
         let frame = self.store.link.advance();
+        self.browser_changed(window, cx);
         let places = apply(&self.models.places, &frame.places, cx);
         let canvas = apply(&self.models.canvas, &frame.canvas, cx);
         let attention = apply(&self.models.attention, &frame.attention, cx);

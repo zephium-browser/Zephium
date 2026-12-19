@@ -21,6 +21,36 @@ pub fn read() -> Platform {
     }
 }
 
+thread_local! {
+    /// The look a person chose over the system's.
+    static CHOSEN: std::cell::Cell<Option<gpui::WindowAppearance>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Light or dark whatever the system says, or like the system. Pages follow
+/// the window where the system can tell them.
+pub fn choose_appearance(want: Option<gpui::WindowAppearance>, cx: &mut App) {
+    if CHOSEN.replace(want) == want {
+        return;
+    }
+    cx.set_window_appearance(want);
+    let system = look_of(cx.window_appearance());
+    zephium_ui::theme::install(appearance(system), cx);
+}
+
+/// The look to draw, when the system has this one.
+pub fn appearance(system: zephium_ui::Appearance) -> zephium_ui::Appearance {
+    CHOSEN.get().map_or(system, look_of)
+}
+
+fn look_of(a: gpui::WindowAppearance) -> zephium_ui::Appearance {
+    use gpui::WindowAppearance as W;
+    match a {
+        W::Dark | W::VibrantDark => zephium_ui::Appearance::Dark,
+        W::Light | W::VibrantLight => zephium_ui::Appearance::Light,
+    }
+}
+
 /// Applies the system's values and keeps them current for the life of the
 /// app. Costs nothing between changes: the system calls in.
 pub fn watch(cx: &mut App) {

@@ -1,0 +1,277 @@
+//! The window's keys, from the keymap a person can change. Only commands that
+//! do something here are listed, and a change works from the next key on.
+
+use std::collections::HashMap;
+
+use gpui::{
+    Action, App, Context, Div, Global, InteractiveElement, KeyBinding, KeyBindingContextPredicate,
+    NoAction, SharedString, Stateful,
+};
+use zephium_core::accelerator::{Accelerator, Platform};
+
+use super::Panel;
+use crate::shell::{actions::*, Shell};
+
+pub(super) struct Known {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub group: &'static str,
+    action: fn() -> Box<dyn Action>,
+}
+
+macro_rules! known {
+    ($($group:literal { $($id:literal $action:ident $name:literal)* })*) => {
+        pub(super) const KNOWN: &[Known] = &[$($(Known {
+            id: $id,
+            name: $name,
+            group: $group,
+            action: || Box::new($action),
+        },)*)*];
+    };
+}
+
+known! {
+    "Pages" {
+        "tab.new" NewPage "New card"
+        "url.focus" FocusField "Open the field"
+        "tab.close" CloseCard "Close the card"
+        "nav.back" GoBack "Back"
+        "nav.forward" GoForward "Forward"
+        "nav.reload" Reload "Reload"
+        "bookmark.add" KeepPage "Bookmark this page"
+    }
+    "Places" {
+        "tool.history" OpenHistory "History"
+        "tool.bookmarks" OpenBookmarks "Bookmarks"
+        "tool.downloads" Downloads "Downloads"
+        "browser.settings" OpenSettings "Settings"
+    }
+    "Window" {
+        "sidebar.toggleCompact" ToggleSidebar "Show or hide the sidebar"
+        "tab.recent.next" NextRecent "Next recent card"
+        "tab.recent.previous" PreviousRecent "Previous recent card"
+        "window.newPrivate" PrivateWindow "New private window"
+    }
+}
+
+/// The keys bound now, by command.
+#[derive(Default)]
+struct Bound(HashMap<&'static str, String>);
+impl Global for Bound {}
+
+/// An accelerator as the window's keymap writes it.
+fn written(accelerator: &str) -> Option<String> {
+    let a = Accelerator::parse(accelerator, Platform::CURRENT)?;
+    let text = a.format(Platform::CURRENT);
+    // The key itself may be a plus or a minus sign, so it is cut off first.
+    let key = match text.rsplit_once('+') {
+        Some((_, key)) if !key.is_empty() => key,
+        _ => text.as_str(),
+    };
+    let mut out = String::new();
+    for (held, name) in [
+        (a.ctrl, "ctrl-"),
+        (a.alt, "alt-"),
+        (a.shift, "shift-"),
+        (a.meta, "cmd-"),
+    ] {
+        if held {
+            out.push_str(name);
+        }
+    }
+    out.push_str(&key.to_lowercase());
+    Some(out)
+}
+
+/// An accelerator as a person reads it.
+pub(super) fn shown(accelerator: &str) -> SharedString {
+    let Some(a) = Accelerator::parse(accelerator, Platform::CURRENT) else {
+        return accelerator.to_owned().into();
+    };
+    let text = a.format(Platform::CURRENT);
+    if !cfg!(target_os = "macos") {
+        return text.replace('+', " ").into();
+    }
+    let key = text.rsplit('+').next().unwrap_or_default();
+    let key = match key {
+        "Tab" => "⇥",
+        "Enter" => "↩",
+        "Escape" => "⎋",
+        "Backspace" => "⌫",
+        "Delete" => "⌦",
+        "Up" => "↑",
+        "Down" => "↓",
+        "Left" => "←",
+        "Right" => "→",
+        other => other,
+    };
+    let mut out = String::new();
+    for (held, sign) in [(a.ctrl, '⌃'), (a.alt, '⌥'), (a.shift, '⇧'), (a.meta, '⌘')] {
+        if held {
+            out.push(sign);
+        }
+    }
+    out.push_str(key);
+    out.into()
+}
+
+/// What was pressed, as the keymap stores it. None for keys it can't name.
+pub(super) fn pressed(k: &gpui::Keystroke) -> Option<String> {
+    let mut text = String::new();
+    let m = k.modifiers;
+    for (held, name) in [
+        (m.platform, "Cmd+"),
+        (m.control, "Ctrl+"),
+        (m.alt, "Alt+"),
+        (m.shift, "Shift+"),
+    ] {
+        if held {
+            text.push_str(name);
+        }
+    }
+    text.push_str(&k.key);
+    Accelerator::parse(&text, Platform::CURRENT).map(|a| a.format(Platform::CURRENT))
+}
+
+/// Keys for the whole window. None when the window can't read them.
+fn binding(keys: &str, action: Box<dyn Action>, cx: &App) -> Option<KeyBinding> {
+    let window = KeyBindingContextPredicate::parse("Shell").ok()?;
+    KeyBinding::load(keys, action, Some(window.into()), false, None, cx).ok()
+}
+
+/// Binds every command that differs from what is bound now.
+fn rebind(want: impl Iterator<Item = (&'static str, Option<String>)>, cx: &mut App) -> bool {
+    let mut bound = std::mem::take(&mut cx.default_global::<Bound>().0);
+    let (mut off, mut on) = (Vec::new(), Vec::new());
+    for (id, accelerator) in want {
+        let Some(known) = KNOWN.iter().find(|k| k.id == id) else {
+            continue;
+        };
+        let keys = accelerator.as_deref().and_then(written);
+        if bound.get(id) == keys.as_ref() {
+            continue;
+        }
+        if let Some(old) = bound.remove(id) {
+            off.extend(binding(&old, Box::new(NoAction), cx));
+        }
+        if let Some(keys) = keys
+            && let Some(binding) = binding(&keys, (known.action)(), cx)
+        {
+            on.push(binding);
+            bound.insert(id, keys);
+        }
+    }
+    let changed = !off.is_empty() || !on.is_empty();
+    // The later of two wins, so a key that moved works for its new command.
+    cx.bind_keys(off);
+    cx.bind_keys(on);
+    cx.set_global(Bound(bound));
+    changed
+}
+
+/// The keys everyone starts with.
+pub(in crate::shell) fn bind_defaults(cx: &mut App) {
+    rebind(
+        KNOWN.iter().map(|k| {
+            let spec = zephium_core::commands::get(k.id);
+            let keys = spec.and_then(|s| s.default_accelerator());
+            (k.id, keys.map(str::to_owned))
+        }),
+        cx,
+    );
+}
+
+impl Shell {
+    pub(super) fn follow_keys(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &self.everyday.view else {
+            return;
+        };
+        let keymap = view.settings.value.keymap.clone();
+        if keymap.is_empty() {
+            return;
+        }
+        let changed = rebind(
+            KNOWN.iter().map(|k| {
+                let entry = keymap.iter().find(|e| e.id == k.id);
+                (k.id, entry.and_then(|e| e.accelerator.clone()))
+            }),
+            cx,
+        );
+        #[cfg(target_os = "macos")]
+        if changed {
+            crate::shell::set_menus(cx);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = changed;
+    }
+
+    /// A page in front kept the keys and says which command they were for.
+    pub fn page_keys(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if let Some(known) = KNOWN.iter().find(|k| k.id == id) {
+            let (focus, action) = (self.focus.clone(), (known.action)());
+            window.defer(cx, move |window, cx| {
+                focus.dispatch_action(action.as_ref(), window, cx);
+            });
+        }
+    }
+
+    /// The keys of a command as they are now.
+    pub(super) fn keys_of(&self, id: &str) -> Option<SharedString> {
+        let entry = self.everyday.view.as_ref().and_then(|v| {
+            let keymap = &v.settings.value.keymap;
+            keymap.iter().find(|e| e.id == id).cloned()
+        });
+        match entry {
+            Some(entry) => entry.accelerator.as_deref().map(shown),
+            None => zephium_core::commands::get(id)?
+                .default_accelerator()
+                .map(shown),
+        }
+    }
+}
+
+/// What these places do from a key or a menu.
+pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
+    el.on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.turn_to(Panel::Settings, cx)))
+        .on_action(cx.listener(|this, _: &OpenHistory, _, cx| this.turn_to(Panel::History, cx)))
+        .on_action(cx.listener(|this, _: &OpenBookmarks, _, cx| this.turn_to(Panel::Bookmarks, cx)))
+        .on_action(cx.listener(|this, _: &OpenDownloads, _, cx| this.turn_to(Panel::Downloads, cx)))
+        .on_action(cx.listener(|this, _: &About, _, cx| this.show_about(cx)))
+        .on_action(cx.listener(|this, _: &KeepPage, _, cx| this.keep_page(cx)))
+        .on_action(cx.listener(|this, _: &PrivateWindow, _, cx| this.private_window(cx)))
+}
+
+impl Shell {
+    /// Goes to a place, or back from it when it is there already.
+    pub(super) fn turn_to(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        let there = self.places.open == Some(panel);
+        self.show_panel((!there).then_some(panel), cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_hands_over_the_keys_of_every_listed_command() {
+        let ids: Vec<_> = KNOWN.iter().map(|k| k.id).collect();
+        assert_eq!(ids, zephium_host::keymap::IN_USE);
+    }
+
+    #[test]
+    fn every_listed_command_has_keys_the_window_understands() {
+        for k in KNOWN {
+            let spec = zephium_core::commands::get(k.id).expect(k.id);
+            if let Some(keys) = spec.default_accelerator() {
+                let written = written(keys).expect(keys);
+                let stroke = gpui::Keystroke::parse(Box::leak(written.into_boxed_str()))
+                    .expect("a keystroke");
+                let canonical = Accelerator::parse(keys, Platform::CURRENT)
+                    .map(|a| a.format(Platform::CURRENT));
+                // What is pressed is stored as the same keys.
+                assert_eq!(pressed(&stroke), canonical, "{}", k.id);
+            }
+        }
+    }
+}

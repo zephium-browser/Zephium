@@ -1,0 +1,529 @@
+//! What settings, history, bookmarks and downloads share: the window's line
+//! to their owners, the list's cursor, and the line that says what was done
+//! and takes it back.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    div, uniform_list, AnyElement, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
+    Window,
+};
+use gpui_component::input::{Input, InputState};
+use zephium_host::contract::{BrowserAsk, BrowserView};
+use zephium_host::{bookmarks::BookmarkAsk, history::HistoryAsk, settings::SettingChange};
+use zephium_ui::parts::place::{Compose, Empty};
+use zephium_ui::parts::{Button, ButtonSize, KeyHint, Lead, Notice, Typed as _};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+
+use super::{act, Panel};
+use crate::model::{Ask, Intent, Open, Origin};
+use crate::shell::Shell;
+
+/// Long enough to read and to reach.
+const STAYS: Duration = Duration::from_secs(9);
+
+pub(super) type Run = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+
+/// What was just done, and what takes it back.
+struct Said {
+    sign: Sign,
+    words: SharedString,
+    action: Option<(&'static str, Run)>,
+    _leaves: gpui::Task<()>,
+}
+
+#[derive(Default)]
+pub(in crate::shell) struct Everyday {
+    pub view: Option<BrowserView>,
+    /// What the open list was last asked for.
+    pub(super) asked: Option<String>,
+    /// The next part of a long list is on its way.
+    pub(super) more: bool,
+    pub(super) at: Option<usize>,
+    pub(super) editing: Option<(i64, Entity<InputState>, gpui::Subscription)>,
+    /// Asking whether all of history should go.
+    pub(super) sure: bool,
+    said: Option<Said>,
+    pub(super) settings: super::settings::Place,
+    pub(super) start: Option<super::start::Start>,
+    pub(super) menus: super::person::Menus,
+    pub(super) halt: super::halt::Known,
+    pub(super) lines: std::cell::RefCell<super::history::Lines>,
+    /// Taken off the list, and forgotten once it can't be taken back.
+    pub(super) cleared: Vec<SharedString>,
+}
+
+/// What a place with a list is made of.
+pub(super) struct ListPlace {
+    pub name: &'static str,
+    pub wide: Pixels,
+    pub head: AnyElement,
+    pub rows: usize,
+    /// Said in place of the rows.
+    pub none: Option<Empty>,
+}
+
+impl Shell {
+    /// Takes the owners' news at a frame boundary.
+    pub(in crate::shell) fn browser_changed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.store.link.browser.view();
+        let old = self.everyday.view.replace(view.clone());
+        let same =
+            |f: fn(&BrowserView) -> *const ()| old.as_ref().is_some_and(|o| f(o) == f(&view));
+        if !same(|v| std::sync::Arc::as_ptr(&v.settings).cast()) {
+            self.settings_changed(cx);
+            cx.notify();
+        }
+        if !same(|v| std::sync::Arc::as_ptr(&v.history).cast()) {
+            self.everyday.more = false;
+            cx.notify();
+        }
+        if !same(|v| std::sync::Arc::as_ptr(&v.bookmarks).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.profiles).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.bringing).cast())
+        {
+            cx.notify();
+        }
+        self.start_if_new(window, cx);
+    }
+
+    /// Asks an owner. What it refuses is said in its own words.
+    pub(super) fn browse(&mut self, ask: BrowserAsk, cx: &mut Context<Self>) {
+        self.browse_then(
+            ask,
+            |this, done, cx| {
+                if let Err(words) = done {
+                    this.notice(words, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn browse_then(
+        &mut self,
+        ask: BrowserAsk,
+        then: impl FnOnce(&mut Self, Result<(), &'static str>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        match self.store.link.browser.ask(ask) {
+            Ok(receipt) => cx
+                .spawn(async move |this, cx| {
+                    let done = match receipt.await {
+                        Ok(done) => done.map(drop),
+                        Err(_) => Err("Zephium is closing. Nothing was changed."),
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        // Its news may be a frame away; what is said next
+                        // should know it.
+                        this.everyday.view = Some(this.store.link.browser.view());
+                        then(this, done, cx);
+                        cx.notify();
+                    });
+                })
+                .detach(),
+            Err(words) => then(self, Err(words), cx),
+        }
+    }
+
+    /// Says what was done, with a way back while there is one.
+    pub(super) fn say(
+        &mut self,
+        sign: Sign,
+        words: impl Into<SharedString>,
+        action: Option<(&'static str, Run)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settle_cleared(cx);
+        let leaves = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STAYS).await;
+            let _ = this.update(cx, |this, cx| this.unsay(cx));
+        });
+        self.everyday.said = Some(Said {
+            sign,
+            words: words.into(),
+            action,
+            _leaves: leaves,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn unsay(&mut self, cx: &mut Context<Self>) {
+        self.settle_cleared(cx);
+        self.everyday.said = None;
+        cx.notify();
+    }
+
+    /// A place of the everyday browser was opened or left.
+    pub(super) fn everyday_turned(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
+        let day = &mut self.everyday;
+        day.asked = None;
+        day.more = false;
+        day.at = None;
+        day.editing = None;
+        day.sure = false;
+        day.settings.turn();
+        self.unsay(cx);
+        if panel == Some(Panel::Bookmarks) {
+            self.browse(BrowserAsk::Bookmarks(BookmarkAsk::Discover), cx);
+        } else if panel != Some(Panel::History) && self.holds_history() {
+            // The visits read so far need not stay in memory.
+            self.browse(BrowserAsk::History(HistoryAsk::Close), cx);
+        }
+    }
+
+    fn holds_history(&self) -> bool {
+        self.everyday
+            .view
+            .as_ref()
+            .is_some_and(|v| v.history.value.loaded)
+    }
+
+    /// True when Escape had something to leave inside the place.
+    pub(super) fn everyday_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.settings_escape(cx) {
+            self.focus_place(window, cx);
+            return true;
+        }
+        if std::mem::take(&mut self.everyday.sure) || self.everyday.editing.take().is_some() {
+            self.focus_place(window, cx);
+            return true;
+        }
+        false
+    }
+
+    /// The line a place is searched on.
+    pub(super) fn find_line(
+        &mut self,
+        placeholder: &'static str,
+        rows: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, String) {
+        let line = self.line(placeholder, Self::open_at_cursor, window, cx);
+        let words = line.read(cx).value().trim().to_owned();
+        let mut compose = Compose::new(&line, placeholder).sign(Sign::Search);
+        if !words.is_empty() && rows > 0 {
+            compose = compose.end(KeyHint("↩".into()));
+        }
+        let el = div()
+            .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "down" && !e.keystroke.modifiers.modified() && rows > 0 {
+                    this.focus_place(window, cx);
+                    this.step(1, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(compose)
+            .into_any_element();
+        (el, words)
+    }
+
+    /// Moves the list's cursor over its rows. Heads are stepped over.
+    pub(super) fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let rows = self.rows_to_choose(cx);
+        let Some(last) = rows.len().checked_sub(1) else {
+            return;
+        };
+        let now = self
+            .everyday
+            .at
+            .and_then(|at| rows.iter().position(|r| *r == at));
+        let next = match now {
+            Some(now) => now.saturating_add_signed(by).min(last),
+            None => 0,
+        };
+        self.everyday.at = Some(rows[next]);
+        self.places
+            .list
+            .scroll_to_item(rows[next], ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn rows_to_choose(&self, cx: &Context<Self>) -> Vec<usize> {
+        match self.places.open {
+            Some(Panel::History) => self.history_rows(),
+            Some(Panel::Bookmarks) => self.bookmark_rows(),
+            Some(Panel::Downloads) => self.download_rows(cx),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Return on the search line opens the first thing found.
+    fn open_at_cursor(&mut self, _: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.everyday.at.is_none() {
+            self.everyday.at = self.rows_to_choose(cx).first().copied();
+        }
+        self.open_row_here(window, cx);
+    }
+
+    fn open_row_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.everyday.at else { return };
+        match self.places.open {
+            Some(Panel::History) => self.open_visit(at, window, cx),
+            Some(Panel::Bookmarks) => self.open_bookmark(at, window, cx),
+            Some(Panel::Downloads) => self.open_download(at, cx),
+            _ => {}
+        }
+    }
+
+    /// The list's keys, when nothing is being written.
+    pub(super) fn list_key(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typing = !self
+            .places
+            .focus
+            .as_ref()
+            .is_some_and(|focus| focus.is_focused(window));
+        if typing || self.everyday.sure {
+            return;
+        }
+        let k = &e.keystroke;
+        match k.key.as_str() {
+            "up" | "down" if k.modifiers.alt => {
+                self.shift_bookmark(if k.key == "up" { -1 } else { 1 }, cx);
+            }
+            "down" => self.step(1, cx),
+            "up" => {
+                let first = self.rows_to_choose(cx).first().copied();
+                if self.everyday.at == first {
+                    self.focus_line(window, cx);
+                    self.everyday.at = None;
+                } else {
+                    self.step(-1, cx);
+                }
+            }
+            "enter" => self.open_row_here(window, cx),
+            "backspace" | "delete" => {
+                let Some(at) = self.everyday.at else { return };
+                match self.places.open {
+                    Some(Panel::History) => self.remove_visit(at, cx),
+                    Some(Panel::Bookmarks) => self.remove_bookmark(at, cx),
+                    Some(Panel::Downloads) => self.clear_download(at, cx),
+                    _ => return,
+                }
+            }
+            _ if !k.modifiers.modified() && k.key_char.is_some() => {
+                // Letters belong to the search line, wherever the cursor is.
+                if let (Some(line), Some(typed)) = (
+                    self.places.line.as_ref().map(|l| l.0.clone()),
+                    k.key_char.clone(),
+                ) {
+                    self.focus_line(window, cx);
+                    self.everyday.at = None;
+                    line.update(cx, |line, cx| {
+                        let words = format!("{}{typed}", line.value());
+                        line.set_value(words, window, cx);
+                    });
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Opens an address from one of these places and leaves the place.
+    pub(super) fn open_from_place(
+        &mut self,
+        url: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_panel(None, cx);
+        self.return_focus(window, cx);
+        self.then(
+            Ask::Edit(Intent::Open {
+                content: Open::Page { url, title },
+                origin: Origin::Field,
+            }),
+            |this, done, window, cx| match done.and_then(|done| done.card) {
+                Some(card) => {
+                    this.touch(card);
+                    this.open_card(card, window, cx);
+                }
+                None => this.notice("Couldn’t open this page. Try again.", cx),
+            },
+        );
+    }
+
+    /// The picture or first letter a site is known by.
+    pub(super) fn site_lead(&self, url: &str, name: &str) -> Lead {
+        let site = crate::media::site(url);
+        match site
+            .as_deref()
+            .and_then(|site| self.board.borrow().media.site_icon(site))
+        {
+            Some(icon) => Lead::Picture(icon),
+            None => Lead::Letter(site.unwrap_or_else(|| name.to_owned()).into()),
+        }
+    }
+
+    /// A place with a list: its head, the rows or why there are none, and
+    /// what was just done.
+    pub(super) fn list_place(
+        &mut self,
+        place: ListPlace,
+        row: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ListPlace {
+            name,
+            wide,
+            head,
+            rows,
+            none,
+        } = place;
+        let body =
+            match none {
+                Some(none) => div().w(wide).mx_auto().child(none).into_any_element(),
+                None => uniform_list(
+                    name,
+                    rows,
+                    cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                        range
+                            .map(|n| {
+                                div().w_full().flex().justify_center().child(
+                                    div().w(wide).flex_none().child(row(this, n, window, cx)),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.places.list)
+                .size_full()
+                .pb(space::s32())
+                .into_any_element(),
+            };
+        let said = self.render_said(cx);
+        self.place_frame(name, cx)
+            .on_key_down(cx.listener(Self::list_key))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(space::s16())
+                    .w(wide)
+                    .mx_auto()
+                    .child(head),
+            )
+            .child(
+                div()
+                    .id((name, 1usize))
+                    .role(gpui::Role::List)
+                    .aria_label(name)
+                    .flex_1()
+                    .min_h_0()
+                    .child(body),
+            )
+            .children(said)
+            .into_any_element()
+    }
+
+    /// The whole room of a place, holding the keyboard.
+    pub(super) fn place_frame(
+        &mut self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let focus = self
+            .places
+            .focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        div()
+            .id(id)
+            .key_context("Place")
+            .track_focus(&focus)
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .gap(space::s8())
+            .step(text::body())
+            .text_color(cx.look().ink.primary)
+    }
+
+    pub(super) fn render_said(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let said = self.everyday.said.as_ref()?;
+        let mut line = Notice::new("said-here", said.sign, said.words.clone());
+        if let Some((name, run)) = &said.action {
+            let run = run.clone();
+            line = line.action(
+                Button::new("said-action", *name)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, move |this, window, cx| {
+                        run(this, window, cx);
+                    })),
+            );
+        }
+        line = line.action(
+            Button::icon("said-close", Sign::Close, "Close")
+                .size(ButtonSize::Small)
+                .on_press(act(cx, |this, _, cx| this.unsay(cx))),
+        );
+        Some(
+            div()
+                .absolute()
+                .bottom(space::s16())
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(line)
+                .into_any_element(),
+        )
+    }
+
+    /// The same line over the canvas or a page, when no place is open.
+    pub(in crate::shell) fn render_said_over(
+        &self,
+        cw: f32,
+        ch: f32,
+        cx: &Context<Self>,
+    ) -> Option<(AnyElement, gpui::Bounds<Pixels>)> {
+        if self.places.open.is_some() {
+            return None;
+        }
+        let line = self.render_said(cx)?;
+        let (wide, tall) = (size::ask(), size::table_row());
+        let at = gpui::point(
+            (gpui::px(cw) - wide) / 2.,
+            gpui::px(ch) - space::s16() - tall,
+        );
+        Some((line, gpui::Bounds::new(at, gpui::size(wide, tall))))
+    }
+
+    pub(super) fn set(
+        &mut self,
+        what: zephium_core::preferences::Preference,
+        to: zephium_core::preferences::PreferenceValue,
+        cx: &mut Context<Self>,
+    ) {
+        self.browse(BrowserAsk::Settings(SettingChange::Set(what, to)), cx);
+    }
+}
+
+/// The words a row is changed in.
+pub(super) fn row_editor(input: &Entity<InputState>, name: &'static str) -> Input {
+    Input::new(input)
+        .appearance(false)
+        .px_0()
+        .py_0()
+        .h(text::body().line)
+        .text_size(text::body().size)
+        .aria_label(name)
+}

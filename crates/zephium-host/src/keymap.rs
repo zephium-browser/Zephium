@@ -24,6 +24,26 @@ const DESK_KEYS: [&str; 1] = ["desk.overview"];
 
 type EngineTable = Box<dyn Fn(Vec<Shortcut>) + Send + Sync>;
 
+/// The commands a window does. A page hands only their keys over and keeps
+/// all others for itself.
+pub const IN_USE: &[&str] = &[
+    "tab.new",
+    "url.focus",
+    "tab.close",
+    "nav.back",
+    "nav.forward",
+    "nav.reload",
+    "bookmark.add",
+    "tool.history",
+    "tool.bookmarks",
+    "tool.downloads",
+    "browser.settings",
+    "sidebar.toggleCompact",
+    "tab.recent.next",
+    "tab.recent.previous",
+    "window.newPrivate",
+];
+
 #[derive(Default)]
 pub struct Keymap {
     overrides: RwLock<HashMap<String, String>>,

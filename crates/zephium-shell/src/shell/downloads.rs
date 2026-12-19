@@ -173,6 +173,10 @@ impl Shell {
         ch: f32,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
+        // The list itself says it all while it is open.
+        if self.places.open == Some(super::places::Panel::Downloads) {
+            return None;
+        }
         let busy = self.flow.grab.is_some()
             || self.flow.recorder.is_some()
             || self.flow.review.is_some()

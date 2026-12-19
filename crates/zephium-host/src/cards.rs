@@ -637,7 +637,8 @@ impl CardHost {
             .set((Arc::downgrade(&engine), tx.clone()))
             .is_ok());
         let weak = Arc::downgrade(&engine);
-        profile.keys.attach_engine(Box::new(move |keys| {
+        profile.keys.attach_engine(Box::new(move |mut keys| {
+            keys.retain(|key| crate::keymap::IN_USE.contains(&key.id.as_str()));
             if let Some(engine) = weak.upgrade() {
                 engine.set_shortcuts(keys)
             }

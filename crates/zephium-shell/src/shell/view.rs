@@ -124,7 +124,23 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        let stopped = self.render_stopped(cx);
+        let stopped = self.render_stopped(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let said = self.render_said_over(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let person = self.render_person(window, cx).map(|(el, mut b)| {
+            b.origin.x -= px(side_w);
+            overlays.push(b);
+            el
+        });
+        let start = self.render_start(window, cx).inspect(|_| {
+            let whole = size(viewport.width, viewport.height);
+            overlays.push(gpui::Bounds::new(point(px(-side_w), px(0.)), whole));
+        });
         let overlays: Vec<_> = overlays
             .into_iter()
             .map(|mut b| {
@@ -214,6 +230,7 @@ impl Render for Shell {
                     ),
             )
             .children(panel)
+            .children(stopped)
             .children(top)
             .children(corner)
             .children(stop)
@@ -225,8 +242,8 @@ impl Render for Shell {
             .children(recorder)
             .children(review)
             .children(downloads)
-            .children(stopped)
             .children(notices)
+            .children(said)
             .children(permission)
             .children(menu)
             .child(frame_end);
@@ -269,6 +286,7 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &Undo, w, cx| this.undo(w, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, _| this.redo()))
+            .map(|el| super::places::keys::wire(el, cx))
             .on_action(|_: &Minimize, w, _| w.minimize_window())
             .on_action(|_: &FullScreen, w, _| w.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.show_all(cx)))
@@ -283,6 +301,7 @@ impl Render for Shell {
                 let key = e.keystroke.key.as_str();
                 if !this.outside.is_empty()
                     || this.places.open.is_none()
+                        && !this.starting()
                         && (!this.field.focused(window, cx)
                             && (this.flow_key(key, cx)
                                 || key == "enter" && this.accept_question(cx))
@@ -298,6 +317,8 @@ impl Render for Shell {
             }))
             .child(sidebar)
             .child(content)
+            .children(person)
+            .children(start)
     }
 }
 

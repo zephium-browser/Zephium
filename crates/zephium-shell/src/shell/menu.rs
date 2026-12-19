@@ -81,8 +81,6 @@ pub(super) enum Place {
     At(gpui::Point<Pixels>),
     /// Under a control, or above it when there is no room below.
     Below(Bounds<Pixels>),
-    /// Above a control at the foot of the window.
-    Above(Bounds<Pixels>),
 }
 
 pub(super) struct OpenMenu {
@@ -229,7 +227,6 @@ impl Shell {
         let (x, y) = match menu.place {
             Place::At(p) => (f32::from(p.x), f32::from(p.y)),
             Place::Below(b) => (f32::from(b.origin.x), f32::from(b.bottom()) + 4.),
-            Place::Above(b) => (f32::from(b.origin.x), f32::from(b.origin.y) - 4. - height),
         };
         let (vw, vh) = self.size;
         let x = x.min(vw - w - 8.).max(8.);

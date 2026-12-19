@@ -350,7 +350,7 @@ mod tests {
         drop(history);
         assert!(profile.close().await);
     }
-    use zephium_core::{ports::store::*, profiles::ProfileKind, session::*};
+    use zephium_core::{profiles::ProfileKind, session::*};
 
     #[test]
     fn run_pages_and_their_descendants_are_private() {

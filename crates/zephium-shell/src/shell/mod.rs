@@ -81,6 +81,13 @@ pub mod actions {
             ShowOthers,
             Minimize,
             FullScreen,
+            OpenSettings,
+            OpenHistory,
+            OpenBookmarks,
+            OpenDownloads,
+            KeepPage,
+            PrivateWindow,
+            About,
         ]
     );
 }
@@ -108,21 +115,9 @@ pub mod measure;
 /// The window's keys. Pages on macOS hand these to the shell first.
 pub fn bind_keys(cx: &mut gpui::App) {
     use actions::*;
+    places::keys::bind_defaults(cx);
     let at = Some("Shell");
     cx.bind_keys([
-        KeyBinding::new(key!("l"), FocusField, at),
-        KeyBinding::new(key!("t"), NewPage, at),
-        KeyBinding::new(key!("w"), CloseCard, at),
-        KeyBinding::new(key!("\\"), ToggleSidebar, at),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("shift-cmd-j", Downloads, at),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-j", Downloads, at),
-        KeyBinding::new("ctrl-tab", NextRecent, at),
-        KeyBinding::new("ctrl-shift-tab", PreviousRecent, at),
-        KeyBinding::new(key!("r"), Reload, at),
-        KeyBinding::new(key!("["), GoBack, at),
-        KeyBinding::new(key!("]"), GoForward, at),
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
@@ -141,8 +136,6 @@ pub fn bind_keys(cx: &mut gpui::App) {
 #[cfg(target_os = "macos")]
 pub fn install_menus(cx: &mut gpui::App) {
     use actions::*;
-    use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
-    use gpui_base::input;
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -154,8 +147,21 @@ pub fn install_menus(cx: &mut gpui::App) {
         KeyBinding::new("cmd-m", Minimize, Some("Shell")),
         KeyBinding::new("ctrl-cmd-f", FullScreen, Some("Shell")),
     ]);
+    set_menus(cx);
+}
+
+/// Built again when the person changes keys, which the menus show.
+#[cfg(target_os = "macos")]
+fn set_menus(cx: &mut gpui::App) {
+    use actions::*;
+    use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
+    use gpui_base::input;
     cx.set_menus([
         Menu::new("Zephium").items([
+            MenuItem::action("About Zephium", About),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Hide Zephium", Hide),
@@ -167,6 +173,7 @@ pub fn install_menus(cx: &mut gpui::App) {
         Menu::new("File").items([
             MenuItem::action("New Card", NewPage),
             MenuItem::action("Open Address…", FocusField),
+            MenuItem::action("New Private Window", PrivateWindow),
             MenuItem::separator(),
             MenuItem::action("Close Card", CloseCard),
         ]),
@@ -191,6 +198,11 @@ pub fn install_menus(cx: &mut gpui::App) {
             MenuItem::action("Back", GoBack),
             MenuItem::action("Forward", GoForward),
             MenuItem::action("Reload Page", Reload),
+            MenuItem::separator(),
+            MenuItem::action("History", OpenHistory),
+            MenuItem::action("Bookmarks", OpenBookmarks),
+            MenuItem::action("All Downloads", OpenDownloads),
+            MenuItem::action("Bookmark This Page", KeepPage),
             MenuItem::separator(),
             MenuItem::action("Next Recent Card", NextRecent),
             MenuItem::action("Previous Recent Card", PreviousRecent),
@@ -311,6 +323,7 @@ pub struct Shell {
     answer_layer: Entity<answer::AnswerLayer>,
     running: Option<answer::Running>,
     places: places::PlacesState,
+    everyday: places::everyday::Everyday,
     /// Searches from the field are drawn on the canvas instead of opening a page.
     draw_searches: bool,
     _subs: Vec<Subscription>,
@@ -476,6 +489,7 @@ impl Shell {
             answer_layer,
             running: None,
             places: Default::default(),
+            everyday: Default::default(),
             draw_searches: false,
             _subs: subs,
         };
@@ -1453,6 +1467,9 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_escape(window, cx) {
+            return;
+        }
         if let Some((id, _)) = self.outside.front() {
             self.answer_outside(*id, false, cx);
             return;

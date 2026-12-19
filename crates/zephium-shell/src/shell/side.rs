@@ -506,7 +506,10 @@ impl Shell {
             apps,
             space,
             workspaces,
-            current: current.map(|w| u128::from_be_bytes(w.bytes())),
+            // A place open over the canvas is where the person is, not the canvas.
+            current: current
+                .filter(|_| open.is_none())
+                .map(|w| u128::from_be_bytes(w.bytes())),
             outline,
             cards: count,
             foot: Foot {
@@ -514,7 +517,11 @@ impl Shell {
                 tasks: self.task_count(),
                 tasks_open: open == Some(super::places::Panel::Tasks),
                 system_open: open == Some(super::places::Panel::Knows),
-                person: person_name().into(),
+                person: if self.store.link.browser.private {
+                    "Private window".into()
+                } else {
+                    person_name().into()
+                },
             },
             cursor: self.side.cursor.filter(|_| keyboard),
             menu: self.side.menu.filter(|_| self.menu.is_some()),
@@ -1075,30 +1082,6 @@ impl Shell {
         self.open_menu("Spaces", at, entries, window, cx);
     }
 
-    fn person_menu(
-        &mut self,
-        at: gpui::Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use super::menu::{Entry, Place as At};
-        let reduce = self.look.reduce_motion;
-        let entries = vec![
-            Entry::action("Reduce motion", |this, _, cx| {
-                let reduce = this.look.reduce_motion;
-                zephium_ui::theme::set_reduce_motion(!reduce, cx);
-                let look = zephium_ui::look::ActiveLook::look(&**cx);
-                this.set_look(look, cx);
-            })
-            .checked(reduce),
-            Entry::Separator,
-            Entry::action("Hide sidebar", |this, _, cx| this.toggle_sidebar(cx))
-                .icon(IconName::Sidebar)
-                .keys(keys("\\")),
-        ];
-        self.open_menu("Profile", At::Above(at), entries, window, cx);
-    }
-
     /// What a quick look at another workspace shows.
     pub(super) fn peek(&self, w: WorkspaceId) -> Peek {
         let board = self.board.borrow();
@@ -1419,7 +1402,7 @@ fn short_day(day: &str) -> Option<SharedString> {
 }
 
 /// The name of the person signed in to this computer, shown only here.
-fn person_name() -> String {
+pub(super) fn person_name() -> String {
     #[cfg(target_os = "macos")]
     let name = objc2_foundation::NSFullUserName().to_string();
     #[cfg(not(target_os = "macos"))]

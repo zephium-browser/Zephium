@@ -470,6 +470,8 @@ impl Frame {
                 Intent::Correct(id, _) | Intent::Forget(id) => {
                     self.attention.facts.contains_key(id)
                 }
+                Intent::SaveApp(app) => zephium_core::navigation::is_allowed_str(&app.url),
+                Intent::RemoveApp(id) => self.places.apps.iter().any(|app| app.id == *id),
                 Intent::SaveTask(task) => self.may_save(task),
                 Intent::Complete(id) => self.task(id).is_some_and(|t| !t.run),
                 Intent::Reviewed(id) => self.task(id).is_some_and(|t| t.run),

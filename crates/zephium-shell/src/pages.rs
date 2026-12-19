@@ -261,6 +261,12 @@ impl Surfaces {
             surface.reserve::<Reload>();
             surface.reserve::<GoBack>();
             surface.reserve::<GoForward>();
+            surface.reserve::<OpenSettings>();
+            surface.reserve::<OpenHistory>();
+            surface.reserve::<OpenBookmarks>();
+            surface.reserve::<Downloads>();
+            surface.reserve::<KeepPage>();
+            surface.reserve::<PrivateWindow>();
 
             self.surfaces.insert(id, (page.stage, surface));
             window.refresh();

@@ -8,7 +8,7 @@ use std::time::Instant;
 use zephium_core::ids::{CardId, ItemId, WindowId};
 use zephium_core::ports::engine::{
     Engine, EngineEvent, NativeTabAdoption, NavigationFailureReason, NavigationPresentationId,
-    NavigationRequestId, Shortcut, TabPreviewTarget, TabPreviewTiming,
+    NavigationRequestId, TabPreviewTarget, TabPreviewTiming,
 };
 use zephium_engine::WebviewEngine;
 /// A page another page opened, waiting to be given a card.
@@ -57,6 +57,8 @@ pub struct PageState {
     pub failed: bool,
     /// Why it could not be shown, when the page's engine said so.
     pub failure: Option<NavigationFailureReason>,
+    /// The address that could not be shown, when it isn't the page's own.
+    pub refused: Option<String>,
     pub gone: bool,
     pub audible: bool,
     pub navigation: Option<NavigationPresentationId>,
@@ -162,26 +164,6 @@ impl MainThread {
             refresh: false,
             pictures,
         }
-    }
-
-    /// The keys a page keeps for the shell on Windows.
-    pub fn shortcuts(&self) {
-        let key = |id: &str, k: u32, shift: bool| Shortcut {
-            id: id.into(),
-            ctrl: true,
-            shift,
-            alt: false,
-            key: k,
-        };
-        self.engine.set_shortcuts(vec![
-            key("field", u32::from(b'L'), false),
-            key("new", u32::from(b'T'), false),
-            key("close", u32::from(b'W'), false),
-            key("sidebar", 0xDC, false),
-            key("downloads", u32::from(b'J'), false),
-            key("recent", 0x09, false),
-            key("reload", u32::from(b'R'), false),
-        ]);
     }
 
     /// Whether the person is in this window, as the system reports it.
@@ -387,6 +369,7 @@ impl MainThread {
                         state.url = url;
                         state.failed = false;
                         state.failure = None;
+                        state.refused = None;
                         state.navigation = None;
                         self.save(page);
                     }
@@ -439,6 +422,7 @@ impl MainThread {
                         // The address is tried again.
                         state.failed = false;
                         state.failure = None;
+                        state.refused = None;
                     }
                 }
                 if !loading && self.items.contains_key(&id) {
@@ -567,9 +551,12 @@ impl MainThread {
             }
             | NavigationFailed { id, .. }
             | NavigationFailureReported { id, .. } => {
-                let why = match event {
-                    NavigationFailureReported { reason, .. } => Some(reason),
-                    _ => None,
+                let (why, at) = match event {
+                    NavigationFailureReported { reason, url, .. } => (Some(reason), url),
+                    NavigationBlocked { url, reason, .. } => {
+                        (Some(NavigationFailureReason::Blocked(reason)), Some(url))
+                    }
+                    _ => (None, None),
                 };
                 if let Some(page) = self.page_of(id)
                     && let Some(p) = self.pages.get_mut(&page)
@@ -577,6 +564,7 @@ impl MainThread {
                     let state = Arc::make_mut(&mut p.state);
                     state.failed = true;
                     state.failure = why.or(state.failure);
+                    state.refused = at.or(state.refused.take());
                     state.loading = false;
                 }
             }

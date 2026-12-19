@@ -396,6 +396,19 @@ impl Shell {
         self.suggest(cx);
     }
 
+    /// Puts words in the open field, as if they were typed there.
+    pub(super) fn write_in_field(
+        &mut self,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.field
+            .input
+            .update(cx, |s, cx| s.set_value(words.to_owned(), window, cx));
+        self.suggest(cx);
+    }
+
     /// Writing on the canvas writes in the chosen note, else in the field.
     pub(super) fn type_on_canvas(
         &mut self,
