@@ -39,7 +39,7 @@
     onleave?: () => void;
     onopenlink: (href: string) => void;
     onopennote: (target: string) => void;
-    resolve: (targets: string[]) => Promise<Record<string, NoteSummary | null>>;
+    resolve: (targets: string[]) => Promise<Record<string, NoteSummary | null | undefined>>;
     find: (query: string) => Promise<NoteSummary[]>;
   } = $props();
 
@@ -140,17 +140,21 @@
   let resolving = 0;
   function markLinks() {
     if (!editor) return;
+    const request = ++resolving;
     const targets = wikiTargets(editor.state.doc);
     if (!targets.length) return;
-    const request = ++resolving;
     void resolve(targets).then((notes) => {
       if (request !== resolving) return;
       for (const element of host.querySelectorAll<HTMLElement>("[data-wiki-link]")) {
-        const note = notes[element.dataset.wikiLink ?? ""];
+        const target = element.dataset.wikiLink ?? "";
+        const note = Object.hasOwn(notes, target) ? notes[target] : undefined;
+        if (note === undefined) {
+          delete element.dataset.state;
+          element.removeAttribute("title");
+          continue;
+        }
         element.dataset.state = note ? "resolved" : "missing";
-        element.title = note
-          ? note.title
-          : m.note_link_missing({ name: element.dataset.wikiLink ?? "" });
+        element.title = note ? note.title : m.note_link_missing({ name: target });
       }
     });
   }
@@ -257,6 +261,7 @@
       host.removeEventListener("pointerdown", press);
       window.removeEventListener("pointerup", release);
       clearTimeout(linkTimer);
+      resolving++;
       instance.destroy();
       editor = null;
     };

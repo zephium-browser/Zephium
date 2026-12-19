@@ -22,10 +22,23 @@
     if (/^(?:https?|mailto):/iu.test(href)) void commands.browserOpenUrl(href, true);
   }
 
+  let following: number | null = null;
+  let linkFailed = $state<number | null>(null);
+
   async function openNote(target: string) {
-    const found = (await session.resolveTargets([target]))[target];
-    if (found) await session.open(found.id);
-    else await session.create(`# ${target}\n\n`);
+    const source = session.note?.version;
+    if (source === undefined || source === following) return;
+    following = source;
+    linkFailed = null;
+    try {
+      const found = (await session.resolveTargets([target]))[target];
+      if (!session.active || session.note?.version !== source) return;
+      if (found === undefined) linkFailed = source;
+      else if (found === null) await session.create(`# ${target}\n\n`);
+      else await session.open(found.id);
+    } finally {
+      if (following === source) following = null;
+    }
   }
 </script>
 
@@ -86,6 +99,18 @@
         <div class="banner-text">
           <strong>{m.note_read_only()}</strong>
           <span>{m.note_read_only_body()}</span>
+        </div>
+      </div>
+    {/if}
+
+    {#if linkFailed === note.version}
+      <div class="note-banner" role="alert">
+        <Icon icon={Alert02Icon} size={16} />
+        <div class="banner-text"><strong>{m.note_open_failed()}</strong></div>
+        <div class="banner-actions">
+          <button type="button" class="banner-button" onclick={() => (linkFailed = null)}
+            >{m.note_dismiss()}</button
+          >
         </div>
       </div>
     {/if}
