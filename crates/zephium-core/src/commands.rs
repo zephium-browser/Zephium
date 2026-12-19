@@ -259,7 +259,7 @@ pub const REGISTRY: &[CommandSpec] = &[
     command(
         "sidebar.toggleCompact",
         "Toggle Sidebar",
-        Keys::same("CmdOrCtrl+Shift+S"),
+        Keys::same("CmdOrCtrl+\\"),
         Group::View,
     ),
     command(
