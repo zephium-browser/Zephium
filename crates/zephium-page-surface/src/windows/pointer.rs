@@ -26,7 +26,7 @@ pub(super) fn register(page: &Rc<Page>) -> Result<()> {
         unsafe {
             SetWindowSubclass(page.hwnd, Some(messages), 1, 0).ok()?;
         }
-        if let Err(e) = drag::install(page.hwnd) {
+        if let Err(e) = drag::install(page.hwnd, page.window.clone()) {
             unsafe {
                 let _ = RemoveWindowSubclass(page.hwnd, Some(messages), 1);
             }
@@ -78,6 +78,13 @@ unsafe extern "system" fn messages(
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
                 }
+            }
+        }
+        // The window has the keyboard back, from another program or from a
+        // page that let go of it. The page the person was in takes it again.
+        WM_SETFOCUS => {
+            for page in pages(hwnd) {
+                page.resume();
             }
         }
         WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERENTER | WM_POINTERLEAVE => {
@@ -221,9 +228,7 @@ fn forward(hwnd: HWND, msg: u32, id: u32) -> Result<bool> {
             pointer.SetTouchPressure(touch.pressure)?;
         }
         if msg == WM_POINTERDOWN {
-            binding
-                .controller
-                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+            page.enter(&binding, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
         }
         if generation != page.generation.get() {
             return Ok(true);
@@ -239,8 +244,6 @@ pub(super) fn enter_focused(hwnd: HWND, window: &Window, reason: COREWEBVIEW2_MO
     if let Some(page) = pages(hwnd).into_iter().find(|p| p.focus.is_focused(window))
         && let Some(binding) = page.live()
     {
-        unsafe {
-            let _ = binding.controller.MoveFocus(reason);
-        }
+        let _ = page.enter(&binding, reason);
     }
 }

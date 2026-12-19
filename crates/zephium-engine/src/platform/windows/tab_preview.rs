@@ -1,7 +1,9 @@
 use super::semantic_screenshot::{BoundedCaptureStream, SharedCaptureStream};
 use crate::platform::preview_image;
 use std::{cell::RefCell, rc::Rc};
-use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2Controller, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+};
 use windows::Win32::System::Com::IStream;
 use wry::WebViewExtWindows;
 
@@ -161,16 +163,52 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
     }
 }
 
-pub(crate) fn capture_piece(view: &wry::WebView, clip: crate::workflow::Clip, done: Completion) {
+/// Lets a page with no place on screen paint until this is dropped. Its
+/// window stays hidden, so nothing appears.
+struct PaintsHidden(ICoreWebView2Controller);
+
+impl PaintsHidden {
+    fn new(controller: ICoreWebView2Controller) -> Option<Self> {
+        // SAFETY: the controller belongs to this apartment and is alive.
+        unsafe { controller.SetIsVisible(true) }.ok()?;
+        Some(Self(controller))
+    }
+}
+
+impl Drop for PaintsHidden {
+    fn drop(&mut self) {
+        // SAFETY: as above; a closed controller only answers with an error.
+        let _ = unsafe { self.0.SetIsVisible(false) };
+    }
+}
+
+/// `background` is for a page the stage never shows. WebView2 paints no frame
+/// for one, so a picture of it would never be answered.
+pub(crate) fn capture_piece(
+    view: &wry::WebView,
+    clip: crate::workflow::Clip,
+    background: bool,
+    done: Completion,
+) {
     use base64::Engine;
     use windows_core::HSTRING;
     let params=serde_json::json!({"format":"png","fromSurface":true,"captureBeyondViewport":true,
         "clip":{"x":clip.x+clip.scroll_x,"y":clip.y+clip.scroll_y,"width":clip.width,"height":clip.height,"scale":1}}).to_string();
-    let pending = Rc::new(RefCell::new(Some(done)));
+    let painting = if background {
+        let Some(painting) = PaintsHidden::new(view.controller()) else {
+            done(None);
+            return;
+        };
+        Some(painting)
+    } else {
+        None
+    };
+    let pending = Rc::new(RefCell::new(Some((done, painting))));
     let callback = pending.clone();
     let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
         move |status, response| {
-            if let Some(done) = callback.borrow_mut().take() {
+            if let Some((done, painting)) = callback.borrow_mut().take() {
+                drop(painting);
                 if status.is_err() || response.len() > 12 * 1024 * 1024 {
                     done(None);
                 } else {
@@ -201,7 +239,7 @@ pub(crate) fn capture_piece(view: &wry::WebView, clip: crate::workflow::Clip, do
         )
     }
     .is_err()
-        && let Some(done) = pending.borrow_mut().take()
+        && let Some((done, _)) = pending.borrow_mut().take()
     {
         done(None);
     }

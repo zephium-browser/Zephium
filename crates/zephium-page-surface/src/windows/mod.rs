@@ -5,6 +5,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
 use webview2_com::{
     CursorChangedEventHandler, FocusChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
@@ -34,6 +35,10 @@ pub(super) struct Host {
     page: Option<Rc<Page>>,
 }
 
+/// How long a page shown again may still be given its old focus. WebView2 does
+/// it within milliseconds; the rest is room for a busy computer.
+const RETURNING: Duration = Duration::from_secs(2);
+
 struct Page {
     hwnd: HWND,
     portal: WindowCompositionSurface,
@@ -42,6 +47,9 @@ struct Page {
     focus_update: RefCell<Option<gpui::Task<()>>>,
     presented: Cell<bool>,
     keyboard: Cell<bool>,
+    /// Set while WebView2 may give a page shown again the focus it last had,
+    /// whoever has the keyboard by then.
+    returning: Cell<Option<Instant>>,
     generation: Cell<u64>,
     binding: RefCell<Option<Rc<Binding>>>,
     geometry: Cell<Option<(Placement, f64)>>,
@@ -267,9 +275,6 @@ impl Page {
                 && page.presented.get()
             {
                 page.keyboard.set(true);
-                if let Some(binding) = page.live() {
-                    binding.accessibility.focused();
-                }
                 page.sync_focus(None);
             }
             Ok(())
@@ -319,7 +324,22 @@ impl Page {
                 if page.live().is_none() || !page.keyboard.get() {
                     return;
                 }
+                let returned = page
+                    .returning
+                    .take()
+                    .is_some_and(|until| Instant::now() < until);
                 let _ = cx.update(|window, cx| {
+                    if exit.is_none() {
+                        if returned && !page.focus.is_focused(window) {
+                            unsafe {
+                                let _ = SetFocus(Some(page.hwnd));
+                            }
+                            return;
+                        }
+                        if let Some(binding) = page.live() {
+                            binding.accessibility.focused();
+                        }
+                    }
                     page.focus.focus(window, cx);
                     if let Some(reason) = exit {
                         unsafe {
@@ -331,6 +351,49 @@ impl Page {
                             window.focus_next(cx);
                         }
                         pointer::enter_focused(page.hwnd, window, reason);
+                    }
+                });
+            })));
+    }
+
+    /// Gives the page the keyboard because the person asked for it.
+    fn enter(
+        &self,
+        binding: &Binding,
+        reason: COREWEBVIEW2_MOVE_FOCUS_REASON,
+    ) -> windows_core::Result<()> {
+        self.returning.set(None);
+        unsafe { binding.controller.MoveFocus(reason) }
+    }
+
+    /// A page can be given the keyboard before it is on screen, and loses it
+    /// when a commit hides it or the person turns to another program. It takes
+    /// it once it is there, if the window and GPUI both still designate this
+    /// exact page.
+    fn resume(&self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+        if !self.showing() || self.keyboard.get() {
+            return;
+        }
+        let Some(binding) = self.binding() else {
+            return;
+        };
+        let binding = Rc::downgrade(&binding);
+        let focus = self.focus.clone();
+        let hwnd = self.hwnd;
+        self.focus_update
+            .replace(Some(self.window.spawn(async move |cx| {
+                let _ = cx.update(|window, _| {
+                    if window.is_visible()
+                        && focus.is_focused(window)
+                        && unsafe { GetForegroundWindow() == hwnd && GetFocus() == hwnd }
+                        && let Some(binding) = binding.upgrade()
+                    {
+                        unsafe {
+                            let _ = binding
+                                .controller
+                                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                        }
                     }
                 });
             })));
@@ -464,6 +527,7 @@ impl Host {
             focus_update: RefCell::default(),
             presented: Cell::new(false),
             keyboard: Cell::new(false),
+            returning: Cell::new(None),
             generation: Cell::new(0),
             binding: RefCell::new(None),
             geometry: Cell::new(None),
@@ -542,6 +606,7 @@ impl Host {
             && page.shown.replace(shown) != shown
         {
             page.visibility()?;
+            page.resume();
         }
         Ok(())
     }
@@ -601,10 +666,12 @@ impl Host {
         };
         // Let the address finish editing even while the document is concealed.
         self.focus.focus(w, cx);
-        if let Some(binding) = self.page.as_ref().and_then(|page| page.live()) {
-            unsafe {
-                let _ = binding.controller.MoveFocus(reason);
-            }
+        let Some(page) = &self.page else { return };
+        if let Some(binding) = page.live() {
+            let _ = page.enter(&binding, reason);
+        } else if unsafe { GetForegroundWindow() } == self.hwnd {
+            // Until this page is there, no other page keeps the keyboard.
+            self.blur(w);
         }
     }
     pub fn blur(&self, _: &mut Window) {
@@ -641,36 +708,13 @@ impl zephium_engine::WebView2CompositionHost for Page {
 
     fn set_presented(&self, visible: bool) -> windows_core::Result<()> {
         let was_visible = self.presented.replace(visible);
+        if visible && !was_visible {
+            self.returning.set(Some(Instant::now() + RETURNING));
+        }
         self.visibility()
             .map_err(|_| windows::Win32::Foundation::E_FAIL)?;
-        // A commit can interrupt keyboard ownership. Resume only if the
-        // window and GPUI both still designate this exact page.
-        if visible
-            && !was_visible
-            && self.shown.get()
-            && !self.keyboard.get()
-            && let Some(binding) = self.binding()
-        {
-            let binding = Rc::downgrade(&binding);
-            let focus = self.focus.clone();
-            let hwnd = self.hwnd;
-            self.focus_update
-                .replace(Some(self.window.spawn(async move |cx| {
-                    let _ = cx.update(|window, _| {
-                        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
-                        if window.is_visible()
-                            && focus.is_focused(window)
-                            && unsafe { GetForegroundWindow() == hwnd && GetFocus() == hwnd }
-                            && let Some(binding) = binding.upgrade()
-                        {
-                            unsafe {
-                                let _ = binding
-                                    .controller
-                                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-                            }
-                        }
-                    });
-                })));
+        if visible && !was_visible {
+            self.resume();
         }
         Ok(())
     }

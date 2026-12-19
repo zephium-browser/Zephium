@@ -12,6 +12,29 @@ pub(super) fn mouse(weak: &Weak<Page>, event: &PlatformInput) -> DispatchEventRe
     }
 }
 
+/// The wheel distance Windows reported, from the lines it was turned into.
+fn wheel(lines: f32, per_notch: u32) -> f32 {
+    lines / per_notch.max(1) as f32 * 120.
+}
+
+/// How many lines or characters one notch of the wheel moves.
+fn per_notch(setting: SYSTEM_PARAMETERS_INFO_ACTION) -> u32 {
+    let mut count = 3u32;
+    let read = unsafe {
+        SystemParametersInfoW(
+            setting,
+            0,
+            Some(std::ptr::from_mut(&mut count).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if read.is_ok() {
+        count
+    } else {
+        3
+    }
+}
+
 fn button(button: MouseButton, down: bool, double: bool) -> (u32, u32, u32) {
     let (base, mask, data) = match button {
         MouseButton::Left => (WM_LBUTTONDOWN, 1, 0),
@@ -94,13 +117,11 @@ impl Page {
         match event {
             PlatformInput::MouseDown(e) => {
                 let (kind, mask, data) = button(e.button, true, e.click_count == 2);
+                self.enter(&binding, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+                if self.generation.get() != generation {
+                    return Ok(true);
+                }
                 unsafe {
-                    binding
-                        .controller
-                        .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
-                    if self.generation.get() != generation {
-                        return Ok(true);
-                    }
                     SetCapture(self.hwnd);
                 }
                 self.buttons.set(self.buttons.get() | mask);
@@ -122,11 +143,17 @@ impl Page {
                 self.cursor();
             }
             PlatformInput::Scroll(e) => {
-                let delta = match e.delta {
-                    ScrollDelta::Pixels(p) => p.map(f32::from),
-                    ScrollDelta::Lines(p) | ScrollDelta::Pages(p) => p * 120.,
+                // Lines already carry the person's wheel setting, which the
+                // page applies itself.
+                let (x, y) = match e.delta {
+                    ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+                    ScrollDelta::Lines(p) => (
+                        wheel(p.x, per_notch(SPI_GETWHEELSCROLLCHARS)),
+                        wheel(p.y, per_notch(SPI_GETWHEELSCROLLLINES)),
+                    ),
+                    ScrollDelta::Pages(p) => (wheel(p.x, 1), wheel(p.y, 1)),
                 };
-                for (kind, amount) in [(WM_MOUSEWHEEL, delta.y), (WM_MOUSEHWHEEL, -delta.x)] {
+                for (kind, amount) in [(WM_MOUSEWHEEL, y), (WM_MOUSEHWHEEL, -x)] {
                     if amount != 0. {
                         send(kind, amount.round() as i32 as u32)?;
                     }
@@ -135,5 +162,21 @@ impl Page {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wheel;
+
+    #[test]
+    fn a_page_scrolls_as_far_as_the_wheel_turned() {
+        for lines in [1, 3, 7] {
+            for turned in [120., -120., -13., 1.] {
+                let reported = turned / 120. * lines as f32;
+                assert_eq!(wheel(reported, lines).round(), turned);
+            }
+        }
+        assert_eq!(wheel(0., 0), 0.);
     }
 }

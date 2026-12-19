@@ -267,6 +267,36 @@ fn escape_turns_round_a_page_that_was_just_asked_for() -> anyhow::Result<()> {
 }
 
 #[test]
+fn letters_typed_after_a_new_note_go_into_it() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.new_note("Coastal walk".into());
+        })?;
+        b.settle(|_| true, |s| !s.notes.is_empty() && s.focus_note.is_none())?;
+        for _ in 0..3 {
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+            b.cx.run_until_parked();
+        }
+        let text = |b: &mut Bench| {
+            b.update(|s, w, cx| {
+                let (note, _) = s.notes.values().next().expect("a note");
+                let state = note.read(cx).state.read(cx);
+                (
+                    state.focus_handle(cx).is_focused(w),
+                    state.text().to_string(),
+                )
+            })
+        };
+        assert_eq!(text(b)?, (true, "Coastal walk".into()));
+        let key = gpui::Keystroke::parse("s")?;
+        b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+        assert_eq!(text(b)?.1, "Coastal walks");
+        Ok(())
+    })
+}
+
+#[test]
 fn the_second_page_comes_and_goes_without_a_jump() -> anyhow::Result<()> {
     run(|b| {
         let ids = notes(b, 2)?;

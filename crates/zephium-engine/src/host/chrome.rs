@@ -4,7 +4,13 @@
 use super::EngineHost;
 #[cfg(target_os = "windows")]
 use {
-    std::rc::{Rc, Weak},
+    std::{
+        cell::{Cell, RefCell},
+        rc::{Rc, Weak},
+    },
+    webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Controller, ICoreWebView2Environment,
+    },
     wry::WebView2CompositionHost,
     zephium_core::ids::ItemId,
 };
@@ -12,9 +18,6 @@ use {
 pub(super) trait ChromeLayer {
     #[cfg(target_os = "macos")]
     fn mount(&self, parent: &objc2_app_kit::NSView, stage: &crate::platform::imp::ContentStage);
-
-    #[cfg(target_os = "windows")]
-    fn destination(&self, id: ItemId) -> Option<Rc<dyn WebView2CompositionHost>>;
 }
 
 #[derive(Default)]
@@ -28,12 +31,35 @@ impl ChromeLayer for Composed {
     fn mount(&self, parent: &objc2_app_kit::NSView, stage: &crate::platform::imp::ContentStage) {
         parent.addSubview(stage);
     }
+}
 
-    #[cfg(target_os = "windows")]
-    fn destination(&self, id: ItemId) -> Option<Rc<dyn WebView2CompositionHost>> {
-        self.pages
-            .get(&id)
-            .map(|p| p.clone() as Rc<dyn WebView2CompositionHost>)
+#[cfg(target_os = "windows")]
+impl Composed {
+    /// Whether a window draws this one, or will.
+    pub(super) fn places(&self, id: ItemId) -> bool {
+        self.pages.contains_key(&id)
+    }
+
+    /// The place a new view starts in. Only pages drawn in the window's own
+    /// content open others that are.
+    pub(super) fn host(
+        &mut self,
+        id: ItemId,
+        opened: bool,
+    ) -> Result<Option<Rc<dyn WebView2CompositionHost>>, ()> {
+        if let Some(place) = self.pages.get(&id) {
+            return match place.page() {
+                Drawn::Gone => Err(()),
+                _ => Ok(Some(place.clone())),
+            };
+        }
+        let drawn = |place: &Rc<Destination>| matches!(place.page(), Drawn::By(_));
+        if !opened || !self.pages.values().any(drawn) {
+            return Ok(None);
+        }
+        let place = Rc::new(Destination::default());
+        self.pages.insert(id, place.clone());
+        Ok(Some(place))
     }
 }
 
@@ -44,88 +70,124 @@ impl EngineHost {
         id: ItemId,
         page: Rc<dyn WebView2CompositionHost>,
     ) -> bool {
-        self.chrome.pages.retain(|item, route| {
-            self.views.contains_key(item) || route.page.borrow().strong_count() > 0
+        let views = &self.views;
+        self.chrome.pages.retain(|item, place| {
+            views.contains_key(item)
+                || match place.page() {
+                    Drawn::By(_) => true,
+                    // Its view, or the making of one, holds it too.
+                    Drawn::Waiting => Rc::strong_count(place) > 1,
+                    Drawn::Gone => false,
+                }
         });
-        if let Some(route) = self.chrome.pages.get(&id) {
-            return route.move_to(page).is_ok();
+        if let Some(place) = self.chrome.pages.get(&id).cloned() {
+            return place.give(page).is_ok();
         }
         if self.views.contains_key(&id) {
             return false;
         }
-        self.chrome.pages.insert(
-            id,
-            Rc::new(Destination {
-                page: std::cell::RefCell::new(Rc::downgrade(&page)),
-                binding: Default::default(),
-            }),
-        );
+        let place = Destination::default();
+        place.page.replace(Some(Rc::downgrade(&page)));
+        self.chrome.pages.insert(id, Rc::new(place));
         true
     }
 }
 
-// Wry holds a weak reference for the controller lifetime. Only the GPUI
-// destination changes when a document crosses windows.
-#[cfg(windows)]
-use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2Controller, ICoreWebView2Environment,
-};
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 struct Binding {
-    env: ICoreWebView2Environment,
+    environment: ICoreWebView2Environment,
     controller: ICoreWebView2Controller,
-    detach: Box<dyn FnOnce()>,
+    detach: Option<Box<dyn FnOnce()>>,
 }
-#[cfg(windows)]
+
+/// Where a view is drawn. The view keeps one for as long as it lives, while
+/// what draws it changes when the page crosses to another window. A page that
+/// a page opened is made inside the opener's request, before any window can
+/// know of it, and waits here until one has a card for it.
+#[cfg(target_os = "windows")]
+#[derive(Default)]
 struct Destination {
-    page: std::cell::RefCell<Weak<dyn WebView2CompositionHost>>,
-    binding: std::cell::RefCell<Option<Binding>>,
+    /// Nothing while it waits.
+    page: RefCell<Option<Weak<dyn WebView2CompositionHost>>>,
+    binding: RefCell<Option<Binding>>,
+    presented: Cell<bool>,
 }
-#[cfg(windows)]
+
+#[cfg(target_os = "windows")]
+enum Drawn {
+    Waiting,
+    By(Rc<dyn WebView2CompositionHost>),
+    Gone,
+}
+
+/// No borrow is held across the page's own calls: they may come back here.
+#[cfg(target_os = "windows")]
 impl Destination {
-    fn move_to(&self, page: Rc<dyn WebView2CompositionHost>) -> windows_core::Result<()> {
-        let mut slot = self
-            .binding
-            .try_borrow_mut()
-            .map_err(|_| windows::Win32::Foundation::E_UNEXPECTED)?;
-        if let Some(binding) = slot.as_mut() {
-            (std::mem::replace(&mut binding.detach, Box::new(|| {})))();
-            binding.detach = page.clone().attach(&binding.env, &binding.controller)?;
+    fn page(&self) -> Drawn {
+        match self.page.borrow().as_ref().map(Weak::upgrade) {
+            None => Drawn::Waiting,
+            Some(Some(page)) => Drawn::By(page),
+            Some(None) => Drawn::Gone,
         }
-        self.page.replace(Rc::downgrade(&page));
+    }
+
+    fn give(&self, page: Rc<dyn WebView2CompositionHost>) -> windows_core::Result<()> {
+        let binding = self.binding.take();
+        if let Some(mut binding) = binding {
+            if let Some(detach) = binding.detach.take() {
+                detach();
+            }
+            let attached = page
+                .clone()
+                .attach(&binding.environment, &binding.controller);
+            // The view stays known when this fails, so it can be given again.
+            let failed = attached.as_ref().err().cloned();
+            binding.detach = attached.ok();
+            self.binding.replace(Some(binding));
+            if let Some(failed) = failed {
+                return Err(failed);
+            }
+        }
+        self.page.replace(Some(Rc::downgrade(&page)));
+        // What draws it now was never told that the view is on screen.
+        if self.presented.get() {
+            page.set_presented(true)?;
+        }
         Ok(())
     }
 }
-#[cfg(windows)]
+
+#[cfg(target_os = "windows")]
 impl WebView2CompositionHost for Destination {
     fn set_presented(&self, visible: bool) -> windows_core::Result<()> {
-        if let Some(page) = self.page.borrow().upgrade() {
-            page.set_presented(visible)
-        } else if visible {
-            Err(windows::Win32::Foundation::E_UNEXPECTED.into())
-        } else {
-            Ok(())
+        self.presented.set(visible);
+        match self.page() {
+            Drawn::By(page) => page.set_presented(visible),
+            Drawn::Gone if visible => Err(windows::Win32::Foundation::E_UNEXPECTED.into()),
+            _ => Ok(()),
         }
     }
+
     fn attach(
         self: Rc<Self>,
-        env: &ICoreWebView2Environment,
+        environment: &ICoreWebView2Environment,
         controller: &ICoreWebView2Controller,
     ) -> windows_core::Result<Box<dyn FnOnce()>> {
-        let page = self
-            .page
-            .borrow()
-            .upgrade()
-            .ok_or(windows::Win32::Foundation::E_UNEXPECTED)?;
-        let detach = page.attach(env, controller)?;
+        let detach = match self.page() {
+            Drawn::By(page) => Some(page.attach(environment, controller)?),
+            Drawn::Waiting => None,
+            Drawn::Gone => return Err(windows::Win32::Foundation::E_UNEXPECTED.into()),
+        };
         self.binding.replace(Some(Binding {
-            env: env.clone(),
+            environment: environment.clone(),
             controller: controller.clone(),
             detach,
         }));
+        // The view's own teardown keeps this alive until it runs.
         Ok(Box::new(move || {
-            if let Some(binding) = self.binding.take() {
-                (binding.detach)()
+            let binding = self.binding.take();
+            if let Some(detach) = binding.and_then(|b| b.detach) {
+                detach()
             }
         }))
     }

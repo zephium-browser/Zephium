@@ -3,8 +3,8 @@
 use crate::platform::work_document_navigation::WorkDocumentNavigation;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
 };
 use windows_core::{Interface as _, PWSTR};
 use wry::WebViewExtWindows as _;
@@ -40,16 +40,28 @@ impl WorkNetworkPolicy {
                     return Ok(());
                 };
                 if no_referrer {
-                    // SAFETY: synchronous STA callback. Removing this header applies to the
-                    // outgoing request, including scripts, media, frames and worker requests.
+                    let mut context = Default::default();
+                    // SAFETY: synchronous STA callback with initialized typed output. The event
+                    // comes again for every redirect, and for frames, media and workers too.
                     if unsafe {
-                        args.Request().and_then(|r| r.Headers()).and_then(|h| {
+                        args.ResourceContext(&mut context).and_then(|()| {
+                            // A policy report names the page in its body.
+                            if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT {
+                                return Err(windows::Win32::Foundation::E_ACCESSDENIED.into());
+                            }
+                            let h = args.Request()?.Headers()?;
+                            // A service worker renews its script later without this event.
+                            let mut present = Default::default();
+                            h.Contains(windows_core::w!("Service-Worker"), &mut present)?;
+                            if present.as_bool() {
+                                return Err(windows::Win32::Foundation::E_ACCESSDENIED.into());
+                            }
+                            // Removing this one is ignored and the address still sent;
+                            // only writing over it takes it off the request.
+                            h.SetHeader(windows_core::w!("Referer"), windows_core::w!(""))?;
                             // A link's ping names the page in headers of its own.
-                            for name in [
-                                windows_core::w!("Referer"),
-                                windows_core::w!("Ping-From"),
-                                windows_core::w!("Ping-To"),
-                            ] {
+                            for name in [windows_core::w!("Ping-From"), windows_core::w!("Ping-To")]
+                            {
                                 let mut present = Default::default();
                                 h.Contains(name, &mut present)?;
                                 if present.as_bool() {

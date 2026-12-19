@@ -36,6 +36,11 @@ impl<H: Capture> Check<'_, H> {
             .shell
             .read_with(self.cx, |s, _| s.place == Place::Open(page))?;
         ensure!(record(label, stayed));
+        // The page is told, and says so in its own time.
+        ensure!(
+            self.wait("tool gone", |s| s.front.tools.reading.is_none())
+                .await?
+        );
         Ok(())
     }
 
