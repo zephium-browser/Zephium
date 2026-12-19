@@ -193,48 +193,80 @@ impl Browser {
         Grab::new(d.profile, &d.url, *region, png, expected)
     }
 
-    pub(crate) async fn reread(&self, page: &Page, at: &PagePlace) -> Result<Grab, Error> {
+    async fn locate(&self, page: &Page, at: &PagePlace) -> Result<Reply, Error> {
         if at.url != address(&page.doc.url)? || !at.valid() {
-            return Err(Error::Refused(Reason::InvalidTarget));
+            return Err(Reason::InvalidTarget.into());
         }
-        // Older task watches store an id and a human-readable label.
-        if let Some(id) = at.selector.strip_prefix('#') {
+        let request = if let Some(id) = at.selector.strip_prefix('#') {
             if !bounded(id, 120) || !bounded(&at.quote, 120) {
-                return Err(Error::Refused(Reason::InvalidTarget));
+                return Err(Reason::InvalidTarget.into());
             }
-            let reply = self
-                .request(
-                    &page.doc,
-                    Request::Named {
-                        id: id.into(),
-                        quote: at.quote.clone(),
-                    },
-                )
-                .await?;
-            let mut grab = self.grab(&page.doc, reply, None).await?;
-            let actual = Target::read(&grab.at)?.anchor;
+            Request::Named {
+                id: id.into(),
+                quote: at.quote.clone(),
+            }
+        } else {
+            let target = Target::read(at)?;
+            if target.kind == Kind::Button {
+                return Err(Reason::InvalidTarget.into());
+            }
+            Request::Find {
+                anchor: target.anchor,
+            }
+        };
+        let reply = self.request(&page.doc, request).await?;
+        if let Some(id) = at.selector.strip_prefix('#') {
+            let Reply::Found { region } = &reply else {
+                return Err(Reason::InvalidReply.into());
+            };
+            let actual = &region.anchor;
             if actual.id != id
                 || !actual.frames.is_empty()
                 || (actual.label != at.quote && actual.heading != at.quote)
             {
-                return Err(Error::Refused(Reason::InvalidTarget));
+                return Err(Reason::InvalidTarget.into());
             }
-            grab.at = at.clone();
-            return Ok(grab);
         }
-        let target = Target::read(at)?;
-        if target.kind == Kind::Button {
-            return Err(Error::Refused(Reason::InvalidTarget));
+        Ok(reply)
+    }
+
+    pub(crate) async fn reread(&self, page: &Page, at: &PagePlace) -> Result<Grab, Error> {
+        let reply = self.locate(page, at).await?;
+        let expected = (!at.selector.starts_with('#')).then_some(at);
+        let mut grab = self.grab(&page.doc, reply, expected).await?;
+        grab.at = at.clone();
+        Ok(grab)
+    }
+
+    /// The visit ends with this read. No actions, picture or retained page.
+    pub async fn read_place(
+        engine: Arc<WebviewEngine>,
+        partition: Partition,
+        watch: &Watch,
+    ) -> Result<(Observation, String), Error> {
+        let browser = Self {
+            engine,
+            partition,
+            actions: None,
+        };
+        let page = browser.visit(&watch.at.url).await?;
+        let Reply::Found { region } = browser.locate(&page, &watch.at).await? else {
+            return Err(Reason::InvalidReply.into());
+        };
+        let value = Value::parse(&region.anchor.tag, &region.text, &region.rows)
+            .ok_or(Reason::ValueChanged)?;
+        if !watch.at.selector.starts_with('#') {
+            value.validate_place(&page.doc.url, &watch.at, &region.anchor)?;
         }
-        let reply = self
-            .request(
-                &page.doc,
-                Request::Find {
-                    anchor: target.anchor,
-                },
-            )
-            .await?;
-        self.grab(&page.doc, reply, Some(at)).await
+        let display = if region.rows.is_empty() {
+            region.text
+        } else {
+            serde_json::to_string(&region.rows).map_err(|_| Reason::TooLarge)?
+        };
+        let observed = value
+            .observation(&watch.condition, &display)
+            .ok_or(Reason::ValueChanged)?;
+        Ok((observed, display))
     }
 
     /// The caller has approved this exact step. Only a unique button in a fresh

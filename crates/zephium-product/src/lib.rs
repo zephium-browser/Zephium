@@ -9,6 +9,7 @@ mod records;
 pub mod sites;
 #[cfg(test)]
 mod tests;
+pub mod watching;
 pub mod workspace;
 
 use persistence::Cache;
@@ -27,6 +28,7 @@ struct State {
     records: Cache,
     changes: broadcast::Sender<Operation>,
     suggested: watch::Sender<u64>,
+    watches_allowed: bool,
     day: Date,
     now: i64,
 }
@@ -40,6 +42,7 @@ impl State {
             let mut worker = Worker {
                 store,
                 records,
+                watches_allowed: self.watches_allowed,
                 day: self.day,
                 now: self.now,
                 changes: &mut changes,
@@ -66,6 +69,7 @@ struct Worker<'a> {
     changes: &'a mut Vec<Operation>,
     /// Whether what waits for the person's answer changed.
     suggested: &'a mut bool,
+    watches_allowed: bool,
     day: Date,
     now: i64,
 }
@@ -194,6 +198,15 @@ impl ProductService {
         profile: PersistedProfile,
         source: Option<PathBuf>,
     ) -> Result<Self, Error> {
+        Self::open_profile(directory, profile, source, true).await
+    }
+
+    pub async fn open_profile(
+        directory: PathBuf,
+        profile: PersistedProfile,
+        source: Option<PathBuf>,
+        watches_allowed: bool,
+    ) -> Result<Self, Error> {
         if profile.kind == ProfileKind::Incognito {
             return Err(Error::Invalid);
         }
@@ -233,6 +246,7 @@ impl ProductService {
                     day,
                     now: 0,
                     changes: events,
+                    watches_allowed,
                     suggested: asks,
                 };
                 if started.send(Ok(())).is_err() {

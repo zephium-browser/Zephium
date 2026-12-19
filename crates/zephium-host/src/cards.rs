@@ -63,7 +63,7 @@ pub struct Profile {
     pub history: Arc<crate::history::History>,
     dir: ProfileDirectory,
     store: Arc<SqliteStore>,
-    partition: Partition,
+    pub(crate) partition: Partition,
     validator: Arc<OnceLock<Weak<WebviewEngine>>>,
     /// Starts behind the window, once a first launch's cache is compiled.
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
@@ -309,9 +309,13 @@ impl Profile {
         } else {
             Partition::Persistent(profile.id)
         };
-        let product = Product::open(dir.path.join("product"), profile)
-            .await
-            .map_err(|_| anyhow::anyhow!("product database"))?;
+        let product = Product::open(
+            dir.path.join("product"),
+            profile,
+            matches!(partition, Partition::Persistent(_)),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("product database"))?;
         let validator = Arc::new(OnceLock::new());
         let retirement = crate::profiles::Native::default();
         let (settings, keys, zoom, profiles) = tokio::task::spawn_blocking({
@@ -519,6 +523,7 @@ pub struct CardHost {
     outside: Option<outside::Owner>,
     pressure: tokio::task::JoinHandle<()>,
     schedules: tokio::task::JoinHandle<()>,
+    watches: Option<tokio::task::JoinHandle<()>>,
     startup: tokio::task::JoinHandle<()>,
     stop: oneshot::Sender<()>,
     search: Search,
@@ -642,7 +647,16 @@ impl CardHost {
             )
         });
         let schedules = schedules::start(&profile, engine.clone(), pages.ready.clone());
-        let pressure = tokio::spawn(pressure::monitor(tx.clone()));
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let watches = crate::watching::start(
+            &profile,
+            &pages,
+            search.clone().anonymous(public),
+            public,
+            resume.clone(),
+            profile.jobs.stopping.subscribe(),
+        );
+        let pressure = tokio::spawn(pressure::monitor(tx.clone(), resume));
         let (stop, shutdown) = oneshot::channel();
         let startup = tokio::spawn({
             let store = profile.store.clone();
@@ -678,6 +692,7 @@ impl CardHost {
                 stop,
                 pressure,
                 schedules,
+                watches,
                 outside,
                 search,
             },
@@ -699,6 +714,10 @@ impl CardHost {
     pub async fn shutdown(self, deadline: Instant) -> ShutdownOutcome {
         self.pressure.abort();
         self.schedules.abort();
+        if let Some(task) = self.watches {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = self.stop.send(());
         self.search.stop();
         let jobs = self.profile.jobs.shutdown().await;

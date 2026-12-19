@@ -53,6 +53,7 @@ pub struct Learning {
 pub enum Proposal {
     Learn(Learning),
     Check(Check),
+    Watch(watching::Start),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -94,6 +95,7 @@ pub struct TaskDetails {
     pub check: Option<Check>,
     pub accepted_ms: i64,
     pub evidence: Vec<Evidence>,
+    pub watching: Option<watching::Watching>,
 }
 
 /// Profile-local durable details. Permissions live only in WorkspaceControl.
@@ -208,7 +210,7 @@ impl Worker<'_> {
         }
     }
 
-    fn task(&self, scope: Scope, id: ResourceId) -> Result<Task, Error> {
+    pub(super) fn task(&self, scope: Scope, id: ResourceId) -> Result<Task, Error> {
         let View::Task(t) = self.read(scope, Query::Task(id))? else {
             return Err(Error::Missing);
         };
@@ -227,16 +229,13 @@ impl Worker<'_> {
         Ok(*t)
     }
 
-    fn validate_check(&self, scope: Scope, check: &Check) -> Result<Task, Error> {
+    pub(super) fn validate_check(&self, scope: Scope, check: &Check) -> Result<Task, Error> {
         let task = self.task(scope, check.task)?;
         let at = &check.watch.at;
-        if task.run
+        if !self.watches_allowed
+            || task.run
             || task.state.closed()
-            || !at.valid()
-            || !safe(&at.url, 8192)
-            || !safe(&at.selector, 2048)
-            || (!at.quote.is_empty() && !safe(&at.quote, 4096))
-            || matches!(&check.watch.condition, Condition::TextEquals(s) if !safe(s,4096))
+            || !watching::valid_place(&check.watch)
         {
             return Err(Error::Invalid);
         }
@@ -309,6 +308,9 @@ impl Worker<'_> {
         }
         match &proposal {
             Proposal::Learn(l) => self.validate_learning(scope, l)?,
+            Proposal::Watch(start) => {
+                self.prepare_watch(scope, start)?;
+            }
             Proposal::Check(check) => {
                 self.validate_check(scope, check)?;
             }
@@ -347,6 +349,7 @@ impl Worker<'_> {
             return Ok(None);
         }
         let op = match pending.proposal {
+            Proposal::Watch(start) => self.start_watch(scope, start, pending.revision)?,
             Proposal::Learn(l) => {
                 self.validate_learning(scope, &l)?;
                 let client = if pending.client.is_some()
@@ -386,6 +389,13 @@ impl Worker<'_> {
                 task.context.watch = Some(check.watch.clone());
                 let op = self.apply(scope, pending.revision, Intent::SaveTask(Box::new(task)))?;
                 let details = self.records.tasks.entry(check.task).or_default();
+                details.watching = Some(watching::Watching::new(
+                    scope,
+                    check.task,
+                    watching::Target::Place(check.watch.clone()),
+                    watching::HOURLY,
+                    self.now,
+                ));
                 details.check = Some(check);
                 details.accepted_ms = self.now;
                 op
@@ -412,6 +422,7 @@ impl Worker<'_> {
                     _ => None,
                 }) {
                     let checks = self.records.tasks.values()
+                        .filter(|row| !row.watching.as_ref().is_some_and(|w|w.paused))
                         .filter_map(|row|row.check.as_ref())
                         .filter(|c| matches!(c.source, ReadingSource::Piece{workflow,..} if workflow==id))
                         .cloned()
@@ -463,6 +474,7 @@ impl Worker<'_> {
         let task = self.validate_check(scope, &check)?;
         let details = self.records.tasks.get(&check.task).ok_or(Error::Missing)?;
         if details.check.as_ref() != Some(&check)
+            || details.watching.as_ref().is_some_and(|w| w.paused)
             || task.context.watch.as_ref() != Some(&check.watch)
         {
             return Err(Error::Conflict);
@@ -522,27 +534,38 @@ impl Worker<'_> {
         if task.repeat.is_some() && task.due.is_some_and(|d| d > self.day) {
             return Ok(None);
         }
-        let op = self.apply(
-            scope,
-            base,
-            Intent::Observe {
-                task: check.task,
-                at: check.watch.at.clone(),
-                value: value.clone(),
-            },
-        )?;
-        let rows = &mut self.records.tasks.entry(check.task).or_default().evidence;
-        if rows.len() == 100 {
-            rows.remove(0);
-        }
-        rows.push(Evidence {
+        let evidence = Evidence {
             check,
             value,
             captured_ms,
             picture,
             display,
-        });
-        Ok(Some(op))
+        };
+        self.record_evidence(scope, base, evidence).map(Some)
+    }
+
+    pub(super) fn record_evidence(
+        &mut self,
+        scope: Scope,
+        base: Revision,
+        evidence: Evidence,
+    ) -> Result<Operation, Error> {
+        let task = evidence.check.task;
+        let op = self.apply(
+            scope,
+            base,
+            Intent::Observe {
+                task,
+                at: evidence.check.watch.at.clone(),
+                value: evidence.value.clone(),
+            },
+        )?;
+        let rows = &mut self.records.tasks.entry(task).or_default().evidence;
+        if rows.len() >= 100 {
+            rows.remove(0);
+        }
+        rows.push(evidence);
+        Ok(op)
     }
 
     pub(super) fn library(&self, scope: Scope, query: &str) -> Result<Library, Error> {
@@ -630,7 +653,8 @@ impl ProductService {
             let op = w.apply(scope, base, Intent::SaveTask(Box::new(task)))?;
             let details = w.records.tasks.entry(id).or_default();
             details.order = order;
-            if !watching {
+            if !watching && details.check.is_some() {
+                details.watching = None;
                 details.check = None;
             }
             Ok(op)

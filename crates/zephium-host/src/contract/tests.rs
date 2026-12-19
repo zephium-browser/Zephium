@@ -867,3 +867,94 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
     assert!(!link.current().attention.outcomes.contains_key(&run));
     assert!(writer.finish().await && profile.close().await);
 }
+
+#[tokio::test]
+async fn watching_is_personal_and_sign_in_is_bound_to_one_watch() {
+    use crate::watching::{Start, Target, WatchAsk};
+    use zephium_product::authority::{Ask as Access, Caller, Decision, Grant};
+    for private in [true, false] {
+        let (temporary, dir) = ProfileDirectory::throwaway().unwrap();
+        let directory = if private {
+            temporary
+        } else {
+            ProfileDirectory::open(dir.path().into()).unwrap()
+        };
+        let profile = Profile::prepare(directory).await.unwrap();
+        let (mut link, writer) = Window::connect(&profile).await.unwrap();
+        let card = done(&mut link, page()).await.card.unwrap();
+        let frame = link.current().clone();
+        let scope = frame.canvas.scope;
+        let watch = Watch {
+            at: PagePlace {
+                url: frame.canvas.addresses[&card].clone(),
+                selector: "#price".into(),
+                quote: "Price".into(),
+            },
+            condition: Condition::Below(50),
+        };
+        let start = Start {
+            card,
+            changed: frame.canvas.card(card).unwrap().changed,
+            target: Target::Place(watch),
+            minutes: None,
+        };
+        let ask = Ask::Watch(WatchAsk::Start(start.clone()));
+        assert!(!crate::door::window(frame.window + 1, &frame, &ask, None));
+        if private {
+            assert!(matches!(
+                link.ask(ask).settled.await.unwrap(),
+                Outcome::Refused(_)
+            ));
+            assert!(link.watches().await.is_err());
+            assert!(profile
+                .product()
+                .propose(scope, zephium_product::Proposal::Watch(start))
+                .await
+                .is_err());
+        } else {
+            let client = "external";
+            let grant = Some(Grant {
+                client,
+                space: scope.space,
+                change: true,
+                pages: true,
+                workflows: &[],
+            });
+            for caller in [
+                Caller::Outside { client, grant },
+                Caller::Agent(runs::Key {
+                    profile: scope.profile,
+                    space: scope.space,
+                    workspace: scope.workspace.unwrap(),
+                    run: ResourceId::generate(),
+                }),
+                Caller::Workflow(ResourceId::generate()),
+            ] {
+                assert!(matches!(
+                    Profile::admit(
+                        caller,
+                        &Access::Window {
+                            issued: frame.window,
+                            in_scope: true
+                        }
+                    ),
+                    Decision::Refused(_)
+                ));
+            }
+            done(&mut link, ask.clone()).await;
+            done(&mut link, ask).await;
+            let rows = link.watches().await.unwrap();
+            assert!(rows.iter().all(|(w, _)| !w.signed_in));
+            let key = rows[0].0.key;
+            done(&mut link, Ask::Watch(WatchAsk::UseSignIn(key, true))).await;
+            let rows = link.watches().await.unwrap();
+            assert_eq!(rows.len(), 2);
+            for (row, _) in rows {
+                assert_eq!(row.signed_in, row.key.task == key.task);
+            }
+        }
+        drop(link);
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
+    }
+}

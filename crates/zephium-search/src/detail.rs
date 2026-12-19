@@ -96,7 +96,7 @@ pub fn detail(doc: &Doc) -> Detail {
         lead: glance.title.as_deref().and_then(|t| lead(doc, t)),
         facts: table(doc),
         parts: parts(doc),
-        named: named(doc),
+        named: named(doc, true),
         openings: openings(doc),
         ..Default::default()
     };
@@ -124,7 +124,7 @@ pub fn detail(doc: &Doc) -> Detail {
     out
 }
 
-fn asks_for_a_person(text: &str) -> bool {
+pub(crate) fn asks_for_a_person(text: &str) -> bool {
     let text = text.to_lowercase();
     [
         "you’re human",
@@ -157,7 +157,7 @@ fn openings(doc: &Doc) -> Option<Url> {
 
 /// The things a page lists with their prices: what a guide recommends, or what
 /// a shop has.
-fn named(doc: &Doc) -> Vec<Named> {
+pub(crate) fn named(doc: &Doc, dedup: bool) -> Vec<Named> {
     let nodes = doc.nodes();
     let mut out: Vec<Named> = Vec::new();
     for (at, node) in nodes.iter().enumerate() {
@@ -168,7 +168,7 @@ fn named(doc: &Doc) -> Vec<Named> {
         let Some((note, name, price)) = crate::story::named(&node.text, doc.page()) else {
             continue;
         };
-        if out.iter().any(|n| n.name == name) {
+        if dedup && out.iter().any(|n| n.name == name) {
             continue;
         }
         let inside = || {

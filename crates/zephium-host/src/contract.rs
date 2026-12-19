@@ -131,6 +131,7 @@ impl CanvasView {
 
 #[derive(Clone)]
 pub enum Ask {
+    Watch(crate::watching::WatchAsk),
     Set(SettingChange),
     Site(crate::sites::SiteAsk),
     Extension(crate::extensions::ExtensionAsk),
@@ -276,6 +277,22 @@ impl Writer {
 }
 
 impl Window {
+    pub fn watches(
+        &self,
+    ) -> impl Future<Output = Result<Vec<(crate::watching::Watching, crate::watching::Waiting)>>>
+           + Send
+           + 'static {
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, true);
+        let scope = self.issued.canvas.scope;
+        let service = self.service.clone();
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            crate::watching::list(&service, scope).await
+        }
+    }
+
     pub fn feeds(&self) -> &Feeds {
         &self.feeds
     }

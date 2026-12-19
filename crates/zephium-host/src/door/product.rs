@@ -15,14 +15,43 @@ use zephium_workflows as flow;
 pub(crate) struct Product {
     id: ProfileId,
     writer: ProductService,
+    pub(crate) watching: crate::watching::Status,
 }
 
 impl Product {
-    pub(crate) async fn open(path: PathBuf, profile: PersistedProfile) -> Result<Self, Error> {
+    pub(crate) async fn open(
+        path: PathBuf,
+        profile: PersistedProfile,
+        persistent: bool,
+    ) -> Result<Self, Error> {
         Ok(Self {
             id: profile.id,
-            writer: ProductService::open(path, profile, None).await?,
+            writer: ProductService::open_profile(path, profile, None, persistent).await?,
+            watching: Default::default(),
         })
+    }
+    pub(crate) async fn watches(&self, scope: Scope) -> Result<Vec<watching::Watching>, Error> {
+        self.check(scope.profile)?;
+        self.writer.watches(scope).await
+    }
+    pub(crate) async fn next_watch(&self) -> Result<Option<watching::Watching>, Error> {
+        self.writer.next_watch().await
+    }
+    pub(crate) async fn change_watch(
+        &self,
+        scope: Scope,
+        ask: watching::WatchAsk,
+    ) -> Result<Operation, Error> {
+        self.check(scope.profile)?;
+        self.writer.change_watch(scope, ask).await
+    }
+    pub(crate) async fn finish_look(
+        &self,
+        row: &watching::Watching,
+        reading: Result<watching::Reading, watching::Problem>,
+    ) -> Result<(), Error> {
+        self.check(row.scope.profile)?;
+        self.writer.finish_look(row.key, row.next_ms, reading).await
     }
     pub(crate) async fn close(self) -> Result<(), Error> {
         self.writer.close().await

@@ -1,8 +1,17 @@
 use super::*;
 
-pub(super) async fn monitor(tx: async_channel::Sender<Event>) {
+pub(super) async fn monitor(tx: async_channel::Sender<Event>, resume: Arc<tokio::sync::Notify>) {
+    let mut last = std::time::SystemTime::now();
     let mut previous = MemoryPressure::Normal;
     loop {
+        let now = std::time::SystemTime::now();
+        if !now
+            .duration_since(last)
+            .is_ok_and(|gap| gap <= Duration::from_secs(8))
+        {
+            resume.notify_one();
+        }
+        last = now;
         if let Some(level) = sample()
             && level != previous
         {

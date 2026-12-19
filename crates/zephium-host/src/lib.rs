@@ -24,6 +24,7 @@ pub enum ShutdownOutcome {
 }
 
 pub mod contract;
+pub mod watching;
 pub mod product {
     pub use crate::door::Fixture;
     pub use zephium_core::product::*;

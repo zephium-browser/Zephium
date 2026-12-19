@@ -49,6 +49,12 @@ pub(super) enum Tool {
     Publish {
         block: Block,
     },
+    ProposeWatch {
+        source: Citation,
+        below: Option<i64>,
+        currency: Option<String>,
+        product: Option<String>,
+    },
     Learned {
         what: String,
         source: Citation,
@@ -70,6 +76,7 @@ impl Tool {
             Self::Note { .. } => "note",
             Self::Workflow { .. } => "workflow",
             Self::Publish { .. } => "publish",
+            Self::ProposeWatch { .. } => "propose_watch",
             Self::Learned { .. } => "learned",
             Self::Finish {} => "finish",
         }
@@ -166,6 +173,11 @@ fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
         "publish",
         "Add 1 to 3 answer blocks {id,part}, or replace blocks with the same ids. done:true with the last ones ends the answer.",
         json!({"blocks":{"type":"array","items":object},"done":{"type":"boolean"}}),
+    );
+    add(
+        "propose_watch",
+        "Only on request, propose an hourly public check for the person's approval. Use a search source for new results, or a page source with whole price limit and currency. Product is the exact name in a guide. Use null for unused fields.",
+        json!({"source":integer,"below":{"type":["integer","null"]},"currency":{"type":["string","null"]},"product":{"type":["string","null"]}}),
     );
     add(
         "learned",
