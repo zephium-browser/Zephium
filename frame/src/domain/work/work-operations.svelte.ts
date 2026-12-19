@@ -23,6 +23,7 @@ export class WorkOperations {
   private live = false;
   private generation = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private retryDelay = 1_000;
   private polling: Promise<void> | null = null;
   private submitting = new SvelteSet<string>();
   constructor(
@@ -32,6 +33,7 @@ export class WorkOperations {
 
   start() {
     this.live = true;
+    this.retryDelay = 1_000;
     ++this.generation;
     void this.poll();
   }
@@ -141,15 +143,17 @@ export class WorkOperations {
     const generation = this.generation;
     const pending = this.readJobs().finally(() => {
       this.polling = null;
-      if (
-        this.live &&
-        (generation !== this.generation ||
-          [...this.jobs.values()].some((job) => job.state.kind === "pending"))
-      ) {
-        this.timer = setTimeout(() => {
-          void this.poll();
-        }, 1_000);
-      }
+      if (!this.live) return;
+      const jobs = [...this.jobs.values()];
+      const hasPending =
+        generation !== this.generation || jobs.some((job) => job.state.kind === "pending");
+      const unknown = jobs.some((job) => job.state.kind === "unknown");
+      if (hasPending || !unknown) this.retryDelay = 1_000;
+      if (!hasPending && !unknown) return;
+      // A missed read is not a terminal result. Retry status only, and slow
+      // down when native may no longer have a record of the operation.
+      this.timer = setTimeout(() => void this.poll(), this.retryDelay);
+      if (!hasPending) this.retryDelay = Math.min(this.retryDelay * 2, 30_000);
     });
     this.polling = pending;
     return pending;
@@ -165,6 +169,7 @@ export class WorkOperations {
         job.id,
       );
       if (!this.live || generation !== this.generation) return;
+      if (state.kind === "unknown" && job.state.kind === "unknown") continue;
       await this.accept(job, state);
     }
   }
