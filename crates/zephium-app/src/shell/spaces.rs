@@ -202,6 +202,13 @@ impl Shell {
                 self.switch_space(id)
             }
             SpaceCommand::Step(step) => {
+                let current = match self.browser_after_return.as_deref() {
+                    Some(Command::Space(command)) => match &**command {
+                        SpaceCommand::Switch(queued) => *queued,
+                        _ => current,
+                    },
+                    _ => current,
+                };
                 let order = self.spaces.of(profile);
                 let at = order.iter().position(|space| *space == current);
                 let next = at
