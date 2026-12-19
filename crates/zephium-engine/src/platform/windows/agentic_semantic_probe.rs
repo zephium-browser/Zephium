@@ -7,6 +7,9 @@
 
 //! Release-excluded physical qualification of the production WebView2 semantic adapter.
 
+#[cfg(test)]
+#[path = "anonymous_referrer_control.rs"]
+mod anonymous_referrer_control;
 #[cfg(debug_assertions)]
 #[path = "cookie_persistence_control.rs"]
 mod cookie_persistence_control;
