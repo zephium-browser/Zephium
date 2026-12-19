@@ -271,7 +271,8 @@ impl OpenAiPublicSearch {
     }
 
     /// `None`: no response arrived. `Some((status, None))`: a response the
-    /// transport refused (status, headers or size). Otherwise the full body.
+    /// transport refused (status, headers, size or body). Otherwise the full
+    /// body.
     async fn post(&self, body: Vec<u8>) -> Option<(u16, Option<Vec<u8>>)> {
         let credential =
             sensitive_header(AgentProviderKind::OpenAiResponses, &self.credential.secret).ok()?;
@@ -299,7 +300,13 @@ impl OpenAiPublicSearch {
         }
         let mut stream = response.bytes_stream();
         let mut bytes = Vec::new();
-        while let Ok(Some(chunk)) = stream.try_next().await {
+        loop {
+            let chunk = match stream.try_next().await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                // A body cut short is not the response the server declared.
+                Err(_) => return Some((status, None)),
+            };
             if chunk.len() > MAX_BODY as usize - bytes.len()
                 || bytes.try_reserve(chunk.len()).is_err()
             {
