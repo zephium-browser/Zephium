@@ -12,7 +12,12 @@ use zephium_core::{
 use zephium_engine::WebviewEngine;
 use zephium_store::SqliteStore;
 
+#[derive(Clone)]
 pub enum SiteAsk {
+    List,
+    Revoke(SitePermission),
+    Blocking(bool),
+    Resume(BlockerSite),
     Inspect(PageOrigin),
     Permission {
         origin: PageOrigin,
@@ -31,6 +36,10 @@ pub enum SiteAsk {
 }
 #[derive(Default)]
 pub struct SiteState {
+    /// Saved target. Policy installation is asynchronous.
+    pub enabled: bool,
+    pub exceptions: Arc<[BlockerSite]>,
+    pub grants: Arc<[SitePermission]>,
     pub origin: Option<PageOrigin>,
     pub permissions: Vec<SitePermission>,
     pub blocking: Option<bool>,
@@ -52,7 +61,14 @@ fn wait<T: Send + 'static>(send: impl FnOnce(Box<dyn FnOnce(T) + Send>) -> bool)
     rx.recv_timeout(std::time::Duration::from_secs(8))
         .map_err(|_| "The change couldn’t be confirmed. Refresh the site controls.")
 }
+pub(crate) fn config(store: &SqliteStore, id: ProfileId) -> Result<ProfileBlockerConfig> {
+    match wait(|done| store.load_profile_blocker_config(id, done))? {
+        BlockerConfigLoadOutcome::Loaded(value) => Ok(value),
+        _ => Err("Couldn’t read blocking preferences."),
+    }
+}
 struct Service {
+    policy: watch::Sender<ProfileBlockerConfig>,
     store: Arc<SqliteStore>,
     partition: Partition,
     permissions: watch::Sender<Catalog>,
@@ -60,32 +76,93 @@ struct Service {
     engine: Arc<OnceLock<Weak<WebviewEngine>>>,
 }
 pub(crate) fn new(
+    policy: watch::Sender<ProfileBlockerConfig>,
+    sites: &BlockerSitePreferences,
     store: Arc<SqliteStore>,
     partition: Partition,
     permissions: watch::Sender<Catalog>,
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
     engine: Arc<OnceLock<Weak<WebviewEngine>>>,
 ) -> Sites {
+    let initial = SiteState {
+        enabled: policy.borrow().config.enabled,
+        exceptions: sites.paused_sites().cloned().collect(),
+        ..Default::default()
+    };
     let service = Service {
+        policy,
         store,
         partition,
         permissions,
         blocker,
         engine,
     };
-    Owner::new(SiteState::default(), move |ask, old| {
-        service.apply(ask, old)
-    })
+    Owner::new(initial, move |ask, old| service.apply(ask, old))
 }
 impl Service {
-    fn apply(&self, ask: SiteAsk, old: &SiteState) -> Result<SiteState> {
-        let id = self.partition.profile();
-        let engine = self
-            .engine
+    fn engine(&self) -> Result<Arc<WebviewEngine>> {
+        self.engine
             .get()
             .and_then(Weak::upgrade)
-            .ok_or("Open a page first.")?;
+            .ok_or("Open a page first.")
+    }
+    fn apply(&self, ask: SiteAsk, old: &SiteState) -> Result<SiteState> {
+        let id = self.partition.profile();
+        if matches!(self.partition, Partition::Ephemeral(_)) {
+            return Err("Private pages don’t keep site settings.");
+        }
         let origin = match &ask {
+            SiteAsk::List | SiteAsk::Revoke(_) | SiteAsk::Blocking(_) | SiteAsk::Resume(_) => {
+                let mut grants = match ask {
+                    SiteAsk::List | SiteAsk::Revoke(_) => self.list(id)?.into(),
+                    _ => old.grants.clone(),
+                };
+                match ask {
+                    SiteAsk::Blocking(enabled) => {
+                        let current = *self.policy.borrow();
+                        if enabled != current.config.enabled {
+                            let BlockerConfigUpdateOutcome::Updated(next) = wait(|done| {
+                                self.store.update_profile_blocker_config(
+                                    id,
+                                    current.revision,
+                                    BlockerConfig { enabled },
+                                    done,
+                                )
+                            })?
+                            else {
+                                return Err("Couldn’t save blocking preferences.");
+                            };
+                            self.policy.send_replace(next);
+                        }
+                    }
+                    SiteAsk::Resume(site) => {
+                        if !old.exceptions.contains(&site) {
+                            return Err(STALE);
+                        }
+                        self.block(self.engine()?.as_ref(), id, site, true)?;
+                    }
+                    SiteAsk::Revoke(row) => {
+                        if !old.grants.contains(&row) || !grants.contains(&row) {
+                            return Err(STALE);
+                        }
+                        if let Some(scheme) = row.scheme {
+                            if !self.store.set_app_link_site(id, row.origin, scheme, false) {
+                                return Err(WRITE);
+                            }
+                        } else {
+                            self.permission(id, &row.origin, row.kind, None)?;
+                        }
+                        grants = self.list(id)?.into();
+                    }
+                    _ => {}
+                }
+                return Ok(SiteState {
+                    enabled: self.policy.borrow().config.enabled,
+                    exceptions: self.sites(id)?.paused_sites().cloned().collect(),
+                    grants,
+                    ..Default::default()
+                });
+            }
             SiteAsk::Inspect(o)
             | SiteAsk::ClearData(o)
             | SiteAsk::Permission { origin: o, .. }
@@ -95,15 +172,16 @@ impl Service {
         if !matches!(ask, SiteAsk::Inspect(_)) && old.origin.as_ref() != Some(&origin) {
             return Err(STALE);
         }
-        if matches!(self.partition, Partition::Ephemeral(_)) {
-            return Err("Private pages don’t keep site settings.");
-        }
+        let engine = self.engine()?;
         let site = BlockerSite::from_url(origin.as_str()).ok_or("Choose a web page.")?;
         let mut partial = false;
         match ask {
+            SiteAsk::List | SiteAsk::Revoke(_) | SiteAsk::Blocking(_) | SiteAsk::Resume(_) => {
+                unreachable!()
+            }
             SiteAsk::Inspect(_) => {}
             SiteAsk::Permission { kind, decision, .. } => {
-                self.permission(&engine, id, &origin, kind, decision)?
+                self.permission(id, &origin, kind, decision)?
             }
             SiteAsk::ForgetAppLink { scheme, .. } => {
                 if !old
@@ -152,9 +230,19 @@ impl Service {
             }
             SiteAsk::Block { enabled, .. } => self.block(&engine, id, site.clone(), enabled)?,
         }
-        let permissions = self.list(&engine, id, &origin)?;
-        let blocking = Some(!self.sites(id)?.paused(&site));
+        let grants = self.list(id)?;
+        let permissions = grants
+            .iter()
+            .filter(|p| p.origin == origin)
+            .cloned()
+            .collect();
+        let sites = self.sites(id)?;
+        let enabled = self.policy.borrow().config.enabled;
+        let blocking = Some(enabled && !sites.paused(&site));
         Ok(SiteState {
+            enabled,
+            exceptions: sites.paused_sites().cloned().collect(),
+            grants: grants.into(),
             origin: Some(origin),
             permissions,
             blocking,
@@ -211,15 +299,11 @@ impl Service {
         }
         Ok(())
     }
-    fn list(
-        &self,
-        engine: &WebviewEngine,
-        id: ProfileId,
-        origin: &PageOrigin,
-    ) -> Result<Vec<SitePermission>> {
+    fn list(&self, id: ProfileId) -> Result<Vec<SitePermission>> {
         use RememberedPagePermission::*;
         use SitePermissionKind::*;
         let mut rows = if cfg!(windows) {
+            let engine = self.engine()?;
             wait(|done| {
                 engine.site_permission_snapshot(id, done);
                 true
@@ -228,35 +312,29 @@ impl Service {
         } else {
             Vec::new()
         };
-        rows.retain(|p| &p.origin == origin);
-        let mut add = |kind, decision, scheme| {
+        let mut add = |origin: PageOrigin, kind, decision, scheme| {
             rows.push(SitePermission {
-                origin: origin.clone(),
+                origin,
                 kind,
                 decision,
                 scheme,
             })
         };
         if !cfg!(windows) {
-            let catalog = self.catalog(id)?;
-            for g in catalog.grants().iter().filter(|g| &g.origin == origin) {
+            for g in self.catalog(id)?.grants() {
                 if let Some(kind) = SitePermissionKind::from_page(g.kind) {
-                    add(kind, g.decision, None)
+                    add(g.origin.clone(), kind, g.decision, None)
                 }
             }
         }
-        if self.store.popup_sites(id).ok_or(READ)?.contains(origin) {
-            add(Popups, Allow, None)
+        for o in self.store.popup_sites(id).ok_or(READ)? {
+            add(o, Popups, Allow, None)
         }
         for (o, allow) in self.store.download_sites(id).ok_or(READ)? {
-            if &o == origin {
-                add(Downloads, if allow { Allow } else { Deny }, None)
-            }
+            add(o, Downloads, if allow { Allow } else { Deny }, None)
         }
         for (o, scheme) in self.store.app_link_sites(id).ok_or(READ)? {
-            if &o == origin {
-                add(AppLinks, Allow, Some(scheme))
-            }
+            add(o, AppLinks, Allow, Some(scheme))
         }
         Ok(rows)
     }
@@ -275,7 +353,6 @@ impl Service {
     }
     fn permission(
         &self,
-        engine: &WebviewEngine,
         id: ProfileId,
         origin: &PageOrigin,
         kind: SitePermissionKind,
@@ -285,6 +362,7 @@ impl Service {
         let allow = decision.map(|d| d == RememberedPagePermission::Allow);
         match kind {
             Popups => {
+                let engine = self.engine()?;
                 if allow == Some(false) {
                     return Err("Remove the exception to block pop-ups.");
                 }
@@ -297,6 +375,7 @@ impl Service {
                 engine.set_popup_sites(id, self.store.popup_sites(id).ok_or(READ)?);
             }
             Downloads => {
+                let engine = self.engine()?;
                 if !self.store.set_download_site(id, origin.clone(), allow) {
                     return Err(WRITE);
                 }
@@ -304,6 +383,7 @@ impl Service {
             }
             AppLinks => return Err(UNSUPPORTED),
             _ if cfg!(windows) => {
+                let engine = self.engine()?;
                 if !wait(|done| {
                     engine.set_site_permission(id, origin.clone(), kind, decision, done);
                     true
@@ -386,4 +466,69 @@ fn revoke_never_crosses_an_origin_boundary() {
         .catalog()
         .grants()
         .is_empty());
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+async fn revocation_through_the_window_removes_only_the_selected_grant() {
+    use crate::{
+        cards::{load_permissions, Profile},
+        contract::{Ask, Outcome, Window},
+        ProfileDirectory,
+    };
+    let (_, temp) = ProfileDirectory::throwaway().unwrap();
+    let dir = ProfileDirectory::open(temp.path().into()).unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let id = profile.id();
+    let store = profile.fixture_store();
+    for url in ["https://example.org", "https://example.org:8443"] {
+        let c = load_permissions(&store, id).unwrap();
+        let change = patch(
+            &c,
+            &PageOrigin::parse_exact(url).unwrap(),
+            SitePermissionKind::Camera,
+            Some(RememberedPagePermission::Allow),
+        )
+        .unwrap();
+        assert!(matches!(
+            wait(|done| store.mutate_page_permission_catalog(id, c.revision(), change, done)),
+            Ok(PagePermissionCatalogMutationOutcome::Applied(_))
+        ));
+    }
+    drop(store);
+    assert!(profile.close().await);
+    let dir = ProfileDirectory::open(temp.path().into()).unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let store = profile.fixture_store();
+    let (mut link, writer) = Window::connect(&profile).await.unwrap();
+    assert!(matches!(
+        link.ask(Ask::Site(SiteAsk::List)).settled.await.unwrap(),
+        Outcome::Done(_)
+    ));
+    let frame = link.advance();
+    let grant = frame
+        .sites
+        .value
+        .grants
+        .iter()
+        .find(|g| g.origin.as_str() == "https://example.org")
+        .unwrap()
+        .clone();
+    let revoke = || Ask::Site(SiteAsk::Revoke(grant.clone()));
+    assert!(matches!(
+        link.ask(revoke()).settled.await.unwrap(),
+        Outcome::Done(_)
+    ));
+    assert_eq!(link.advance().sites.value.grants.len(), 1);
+    assert!(matches!(
+        link.ask(revoke()).settled.await.unwrap(),
+        Outcome::Refused(crate::contract::Refusal::Stale)
+    ));
+    let saved = load_permissions(&store, id).unwrap();
+    assert_eq!(saved.grants().len(), 1);
+    assert_eq!(
+        saved.grants()[0].origin.as_str(),
+        "https://example.org:8443"
+    );
+    assert!(writer.finish().await && profile.close().await);
 }

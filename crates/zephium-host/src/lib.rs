@@ -40,5 +40,6 @@ pub mod page_tools;
 pub mod profiles;
 pub mod settings;
 pub mod sites;
+pub mod updates;
 pub use webext::management as extensions;
 pub mod migration;

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use zephium_core::{
     product::{CardId, Intent, Origin},
     search::SearchEngine,
@@ -140,91 +139,84 @@ fn tracking_and_syndication_join_but_different_stories_and_session_rights_surviv
     assert!(Subject::restore("lamp", &results).unwrap().folded());
 }
 
+fn items(part: &str, items: &[(&str, &str)]) -> String {
+    let items: Vec<_> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (title, url))| {
+            serde_json::json!({"id": format!("{part}{i}"), "kind": part, "title": title, "url": url,
+                "site": {"name": "Site"}, "text": format!("{title} is worth a look."), "facts": [], "keep": "session",
+                "picture": (part == "image").then(|| serde_json::json!({"url": format!("{url}/{i}.png"), "width": 800, "height": 500}))})
+        })
+        .collect();
+    let body = serde_json::json!({"part": part, "items": items});
+    format!("event: items\ndata: {body}\n\n")
+}
+
 #[test]
-fn no_arrival_moves_a_box_even_when_the_entity_or_an_earlier_paper_arrives_last() {
-    for mode in [
-        Mode::Everything,
-        Mode::Shopping,
-        Mode::Research,
-        Mode::Finance,
-        Mode::Companies,
-        Mode::People,
-    ] {
-        let mut positions = BTreeMap::new();
-        let mut data = String::from(START);
-        for bytes in [
-            include_bytes!("../examples/recordings/everything.sse").as_slice(),
-            SHOP,
-            include_bytes!("../examples/recordings/finance.sse"),
-            include_bytes!("../examples/recordings/research.sse"),
-            include_bytes!("../examples/recordings/companies.sse"),
-        ] {
-            for event in std::str::from_utf8(bytes).unwrap().split("\n\n") {
-                if !event.starts_with("event: items") {
-                    continue;
-                }
-                let (_, payload) = event.split_once("data: ").unwrap();
-                let block: serde_json::Value = serde_json::from_str(payload).unwrap();
-                for item in block["items"].as_array().unwrap() {
-                    let id = item["id"].as_str().unwrap();
-                    if !data.contains(&format!("\"{id}\"")) {
-                        let one = serde_json::json!({"part":item["kind"],"items":[item]});
-                        data += &format!("event: items\ndata: {one}\n\n");
-                    }
-                }
+fn a_story_is_about_what_was_searched_and_keeps_what_was_shown() {
+    let start = "event: start\ndata: {\"search\":\"s\",\"expect\":[\"web\",\"image\"]}\n\n";
+    // The pages took the word for another one; the pictures did not.
+    let body = [
+        start.to_owned(),
+        items(
+            "image",
+            &[
+                ("lumen kit", "https://kit.example.org/apps"),
+                ("lumen: the registry", "https://crates.example.org/lumen"),
+            ],
+        ),
+        items(
+            "web",
+            &[
+                ("What is a lamp?", "https://lamps.example.org/"),
+                ("Lamps", "https://shop.example.org/lamps"),
+            ],
+        ),
+        DONE.to_owned(),
+    ]
+    .concat();
+    let mut stories: Vec<Story> = Vec::new();
+    let subject = replay(
+        Request::new("lumen", Mode::Everything),
+        [body.as_bytes()],
+        |s| {
+            let mut story = Story::new(s, &Details::default());
+            if let Some(before) = stories.last() {
+                story.follow(before);
+            }
+            stories.push(story);
+        },
+    )
+    .unwrap();
+    let last = stories.last().unwrap();
+    assert_eq!(
+        last.about.url.as_ref().unwrap().host_str(),
+        Some("crates.example.org")
+    );
+    assert_eq!(last.branch(Topic::Other).unwrap().entries.len(), 2);
+    // Pictures came first, but stand under what there is to read.
+    let reading = |t: &Topic| !matches!(t, Topic::Pictures | Topic::Other);
+    let order = |s: &Story| s.branches.iter().map(|b| b.topic).collect::<Vec<_>>();
+    let pictures = order(last).iter().position(|t| *t == Topic::Pictures);
+    let read = order(last).iter().rposition(reading);
+    assert!(pictures.unwrap() > read.unwrap());
+    for pair in stories.windows(2) {
+        let of = |s| order(s).into_iter().filter(reading).collect::<Vec<_>>();
+        assert!(of(&pair[1]).starts_with(&of(&pair[0])));
+        for was in &pair[0].branches {
+            let now = pair[1].branch(was.topic).unwrap();
+            for (was, now) in was.entries.iter().zip(&now.entries) {
+                assert_eq!(was.id, now.id);
             }
         }
-        let entity = include_str!("../examples/recordings/companies.sse")
-            .split("event: entity")
-            .nth(1)
-            .unwrap();
-        let (entity, _) = entity.split_once("event: done").unwrap();
-        let at = if mode == Mode::Finance || mode == Mode::Companies {
-            START.len()
-        } else {
-            data.len()
-        };
-        data.insert_str(at, &format!("event: entity{entity}"));
-        data += DONE;
-        let mut result = replay(
-            Request::new("Lume", mode),
-            data.as_bytes().chunks(43),
-            |s| {
-                let map = layout(s).unwrap();
-                let mut now = BTreeMap::new();
-                for c in map.layout.groups().iter().flat_map(|g| &g.cards) {
-                    assert!(c.rect.valid());
-                    assert!(
-                        now.values().all(|other| !c.rect.overlaps(*other)),
-                        "{mode:?} {:?}",
-                        c.rect
-                    );
-                    now.insert(c.id, c.rect);
-                }
-                for (id, rect) in &positions {
-                    assert_eq!(now.get(id), Some(rect));
-                }
-                positions = now;
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            result.recognition(result.find("web0").unwrap()).unwrap().0,
-            Role::Official
-        );
-        result.fold(true);
-        assert_eq!(layout(&result).unwrap().layout.groups().len(), 1);
-        result.fold(false);
-        for c in layout(&result)
-            .unwrap()
-            .layout
-            .groups()
-            .iter()
-            .flat_map(|g| &g.cards)
-        {
-            assert_eq!(positions[&c.id], c.rect);
-        }
     }
+    // A page that turns out to be about nothing is simply not there.
+    let mut details = Details::default();
+    for url in &last.wants {
+        details.insert(url.clone(), None);
+    }
+    assert!(!Story::new(&subject, &details).about.waiting);
 }
 
 struct RecordedPage;

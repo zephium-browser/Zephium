@@ -7,8 +7,16 @@ use tokio::sync::{broadcast, oneshot, watch};
 use zephium_core::{product::*, resources::ResourceContent};
 use zephium_product::CanvasEdit;
 
+use crate::owner;
+mod services;
+pub use crate::settings::SettingChange;
+#[derive(Default)]
+pub struct Prompts {
+    pub revision: u64,
+    pub entries: Vec<crate::cards::Prompt>,
+}
 mod pages;
-pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView};
+pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
 pub use runs::{RunAsk, RunsView};
 mod saves;
 mod worker;
@@ -22,7 +30,16 @@ mod tests;
 
 type Result<T> = std::result::Result<T, Error>;
 pub type Feed<T> = watch::Receiver<Arc<T>>;
+#[derive(Clone)]
 pub struct Feeds {
+    pub settings: Feed<owner::State<crate::settings::Settings>>,
+    pub sites: Feed<owner::State<crate::sites::SiteState>>,
+    pub extensions: Feed<owner::State<crate::extensions::Extensions>>,
+    pub downloads: Feed<owner::State<crate::downloads::Downloads>>,
+    pub credentials: Feed<crate::credentials::Credentials>,
+    pub updates: Feed<crate::updates::Status>,
+    pub prompts: Feed<Prompts>,
+
     pub runs: Feed<RunsView>,
     pub pages: Feed<PagesView>,
     pub places: Feed<Places>,
@@ -111,6 +128,11 @@ impl CanvasView {
 
 #[derive(Clone)]
 pub enum Ask {
+    Set(SettingChange),
+    Site(crate::sites::SiteAsk),
+    Extension(crate::extensions::ExtensionAsk),
+    Download(crate::downloads::DownloadAsk),
+    CheckUpdates,
     Run(RunAsk),
     Edit(Intent),
     Note {
@@ -209,9 +231,17 @@ pub struct PendingView {
     pub warning: Option<&'static str>,
 }
 
-/// The four latest values, taken together at a frame boundary.
+/// The latest values, taken together at a frame boundary.
 #[derive(Clone)]
 pub struct Frame {
+    pub settings: Arc<owner::State<crate::settings::Settings>>,
+    pub sites: Arc<owner::State<crate::sites::SiteState>>,
+    pub extensions: Arc<owner::State<crate::extensions::Extensions>>,
+    pub downloads: Arc<owner::State<crate::downloads::Downloads>>,
+    pub credentials: Arc<crate::credentials::Credentials>,
+    pub updates: Arc<crate::updates::Status>,
+    pub prompts: Arc<Prompts>,
+
     pub(crate) window: zephium_core::ids::WindowId,
     pub runs: Arc<RunsView>,
     pub pages: Arc<PagesView>,
@@ -222,6 +252,7 @@ pub struct Frame {
     pub pending: Arc<PendingView>,
 }
 pub struct Window {
+    credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     runs: Arc<runs::Book>,
     service: Product,
     media: Arc<crate::cards::MediaStore>,

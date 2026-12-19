@@ -33,6 +33,9 @@ impl Shell {
                 {
                     removed.push(canvas_id(c.id));
                     self.reads.remove(&c.id);
+                    self.captures.remove(&c.id);
+                    self.decoding.remove(&c.id);
+                    board.reveals.remove(&c.id);
                     self.notes.remove(&c.id);
                     board.notes.remove(&c.id);
                     board.crashed.remove(&c.id);
@@ -149,6 +152,28 @@ impl Shell {
         let previous: std::collections::HashSet<_> = previous.into_iter().collect();
         self.reads
             .retain(|id, _| self.visible.contains(id) || self.focus_note == Some(*id));
+        // An editor owns its subscriptions. Keep drafts until the writer confirms them.
+        let mut board = self.board.borrow_mut();
+        self.notes.retain(|id, _| {
+            if self.visible.contains(id)
+                || self.focus_note == Some(*id)
+                || self.place.card() == Some(*id)
+                || self
+                    .store
+                    .state
+                    .canvas
+                    .card(*id)
+                    .is_some_and(|c| self.store.unsaved(c))
+            {
+                return true;
+            }
+            board.notes.remove(id);
+            if let Some(face) = board.faces.get_mut(id) {
+                face.body = None;
+            }
+            false
+        });
+        drop(board);
         for id in self.visible.clone() {
             if !previous.contains(&id) {
                 self.read_card(id, window, cx)

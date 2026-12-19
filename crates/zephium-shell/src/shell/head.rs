@@ -14,7 +14,7 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
 use super::flow::FlowIntent;
-use super::side::{self, keys};
+use super::side;
 use super::{Chrome, Command, Place, Shell};
 use crate::model::CardKind;
 
@@ -73,7 +73,7 @@ impl Shell {
                         "Show sidebar",
                         Command::Sidebar,
                     )
-                    .help_keys(keys("\\")),
+                    .help_keys(self.shortcut("sidebar.toggleCompact")),
                 )
         });
         let line = |shown: f32| {
@@ -149,15 +149,18 @@ impl Shell {
             .when(page, |el| {
                 el.child(
                     tool("back", Sign::Back, "Back", Command::Back)
-                        .help_keys(keys("["))
+                        .help_keys(self.shortcut("nav.back"))
                         .disabled(!info.back),
                 )
                 .child(
                     tool("forward", Sign::Forward, "Forward", Command::Forward)
-                        .help_keys(keys("]"))
+                        .help_keys(self.shortcut("nav.forward"))
                         .disabled(!info.forward),
                 )
-                .child(tool("reload", Sign::Reload, "Reload", Command::Reload).help_keys(keys("R")))
+                .child(
+                    tool("reload", Sign::Reload, "Reload", Command::Reload)
+                        .help_keys(self.shortcut("nav.reload")),
+                )
             })
             .child(div().flex_1())
             .when(page && !pointing, |el| {
@@ -201,14 +204,17 @@ impl Shell {
                 })
             };
         let menu = Menu::new("zoom-menu", size::menu_wide()).group(vec![
-            item("nearer", "Nearer", |this, cx| this.zoom_by(1.25, cx)).keys(keys("+")),
-            item("farther", "Farther", |this, cx| this.zoom_by(0.8, cx)).keys(keys("−")),
+            item("nearer", "Nearer", |this, cx| this.zoom_by(1.25, cx))
+                .keys(self.shortcut("zoom.in")),
+            item("farther", "Farther", |this, cx| this.zoom_by(0.8, cx))
+                .keys(self.shortcut("zoom.out")),
             item("natural", "100%", |this, cx| {
                 this.canvas.update(cx, |canvas, cx| {
                     canvas.glide(Camera::new(canvas.camera().center, 1.), cx)
                 })
             }),
-            item("whole", "Everything", |this, cx| this.show_all(cx)).keys(keys("0")),
+            item("whole", "Everything", |this, cx| this.show_all(cx))
+                .keys(self.shortcut("zoom.reset")),
         ]);
         let button = Opens::new(
             "zoom-opens",

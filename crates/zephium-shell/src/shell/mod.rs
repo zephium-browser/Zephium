@@ -50,6 +50,8 @@ use crate::model::{
 };
 use crate::motion::Spring;
 use crate::pages::{Child, PageEvent, Surfaces};
+use zephium_core::preferences::{Preference, PreferenceValue};
+use zephium_host::settings::SettingChange;
 
 use board::{Board, Face, Kind, Painter};
 pub use field::civil;
@@ -112,25 +114,9 @@ pub fn bind_keys(cx: &mut gpui::App) {
     use actions::*;
     let at = Some("Shell");
     cx.bind_keys([
-        KeyBinding::new(key!("l"), FocusField, at),
-        KeyBinding::new(key!("t"), NewPage, at),
-        KeyBinding::new(key!("w"), CloseCard, at),
-        KeyBinding::new(key!("\\"), ToggleSidebar, at),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("shift-cmd-j", Downloads, at),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-j", Downloads, at),
-        KeyBinding::new("ctrl-tab", NextRecent, at),
-        KeyBinding::new("ctrl-shift-tab", PreviousRecent, at),
-        KeyBinding::new(key!("r"), Reload, at),
-        KeyBinding::new(key!("["), GoBack, at),
-        KeyBinding::new(key!("]"), GoForward, at),
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
-        KeyBinding::new(key!("0"), ShowAll, at),
-        KeyBinding::new(key!("="), ZoomIn, at),
-        KeyBinding::new(key!("-"), ZoomOut, at),
     ]);
     cx.bind_keys([
         KeyBinding::new(key!("g"), GroupSelected, Some("Canvas")),
@@ -139,12 +125,62 @@ pub fn bind_keys(cx: &mut gpui::App) {
     ]);
 }
 
+/// Replace only our profile bindings. Keep the editor and system bindings.
+fn bind_profile(keys: &[zephium_host::keymap::KeymapEntry], cx: &mut gpui::App) {
+    use actions::*;
+    const PROFILE: gpui::KeyBindingMetaIndex = gpui::KeyBindingMetaIndex(u32::MAX);
+    let mut bindings: Vec<_> = cx
+        .key_bindings()
+        .borrow()
+        .bindings()
+        .filter(|b| b.meta() != Some(PROFILE))
+        .cloned()
+        .collect();
+    let Ok(shell) = gpui::KeyBindingContextPredicate::parse("Shell") else {
+        return;
+    };
+    let shell = Rc::new(shell);
+    for entry in keys.iter().rev() {
+        let Some(key) = &entry.accelerator else {
+            continue;
+        };
+        let action: Box<dyn gpui::Action> = match Command::from_id(&entry.id) {
+            Some(Command::Field) => Box::new(FocusField),
+            Some(Command::New) => Box::new(NewPage),
+            Some(Command::Close) => Box::new(CloseCard),
+            Some(Command::Sidebar) => Box::new(ToggleSidebar),
+            Some(Command::Downloads) => Box::new(Downloads),
+            Some(Command::Recent) => Box::new(NextRecent),
+            Some(Command::Previous) => Box::new(PreviousRecent),
+            Some(Command::Reload) => Box::new(Reload),
+            Some(Command::Back) => Box::new(GoBack),
+            Some(Command::Forward) => Box::new(GoForward),
+            Some(Command::Escape) => Box::new(Escape),
+            None => match entry.id.as_str() {
+                "zoom.in" => Box::new(ZoomIn),
+                "zoom.out" => Box::new(ZoomOut),
+                "zoom.reset" => Box::new(ShowAll),
+                _ => continue,
+            },
+        };
+        let key = key
+            .to_ascii_lowercase()
+            .replace("option+", "alt+")
+            .replace('+', "-");
+        if let Ok(binding) = KeyBinding::load(&key, action, Some(shell.clone()), false, None, cx) {
+            bindings.push(binding.with_meta(PROFILE));
+        }
+    }
+    cx.clear_key_bindings();
+    cx.bind_keys(bindings);
+    #[cfg(target_os = "macos")]
+    refresh_menus(cx);
+}
+
 /// The Mac's menu bar. Copy and paste reach web pages through it.
 #[cfg(target_os = "macos")]
 pub fn install_menus(cx: &mut gpui::App) {
     use actions::*;
-    use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
-    use gpui_base::input;
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -156,6 +192,14 @@ pub fn install_menus(cx: &mut gpui::App) {
         KeyBinding::new("cmd-m", Minimize, Some("Shell")),
         KeyBinding::new("ctrl-cmd-f", FullScreen, Some("Shell")),
     ]);
+    refresh_menus(cx);
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_menus(cx: &mut gpui::App) {
+    use actions::*;
+    use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
+    use gpui_base::input;
     cx.set_menus([
         Menu::new("Zephium").items([
             MenuItem::os_submenu("Services", SystemMenuType::Services),
@@ -220,20 +264,7 @@ impl Chrome {
     }
 }
 
-/// What a host asks of the shell, for keys pages keep on Windows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command {
-    Field,
-    New,
-    Close,
-    Sidebar,
-    Downloads,
-    Recent,
-    Reload,
-    Back,
-    Forward,
-    Escape,
-}
+pub use zephium_host::keymap::Command;
 
 /// Where the content is: on the canvas, or inside one card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +295,8 @@ pub struct Shell {
     waiting_edits: RefCell<Vec<binding::Waiting>>,
     models: binding::Models,
     reads: HashMap<CardId, Task<()>>,
+    captures: HashMap<CardId, Task<()>>,
+    decoding: HashMap<CardId, Task<()>>,
     visible: Vec<CardId>,
     focus_note: Option<CardId>,
     updates: Option<Task<()>>,
@@ -303,10 +336,7 @@ pub struct Shell {
     /// How high the open question came out, for the part of a page it covers.
     sheet_height: Rc<std::cell::Cell<f32>>,
     outside: std::collections::VecDeque<(u64, zephium_host::cards::outside::Permission)>,
-    /// Search results pulled out as cards: result to card.
-    pulled: HashMap<u64, CardId>,
     /// Sheets shown for a live page: card, sheet, and the page's own ticket.
-    tickets: Vec<(CardId, u64, crate::pages::Ticket)>,
     question_serial: u64,
     search: Entity<search::SearchLayer>,
     flow: flow::FlowState,
@@ -357,8 +387,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let settings = &store.state.settings.value;
+        zephium_ui::theme::set_reduce_motion(settings.enabled(Preference::Motion), cx);
+        let hidden = matches!(settings.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode == "hidden");
         let look = cx.look();
 
+        bind_profile(&store.state.settings.value.keymap, cx);
         let mut board = Board::new(look);
         board.reduce_motion = look.reduce_motion;
         let board = Rc::new(RefCell::new(board));
@@ -385,7 +419,7 @@ impl Shell {
         zephium_ui::theme::set_caret_live(window.is_window_active(), cx);
         let search = {
             let canvas = canvas.clone();
-            cx.new(|cx| search::SearchLayer::new(canvas, look, cx))
+            cx.new(|cx| search::SearchLayer::new(canvas, cx))
         };
         subs.push(cx.subscribe_in(
             &search,
@@ -395,9 +429,47 @@ impl Shell {
             },
         ));
         subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Reopened, cx| {
+                this.map_reopened(e.0, cx);
+            }),
+        );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Again, cx| {
+                let search = e.0.clone();
+                this.begin_search(search.clone(), cx);
+                cx.emit(SearchAsked {
+                    query: search.query.to_string(),
+                    mode: search.mode,
+                });
+            }),
+        );
+        subs.push(
             cx.subscribe(&search, |this: &mut Self, _, e: &search::Reveal, cx| {
                 let to = camera::reveal(this.canvas.read(cx).camera(), e.0, this.area());
                 this.canvas.update(cx, |c, cx| c.glide(to, cx));
+            }),
+        );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, search, e: &search::Clear, cx| {
+                let was = this.canvas.read(cx).camera();
+                let mut area = this.area();
+                let end = area.view.end().y - e.below - 48.;
+                area.free.size.y = (end - area.free.origin.y).max(120.);
+                // Far apart, they come closer, but stay readable.
+                let fits = e.rect.size.x * was.zoom() <= area.free.size.x
+                    && e.rect.size.y * was.zoom() <= area.free.size.y;
+                let to = if fits {
+                    camera::reveal(was, e.rect, area)
+                } else {
+                    camera::fit(e.rect, area, 0.6, was.zoom())
+                };
+                search.update(cx, |l, _| l.moved_aside(was, to));
+                this.canvas.update(cx, |c, cx| c.glide(to, cx));
+            }),
+        );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Return, cx| {
+                this.canvas.update(cx, |c, cx| c.glide(e.0, cx));
             }),
         );
         let flow_layer = {
@@ -434,6 +506,8 @@ impl Shell {
             waiting_edits: Default::default(),
             models: binding::Models::new(&store.state, cx),
             reads: Default::default(),
+            captures: Default::default(),
+            decoding: Default::default(),
             visible: Vec::new(),
             focus_note: None,
             updates: None,
@@ -446,7 +520,7 @@ impl Shell {
             focus: cx.focus_handle(),
             field,
             side,
-            sidebar: Spring::new(1.),
+            sidebar: Spring::new(if hidden { 0. } else { 1. }),
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,
@@ -470,8 +544,6 @@ impl Shell {
             asking: Vec::new(),
             sheet_height: Default::default(),
             outside: Default::default(),
-            pulled: HashMap::new(),
-            tickets: Vec::new(),
             question_serial: 0,
             search,
             flow: Default::default(),
@@ -528,7 +600,7 @@ impl Shell {
             cx.notify();
         });
         self.update_shapes(&[], &[], cx);
-        self.search.update(cx, |s, cx| s.set_look(look, cx));
+        self.search.update(cx, |_, cx| cx.notify());
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |s, cx| s.set_look(look, cx));
         cx.notify();
@@ -552,51 +624,63 @@ impl Shell {
         self.draw_searches = on;
     }
 
-    /// Starts drawing `search` on the canvas, beside what is already there,
-    /// and moves the view to it once. Results added later never move it.
+    /// Starts drawing `search` on the canvas and moves the view to it once.
+    /// It stands where the last one did, which folds to a small card over
+    /// it; a first one stands beside what is already there. Results added
+    /// later never move the view.
     pub fn begin_search(&mut self, s: search::Search, cx: &mut Context<Self>) {
-        let mode = s.mode;
+        let layer = self.search.read(cx);
+        let origin = layer
+            .next_origin()
+            .filter(|at| self.map_fits(*at))
+            .unwrap_or_else(|| self.map_origin(cx));
+        let narrow = self.map_narrow();
+        self.search
+            .update(cx, |l, cx| l.begin(s, origin, narrow, cx));
+        self.frame_map(cx);
+    }
+
+    /// Whether a map at `origin` covers none of the cards. Those kept from a
+    /// search lie over it, clear of its subject.
+    fn map_fits(&self, origin: Point) -> bool {
+        let room = Rect::new(origin.x, origin.y - 112., 1200., 848.);
+        !self.cards().iter().any(|c| {
+            // A search's own card is the map itself.
+            self.store.subject(c.id).is_none() && room.overlaps(c.bounds.rect())
+        })
+    }
+
+    /// Where a map stands: beside everything else.
+    fn map_origin(&self, cx: &gpui::App) -> Point {
         let cards = self
             .cards()
             .iter()
+            .filter(|c| self.store.subject(c.id).is_none())
             .map(|c| c.bounds.rect())
             .chain(self.answer_bounds(cx))
             .chain(self.connected.workflow.rect);
-        let origin = match cards.reduce(join) {
+        match cards.reduce(join) {
             Some(all) => Point::new(all.end().x + 160., all.origin.y),
             None => Point::new(0., 0.),
+        }
+    }
+
+    /// Two columns of results would be too small to read.
+    fn map_narrow(&self) -> bool {
+        self.area().free.size.x < 900.
+    }
+
+    /// Glides to the map's first view: as wide as fits, its top at the top.
+    fn frame_map(&mut self, cx: &mut Context<Self>) {
+        let Some(first) = self.search.read(cx).first_view() else {
+            return;
         };
         let area = self.area();
-        let f = area.free;
-        let frame = search::Frame {
-            w: f.size.x,
-            h: f.size.y,
-        };
-        self.search
-            .update(cx, |l, cx| l.begin(s, origin, frame, cx));
-        let to = if mode == search::Mode::Everything {
-            // The map is composed for this view: shown at full size, its
-            // first view filling the free area.
-            let first = self
-                .search
-                .read(cx)
-                .bounds()
-                .unwrap_or(Rect::new(origin.x, origin.y, f.size.x, f.size.y));
-            camera::fit(first, area, 0.7, 1.)
-        } else {
-            let (w, _) = search::SearchLayer::reach(mode);
-            // The head at the top of the free area, the full width in view.
-            let head = Rect::new(origin.x - 28., origin.y - 24., w + 56., 0.);
-            let z = (f.size.x / head.size.x).clamp(0.45, 1.);
-            let target = Point::new(
-                f.origin.x + ((f.size.x - head.size.x * z) / 2.).max(0.),
-                f.origin.y,
-            );
-            Camera::new(
-                head.origin - (target - area.view.center()).scaled(1. / z),
-                z,
-            )
-        };
+        let free = area.free;
+        let z = (free.size.x / first.size.x).clamp(0.6, 1.);
+        let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
+        let from = area.view.center() - Point::new(left, free.origin.y);
+        let to = Camera::new(first.origin + from.scaled(1. / z), z);
         self.canvas.update(cx, |c, cx| c.glide(to, cx));
         cx.notify();
     }
@@ -609,9 +693,8 @@ impl Shell {
     /// Tells the search where the cards pulled out of it are now.
     fn link_search(&mut self, cx: &mut Context<Self>) {
         let rects: HashMap<u64, Rect> = self
-            .pulled
-            .iter()
-            .filter_map(|(found, card)| Some((*found, self.card(*card)?.bounds.rect())))
+            .kept()
+            .filter_map(|(key, card)| Some((key, self.card(card)?.bounds.rect())))
             .collect();
         self.search.update(cx, |l, cx| l.set_pulled(rects, cx));
     }
@@ -623,8 +706,8 @@ impl Shell {
         let Some(mut b) = self.search.read(cx).bounds() else {
             return;
         };
-        for card in self.pulled.values() {
-            if let Some(c) = self.card(*card) {
+        for (_, card) in self.kept() {
+            if let Some(c) = self.card(card) {
                 b = join(b, c.bounds.rect());
             }
         }
@@ -761,6 +844,8 @@ impl Shell {
         pairs.sort_unstable();
         pairs.dedup();
         pairs.retain(|(from, to)| !runs(*from) && !runs(*to));
+        // A search's map draws its own lines to what was kept from it.
+        pairs.retain(|(from, _)| self.store.subject(*from).is_none());
         pairs
             .into_iter()
             .map(|(from, to)| (canvas_id(from), canvas_id(to)))
@@ -1001,7 +1086,10 @@ impl Shell {
                 if let Some(id) = self.remove_after.take() {
                     self.remove(vec![id], window, cx);
                 }
-                self.focus_canvas(window, cx);
+                // The map moves the view to what its keys lead to.
+                if !self.search.read(cx).focus().is_focused(window) {
+                    self.focus_canvas(window, cx);
+                }
             }
         }
         cx.notify();
@@ -1142,14 +1230,17 @@ impl Shell {
                 if !self.pages.borrow().matches_picture(id, stage, navigation) {
                     return;
                 }
+                // Supersede the last capture instead of queuing another encoded image.
+                self.decoding.remove(&id);
                 let limit = self.read_limit.clone();
                 let decode = cx.background_executor().spawn(async move {
                     let _permit = limit.acquire().await.ok()?;
-                    media::decode(&bytes, 1600)
+                    media::decode(bytes.as_ref(), 960)
                 });
-                cx.spawn(async move |this, cx| {
+                let task = cx.spawn(async move |this, cx| {
                     let picture = decode.await;
                     let _ = this.update(cx, |this, cx| {
+                        this.decoding.remove(&id);
                         if !this.pages.borrow().matches_picture(id, stage, navigation) {
                             return;
                         }
@@ -1163,8 +1254,8 @@ impl Shell {
                         this.finish_wait(id, cx);
                         cx.notify();
                     });
-                })
-                .detach();
+                });
+                self.decoding.insert(id, task);
                 return;
             }
             PageEvent::Opened { opener, child, url } => {
@@ -1186,15 +1277,16 @@ impl Shell {
 
     /// Takes a picture of a live page once it has settled.
     fn picture_soon(&mut self, id: CardId, after: Duration, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(after).await;
             let _ = this.update(cx, |this, _| {
+                this.captures.remove(&id);
                 if this.pages.borrow().presented(id) {
                     this.pages.borrow_mut().capture(id);
                 }
             });
-        })
-        .detach();
+        });
+        self.captures.insert(id, task);
     }
 
     /// Pictures of every page live now.
@@ -1249,6 +1341,7 @@ impl Shell {
             Command::Close => self.close_card(window, cx),
             Command::Sidebar => self.toggle_sidebar(cx),
             Command::Downloads => self.toggle_downloads(cx),
+            Command::Previous => self.cycle_recent(-1, window, cx),
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {
                 if let Some(id) = self.open_page_id() {
@@ -1321,7 +1414,7 @@ impl Shell {
         }
         if self.place != Place::Canvas {
             self.go_back(window, cx);
-        } else {
+        } else if !self.search.update(cx, |l, cx| l.step_back(window, cx)) {
             self.canvas.update(cx, |c, cx| {
                 c.selection = Default::default();
                 cx.notify();
@@ -1337,10 +1430,21 @@ impl Shell {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        let shown = self.sidebar.target() < 0.5;
-        self.side_aside = false;
-        self.sidebar.set(if shown { 1. } else { 0. }, self.reduce());
-        cx.notify();
+        if self.side_aside {
+            self.side_aside = false;
+            self.sidebar.set(1., self.reduce());
+            cx.notify();
+            return;
+        }
+        let mode = if self.sidebar.target() < 0.5 {
+            "default"
+        } else {
+            "hidden"
+        };
+        self.enqueue(m::Ask::Set(SettingChange::Set(
+            Preference::Sidebar,
+            PreferenceValue::Text(mode.into()),
+        )));
     }
 
     fn cycle_recent(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
