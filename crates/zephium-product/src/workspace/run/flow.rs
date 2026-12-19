@@ -99,6 +99,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.state
             .sources
             .iter()
+            .skip(self.state.earlier.sources)
             .filter(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
             .count()
     }
@@ -230,14 +231,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// Whether the run has yet to say what it will find out. A question
     /// about cards or work the person named starts from those instead.
-    fn looks_first(&self) -> bool {
+    pub(super) fn looks_first(&self) -> bool {
         self.host.reads_results()
             && !self.looked
             && self.state.plan.is_empty()
             && !self.state.steered()
             && self.pages() == 0
             && self.state.refusal.is_none()
-            && self.state.request.selected.is_empty()
+            && self.state.chosen().next().is_none()
             && self.state.request.workflows.is_empty()
             && !self.state.request.workspace
     }
@@ -478,7 +479,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 if search && mode == ReadMode::Public {
                     self.work.since = None;
-                    self.choose(s.card, 3).await?;
+                    // The person's own words find the general pages; the plan's
+                    // searches find its facts.
+                    let first = self.state.serves.iter().all(|(c, _)| *c != s.card)
+                        && self.state.plan.len() > 2;
+                    self.choose(s.card, if first { 2 } else { 3 }).await?;
                 }
                 Ok(())
             }
@@ -622,7 +627,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         let opened = self.opened_pages().await?;
         let busy = self.state.fetches.len() + self.state.queue.len();
-        let room = MAX_PAGES
+        // What is looked for late is what is missing: it has room of its own.
+        let full = MAX_PAGES + if self.dug { 3 } else { 0 };
+        let room = full
             .saturating_sub(self.pages() + busy)
             .min(MAX_TRIED.saturating_sub(self.state.tried.len() + busy))
             .min(most);
@@ -693,10 +700,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             } else {
                 model::Stage::Write {
                     call: self.calls,
-                    dig: !self.dug && self.calls == 0,
+                    dig: (!self.dug && self.calls == 0) || self.lacking,
                 }
             },
         )?;
+        self.lacking = false;
         let pages = self.pages();
         if !self.written && !look && pages > 0 {
             self.written = true;

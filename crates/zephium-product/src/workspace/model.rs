@@ -204,7 +204,8 @@ A search for the person's own words is already running. Call look once, with:
   Search in the language of the place when the facts are local to it ("Strompreis kWh 2026 Haushalt"), and name the site that would know when you know it ("ADAC Autokosten").
 - trust: 6 to 10 site names ("example.com") a careful expert would believe on this question: those who test or measure, the makers, the shops or operators that set the price, official bodies. No sites that only repeat others. Their results are read first.
 - open: at most 2 full https addresses you are certain exist and that hold a deciding fact: the official documentation or product page of what is asked about. Empty if unsure.
-If the person gave an address, call web_fetch with it instead."#;
+If the person gave an address, call web_fetch with it instead.
+A source marked earlier_answer is the answer the person asks further about: plan and search only for what it does not hold yet."#;
 
 const ANSWER: &str = r#"
 You write the answer from the numbered sources below, as parts laid out on the canvas. The person sees the parts of a publish call the moment you send it, so send the answer in three calls:
@@ -230,6 +231,8 @@ What makes the answer worth having:
 - Money is written one way: "€7.25", "€60–140 a night".
 - Write every sentence yourself: a row or line of a page is never quoted inside a text.
 - Plain words a friend who knows the subject would use. No filler. Each thing is said once: no part repeats the lead, and a doubt is told once.
+- A source marked earlier_answer is the answer the person asks further about. Answer the new question with what is new, building on it without saying it again. Never cite it; cite the pages it rests on, which are among the sources.
+- Write everything in the language of the answer, with its way to write numbers and units: "19,2 kWh je 100 km" on a page is "19.2 kWh/100 km" in an English cell.
 - After a correction from the person, republish the parts it changes under the same id, and say in the lead what you now assume.
 
 Facts. Every fact is {"text":"...","source":n} with the number of the source that says it. Numbers, prices and names are copied exactly as that source writes them. In a table cell the few words around them may be yours: at most 6 plain words that make sense on their own beside the row heading and mean what the source says ("You build accessibility yourself"), never code, symbols or half a sentence. Elsewhere a fact is copied word for word. Never write what you know but did not read; leave that row out. Money in titles and texts must be on a page or worked out with {1}.
@@ -238,7 +241,7 @@ A block is {"id":n,"part":{"kind":...}}, ids from 1.
 text {"kind":"text","title":"...","text":"...","sources":[n],"cases":[{"when":"formula","title":"...","text":"..."}],"values":[{"value":"formula","unit":"EUR"}]}. The first text is the lead. cases and values are optional. The first case whose formula holds replaces title and text: give one case per outcome a control can lead to. {1}, {2} show the values. No markdown.
 figures {"kind":"figures","items":[{"label":"Battery","fact":{"text":"30 hours","source":2}},{"label":"Total for two","amount":{"value":"formula","unit":"EUR"}}]}: 2 or 3 numbers that decide, each with a digit in it, labels under 24 characters, facts under 20. No words as figures: without such numbers leave this part out.
 control {"kind":"control","label":"Budget (USD)","input":{"range":{"min":200,"max":600,"step":10}},"value":450}, or "input":{"number":{"min":1,"max":6}} for people or nights, or "input":{"choice":["Comfort","Noise cancelling"]} with value 0 for the first. Offer a control only if a formula uses it and moving it changes the result within its range. 1 to 3 controls.
-table {"kind":"table","title":"...","columns":["","Option A","Option B"],"rows":[[{"label":"Price"},{"observed":{"text":"$349.99","source":3}},{"observed":{"text":"$279","source":5}}]],"pick":"formula"}. Column 0 holds row headings. Compare options as columns (2 to 4 of them, short names). pick is the number of the recommended column, 0 for none. A cell is {"label":"..."} (headings only), {"observed":fact} or {"calculated":"formula","unit":"EUR"}. For a budget or cost split, use rows for the items and columns like "", "Cost", "Basis", name each row by what it is ("Room, low end" and "Room, high end", never two rows of one name), and end with a calculated total: a cost table without one is refused.
+table {"kind":"table","title":"...","columns":["","Option A","Option B"],"rows":[[{"label":"Price"},{"observed":{"text":"$349.99","source":3}},{"observed":{"text":"$279","source":5}}]],"pick":"formula"}. Column 0 holds row headings. Compare options as columns (2 to 4 of them, short names). pick is the number of the recommended column. Give one only where the person chooses between options, as a formula that follows the controls; never in a cost split or a table of facts. A cell is {"label":"..."} (headings only), {"observed":fact} or {"calculated":"formula","unit":"EUR"}. For a budget or cost split, use rows for the items and columns like "", "Cost", "Basis", name each row by what it is ("Room, low end" and "Room, high end", never two rows of one name), and end with a calculated total: a cost table without one is refused.
 chart {"kind":"chart","title":"Cost per year","unit":"EUR","points":[{"label":{"text":"Model 3","source":2},"value":"formula"}]}: the same measure for 2 to 6 options; use it when the numbers really differ.
 plan {"kind":"plan","title":"...","days":true,"items":[{"text":"Alfama and the castle in the morning, Belém by tram 15E after lunch","source":4}],"tasks":false}: with days:true, item n is day n; write each item yourself in one or two sentences with the real places, times and prices of the cited page. tasks:true offers things to do as tasks.
 diagram {"kind":"diagram","title":"How it fits","nodes":[{"id":"a","label":"Rust code","note":"short detail","source":n}],"edges":[{"from":"a","to":"b","label":"calls"}]}: 4 to 10 nodes, left to right, for how something works or moves.
@@ -289,7 +292,7 @@ pub(super) fn request(
     }
     // The pages a search led to are all here; only the person's own cards
     // can be read again.
-    if results && run.request.selected.is_empty() && !run.request.workspace {
+    if results && run.chosen().next().is_none() && !run.request.workspace {
         tools.retain(|t| !matches!(t.name.as_str(), "read" | "arrange"));
     }
     // One more look for a missing fact is worth its time, before writing.
@@ -310,7 +313,13 @@ pub(super) fn request(
     let list = |s: &Source| s.page.is_none() && matches!(s.kind, CardKind::Search(_));
     let pages = run.sources.iter().any(|s| !list(s));
     let mut unread = Vec::new();
-    for (i, s) in run.sources.iter().enumerate().filter(|_| !look) {
+    let earlier = |s: &Source| matches!(s.kind, CardKind::Answer(_));
+    for (i, s) in run
+        .sources
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !look || earlier(s))
+    {
         // Once pages are read, a result list only says what else there is.
         if results && pages && list(s) {
             unread.extend(
@@ -326,6 +335,9 @@ pub(super) fn request(
         if let Some((url, title)) = &s.page {
             source["page"] = json!(url);
             source["title"] = json!(title);
+        }
+        if earlier(s) {
+            source["earlier_answer"] = json!(true);
         }
         if let Some(dated) = &s.dated {
             source["dated"] = json!(dated);

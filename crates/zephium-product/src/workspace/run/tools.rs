@@ -918,7 +918,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     fn private(&self) -> bool {
         self.state.request.workspace
-            || !self.state.request.selected.is_empty()
+            || self.state.chosen().next().is_some()
+            || self.state.earlier.private
             || !self.state.request.workflows.is_empty()
     }
 
@@ -973,12 +974,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // asked for once.
         let unworked = answer::unworked(&block.part, &self.state.sources);
         let total = unworked.as_ref().is_some_and(|u| u.1);
-        let lacks: Vec<_> = unworked
+        let mut lacks: Vec<_> = unworked
             .map(|u| u.0)
             .into_iter()
             .chain(answer::wordy(&block.part))
             .collect();
         if !lacks.is_empty() && (self.asked.insert(block.id) || total) {
+            // An amount no page gives may be looked for once more.
+            if total && !self.sought {
+                self.sought = true;
+                self.lacking = true;
+                lacks.push("or get the missing amount first with one web_search".into());
+            }
             return Err(why(lacks.join("; ")));
         }
         match self.answer().place(&block) {
@@ -1022,7 +1029,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if matches!(&block.part, Part::Figures { items } if items.is_empty()) {
             return Ok(());
         }
-        answer::one_way(&mut block.part);
+        if let Some(note) = self.answer().choice(&mut block.part, &self.state.sources) {
+            self.dropped = Some(note);
+        }
+        // The lead is written in the person's language, also where the
+        // question is only names.
+        let mut said = self.state.words();
+        let texts = self.answer().blocks().iter().map(|b| &b.part);
+        for part in texts.chain([&block.part]) {
+            if let Part::Text { text, .. } = part {
+                said.push(' ');
+                said.push_str(text);
+            }
+        }
+        answer::one_way(&mut block.part, super::super::money::english(&said));
         answer::unsupported(&block.part, &self.state.sources, &self.state.words())?;
         let mut answer = self.answer().clone();
         answer.put(block.clone())?;

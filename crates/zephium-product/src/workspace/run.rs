@@ -38,10 +38,27 @@ pub(super) struct State {
     status: TaskState,
     dispatching: bool,
     revision: Revision,
+    #[serde(default)]
+    pub earlier: Earlier,
     /// Why the last call was refused, for the next turn only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
 }
+
+/// The answer a question goes on from. It and the pages it rests on are the
+/// run's first sources; they are data like any page, never the person's words.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Earlier {
+    cards: Vec<CardId>,
+    pub sources: usize,
+    /// It was written from the person's own cards.
+    private: bool,
+}
+
+/// What earlier answers may bring along, so there is room for new pages.
+const MAX_EARLIER: usize = 40 * 1024;
+const MAX_EARLIER_WORDS: usize = 8 * 1024;
 
 pub(super) const MAX_SOURCES: usize = 32;
 pub(super) const MAX_FETCHES: usize = 12;
@@ -64,6 +81,24 @@ impl State {
         let made = self.searches();
         (MAX_SEARCHES + MORE_SEARCHES * self.corrections.len()).saturating_sub(made)
     }
+    /// The question and the answer as plain lines.
+    fn written(&self) -> Result<String> {
+        let outputs = self.answer.render(&self.sources, &self.request.words)?;
+        let mut out = format!("Asked: {}\n", truncate(&self.request.words, 600).0);
+        for line in self
+            .answer
+            .blocks()
+            .iter()
+            .filter_map(|b| answer::plain(&b.part, outputs.get(&b.id)?))
+        {
+            if out.len() + line.len() + 1 > MAX_EARLIER_WORDS {
+                break;
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        Ok(out)
+    }
     /// Whether the run already asked for this address.
     pub(super) fn seen(&self, url: &url::Url) -> bool {
         let same = |u: &str| url::Url::parse(u).is_ok_and(|u| evidence::same_page(&u, url));
@@ -72,6 +107,13 @@ impl State {
                 .sources
                 .iter()
                 .any(|s| s.page.as_ref().is_some_and(|(u, _)| same(u)))
+    }
+    /// Cards the person gave the run, beside an answer it goes on from.
+    pub(super) fn chosen(&self) -> impl Iterator<Item = &Selection> {
+        self.request
+            .selected
+            .iter()
+            .filter(|s| !self.earlier.cards.contains(&s.card))
     }
     /// Whether the person changed direction after asking.
     pub(super) fn steered(&self) -> bool {
@@ -289,6 +331,17 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             )?;
             cards.push(item.id);
         }
+        let (mut earlier, mut sources) = (Earlier::default(), vec![]);
+        for s in &request.selected {
+            if canvas
+                .cards
+                .iter()
+                .any(|c| c.id == s.card && matches!(c.kind, CardKind::Answer(_)))
+            {
+                self.go_on(scope, s, &mut earlier, &mut sources).await?;
+            }
+        }
+        earlier.sources = sources.len();
         let title = truncate(&request.words, 256).0;
         let origin = cards.first().copied().map_or(Origin::Field, Origin::Card);
         let op = self
@@ -338,12 +391,18 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 key,
                 generation: 0,
                 issued: request.workspace.then_some(issued.min(snapshot.revision)),
-                queue: request.selected.clone(),
+                queue: request
+                    .selected
+                    .iter()
+                    .filter(|s| !earlier.cards.contains(&s.card))
+                    .cloned()
+                    .collect(),
                 fetches: vec![],
                 request,
                 agent,
                 record: vec![Activity::Started(agent)],
-                sources: vec![],
+                sources,
+                earlier,
                 answer: Answer::default(),
                 card: None,
                 plan: vec![],
@@ -402,6 +461,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             written: false,
             calls: 0,
             dug: false,
+            lacking: false,
+            sought: false,
             trusted: vec![],
             closing: false,
             turn: None,
@@ -452,9 +513,67 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         Ok((saved.plan, saved.record))
     }
 
+    /// Takes an earlier answer along: what it says, then the public pages it
+    /// rests on, so that new facts are cited to those and not to it.
+    async fn go_on(
+        &self,
+        scope: Scope,
+        s: &Selection,
+        earlier: &mut Earlier,
+        sources: &mut Vec<Source>,
+    ) -> Result<()> {
+        let item = card(&self.product, scope, s.card).await?;
+        let state = self.answered(scope, s.card).await?;
+        earlier.cards.push(s.card);
+        earlier.private |= state.request.workspace
+            || state.chosen().next().is_some()
+            || !state.request.workflows.is_empty()
+            || state.earlier.private;
+        let words = state.written()?;
+        if !safe(&words, MAX_EARLIER_WORDS) {
+            return Ok(());
+        }
+        sources.push(Source {
+            card: item.id,
+            changed: item.changed,
+            kind: item.kind,
+            detail: None,
+            text: words,
+            page: None,
+            dated: None,
+            picture: None,
+            extraction: WorkArtifactId::generate(),
+        });
+        let mut room = MAX_EARLIER.saturating_sub(sources.iter().map(|s| s.text.len()).sum());
+        for page in state.sources {
+            let public = matches!(page.kind, CardKind::Page(_) | CardKind::Search(_));
+            if public
+                && !earlier.private
+                && page.page.is_some()
+                && page.text.len() <= room
+                && sources.len() < MAX_SOURCES / 2
+            {
+                room -= page.text.len();
+                sources.push(page);
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve an answer from its actual canvas origin. No task is woken
     /// and reading it cannot invalidate a live producer.
     pub async fn document(&self, scope: Scope, id: CardId) -> Result<Document> {
+        let state = self.answered(scope, id).await?;
+        let outputs = state.answer.render(&state.sources, &state.request.words)?;
+        Ok(Document {
+            request: state.request.words,
+            answer: state.answer,
+            sources: state.sources,
+            outputs,
+        })
+    }
+
+    async fn answered(&self, scope: Scope, id: CardId) -> Result<State> {
         let workspace = scope.workspace.ok_or(Error::Invalid)?;
         let item = card(&self.product, scope, id).await?;
         let (CardKind::Answer(resource), Origin::Agent(agent)) = (item.kind, item.origin) else {
@@ -472,13 +591,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             })
             .await?;
         require(state.agent == agent && state.card == Some((id, resource)))?;
-        let outputs = state.answer.render(&state.sources, &state.request.words)?;
-        Ok(Document {
-            request: state.request.words,
-            answer: state.answer,
-            sources: state.sources,
-            outputs,
-        })
+        Ok(state)
     }
 
     /// Take over a saved generation explicitly. A pending question has no
@@ -615,6 +728,9 @@ pub struct Run<H> {
     /// for since it was begun.
     calls: u8,
     dug: bool,
+    /// A total lacks an amount, which may be looked for once.
+    lacking: bool,
+    sought: bool,
     trusted: Vec<String>,
     /// The answer is written; only a picture is still on its way.
     closing: bool,

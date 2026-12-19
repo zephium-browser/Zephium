@@ -316,7 +316,90 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1][1], "2 minutes");
     assert_eq!(*pick, Some(2));
+
+    // Asking further takes the answer along, and the pages it rests on.
+    let scope = run.key().scope();
+    let answer = run.state.card.unwrap().0;
+    let item = card(&service.product, scope, answer).await.unwrap();
+    let further = service
+        .start(
+            scope,
+            Request {
+                words: "Which one is quieter?".into(),
+                selected: vec![Selection {
+                    card: answer,
+                    changed: item.changed,
+                    quote: None,
+                }],
+                workspace: false,
+                workflows: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let before = &further.state.sources;
+    assert!(matches!(before[0].kind, CardKind::Answer(_)));
+    assert!(before[0].text.contains("Recommended: Kettle 3"));
+    assert!(before[1..].iter().any(|s| s.text.contains("$39.50")));
+    assert!(further.state.queue.is_empty() && further.looks_first());
+    // Only public pages were read, so the web may be searched freely.
+    assert!(!further.state.earlier.private);
+    // New facts are cited to the pages, never to the earlier answer.
+    let mut cell: Part = serde_json::from_value(json!({"kind":"table","columns":["","A"],
+        "rows":[[{"label":"Price"},{"observed":{"text":"$39.50","source":1}}]]}))
+    .unwrap();
+    answer::prune(&mut cell, before).unwrap();
+    let Part::Table { rows, .. } = &cell else {
+        panic!("no table")
+    };
+    assert!(matches!(&rows[0][1], answer::Cell::Observed(f) if f.source > 1));
     service.product.close().await.unwrap();
+}
+
+#[test]
+fn a_pick_needs_a_choice_and_follows_the_controls() {
+    let sources = [page(
+        "Car A uses 10 kWh. Car B uses 20 kWh and costs 30 €. Car A costs 40 €.",
+    )];
+    let block = |id: u16, part: Value| -> Block {
+        serde_json::from_value(json!({"id":id,"part":part})).unwrap()
+    };
+    let mut answer = Answer::default();
+    let control = |label: &str| json!({"kind":"control","label":label,"input":{"number":{"min":0,"max":50}},"value":10});
+    answer.put(block(1, control("Trips"))).unwrap();
+    let year = |fixed: &str, each: &str| json!({"calculated":format!("s1(\"{fixed}\") + c1 * s1(\"{each}\")"),"unit":"EUR"});
+    let table = |rows: Value, columns: Value, pick: u8| -> Part {
+        serde_json::from_value(json!({"kind":"table","columns":columns,"rows":rows,"pick":pick}))
+            .unwrap()
+    };
+    let costs = json!([[{"label":"A year"}, year("40 €", "10 kWh"), year("30 €", "20 kWh")]]);
+    let mut two = table(costs.clone(), json!(["", "Car A", "Car B"]), 1);
+    assert_eq!(answer.choice(&mut two, &sources), None);
+    answer.put(Block { id: 2, part: two }).unwrap();
+    let picked = |answer: &Answer| {
+        let outputs = answer.render(&sources, "").unwrap();
+        let Output::Table(_, pick) = outputs[&2] else {
+            panic!("no table")
+        };
+        pick
+    };
+    assert_eq!(picked(&answer), Some(1));
+    // Without any trips the other one costs less, and with one they tie.
+    answer.set(1, 0).unwrap();
+    assert_eq!(picked(&answer), Some(2));
+    answer.set(1, 1).unwrap();
+    assert_eq!(picked(&answer), None);
+
+    // A pick the sums speak against is left out, and so is one in a split.
+    answer.set(1, 10).unwrap();
+    let mut wrong = table(costs, json!(["", "Car A", "Car B"]), 2);
+    assert!(answer.choice(&mut wrong, &sources).is_some());
+    let split = json!([[{"label":"Fuel"}, year("40 €", "10 kWh"), {"observed":{"text":"10 kWh","source":1}}]]);
+    let mut split = table(split, json!(["", "Cost", "Basis"]), 1);
+    assert_eq!(answer.choice(&mut split, &sources), None);
+    for part in [wrong, split] {
+        assert!(matches!(part, Part::Table { pick: None, .. }));
+    }
 }
 
 #[tokio::test]
@@ -557,7 +640,7 @@ fn a_cost_table_is_worked_out_to_its_total_or_sent_back() {
         {"label":"Ticket","fact":{"text":"7.25 euros","source":2}},
     ]}))
     .unwrap();
-    answer::one_way(&mut text);
+    answer::one_way(&mut text, true);
     let mut answer = Answer::default();
     answer
         .put(Block {

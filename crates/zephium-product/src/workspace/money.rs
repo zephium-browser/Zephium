@@ -165,9 +165,149 @@ fn written(here: &str, before: &str, kept: bool) -> Option<(String, usize)> {
     Some((format!("{sign}{}", number(a.run, rest)?), a.len))
 }
 
+/// Units a page writes behind a number; a comma before them may be a
+/// decimal one.
+const MEASURES: [&str; 26] = [
+    "kwh", "wh", "kw", "w", "ps", "l", "liter", "litres", "km", "m", "cm", "mm", "kg", "g", "h",
+    "std", "min", "ct", "cent", "cents", "%", "°c", "zoll", "gb", "tb", "db",
+];
+
+/// A measure as an English answer writes it: "19,2 kWh je 100 km" is
+/// "19.2 kWh/100 km". Grouped numbers and everything else stay.
+pub(super) fn measured(text: &str) -> String {
+    let blank = |t: &str| t.len() - t.trim_start_matches([' ', '\u{a0}', '\u{202f}']).len();
+    let unit = |t: &str| {
+        let end = t
+            .find(|c: char| !(c.is_alphabetic() || matches!(c, '%' | '°')))
+            .unwrap_or(t.len());
+        let known = MEASURES.contains(&t[..end].to_lowercase().as_str());
+        known.then_some(end)
+    };
+    // What a rate is for, after "je", "pro" or a stroke.
+    let per = |t: &str, priced: bool| -> Option<(String, usize)> {
+        let lead = [" je ", " pro ", " auf ", " per ", " / ", "/"]
+            .iter()
+            .find(|p| t.starts_with(**p))?;
+        let rest = &t[lead.len()..];
+        if let Some(after) = rest.strip_prefix("100") {
+            let gap = blank(after);
+            let km = after[gap..].strip_prefix("km").map_or(0, |_| gap + 2);
+            let tail = &after[km..];
+            if word(tail.chars().next()) || (km == 0 && tail.starts_with([',', '.'])) {
+                return None;
+            }
+            return Some(("/100 km".into(), lead.len() + 3 + km));
+        }
+        if matches!(*lead, " per " | " / " | "/") && !priced {
+            return None;
+        }
+        let end = unit(rest)?;
+        Some((format!("/{}", &rest[..end]), lead.len() + end))
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let last = text[..at].chars().next_back();
+        let starts = c.is_ascii_digit()
+            && !word(last)
+            && !last.is_some_and(|c| matches!(c, '.' | ',' | '/' | '\''));
+        let Some(run) = digits(&text[at..]).filter(|_| starts) else {
+            out.push(c);
+            at += c.len_utf8();
+            continue;
+        };
+        let rest = &text[at + run.len()..];
+        let priced = matches!(last, Some('€' | '$' | '£'));
+        let gap = blank(rest);
+        let end = unit(&rest[gap..]).map(|n| gap + n);
+        // The first of "15,5–19,2 kWh" is measured by the second.
+        let shared = ["–", "-", " – ", " - ", " to ", " bis "]
+            .iter()
+            .any(|joint| {
+                rest.strip_prefix(joint)
+                    .and_then(|t| digits(t).map(|d| &t[d.len()..]))
+                    .is_some_and(|t| unit(&t[blank(t)..]).is_some())
+            });
+        let decimal = run.split_once(',').is_some_and(|(head, tail)| {
+            !run.contains('.')
+                && !tail.contains(',')
+                && (tail.len() < 3 || (head == "0" && tail.len() == 3))
+        });
+        if decimal && (end.is_some() || shared) {
+            out.push_str(&run.replace(',', "."));
+        } else {
+            out.push_str(run);
+        }
+        at += run.len();
+        if let Some(end) = end {
+            out.push_str(match &rest[..end] {
+                " Cent" => " cents",
+                kept => kept,
+            });
+            at += end;
+        }
+        if (end.is_some() || priced)
+            && let Some((words, len)) = per(&text[at..], priced)
+        {
+            out.push_str(&words);
+            at += len;
+        }
+    }
+    out
+}
+
+/// Whether the words are English, told by its small words.
+pub(super) fn english(text: &str) -> bool {
+    const OURS: [&str; 24] = [
+        "the", "is", "are", "for", "of", "and", "which", "what", "how", "with", "does", "do",
+        "from", "under", "should", "these", "between", "cheaper", "best", "to", "it", "this",
+        "where", "why",
+    ];
+    const OTHERS: [&str; 30] = [
+        "der", "und", "ist", "für", "mit", "welche", "welches", "wie", "das", "ein", "eine", "im",
+        "el", "los", "para", "con", "que", "una", "le", "les", "et", "est", "pour", "quel", "il",
+        "per", "jest", "dla", "czy", "jak",
+    ];
+    let (mut ours, mut others) = (0, 0);
+    for w in text.to_lowercase().split(|c: char| !c.is_alphabetic()) {
+        ours += usize::from(OURS.contains(&w));
+        others += usize::from(OTHERS.contains(&w));
+    }
+    ours > others
+}
+
 #[cfg(test)]
 mod tests {
-    use super::tidy;
+    use super::{english, measured, tidy};
+
+    #[test]
+    fn a_measure_reads_as_an_english_answer_writes_it() {
+        for (from, to) in [
+            ("19,2 kWh je 100 km", "19.2 kWh/100 km"),
+            ("19,2 kWh je 100", "19.2 kWh/100 km"),
+            ("15,5–19,2 kWh/100km", "15.5–19.2 kWh/100 km"),
+            ("39,8 Cent pro kWh", "39.8 cents/kWh"),
+            ("€0.39 je kWh", "€0.39/kWh"),
+            ("0,289 kWh", "0.289 kWh"),
+            ("8,5 l auf 100 km", "8.5 l/100 km"),
+        ] {
+            assert_eq!(measured(from), to);
+            assert_eq!(measured(to), to);
+        }
+        for same in [
+            "1,200 km",
+            "12.000 km",
+            "Model 3, 153 Wh/km",
+            "30 min per day",
+            "1,2 and 3",
+            "€0.39 per kWh in 2026, 5 pro tips",
+        ] {
+            let kept = same.replace(" per kWh", "/kWh");
+            assert_eq!(measured(same), kept);
+        }
+        assert!(english("Which of these is cheaper to run for a year?"));
+        assert!(!english("Welches Auto ist im Jahr günstiger?"));
+    }
 
     #[test]
     fn money_reads_one_way_and_other_numbers_are_left_alone() {
