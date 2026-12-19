@@ -88,7 +88,7 @@ impl Tool {
     }
 }
 
-fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
+fn tools(results: bool, look: bool, writing: bool) -> Vec<WorkModelTool> {
     let string = json!({"type":"string"});
     let integer = json!({"type":"integer"});
     let object = json!({"type":"object"});
@@ -117,6 +117,22 @@ fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
         });
     };
     add(
+        "web_search",
+        "Search the web. The best results are opened and read for you. step is the number of the plan step it serves.",
+        json!({"query":string,"step":integer}),
+    );
+    if results {
+        add(
+            "read_results",
+            "Read more pages from the unread results, up to 8 at once. Only when a deciding fact is missing.",
+            json!({"urls":{"type":"array","items":string}}),
+        );
+    }
+    if writing {
+        tools.push(writer());
+        return tools;
+    }
+    add(
         "look",
         "Say what you will find out and search for it, all in this one call.",
         json!({
@@ -143,18 +159,6 @@ fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
         "Open one public HTTPS page on the canvas, where the person watches it load, and read it.",
         json!({"url":string,"parent":string}),
     );
-    add(
-        "web_search",
-        "Search the web. The best results are opened and read for you. step is the number of the plan step it serves.",
-        json!({"query":string,"step":integer}),
-    );
-    if results {
-        add(
-            "read_results",
-            "Read more pages from the unread results, up to 8 at once. Only when a deciding fact is missing.",
-            json!({"urls":{"type":"array","items":string}}),
-        );
-    }
     add(
         "read",
         "Read a workspace card, refreshing available actions.",
@@ -259,8 +263,6 @@ pub(super) enum Stage {
     Write {
         call: u8,
         dig: bool,
-        /// The last turn came to nothing, with pages there to write from.
-        stuck: bool,
     },
 }
 
@@ -278,7 +280,13 @@ pub(super) fn request(
     // A question answered from the web has nothing to act on.
     let acts = !results || offers || run.acts();
     let design = run.answer.design.as_ref();
-    let writing = !look && !acts && run.writes_answer();
+    let writing = !look
+        && !acts
+        && (run.plan.is_empty() || design.is_some())
+        && run
+            .sources
+            .iter()
+            .any(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)));
     let system = vec![WorkModelSystemBlock {
         text: match (look, acts) {
             (true, _) => format!("{RULES}\n{LOOK}"),
@@ -288,7 +296,7 @@ pub(super) fn request(
         },
         cache: true,
     }];
-    let mut tools = tools(results, look);
+    let mut tools = tools(results, look, writing);
     // An answer comes before notes about what was learned on the way.
     if results && run.answer.blocks().is_empty() {
         tools.retain(|t| t.name != "learned");
@@ -317,13 +325,9 @@ pub(super) fn request(
         tools.retain(|t| t.name != "read_results");
         // A run that searched for its pages has them; a task that goes
         // from page to page may open the next one at any time.
-        if !run.plan.is_empty() {
+        if !acts && !run.plan.is_empty() {
             tools.retain(|t| t.name != "web_fetch");
         }
-    }
-    if writing {
-        tools.retain(|t| matches!(t.name.as_str(), "web_search" | "read_results"));
-        tools.push(writer());
     }
     let boundary = PageDataBoundary::for_run(run.key.run.bytes());
     let mut parts = vec![Text(run.words())];
@@ -376,7 +380,7 @@ pub(super) fn request(
     }
     let mut context = json!({"workspace":outline,"actions":actions,"plan":run.plan,
         "today":jiff::Zoned::now().date().to_string()});
-    if !writing && let Some(design) = &run.answer.design {
+    if !writing && let Some(design) = design {
         context["design"] = json!(design);
     }
     if !unread.is_empty() && dig {
@@ -424,14 +428,7 @@ pub(super) fn request(
         }),
         native_search: false,
         parallel_tools: true,
-        tool_choice: if !writing
-            && design.is_none()
-            && matches!(stage, Stage::Write { stuck: true, .. })
-        {
-            WorkModelToolChoice::Named("publish".into())
-        } else {
-            WorkModelToolChoice::Required
-        },
+        tool_choice: WorkModelToolChoice::Required,
         volatile_tail: 1,
         image_fence: None,
     })

@@ -296,7 +296,7 @@ pub(super) fn gap(
     text
 }
 
-pub(super) fn tie(language: &str, amount: &str) -> String {
+pub(in crate::workspace::answer) fn tie(language: &str, amount: &str) -> String {
     phrases(language)[2].replace('~', amount)
 }
 

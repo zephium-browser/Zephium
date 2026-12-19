@@ -51,53 +51,38 @@ impl Answer {
             && self.blocks.iter().any(|b| matches!(&b.part, Part::Text { text, .. } if text == language::unknown(self.language())))
     }
 
-    pub(crate) fn check_context(&self, block: &Block) -> Result<()> {
-        if let Part::Text {
-            title,
-            text,
-            cases,
-            values,
-            ..
-        } = &block.part
-        {
-            let words = format!("{title} {text}").to_lowercase();
-            let names = self.blocks.iter().find_map(|b| match &b.part {
-                Part::Table { columns, .. } => columns.get(1..),
-                _ => None,
-            });
-            let lead = self
-                .blocks
-                .iter()
-                .find(|b| matches!(b.part, Part::Text { .. }));
-            if !self.has_verdict()
-                || lead.is_none_or(|b| b.id == block.id)
-                || !cases.is_empty()
-                || !values.is_empty()
-                || words
-                    .split(|c: char| !c.is_numeric())
-                    .any(|n| !n.is_empty() && !(n.len() == 4 && n.starts_with("20")))
-                || words.contains(['{', '}', '$', '€', '£', '¥', '%'])
-                || names.is_some_and(|options| {
-                    options.iter().any(|name| {
-                        let name = name.to_lowercase();
-                        words.match_indices(&name).any(|(at, _)| {
-                            !words[..at].ends_with(char::is_alphanumeric)
-                                && !words[at + name.len()..].starts_with(char::is_alphanumeric)
-                        })
+    /// The calculated lead already names the options and the result.
+    pub(in crate::workspace) fn qualitative(&self, text: &str) -> bool {
+        let words = text.to_lowercase();
+        self.has_verdict()
+            && !words
+                .split(|c: char| !c.is_numeric())
+                .any(|n| !n.is_empty() && !(n.len() == 4 && n.starts_with("20")))
+            && !words.contains(['{', '}', '$', '€', '£', '¥', '%'])
+            && !self.blocks.iter().any(|b| {
+                let Part::Table {
+                    columns,
+                    pick: Some(_),
+                    ..
+                } = &b.part
+                else {
+                    return false;
+                };
+                columns.iter().skip(1).any(|name| {
+                    let name = name.to_lowercase();
+                    words.match_indices(&name).any(|(at, _)| {
+                        !words[..at].ends_with(char::is_alphanumeric)
+                            && !words[at + name.len()..].starts_with(char::is_alphanumeric)
                     })
                 })
-            {
-                return Err(why("Use only qualitative context. Remove digits, currency symbols and every column name, even from the title. Refer to the method and assumptions instead.".into()));
-            }
-        }
-        Ok(())
+            })
     }
 
     /// A ranked lead is published atomically with the table. Nothing from
     /// the writer can name a winner while the numbers are still missing.
-    pub(crate) fn accepts(&self, block: &Block) -> Result<bool> {
+    pub(crate) fn accepts(&self, block: &Block) -> Result<()> {
         let Some(plan) = &self.design else {
-            return Ok(true);
+            return Ok(());
         };
         if plan.choice == Choice::Plan || self.insufficient() {
             return Err(why(
@@ -140,7 +125,7 @@ impl Answer {
             }
             _ => {}
         }
-        Ok(true)
+        Ok(())
     }
 
     pub(crate) fn missing_parts(&self) -> Option<String> {

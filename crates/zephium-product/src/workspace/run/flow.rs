@@ -706,8 +706,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 model::Stage::Write {
                     call: self.calls,
                     dig: (!self.dug && self.calls == 0) || self.lacking,
-                    // With pages to write from, a run never ends unwritten.
-                    stuck: self.host.reads_results() && self.stalls > 0 && self.pages() > 0,
                 }
             },
         )?;
@@ -958,10 +956,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let reading = !self.state.queue.is_empty() || !self.state.fetches.is_empty();
         if turn.published > 0 && self.host.reads_results() {
             self.calls += 1;
-            // Writing the same parts again, or going on and on, adds
-            // nothing: the answer is there.
-            let same = self.answer().blocks().len() <= turn.blocks && turn.reasons.is_empty();
-            turn.finish |= same || self.calls >= 5;
+            // Updating existing blocks need not end a page task. It may
+            // still have another action to take before it says finish.
+            if !self.state.acts() {
+                let same = self.answer().blocks().len() <= turn.blocks && turn.reasons.is_empty();
+                turn.finish |= same || self.calls >= 5;
+            }
         }
         if turn.finish && !reading {
             take_why();

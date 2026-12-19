@@ -260,6 +260,50 @@ impl Draft<'_> {
         Cell::Label("—".into())
     }
 
+    // Two different options on two different lines cannot be one bill.
+    // Match calculated prices too, since formulas and labels can differ.
+    fn includes_alternatives(&self, costs: &[Vec<Cell>], unit: &str) -> bool {
+        let Some(Part::Table { columns, rows, .. }) = self
+            .answer
+            .blocks
+            .iter()
+            .find(|b| b.id == 7)
+            .map(|b| &b.part)
+        else {
+            return false;
+        };
+        let Some(options) = rows.first() else {
+            return false;
+        };
+        let mut ctx = self.context();
+        let mut price = |cell: &Cell| {
+            let Cell::Calculated(ops) = cell else {
+                return None;
+            };
+            if let Some(Op::Unit(u)) = ops.last()
+                && u != unit
+                && !sums::units::same_currency(u, unit)
+            {
+                return None;
+            }
+            ctx.eval(ops, None).ok()
+        };
+        let prices: Vec<_> = costs.iter().map(|row| price(&row[1])).collect();
+        let mut billed = HashSet::new();
+        let mut choices = HashSet::new();
+        for (name, option) in columns.iter().zip(options).skip(1) {
+            let amount = price(option);
+            for (i, row) in costs.iter().enumerate() {
+                let named = matches!(&row[0], Cell::Label(label) if !name.is_empty() && contains_value(label, name));
+                if named || (amount.is_some() && amount == prices[i]) {
+                    billed.insert(i);
+                    choices.insert(name);
+                }
+            }
+        }
+        billed.len() > 1 && choices.len() > 1
+    }
+
     fn expenses(&mut self, v: &Value) {
         let costs = list(&v["costs"]);
         if costs.is_empty() {
@@ -340,32 +384,15 @@ impl Draft<'_> {
             }
             rows.push(vec![Cell::Label(self.label(&item["label"], "—")), cell]);
         }
-        if let Some(Part::Table { rows: ranked, .. }) = self
-            .answer
-            .blocks
-            .iter()
-            .find(|b| b.id == 7)
-            .map(|b| &b.part)
-            && let Some(options) = ranked.first()
-            && options
-                .iter()
-                .skip(1)
-                .filter(|option| {
-                    matches!(option, Cell::Calculated(_))
-                        && rows.iter().any(|row| row.last() == Some(option))
-                })
-                .count()
-                >= 2
-        {
+        if rows.len() > 1 && self.includes_alternatives(&rows, unit) {
             return;
         }
-        // A list of prices alone may describe alternatives. Add them
-        // only for a budget, a plan or an explicitly requested total.
-        let total_requested =
-            limit != 0 || !list(&v["steps"]).is_empty() || !words(&labels["total"]).is_empty();
+        // A translated label for "Total" is not evidence of a shared bill.
+        let total_requested = limit != 0 || !list(&v["steps"]).is_empty();
         if costs.len() > 1 && !total_requested {
-            self.issues
-                .push("Use ranking for alternatives. For additive costs give labels.total.".into());
+            self.issues.push(
+                "Use ranking for alternatives. Give costs only for a shared budget or plan.".into(),
+            );
         }
         if !sum.is_empty() && total_requested {
             let calculated = |mut ops: Formula| {
@@ -440,7 +467,13 @@ impl Draft<'_> {
                 && let Ok(outputs) = ranked.refresh(self.sources, self.request)
                 && let Some(Output::Table(rows, pick)) = outputs.get(&7)
             {
-                let actual = pick.map_or("tie", |i| columns[i].as_str());
+                let Some(i) = *pick else {
+                    // The calculation settles a tie even when the writer
+                    // picked a side. Keep its live table and calculated lead.
+                    self.answer = ranked;
+                    return winner.eq_ignore_ascii_case("tie");
+                };
+                let actual = &columns[i];
                 let normalize = |s: &str| {
                     s.to_lowercase()
                         .split(|c: char| !c.is_alphanumeric())
@@ -456,9 +489,7 @@ impl Draft<'_> {
                             .any(|words| words == proposed)
                 };
                 if winner.to_lowercase() == actual.to_lowercase()
-                    || (pick.is_some()
-                        && named(actual)
-                        && columns.iter().filter(|s| named(s)).count() == 1)
+                    || (named(actual) && columns.iter().filter(|s| named(s)).count() == 1)
                 {
                     self.answer = ranked;
                     return true;
@@ -477,6 +508,46 @@ impl Draft<'_> {
         }
         self.put(7, table);
         false
+    }
+
+    // A plain table has no formulas or direction. Only declare equality
+    // when the same measure is given for each option on a cited page.
+    fn plain_tie(&self, rows: &[Vec<Cell>]) -> Option<Part> {
+        let [_, Cell::Label(amount)] = rows.first()?.as_slice() else {
+            return None;
+        };
+        let mut names = Vec::new();
+        for row in rows {
+            let [Cell::Label(name), Cell::Label(value)] = row.as_slice() else {
+                return None;
+            };
+            if value != amount || names.contains(&name.as_str()) {
+                return None;
+            }
+            names.push(name.as_str());
+        }
+        let pages = self.cites.iter().filter_map(|n| self.page(*n));
+        for &name in &names {
+            let separate = |line: &str| {
+                line.contains(name)
+                    && line.contains(amount)
+                    && !names
+                        .iter()
+                        .any(|&other| other != name && line.contains(other))
+                    && contains_value(line, name)
+                    && contains_value(line, amount)
+            };
+            if !pages.clone().flat_map(str::lines).any(separate) {
+                return None;
+            }
+        }
+        let title = names.join(" = ");
+        safe(&title, 160).then(|| {
+            self.text(
+                title,
+                verdict::language::tie(self.answer.language(), amount),
+            )
+        })
     }
 
     fn parts(&mut self, v: &Value) {
@@ -508,22 +579,9 @@ impl Draft<'_> {
                 .push("Omit unsupported figures and links in the lead.".into())
         }
         if self.prose(lead, 4096, &self.cites) {
-            let title = if ranking {
-                String::new()
-            } else {
-                self.label(&v["title"], "")
-            };
             if !ranking {
-                self.put(100, self.text(title, lead.into()));
-            } else if lead.len() <= 2048
-                && self
-                    .answer
-                    .check_context(&Block {
-                        id: 101,
-                        part: self.text(title, lead.into()),
-                    })
-                    .is_ok()
-            {
+                self.put(100, self.text(self.label(&v["title"], ""), lead.into()));
+            } else if lead.len() <= 2048 && self.answer.qualitative(lead) {
                 let mut next = self.answer.clone();
                 next.basis = Some((lead.into(), self.cites.clone()));
                 if next.refresh(self.sources, self.request).is_ok() {
@@ -535,15 +593,7 @@ impl Draft<'_> {
                 .push("Give a cited lead without unsupported figures or links.".into())
         }
         let details = words(&v["details"]);
-        if self.prose(details, 4096, &self.cites)
-            && (!ranking
-                || self
-                    .answer
-                    .check_context(&Block {
-                        id: 102,
-                        part: self.text(String::new(), details.into()),
-                    })
-                    .is_ok())
+        if self.prose(details, 4096, &self.cites) && (!ranking || self.answer.qualitative(details))
         {
             self.put(102, self.text(String::new(), details.into()));
         }
@@ -590,21 +640,27 @@ impl Draft<'_> {
                 .collect();
             // A plain table can smuggle an unchecked verdict into the lead.
             // Keep the figures but ask for the missing calculation.
-            let names_option = |row: &Vec<Cell>| {
-                let Cell::Label(name) = &row[0] else {
-                    return false;
-                };
-                !name.is_empty()
-                    && [words(&v["title"]), lead, details]
-                        .iter()
-                        .any(|s| s.contains(name))
-            };
+            let context = [
+                self.request,
+                words(&v["title"]),
+                words(&t["title"]),
+                lead,
+                details,
+            ]
+            .join("\n")
+            .to_lowercase();
+            let names_option = |row: &Vec<Cell>| matches!(&row[0], Cell::Label(name) if !name.is_empty() && context.contains(&name.to_lowercase()));
             let comparison = columns.len() == 2
                 && rows.len() >= 2
                 && rows.iter().all(
                     |row| matches!(&row[1], Cell::Label(value) if formula::amount(value).is_some()),
                 )
                 && rows.iter().any(names_option);
+            let tie = if comparison {
+                self.plain_tie(&rows)
+            } else {
+                None
+            };
             if self.put(
                 8,
                 Part::Table {
@@ -620,10 +676,12 @@ impl Draft<'_> {
                 },
             ) && comparison
             {
-                self.issues.push("Compare the figures with ranking, including ties. If incomparable explain why and omit the numeric table.".into());
                 self.answer
                     .blocks
                     .retain(|b| !matches!(b.part, Part::Text { .. }));
+                if !tie.is_some_and(|part| self.put(100, part)) {
+                    self.issues.push("Compare the figures with ranking, including ties. If incomparable explain why and omit the numeric table.".into());
+                }
             }
         }
         for (i, extra) in list(&v["extras"]).iter().take(4).enumerate() {

@@ -1048,10 +1048,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) async fn publish(&mut self, block: Block) -> Result<()> {
-        if self.answer().accepts(&block)? {
-            self.publish_checked(block).await?;
-        }
-        Ok(())
+        self.answer().accepts(&block)?;
+        self.publish_checked(block).await
     }
 
     pub(super) async fn publish_checked(&mut self, mut block: Block) -> Result<()> {

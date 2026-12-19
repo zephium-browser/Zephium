@@ -339,7 +339,7 @@ impl Runs {
     }
     pub async fn serves(&self, key: Key) -> Result<Vec<(CardId, usize)>> {
         self.check(key)?;
-        self.service(mpsc::channel(1).0, HashMap::new())
+        self.service(mpsc::channel(1).0, HashMap::new(), false)
             .serves(key)
             .await
     }

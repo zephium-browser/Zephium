@@ -1,0 +1,145 @@
+use super::*;
+use crate::{cards::Profile, contract::Window, ProfileDirectory};
+use w::Checkpoints;
+
+struct Cameras(Product, AtomicUsize);
+
+impl Checkpoints for Cameras {
+    async fn load(&self, key: Key) -> Result<Vec<u8>> {
+        self.0.load(key).await
+    }
+    async fn replace(&self, key: Key, previous: u64, bytes: Vec<u8>) -> Result<()> {
+        self.0.replace(key, previous, bytes).await
+    }
+}
+
+impl w::Host for Cameras {
+    fn reads_results(&self) -> bool {
+        true
+    }
+    async fn read(&self, key: Key, _: w::ReadMode, s: Selection) -> Result<w::Reading> {
+        let View::Card(Some(card)) = self.0.read(key.scope(), Query::Card(s.card)).await? else {
+            return Err(Error::Missing);
+        };
+        let p::CardKind::Page(id) = card.kind else {
+            return Err(Error::Unavailable);
+        };
+        let View::Page { url, .. } = self.0.read(key.scope(), Query::Page(id)).await? else {
+            return Err(Error::Missing);
+        };
+        let text = match url.as_str() {
+            "https://cameras.example.org/a7c-ii" => {
+                "product: A7C II | price: 2199 USD | resolution: 33 MP | body only"
+            }
+            "https://cameras.example.org/a7-iii" => {
+                "product: A7 III | price: 1499 USD | resolution: 24 MP | body only"
+            }
+            _ => return Err(Error::Missing),
+        };
+        Ok(w::Reading {
+            text: text.into(),
+            detail: None,
+            actions: if self.1.load(Ordering::SeqCst) == 0 {
+                vec![w::Action {
+                    token: ResourceId::generate(),
+                    effect: Effect::Irreversible,
+                    target: url,
+                    preview: "Compare body".into(),
+                }]
+            } else {
+                vec![]
+            },
+        })
+    }
+    async fn perform(&self, _: Key, job: w::Job, _: watch::Receiver<bool>) -> Result<String> {
+        assert!(matches!(job, w::Job::Use { approved: true, .. }));
+        assert_eq!(self.1.fetch_add(1, Ordering::SeqCst), 0);
+        Ok("Compared".into())
+    }
+}
+
+#[tokio::test]
+async fn camera_replays_keep_publishing_after_a_page_action() {
+    let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let (link, writer) = Window::connect(&profile).await.unwrap();
+    let scope = link.current().canvas.scope;
+    for check in [true, false] {
+        let host = Arc::new(Cameras(profile.product(), AtomicUsize::new(0)));
+        let service = profile.product().runs(host.clone());
+        let script = Scripted(Arc::new(Script(AtomicUsize::new(0), check)));
+        let lead = model(script.0.clone());
+        let request = Request {
+            words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?"
+                .into(),
+            selected: vec![],
+            workspace: false,
+            workflows: vec![],
+        };
+        let mut run = service.start(scope, request).await.unwrap();
+        let control = run.control();
+        let wait = async {
+            if check {
+                while script.calls() < 6 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                control.pause().unwrap();
+            }
+        };
+        let drive = async {
+            loop {
+                for event in run
+                    .advance(&lead)
+                    .await
+                    .unwrap_or_else(|e| panic!("call {}: {e:?}", script.calls()))
+                {
+                    if let Event::Permission(q) = event {
+                        assert!(matches!(script.calls(), 2 | 5));
+                        run.control()
+                            .decide(q.id, !check || script.calls() == 5)
+                            .unwrap();
+                    }
+                }
+                match run.status_now() {
+                    p::TaskState::Waiting => run = service.resume(run.key()).await.unwrap(),
+                    p::TaskState::Done => break,
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(drive, wait) })
+            .await
+            .unwrap();
+        let history = service.history(run.key()).await.unwrap();
+        for step in [Activity::Declined, Activity::Paused, Activity::Continued] {
+            assert_eq!(history.contains(&step), check);
+        }
+        assert_eq!(host.1.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            run.outputs().unwrap()[&3],
+            Output::Comparison {
+                recommended: Some(1),
+                ..
+            }
+        ));
+        assert!(
+            matches!(&run.outputs().unwrap()[&1], Output::Lead { values, .. } if values == &[9, 700])
+        );
+        run.adjust(2, 1600).await.unwrap();
+        assert!(matches!(
+            run.outputs().unwrap()[&3],
+            Output::Comparison {
+                recommended: Some(2),
+                ..
+            }
+        ));
+        assert!(matches!(&run.outputs().unwrap()[&4], Output::Chart(v) if v == &[-599, 101]));
+        assert_eq!(run.answer().written_for()[&2], 2400);
+        run.rewrite().await.unwrap();
+        assert_eq!(run.answer().written_for()[&2], 1600);
+        assert_eq!(script.calls(), if check { 11 } else { 9 });
+    }
+    drop(link);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}

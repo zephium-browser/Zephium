@@ -67,7 +67,10 @@ impl WorkModelClient for Script {
                 ),
                 7 => publish(
                     1,
-                    json!({"kind":"text","sources":[1,2],"text":"For cropping, the A7C II adds 9 MP for $700. The A7 III saves that money for a lens. Prices cover bodies only."}),
+                    json!({"kind":"text","sources":[1,2],
+                        "text":"For cropping, the A7C II adds {1} for {2} more. The A7 III leaves that money for a lens.",
+                        "values":[{"value":"s1('33 MP') - s2('24 MP')","unit":"MP"},
+                                  {"value":"s1('2199 USD') - s2('1499 USD')","unit":"USD"}]}),
                 ),
                 8 => ("finish", json!({})),
                 _ => return Err(WorkModelError::Protocol),
@@ -283,3 +286,6 @@ impl Scripted {
             .await?)
     }
 }
+
+#[cfg(test)]
+mod tests;

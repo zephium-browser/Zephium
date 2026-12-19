@@ -962,11 +962,7 @@ fn words_do_not_stand_against_the_sums() {
             matches!(lead,Part::Text {title,text,..} if title=="B · 18.88 kWh" && text=="That’s 0.001 kWh more than C (18.879 kWh).")
         );
         for text in ["B wins.", "It costs €5.", "The difference is {1}."] {
-            let context = block(
-                101,
-                json!({"kind":"text","title":"Basis","text":text,"sources":[1]}),
-            );
-            assert!(answer.check_context(&context).is_err());
+            assert!(!answer.qualitative(text));
         }
     }
 }
@@ -1325,4 +1321,97 @@ fn a_locked_price_stays_cited_without_a_dial() {
         .blocks()
         .iter()
         .any(|b| matches!(b.part, Part::Control { .. })));
+}
+
+#[test]
+fn the_same_annual_rate_is_a_tie_even_when_the_writer_picks_a_winner() {
+    let sources = [page("| **Direct Saver** | 3.40% gross/AER | 3.65% gross/AER |\n| **Income Bonds** | 3.40% gross/3.45% AER | 3.59% gross/3.65% AER |")];
+    let request = "Which paid higher annual interest on 1 January 2024, the UK NS&I Direct Saver or the Income Bonds? Compare AER.";
+    let mut draft = json!({
+        "lead":"Income Bonds paid the higher AER on 1 January 2024: 3.65%, compared with Direct Saver at 3.65%?",
+        "sources":[1],"table":{"columns":["Account","AER"],"rows":[["Direct Saver","3.65%"],["Income Bonds","3.65%"]]}
+    });
+    for ranked in [false, true] {
+        if ranked {
+            draft["ranking"] = json!({"metric":"AER","direction":"more","winner":"Income Bonds","unit":"%",
+                "options":[{"name":"Direct Saver","formula":"s1('3.65% gross/AER')"},
+                           {"name":"Income Bonds","formula":"s1('3.65% AER')"}]});
+        }
+        let (answer, issues) = answer::check(&draft, &sources, request, &[1]);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(
+            matches!(&answer.blocks()[0].part, Part::Text {title,text,..}
+            if title=="Direct Saver = Income Bonds" && text=="The result is the same (3.65%).")
+        );
+        assert!(answer
+            .render(&sources, request)
+            .unwrap()
+            .values()
+            .any(|v| matches!(v, Output::Table(_, None))));
+    }
+}
+
+#[test]
+fn billing_options_never_share_a_total() {
+    let sources = [page("Monthly $9 | Yearly $99 | Two-year plan $189")];
+    let mut draft = json!({
+        "lead":"Each computer needs its own subscription.", "sources":[1],
+        "controls":[{"label":"Computers","unit":"computers","value":1,"min":1,"max":500}],
+        "currency":"USD","labels":{"total":"Total"},
+        "costs":[{"label":"Monthly × 24 months","formula":"s1('$9') * 24 * c1"},
+                 {"label":"Yearly × 2 years","formula":"s1('$99') * 2 * c1"},
+                 {"label":"Two-year plan","formula":"s1('$189') * c1"}],
+        "ranking":{"metric":"Total cost, 24 months","direction":"less","winner":"Two-year plan","unit":"USD",
+            "options":[{"name":"Monthly","formula":"s1('$9') * 24 * c1"},
+                       {"name":"Yearly","formula":"s1('$99') * 2 * c1"},
+                       {"name":"Two-year plan","formula":"s1('$189') * c1"}]}
+    });
+    for request in [
+        "Which Backblaze Computer Backup billing option has the lowest total cost for 24 months for one computer, monthly, yearly or two-year? Let me vary the number of computers.",
+        "Choose a plan under $250.",
+    ] {
+        let (mut answer, issues) = answer::check(&draft, &sources, request, &[1]);
+        assert!(issues.is_empty(), "{issues:?}");
+        for (n, prices) in [(1, ["$216", "$198", "$189"]), (2, ["$432", "$396", "$378"])] {
+            answer.set(1, n).unwrap();
+            let outputs = answer.refresh(&sources, request).unwrap();
+            assert!(!outputs.contains_key(&5));
+            assert!(matches!(&outputs[&7], Output::Table(rows,Some(3)) if rows[0][1..]==prices));
+        }
+        // A budget and differently written line items still describe alternatives.
+        draft["costs"] = json!([
+            {"label":"Pay by month","formula":"c1 * 24 * s1('$9')"},
+            {"label":"Pay by year","formula":"c1 * 2 * s1('$99')"},
+            {"label":"Pay up front","formula":"c1 * s1('$189')"}
+        ]);
+    }
+    draft["ranking"] = Value::Null;
+    let (answer, issues) = answer::check(&draft, &sources, "Compare billing options.", &[1]);
+    assert!(!issues.is_empty());
+    assert!(
+        matches!(&answer.render(&sources,"").unwrap()[&5], Output::Table(rows, None) if rows.len()==3)
+    );
+}
+
+#[test]
+fn one_of_two_equal_offers_can_still_go_on_a_bill() {
+    let sources = [page("Morning pass $12. Evening pass $12. Locker $3.")];
+    let request = "Compare the passes and include a locker under $20.";
+    let (answer, issues) = answer::check(
+        &json!({
+            "lead":"The locker is optional.", "sources":[1], "currency":"USD",
+            "ranking":{"metric":"Price","unit":"USD","direction":"less","winner":"tie",
+                "options":[{"name":"Morning","formula":"s1('Morning pass $12')"},
+                           {"name":"Evening","formula":"s1('Evening pass $12')"}]},
+            "costs":[{"label":"Morning pass","formula":"s1('Morning pass $12')"},
+                     {"label":"Locker","formula":"s1('Locker $3')"}]
+        }),
+        &sources,
+        request,
+        &[1],
+    );
+    assert!(issues.is_empty(), "{issues:?}");
+    let out = answer.render(&sources, request).unwrap();
+    assert!(matches!(&out[&5], Output::Table(rows, None)
+        if rows[2] == ["Total", "$15"] && rows[3] == ["Remaining", "$5"]));
 }

@@ -118,19 +118,16 @@ impl State {
             .iter()
             .filter(|s| !self.earlier.cards.contains(&s.card))
     }
-    pub(super) fn writes_answer(&self) -> bool {
-        !self.acts()
-            && (self.plan.is_empty() || self.answer.design.is_some())
-            && self
-                .sources
-                .iter()
-                .any(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
-    }
-    /// Whether the person gave the run something to work on, beside asking.
+    /// An offer expires when used or declined. The work continues, even
+    /// across a pause, without granting the old action again.
     pub(super) fn acts(&self) -> bool {
         self.request.workspace
             || self.chosen().next().is_some()
             || !self.request.workflows.is_empty()
+            || self
+                .record
+                .iter()
+                .any(|a| matches!(a, Activity::Asked(..) | Activity::Used(..)))
     }
     /// Whether the person changed direction after asking.
     pub(super) fn steered(&self) -> bool {
