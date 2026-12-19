@@ -676,7 +676,7 @@ impl Shell {
                 });
             })),
             on_hide: on(|this, _, cx| this.toggle_sidebar(cx)),
-            on_needs_you: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Tasks), cx)),
+            on_needs_you: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Needs), cx)),
             on_tasks: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Tasks), cx)),
             on_system: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Knows), cx)),
             on_person: Some(Rc::new(move |b, w, cx| {

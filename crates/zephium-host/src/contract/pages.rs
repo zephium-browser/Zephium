@@ -176,6 +176,7 @@ impl MainThread {
             key("new", u32::from(b'T'), false),
             key("close", u32::from(b'W'), false),
             key("sidebar", 0xDC, false),
+            key("downloads", u32::from(b'J'), false),
             key("recent", 0x09, false),
             key("reload", u32::from(b'R'), false),
         ]);

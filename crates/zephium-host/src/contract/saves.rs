@@ -85,6 +85,8 @@ impl Ask {
                     | Self::RestoreWorkspace(_)
                     | Self::NewSpace(_)
                     | Self::External(_)
+                    | Self::Decide { .. }
+                    | Self::Remember(_)
                     | Self::Edit(
                         Intent::Open {
                             origin: Origin::Field,
@@ -95,6 +97,9 @@ impl Ask {
                             | Intent::Move { .. }
                             | Intent::Split { .. }
                             | Intent::SetOpen(..)
+                            | Intent::SaveTask(_)
+                            | Intent::Complete(_)
+                            | Intent::Reviewed(_)
                     )
             )
     }

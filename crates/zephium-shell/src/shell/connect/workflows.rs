@@ -330,7 +330,7 @@ impl Shell {
                 s.connected.workflow.recorder = Some(Rc::new(rec));
                 s.recording(
                     Some(flow::RecorderView {
-                        command: "Recording".into(),
+                        command: "".into(),
                         steps,
                         started: Instant::now(),
                         paused: false,
@@ -391,10 +391,22 @@ impl Shell {
                 }
             })
             .collect();
+        // Named after the page it was done on, until the person says better.
+        let page = self
+            .open_page_id()
+            .and_then(|id| self.card(id))
+            .map(|c| c.title.chars().take(60).collect::<String>())
+            .filter(|title| !title.trim().is_empty());
         if self.place != Place::Canvas {
             self.go_back(w, cx)
         }
-        self.review(&d.workflow().name, &d.workflow().command, steps, w, cx);
+        let name = page.as_ref().unwrap_or(&d.workflow().name);
+        let command = page
+            .as_deref()
+            .and_then(command_for)
+            .map(|command| self.free_command(command))
+            .unwrap_or_else(|| d.workflow().command.clone());
+        self.review(name, &command, steps, w, cx);
         if let Some(r) = &mut self.flow.review {
             r.timed = false;
         }
@@ -411,6 +423,7 @@ impl Shell {
             || "Piece".into(),
             |c| c.title.chars().take(60).collect::<String>(),
         );
+        self.quiet(cx);
         let f = &mut self.connected.workflow;
         if self.connected.agent.live
             || f.pick.is_some()
@@ -435,7 +448,6 @@ impl Shell {
                         .is_some_and(|p| p.url == c.at.url)
             })
         });
-        self.connected.message = None;
         let (ready, mut started) = tokio::sync::oneshot::channel();
         f.pick = Some(cx.spawn_in(w, async move |this, cx| {
             let picker = wf::Picker {
@@ -588,7 +600,7 @@ impl Shell {
     }
     pub(super) fn frame_board(&mut self, cx: &mut Context<Self>) {
         if let Some(rect) = self.connected.workflow.rect {
-            self.look_at(rect, cx)
+            self.look_beside(rect, cx)
         }
     }
     pub(in crate::shell) fn project_pieces(&mut self, cx: &mut Context<Self>) {
@@ -621,8 +633,17 @@ impl Shell {
                 rows.push(view);
             }
             let view = flow::BoardView {
-                command: flow.command.clone().into(),
-                summary: result.summary.clone().into(),
+                command: if flow.name.trim().is_empty() {
+                    flow.command.clone().into()
+                } else {
+                    flow.name.clone().into()
+                },
+                // A run with nothing to add says its own name again.
+                summary: if result.summary == flow.name {
+                    "".into()
+                } else {
+                    result.summary.clone().into()
+                },
                 when: if rows
                     .iter()
                     .any(|r| matches!(r.fresh, flow::Fresh::Stale { .. }))
@@ -691,8 +712,10 @@ impl Shell {
             Some(_) => Reading::Text(piece.value.clone().into()),
             None => Reading::Picture,
         };
-        let (y, m, d) = civil(piece.captured_ms.div_euclid(86400000));
-        let since = format!("{y:04}-{m:02}-{d:02}").into();
+        let since = super::place::day_of(piece.captured_ms).map_or_else(
+            || "earlier".into(),
+            |day| places::words::say_day(day, self.today()).into(),
+        );
         let fresh = if piece.stale {
             flow::Fresh::Stale {
                 since,
@@ -722,4 +745,34 @@ impl Shell {
             history: vec![],
         }
     }
+}
+
+impl Shell {
+    /// The command, with a number behind it when another workflow has it.
+    fn free_command(&self, command: String) -> String {
+        let taken = |c: &str| self.flow.workflows.iter().any(|w| *w.command == *c);
+        if !taken(&command) {
+            return command;
+        }
+        (2..=self.flow.workflows.len() + 2)
+            .map(|n| format!("{command}-{n}"))
+            .find(|c| !taken(c))
+            .unwrap_or(command)
+    }
+}
+
+/// What one could type to run something of this name: its first words.
+fn command_for(name: &str) -> Option<String> {
+    let mut command = String::new();
+    let words = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    for word in words {
+        if command.chars().count() + word.chars().count() > 24 {
+            break;
+        }
+        command.push(if command.is_empty() { '/' } else { '-' });
+        command.push_str(&word.to_lowercase());
+    }
+    (!command.is_empty()).then_some(command)
 }

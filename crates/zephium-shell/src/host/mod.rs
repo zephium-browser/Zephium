@@ -12,6 +12,7 @@ pub fn command(name: &str) -> Option<Command> {
         "new" => Command::New,
         "close" => Command::Close,
         "sidebar" => Command::Sidebar,
+        "downloads" => Command::Downloads,
         "recent" => Command::Recent,
         "reload" => Command::Reload,
         _ => return None,

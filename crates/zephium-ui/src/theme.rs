@@ -5,6 +5,7 @@ use gpui::{App, Global, SharedString};
 use gpui_component::{Theme, ThemeMode};
 
 use crate::look::{radius, text, Appearance, Look, Platform};
+use crate::{tokens, typeface};
 
 /// What the platform said last, and what the person chose in Zephium.
 #[derive(Clone, Copy, Default)]
@@ -12,6 +13,7 @@ struct Settings {
     platform: Platform,
     /// Reduced motion asked for in Zephium itself, on top of the system's.
     prefer_reduced_motion: bool,
+    typeface: bool,
 }
 
 impl Global for Settings {}
@@ -32,6 +34,20 @@ pub fn install(appearance: Appearance, cx: &mut App) {
     look.material = material;
     cx.set_global(look);
     cx.set_reduce_motion(look.reduce_motion);
+    if !settings.typeface {
+        match typeface::load(cx) {
+            Ok(()) => cx.default_global::<Settings>().typeface = true,
+            // Words are then drawn in the system's typeface.
+            Err(error) => eprintln!("The typeface could not be loaded: {error}"),
+        }
+    }
+    cx.set_global(tokens::Look {
+        reduce_motion: look.reduce_motion,
+        ..tokens::Look::new(match appearance {
+            Appearance::Light => tokens::Mode::Light,
+            Appearance::Dark => tokens::Mode::Dark,
+        })
+    });
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
@@ -145,6 +161,11 @@ pub fn set_reduce_motion(reduce: bool, cx: &mut App) {
     let platform = cx.default_global::<Settings>().platform;
     look.reduce_motion = reduce || platform.reduce_motion;
     cx.set_global(look);
+    let now = tokens::ActiveLook::look(cx);
+    cx.set_global(tokens::Look {
+        reduce_motion: look.reduce_motion,
+        ..now
+    });
     cx.set_reduce_motion(look.reduce_motion);
 }
 

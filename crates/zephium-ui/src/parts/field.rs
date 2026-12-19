@@ -1,0 +1,412 @@
+//! The field: the window's own material, hanging from the top edge into the
+//! canvas. Closed it is one line; open it is the line, one row with
+//! everything, and what was found.
+//!
+//! Its owner keeps how far it is open and says what is in it; this draws it
+//! and the one edge around it and the canvas.
+
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    canvas, div, point, AnyElement, App, Bounds, Div, ElementId, Entity, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
+    Styled, Window,
+};
+use gpui_component::input::{Input, InputState};
+
+use super::{Changed, Handler, Held, KeyHint, Lead, ListRow, Place, Pointer, Slip, Touch, Typed};
+use crate::material::{focus_ring, CanvasCut, Outline, Reach, Relief};
+use crate::movement;
+use crate::tokens::{motion, radius, size, space, text, ActiveLook, Depth, Look};
+
+fn pad() -> Pixels {
+    space::s12()
+}
+
+/// The height of the field when it is open over the row of controls and
+/// `rows` rows.
+pub fn height(rows: usize) -> Pixels {
+    tall(controls_height() + size::control_l() * rows as f32)
+}
+
+/// Its height over parts `parts` high.
+pub fn tall(parts: Pixels) -> Pixels {
+    size::field_bar() + parts + space::s8()
+}
+
+/// The height of [`controls`] with the room around them.
+pub fn controls_height() -> Pixels {
+    space::s4() + size::control_m() + space::s12()
+}
+
+/// How far the field hangs into the canvas.
+#[derive(Clone, Copy, Debug)]
+pub struct Hang {
+    pub well: Bounds<Pixels>,
+    /// From 0 to 1.
+    pub open: f32,
+    /// Its height when it is open.
+    pub tall: Pixels,
+}
+
+impl Hang {
+    /// How the canvas is cut around it. The width runs ahead of the height.
+    fn cut(&self) -> CanvasCut {
+        let Self { well, open, tall } = *self;
+        let mix = |a: Pixels, b: Pixels, t: f32| a + (b - a) * t;
+        let wide = (open / motion::width_ahead()).min(1.);
+        let room = well.size.width - space::s32() * 2.;
+        let width = mix(
+            size::field_closed().min(room),
+            size::field_open().min(room),
+            wide,
+        );
+        // At rest both sides lie on whole points; on the way they glide.
+        let half = width / 2.;
+        let middle = well.center().x.round();
+        CanvasCut {
+            well,
+            radius: radius::well(),
+            field_left: middle - half,
+            field_right: middle + half,
+            field_bottom: well.top() + mix(size::field_bar(), tall, open),
+            field_radius: radius::window(),
+            shoulder: radius::well(),
+        }
+    }
+
+    /// Where it lies in the window.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        let cut = self.cut();
+        Bounds::from_corners(
+            point(cut.field_left, self.well.top()),
+            point(cut.field_right, cut.field_bottom),
+        )
+    }
+}
+
+/// The field's body and the one edge around it and the canvas, over the whole
+/// window.
+pub fn body(hang: Hang) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            let look = cx.look();
+            let Hang { well, open, .. } = hang;
+            let cut = hang.cut();
+            let hung = hang.bounds();
+            // What is under the open field falls into its shadow.
+            window.with_content_mask(Some(gpui::ContentMask { bounds: well }), |window| {
+                let mut shadow = look.shadow(Depth::Overlay);
+                for s in &mut shadow {
+                    s.color = s.color.opacity(open);
+                }
+                window.paint_drop_shadows(hung, gpui::Corners::all(cut.field_radius), &shadow);
+            });
+            cut.paint_field(look.tone.material, window);
+            Outline::Cut(cut).paint(&look.edge(Relief::Raised, Reach::Window), window);
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// What the line says while the field is closed.
+#[derive(Clone)]
+pub struct Rest {
+    pub lead: Lead,
+    pub words: SharedString,
+    /// More about it, quieter.
+    pub detail: Option<SharedString>,
+    /// Only says what the field is for.
+    pub hint: bool,
+    pub keys: Option<SharedString>,
+}
+
+/// What is written in.
+#[derive(Clone)]
+pub struct Writing {
+    pub input: Entity<InputState>,
+    /// Something is typed.
+    pub typed: bool,
+    /// What it says while nothing is.
+    pub hint: SharedString,
+}
+
+#[derive(IntoElement)]
+pub struct Field {
+    hang: Hang,
+    rest: Rest,
+    writing: Writing,
+    end: Option<AnyElement>,
+    parts: Vec<AnyElement>,
+    open: Option<Handler>,
+}
+
+impl Field {
+    pub fn new(hang: Hang, rest: Rest, writing: Writing) -> Self {
+        Self {
+            hang,
+            rest,
+            writing,
+            end: None,
+            parts: Vec::new(),
+            open: None,
+        }
+    }
+    /// What stands at the end of the line, closed or open.
+    pub fn end(mut self, end: impl IntoElement) -> Self {
+        self.end = Some(end.into_any_element());
+        self
+    }
+    /// What it opens into, top to bottom.
+    pub fn part(mut self, part: impl IntoElement) -> Self {
+        self.parts.push(part.into_any_element());
+        self
+    }
+    pub fn on_open(mut self, open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.open = Some(Rc::new(open));
+        self
+    }
+}
+
+/// How much of the closed line and of the typed words is seen.
+struct Seen {
+    rest: f32,
+    typed: f32,
+}
+
+impl Seen {
+    /// The closed words go before the others come, in the same place, so the
+    /// two never lie over each other. A hint with nothing typed stays.
+    fn at(open: f32, stays: bool) -> Self {
+        if stays {
+            return Self {
+                rest: 1.,
+                typed: 1.,
+            };
+        }
+        let gone = motion::hint_gone();
+        Self {
+            rest: 1. - movement::between(open, 0., gone),
+            typed: movement::between(open, gone, motion::words_come()),
+        }
+    }
+}
+
+fn line_of(ink: Hsla) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .whitespace_nowrap()
+        .text_color(ink)
+}
+
+impl Rest {
+    fn words(&self, near: bool, look: &Look) -> Div {
+        let ink = match (self.hint, near) {
+            (true, false) => look.ink.tertiary,
+            (true, true) => look.ink.secondary,
+            (false, _) => look.ink.primary,
+        };
+        line_of(ink)
+            .gap(space::s8())
+            .child(div().min_w_0().one_line().child(self.words.clone()))
+            .children(self.detail.clone().map(|detail| {
+                let detail = div().flex_1().min_w_0().one_line().child(detail);
+                detail.text_color(look.ink.tertiary)
+            }))
+    }
+}
+
+impl RenderOnce for Field {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let open = self.hang.open;
+        let bounds = self.hang.bounds();
+        let bar = Touch::new(&"field".into(), Held::default(), window, cx);
+        let near = open == 0. && bar.pointer(cx) != Pointer::Away;
+        // Everything below the line comes in as one piece, with the foot.
+        let shown = movement::between(open, motion::rows_from(), motion::rows_by());
+        let rise = motion::menu_rise() * (1. - open);
+        let Writing { input, typed, hint } = self.writing;
+        let name = hint.clone();
+        let stays = self.rest.hint && !typed;
+        let seen = Seen::at(open, stays);
+        let words = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .when(seen.rest > 0., |el| {
+                el.child(self.rest.words(near, &look).opacity(seen.rest))
+            })
+            .when(open > 0. && !typed && !stays, |el| {
+                el.child(line_of(look.ink.tertiary).opacity(seen.typed).child(hint))
+            })
+            .when(open > 0., |el| {
+                el.child(
+                    line_of(look.ink.primary).opacity(seen.typed).child(
+                        Input::new(&input)
+                            .appearance(false)
+                            .px_0()
+                            .py_0()
+                            .h(text::reading().line)
+                            .text_size(text::reading().size)
+                            .aria_label(name.clone()),
+                    ),
+                )
+            });
+        let closed = 1. - movement::arrival(open, 0.);
+        let lead_ink = if near {
+            look.ink.primary
+        } else {
+            look.ink.secondary
+        };
+        let line = div()
+            .id("field")
+            .role(Role::SearchInput)
+            .aria_label(if self.rest.hint {
+                name
+            } else {
+                self.rest.words.clone()
+            })
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::s8())
+            .px(pad() + space::s6())
+            .pr(pad())
+            .h(size::field_bar())
+            .step(text::reading())
+            .when(closed > 0., |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .w((size::icon_m() + space::s2()) * closed)
+                        .opacity(seen.rest.min(closed))
+                        .child(self.rest.lead.clone().draw(lead_ink, &look)),
+                )
+            })
+            .child(words)
+            .when_some(self.rest.keys.filter(|_| closed > 0.), |el, keys| {
+                el.child(div().flex_none().opacity(closed).child(KeyHint(keys)))
+            })
+            .children(self.end)
+            .when(bar.shows_focus(window), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset(space::s6())
+                        .h(size::field_bar() - space::s12())
+                        .child(focus_ring(radius::groove(), &look)),
+                )
+            });
+        // Open, the line belongs to the words in it.
+        let line = if open == 0. {
+            bar.wire(line, self.open).into_any_element()
+        } else {
+            line.into_any_element()
+        };
+        div()
+            .absolute()
+            .left(bounds.left())
+            .top(bounds.top())
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .overflow_hidden()
+            .key_context("Field")
+            .occlude()
+            .child(line)
+            .when(open > 0., |el| {
+                el.child(
+                    div()
+                        .relative()
+                        .top(-rise)
+                        .opacity(shown)
+                        .flex()
+                        .flex_col()
+                        .px(pad())
+                        .children(self.parts),
+                )
+            })
+    }
+}
+
+/// The one row with everything: how it is asked on the left, what is added
+/// and sent on the right.
+pub fn controls(left: Vec<AnyElement>, right: Vec<AnyElement>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::s8())
+        .h(size::control_m())
+        .mt(space::s4())
+        .mb(space::s12())
+        .children(left)
+        .child(div().flex_1())
+        .children(right)
+}
+
+/// What was found, with one slip under the chosen row.
+#[derive(IntoElement)]
+pub struct Found {
+    id: ElementId,
+    rows: Vec<ListRow>,
+    chosen: usize,
+    by_keys: bool,
+    over: Option<Changed<usize>>,
+}
+
+impl Found {
+    /// `by_keys` says the keyboard chose the row, so the slip slides there.
+    pub fn new(id: impl Into<ElementId>, rows: Vec<ListRow>, chosen: usize, by_keys: bool) -> Self {
+        Self {
+            id: id.into(),
+            rows,
+            chosen,
+            by_keys,
+            over: None,
+        }
+    }
+    /// The pointer came to another row.
+    pub fn on_over(mut self, over: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.over = Some(Rc::new(over));
+        self
+    }
+}
+
+impl RenderOnce for Found {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let place = Place::default();
+        let slip = Slip::new(self.id.clone(), &place, radius::groove()).at_once(!self.by_keys);
+        let rows = self.rows.into_iter().enumerate().map(|(i, row)| {
+            let over = self.over.clone().filter(|_| i != self.chosen);
+            div()
+                .id(("row", i))
+                .when_some(over, |el, over| {
+                    el.on_mouse_move(move |_, window, cx| over(i, window, cx))
+                })
+                .child(row.chosen(i == self.chosen).place(&place, i as u128))
+        });
+        div()
+            .id(self.id)
+            .role(Role::List)
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .mx(-space::s4())
+            .child(div().absolute().top_0().left_0().size_full().child(slip))
+            .children(rows)
+    }
+}

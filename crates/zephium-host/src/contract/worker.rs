@@ -67,6 +67,7 @@ impl Window {
     pub async fn connect(profile: &Profile) -> Result<(Self, Writer)> {
         let service = profile.product();
         let events = service.subscribe();
+        let suggestions = service.suggestions();
         let mut scope = p::Scope {
             profile: profile.id(),
             space: p::SpaceId::generate(),
@@ -134,6 +135,7 @@ impl Window {
             queue.clone(),
             publisher,
             events,
+            suggestions,
             profile.runs.clone(),
         ));
         Ok((
@@ -182,13 +184,16 @@ impl Worker {
         self.load(scope).await
     }
     fn date_piece(card: &mut Card, reading: &p::Piece) {
-        let (y, m, d) = civil(reading.captured_ms.div_euclid(86_400_000));
+        let (_, month, day) = civil(reading.captured_ms.div_euclid(86_400_000));
         let stale = if reading.stale {
             " · Last available"
         } else {
             ""
         };
-        card.title = format!("{} · {y:04}-{m:02}-{d:02}{stale}", card.title);
+        let month = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ][(month as usize + 11) % 12];
+        card.title = format!("{} · {day} {month}{stale}", card.title);
     }
 
     async fn load(&mut self, scope: p::Scope) -> Result<State> {
@@ -317,8 +322,20 @@ impl Worker {
             return Err(Error::Unavailable);
         };
         state.workflows = flows.into_iter().map(|w| (w.id, w)).collect();
+        state.suggestions = self.suggestions(scope).await?;
 
         Ok(state)
+    }
+    async fn suggestions(&self, scope: Scope) -> Result<IndexMap<ResourceId, Suggestion>> {
+        let rows = self.service.proposals_in_space(scope).await?;
+        Ok(rows.into_iter().map(|s| (s.id, s)).collect())
+    }
+    async fn suggest(&self, state: &mut State) -> Result<()> {
+        let next = self.suggestions(state.canvas.scope).await?;
+        if next != state.attention.suggestions {
+            Arc::make_mut(&mut state.attention).suggestions = next;
+        }
+        Ok(())
     }
     async fn anonymous(&mut self, state: &mut CanvasView) -> Result<()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -734,6 +751,32 @@ impl Worker {
                 done.revision = snap.revision;
                 return Ok(done);
             }
+            Ask::Decide { suggestion, keep } => {
+                // It is answered where it was asked, not where the person is.
+                let asked = state
+                    .attention
+                    .suggestions
+                    .get(&suggestion)
+                    .ok_or(Error::Missing)?
+                    .scope;
+                let op = self.service.decide(asked, suggestion, keep).await?;
+                *committed = true;
+                match op {
+                    Some(op) => {
+                        if self.patch(state, op).await.is_err() {
+                            *state = self.load(state.canvas.scope).await?;
+                        }
+                    }
+                    None => self.suggest(state).await?,
+                }
+            }
+            Ask::Remember(text) => {
+                let op = self.service.remember(scope, text).await?;
+                *committed = true;
+                if self.patch(state, op).await.is_err() {
+                    *state = self.load(state.canvas.scope).await?;
+                }
+            }
             Ask::Draft(place, body) => self.service.save_draft(scope.profile, place, body).await?,
             Ask::Position(page, url, at) => {
                 if self
@@ -869,6 +912,8 @@ impl Worker {
                     }
                     Ask::Run(_)
                     | Ask::External(_)
+                    | Ask::Decide { .. }
+                    | Ask::Remember(_)
                     | Ask::Draft(..)
                     | Ask::Position(..)
                     | Ask::Peek(_)
@@ -1000,6 +1045,7 @@ impl Worker {
         queue: Queue,
         tx: Publisher,
         mut events: broadcast::Receiver<Operation>,
+        mut suggestions: watch::Receiver<u64>,
         book: Arc<runs::Book>,
     ) -> bool {
         // A stopped subscription must settle every queued ticket, even on cancellation.
@@ -1107,6 +1153,11 @@ impl Worker {
                     if !self.consume(event, &mut state, &queue, &tx).await {
                         return false;
                     }
+                }
+                asked = suggestions.changed() => {
+                    if asked.is_err() { return false }
+                    // Missed ones are read again with the next change.
+                    let _ = self.suggest(&mut state).await;
                 }
                 _ = midnight.tick() => {
                     let scope = Scope {

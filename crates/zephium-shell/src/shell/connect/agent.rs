@@ -454,6 +454,11 @@ impl Shell {
         format!("{read}; {kept}")
     }
 
+    /// The address of a card the run opened.
+    pub(super) fn card_url(&self, card: p::CardId) -> Option<String> {
+        self.board.borrow().faces.get(&card)?.url.clone()
+    }
+
     pub(super) fn view_agent(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
         if self.connected.agent.live || self.connected.agent.start.is_some() {
             return;

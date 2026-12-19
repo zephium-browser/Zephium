@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Result, SharedString};
 
 use crate::icon::{icon_bytes, ICON_FILES};
+use crate::sign;
 
 /// Kit components ask for their own icon names; they draw ours instead.
 fn kit_alias(name: &str) -> &str {
@@ -16,11 +17,14 @@ fn kit_alias(name: &str) -> &str {
     }
 }
 
-/// Serves the embedded icons at `icons/<name>.svg`.
+/// Serves the embedded icons at `icons/<name>.svg`, and what [`sign`] draws.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(drawn) = sign::drawn(path)? {
+            return Ok(Some(drawn));
+        }
         let name = path
             .strip_prefix("icons/")
             .and_then(|rest| rest.strip_suffix(".svg"));

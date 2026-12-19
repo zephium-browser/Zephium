@@ -16,6 +16,7 @@ pub mod flow;
 mod icons;
 mod menu;
 mod note;
+mod notices;
 mod paint;
 pub mod places;
 pub mod search;
@@ -60,6 +61,7 @@ pub mod actions {
             NewPage,
             CloseCard,
             ToggleSidebar,
+            Downloads,
             NextRecent,
             PreviousRecent,
             Reload,
@@ -112,6 +114,10 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(key!("t"), NewPage, at),
         KeyBinding::new(key!("w"), CloseCard, at),
         KeyBinding::new(key!("\\"), ToggleSidebar, at),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("shift-cmd-j", Downloads, at),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-j", Downloads, at),
         KeyBinding::new("ctrl-tab", NextRecent, at),
         KeyBinding::new("ctrl-shift-tab", PreviousRecent, at),
         KeyBinding::new(key!("r"), Reload, at),
@@ -175,6 +181,7 @@ pub fn install_menus(cx: &mut gpui::App) {
         ]),
         Menu::new("View").items([
             MenuItem::action("Sidebar", ToggleSidebar),
+            MenuItem::action("Downloads", Downloads),
             MenuItem::separator(),
             MenuItem::action("Show Whole Canvas", ShowAll),
             MenuItem::action("Zoom In", ZoomIn),
@@ -218,6 +225,7 @@ pub enum Command {
     New,
     Close,
     Sidebar,
+    Downloads,
     Recent,
     Reload,
     Back,
@@ -286,6 +294,8 @@ pub struct Shell {
     /// The window's size at the last frame, in logical pixels.
     size: (f32, f32),
     asking: Vec<ask::Asking>,
+    /// How high the open question came out, for the part of a page it covers.
+    sheet_height: Rc<std::cell::Cell<f32>>,
     outside: std::collections::VecDeque<(u64, zephium_host::cards::outside::Permission)>,
     /// Search results pulled out as cards: result to card.
     pulled: HashMap<u64, CardId>,
@@ -295,6 +305,8 @@ pub struct Shell {
     search: Entity<search::SearchLayer>,
     flow: flow::FlowState,
     downloads: Vec<downloads::Downloading>,
+    downloads_place: downloads::DownloadsPlace,
+    notices: notices::Notices,
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
     running: Option<answer::Running>,
@@ -450,6 +462,7 @@ impl Shell {
                 (f32::from(s.width), f32::from(s.height))
             },
             asking: Vec::new(),
+            sheet_height: Default::default(),
             outside: Default::default(),
             pulled: HashMap::new(),
             tickets: Vec::new(),
@@ -457,6 +470,8 @@ impl Shell {
             search,
             flow: Default::default(),
             downloads: Vec::new(),
+            downloads_place: Default::default(),
+            notices: Default::default(),
             flow_layer,
             answer_layer,
             running: None,
@@ -615,6 +630,31 @@ impl Shell {
     /// not fit is cut at the edges rather than shrunk.
     pub fn look_near(&mut self, world: Rect, min: f32, cx: &mut Context<Self>) {
         let to = camera::fit(world.expand(Point::new(40., 40.)), self.area(), min, 1.);
+        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        cx.notify();
+    }
+
+    /// Shows `world` and the cards beside it when they fit at a size that can
+    /// be read; else it alone from the sidebar's edge, so that nothing next
+    /// to it is left half under the sidebar.
+    pub(super) fn look_beside(&mut self, world: Rect, cx: &mut Context<Self>) {
+        const READS: f32 = 0.8;
+        let area = self.area();
+        let air = Point::new(40., 40.);
+        let all = self
+            .cards()
+            .iter()
+            .map(|c| c.bounds.rect())
+            .fold(world, join)
+            .expand(air);
+        let whole = camera::fit(all, area, 0.05, 1.);
+        let to = if whole.zoom() >= READS {
+            whole
+        } else {
+            let to = camera::fit(world.expand(air), area, READS, 1.);
+            let from = to.project(world, area.view).origin.x - area.free.origin.x;
+            Camera::new(to.center + Point::new(from / to.zoom(), 0.), to.zoom())
+        };
         self.canvas.update(cx, |c, cx| c.glide(to, cx));
         cx.notify();
     }
@@ -928,6 +968,7 @@ impl Shell {
     }
 
     fn switch_workspace(&mut self, w: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_panel(None, cx);
         if Some(w) == self.workspace() && self.place == Place::Canvas {
             return;
         }
@@ -994,6 +1035,7 @@ impl Shell {
 
     /// Opens what a card holds: pages and pictures fill the view, notes take the keyboard.
     fn open_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_panel(None, cx);
         let product = &self.store;
         if product.state.canvas.bindings.anonymous.contains(&id)
             && let Some(changed) = product.state.canvas.bindings.cards.get(&id)
@@ -1380,6 +1422,7 @@ impl Shell {
             Command::New => self.new_field(window, cx),
             Command::Close => self.close_card(window, cx),
             Command::Sidebar => self.toggle_sidebar(cx),
+            Command::Downloads => self.toggle_downloads(cx),
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {
                 if let Some(id) = self.open_page_id() {
@@ -1415,7 +1458,7 @@ impl Shell {
             return;
         }
         if self.places.open.is_some() {
-            self.show_panel(None, cx);
+            self.places_escape(window, cx);
             return;
         }
         if self.flow_escape(cx) {

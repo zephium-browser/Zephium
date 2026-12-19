@@ -1,0 +1,480 @@
+//! The places a person lives in beside the workspaces: what needs them, their
+//! tasks, and what Zephium knows. Each takes the canvas's room. They draw
+//! plain values the host sets; choices go back as [`PlaceIntent`].
+
+use gpui::{
+    div, px, AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, SharedString, Styled, UniformListScrollHandle, Window,
+};
+use gpui_component::input::InputState;
+use zephium_core::tasks::Date;
+use zephium_ui::parts::place::column;
+use zephium_ui::tokens::{size, space, ActiveLook as _};
+
+use super::Shell;
+use crate::model::{ResourceId, WorkspaceId};
+
+mod needs;
+mod system;
+mod tasks;
+pub mod words;
+
+pub use needs::Suggestion;
+pub use system::{Fact, Known, Outside};
+pub use words::Written;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Needs,
+    Tasks,
+    Knows,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskState {
+    /// Not begun: the person's, or an agent's that waits for its day.
+    Ready,
+    Running,
+    /// Stopped by the person or a restart; it can go on.
+    Paused,
+    /// Stopped for the person: a step to allow, a sign-in, a choice.
+    Waiting,
+    Failed,
+    Stopped,
+    Done,
+}
+
+#[derive(Clone)]
+pub struct TaskRow {
+    pub id: ResourceId,
+    pub title: SharedString,
+    pub state: TaskState,
+    /// Where it stands, in words: "Reading 3 pages", "Send the email to Anna?".
+    pub detail: SharedString,
+    pub workspace: Option<(WorkspaceId, SharedString)>,
+    /// Who does it, when it is neither the person nor Zephium.
+    pub by: Option<SharedString>,
+    pub due: Option<Date>,
+    pub time: Option<SharedString>,
+    pub repeat: Option<SharedString>,
+    /// An agent does it.
+    pub agent: bool,
+    /// Work that runs by itself, not something a person ticks off.
+    pub run: bool,
+    /// Done, and nobody has looked at it yet.
+    pub fresh: bool,
+}
+
+impl TaskRow {
+    pub fn new(id: ResourceId, title: impl Into<SharedString>, state: TaskState) -> Self {
+        Self {
+            id,
+            title: title.into(),
+            state,
+            detail: SharedString::default(),
+            workspace: None,
+            by: None,
+            due: None,
+            time: None,
+            repeat: None,
+            agent: false,
+            run: false,
+            fresh: false,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct TasksView {
+    pub tasks: Vec<TaskRow>,
+    pub outside: Vec<Outside>,
+}
+
+/// What the person did in these places, for the host.
+#[derive(Clone, Debug)]
+pub enum PlaceIntent {
+    OpenTask(ResourceId),
+    OpenWorkspace(WorkspaceId),
+    Write {
+        task: Written,
+        agent: bool,
+    },
+    Rewrite {
+        id: ResourceId,
+        task: Written,
+    },
+    Complete(ResourceId),
+    Reopen(ResourceId),
+    Postpone(ResourceId),
+    Remove(ResourceId),
+    Restore,
+    /// Gives an agent's task to it now.
+    Start(ResourceId),
+    CutAccess(ResourceId),
+    Correct {
+        fact: ResourceId,
+        text: String,
+    },
+    Forget(ResourceId),
+    Teach(String),
+    Decide {
+        suggestion: ResourceId,
+        keep: bool,
+    },
+}
+
+#[derive(Default)]
+pub struct PlacesState {
+    pub(super) open: Option<Panel>,
+    pub(super) today: Option<Date>,
+    tasks: TasksView,
+    known: Vec<Known>,
+    pub(super) suggestions: Vec<Suggestion>,
+    /// It was just opened and has not taken the keyboard yet.
+    arriving: bool,
+    focus: Option<FocusHandle>,
+    /// The line new things are written on, and what was understood.
+    line: Option<(Entity<InputState>, gpui::Subscription)>,
+    written: Option<Written>,
+    to_agent: bool,
+    editing: Option<(ResourceId, Entity<InputState>, gpui::Subscription)>,
+    cursor: Option<ResourceId>,
+    done_open: bool,
+    list: UniformListScrollHandle,
+    scroll: gpui::ScrollHandle,
+    /// The name of a task just removed, while it can be brought back.
+    removed: Option<(SharedString, gpui::Task<()>)>,
+}
+
+impl gpui::EventEmitter<PlaceIntent> for Shell {}
+
+impl Shell {
+    pub fn set_tasks(&mut self, tasks: TasksView, cx: &mut Context<Self>) {
+        self.places.tasks = tasks;
+        cx.notify();
+    }
+
+    pub fn set_known(&mut self, known: Vec<Known>, cx: &mut Context<Self>) {
+        self.places.known = known;
+        cx.notify();
+    }
+
+    pub fn set_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
+        self.places.suggestions = suggestions;
+        cx.notify();
+    }
+
+    pub fn set_today(&mut self, today: Date, cx: &mut Context<Self>) {
+        if self.places.today != Some(today) {
+            self.places.today = Some(today);
+            cx.notify();
+        }
+    }
+
+    /// Goes to a place, or back to what was there before.
+    pub fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
+        if panel.is_none() && self.places.open.is_none() {
+            return;
+        }
+        let places = &mut self.places;
+        places.arriving = panel.is_some() && places.open != panel;
+        places.open = panel;
+        places.editing = None;
+        places.cursor = None;
+        places.line = None;
+        places.written = None;
+        places.to_agent = false;
+        places.scroll = Default::default();
+        cx.notify();
+    }
+
+    /// Escape in a place: first out of what is written, then out of it.
+    pub(super) fn places_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.places.editing.take().is_some() {
+            self.focus_place(window, cx);
+        } else if let Some((line, _)) = &self.places.line
+            && !line.read(cx).value().is_empty()
+        {
+            line.clone()
+                .update(cx, |line, cx| line.set_value("", window, cx));
+            self.places.written = None;
+        } else {
+            self.show_panel(None, cx);
+            self.return_focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn focus_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.places.focus.get_or_insert_with(|| cx.focus_handle());
+        focus.clone().focus(window, cx);
+    }
+
+    /// The day it is for the person. Until the system has said it, the day it
+    /// is in Greenwich.
+    pub(super) fn today(&self) -> Date {
+        self.places.today.unwrap_or_else(|| {
+            let seconds = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            let (y, m, d) = super::civil(seconds.div_euclid(86_400));
+            Date::new(y as u16, m as u8, d as u8)
+                .or(Date::new(2000, 1, 1))
+                .unwrap_or_else(|| unreachable!("the first of January is a day"))
+        })
+    }
+
+    /// Writes on the open place's line, as from the keyboard.
+    pub fn write_in_place(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
+            line.update(cx, |line, cx| {
+                line.focus(window, cx);
+                line.set_value(words.to_owned(), window, cx);
+            });
+            self.places.written = Some(words::read(words, self.today()));
+            cx.notify();
+        }
+    }
+
+    /// How many things wait for the person, for the sidebar.
+    pub(super) fn waiting(&self) -> usize {
+        self.needs().len()
+    }
+
+    /// What waits for the person, newest first, for an empty Today.
+    pub(super) fn places_waiting(&self) -> Vec<ResourceId> {
+        self.places
+            .tasks
+            .tasks
+            .iter()
+            .filter(|t| matches!(t.state, TaskState::Waiting | TaskState::Failed))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    pub(super) fn places_task(&self, id: ResourceId) -> Option<TaskRow> {
+        self.places.tasks.tasks.iter().find(|t| t.id == id).cloned()
+    }
+
+    /// The most pressing state of what runs in each workspace: waiting for
+    /// the person first, then failed, then working.
+    pub(super) fn workspace_runs(
+        &self,
+    ) -> std::collections::HashMap<WorkspaceId, zephium_ui::activity::AgentState> {
+        use zephium_ui::activity::AgentState;
+        let rank = |s: AgentState| match s {
+            AgentState::Waiting => 3,
+            AgentState::Failed => 2,
+            _ => 1,
+        };
+        let mut runs = std::collections::HashMap::new();
+        for t in &self.places.tasks.tasks {
+            let state = match t.state {
+                TaskState::Running => AgentState::Working,
+                TaskState::Waiting => AgentState::Waiting,
+                TaskState::Failed => AgentState::Failed,
+                TaskState::Ready | TaskState::Paused | TaskState::Stopped | TaskState::Done => {
+                    continue
+                }
+            };
+            if let Some((w, _)) = &t.workspace {
+                let slot = runs.entry(*w).or_insert(state);
+                if rank(state) > rank(*slot) {
+                    *slot = state;
+                }
+            }
+        }
+        runs
+    }
+
+    /// How many tasks ask for the person's day, for the sidebar.
+    pub(super) fn task_count(&self) -> usize {
+        let today = self.today();
+        let tasks = &self.places.tasks.tasks;
+        tasks
+            .iter()
+            .filter(|t| tasks::Stage::of(t, today) == tasks::Stage::Today)
+            .count()
+    }
+
+    #[cfg(feature = "check-app")]
+    pub(super) fn has_places(&self) -> (bool, bool) {
+        (
+            !self.places.tasks.tasks.is_empty() || !self.places.tasks.outside.is_empty(),
+            !self.places.known.is_empty(),
+        )
+    }
+
+    pub(super) fn place_intent(
+        &mut self,
+        i: PlaceIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &i {
+            PlaceIntent::OpenWorkspace(w) => {
+                self.show_panel(None, cx);
+                self.enter_workspace(*w, window, cx);
+            }
+            PlaceIntent::Correct { .. } => self.places.editing = None,
+            PlaceIntent::OpenTask(_) => self.show_panel(None, cx),
+            _ => {}
+        }
+        cx.emit(i);
+        cx.notify();
+    }
+
+    /// An open place, over the whole room of the canvas.
+    pub(super) fn render_panel(
+        &mut self,
+        cw: f32,
+        ch: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
+        let panel = self.places.open?;
+        let look = cx.look();
+        let wide = column(px(cw));
+        if std::mem::take(&mut self.places.arriving) {
+            self.arrive(panel, window, cx);
+        }
+        let body = match panel {
+            Panel::Needs => self.render_needs(wide, cx),
+            Panel::Tasks => self.render_tasks(wide, window, cx),
+            Panel::Knows => self.render_system(wide, window, cx),
+        };
+        let el = div()
+            .id("place")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(look.tone.well)
+            .pt(size::field_bar() + space::s32())
+            .child(body)
+            .into_any_element();
+        let room = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(cw), px(ch)));
+        Some((el, room))
+    }
+
+    /// The place takes the keyboard from what it covers.
+    fn arrive(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_place(window, cx);
+        let weak = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(id) = this.place.card() {
+                    let focus = this
+                        .places
+                        .focus
+                        .clone()
+                        .unwrap_or_else(|| this.focus.clone());
+                    this.pages.borrow_mut().blur(id, &focus, window, cx);
+                }
+                if panel == Panel::Tasks {
+                    this.focus_line(window, cx);
+                }
+            });
+        });
+    }
+
+    /// Something done from a place moved the keyboard away; it comes back.
+    pub(super) fn stay_in_place(&mut self, cx: &mut Context<Self>) {
+        self.places.arriving = self.places.open.is_some();
+        cx.notify();
+    }
+
+    fn focus_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
+            line.update(cx, |line, cx| line.focus(window, cx));
+            self.places.cursor = None;
+            cx.notify();
+        }
+    }
+
+    /// The line things are written on in this place, made when it is first
+    /// drawn.
+    fn line(
+        &mut self,
+        placeholder: &'static str,
+        enter: fn(&mut Self, bool, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some((line, _)) = &self.places.line {
+            return line.clone();
+        }
+        use gpui_component::input::InputEvent;
+        let line = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let sub = cx.subscribe_in(
+            &line,
+            window,
+            move |this, line, e: &InputEvent, window, cx| match e {
+                InputEvent::Change => {
+                    let text = line.read(cx).value();
+                    this.places.written =
+                        (!text.trim().is_empty()).then(|| words::read(&text, this.today()));
+                    cx.notify();
+                }
+                InputEvent::PressEnter { secondary, .. } => enter(this, *secondary, window, cx),
+                InputEvent::Focus => {
+                    this.places.cursor = None;
+                    cx.notify();
+                }
+                InputEvent::Blur => cx.notify(),
+            },
+        );
+        self.places.line = Some((line.clone(), sub));
+        line
+    }
+
+    fn clear_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
+            line.update(cx, |line, cx| line.set_value("", window, cx));
+        }
+        self.places.written = None;
+    }
+
+    /// Opens an editor over one thing's words. `enter` takes what is written.
+    fn edit_words(
+        &mut self,
+        id: ResourceId,
+        words: String,
+        enter: fn(&mut Self, ResourceId, String, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_component::input::InputEvent;
+        let input = cx.new(|cx| {
+            let input = InputState::new(window, cx).default_value(words);
+            input.focus(window, cx);
+            input
+        });
+        let sub = cx.subscribe_in(&input, window, move |this, input, e: &InputEvent, w, cx| {
+            // A click beside it keeps what was written, as Return does.
+            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                if this.places.editing.take().is_none() {
+                    return;
+                }
+                let words = input.read(cx).value().trim().to_owned();
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    this.focus_place(w, cx);
+                }
+                enter(this, id, words, w, cx);
+                cx.notify();
+            }
+        });
+        self.places.editing = Some((id, input, sub));
+        cx.notify();
+    }
+}
+
+/// Something a button does to the shell.
+fn act(
+    cx: &Context<Shell>,
+    f: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+) -> impl Fn(&mut Window, &mut gpui::App) + 'static {
+    let shell = cx.entity().downgrade();
+    move |window, cx| {
+        let _ = shell.update(cx, |this, cx| f(this, window, cx));
+    }
+}
