@@ -87,6 +87,14 @@ pub(super) fn snapshot(db: &Connection, scope: Scope, today: Date) -> Result<Sna
         revision: revision(db, scope.profile)?,
         spaces,
         active,
+        removed_workspace: db
+            .prepare_cached(
+                "SELECT id FROM workspaces
+                 WHERE space_id=?1 AND day IS NULL AND removed>0 AND archived=0
+                 ORDER BY removed DESC LIMIT 1",
+            )?
+            .query_row([scope.space.to_string()], |r| parse(r.get(0)?))
+            .optional()?,
         apps,
         canvas,
     })

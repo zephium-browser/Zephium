@@ -1,5 +1,5 @@
 //! The window's content: sidebar, canvas, open card and field, as one view.
-//! It reads its data and asks for every change through [`model::Store`], and
+//! It reads its data and asks for every change through [`model::Product`], and
 //! shows pages through [`pages::Pages`].
 
 pub mod material;

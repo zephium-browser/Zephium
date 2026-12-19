@@ -25,7 +25,7 @@ impl Shell {
         // before the first closing frame, only for this visit.
         self.connected.map.landing = Some(cx.observe(&self.canvas, move |this, canvas, cx| {
             if this.place == Place::Closing(page)
-                && canvas.read(cx).entered() == Some(page)
+                && canvas.read(cx).entered() == Some(crate::shell::canvas_id(page))
                 && canvas.read(cx).travelling()
             {
                 this.connected.map.landing = None;
@@ -120,12 +120,12 @@ impl Shell {
             }
             l.sync(s.clone(), rows, cx);
         });
-        let source = self.local(id);
+
         self.pulled = self
             .cards()
             .iter()
             .filter_map(|c| {
-                if !matches!(c.origin,Origin::Card(parent) if Some(parent)==source) {
+                if !matches!(c.origin,Origin::Card(parent) if parent==id) {
                     return None;
                 }
                 let Content::Page { url } = self.store.content(c.kind)? else {
@@ -151,19 +151,19 @@ impl Shell {
             return;
         }
         if let Some((card, _)) = &self.connected.map.current {
-            if self.local(*card).is_some() {
+            if self.store.state.bindings.cards.contains_key(card) {
                 return;
             }
             self.connected.map.current = None;
             self.search.update(cx, |l, cx| l.clear(cx));
         }
-        let Some(product) = self.store.product() else {
-            return;
-        };
-        let Some((id, subject)) = self.cards().iter().rev().find_map(|c| {
-            let (id, subject) = product.subject(c.id)?;
-            Some((id, subject?.clone()))
-        }) else {
+        let product = &self.store;
+        let Some((id, subject)) = self
+            .cards()
+            .iter()
+            .rev()
+            .find_map(|c| Some((c.id, product.subject(c.id)?.clone())))
+        else {
             return;
         };
         let mode = match subject.request().mode {
@@ -216,7 +216,7 @@ impl Shell {
             .cards()
             .iter()
             .find(|c| {
-                matches!(c.origin,Origin::Card(source) if Some(source)==self.local(*id))
+                matches!(c.origin,Origin::Card(source) if source==*id)
                     && matches!(self.store.content(c.kind),Some(Content::Page{url}) if url==target)
             })
             .map(|c| c.id)
@@ -244,13 +244,7 @@ impl Shell {
         {
             bounds = bounds.translated(Point::new(0., -430.))
         }
-        let b = Bounds::from_rect(bounds);
-        let pos = p::Bounds {
-            x: b.x,
-            y: b.y,
-            width: b.width,
-            height: b.height,
-        };
+        let pos = Bounds::from_rect(bounds);
         if image
             && item.keep == zephium_search::Keep::Always
             && let Some(pic) = item.picture.clone()
@@ -277,7 +271,7 @@ impl Shell {
                     }
                     if let Ok(p::Intent::Open { content, origin }) = edit {
                         s.enqueue(
-                            s.scope,
+                            s.store.state.scope,
                             m::Job::Native(p::Intent::Open {
                                 content: p::Open::Batch(vec![(content, Some(pos))]),
                                 origin,
@@ -299,7 +293,7 @@ impl Shell {
         };
         if let Ok(edit) = edit {
             self.enqueue(
-                self.scope,
+                self.store.state.scope,
                 m::Job::Native(edit),
                 m::After::Result(*id, e.id, e.keep),
             )

@@ -12,13 +12,13 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Positions {
-    cards: HashMap<PageId, Entry>,
+    cards: HashMap<CardId, Entry>,
     writer: Option<(Scope, Saves)>,
 }
 
 impl Positions {
     pub(super) fn bind(&mut self, product: &Product) {
-        self.writer = Some((product.local_scope(), product.saves()));
+        self.writer = Some((product.window_scope(), product.saves()));
         let current = product.positions();
         self.cards
             .retain(|id, entry| current.get(id).is_some_and(|(page, _)| entry.page == *page));
@@ -31,7 +31,7 @@ impl Positions {
         }
     }
 
-    pub(super) fn restore(&mut self, id: PageId, url: &str) -> Option<(String, PagePosition)> {
+    pub(super) fn restore(&mut self, id: CardId, url: &str) -> Option<(String, PagePosition)> {
         let entry = self.cards.get_mut(&id)?;
         entry.read = None;
         let mut current = entry.latest.lock().ok()?;
@@ -39,7 +39,7 @@ impl Positions {
         (current.1.scroll > 0 || current.1.zoom_percent != 100).then(|| (url.to_owned(), current.1))
     }
 
-    pub(super) fn sample(&mut self, engine: &WebviewEngine, id: PageId, p: &Page) {
+    pub(super) fn sample(&mut self, engine: &WebviewEngine, id: CardId, p: &Page) {
         let Some((scope, writer)) = self.writer.clone() else {
             return;
         };
@@ -90,7 +90,7 @@ impl Positions {
 }
 
 impl Host {
-    pub(super) fn sample(&mut self, id: PageId) {
+    pub(super) fn sample(&mut self, id: CardId) {
         if let Some(page) = self.pages.get(&id) {
             self.positions.sample(&self.engine, id, page);
         }

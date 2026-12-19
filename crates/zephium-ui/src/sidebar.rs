@@ -49,8 +49,31 @@ const DATE_W: Pixels = px(44.);
 /// The owner chooses the numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowKey {
-    Workspace(u64),
-    Item(u64),
+    Workspace(u128),
+    Item(OutlineKey),
+}
+
+/// Fixed rows and records occupy disjoint namespaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OutlineKey {
+    Record(u128),
+    Slot(u8),
+}
+impl OutlineKey {
+    fn element(self, role: &[u8; 4]) -> ElementId {
+        match self {
+            Self::Record(id) => crate::element_id(role, id),
+            Self::Slot(slot) => ElementId::NamedInteger(
+                if role == b"fold" {
+                    "fold-slot"
+                } else {
+                    "item-slot"
+                }
+                .into(),
+                slot.into(),
+            ),
+        }
+    }
 }
 
 /// What leads a row: its own mark, or the state of the agent it is.
@@ -68,7 +91,7 @@ pub struct SidebarApp {
 
 #[derive(Clone)]
 pub struct WorkspaceRow {
-    pub key: u64,
+    pub key: u128,
     /// Its name, or what its first card is called. Empty while it has neither.
     pub name: SharedString,
     /// The day, for Today.
@@ -79,7 +102,7 @@ pub struct WorkspaceRow {
 
 #[derive(Clone)]
 pub struct OutlineRow {
-    pub key: u64,
+    pub key: OutlineKey,
     pub title: SharedString,
     /// The title describes the card instead of naming it, like "Empty note".
     pub described: bool,
@@ -112,7 +135,7 @@ pub struct SidebarModel {
     pub space: SharedString,
     pub workspaces: Vec<WorkspaceRow>,
     /// The workspace you are in.
-    pub current: Option<u64>,
+    pub current: Option<u128>,
     pub outline: Vec<OutlineRow>,
     /// Every card in the open workspace, folded or not.
     pub cards: usize,
@@ -145,7 +168,7 @@ impl SidebarModel {
     }
 
     /// The selected card's row, when exactly one is selected.
-    pub fn selected(&self) -> Option<u64> {
+    pub fn selected(&self) -> Option<OutlineKey> {
         let mut it = self.outline.iter().filter(|r| r.selected);
         let first = it.next()?;
         it.next().is_none().then_some(first.key)
@@ -214,7 +237,7 @@ impl Pill {
 /// A key pressed while the sidebar has the keyboard.
 pub type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 /// What a quick look at another workspace shows, made when it opens.
-pub type PeekView = Rc<dyn Fn(u64, &mut Window, &mut App) -> AnyElement>;
+pub type PeekView = Rc<dyn Fn(u128, &mut Window, &mut App) -> AnyElement>;
 
 #[derive(Default, Clone)]
 pub struct SidebarActions {
@@ -224,11 +247,11 @@ pub struct SidebarActions {
     pub on_new_workspace: Option<Handler>,
     /// A row was clicked, with the click count.
     pub on_row: Option<ValueHandler<(RowKey, usize)>>,
-    pub on_fold: Option<ValueHandler<u64>>,
+    pub on_fold: Option<ValueHandler<OutlineKey>>,
     /// A row's menu was asked for, at this point in the window.
     pub on_menu: Option<ValueHandler<(RowKey, Point<Pixels>)>>,
     /// A workspace was dragged to this place in the list.
-    pub on_reorder: Option<ValueHandler<(u64, usize)>>,
+    pub on_reorder: Option<ValueHandler<(u128, usize)>>,
     pub on_hide: Option<Handler>,
     pub on_needs_you: Option<Handler>,
     pub on_tasks: Option<Handler>,
@@ -713,7 +736,7 @@ fn spot(
 
 #[derive(Clone)]
 struct DragWorkspace {
-    key: u64,
+    key: u128,
     name: SharedString,
 }
 
@@ -906,7 +929,7 @@ impl RenderOnce for Sidebar {
                 _ => None,
             };
             let row = Row {
-                id: ("ws", key).into(),
+                id: crate::element_id(b"work", key),
                 key: RowKey::Workspace(key),
                 title: if w.name.is_empty() {
                     "Empty workspace".into()
@@ -961,7 +984,7 @@ impl RenderOnce for Sidebar {
             let row = match (&a.peek, here || m.renaming.is_some()) {
                 (Some(peek), false) => {
                     let peek = peek.clone();
-                    HoverCard::new(("peek", key))
+                    HoverCard::new(crate::element_id(b"peek", key))
                         .anchor(gpui::Anchor::LeftCenter)
                         .open_delay(crate::motion::PEEK_DELAY)
                         .appearance(false)
@@ -1010,7 +1033,7 @@ impl RenderOnce for Sidebar {
             let fold = r.fold.map(|(open, rest)| {
                 let h = a.on_fold.clone();
                 div()
-                    .id(("fold", key))
+                    .id(key.element(b"fold"))
                     .role(Role::Button)
                     .aria_label(if open { "Fold" } else { "Unfold" })
                     .aria_expanded(open)
@@ -1045,7 +1068,7 @@ impl RenderOnce for Sidebar {
                     .into_any_element()
             });
             let row = Row {
-                id: ("item", key).into(),
+                id: key.element(b"item"),
                 key: RowKey::Item(key),
                 title: r.title.clone(),
                 name,

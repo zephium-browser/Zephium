@@ -3,53 +3,40 @@ use m::{After, Job, Update};
 
 impl Shell {
     pub fn external(&mut self, target: zephium_host::launch::Target, cx: &mut Context<Self>) {
-        if self.store.product().is_none_or(|p| {
-            p.send(self.scope, Job::External(target), After::External)
-                .is_err()
-        }) {
+        if self
+            .store
+            .send(
+                self.store.state.scope,
+                Job::External(target),
+                After::External,
+            )
+            .is_err()
+        {
             self.notice("Couldn’t open this item. Try again.", cx);
         }
     }
 
     pub fn search_source(&self) -> Option<zephium_host::cards::WorkspaceSearch> {
-        let (scope, rev) = self.store.product()?.scope();
+        let (scope, rev) = self.store.scope();
         Some(self.pages.borrow().search()?.workspace(scope, rev))
     }
 
     pub fn subject(&self, id: CardId) -> Option<zephium_host::cards::SearchView<'_>> {
-        let (card, subject) = self.store.product()?.subject(id)?;
-        let Bounds {
-            x,
-            y,
-            width,
-            height,
-        } = self.card(id)?.bounds;
-        zephium_host::cards::SearchView::at(
-            card,
-            subject?,
-            zephium_host::product::Bounds {
-                x,
-                y,
-                width,
-                height,
-            },
-        )
+        zephium_host::cards::SearchView::at(id, self.store.subject(id)?, self.card(id)?.bounds)
     }
 
     pub fn piece(&self, card: CardId) -> Option<&zephium_core::product::Piece> {
-        self.store.product()?.piece(card)
+        self.store.piece(card)
     }
 
     pub fn runs(&self) -> Option<crate::pages::runs::Runs> {
         self.pages.borrow().runs()
     }
-    pub fn run_cards(
-        &self,
-    ) -> Option<&std::collections::BTreeMap<CardId, zephium_core::product::Card>> {
-        Some(&self.store.product()?.state.run_cards)
+    pub fn run_cards(&self) -> &indexmap::IndexMap<CardId, zephium_core::product::Card> {
+        &self.store.state.run_cards
     }
     pub fn workflows(&self) -> Option<crate::pages::workflows::Workflows> {
-        let (scope, _) = self.store.product()?.scope();
+        let (scope, _) = self.store.scope();
         let card = self
             .place
             .card()
@@ -123,9 +110,7 @@ impl Shell {
     }
 
     pub fn save_camera(&self, cx: &gpui::App) {
-        let Some(product) = self.store.product() else {
-            return;
-        };
+        let product = &self.store;
         let canvas = self.canvas.read(cx);
         if canvas.entered().is_some() {
             return;
@@ -137,12 +122,18 @@ impl Shell {
             zoom_milli: (camera.zoom() * 1000.).round().clamp(1., 65535.) as u16,
         };
         if self
-            .snap
+            .store
+            .state
+            .snapshot
             .canvas
             .as_ref()
             .is_some_and(|c| c.workspace.camera != value)
             && product
-                .send(self.scope, Job::Edit(Intent::Camera(value)), After::Sync)
+                .send(
+                    self.store.state.scope,
+                    Job::Edit(Intent::Camera(value)),
+                    After::Sync,
+                )
                 .is_err()
         {
             eprintln!("Camera save refused");
@@ -150,9 +141,7 @@ impl Shell {
     }
 
     pub(super) fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(product) = self.store.product_mut() else {
-            return;
-        };
+        let product = &mut self.store;
         self.field.restore(std::mem::take(&mut product.drafts));
         self.pages
             .borrow()
@@ -169,10 +158,8 @@ impl Shell {
                 }
             }
             let _ = this.update(cx, |this, cx| {
-                if let Some(product) = this.store.product() {
-                    product.saves().disconnected();
-                    cx.notify();
-                }
+                this.store.saves().disconnected();
+                cx.notify();
             });
         }));
         self.restore_open(window, cx);
@@ -195,9 +182,7 @@ impl Shell {
             After::Page(_, Some(child)) => Some(*child),
             _ => None,
         };
-        if let Some(product) = self.store.product()
-            && let Err(error) = product.send(scope, job, after)
-        {
+        if let Err(error) = self.store.send(scope, job, after) {
             if let Some(child) = child {
                 self.pages.borrow_mut().reject(child)
             }
@@ -206,9 +191,7 @@ impl Shell {
     }
 
     fn committed(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(product) = self.store.product_mut() else {
-            return;
-        };
+        let product = &mut self.store;
         let (after, card, reveal) = match update {
             Update::Saving => {
                 cx.notify();
@@ -233,7 +216,7 @@ impl Shell {
                 return;
             }
             Update::Committed(state, after, card) => {
-                if state.snapshot.revision < self.snap.revision {
+                if state.snapshot.revision < product.state.snapshot.revision {
                     return;
                 }
                 let live: std::collections::HashSet<_> = state
@@ -242,14 +225,14 @@ impl Shell {
                     .iter()
                     .flat_map(|canvas| canvas.cards.iter().map(|card| card.id))
                     .collect();
-                for old in self.snap.canvas.iter().flat_map(|c| &c.cards) {
+                for old in product.state.snapshot.canvas.iter().flat_map(|c| &c.cards) {
                     if product.piece(old.id).map(|p| p.picture)
                         != state.pieces.get(&old.id).map(|p| p.picture)
                     {
                         self.board.borrow_mut().media.forget(old.id, cx);
                         self.decoding.remove(&old.id);
                     }
-                    if self.scope != state.scope
+                    if product.state.scope != state.scope
                         || !live.contains(&old.id)
                         || product.state.bindings.anonymous.contains(&old.id)
                             != state.bindings.anonymous.contains(&old.id)
@@ -260,21 +243,26 @@ impl Shell {
                         self.decoding.remove(&old.id);
                     }
                 }
-                let switched = self.scope != state.scope;
-                self.scope = state.scope;
+                let switched = product.state.scope != state.scope;
+
                 let reveal = if matches!(after, After::Sync) && product.state.native == state.native
                 {
-                    state
-                        .bindings
-                        .anonymous
-                        .difference(&product.state.bindings.anonymous)
-                        .copied()
-                        .max()
+                    state.snapshot.canvas.as_ref().and_then(|canvas| {
+                        canvas
+                            .cards
+                            .iter()
+                            .rev()
+                            .find(|c| {
+                                state.bindings.anonymous.contains(&c.id)
+                                    && !product.state.bindings.anonymous.contains(&c.id)
+                            })
+                            .map(|c| c.id)
+                    })
                 } else {
                     None
                 };
                 self.pages.borrow().bind_cards(state.bindings.clone());
-                product.state = *state;
+                product.settle(*state);
                 self.pages.borrow_mut().bind_positions(product);
                 if switched {
                     self.disconnect_workspace(window, cx);
@@ -366,11 +354,7 @@ impl Shell {
                 }
             }
             After::Visit(id) => {
-                if self
-                    .store
-                    .product()
-                    .is_some_and(|p| !p.state.bindings.anonymous.contains(&id))
-                {
+                if !self.store.state.bindings.anonymous.contains(&id) {
                     self.enter_card(id, window, cx);
                 }
             }

@@ -257,21 +257,18 @@ impl Render for Shell {
                     )
                 },
             )
-            .when_some(
-                self.store.product().and_then(|v| v.saves().warning()),
-                |el, message| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(space::S16)
-                            .left(space::S16)
-                            .bg(p.surface.overlay)
-                            .rounded(radius::BUTTON)
-                            .p(space::S12)
-                            .child(message),
-                    )
-                },
-            )
+            .when_some(self.store.saves().warning(), |el, message| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(space::S16)
+                        .left(space::S16)
+                        .bg(p.surface.overlay)
+                        .rounded(radius::BUTTON)
+                        .p(space::S12)
+                        .child(message),
+                )
+            })
             .when_some(self.connected.message, |el, message| {
                 el.child(
                     div()
@@ -327,8 +324,8 @@ impl Render for Shell {
                 let selection = &this.canvas.read(cx).selection.ids;
                 if this.place == Place::Canvas && selection.len() > 1 {
                     this.enqueue(
-                        this.scope,
-                        crate::model::Job::Group(selection.iter().copied().collect()),
+                        this.store.state.scope,
+                        crate::model::Job::Group(this.canvas_selection(cx)),
                         crate::model::After::Sync,
                     );
                 }
@@ -493,11 +490,7 @@ impl Shell {
                     .h(px(1.))
                     .bg(p.separator),
             );
-        if page
-            && self.store.product().is_some()
-            && self.flow.grab.is_none()
-            && !self.connected.workflow.pointing
-        {
+        if page && self.flow.grab.is_none() && !self.connected.workflow.pointing {
             bar = bar.child(
                 div()
                     .absolute()
@@ -565,13 +558,14 @@ impl Shell {
         if self.place != Place::Canvas {
             return;
         }
-        let selected = self.canvas.read(cx).selection.ids.clone();
+        let selected = &self.canvas.read(cx).selection.ids;
         let mut entries = Vec::new();
-        if selected.len() == 1 {
-            let id = selected.iter().next().copied().unwrap_or_default();
+        if selected.len() == 1
+            && let Some(&id) = selected.first()
+        {
             entries.push(
                 Entry::action("Open", move |this, window, cx| {
-                    this.open_card(id, window, cx)
+                    this.open_card(id.into(), window, cx)
                 })
                 .icon(IconName::Maximize),
             );
@@ -579,10 +573,9 @@ impl Shell {
         if selected.len() > 1 {
             entries.push(
                 Entry::action("Group", |this, _, cx| {
-                    let selection: Vec<_> =
-                        this.canvas.read(cx).selection.ids.iter().copied().collect();
+                    let selection: Vec<_> = this.canvas_selection(cx);
                     this.enqueue(
-                        this.scope,
+                        this.store.state.scope,
                         crate::model::Job::Group(selection),
                         crate::model::After::Sync,
                     );
@@ -592,10 +585,8 @@ impl Shell {
             );
         }
         entries.push(
-            Entry::action("New note", |this, window, cx| {
-                this.new_note(String::new(), window, cx)
-            })
-            .icon(IconName::Note),
+            Entry::action("New note", |this, _, _| this.new_note(String::new()))
+                .icon(IconName::Note),
         );
         entries.push(
             Entry::action("Show everything", |this, _, cx| this.show_all(cx))
@@ -623,7 +614,9 @@ impl Shell {
         let p = look.palette;
         let lead = if self.chrome == Chrome::Mac { 80. } else { 10. };
         let title: SharedString = self
-            .snap
+            .store
+            .state
+            .snapshot
             .canvas
             .as_ref()
             .map(|c| c.workspace.title().to_owned())
@@ -716,7 +709,10 @@ impl Shell {
             let lit = i == at;
             let id = *id;
             div()
-                .id(("switch", id))
+                .id(zephium_ui::element_id(
+                    b"swit",
+                    u128::from_be_bytes(id.bytes()),
+                ))
                 .w(px(tile.0))
                 .flex()
                 .flex_col()

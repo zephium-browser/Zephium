@@ -576,7 +576,12 @@ impl<H: Capture> Check<'_, H> {
                 .filter(|c| c.origin == Origin::Card(page))
                 .count()
                 == 2
-                && s.snap.canvas.as_ref().is_some_and(|c| c.groups.len() == 1)
+                && s.store
+                    .state
+                    .snapshot
+                    .canvas
+                    .as_ref()
+                    .is_some_and(|c| c.groups.len() == 1)
         })
         .await?;
         self.picture("05-group", None).await?;
@@ -632,13 +637,13 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, w, cx| {
             s.focus_canvas(w, cx);
             s.canvas.update(cx, |_, cx| {
-                cx.emit(CanvasIntent::Place(vec![(id, moved.rect())]))
+                cx.emit(CanvasIntent::Place(vec![(canvas_id(id), moved.rect())]))
             });
         })?;
         if self
             .wait("personal placement", |s| {
                 s.card(id)
-                    .is_some_and(|c| c.bounds == moved && c.placed_by == PlacedBy::Person)
+                    .is_some_and(|c| c.bounds == moved && c.placed_by == m::PlacedBy::Person)
             })
             .await?
         {
@@ -660,8 +665,8 @@ impl<H: Capture> Check<'_, H> {
             .context("missing page")?;
         self.update(|s, _, cx| {
             s.canvas.update(cx, |canvas, cx| {
-                canvas.selection.select(other, false);
-                canvas.selection.select(id, true);
+                canvas.selection.select(canvas_id(other), false);
+                canvas.selection.select(canvas_id(id), true);
                 cx.notify();
             })
         })?;
@@ -692,7 +697,7 @@ impl<H: Capture> Check<'_, H> {
         }
         self.update(Shell::create_workspace)?;
         self.wait("new workspace", |s| {
-            s.snap.canvas.as_ref().is_some_and(|c| {
+            s.store.state.snapshot.canvas.as_ref().is_some_and(|c| {
                 c.workspace.id != today && c.workspace.day.is_none() && c.cards.is_empty()
             })
         })
@@ -704,7 +709,9 @@ impl<H: Capture> Check<'_, H> {
         })?;
         self.wait("Today", |s| {
             s.workspace() == Some(today)
-                && s.snap
+                && s.store
+                    .state
+                    .snapshot
                     .canvas
                     .as_ref()
                     .is_some_and(|c| c.workspace.day.is_some())
@@ -786,9 +793,7 @@ pub async fn run<H: Capture>(
         record("notes interrupted", false);
     }
     check.workspaces(today).await?;
-    let profile = check
-        .update(|s, _, _| s.store.product().map(|p| p.scope().0.profile))?
-        .context("temporary profile")?;
+    let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
     ensure!(zephium_engine::workflow::check_fixture(profile, port));
     let search = std::env::var("ZEPHIUM_SEARCH_ORIGIN")?;
     ensure!(
