@@ -13,6 +13,9 @@ workflows=false
 while IFS= read -r path; do
   [[ -z "${path}" ]] && continue
   case "${path}" in
+    # zephium-app compiles the built-in skill prompts with include_str!, so
+    # editing one is a Rust change, not documentation.
+    crates/zephium-app/skills/*) rust=true ;;
     docs/* | *.md | .coderabbit.yaml | .github/ISSUE_TEMPLATE/* | CODEOWNERS | LICENSE*) ;;
     frame/*)
       frontend=true
