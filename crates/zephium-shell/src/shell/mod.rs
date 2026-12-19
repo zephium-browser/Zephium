@@ -1353,9 +1353,17 @@ impl Shell {
         matches!(self.card(id)?.kind, CardKind::Page(_)).then_some(id)
     }
 
-    /// The card that fills the canvas, while nothing lies over it.
+    /// The card that fills the canvas, while nothing lies over it. One on its
+    /// way back is already left.
     fn shown_card(&self) -> Option<CardId> {
-        self.place.card().filter(|_| self.places.open.is_none())
+        let left = matches!(self.place, Place::Closing(_)) || self.places.open.is_some();
+        self.place.card().filter(|_| !left)
+    }
+
+    /// How much is still seen of what lies on the canvas beside its cards
+    /// while one of them opens over it.
+    fn beside_card(&self, cx: &Context<Self>) -> f32 {
+        (1. - self.canvas.read(cx).opening() / motion::beside_gone()).clamp(0., 1.)
     }
 
     /// How the page on a card stands, as the host says it.

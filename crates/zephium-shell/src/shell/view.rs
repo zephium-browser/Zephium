@@ -151,6 +151,7 @@ impl Render for Shell {
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
+        let beside = self.beside_card(cx);
         let offers = (empty > 0.01
             && !today
             && self.place == Place::Canvas
@@ -219,21 +220,22 @@ impl Render for Shell {
                             .child(self.canvas.clone())
                             .child(super::board::unseen(self.board.clone()))
                     })
-                    .when(self.place == Place::Canvas && self.shows_day(), |el| {
-                        el.child(self.day_layer.clone())
+                    .when(beside > 0., |el| {
+                        let mut layers = div().absolute().inset_0().opacity(beside);
+                        if self.shows_day() {
+                            layers = layers.child(self.day_layer.clone());
+                        }
+                        if self.search.read(cx).is_shown() {
+                            layers = layers.child(self.search.clone());
+                        }
+                        if !self.flow_layer.read(cx).is_empty() {
+                            layers = layers.child(self.flow_layer.clone());
+                        }
+                        if !self.answer_layer.read(cx).is_empty() {
+                            layers = layers.child(self.answer_layer.clone());
+                        }
+                        el.child(layers)
                     })
-                    .when(
-                        self.place == Place::Canvas && self.search.read(cx).is_shown(),
-                        |el| el.child(self.search.clone()),
-                    )
-                    .when(
-                        self.place == Place::Canvas && !self.flow_layer.read(cx).is_empty(),
-                        |el| el.child(self.flow_layer.clone()),
-                    )
-                    .when(
-                        self.place == Place::Canvas && !self.answer_layer.read(cx).is_empty(),
-                        |el| el.child(self.answer_layer.clone()),
-                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
@@ -243,7 +245,7 @@ impl Render for Shell {
             )
             .children(offers)
             .children(panel)
-            .children(head)
+            .child(head)
             .children(zoom);
         let over = place()
             .children(stop)
