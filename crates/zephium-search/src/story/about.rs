@@ -379,8 +379,13 @@ fn pictures(
     }
     add(own.and_then(|d| d.picture.clone()));
     add(told.and_then(|d| d.picture.clone()));
-    for hit in &sorted.images {
-        add(hit.first.item.picture.clone());
+    // Its place is wide, so a tall picture would lose what it shows.
+    let tall = |p: &Picture| p.width.zip(p.height).is_some_and(|(w, h)| h > w);
+    for only in [false, true] {
+        for hit in &sorted.images {
+            let picture = hit.first.item.picture.as_ref();
+            add(picture.filter(|p| tall(p) == only).cloned());
+        }
     }
     out
 }

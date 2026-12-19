@@ -69,7 +69,7 @@ fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App
             Line::height(&e.title, e.when.is_some(), e.source.is_some(), width, cx)
         }
         Topic::Papers => Paper::height(&e.title, e.text.as_deref().unwrap_or(""), width, cx),
-        Topic::Videos if first => Film::height(width),
+        Topic::Videos if first && !bare => Film::height(width),
         Topic::Shops => Offer::HEIGHT,
         Topic::Figures => Series::height(!first),
         Topic::Videos | Topic::People | Topic::Companies | Topic::Related | Topic::Other

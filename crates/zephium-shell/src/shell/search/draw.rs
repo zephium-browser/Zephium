@@ -377,7 +377,7 @@ impl SearchLayer {
                 scale,
             }
             .into_any_element(),
-            Topic::Videos if first => Film {
+            Topic::Videos if first && !picture.is_none() => Film {
                 title,
                 length,
                 source: self.source(e, when, cx),
