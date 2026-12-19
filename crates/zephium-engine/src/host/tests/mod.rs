@@ -1034,6 +1034,23 @@ fn windows_raw_autofill_surfaces_are_mandatory_verified_postconditions() {
 }
 
 #[test]
+fn windows_link_previews_are_local_to_browsing_tabs() {
+    let enable = "SetIsStatusBarEnabled(true)";
+    let policy = raw_view_construction_policy();
+    assert_eq!(policy.matches(enable).count(), 1);
+    assert!(policy
+        .lines()
+        .any(|line| line.trim() == "let _ = settings.SetIsStatusBarEnabled(true);"));
+    for source in [
+        include_str!("../../platform/windows/mod.rs"),
+        include_str!("../../platform/windows/agent_context.rs"),
+        include_str!("../webext_windows.rs"),
+    ] {
+        assert!(!source.contains(enable));
+    }
+}
+
+#[test]
 fn only_tabs_a_person_reads_may_take_element_fullscreen() {
     let raw_policy = raw_view_construction_policy();
     assert_eq!(raw_policy.matches("with_fullscreen_enabled(").count(), 1);
