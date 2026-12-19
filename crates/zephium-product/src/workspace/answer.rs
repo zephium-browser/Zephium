@@ -1,6 +1,6 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
-use super::comparison::{as_written, contains_value, tells};
+use super::comparison::{as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
 use super::*;
 use std::collections::{BTreeMap, HashSet};
@@ -757,6 +757,13 @@ impl<'a> Context<'a> {
                         true,
                     )?;
                     i128::from(*number) * ONE
+                }
+                Money { source, text }
+                    if self
+                        .source(*source)
+                        .is_ok_and(|s| ends_a_range(&s.text, text)) =>
+                {
+                    formula::amount(text).ok_or(Error::Invalid)?
                 }
                 Money { source, text } => {
                     self.check(
@@ -1562,7 +1569,12 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
     let formula = |ops: &Formula| {
         ops.iter().all(|op| match op {
             Op::Value { source, number } => holds(*source, &number.to_string()),
-            Op::Money { source, text } => holds(*source, text),
+            Op::Money { source, text } => {
+                holds(*source, text)
+                    || sources
+                        .get(usize::from(*source).wrapping_sub(1))
+                        .is_some_and(|s| !(pages && list(s)) && ends_a_range(&s.text, text))
+            }
             _ => true,
         })
     };
@@ -1581,6 +1593,7 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                     // A row heading is the lead's own word, not a claim.
                     let heading = i == 0 && matches!(cell, Cell::Observed(_));
                     let bad = match &*cell {
+                        Cell::Observed(f) if nothing(&f.text) => Some(String::new()),
                         Cell::Observed(f) if !said(f) => Some(f.text.clone()),
                         Cell::Calculated(ops) if !formula(ops) => Some("a calculation".into()),
                         Cell::Label(words) if i > 0 && nothing(words) => Some(String::new()),
@@ -1602,8 +1615,22 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                     }
                 }
                 // A row that says nothing about most options decides nothing.
-                cells == 0 || blank * 2 <= cells
+                cells == 0 || blank * 2 < cells
             });
+            // A sentence that stands under every option tells none apart.
+            let alike = |row: &Vec<Cell>| {
+                let mut options = row.iter().skip(1).map(|c| match c {
+                    Cell::Observed(f) => Some(f.text.as_str()),
+                    _ => None,
+                });
+                let first = options.next().flatten();
+                first.is_some_and(|f| f.split_whitespace().count() > 4)
+                    && row.len() > 2
+                    && options.all(|o| o == first)
+            };
+            if rows.iter().filter(|r| !alike(r)).count() >= 2 {
+                rows.retain(|r| !alike(r));
+            }
             if pick.as_ref().is_some_and(|p| !formula(p)) {
                 *pick = None;
                 note("the pick");
@@ -1617,7 +1644,10 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
         }
         Part::Figures { items } => items.retain(|f| {
             let number = |f: &Fact| f.text.bytes().any(|b| b.is_ascii_digit());
-            let ok = f.fact.as_ref().is_none_or(|f| fact(f) && number(f))
+            let ok = f
+                .fact
+                .as_ref()
+                .is_none_or(|f| fact(f) && number(f) && f.text.len() <= 24)
                 && f.amount.as_ref().is_none_or(|a| formula(&a.value));
             if !ok {
                 note(&f.label);
@@ -1667,8 +1697,40 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
 
 /// Words that stand for a missing value.
 fn nothing(words: &str) -> bool {
+    let words = words.trim().to_lowercase();
+    // "Not shown", "Price not verified": the lead saying it found nothing.
+    if words.len() <= 48 {
+        let mut said = words
+            .split([' ', ',', ';', '.'])
+            .skip_while(|w| *w != "not");
+        if said.next().is_some()
+            && said.next().is_some_and(|w| {
+                matches!(
+                    w,
+                    "shown"
+                        | "stated"
+                        | "listed"
+                        | "specified"
+                        | "confirmed"
+                        | "found"
+                        | "given"
+                        | "provided"
+                        | "available"
+                        | "established"
+                        | "detailed"
+                        | "reported"
+                        | "mentioned"
+                        | "verified"
+                        | "disclosed"
+                        | "covered"
+                )
+            })
+        {
+            return true;
+        }
+    }
     matches!(
-        words.trim().to_lowercase().as_str(),
+        words.as_str(),
         "—" | "-"
             | "–"
             | "?"

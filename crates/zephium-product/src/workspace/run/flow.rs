@@ -69,6 +69,18 @@ pub(super) struct Turn {
     first: Option<Instant>,
 }
 
+/// How long the slowest pages are worth waiting for.
+pub(super) fn patience(pages: usize, searching: bool) -> Duration {
+    let seconds = match pages {
+        6.. => 3,
+        4.. => 5,
+        1.. => 10,
+        // A page that has to be watched to be read needs longer.
+        _ => 40,
+    };
+    Duration::from_secs(if searching { seconds.max(10) } else { seconds })
+}
+
 impl<H: Host + Checkpoints + 'static> Run<H> {
     /// One line per step for the person tuning runs: what, and how long
     /// since the run began. Never an address, a page's words or a question.
@@ -263,16 +275,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if selected.iter().any(|s| self.work.cards.contains(&s.card)) {
             return None;
         }
-        Some(
-            since
-                + Duration::from_secs(match self.pages() {
-                    6.. => 3,
-                    4.. => 5,
-                    1.. => 10,
-                    // A page that has to be watched to be read needs longer.
-                    _ => 40,
-                }),
-        )
+        // A search still out was asked for because something is missing.
+        let searching = self
+            .state
+            .queue
+            .iter()
+            .any(|q| self.state.record.contains(&Activity::Search(q.card)));
+        Some(since + patience(self.pages(), searching))
     }
 
     async fn give_up_waiting(&mut self) -> Result<()> {

@@ -607,6 +607,70 @@ pub(super) fn contains_value(text: &str, value: &str) -> bool {
     stands_at(&plainly(text), &plainly(value)).is_some()
 }
 
+/// Whether one end of a range is written there: "60 €" of "60 to 140 €",
+/// "€55" of "€55-80". Both ends share the one unit the page gives.
+pub(super) fn ends_a_range(text: &str, amount: &str) -> bool {
+    let amount = plainly(amount);
+    let digits = |s: &str| s.bytes().any(|b| b.is_ascii_digit());
+    let Some(start) = amount.find(|c: char| c.is_ascii_digit()) else {
+        return false;
+    };
+    let end = amount
+        .rfind(|c: char| c.is_ascii_digit())
+        .map_or(0, |n| n + 1);
+    let (before, number, after) = (
+        amount[..start].trim(),
+        &amount[start..end],
+        amount[end..].trim(),
+    );
+    let unit = if before.is_empty() { after } else { before };
+    if unit.is_empty() || (!before.is_empty() && !after.is_empty()) {
+        return false;
+    }
+    let text = plainly(text);
+    let edge = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '.' | ',')));
+    text.match_indices(number).any(|(at, _)| {
+        let (left, right) = (&text[..at], &text[at + number.len()..]);
+        // The number itself, not a part of a longer one.
+        let whole = |c: Option<char>, beyond: Option<char>| match c {
+            Some('.' | ',') => !beyond.is_some_and(|b| b.is_ascii_digit()),
+            c => !c.is_some_and(char::is_alphanumeric),
+        };
+        let (mut l, mut r) = (left.chars().rev(), right.chars());
+        if !whole(l.next(), l.next()) || !whole(r.next(), r.next()) {
+            return false;
+        }
+        let joint = [" to ", " - ", "-", " bis ", " and ", " und "];
+        // The range goes on to the right, or began to the left.
+        let onward = joint
+            .iter()
+            .find_map(|j| right.strip_prefix(j))
+            .is_some_and(|rest| {
+                let rest = rest.trim_start_matches(unit).trim_start();
+                let n = rest
+                    .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+                    .unwrap_or(rest.len());
+                let tail = rest[n..].trim_start();
+                digits(&rest[..n])
+                    && (left.trim_end().ends_with(unit)
+                        || tail.strip_prefix(unit).is_some_and(|t| {
+                            edge(t.chars().next()) || unit.chars().all(|c| !c.is_alphanumeric())
+                        }))
+            });
+        let since = joint
+            .iter()
+            .find_map(|j| left.strip_suffix(j))
+            .is_some_and(|rest| {
+                let rest = rest.trim_end().trim_end_matches(unit).trim_end();
+                let head =
+                    rest.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','));
+                digits(&rest[head.len()..])
+                    && (head.trim_end().ends_with(unit) || right.trim_start().starts_with(unit))
+            });
+        onward || since
+    })
+}
+
 /// The words as the page writes them, when only their capitals differ.
 pub(super) fn as_written(text: &str, value: &str) -> Option<String> {
     let text = plainly(text);
@@ -657,6 +721,27 @@ mod tests {
         assert!(!tells(page, "Excellent battery life"));
         assert!(!tells(page, "Yes"));
         assert!(!tells(page, "custom -->|controls| accessible"));
+    }
+    #[test]
+    fn either_end_of_a_range_is_an_amount_the_page_gives() {
+        let page = "Rooms are 60 to 140 € per night, private ones €55-80, and 1,160 to 2,140 EUR a month. \
+                    Trams run 9-21. It weighs 250 g.";
+        for amount in [
+            "60 €",
+            "€60",
+            "140 €",
+            "€55",
+            "€80",
+            "1,160 EUR",
+            "2,140 EUR",
+        ] {
+            assert!(ends_a_range(page, amount), "{amount}");
+        }
+        for amount in [
+            "160 EUR", "40 €", "€9", "€21", "250 €", "60 kg", "$60", "100 €", "60",
+        ] {
+            assert!(!ends_a_range(page, amount), "{amount}");
+        }
     }
     #[test]
     fn exact_boundaries_preserve_case_numbers_and_unicode() {
