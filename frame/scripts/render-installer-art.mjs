@@ -15,19 +15,24 @@ const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const out = (name) => at(`../../desktop/installer/${name}`);
 
 const source = readFileSync(at("../src/shared/lib/wordmark.ts"), "utf8");
-const number = (key) => Number(new RegExp(`${key}: ([\\d.]+)`).exec(source)[1]);
+const number = (text, key) => Number(new RegExp(`${key}: ([\\d.]+)`).exec(text)[1]);
 const WORDMARK = {
-  x: number("x"),
-  y: number("y"),
-  width: number("width"),
-  height: number("height"),
-  scaleX: number("scaleX"),
-  scaleY: number("scaleY"),
+  x: number(source, "x"),
+  y: number(source, "y"),
+  width: number(source, "width"),
+  height: number(source, "height"),
+  scaleX: number(source, "scaleX"),
+  scaleY: number(source, "scaleY"),
   d: /d: "([^"]+)"/.exec(source)[1],
 };
 
-/** The baked sky's size and horizon, as `shared/sky/place.ts` has them. */
-const PICTURE = { width: 3344, height: 1882, horizon: 0.69 };
+/** The baked sky's size and horizon, so the art is framed like the new tab. */
+const place = readFileSync(at("../src/shared/sky/place.ts"), "utf8");
+const PICTURE = {
+  width: number(place, "width"),
+  height: number(place, "height"),
+  horizon: number(place, "horizon"),
+};
 function placeSky(width, horizon) {
   const scale = Math.max(width / PICTURE.width, horizon / (PICTURE.horizon * PICTURE.height));
   const w = PICTURE.width * scale;
