@@ -1593,10 +1593,7 @@ impl Replay {
         }
         if moment == Moment::Set {
             cx.update(|cx| {
-                layer.update(cx, |l, cx| {
-                    let at = runs::Run::answer_place(self.from);
-                    l.set_answer(Some((view(&set), at)), cx)
-                })
+                shell.update(cx, |s, cx| s.show_answer(Some(view(&set)), cx));
             });
             wait(cx, Duration::from_millis(220));
             draw(cx)?;

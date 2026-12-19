@@ -74,6 +74,20 @@ impl Grid {
     }
 }
 
+/// Keeps a number and its unit on one line: "153 Wh/km" never breaks.
+fn whole(said: &str, at: Range<usize>) -> (SharedString, Range<usize>) {
+    let (Some(before), Some(figure), Some(after)) = (
+        said.get(..at.start),
+        said.get(at.clone()),
+        said.get(at.end..),
+    ) else {
+        return (said.to_owned().into(), 0..0);
+    };
+    let figure = figure.replace(' ', "\u{a0}").replace('/', "/\u{2060}");
+    let at = at.start..at.start + figure.len();
+    (format!("{before}{figure}{after}").into(), at)
+}
+
 /// Words with one number in them, which is seen before them.
 fn with_figure(
     said: SharedString,
@@ -83,6 +97,7 @@ fn with_figure(
     look: &Look,
     s: Scale,
 ) -> Div {
+    let (said, at) = whole(&said, at);
     let strong = HighlightStyle {
         color: Some(look.ink.primary),
         font_weight: Some(FontWeight(text::title().weight)),
