@@ -171,8 +171,10 @@ impl Host {
             }
             return reading(quote);
         }
-        if mode == ReadMode::Public {
-            self.runs.refuse_cookies(key, s.card, page, &url).await?;
+        if mode == ReadMode::Public
+            && self.runs.refuse_cookies(key, s.card, page, &url).await? == pages::Banner::Stays
+        {
+            return Err(Error::Consent);
         }
         let armed = self.runs.untouched(page).await;
         let read = self.runs.observe(page).await?;
@@ -473,13 +475,10 @@ impl w::Host for Host {
         }
         self.web.picture(address).await
     }
-    fn present(&self, key: Key, card: CardId) {
+    fn present(&self, key: Key, card: CardId) -> impl Future<Output = w::Shown> + Send + 'static {
         let (runs, events) = (self.runs.clone(), self.events.clone());
         let (watched, wanted) = (self.web.watched.clone(), self.web.wanted.clone());
-        tokio::spawn(async move {
-            let _turn = watched.lock().await;
-            runs.show(key, card, &events, &wanted).await;
-        });
+        async move { runs.show_in_turn(key, card, events, watched, wanted).await }
     }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
         self.offers.lock().map_err(|_| Error::Unavailable)?.clear();

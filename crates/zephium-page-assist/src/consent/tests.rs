@@ -320,3 +320,52 @@ fn a_consent_page_is_a_banner_and_a_form_with_fields_is_not() {
     ]);
     assert_eq!(dismissal(&newsletter), None);
 }
+
+#[test]
+fn a_wall_without_a_refusal_is_told_and_its_settings_only_refuse() {
+    let wall = |labels: &[&str]| {
+        let mut nodes = vec![
+            json!({"k":1,"r":"document","o":16}),
+            json!({"k":2,"p":0,"r":"dialog","n":"We ask for your consent","b":{"x":250,"y":60,"w":520,"h":560}}),
+            json!({"k":3,"p":1,"r":"paragraph","t":"Information from your device (cookies, identifiers) is stored."}),
+        ];
+        nodes.extend(labels.iter().enumerate().map(
+            |(i, name)| json!({"k":4+i,"p":1,"r":"button","n":name,"o":1,"ak":1,"b":at(260 + i as u32 * 130)}),
+        ));
+        page(nodes)
+    };
+    let first = wall(&["Consent", "Manage options"]);
+    assert_eq!(dismissal(&first), None);
+    assert!(covered(&first));
+    assert_eq!(settings(&first), Some(node(&first, 5).reference()));
+    // In the settings nothing but a refusal is pressed.
+    let inside = wall(&["Accept all", "Confirm choices", "Close"]);
+    assert_eq!(refusal(&inside), None);
+    let inside = wall(&["Accept all", "Reject all"]);
+    assert_eq!(refusal(&inside), Some(node(&inside, 5).reference()));
+    for (without, accept) in [
+        ("Ohne Akzeptieren fortfahren", "Akzeptieren"),
+        ("Continuer sans accepter", "Tout accepter"),
+        ("Continua senza accettare", "Accetta tutti"),
+    ] {
+        let look = wall(&[accept, without]);
+        assert_eq!(
+            dismissal(&look),
+            Some(node(&look, 5).reference()),
+            "{without}"
+        );
+    }
+    let both = wall(&["Accept and continue without ads"]);
+    assert_eq!(dismissal(&both), None);
+    // A frame is told by its name; a small notice covers nothing.
+    let framed = |name: &str, h: u32| {
+        page(vec![
+            json!({"k":1,"r":"document","o":16}),
+            json!({"k":2,"p":0,"r":"paragraph","t":"Flights"}),
+            json!({"k":3,"p":0,"r":"frame_boundary","n":name,"b":{"x":0,"y":0,"w":1000,"h":h}}),
+        ])
+    };
+    assert!(covered(&framed("SP Consent Message", 700)));
+    assert!(!covered(&framed("Advertisement", 700)));
+    assert!(!covered(&framed("SP Consent Message", 60)));
+}

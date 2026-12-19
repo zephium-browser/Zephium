@@ -486,11 +486,12 @@ pub(crate) mod read {
         read_semantic_observation, ContextCapabilities, ContextCapability, ContextId,
         ContextIdentity, ContextJoin, ContextKind, ContextOperationId, ContextRegistry,
         ContextRunId, ContextSettlement, FrameId, SemanticCaptureInstant, SemanticFrameJoin,
-        SemanticFrameTrust, SemanticInvocationId, SemanticObservationAssembler,
-        SemanticObservationBudget, SemanticObservationId, SemanticObservationRequest,
-        SemanticOrigin, SemanticReadAuthority, SemanticReadBudget, SemanticReadContent,
-        SemanticReadField, SemanticReadSensitivityLimit, SemanticRole, SemanticRuntimeBudget,
-        SemanticRuntimeInvocation, SemanticSnapshot, SemanticSnapshotGeneration, SemanticState,
+        SemanticFrameTrust, SemanticFrameUnsupported, SemanticInvocationId,
+        SemanticObservationAssembler, SemanticObservationBudget, SemanticObservationId,
+        SemanticObservationRequest, SemanticOrigin, SemanticReadAuthority, SemanticReadBudget,
+        SemanticReadContent, SemanticReadField, SemanticReadSensitivityLimit, SemanticRole,
+        SemanticRuntimeBudget, SemanticRuntimeInvocation, SemanticSnapshot,
+        SemanticSnapshotGeneration, SemanticState,
     };
 
     use std::collections::HashMap;
@@ -584,8 +585,24 @@ pub(crate) mod read {
         captured_at_ms: u64,
         epoch: u64,
     ) -> Result<(Vec<PagePassage>, super::PageRead), PageReadFailure> {
+        // A page is read around the frames in it: what they show is not seen.
+        let frames: Vec<_> = snapshot
+            .nodes()
+            .iter()
+            .filter(|node| node.role() == SemanticRole::FrameBoundary)
+            .map(|node| node.reference())
+            .collect();
         let observation = SemanticObservationAssembler::new(pending.request, snapshot)
-            .and_then(|assembler| assembler.finish())
+            .and_then(|mut assembler| {
+                for frame in frames {
+                    assembler.mark_frame_unsupported(
+                        FrameId::MAIN,
+                        frame,
+                        SemanticFrameUnsupported::PlatformIsolationUnavailable,
+                    )?;
+                }
+                assembler.finish()
+            })
             .map_err(|_| PageReadFailure::Unavailable)?;
         let read = read_semantic_observation(
             &observation,

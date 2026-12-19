@@ -19,7 +19,7 @@ pub(crate) enum Choice {
 }
 
 /// Earlier lists win: "accept only necessary" refuses.
-const REFUSE: [&str; 42] = [
+const REFUSE: [&str; 49] = [
     "reject",
     "reject all",
     "reject cookies",
@@ -51,6 +51,13 @@ const REFUSE: [&str; 42] = [
     "only essential cookies",
     "strictly necessary only",
     "continue without accepting",
+    "do not consent",
+    "do not accept",
+    "nicht akzeptieren",
+    "nicht zustimmen",
+    "ne pas accepter",
+    "no aceptar",
+    "non accettare",
     "odrzuc",
     "odrzuc wszystkie",
     "tylko niezbedne",
@@ -106,6 +113,22 @@ const SETTINGS: &[&str] = &[
     "preferences",
     "more options",
     "options",
+    "manage options",
+    "manage settings",
+    "manage choices",
+    "manage cookie settings",
+    "cookie preferences",
+    "learn more and customize",
+    "let me choose",
+    "einstellungen verwalten",
+    "optionen verwalten",
+    "einstellungen anpassen",
+    "gerer les options",
+    "personnaliser",
+    "gerer mes choix",
+    "gestionar opciones",
+    "gestisci opzioni",
+    "opties beheren",
     "ustawienia",
     "zarzadzaj",
     "wiecej opcji",
@@ -225,6 +248,11 @@ const ACCEPTANCE_STEMS: &[&str] = &[
     "prihvat",
     "sprejm",
     "godta",
+];
+/// "Ohne Akzeptieren fortfahren", "Continuer sans accepter".
+const WITHOUT: &[&str] = &[
+    "without", "ohne", "sans", "sin", "senza", "zonder", "sem", "bez", "utan", "uden", "uten",
+    "ilman", "fara", "без",
 ];
 /// Scripts written without spaces: a choice is the whole name.
 const REFUSE_WHOLE: &[&str] = &[
@@ -351,6 +379,22 @@ pub(crate) fn choice(node: &SemanticNode) -> Option<Choice> {
     if exactly(&name, &REFUSE) || REFUSE_WHOLE.iter().any(|whole| name == words(whole)) {
         return Some(Choice::Refuse);
     }
+    // The word for accepting follows, at most one other between them.
+    let all: Vec<&str> = name.split_whitespace().collect();
+    if raw.len() <= 80
+        && all.iter().enumerate().any(|(i, w)| {
+            WITHOUT.contains(w)
+                && all[i + 1..]
+                    .iter()
+                    .take(2)
+                    .any(|next| stem(next, ACCEPTANCE_STEMS))
+        })
+        && !all
+            .iter()
+            .any(|w| matches!(*w, "and" | "und" | "et" | "y" | "e"))
+    {
+        return Some(Choice::Refuse);
+    }
     if ACCEPT_INSIDE.iter().any(|part| name.contains(&words(part))) {
         return Some(Choice::Accept);
     }
@@ -409,8 +453,20 @@ pub(crate) fn choice(node: &SemanticNode) -> Option<Choice> {
             }))
     {
         Some(Choice::Refuse)
-    } else if exactly(&name, &["yes", "tak", "ja", "oui", "si", "sim", "ano"])
-        || (negated && stem(&name, REFUSAL_STEMS))
+    } else if exactly(
+        &name,
+        &[
+            "yes",
+            "tak",
+            "ja",
+            "oui",
+            "si",
+            "sim",
+            "ano",
+            "consent",
+            "i consent",
+        ],
+    ) || (negated && stem(&name, REFUSAL_STEMS))
         || stem(&name, ACCEPTANCE_STEMS)
         || names(&name, &ACCEPT)
     {
@@ -635,15 +691,56 @@ enum How {
     RefuseByList,
     RefuseByStem,
     Acknowledge,
+    Settings,
 }
 
 /// The control to click on a banner: a visible, enabled refusal, else a plain
-/// acknowledgement of a notice that asks for nothing. Never an accept, and
-/// never the settings, where optional cookies may already be ticked.
+/// acknowledgement of a notice that asks for nothing. Never an accept.
 pub fn dismissal(look: &SemanticObservation) -> Option<SemanticReferenceId> {
+    offered(look, |choice, listed| match choice {
+        Choice::Refuse if listed => Some(How::RefuseByList),
+        Choice::Refuse => Some(How::RefuseByStem),
+        Choice::Acknowledge => Some(How::Acknowledge),
+        Choice::Accept | Choice::Settings => None,
+    })
+}
+
+/// The refusal alone: all that is ever pressed in a banner's own settings,
+/// where optional cookies may already be ticked.
+pub fn refusal(look: &SemanticObservation) -> Option<SemanticReferenceId> {
+    offered(look, |choice, listed| match choice {
+        Choice::Refuse if listed => Some(How::RefuseByList),
+        Choice::Refuse => Some(How::RefuseByStem),
+        _ => None,
+    })
+}
+
+/// The banner's way to its settings, for one that shows no refusal at first.
+pub fn settings(look: &SemanticObservation) -> Option<SemanticReferenceId> {
+    if dismissal(look).is_some() {
+        return None;
+    }
+    offered(look, |choice, _| {
+        (choice == Choice::Settings).then_some(How::Settings)
+    })
+}
+
+fn in_view(rect: &SemanticRect) -> bool {
+    let viewport = ContextOwnedViewport::STANDARD;
+    rect.width() > 0
+        && rect.height() > 0
+        && rect.x() < i32::from(viewport.width())
+        && rect.y() < i32::from(viewport.height())
+        && i64::from(rect.x()) + i64::from(rect.width()) > 0
+        && i64::from(rect.y()) + i64::from(rect.height()) > 0
+}
+
+fn offered(
+    look: &SemanticObservation,
+    way: impl Fn(Choice, bool) -> Option<How>,
+) -> Option<SemanticReferenceId> {
     let frame = look.frames().first()?;
     let document = walled(look);
-    let viewport = ContextOwnedViewport::STANDARD;
     let dialog = frame.nodes().iter().enumerate().find_map(|(i, n)| {
         if n.role() != SemanticRole::Dialog {
             return None;
@@ -651,15 +748,8 @@ pub fn dismissal(look: &SemanticObservation) -> Option<SemanticReferenceId> {
         let end = subtree_end(frame, i);
         banner(&frame.nodes()[i..end]).then_some(i..end)
     });
-    let shown = |rect: &SemanticRect| {
-        rect.width() > 0
-            && rect.height() > 0
-            && (document
-                || (rect.x() < i32::from(viewport.width())
-                    && rect.y() < i32::from(viewport.height())
-                    && i64::from(rect.x()) + i64::from(rect.width()) > 0
-                    && i64::from(rect.y()) + i64::from(rect.height()) > 0))
-    };
+    let shown =
+        |rect: &SemanticRect| rect.width() > 0 && rect.height() > 0 && (document || in_view(rect));
     let mut best = None::<(How, SemanticReferenceId)>;
     for (index, node) in frame.nodes().iter().enumerate() {
         if choice(node).is_none()
@@ -673,17 +763,60 @@ pub fn dismissal(look: &SemanticObservation) -> Option<SemanticReferenceId> {
             continue;
         }
         let name = words(&control_name(node));
-        let how = match banner_choice(node, frame) {
-            Some(Choice::Refuse) if exactly(&name, &REFUSE) => How::RefuseByList,
-            Some(Choice::Refuse) => How::RefuseByStem,
-            Some(Choice::Acknowledge) => How::Acknowledge,
-            Some(Choice::Accept | Choice::Settings) | None => continue,
+        let Some(how) =
+            banner_choice(node, frame).and_then(|choice| way(choice, exactly(&name, &REFUSE)))
+        else {
+            continue;
         };
         if best.is_none_or(|(b, _)| how < b) {
             best = Some((how, node.reference()));
         }
     }
     best.map(|(_, id)| id)
+}
+
+/// Whether a consent banner lies over a good part of the page: a dialog, a
+/// block of text with its accept, or a frame that says it is one.
+pub fn covered(look: &SemanticObservation) -> bool {
+    let Some(frame) = look.frames().first() else {
+        return false;
+    };
+    let nodes = frame.nodes();
+    let large = |parts: &[SemanticNode]| {
+        let viewport = ContextOwnedViewport::STANDARD;
+        let (w, h) = (i64::from(viewport.width()), i64::from(viewport.height()));
+        let mut bounds = None::<(i64, i64, i64, i64)>;
+        for rect in parts.iter().filter_map(SemanticNode::geometry) {
+            if !in_view(&rect) {
+                continue;
+            }
+            let (x, y) = (i64::from(rect.x()), i64::from(rect.y()));
+            let right = (x + i64::from(rect.width())).min(w);
+            let low = (y + i64::from(rect.height())).min(h);
+            let (x, y) = (x.max(0), y.max(0));
+            bounds = Some(bounds.map_or((x, y, right, low), |b| {
+                (b.0.min(x), b.1.min(y), b.2.max(right), b.3.max(low))
+            }));
+        }
+        bounds.is_some_and(|(x, y, right, low)| (right - x) * (low - y) * 6 >= w * h)
+    };
+    walled(look)
+        || nodes.iter().enumerate().any(|(i, node)| match node.role() {
+            SemanticRole::Dialog => {
+                let parts = &nodes[i..subtree_end(frame, i)];
+                banner(parts)
+                    && large(parts)
+                    && parts
+                        .iter()
+                        .any(|part| matches!(choice(part), Some(Choice::Accept | Choice::Settings)))
+            }
+            SemanticRole::FrameBoundary => topic(&label(node)) && large(std::slice::from_ref(node)),
+            SemanticRole::Button | SemanticRole::Link => {
+                banner_choice(node, frame) == Some(Choice::Accept)
+                    && region(node, frame).is_some_and(|(start, end)| large(&nodes[start..end]))
+            }
+            _ => false,
+        })
 }
 
 /// Whether the page itself asks for consent before it shows anything.

@@ -293,6 +293,12 @@ impl Runs {
             .progress(key)
             .await
     }
+    pub async fn serves(&self, key: Key) -> Result<Vec<(CardId, usize)>> {
+        self.check(key)?;
+        self.service(mpsc::channel(1).0, HashMap::new())
+            .serves(key)
+            .await
+    }
     pub async fn history(&self, key: Key) -> Result<Vec<Activity>> {
         self.check(key)?;
         self.service(mpsc::channel(1).0, HashMap::new())
