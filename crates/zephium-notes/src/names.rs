@@ -46,8 +46,6 @@ pub fn stem_for(title: &str) -> String {
 }
 
 fn reserved_on_windows(stem: &str) -> bool {
-    // Windows resolves a DOS device name after dropping the spaces that
-    // precede the first extension, so `NUL .txt` still names the NUL device.
     let base = stem
         .split('.')
         .next()
