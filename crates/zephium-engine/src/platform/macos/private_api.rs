@@ -24,6 +24,12 @@ const IMPLEMENTED: &[(&CStr, &[&CStr])] = &[
             c"_inspector",
         ],
     ),
+    (
+        c"WKWebpagePreferences",
+        &[c"_setActiveContentRuleListActionPatterns:"],
+    ),
+    (c"WKPreferences", &[c"_setEnabled:forFeature:"]),
+    (c"_WKFeature", &[c"key"]),
     (c"WKBackForwardList", &[c"_clear"]),
     (c"WKWebExtensionContext", &[c"_backgroundWebView"]),
     (
@@ -38,8 +44,10 @@ const IMPLEMENTED: &[(&CStr, &[&CStr])] = &[
 ];
 
 /// Class methods, such as a shared instance.
-const CLASS_METHODS: &[(&CStr, &[&CStr])] =
-    &[(c"NSAutoFillHeuristicController", &[c"sharedInstance"])];
+const CLASS_METHODS: &[(&CStr, &[&CStr])] = &[
+    (c"NSAutoFillHeuristicController", &[c"sharedInstance"]),
+    (c"WKPreferences", &[c"_features"]),
+];
 
 /// Callbacks WebKit sends to a delegate that implements them. Only the
 /// protocol that declares one can say it still exists. The find callbacks

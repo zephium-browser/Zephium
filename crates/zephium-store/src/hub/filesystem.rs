@@ -185,14 +185,14 @@ pub(super) fn regular_file_exists(path: &Path) -> rusqlite::Result<bool> {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct FileIdentity {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct FileIdentity {
     device: u64,
     inode: u64,
 }
 
 #[cfg(target_os = "windows")]
-type FileIdentity = crate::windows_file_identity::WindowsFileIdentity;
+pub(super) type FileIdentity = crate::windows_file_identity::WindowsFileIdentity;
 
 #[cfg(not(any(unix, target_os = "windows")))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -227,6 +227,26 @@ fn verified_file_identity(path: &Path, metadata: &std::fs::Metadata) -> Option<F
 #[cfg(not(any(unix, target_os = "windows")))]
 fn verified_file_identity(_path: &Path, metadata: &std::fs::Metadata) -> Option<FileIdentity> {
     metadata.file_type().is_file().then_some(FileIdentity)
+}
+
+pub(super) fn import_identity(path: &Path, directory: bool) -> Option<FileIdentity> {
+    let metadata = path.symlink_metadata().ok()?;
+    if !directory {
+        return verified_file_identity(path, &metadata);
+    }
+    if !metadata.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(FileIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+    #[cfg(windows)]
+    crate::windows_file_identity::verified_identity(path, true)
 }
 
 fn same_file_identity(before: &FileIdentity, after: &FileIdentity) -> bool {
@@ -278,6 +298,7 @@ pub(super) fn profile_owned_artifacts(
         paths.push(dir.join(owner).join(profile.to_string()));
         paths.push(dir.join(owner).join(format!(".erasing-{profile}")));
     }
+    paths.extend(product_artifacts(dir, profile)?);
     let connections = dir.join("connections");
     match std::fs::symlink_metadata(&connections) {
         Ok(meta) if meta.file_type().is_dir() => {}
@@ -315,6 +336,21 @@ pub(super) fn profile_owned_artifacts(
             paths.push(entry.path());
         }
     }
+    Ok(paths)
+}
+
+pub(super) fn product_artifacts(dir: &Path, profile: ProfileId) -> rusqlite::Result<Vec<PathBuf>> {
+    let product = std::fs::canonicalize(dir)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+        .join("product");
+    validate_directory(&product)?;
+    validate_directory(&product.join("media"))?;
+    let mut paths = Vec::new();
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        paths.push(product.join(format!("product-{profile}.sqlite{suffix}")));
+    }
+    paths.push(product.join("media").join(profile.to_string()));
+    paths.push(product.join("media").join(format!(".erasing-{profile}")));
     Ok(paths)
 }
 

@@ -1,0 +1,106 @@
+//! One serial, bounded mailbox per profile service. Publish before settling.
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot, watch};
+
+pub type Result<T> = std::result::Result<T, &'static str>;
+pub type Feed<T> = watch::Receiver<Arc<State<T>>>;
+pub type Receipt = oneshot::Receiver<Result<u64>>;
+pub const BUSY: &str = "Too many changes are waiting. Try again shortly.";
+pub const CLOSED: &str = "This profile has closed.";
+pub const STALE: &str = "This has changed. Check it and try again.";
+
+pub struct State<T> {
+    pub revision: u64,
+    pub value: Arc<T>,
+    pub error: Option<&'static str>,
+}
+
+type Job<A> = (A, oneshot::Sender<Result<u64>>);
+pub struct Owner<A, T> {
+    send: mpsc::Sender<Job<A>>,
+    feed: Feed<T>,
+    worker: tokio::task::JoinHandle<()>,
+}
+impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
+    pub(crate) fn new(
+        initial: T,
+        mut apply: impl FnMut(A, &T) -> Result<T> + Send + 'static,
+    ) -> Self {
+        let (send, mut queue) = mpsc::channel::<Job<A>>(32);
+        let (publish, feed) = watch::channel(Arc::new(State {
+            revision: 0,
+            value: Arc::new(initial),
+            error: None,
+        }));
+        let worker = tokio::spawn(async move {
+            while let Some((ask, settle)) = queue.recv().await {
+                let old = publish.borrow().clone();
+                let revision = old.revision + 1;
+                let value = old.value.clone();
+                let Ok((next, result)) = tokio::task::spawn_blocking(move || {
+                    let result = apply(ask, &value);
+                    (apply, result)
+                })
+                .await
+                else {
+                    let _ = settle.send(Err("The operation stopped unexpectedly."));
+                    break;
+                };
+                apply = next;
+                let error = result.as_ref().err().copied();
+                publish.send_replace(Arc::new(State {
+                    revision,
+                    value: result.map(Arc::new).unwrap_or_else(|_| old.value.clone()),
+                    error,
+                }));
+                let _ = settle.send(error.map_or(Ok(revision), Err));
+            }
+        });
+        Self { send, feed, worker }
+    }
+    pub fn feed(&self) -> Feed<T> {
+        self.feed.clone()
+    }
+    pub fn latest(&self) -> Arc<State<T>> {
+        self.feed.borrow().clone()
+    }
+    pub fn ask(&self, ask: A) -> Result<Receipt> {
+        let (tx, rx) = oneshot::channel();
+        self.send.try_send((ask, tx)).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => BUSY,
+            mpsc::error::TrySendError::Closed(_) => CLOSED,
+        })?;
+        Ok(rx)
+    }
+    /// For a background worker that must go through this owner's serial queue.
+    pub(crate) fn submitter(&self) -> impl Fn(A) -> Result<u64> + Send + Sync + use<A, T> {
+        let send = self.send.clone();
+        move |ask| {
+            let (done, result) = oneshot::channel();
+            send.blocking_send((ask, done)).map_err(|_| CLOSED)?;
+            result.blocking_recv().map_err(|_| CLOSED)?
+        }
+    }
+
+    /// Coalesce edge-triggered native notifications behind an in-flight read.
+    pub(crate) fn notifications(
+        &self,
+        refresh: fn() -> A,
+    ) -> (mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+        let (notify, mut events) = mpsc::channel(1);
+        let send = self.send.clone();
+        let task = tokio::spawn(async move {
+            while events.recv().await.is_some() {
+                let (done, result) = oneshot::channel();
+                if send.send((refresh(), done)).await.is_err() || result.await.is_err() {
+                    break;
+                }
+            }
+        });
+        (notify, task)
+    }
+    pub(crate) async fn drain(self) -> bool {
+        drop(self.send);
+        self.worker.await.is_ok()
+    }
+}

@@ -1,0 +1,418 @@
+//! The window only asks for a presence check. Bring is explicit, including
+//! after deferral, and never opens a database in the original directory.
+mod copy;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    owner::{self, Result},
+    profiles::{ProfileAsk, ProfileOwner},
+    settings::{SettingChange, SettingsOwner},
+    ProfileDirectory,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::{mpsc, oneshot, watch};
+use zephium_core::ports::store::{AppSettingReadback, Store};
+use zephium_store::{SqliteStore, IMPORT_REPORT};
+
+#[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Migration {
+    pub profiles: usize,
+    pub visits: usize,
+    pub bookmarks: usize,
+    pub spaces: usize,
+    pub pages: usize,
+    pub notes: usize,
+    pub skipped_notes: usize,
+    pub skipped_pages: usize,
+    /// The commit succeeded but a live feed couldn't be refreshed.
+    #[serde(skip)]
+    pub reopen_for_changes: bool,
+}
+
+pub const INCLUDED: &[&str] = &[
+    "Profiles and pictures",
+    "History and bookmarks",
+    "Settings and shortcuts you haven’t set here",
+    "Pinned apps",
+    "Spaces and open pages",
+    "Notes",
+    "Site permissions and zoom",
+];
+pub const EXCLUDED: &[&str] = &[
+    "Passwords and passkeys stay with the system",
+    "Site sign-ins",
+    "System permissions",
+    "Extensions and downloads",
+    "Internal and closed pages",
+    "Split layouts",
+];
+const FAILED: &str = "Couldn’t bring over your Zephium 1.0 profiles.";
+pub(crate) const REGISTERED: &str = "Reopen Zephium to see the new profiles.";
+pub(crate) const DUPLICATE: &str = "One of these profiles is already here.";
+const BUSY: &str = "Close Zephium 1.0 to bring over your profiles.";
+const CANCELLED: &str = "Cancelled.";
+const DEFERRED: &str = "later";
+
+/// Browser and workspace counts are completed profiles. Files and notes
+/// are counted individually, and the copy reports bytes for large databases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigrationPart {
+    CheckFiles,
+    CopyBytes,
+    ReadProfiles,
+    Browser,
+    Workspaces,
+    Notes,
+    SaveProfiles,
+}
+impl MigrationPart {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CheckFiles => "Checking files",
+            Self::CopyBytes => "Copying files",
+            Self::ReadProfiles => "Reading profiles",
+            Self::Browser => "History and bookmarks",
+            Self::Workspaces => "Workspaces and cards",
+            Self::Notes => "Notes",
+            Self::SaveProfiles => "Saving profiles",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum MigrationState {
+    Absent,
+    Available,
+    NotNow,
+    Open {
+        message: &'static str,
+        action: &'static str,
+    },
+    Bringing {
+        can_cancel: bool,
+        part: MigrationPart,
+        completed: u64,
+        total: Option<u64>,
+    },
+    Done(Migration),
+    Failed {
+        message: &'static str,
+        action: &'static str,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MigrationAsk {
+    Check,
+    Bring,
+    NotNow,
+    Cancel,
+}
+
+pub struct Ready {
+    pub(crate) staged: zephium_store::StagedProfiles,
+    pub(crate) report: String,
+}
+type Reply = oneshot::Sender<Result<u64>>;
+type Job = (MigrationAsk, Reply);
+type Publish = watch::Sender<Arc<MigrationState>>;
+const IDLE: u8 = 0;
+const CHECKING: u8 = 1;
+const COPYING: u8 = 2;
+const STOP: u8 = 3;
+const COMMIT: u8 = 4;
+
+#[derive(Default)]
+struct Admission {
+    phase: AtomicU8,
+    cancel: Mutex<Option<Reply>>,
+}
+pub struct MigrationOwner {
+    send: mpsc::Sender<Job>,
+    feed: watch::Receiver<Arc<MigrationState>>,
+    admission: Arc<Admission>,
+    worker: tokio::task::JoinHandle<()>,
+}
+impl MigrationOwner {
+    pub fn feed(&self) -> watch::Receiver<Arc<MigrationState>> {
+        self.feed.clone()
+    }
+    pub fn latest(&self) -> Arc<MigrationState> {
+        self.feed.borrow().clone()
+    }
+    pub(crate) fn notice(&self) {
+        drop(self.ask(MigrationAsk::Check));
+    }
+    pub fn ask(&self, ask: MigrationAsk) -> Result<owner::Receipt> {
+        let (done, result) = oneshot::channel();
+        let phase = &self.admission.phase;
+        if ask == MigrationAsk::Cancel {
+            let mut slot = self.admission.cancel.lock().map_err(|_| FAILED)?;
+            phase
+                .compare_exchange(COPYING, STOP, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| "There’s no copy to cancel.")?;
+            *slot = Some(done);
+        } else {
+            let next = if ask == MigrationAsk::Bring {
+                COPYING
+            } else {
+                CHECKING
+            };
+            phase
+                .compare_exchange(IDLE, next, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| owner::BUSY)?;
+            if self.send.try_send((ask, done)).is_err() {
+                phase.store(IDLE, Ordering::Release);
+                return Err(owner::CLOSED);
+            }
+        }
+        Ok(result)
+    }
+    pub(crate) async fn drain(self) -> bool {
+        drop(self.ask(MigrationAsk::Cancel));
+        drop(self.send);
+        self.worker.await.is_ok()
+    }
+}
+
+pub(crate) fn installed(
+    dir: &ProfileDirectory,
+    store: Arc<SqliteStore>,
+    profiles: &ProfileOwner,
+    settings: &SettingsOwner,
+) -> MigrationOwner {
+    let source = if dir.temporary
+        || cfg!(any(test, debug_assertions))
+        || dir.path.file_name() != Some(std::ffi::OsStr::new("app.zephium.two"))
+    {
+        None
+    } else {
+        #[cfg(target_os = "macos")]
+        let path = Some(dir.path.with_file_name("app.zephium"));
+        #[cfg(windows)]
+        let path = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join("app.zephium"));
+        path
+    };
+    new(dir.path.clone(), source, store, profiles, settings)
+}
+
+fn new(
+    root: PathBuf,
+    source: Option<PathBuf>,
+    store: Arc<SqliteStore>,
+    profiles: &ProfileOwner,
+    settings: &SettingsOwner,
+) -> MigrationOwner {
+    let (send, mut queue) = mpsc::channel::<Job>(1);
+    let (publish, feed) = watch::channel(Arc::new(MigrationState::Absent));
+    let admission = Arc::new(Admission::default());
+    let register = profiles.submitter();
+    let refresh = settings.submitter();
+    let context = Arc::new(Context {
+        root,
+        source,
+        store,
+        admission: admission.clone(),
+        publish,
+        register: Box::new(move |ready| match register(ProfileAsk::Publish(ready)) {
+            Err(REGISTERED) => Ok(register(ProfileAsk::Refresh).is_ok()),
+            result => result.map(|_| true),
+        }),
+        refresh: Box::new(move || refresh(SettingChange::Refresh)),
+    });
+    let worker = tokio::spawn(async move {
+        let mut revision = 0;
+        while let Some((ask, done)) = queue.recv().await {
+            revision += 1;
+            let old = context.publish.borrow().clone();
+            let cx = context.clone();
+            let outcome = tokio::task::spawn_blocking(move || cx.run(ask))
+                .await
+                .unwrap_or(Err(FAILED));
+            let (cancelled, cancel) = {
+                let mut cancel = context
+                    .admission
+                    .cancel
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                (
+                    context.admission.phase.swap(IDLE, Ordering::AcqRel) == STOP,
+                    cancel.take(),
+                )
+            };
+            let outcome = if cancelled { Err(CANCELLED) } else { outcome };
+            context.publish.send_replace(match &outcome {
+                Ok(value) => Arc::new(value.clone()),
+                Err(CANCELLED) => old,
+                Err(BUSY) => Arc::new(MigrationState::Open {
+                    message: BUSY,
+                    action: "Try again",
+                }),
+                Err(message) => Arc::new(MigrationState::Failed {
+                    message,
+                    action: "Try again",
+                }),
+            });
+            if let Some(cancel) = cancel {
+                let _ = cancel.send(Ok(revision));
+            }
+            let _ = done.send(outcome.map(|_| revision));
+        }
+    });
+    MigrationOwner {
+        send,
+        feed,
+        admission,
+        worker,
+    }
+}
+
+struct Context {
+    root: PathBuf,
+    source: Option<PathBuf>,
+    store: Arc<SqliteStore>,
+    admission: Arc<Admission>,
+    publish: Publish,
+    register: Box<dyn Fn(Ready) -> Result<bool> + Send + Sync>,
+    refresh: Box<dyn Fn() -> Result<u64> + Send + Sync>,
+}
+
+impl Context {
+    fn run(&self, ask: MigrationAsk) -> Result<MigrationState> {
+        let Some(source) = self.source.as_deref() else {
+            return if ask == MigrationAsk::Check {
+                Ok(MigrationState::Absent)
+            } else {
+                Err("No Zephium 1.0 profiles are available.")
+            };
+        };
+        if ask == MigrationAsk::Bring {
+            return self.bring(source);
+        }
+        let deferred = match self.store.app_setting_readback(IMPORT_REPORT) {
+            AppSettingReadback::Value(s) if s != DEFERRED => {
+                return serde_json::from_str(&s)
+                    .map(MigrationState::Done)
+                    .map_err(|_| FAILED)
+            }
+            AppSettingReadback::Value(_) => true,
+            AppSettingReadback::Missing => false,
+            AppSettingReadback::Unavailable => return Err(FAILED),
+        };
+        if !source.try_exists().map_err(|_| FAILED)? {
+            return Ok(MigrationState::Absent);
+        }
+        copy::directory(source)?;
+        if !source
+            .join("meta.sqlite")
+            .try_exists()
+            .map_err(|_| FAILED)?
+        {
+            return Ok(MigrationState::Absent);
+        }
+        if ask == MigrationAsk::NotNow
+            && (!self
+                .store
+                .set_app_setting(IMPORT_REPORT.into(), DEFERRED.into())
+                || !self.store.flush())
+        {
+            return Err("Couldn’t save your choice.");
+        }
+        Ok(if deferred || ask == MigrationAsk::NotNow {
+            MigrationState::NotNow
+        } else {
+            MigrationState::Available
+        })
+    }
+
+    fn bring(&self, source: &Path) -> Result<MigrationState> {
+        let progress = Progress::new(self);
+        progress.show(MigrationPart::CheckFiles, 0, None)?;
+        let _destination = zephium_store::lock_import_destination(&self.root)
+            .map_err(|_| "Another window is bringing over profiles.")?;
+        let stage = self.root.join(".carry-stage");
+        if !self.store.undo_interrupted_import() {
+            return Err(FAILED);
+        }
+        copy::clear(&stage)?;
+        let result = (|| {
+            let (mut report, staged) = copy::build(source, &stage, &progress)?;
+            let json = serde_json::to_string(&report).map_err(|_| FAILED)?;
+            progress.tick()?;
+            self.admission
+                .phase
+                .compare_exchange(COPYING, COMMIT, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| CANCELLED)?;
+            self.publish
+                .send_replace(Arc::new(MigrationState::Bringing {
+                    part: MigrationPart::SaveProfiles,
+                    completed: 0,
+                    total: Some(report.profiles as u64),
+                    can_cancel: false,
+                }));
+            let refreshed = (self.register)(Ready {
+                staged,
+                report: json,
+            })?;
+            report.reopen_for_changes = (self.refresh)().is_err() || !refreshed;
+            Ok(MigrationState::Done(report))
+        })();
+        if result.is_ok() || self.store.undo_interrupted_import() {
+            let _ = copy::clear(&stage);
+        }
+        result
+    }
+}
+
+struct Progress {
+    admission: Arc<Admission>,
+    publish: Publish,
+    last: Mutex<Instant>,
+}
+impl Progress {
+    fn new(cx: &Context) -> Arc<Self> {
+        Arc::new(Self {
+            admission: cx.admission.clone(),
+            publish: cx.publish.clone(),
+            last: Mutex::new(Instant::now()),
+        })
+    }
+    fn tick(&self) -> Result<()> {
+        if self.admission.phase.load(Ordering::Acquire) != COPYING {
+            return Err(CANCELLED);
+        }
+        let mut last = self.last.lock().map_err(|_| FAILED)?;
+        if last.elapsed() > Duration::from_secs(300) {
+            return Err("The copy stopped making progress.");
+        }
+        *last = Instant::now();
+        Ok(())
+    }
+    fn show(&self, part: MigrationPart, completed: u64, total: Option<u64>) -> Result<()> {
+        self.tick()?;
+        self.publish
+            .send_replace(Arc::new(MigrationState::Bringing {
+                can_cancel: true,
+                part,
+                completed,
+                total,
+            }));
+        Ok(())
+    }
+    fn callback(self: &Arc<Self>) -> zephium_store::ImportProgress {
+        let this = self.clone();
+        Arc::new(move || this.tick().is_ok())
+    }
+}

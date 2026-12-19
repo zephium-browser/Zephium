@@ -433,6 +433,7 @@ enum Cmd {
         zephium_core::extension_data::HistoryRequest,
         Sender<zephium_core::extension_data::HistoryReply>,
     ),
+    EditVisit(ProfileId, crate::VisitEdit, Sender<Option<i64>>),
     ClearHistory(ProfileId, Option<i64>, Sender<Option<u32>>),
     DiscardSessionBackup(ProfileId, Box<dyn FnOnce(bool) + Send>),
     SiteOrigins(ProfileId, String, Box<dyn FnOnce(Vec<String>, bool) + Send>),
@@ -501,6 +502,7 @@ enum Cmd {
         AgentAuditDeliveryPermit,
         AgentAuditCompletion,
     ),
+    Import(Option<crate::ImportPlan>, Sender<bool>),
     Flush(Sender<bool>),
     Shutdown(Sender<bool>),
 }
@@ -529,6 +531,42 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    pub fn publish_import(&self, plan: crate::ImportPlan) -> bool {
+        self.import_command(Some(plan))
+    }
+
+    pub fn undo_interrupted_import(&self) -> bool {
+        self.import_command(None)
+    }
+
+    fn import_command(&self, plan: Option<crate::ImportPlan>) -> bool {
+        let (tx, rx) = mpsc::channel();
+        // This is the short commit barrier. Never time out and discard the
+        // stage while the actor still owns the right to publish it.
+        self.admits_writes()
+            && self.tx.try_send(Cmd::Import(plan, tx)).is_ok()
+            && rx.recv() == Ok(true)
+    }
+
+    /// Returns the inserted row id, or the number of affected visits.
+    pub fn edit_visit(&self, profile: ProfileId, edit: crate::VisitEdit) -> Option<i64> {
+        use crate::VisitEdit::*;
+        if !self.admits_writes()
+            || !match &edit {
+                Record(url) => history_url_allowed(url) && url != "about:blank",
+                Title(id, text) => *id > 0 && text.len() <= 4096,
+                Remove(id) => *id > 0,
+                Site(site) => zephium_core::browsing_data::is_site_name(site),
+                Range { start, end } => *start >= 0 && start < end,
+            }
+        {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.tx.try_send(Cmd::EditVisit(profile, edit, tx)).ok()?;
+        rx.recv_timeout(STORE_RPC_TIMEOUT).ok().flatten()
+    }
+
     /// After an explicit startup recovery choice, preserves the current
     /// bounded session bytes and restarts without tabs, retaining draft scopes.
     pub fn set_aside_startup_session(&self) -> Option<(SessionLoad, Option<std::path::PathBuf>)> {
@@ -2421,6 +2459,11 @@ fn actor(
                     HistoryReply::Failed
                 });
             }
+            Some(Cmd::EditVisit(profile, edit, reply)) => {
+                let ready = (hub.knows(profile) || flush(&mut hub, &mut pending))
+                    && flush_profile_visits(&mut hub, &pending_visits, &mut visit_retry, profile);
+                let _ = reply.send(ready.then(|| hub.edit_visit(profile, edit)).flatten());
+            }
             Some(Cmd::ClearHistory(profile, since, reply)) => {
                 let session_durable = hub.knows(profile) || flush(&mut hub, &mut pending);
                 let visits_durable = session_durable
@@ -2707,6 +2750,40 @@ fn actor(
                     // literals owned by the isolated agent-audit module.
                     eprintln!("{message}");
                 }
+            }
+            Some(Cmd::Import(plan, ack)) => {
+                let durable = flush(&mut hub, &mut pending)
+                    && flush_settings(&mut hub, &pending_settings, &mut setting_retry, true)
+                    && flush_visits(
+                        &mut hub,
+                        &pending_visits,
+                        &mut pending,
+                        &mut visit_retry,
+                        true,
+                    );
+                let ok = durable
+                    && match plan {
+                        None => hub.undo_import().is_ok(),
+                        Some(plan) => hub
+                            .publish_import(plan, |keys| {
+                                let mut settings =
+                                    pending_settings.lock().unwrap_or_else(|e| e.into_inner());
+                                if settings.known_keys.union(&keys).count() > MAX_PENDING_SETTINGS
+                                    || !settings.pending.is_empty()
+                                {
+                                    return false;
+                                }
+                                settings.known_keys.extend(keys);
+                                true
+                            })
+                            .is_ok(),
+                    };
+                if let Ok(mut keys) = hub.app_setting_keys() {
+                    let mut settings = pending_settings.lock().unwrap_or_else(|e| e.into_inner());
+                    keys.extend(settings.pending.keys().cloned());
+                    settings.known_keys = keys;
+                }
+                let _ = ack.send(ok);
             }
             Some(Cmd::Flush(ack)) => {
                 let settings_durable =

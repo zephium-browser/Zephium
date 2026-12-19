@@ -33,20 +33,32 @@ fn session_for(root: &Path, profile: ProfileId) -> Result<SessionState> {
     Ok(state)
 }
 
-pub(super) fn create(path: &Path, profile: ProfileId, source: Option<&Path>) -> Result<()> {
+pub(super) fn create(
+    path: &Path,
+    profile: ProfileId,
+    source: Option<&Path>,
+    progress: super::super::ImportProgress,
+) -> Result<()> {
     let stage = path.with_extension(format!("{}.tmp", ResourceId::generate()));
     let result = (|| {
         let mut db = filesystem::open_database(&stage)?;
+        let tick = progress.clone();
+        db.progress_handler(20_000, Some(move || !tick()))?;
         let state = if let Some(root) = source {
             let state = session_for(root, profile)?;
             if let Some(from) = filesystem::open_inventory_database(
                 &root.join(format!("profile-{profile}.sqlite")),
             )? {
                 // SQLite's backup includes committed WAL pages. Never copy a live main file alone.
-                require(matches!(
-                    Backup::new(&from, &mut db)?.step(-1)?,
-                    StepResult::Done
-                ))?;
+                let backup = Backup::new(&from, &mut db)?;
+                loop {
+                    require(progress())?;
+                    match backup.step(256)? {
+                        StepResult::Done => break,
+                        StepResult::More => continue,
+                        _ => return Err(DbError::InvalidQuery),
+                    }
+                }
             }
             state
         } else {
@@ -58,12 +70,24 @@ pub(super) fn create(path: &Path, profile: ProfileId, source: Option<&Path>) -> 
         migrations::product_prefix(&tx)?;
         tx.execute_batch(include_str!("schema.sql"))?;
         tx.execute("INSERT INTO product VALUES(?1,0)", [profile.to_string()])?;
+        // Browser data has its own owner. Never retain a second searchable
+        // history, download path or permission grant in the product copy.
+        if source.is_some() {
+            tx.execute_batch("DELETE FROM history; DELETE FROM search_queries;
+                DELETE FROM page_favicons; DELETE FROM site_zoom; DELETE FROM bookmarks;
+                DELETE FROM page_permission_grants; DELETE FROM download_sites;
+                DELETE FROM popup_sites; DELETE FROM app_link_sites;
+                DELETE FROM downloads; DELETE FROM download_cleanup; DELETE FROM download_preferences;")?;
+        }
         import_spaces(&tx, profile, &state)?;
         import_desks(&tx, profile)?;
         import_workflows(&tx)?;
         import_items(&tx, profile)?;
         tx.execute_batch(include_str!("retire.sql"))?;
         import_session(&tx, profile, &state)?;
+        if source.is_some() {
+            import_loose_notes(&tx)?;
+        }
         tx.pragma_update(None, "user_version", 56)?;
         migrations::verify_product(&tx)?;
         require(!tx.prepare("PRAGMA foreign_key_check")?.exists([])?)?;
@@ -74,6 +98,7 @@ pub(super) fn create(path: &Path, profile: ProfileId, source: Option<&Path>) -> 
                 profile,
                 root,
                 path.parent().ok_or(DbError::InvalidQuery)?,
+                &progress,
             )?;
         }
         tx.commit()?;
@@ -90,11 +115,13 @@ fn copy_media(
     profile: ProfileId,
     source: &Path,
     destination: &Path,
+    progress: &super::super::ImportProgress,
 ) -> Result<()> {
     use sha2::{Digest, Sha256};
     let from = crate::MediaStore::new(source.join("media"));
     let to = crate::MediaStore::new(destination.join("media"));
     for digest in super::super::media::referenced_digests(db)? {
+        require(progress())?;
         let bytes = from
             .read(
                 profile,
@@ -590,7 +617,10 @@ fn import_session(db: &Connection, profile: ProfileId, state: &SessionState) -> 
         let w = match homes.get(&space) {
             Some(id) => *id,
             None => {
-                let w = canvas::create(db, space, "Imported", None, 0)?;
+                // This is still schema 56. Removal and ordering columns are
+                // added only after the verified copy has been published.
+                let w = WorkspaceId::generate();
+                db.execute("INSERT INTO workspaces(id,space_id,name,created_ms) VALUES(?1,?2,'Imported',0)",params![w.to_string(),space.to_string()])?;
                 homes.insert(space, w);
                 w
             }
@@ -606,6 +636,57 @@ fn import_session(db: &Connection, profile: ProfileId, state: &SessionState) -> 
         }
         canvas::group(db, w, c.group, name)?;
         canvas::insert(db, w, &c)?;
+    }
+    Ok(())
+}
+
+// Older profiles can contain notes saved before Markdown files, outside any desk.
+// Reference those resources in place, keeping their rich documents and identities.
+fn import_loose_notes(db: &Connection) -> Result<()> {
+    let mut notes = db.prepare(
+        "SELECT id,title FROM user_resources
+        WHERE kind='note' AND trashed=0 AND id NOT IN
+        (SELECT kind ->> '$.Note' FROM cards WHERE kind ->> '$.Note' IS NOT NULL)
+        ORDER BY pinned DESC, updated_at DESC,id",
+    )?;
+    let mut workspace = None;
+    let mut rows = notes.query([])?;
+    let mut index = 0;
+    while let Some(row) = rows.next()? {
+        let id: ResourceId = parse(row.get(0)?)?;
+        let title: String = row.get(1)?;
+        require(text(&title, 4096))?;
+        let w = match workspace {
+            Some(w) => w,
+            None => {
+                let space = match db
+                    .query_row(
+                        "SELECT id FROM spaces ORDER BY position,id LIMIT 1",
+                        [],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?
+                {
+                    Some(space) => space,
+                    None => {
+                        let key = SpaceId::generate().to_string();
+                        db.execute(
+                            "INSERT INTO spaces(id,name,position) VALUES(?1,'Personal',0)",
+                            [&key],
+                        )?;
+                        key
+                    }
+                };
+                let w = WorkspaceId::generate();
+                db.execute("INSERT INTO workspaces(id,space_id,name,created_ms) VALUES(?1,?2,'Saved notes',0)",params![w.to_string(),space])?;
+                workspace = Some(w);
+                w
+            }
+        };
+        let card = seed(CardKind::Note(id), title, index);
+        canvas::group(db, w, card.group, &card.title)?;
+        canvas::insert(db, w, &card)?;
+        index += 1;
     }
     Ok(())
 }

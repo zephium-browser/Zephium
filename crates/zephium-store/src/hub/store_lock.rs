@@ -114,3 +114,27 @@ mod platform {
         Ok(true)
     }
 }
+
+pub fn lock_import_destination(root: &Path) -> Result<File, StoreOpenError> {
+    acquire_file(&root.join(".carry-lock"))
+}
+
+/// Cooperate with the exclusive lock used by 1.0, without creating or
+/// requesting write access to any part of its data directory.
+pub fn lock_legacy_store(root: &Path) -> Result<File, StoreOpenError> {
+    let path = root.join(".store-lock");
+    let mut options = OpenOptions::new();
+    options.read(true);
+    platform::prepare_options(&mut options);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let lock = options.open(&path).map_err(StoreOpenError::Lock)?;
+    match lock.try_lock_shared() {
+        Ok(()) if platform::matches_path(&lock, &path).map_err(StoreOpenError::Lock)? => Ok(lock),
+        Err(TryLockError::Error(e)) => Err(StoreOpenError::Lock(e)),
+        _ => Err(StoreOpenError::AlreadyOpen),
+    }
+}

@@ -5,7 +5,7 @@ Zephium is a native Rust browser and work environment. The interface is drawn wi
 **Verdict on today's code.** The base is right and stays: the product types in `zephium-core::product`; one writer thread per profile (`ProductService`) with scope and revision checked inside the SQLite transaction and conflicts only for overlapping edits; the page engine and `zephium-page-surface`; the canvas and its pure model; the run service with its `Host` and `Checkpoints` ports and effects classified by the host, never by a page or model; outside-agent grants; a component crate with no product dependency. These were the three issues at the start of the migration.
 
 1. **Window data and identity (moves 2, 3 and 5 complete).** The window reads the product worker's projection and submits edits. The product owns undo per workspace and reports the last removed workspace in each sidebar space. The shell keeps pending words and gestures until edits settle. Cards, pages, workspaces and spaces keep their typed product ids. Geometry and sidebar controls take the full 128 bits. GPUI opaque ids pair the key with a four-byte role. Canvas paint order follows the product's card sequence, and the sidebar follows workspace positions and canvas reading order. The host worker publishes shared values. Only the view knows what to do when an edit settles.
-2. **Work lives only while a window shows it.** A run ends when its window changes workspace (`Runs::current`). Scheduled workflows fire from a window timer, only while that window is in front, idle and on the canvas. Downloads, run events and search results are folded into state inside views.
+2. **Work belongs to the profile (moves 6a–c).** The host keeps resident pages, drives agent runs and starts scheduled workflows. A workspace change filters what the window receives. Downloads and search results still have window owners.
 3. **Product ownership (move 4 complete).** `zephium-product` owns the profile writer and workspace logic. The host retains card services and the parked platform helpers. The former application is available at `before-1.0-removal`.
 
 ## 1. The shape
@@ -45,7 +45,7 @@ Dependencies point down only. Each rule is held by the compiler or a check, not 
 
 ## 2. One owner for each truth
 
-The owner is the only writer. The interface reads a feed and asks through `Window::ask` (section 3). The table includes the target owners for later moves. **Today** page events and final scroll sampling still come through the shell’s page binding. The host checks a saved position against the issued page and the product checks the document address.
+The owner is the only writer. The interface reads a feed and asks through `Window::ask` (section 3). The table includes target owners for later moves. **Today** native navigation uses scoped methods on the host’s main-thread token. The host samples scroll and zoom on hide and at quit. The product checks the document address.
 
 | Truth | Owner | Interface reads | Interface asks | Refusal or failure | Crash and quit |
 |---|---|---|---|---|---|
@@ -56,6 +56,7 @@ The owner is the only writer. The interface reads a feed and asks through `Windo
 | Cards, groups, connections, places | Product store. New cards are placed inside the transaction by one function in `canvas-model`. A card the person placed is never moved (guard in SQL) | `canvas` | `Ask::Edit(Open)`, `Ask::Place`, `Ask::Remove`, `Ask::Undo` | A refused drag returns with a notice | Undo steps are stored per workspace and survive both |
 | Runs | Product store (task, checkpoint with generation) and host `runs` for the live driver. Lifetime is the profile's, never a window's | `runs` | `Ask::Run` | Not set up, busy, stale selection: `Refused`. Model or tool failure: the run's state in the feed, in words | Crash: resumes paused, with Continue. An action whose result is unknown is never replayed. Quit: pause and checkpoint inside the deadline |
 | Answers | Product: the stored document and the one evaluator | `runs` (document with outputs). While a control is dragged, pure `Document::recalculate` | `Ask::Run(Adjust)` | Out of range: `Refused(Invalid)`, the control returns | Stored with the run |
+| Workflows | Product stores the reviewed steps and results. The profile clock and manual playback share one execution slot with agent workflows. | `attention` for definitions and tasks, `runs.workflow` for playback and decisions | `Ask::Run(RunAsk::Workflow(…))` | Each outward step requires its own permission. Busy schedules stay due. | After sleep, catch up once per workflow. Firing times live for the profile session. |
 | Search maps | Host `search` owns each running search and its laid-out geometry; the finished archive is in the product store | `searches` | `Ask::Search` | No search service: opens as a page and says so | The archive restores the map without the network. A search in flight is dropped |
 | Settings | Browser store, typed by `core::preferences`; host `settings` | `settings` | `Ask::Set` | Invalid: `Refused(Invalid)`. No setting lives in memory only | Committed or absent |
 | Downloads | Engine owns transfers, browser store their records; host `downloads` joins them | `downloads` | `Ask::Download` | Dangerous or insecure files are held until the person keeps or discards | Engine recovery resumes or marks interrupted; nothing opens by itself |
@@ -65,16 +66,20 @@ The owner is the only writer. The interface reads a feed and asks through `Windo
 
 ## 3. The contract
 
-**Today** `zephium_host::contract::Window::connect(&cards::Profile)` returns a link and its `Writer`. The host chooses the initial workspace, restores field drafts, checks reads and edits against the issued frame and follows product changes. A missed revision causes a fresh snapshot. External opens go to Today. At quit the existing deadline covers position sampling, `Writer::finish` and profile close.
+**Today** `zephium_host::contract::Window::connect(&cards::Profile)` returns a link and its `Writer`. The host chooses the initial workspace, restores field drafts, checks reads and edits against the issued frame and follows product changes. A missed revision causes a fresh snapshot. External opens go to Today. At quit the host signals the drivers to pause before final position sampling. Driver checkpoints, `Writer::finish` and profile close share the quit deadline. On interrupted startup the host pauses unfinished agent tasks before issuing a frame. Continue checks both the journal generation and the in-flight action marker.
 
-The four live feeds are immutable latest values.
+The six live feeds are immutable latest values.
 
 - `places` holds the sidebar space, spaces, ordered workspace rows, last removal and apps.
-- `canvas` holds the current scope and workspace, shared cards, groups, connections, page addresses and positions, and file sizes. The existing run bindings, boards, pieces and search subjects remain here until move 6.
+- `canvas` holds the current scope and workspace, shared cards, groups, connections, page addresses and positions, and file sizes. Card locations, workflow boards, pieces and search subjects remain here.
+- `pages` maps resident cards in this workspace to shared address, title, loading, history arrows, sound, failure, crash and navigation state. The host sends pictures separately with the stage and navigation that produced them. Only GPUI surfaces and decoded display images live in the shell.
+- `runs` holds shared run rows with state, plan, activity, page readings, requests for permission and the answer with its calculated outputs. The profile keeps live drivers and up to sixteen recent rows. Opening an older answer loads its checkpoint. Workflow playback carries the workspace, step and single-use question id.
 - `attention` holds tasks with workspace labels, knowledge in scope and workflows.
 - `pending` holds each outstanding ticket, target and write state, failed words and the save warning. The words themselves stay with the editor and queue.
 
-`Window::changes` wakes the shell. Once per frame `advance` takes the four pointers and their common publication revision. Individual feeds keep the revision at which their content changed. The shell applies the frame before resuming the asking view. `Window::content` reads visible note and picture resources on demand. The shell keeps display helpers and ticketed gestures in `model.rs`.
+`Window::changes` wakes the shell. Once per frame `advance` takes the six pointers and the latest product revision. Individual feeds keep the revision at which their content changed. The shell applies the frame before resuming the asking view. `Window::content` reads visible note and picture resources on demand. The shell keeps display helpers and ticketed gestures in `model.rs`.
+
+The clock follows scheduled workflows in all spaces. A scheduled run uses the last run’s workspace if it is still active and undated, otherwise Today in that space. The clock reads the local date again on wake. It keeps only one missed occurrence and admits a run only after checking the stored workflow again.
 
 The following sketch shows the full target, including the services in moves 6 and 8 and window records in move 10. Product types come from `zephium_core::product`.
 
@@ -94,9 +99,9 @@ impl Window {
     pub fn feeds(&self) -> &Feeds;                                          // read
     pub fn ask(&self, ask: Ask) -> Asked;                                   // change: never blocks, never drops
     pub fn read(&self, q: Query) -> impl Future<Output = Result<View, Error>> + Send;  // content on demand
-    pub fn visible(&self, main: &MainThread, wanted: &[CardId]);            // pages the canvas wants live, in order
+    pub fn visible(&self, main: &mut MainThread, wanted: &[CardId]);            // pages the canvas wants live, in order
     pub fn page(&self, main: &MainThread, card: CardId) -> Option<PageHandle>;   // None: draw its picture
-    pub fn shown(&self, main: &MainThread, drawn: &[(CardId, NavigationPresentationId)]);  // reveal acknowledgement
+    pub fn shown(&self, main: &mut MainThread, drawn: &[(CardId, NavigationPresentationId)]);  // reveal acknowledgement
 }
 
 pub type Feed<T> = tokio::sync::watch::Receiver<Arc<T>>;   // latest value only
@@ -129,7 +134,7 @@ pub struct Pending { pub ticket: Ticket, pub target: Target, pub state: PendingS
 - **Asking.** `ask` only enqueues. A newer note edit, field draft, camera, placement of the same cards, page address or scroll position for the same document can replace its queued predecessor. The old ticket settles as `Refused(Superseded)`. A write in progress and an intervening ordered edit both stop replacement. The queue is bounded; when full, `settled` yields `Refused(Busy)` at once and the view keeps what the person typed. `settled` resolves only after the feeds have published that revision, so the asking view can act on the new card in its own callback. Everything unsettled is in `pending`; any view can show "not saved", and `Host::quit` returns what is left.
 - **Optimistic display.** Three things may be drawn before they are saved, because the person's hand is on them: text in the editor being typed in, a card being dragged, the camera. Each is interface state tied to a ticket and dropped on its outcome: `Done` means the feed now says the same; anything else puts the confirmed value back with a notice, and an editor keeps its text marked unsaved. Nothing else is shown early. A new card, a removal, "sent", "running" and "done" come only from a feed.
 - **Frames.** The shell holds one model entity per feed. A feed is applied at most once per frame, and the entity notifies only when the pointer changed, so download progress never redraws the sidebar. View-models for `ui` are cached per pointer. The canvas updates only cards whose `changed` moved.
-- **Second window.** Another `Window` on the same `Profile`: its own scope, its own `canvas` feed, the same profile-wide values. A web view shows in one window at a time; the other draws its picture.
+- **Second window.** The target is another `Window` on the same `Profile`: its own scope, its own `canvas` feed, the same profile-wide values. A web view shows in one window at a time; the other draws its picture. **Today** each link has its own scope and observes the profile’s run book. Native page attachments still serve one window.
 - **Private window.** `Which::Private`: the same code over a product database and an engine partition that exist only for that session, with history and durable grants refused at the store. No second model. (**Today** `--temporary` already does this with a throwaway directory.)
 - **Profiles.** One `Profile` each, with its own writer thread, product database and partition, under one `Host` and one engine.
 - **Tests and the gallery.** Contract values are plain data with public fields. The gallery and screen tests will hand `Places`, `CanvasView` and `RunsView` to the same screens through `Feeds::fixed`. **Today** behaviour tests and `examples/shots` open a real `Profile` on a throwaway directory. The example seeds the product service, uses stand-in pages and closes the profile before removing the directory. It also covers crowd sizes and slowed transitions outside the app check.
@@ -158,7 +163,7 @@ A card kind: (1) the variant in `core::product::CardKind` and its record in `sto
 
 - **Main thread: layout, paint, input, applying feed values.** Never SQLite, files, network, image decoding, parsing results, model calls, a blocking receive or a lock held over I/O. **Today** `Shell::sync` compares card revisions and placement previews, replaces changed faces and updates the existing spatial index. Group outlines still use the full card list. Note edits share the editor rope until the host serializes it.
 - **One redraw per frame per feed**, and none at rest: zero frames and zero processor time when nothing changes, held by `scripts/perf-report.sh` in the gate.
-- **Nothing is made in paint.** Paint places web views that exist; the host creates and discards them from `Window::visible`. **Today** the canvas painter calls `pages.open`.
+- **Nothing is made in paint.** The canvas places existing surfaces. Missing ones are requested on the next frame through `Window::visible` and attached with `Window::page`. After drawing, `Window::shown` checks the card, issued address and pending navigation against the resident document before revealing it.
 - **Pages off screen are pictures.** Two live pages on a canvas besides the open one; thirty-two resident per profile; above ten, hidden pages are probed and discarded oldest first, never one that is playing, capturing, holding unsaved input or being used by a run. Memory pressure discards sooner. These are today's numbers; they change only by measurement.
 - **Bounded memory.** Every queue has a length, every cache a byte budget and an owner whose end frees it: 96 MB of decoded pictures per window, pictures decoded off the main thread at no more than 1,600 pixels. No intent carries file bytes: media enters the media store as a stream and is named by digest (**today** `Ask::Media` still takes owned bytes on import. The feeds carry no image buffers).
 - **The window first.** It opens from its stored state at once; the profile connects behind it; no page loads before protection is ready.
@@ -175,7 +180,10 @@ Each move lands alone with the application running. Moves on one line of the lis
 | 3 (done) | Keep typed product ids through pages and host bindings. Pass 128-bit keys to canvas and sidebar, with separate keys for fixed rows | `Keys`, both translations and `Shell::local` |
 | 4 (done) | Extract `zephium-product`, retain card services in the host, use core values for access removal and confirmation, and move step planning to `page-assist` | 1.0 application, composition, controller, transport facade, diagnostics specific to those crates and IPC |
 | 5 (done) | Host window worker, scoped reads and asks, four feeds and per-ticket settlement | Shell `host/product.rs`, `host/saves.rs`, duplicate product types in `model.rs`, `After`, `Job`, `Update`, the per-commit state clone |
-| 6 | In parallel: (a) pages into the host; (b) runs and answers, with run lifetime moved to the profile; (c) workflow schedule and state; (d) downloads; (e) search geometry | (a) most of `shell/host/mod.rs`, `PageInfo`, the 30-method `Pages` trait; (b) the state machine in `connect/agent.rs`, `answer.rs`'s second calculator; (c) the window timer; (d) the join in `connect.rs`; (e) the second layout in `search.rs`, results found again by address |
+| 6a | Host pages by card, native attachment in the shell | Most of `shell/host/mod.rs`, `PageInfo` and the `Pages` trait |
+| 6b | Profile drivers, scoped run feed and calculated documents | Event handling in `connect/agent.rs` and the evaluator in `answer.rs` |
+| 6c | Profile clock and workflow playback | Window timer |
+| 6d–e | Downloads and search geometry | The join in `connect.rs`, the second layout in `search.rs` and results found again by address |
 | 7 | The door: `Caller`, `admit`, control server mounted per profile, writer private to the host | Three separate scope checks |
 | 8 | Shared parts on the contract: settings and keymap from `core::commands`, one prompt queue, the collection view. Then features, one by one, as in section 4 | Both hard-coded key tables, `pull_questions` polling |
 | 9 | Split the shell by screen and by card kind; the kit leaves its manifest. After the look lane | The `#[path]` includes, 2,000-line files |
@@ -199,11 +207,11 @@ The old code is available at `before-1.0-removal`. Use that tag when porting a f
 ## 8. Where I am not sure
 
 - **One engine, several windows and profiles.** `zephium_engine::install` takes one parent window and one data root. 1.0 ran several profiles and mini windows on it, but through another host. Settle before move 10: two GPUI windows, each with a live page of one profile, then of two, on both systems.
-- **A run with no window on it.** Runs become the profile's, but the agent deliberately reads signed-in pages only while they are on screen. Whether such a step waits as "needs you" or may proceed under a stated grant is a product and safety decision for the founder; the door makes either a one-place change.
+- **A run with no window on it.** A signed-in read waits as “needs you” until the selected page is presented in an active window in the run’s workspace. `runs::Visible::wait_for_page` applies that rule. A stale selection or action still fails validation.
 - **Quitting from the system.** GPUI gives quit callbacks 200 ms. `Host::quit` must run before `cx.quit()`, which the application controls for its own menu and keys; I did not confirm GPUI lets it delay a quit from the Dock or log-out. Settle by reading the platform quit path; it may need a small vendored patch.
 - **Reveal.** That an address is on screen before its page is shown rests on a frame counter, not on a proven presentation. Settle with the hostile probe the migration plan describes.
 - **Back and forward after restart**, and **which note is the truth** (product note records, or Markdown files through `zephium-notes`): both exist; neither is decided here.
-- **Full frame costs remain unmeasured.** The two `one_move_cost` tests measure publication and spatial index work for 500 and 5,000 projected cards. One moved row is durable because the store caps placements at 4,096. Measure complete frames with a run committing in the performance report.
+- **Full frame costs remain unmeasured.** The two `one_move_cost` tests measure publication and spatial index work for 500 and 5,000 projected cards. One moved row is durable because the store caps placements at 4,096. `streaming_across_workspaces_and_recovery` measures switching, synthetic run updates with real product commits, and taking a frame on 500 stored cards. It excludes GPUI layout and drawing.
 - **Windows.** Nothing here was run there.
 
 ## 9. The case against this design

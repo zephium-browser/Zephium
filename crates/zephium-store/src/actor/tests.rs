@@ -3678,6 +3678,10 @@ fn profile_deletion_waits_across_restart_for_native_erasure_proof() {
         hub.record_visit(profile, "https://private.example/", "Private");
         assert!(path.exists());
 
+        let product = dir.path().join("product");
+        std::fs::create_dir(&product).unwrap();
+        drop(crate::ProductStore::open(&product, profile, None).unwrap());
+        std::fs::write(product.join("product-neighbour.sqlite"), b"keep").unwrap();
         // Model process death after the authoritative registry/session
         // transaction but before the engine has verified native erasure.
         assert_eq!(
@@ -3690,12 +3694,17 @@ fn profile_deletion_waits_across_restart_for_native_erasure_proof() {
     }
 
     let mut hub = Hub::open(dir.path().to_path_buf()).unwrap();
+    let product = dir.path().join("product");
+    let cards = product.join(format!("product-{profile}.sqlite"));
+    assert!(cards.exists());
     assert!(path.exists(), "startup must not infer native erasure");
     let pending = hub.pending_profile_deletions().unwrap();
     assert_eq!(pending.len(), 1);
     assert!(!pending[0].native_erasure_verified);
     assert!(hub.finalize_profile_deletion(profile).unwrap());
     assert!(!path.exists());
+    assert!(!cards.exists());
+    assert!(product.join("product-neighbour.sqlite").exists());
     assert!(hub.pending_profile_deletions().unwrap().is_empty());
 }
 

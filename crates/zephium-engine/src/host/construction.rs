@@ -785,6 +785,8 @@ impl EngineHost {
         ));
         if let Some(counter) = self.blocker_statistics.get(&partition.profile()) {
             site_scope.pause.set_statistics(counter.clone());
+        } else if !matches!(partition, Partition::Ephemeral(_)) {
+            site_scope.count_locally();
         }
         {
             let (sink, permit, id) = (self.sink.clone(), event_permit.clone(), id.clone());

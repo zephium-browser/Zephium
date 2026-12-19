@@ -57,6 +57,8 @@ pub(super) struct ViewSiteScope {
     preferences: SitePreferencesSlot,
     navigation: NavigationSlot,
     target: RefCell<String>,
+    local_count: std::cell::Cell<bool>,
+    mixed_count: std::cell::Cell<bool>,
     pub(super) pause: crate::platform::content_pause::ContentPause,
     pub(super) protection: crate::platform::content_protection::ViewProtection,
     pub(super) top_document: crate::platform::top_document::TopDocument,
@@ -72,6 +74,8 @@ impl ViewSiteScope {
             preferences,
             navigation,
             target: RefCell::new(url.to_owned()),
+            local_count: Default::default(),
+            mixed_count: Default::default(),
             pause: Default::default(),
             protection: Default::default(),
             top_document: Default::default(),
@@ -79,7 +83,37 @@ impl ViewSiteScope {
         scope.refresh();
         scope
     }
+    pub(super) fn count_locally(&self) {
+        let counter: zephium_core::blocker::BlockedLoadCounter = Arc::default();
+        counter.2.store(true, Ordering::Relaxed);
+        self.pause.set_statistics(counter);
+        self.local_count.set(true);
+    }
+    pub(super) fn counts_for(&self, site: &BlockerSite) -> bool {
+        self.local_count.get()
+            && BlockerSite::from_url(&self.target.borrow()).as_ref() == Some(site)
+    }
+    pub(super) fn collected(&self) -> Option<u64> {
+        let counter = self.pause.statistics()?;
+        counter.1.store(false, Ordering::Relaxed);
+        if self.mixed_count.get() {
+            counter.0.store(0, Ordering::Relaxed);
+            return None;
+        }
+        counter
+            .2
+            .load(Ordering::Relaxed)
+            .then(|| counter.0.load(Ordering::Relaxed))
+    }
     pub(super) fn navigating(&self, url: &str) {
+        if self.local_count.get()
+            && BlockerSite::from_url(&self.target.borrow()) != BlockerSite::from_url(url)
+            && let Some(counter) = self.pause.statistics()
+        {
+            counter.0.store(0, Ordering::Relaxed);
+            // WebKit can still hold uncollected hits for the previous site.
+            self.mixed_count.set(counter.1.load(Ordering::Relaxed));
+        }
         self.target.replace(url.to_owned());
         self.refresh();
     }
@@ -832,6 +866,24 @@ mod tests {
                 NetworkDecision::Allow
             }
         }
+    }
+
+    #[test]
+    fn a_reused_view_never_attributes_previous_blocks_to_a_different_site() {
+        let first = "https://news.example/";
+        let scope = ViewSiteScope::new(Rc::default(), Rc::default(), first);
+        scope.count_locally();
+        let counter = scope.pause.statistics().unwrap();
+        counter.0.store(8, Ordering::Relaxed);
+        scope.navigating("https://news.example/page");
+        assert_eq!(scope.collected(), Some(8));
+        scope.navigating("https://other.example/");
+        assert!(!scope.counts_for(&BlockerSite::from_url(first).unwrap()));
+        assert_eq!(scope.collected(), Some(0));
+        counter.1.store(true, Ordering::Relaxed);
+        scope.navigating(first);
+        counter.0.store(3, Ordering::Relaxed);
+        assert_eq!(scope.collected(), None);
     }
 
     #[test]

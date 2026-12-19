@@ -53,23 +53,26 @@ pub struct Keymap {
 impl Keymap {
     pub fn load(store: &SqliteStore) -> Self {
         let keymap = Self::default();
-        {
-            if let Some(home) = store.app_setting("tabs.home") {
-                keymap.follow_preference("tabs.home", &home);
-            }
-            for (flag, feature) in keymap.off.iter().zip(FEATURES) {
-                let key = format!("{feature}.enabled");
-                flag.store(
-                    store.app_setting(&key).as_deref() == Some("false"),
-                    Ordering::Release,
-                );
-            }
+        keymap.reload(store);
+        keymap
+    }
+
+    pub(crate) fn reload(&self, store: &SqliteStore) {
+        if let Some(home) = store.app_setting("tabs.home") {
+            self.follow_preference("tabs.home", &home);
+        }
+        for (flag, feature) in self.off.iter().zip(FEATURES) {
+            let key = format!("{feature}.enabled");
+            flag.store(
+                store.app_setting(&key).as_deref() == Some("false"),
+                Ordering::Release,
+            );
         }
         let stored = store
             .app_setting(SETTING)
             .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
             .unwrap_or_default();
-        *write(&keymap.overrides) = stored
+        *write(&self.overrides) = stored
             .into_iter()
             .filter(|(id, value)| {
                 commands::get(id).is_some_and(|spec| spec.customizable())
@@ -77,8 +80,7 @@ impl Keymap {
             })
             .take(commands::MAX_OVERRIDES)
             .collect();
-        keymap.refresh_tables();
-        keymap
+        self.refresh_tables();
     }
 
     pub fn overrides(&self) -> HashMap<String, String> {
@@ -274,7 +276,11 @@ impl Keymap {
         store: &SqliteStore,
         change: impl FnOnce(&mut HashMap<String, String>),
     ) -> bool {
-        if !self.try_update(change, |text| store.set_app_setting(SETTING.into(), text)) {
+        if !self.try_update(change, |text| {
+            store.set_app_setting(SETTING.into(), text.clone())
+                && store.flush()
+                && store.app_setting(SETTING) == Some(text)
+        }) {
             eprintln!("keymap: change was not queued");
             return false;
         }

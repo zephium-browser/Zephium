@@ -88,6 +88,24 @@ impl CertificateWatch {
 }
 
 impl EngineHost {
+    pub(crate) fn refused_leaf(
+        &self,
+        item: ItemId,
+        origin: &zephium_core::permissions::PageOrigin,
+    ) -> Option<[u8; 32]> {
+        let refused = self
+            .views
+            .get(&item)?
+            .certificates
+            .refused
+            .try_borrow()
+            .ok()?;
+        let (url, leaf) = refused.as_ref()?;
+        (zephium_core::permissions::PageOrigin::from_url(url)
+            .ok()?
+            .eq(origin))
+        .then_some(*leaf)?
+    }
     pub(super) fn certificate_exceptions_for(&mut self, profile: ProfileId) -> SharedExceptions {
         self.certificate_exceptions
             .entry(profile)

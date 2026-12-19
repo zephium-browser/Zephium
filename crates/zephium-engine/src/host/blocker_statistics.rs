@@ -2,6 +2,34 @@ use super::*;
 use zephium_core::blocker::BlockedLoadCounter;
 
 impl EngineHost {
+    pub(crate) fn blocked_on_site(
+        &self,
+        profile: ProfileId,
+        site: &zephium_core::blocker::BlockerSite,
+    ) -> Option<u64> {
+        let mut total = None;
+        for (id, view) in &self.views {
+            if self
+                .partitions
+                .get(id)
+                .is_some_and(|p| p.profile() == profile)
+                && view.site_scope.counts_for(site)
+            {
+                #[cfg(target_os = "macos")]
+                {
+                    use wry::WebViewExtMacOS;
+                    view.collect_content_block_counter(false);
+                }
+                total = Some(
+                    view.site_scope
+                        .collected()?
+                        .saturating_add(total.unwrap_or(0)),
+                );
+            }
+        }
+        total
+    }
+
     pub(crate) fn set_blocker_statistics(
         &mut self,
         profile: ProfileId,

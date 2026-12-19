@@ -676,7 +676,7 @@ impl Shell {
                 });
             })),
             on_hide: on(|this, _, cx| this.toggle_sidebar(cx)),
-            on_needs_you: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Tasks), cx)),
+            on_needs_you: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Needs), cx)),
             on_tasks: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Tasks), cx)),
             on_system: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Knows), cx)),
             on_person: Some(Rc::new(move |b, w, cx| {
@@ -967,7 +967,7 @@ impl Shell {
                     .store
                     .address(card.id)
                     .map(str::to_owned)
-                    .or_else(|| self.info.get(&id).map(|i| i.url.clone()))
+                    .or_else(|| self.store.state.pages.cards.get(&id).map(|i| i.url.clone()))
                     .filter(|u| !u.is_empty());
                 if let Some(url) = url {
                     entries.push(
@@ -1140,7 +1140,7 @@ fn run_state(now: &super::answer::Now) -> AgentState {
         Now::Stopping => AgentState::Stopping,
         Now::Stopped(_) => AgentState::Stopped,
         Now::Failed { .. } => AgentState::Failed,
-        Now::NotSetUp => AgentState::Waiting,
+        Now::NotSetUp | Now::NeedsPage(_) => AgentState::Waiting,
         Now::Done(_) => AgentState::Done,
     }
 }

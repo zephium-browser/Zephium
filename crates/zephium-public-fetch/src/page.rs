@@ -1,0 +1,579 @@
+//! A public page as its words: headings, paragraphs, list items and table
+//! rows in reading order, without menus, scripts, forms and site chrome.
+//! What it returns is untrusted text.
+use crate::{Expect, PublicBody, PublicReader, ReadRefusal, ReadRequest, Robots};
+use dom_query::{Document, NodeRef};
+use std::{collections::HashSet, time::Instant};
+use url::Url;
+
+/// Bytes of text one page keeps.
+pub const MAX_PAGE_TEXT: usize = 96 * 1024;
+const MAX_BLOCKS: usize = 3000;
+const MAX_DEPTH: usize = 160;
+const PAGE_BYTES: usize = 3 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageBlock {
+    /// A heading, or the head row of a table: what the blocks after it are
+    /// about.
+    pub heading: bool,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PageWords {
+    pub title: String,
+    /// The day the page says it was published or last changed.
+    pub dated: Option<String>,
+    /// The picture the page names for itself.
+    pub picture: Option<Url>,
+    pub blocks: Vec<PageBlock>,
+    /// The page's own structured records, as written.
+    pub records: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageRefusal {
+    Robots,
+    Read(ReadRefusal),
+    /// Nothing to read without running the page.
+    Empty,
+}
+
+/// Reads one page for its words. The site's robots rules are kept.
+pub async fn read_page(
+    reader: &PublicReader,
+    url: Url,
+    deadline: Instant,
+    allows: &(dyn Fn(&Url) -> bool + Sync),
+) -> Result<(Url, PageWords), PageRefusal> {
+    if !allows(&url) {
+        return Err(PageRefusal::Read(ReadRefusal::NotPublicHttps));
+    }
+    let session = reader.session();
+    let mut address = url.clone();
+    address.set_path("/robots.txt");
+    address.set_query(None);
+    address.set_fragment(None);
+    let robots = ReadRequest {
+        url: address,
+        expect: Expect::Text,
+        max_bytes: crate::robots::MAX_ROBOTS_BYTES,
+        deadline,
+    };
+    // A site without rules, or whose rules cannot be read, is asked anyway.
+    let rules = match session.read_with_redirect_policy(robots, allows).await {
+        Ok(body) => Robots::parse(&String::from_utf8_lossy(&body.bytes)),
+        Err(_) => Robots::default(),
+    };
+    if !rules.allows(&url) {
+        return Err(PageRefusal::Robots);
+    }
+    let page = session
+        .read_with_redirect_policy(
+            ReadRequest {
+                url: url.clone(),
+                expect: Expect::Document,
+                max_bytes: PAGE_BYTES,
+                deadline,
+            },
+            &|next| allows(next) && (next.origin() != url.origin() || rules.allows(next)),
+        )
+        .await;
+    let body = page.map_err(PageRefusal::Read)?;
+    let address = body.final_url.clone();
+    let words = tokio::task::spawn_blocking(move || words(&body))
+        .await
+        .map_err(|_| PageRefusal::Empty)?;
+    if words.blocks.is_empty() {
+        return Err(PageRefusal::Empty);
+    }
+    Ok((address, words))
+}
+
+fn words(body: &PublicBody) -> PageWords {
+    let text = decoded(&body.bytes, body.charset.as_deref());
+    if body.media_type.as_deref() == Some("text/markdown") {
+        from_markdown(&text)
+    } else {
+        from_html(&body.final_url, &text)
+    }
+}
+
+/// Pages that are not UTF-8 and say so are read as Latin letters, which
+/// covers the Western encodings still in use.
+fn decoded(bytes: &[u8], charset: Option<&str>) -> String {
+    let latin = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        name.contains("8859-1") || name.contains("windows-1252") || name.contains("latin1")
+    };
+    let declared = charset.map_or_else(
+        || latin(&String::from_utf8_lossy(&bytes[..bytes.len().min(1024)])),
+        latin,
+    );
+    match std::str::from_utf8(bytes) {
+        Err(_) if declared => bytes
+            .iter()
+            .map(|b| if *b == 0x80 { '€' } else { char::from(*b) })
+            .collect(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+pub fn from_html(base: &Url, html: &str) -> PageWords {
+    let doc = Document::from(html);
+    let meta = |names: &[&str]| {
+        names.iter().find_map(|name| {
+            let found = doc.select(&format!("meta[property='{name}'], meta[name='{name}']"));
+            let value = found.attr("content")?;
+            let value = line(&value);
+            (!value.is_empty()).then_some(value)
+        })
+    };
+    let title = meta(&["og:title"])
+        .or_else(|| Some(line(&doc.select("title").first().text())).filter(|t| !t.is_empty()))
+        .or_else(|| Some(line(&doc.select("h1").first().text())).filter(|t| !t.is_empty()))
+        .unwrap_or_default();
+    let mut page = PageWords {
+        title,
+        dated: meta(&["article:modified_time", "article:published_time", "date"])
+            .and_then(|d| d.get(..10).map(str::to_owned))
+            .filter(|d| d.bytes().all(|b| b.is_ascii_digit() || b == b'-')),
+        picture: meta(&["og:image", "og:image:url", "twitter:image"])
+            .and_then(|src| base.join(&src).ok())
+            .filter(|u| u.scheme() == "https"),
+        blocks: Vec::new(),
+        records: doc
+            .select("script[type='application/ld+json']")
+            .iter()
+            .take(16)
+            .map(|s| s.text().to_string())
+            .filter(|s| s.len() <= 256 * 1024)
+            .collect(),
+    };
+    let content = |selector: &str| {
+        doc.select(selector)
+            .nodes()
+            .iter()
+            .map(|n| (n.text().split_whitespace().map(str::len).sum::<usize>(), *n))
+            .max_by_key(|(len, _)| *len)
+    };
+    let body = content("body");
+    let root = content("main, [role='main'], article")
+        .filter(|(len, _)| *len >= 600 || body.as_ref().is_some_and(|(all, _)| len * 2 > *all))
+        .or(body)
+        .map_or_else(|| doc.root(), |(_, n)| n);
+    let mut walk = Walk::default();
+    walk.node(&root, 0);
+    walk.flush(false);
+    page.blocks = walk.blocks;
+    page
+}
+
+/// The words of a page given as Markdown: pictures go, links keep their
+/// words, headings and emphasis lose their marks.
+pub fn from_markdown(text: &str) -> PageWords {
+    let mut walk = Walk::default();
+    let mut title = String::new();
+    let mut fenced = false;
+    for raw in text.lines() {
+        let raw = raw.trim();
+        if raw.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        let table = raw.starts_with('|');
+        if table && raw.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) {
+            continue;
+        }
+        let heading = !fenced && raw.starts_with('#');
+        let words = if fenced {
+            raw.to_owned()
+        } else {
+            marks_off(raw.trim_start_matches(['#', '>', ' ']).trim_matches('|'))
+        };
+        let words = words
+            .strip_prefix("- ")
+            .or_else(|| words.strip_prefix("* "))
+            .unwrap_or(&words)
+            .to_owned();
+        if words.contains("://") {
+            continue;
+        }
+        if heading && title.is_empty() {
+            title = line(&words);
+        }
+        walk.push(&words, heading);
+    }
+    PageWords {
+        title,
+        blocks: walk.blocks,
+        ..PageWords::default()
+    }
+}
+
+fn marks_off(mut rest: &str) -> String {
+    let mut words = String::with_capacity(rest.len());
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("![") {
+            rest = after
+                .find("](")
+                .and_then(|at| after[at..].find(')').map(|end| &after[at + end + 1..]))
+                .unwrap_or("");
+            continue;
+        }
+        if c == '['
+            && let Some(close) = rest.find("](")
+            && let Some(end) = rest[close..].find(')')
+        {
+            words.push_str(&marks_off(&rest[1..close]));
+            rest = &rest[close + end + 1..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("**").or_else(|| rest.strip_prefix("__")) {
+            rest = after;
+            continue;
+        }
+        // "\-" and "\*" are escapes, not words.
+        if c == '\\'
+            && let Some(next) = rest[1..].chars().next()
+            && next.is_ascii_punctuation()
+        {
+            words.push(next);
+            rest = &rest[1 + next.len_utf8()..];
+            continue;
+        }
+        if c != '`' {
+            words.push(c);
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    words
+}
+
+fn line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Default)]
+struct Walk {
+    blocks: Vec<PageBlock>,
+    bytes: usize,
+    seen: HashSet<String>,
+    buf: String,
+    /// Characters of `buf` inside links.
+    linked: usize,
+    in_link: bool,
+}
+
+impl Walk {
+    fn full(&self) -> bool {
+        self.blocks.len() >= MAX_BLOCKS || self.bytes >= MAX_PAGE_TEXT
+    }
+
+    fn push(&mut self, text: &str, heading: bool) {
+        let text = line(text);
+        if self.full()
+            || !text.chars().any(char::is_alphanumeric)
+            || !self.seen.insert(text.clone())
+        {
+            return;
+        }
+        let mut end = text.len().min(MAX_PAGE_TEXT - self.bytes);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.bytes += end;
+        self.blocks.push(PageBlock {
+            heading,
+            text: text[..end].to_owned(),
+        });
+    }
+
+    fn flush(&mut self, heading: bool) {
+        let text = std::mem::take(&mut self.buf);
+        let linked = std::mem::take(&mut self.linked);
+        let length = text.split_whitespace().map(str::len).sum::<usize>();
+        // A line that is nothing but a link is a menu or a teaser, unless it
+        // carries a figure.
+        let menu = !heading
+            && linked * 10 >= length * 9
+            && length < 100
+            && !text.contains(['$', '€', '£', '¥', '%']);
+        if !menu {
+            self.push(&text, heading);
+        }
+    }
+
+    fn node(&mut self, node: &NodeRef, depth: usize) {
+        if self.full() || depth > MAX_DEPTH {
+            return;
+        }
+        if node.is_text() {
+            let text = node.text();
+            if self.in_link {
+                self.linked += text.split_whitespace().map(str::len).sum::<usize>();
+            }
+            self.buf.push_str(&text);
+            return;
+        }
+        if !node.is_element() {
+            for child in node.children_it(false) {
+                self.node(&child, depth + 1);
+            }
+            return;
+        }
+        let name = node.node_name().unwrap_or_default();
+        let name = name.as_ref();
+        if skipped(node, name) {
+            return;
+        }
+        match name {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                self.flush(false);
+                let text = node.text();
+                self.push(&text, true);
+            }
+            "table" => {
+                self.flush(false);
+                self.table(node, depth);
+            }
+            "pre" => {
+                self.flush(false);
+                for row in node.text().lines() {
+                    self.push(row, false);
+                }
+            }
+            "br" => self.buf.push(' '),
+            "a" => {
+                let outer = std::mem::replace(&mut self.in_link, true);
+                self.children(node, depth);
+                self.in_link = outer;
+            }
+            "p" | "li" | "dt" | "dd" | "blockquote" | "figcaption" | "summary" | "caption"
+            | "div" | "section" | "article" | "main" | "header" | "footer" | "aside" | "ul"
+            | "ol" | "dl" | "figure" | "details" | "address" | "tr" | "td" | "th" | "fieldset" => {
+                self.flush(false);
+                self.children(node, depth);
+                self.flush(false);
+            }
+            // Neighbours set apart only by style read as one word otherwise.
+            "span" | "strong" | "em" | "b" | "small" | "time" | "data" => {
+                if self.buf.ends_with(char::is_alphanumeric)
+                    && node.text().starts_with(char::is_uppercase)
+                {
+                    self.buf.push(' ');
+                }
+                self.children(node, depth);
+            }
+            _ => self.children(node, depth),
+        }
+    }
+
+    fn children(&mut self, node: &NodeRef, depth: usize) {
+        for child in node.children_it(false) {
+            self.node(&child, depth + 1);
+        }
+    }
+
+    fn table(&mut self, node: &NodeRef, depth: usize) {
+        let mut rows = Vec::new();
+        rows_of(node, &mut rows, 0);
+        // A table that only lays the page out holds other blocks.
+        let layout = rows.iter().any(|r| {
+            r.children_it(false)
+                .any(|c| c.text().len() > 1500 || !c.find(&["table"]).is_empty())
+        });
+        if layout {
+            return self.children(node, depth);
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let cells: Vec<(bool, String)> = row
+                .children_it(false)
+                .filter_map(|c| {
+                    let name = c.node_name()?;
+                    let head = name.as_ref() == "th";
+                    (head || name.as_ref() == "td").then(|| (head, line(&spaced(&c))))
+                })
+                .collect();
+            let heading = i == 0 && cells.len() > 1 && cells.iter().all(|(h, _)| *h);
+            let words: Vec<_> = cells
+                .into_iter()
+                .map(|(_, t)| t)
+                .filter(|t| !t.is_empty())
+                .collect();
+            let words = match words.as_slice() {
+                [label, value] if !heading => {
+                    format!("{}: {value}", label.trim_end_matches(':'))
+                }
+                _ => words.join(" | "),
+            };
+            self.push(&words, heading);
+        }
+    }
+}
+
+fn rows_of<'a>(node: &NodeRef<'a>, rows: &mut Vec<NodeRef<'a>>, depth: usize) {
+    for child in node.children_it(false) {
+        if child.has_name("tr") {
+            if rows.len() < 400 {
+                rows.push(child);
+            }
+        } else if depth < 2 && child.is_element() {
+            rows_of(&child, rows, depth + 1);
+        }
+    }
+}
+
+/// A cell's words, with a space where an element ends.
+fn spaced(node: &NodeRef) -> String {
+    let mut out = String::new();
+    for n in node.descendants_it() {
+        if n.is_text()
+            && !n
+                .parent()
+                .is_some_and(|p| p.has_name("script") || p.has_name("style"))
+        {
+            out.push_str(&n.text());
+            out.push(' ');
+        }
+    }
+    out
+}
+
+/// Chrome, controls and anything the page keeps out of sight.
+fn skipped(node: &NodeRef, name: &str) -> bool {
+    if matches!(
+        name,
+        "script"
+            | "style"
+            | "noscript"
+            | "template"
+            | "svg"
+            | "canvas"
+            | "iframe"
+            | "nav"
+            | "form"
+            | "button"
+            | "select"
+            | "textarea"
+            | "input"
+            | "dialog"
+            | "video"
+            | "audio"
+            | "footer"
+    ) || (name == "header" && node.find(&["h1"]).is_empty())
+        || node.has_attr("hidden")
+        || node.attr("aria-hidden").is_some_and(|v| &*v == "true")
+        || node.attr("role").is_some_and(|r| {
+            matches!(
+                &*r,
+                "navigation" | "banner" | "contentinfo" | "dialog" | "search" | "menu"
+            )
+        })
+        || node
+            .attr("style")
+            .is_some_and(|s| s.replace(' ', "").contains("display:none"))
+    {
+        return true;
+    }
+    let mut marks = node.attr("id").map(|v| v.to_string()).unwrap_or_default();
+    if let Some(class) = node.attr("class") {
+        marks.push(' ');
+        marks.push_str(&class);
+    }
+    marks
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            matches!(
+                word.to_ascii_lowercase().as_str(),
+                "cookie"
+                    | "cookies"
+                    | "consent"
+                    | "newsletter"
+                    | "breadcrumb"
+                    | "breadcrumbs"
+                    | "related"
+                    | "recommended"
+                    | "advert"
+                    | "advertisement"
+                    | "sidebar"
+                    | "navbar"
+                    | "comments"
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_gives_its_words_prices_and_tables_without_its_chrome() {
+        let base = Url::parse("https://shop.example.com/headphones").unwrap();
+        let html = r#"<html><head><title>Best headphones</title>
+            <meta property="article:modified_time" content="2026-11-02T10:00:00Z">
+            <meta property="og:image" content="/lead.jpg">
+            <script type="application/ld+json">{"@type":"Product"}</script></head><body>
+            <nav><a href="/">Home</a></nav>
+            <div class="cookie-notice"><p>We use cookies.</p></div>
+            <main><header><h1>Best headphones</h1></header>
+            <ul class="menu"><li><a href="/a">Cameras and lenses</a></li></ul>
+            <p>The <b>Quiet One</b> costs <span>$349.99</span><span>.</span> It is light.</p>
+            <table><tr><th>Model</th><th>Price</th><th>Battery</th></tr>
+            <tr><td>Quiet One</td><td>$349.99</td><td>30 hours</td></tr></table>
+            <table><tr><td>Weight</td><td>250 g</td></tr></table>
+            <script>track()</script><p hidden>secret</p>
+            <p>The Quiet One costs $349.99. It is light.</p></main>
+            <footer>All rights reserved</footer></body></html>"#;
+        let page = from_html(&base, html);
+        assert_eq!(page.title, "Best headphones");
+        assert_eq!(page.dated.as_deref(), Some("2026-11-02"));
+        assert_eq!(
+            page.picture.as_ref().map(Url::as_str),
+            Some("https://shop.example.com/lead.jpg")
+        );
+        assert_eq!(page.records.len(), 1);
+        let lines: Vec<_> = page
+            .blocks
+            .iter()
+            .map(|b| (b.heading, b.text.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (true, "Best headphones"),
+                (false, "The Quiet One costs $349.99. It is light."),
+                (true, "Model | Price | Battery"),
+                (false, "Quiet One | $349.99 | 30 hours"),
+                (false, "Weight: 250 g"),
+            ]
+        );
+    }
+
+    #[test]
+    fn markdown_keeps_words_and_rows_and_drops_marks() {
+        let page = from_markdown(
+            "# Prices\n\n![logo](https://x.test/a.png)\n\nSee **the** [price list](https://x.test/p).\n\n| Plan | Price |\n|---|---|\n| Pro | $10 |\n",
+        );
+        let lines: Vec<_> = page.blocks.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(page.title, "Prices");
+        assert_eq!(
+            lines,
+            ["Prices", "See the price list.", "Plan | Price", "Pro | $10"]
+        );
+    }
+
+    #[test]
+    fn a_hostile_page_is_bounded() {
+        let base = Url::parse("https://example.com/").unwrap();
+        let deep = format!("{}word{}", "<div>".repeat(5000), "</div>".repeat(5000));
+        assert!(from_html(&base, &deep).blocks.len() <= 1);
+        let wide = (0..9000)
+            .map(|i| format!("<p>{i} {}</p>", "word ".repeat(20)))
+            .collect::<String>();
+        let page = from_html(&base, &wide);
+        let bytes: usize = page.blocks.iter().map(|b| b.text.len()).sum();
+        assert!(page.blocks.len() <= MAX_BLOCKS && bytes <= MAX_PAGE_TEXT);
+    }
+}

@@ -204,7 +204,7 @@ impl AnswerLayer {
                 .gap(z.of(space::S16))
         };
         let l = layout(doc);
-        let controls = doc.controls();
+
         let pick_name = doc.blocks.iter().find_map(|b| match &b.part {
             Part::Table {
                 columns,
@@ -360,7 +360,7 @@ impl AnswerLayer {
                     .child(self.grid((columns, rows, *pick), doc, ink, cx))
                     .child(self.cites(doc, sources, ink, cx)),
                 Part::Comparison { fields, options } => {
-                    let order = ranked(options, &controls);
+                    let order = ranked(options);
                     if order.iter().any(|(i, _)| {
                         self.moving
                             .get(&(b.id, *i))
@@ -381,7 +381,7 @@ impl AnswerLayer {
                     unit,
                     points,
                 } => {
-                    let (values, shown) = self.chart_values(b.id, points, &controls, &busy);
+                    let (values, shown) = self.chart_values(b.id, points, &busy);
                     let cited: Vec<Cite> = points.iter().map(|p| p.1).collect();
                     card(div())
                         .child(ink.step(
@@ -454,7 +454,7 @@ impl AnswerLayer {
                 } = &b.part
                 {
                     cited.extend(points.iter().map(|p| p.1));
-                    let (values, shown) = self.chart_values(b.id, points, &controls, &busy);
+                    let (values, shown) = self.chart_values(b.id, points, &busy);
                     charts.push((
                         b.id,
                         self.columns_chart(
@@ -749,14 +749,11 @@ impl AnswerLayer {
     fn chart_values(
         &self,
         id: u16,
-        points: &[(SharedString, Cite, Calc)],
-        controls: &HashMap<u16, i64>,
+        points: &[(SharedString, Cite, i64)],
+
         busy: &std::cell::Cell<bool>,
     ) -> (Vec<f32>, Vec<f32>) {
-        let values: Vec<f32> = points
-            .iter()
-            .map(|(_, _, c)| eval(c, controls, &[]).unwrap_or(0) as f32)
-            .collect();
+        let values: Vec<f32> = points.iter().map(|(_, _, c)| *c as f32).collect();
         let shown = match self.bars.get(&id) {
             Some((from, at)) if at.elapsed() < MOVE && from.len() == values.len() => {
                 busy.set(true);
@@ -843,12 +840,6 @@ impl AnswerLayer {
                     let (words, src, label) = match cell {
                         Cell::Label(s) | Cell::Text(s) => (s.clone(), None, i == 0),
                         Cell::Observed(s, c) => (s.clone(), Some(*c), i == 0),
-                        Cell::Calc(f) => (
-                            eval(f, &HashMap::new(), &[])
-                                .map_or("—".into(), |n| amount(n, "").into()),
-                            None,
-                            i == 0,
-                        ),
                     };
                     let card = src.and_then(|n| doc.source(n)).and_then(|s| s.card);
                     let lit = src.is_some() && self.hover == src;
@@ -907,7 +898,7 @@ impl AnswerLayer {
     /// Up to six values as columns, the chosen option lit.
     fn columns_chart(
         &self,
-        (title, unit, points): (&SharedString, &SharedString, &[(SharedString, Cite, Calc)]),
+        (title, unit, points): (&SharedString, &SharedString, &[(SharedString, Cite, i64)]),
         (values, shown): (&[f32], &[f32]),
         pick: Option<&SharedString>,
         doc: &AnswerView,

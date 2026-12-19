@@ -1,0 +1,368 @@
+//! What the sidebar shows and who hears about it, as plain values.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{
+    point, px, AnyElement, App, ElementId, KeyDownEvent, Pixels, Point, ScrollHandle, SharedString,
+    Window,
+};
+
+use crate::parts::{AppIcon, Changed, Handler, Lead, RunState};
+use crate::sign::Sign;
+use crate::tokens::size;
+
+/// Which row: a workspace, or something in the open workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RowKey {
+    Workspace(u128),
+    Item(OutlineKey),
+}
+
+/// Fixed rows and records never share a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OutlineKey {
+    Record(u128),
+    Slot(u8),
+}
+
+impl OutlineKey {
+    pub(crate) fn element(self, role: &[u8; 4]) -> ElementId {
+        match self {
+            Self::Record(id) => crate::element_id(role, id),
+            Self::Slot(slot) => ElementId::NamedInteger(
+                if role == b"fold" {
+                    "fold-slot"
+                } else {
+                    "item-slot"
+                }
+                .into(),
+                slot.into(),
+            ),
+        }
+    }
+}
+
+impl RowKey {
+    pub(super) fn element(self, role: &[u8; 4]) -> ElementId {
+        match self {
+            Self::Workspace(id) => (crate::element_id(b"work", id), tag(role)).into(),
+            Self::Item(key) => (key.element(b"item"), tag(role)).into(),
+        }
+    }
+    /// What tells its row from every other for the slip under the list.
+    pub(super) fn number(self) -> u128 {
+        match self {
+            Self::Workspace(id) => id,
+            Self::Item(OutlineKey::Record(id)) => !id,
+            Self::Item(OutlineKey::Slot(slot)) => slot.into(),
+        }
+    }
+}
+
+fn tag(role: &[u8; 4]) -> SharedString {
+    String::from_utf8_lossy(role).into_owned().into()
+}
+
+#[derive(Clone)]
+pub struct SidebarApp {
+    pub name: SharedString,
+    pub icon: AppIcon,
+    /// It is what the window shows.
+    pub open: bool,
+    /// Something new in it.
+    pub news: bool,
+}
+
+/// A workspace, or a group or a card in one.
+#[derive(Clone)]
+pub struct SidebarRow {
+    pub key: RowKey,
+    pub name: SharedString,
+    /// The name describes it, like "Empty note", instead of naming it.
+    pub described: bool,
+    /// What it is, in a word, to tell two of the same name apart.
+    pub kind: &'static str,
+    pub lead: Lead,
+    /// A day, a count or a time.
+    pub end: Option<SharedString>,
+    /// An agent that works in it, or is it.
+    pub run: Option<RunState>,
+    pub chosen: bool,
+    /// Its name stands out from its neighbours.
+    pub strong: bool,
+    /// Whether what is in it shows. `None` draws no arrow.
+    pub arrow: Option<bool>,
+    /// It can be dragged to another place in its list.
+    pub moves: bool,
+    pub inside: Vec<SidebarRow>,
+}
+
+impl SidebarRow {
+    pub fn new(key: RowKey, name: impl Into<SharedString>, lead: Lead) -> Self {
+        Self {
+            key,
+            name: name.into(),
+            described: false,
+            kind: "",
+            lead,
+            end: None,
+            run: None,
+            chosen: false,
+            strong: false,
+            arrow: None,
+            moves: false,
+            inside: Vec::new(),
+        }
+    }
+
+    /// What is in it shows: in a workspace while it is the open one, in a
+    /// group while its arrow says so.
+    pub(super) fn is_open(&self, current: Option<u128>) -> bool {
+        match self.key {
+            RowKey::Workspace(id) => current == Some(id),
+            RowKey::Item(_) => self.arrow.unwrap_or(true),
+        }
+    }
+
+    pub(super) fn walk(&self, current: Option<u128>, each: &mut impl FnMut(&Self)) {
+        each(self);
+        if self.is_open(current) {
+            for row in &self.inside {
+                row.walk(current, each);
+            }
+        }
+    }
+
+    /// How many rows it takes with everything in it that shows.
+    pub(super) fn count(&self, current: Option<u128>) -> usize {
+        let mut count = 0;
+        self.walk(current, &mut |_| count += 1);
+        count
+    }
+}
+
+/// What always stands at the foot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FootPlace {
+    NeedsYou,
+    Tasks,
+    System,
+}
+
+impl FootPlace {
+    pub(super) const ALL: [Self; 3] = [Self::NeedsYou, Self::Tasks, Self::System];
+
+    pub(super) fn about(self) -> (&'static str, Sign) {
+        match self {
+            Self::NeedsYou => ("Needs you", Sign::NeedsYou),
+            Self::Tasks => ("Tasks", Sign::Task),
+            Self::System => ("System", Sign::Settings),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Foot {
+    pub needs_you: usize,
+    pub tasks: usize,
+    /// The one the window shows.
+    pub open: Option<FootPlace>,
+    pub person: SharedString,
+}
+
+/// Everything the sidebar shows.
+#[derive(Clone, Default)]
+pub struct SidebarModel {
+    pub apps: Vec<SidebarApp>,
+    pub space: SharedString,
+    pub rows: Vec<SidebarRow>,
+    /// The workspace you are in.
+    pub current: Option<u128>,
+    pub foot: Foot,
+    /// Where the keyboard is, while the sidebar has it.
+    pub cursor: Option<RowKey>,
+    /// The row whose menu is open.
+    pub menu: Option<RowKey>,
+    /// The row being renamed; its editor comes with [`Sidebar::editor`].
+    pub renaming: Option<RowKey>,
+    pub hide_keys: SharedString,
+    pub new_keys: Option<SharedString>,
+}
+
+impl SidebarModel {
+    fn walk(&self, each: &mut impl FnMut(&SidebarRow)) {
+        for row in &self.rows {
+            row.walk(self.current, each);
+        }
+    }
+
+    /// Every row that shows, in reading order.
+    pub fn keys(&self) -> Vec<RowKey> {
+        let mut keys = Vec::new();
+        self.walk(&mut |row| keys.push(row.key));
+        keys
+    }
+
+    pub fn row(&self, key: RowKey) -> Option<&SidebarRow> {
+        fn find(rows: &[SidebarRow], key: RowKey) -> Option<&SidebarRow> {
+            rows.iter()
+                .find_map(|row| (row.key == key).then_some(row).or(find(&row.inside, key)))
+        }
+        find(&self.rows, key)
+    }
+
+    /// The row that lies in the window's slip.
+    pub fn chosen(&self) -> Option<RowKey> {
+        let mut chosen = None;
+        self.walk(&mut |row| {
+            if row.chosen && chosen.is_none() {
+                chosen = Some(row.key);
+            }
+        });
+        chosen
+    }
+
+    /// Scrolls `list` until the row of `key` is in sight, away from the edge
+    /// rows fade at.
+    pub fn reveal(&self, key: RowKey, list: &ScrollHandle) {
+        let keys = self.keys();
+        let Some(at) = keys.iter().position(|k| *k == key) else {
+            return;
+        };
+        let (row, high) = (size::row(), list.bounds().size.height);
+        let top = row * at as f32;
+        let margin = if high >= row * 4. { row } else { px(0.) };
+        let offset = -list.offset().y;
+        let to = if top - margin < offset {
+            top - margin
+        } else if top + row + margin > offset + high {
+            top + row + margin - high
+        } else {
+            return;
+        };
+        list.set_offset(point(px(0.), -to.max(px(0.))));
+    }
+}
+
+/// A key pressed while the sidebar has the keyboard.
+pub type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
+/// What a quick look at another workspace shows, made when it opens.
+pub type PeekView = Rc<dyn Fn(u128, &mut Window, &mut App) -> AnyElement>;
+
+#[derive(Default, Clone)]
+pub struct SidebarActions {
+    pub on_app: Option<Changed<usize>>,
+    pub on_new_workspace: Option<Handler>,
+    /// A row was clicked, with the click count.
+    pub on_row: Option<Changed<(RowKey, usize)>>,
+    /// A row's arrow was pressed.
+    pub on_fold: Option<Changed<RowKey>>,
+    /// A row's menu was asked for, at this point in the window.
+    pub on_menu: Option<Changed<(RowKey, Point<Pixels>)>>,
+    /// A workspace was dragged to this place in the list.
+    pub on_reorder: Option<Changed<(u128, usize)>>,
+    pub on_hide: Option<Handler>,
+    pub on_foot: Option<Changed<FootPlace>>,
+    pub on_key: Option<KeyHandler>,
+    /// A quick look at another workspace, shown while the pointer rests on it.
+    pub peek: Option<PeekView>,
+}
+
+/// Names that tell siblings apart: the name, then its kind, then its place.
+pub(crate) fn names<'a>(rows: impl Iterator<Item = (&'a str, &'static str)>) -> Vec<SharedString> {
+    let rows: Vec<_> = rows.collect();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut kinds: HashMap<(&str, &str), usize> = HashMap::new();
+    for (name, kind) in &rows {
+        *seen.entry(name).or_default() += 1;
+        *kinds.entry((name, kind)).or_default() += 1;
+    }
+    let mut nth: HashMap<(&str, &str), usize> = HashMap::new();
+    rows.iter()
+        .map(|&(name, kind)| {
+            if seen[name] == 1 {
+                return name.to_owned().into();
+            }
+            let same = kinds[&(name, kind)];
+            let kinded = if kind.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}, {kind}")
+            };
+            if same == 1 {
+                return kinded.into();
+            }
+            let n = nth.entry((name, kind)).or_default();
+            *n += 1;
+            format!("{kinded}, {n} of {same}").into()
+        })
+        .collect()
+}
+
+/// A shortcut in the platform's words: "⌘\\" or "Ctrl \\".
+pub fn keys(key: &str) -> SharedString {
+    if cfg!(target_os = "macos") {
+        format!("⌘{key}").into()
+    } else {
+        format!("Ctrl {key}").into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sibling_names_are_told_apart_only_where_they_collide() {
+        let got = names(
+            [
+                ("Lisbon", "page"),
+                ("Notes", "note"),
+                ("Notes", "page"),
+                ("Draft", "note"),
+                ("Draft", "note"),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            got,
+            [
+                "Lisbon",
+                "Notes, note",
+                "Notes, page",
+                "Draft, note, 1 of 2",
+                "Draft, note, 2 of 2"
+            ]
+        );
+    }
+
+    fn row(key: RowKey, inside: Vec<SidebarRow>, arrow: Option<bool>) -> SidebarRow {
+        SidebarRow {
+            inside,
+            arrow,
+            ..SidebarRow::new(key, "row", Lead::Sign(Sign::Canvas))
+        }
+    }
+
+    #[test]
+    fn the_keyboard_walks_only_rows_that_show() {
+        let card = |id| RowKey::Item(OutlineKey::Record(id));
+        let group = |open| row(card(2), vec![row(card(3), vec![], None)], Some(open));
+        let mut model = SidebarModel {
+            rows: vec![
+                row(RowKey::Workspace(1), vec![group(true)], None),
+                row(RowKey::Workspace(9), vec![row(card(8), vec![], None)], None),
+            ],
+            current: Some(1),
+            ..SidebarModel::default()
+        };
+        let (one, nine) = (RowKey::Workspace(1), RowKey::Workspace(9));
+        assert_eq!(model.keys(), [one, card(2), card(3), nine]);
+        model.rows[0].inside = vec![group(false)];
+        assert_eq!(model.keys(), [one, card(2), nine]);
+        model.current = Some(9);
+        assert_eq!(model.keys(), [one, nine, card(8)]);
+        assert!(model.row(card(3)).is_some());
+    }
+}

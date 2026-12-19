@@ -68,14 +68,15 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        let top = self.render_top(cw, window, cx);
+        let placed = self.places.open.is_some();
+        let top = (!placed).then(|| self.render_top(cw, window, cx)).flatten();
         let corner = self.render_corner(cx);
         let caption = (self.chrome == Chrome::Windows).then(|| caption_buttons(window, &look));
         let switcher = self.render_switcher(cw, ch, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
-        let question = (self.top.value() > 0.99)
+        let question = (self.top.value() > 0.99 && !placed)
             .then(|| self.render_question(cw, TOP, cx))
             .flatten()
             .map(|(el, b)| {
@@ -100,7 +101,7 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        let panel = self.render_panel(cw, ch, cx).map(|(el, b)| {
+        let panel = self.render_panel(cw, ch, window, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -119,12 +120,11 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        if self.connected.message.is_some() {
-            overlays.push(gpui::Bounds::new(
-                point(px(24.), px(50.)),
-                gpui::size(px(390.), px(38.)),
-            ));
-        }
+        let notices = self.render_notices(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let stopped = self.render_stopped(cx);
         let overlays: Vec<_> = overlays
             .into_iter()
             .map(|mut b| {
@@ -162,9 +162,11 @@ impl Render for Shell {
                 div()
                     .id("canvas-layer")
                     .when(
-                        self.place
-                            .card()
-                            .is_some_and(|id| self.pages.borrow().presented(id)),
+                        placed
+                            || self
+                                .place
+                                .card()
+                                .is_some_and(|id| self.pages.borrow().presented(id)),
                         |layer| {
                             layer
                                 .role(gpui::Role::Group)
@@ -191,6 +193,7 @@ impl Render for Shell {
                             .size_full()
                             .when(arriving, |el| el.opacity(((d - 0.7) / 0.3).clamp(0., 1.)))
                             .child(self.canvas.clone())
+                            .child(super::board::unseen(self.board.clone()))
                     })
                     .when(
                         self.place == Place::Canvas && self.search.read(cx).is_shown(),
@@ -211,6 +214,7 @@ impl Render for Shell {
                         }),
                     ),
             )
+            .children(panel)
             .children(top)
             .children(corner)
             .children(stop)
@@ -221,74 +225,9 @@ impl Render for Shell {
             .children(grab)
             .children(recorder)
             .children(review)
-            .children(panel)
             .children(downloads)
-            .when(
-                self.place
-                    .card()
-                    .is_some_and(|id| self.board.borrow().crashed.contains(&id)),
-                |el| {
-                    let weak = cx.weak_entity();
-                    el.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::S12)
-                                    .bg(p.surface.overlay)
-                                    .rounded(radius::BUTTON)
-                                    .p(space::S12)
-                                    .occlude()
-                                    .child("This page stopped working.")
-                                    .child(Button::new("reload-stopped", "Reload").on_click(
-                                        move |w, cx| {
-                                            let _ = weak.update(cx, |s, cx| {
-                                                s.command(Command::Reload, w, cx)
-                                            });
-                                        },
-                                    )),
-                            ),
-                    )
-                },
-            )
-            .when_some(self.store.state.pending.warning, |el, message| {
-                el.child(
-                    div()
-                        .absolute()
-                        .bottom(space::S16)
-                        .left(space::S16)
-                        .bg(p.surface.overlay)
-                        .rounded(radius::BUTTON)
-                        .p(space::S12)
-                        .child(message),
-                )
-            })
-            .when_some(self.connected.message, |el, message| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(50.))
-                        .left(px(24.))
-                        .bg(p.surface.overlay)
-                        .rounded(radius::BUTTON)
-                        .occlude()
-                        .child(Button::new("notice", message).on_click({
-                            let weak = cx.weak_entity();
-                            move |_, cx| {
-                                let _ = weak.update(cx, |s, cx| {
-                                    s.connected.message = None;
-                                    cx.notify()
-                                });
-                            }
-                        })),
-                )
-            })
+            .children(stopped)
+            .children(notices)
             .children(permission)
             .children(menu)
             .child(frame_end);
@@ -311,6 +250,9 @@ impl Render for Shell {
             )
             .on_action(
                 cx.listener(|this, _: &ToggleSidebar, w, cx| this.command(Command::Sidebar, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Downloads, w, cx| this.command(Command::Downloads, w, cx)),
             )
             .on_action(cx.listener(|this, _: &NextRecent, w, cx| this.cycle_recent(1, w, cx)))
             .on_action(cx.listener(|this, _: &PreviousRecent, w, cx| this.cycle_recent(-1, w, cx)))
@@ -341,9 +283,11 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
                 if !this.outside.is_empty()
-                    || (!this.field.focused(window, cx)
-                        && (this.flow_key(key, cx) || key == "enter" && this.accept_question(cx)))
-                    || this.type_on_canvas(&e.keystroke, window, cx)
+                    || this.places.open.is_none()
+                        && (!this.field.focused(window, cx)
+                            && (this.flow_key(key, cx)
+                                || key == "enter" && this.accept_question(cx))
+                            || this.type_on_canvas(&e.keystroke, window, cx))
                 {
                     cx.stop_propagation();
                 }
@@ -375,7 +319,14 @@ impl Shell {
         let p = look.palette;
         let card = self.card(id)?.clone();
         let page = matches!(card.kind, CardKind::Page(_));
-        let info = self.info.get(&id).cloned().unwrap_or_default();
+        let info = self
+            .store
+            .state
+            .pages
+            .cards
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
         let hidden = self.sidebar.target() < 0.5;
         let lead = if hidden && self.chrome == Chrome::Mac {
             78.

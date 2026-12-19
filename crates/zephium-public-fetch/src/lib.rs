@@ -11,9 +11,11 @@ pub mod guard;
 mod limits;
 mod markdown;
 mod pacing;
+mod page;
 mod platform;
 mod probe;
 mod reader;
+mod robots;
 mod route;
 mod source;
 #[cfg(test)]
@@ -21,7 +23,9 @@ mod tests;
 mod types;
 
 pub use limits::*;
+pub use page::*;
 pub use reader::{CounterSnapshot, PublicReader, ReadSession, USER_AGENT};
+pub use robots::Robots;
 pub use route::PublicRoute;
 pub use source::RouteSource;
 pub use types::{

@@ -1,0 +1,341 @@
+use super::*;
+use crate::{cards::Profile, contract::Window};
+use zephium_core::{
+    bookmarks::*,
+    item::{Placement, SpaceSection},
+    ports::store::*,
+    product::*,
+    profiles::ProfileKind,
+    session::*,
+};
+use zephium_store::SqliteStore;
+
+async fn ask(owner: &MigrationOwner, ask: MigrationAsk) -> Result<u64> {
+    owner.ask(ask).unwrap().await.unwrap()
+}
+
+#[tokio::test]
+async fn locked_interrupted_then_reopened() {
+    let (source, _keep) = ProfileDirectory::throwaway().unwrap();
+    let (destination, _dest) = ProfileDirectory::throwaway().unwrap();
+    let root = &destination.path;
+    let old = &source.path;
+    let id = ProfileId::generate();
+    let space = SpaceId::generate();
+    let url = "https://example.org/";
+    let state = SessionState {
+        profiles: vec![PersistedProfile {
+            id,
+            name: "Mine".into(),
+            kind: ProfileKind::Default,
+        }],
+        spaces: vec![PersistedSpace {
+            profile: id,
+            id: space,
+            name: "Research".into(),
+            look: Default::default(),
+        }],
+        items: [SpaceSection::Pinned, SpaceSection::Today]
+            .into_iter()
+            .map(|section| PersistedItem {
+                id: ItemId::generate(),
+                parent: None,
+                placement: Placement::Space { space, section },
+                kind: PersistedKind::Tab {
+                    url: url.into(),
+                    title: "Article".into(),
+                    zoom: 1.,
+                    last_active_ms: None,
+                    desk: None,
+                },
+            })
+            .collect(),
+        active_space: Some(space),
+        ..Default::default()
+    };
+    let store = SqliteStore::open(old).unwrap();
+    store.save_session(state);
+    assert!(store.flush());
+    store.record_visit(id, url.into(), "Article".into());
+    assert!(store.set_app_setting("zoom.default".into(), "125".into()));
+    assert!(matches!(
+        store.bookmarks(
+            id,
+            BookmarkRequest::AddLink {
+                parent: None,
+                title: "Article".into(),
+                url: url.into(),
+                if_absent: true
+            }
+        ),
+        BookmarkReply::Added(_)
+    ));
+    assert!(store.set_download_site(
+        id,
+        zephium_core::permissions::PageOrigin::parse_exact("https://example.org").unwrap(),
+        Some(false)
+    ));
+    let open = || Profile::prepare(ProfileDirectory::open(root.clone()).unwrap());
+    let first = open().await.unwrap();
+    let original = first.id();
+    let (window, writer) = Window::connect(&first).await.unwrap();
+    let owner = new(
+        root.clone(),
+        Some(old.clone()),
+        first.fixture_store(),
+        &first.profiles,
+        &first.settings,
+    );
+    ask(&owner, MigrationAsk::Check).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Available));
+    ask(&owner, MigrationAsk::NotNow).await.unwrap();
+    assert!(owner.drain().await);
+    let owner = new(
+        root.clone(),
+        Some(old.clone()),
+        first.fixture_store(),
+        &first.profiles,
+        &first.settings,
+    );
+    ask(&owner, MigrationAsk::Check).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::NotNow));
+    assert_eq!(ask(&owner, MigrationAsk::Bring).await, Err(BUSY));
+    assert!(matches!(&*owner.latest(), MigrationState::Open { .. }));
+    assert_eq!(first.profiles.latest().value.profiles.len(), 1);
+    assert_eq!(
+        store.shutdown_until(Instant::now() + std::time::Duration::from_secs(8)),
+        StoreShutdownOutcome::Clean
+    );
+    drop(store);
+    let notes = old.join("notes").join(id.to_string()).join("Notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("One.md"), "A short note").unwrap();
+    fs::write(notes.join("Too large.md"), vec![b'a'; 65537]).unwrap();
+    let before = fs::read(old.join("meta.sqlite")).unwrap();
+    let interrupted = root.join(".carry-stage/ready/product");
+    fs::create_dir_all(&interrupted).unwrap();
+    fs::write(interrupted.join("partial"), "interrupted").unwrap();
+    let mut feed = owner.feed();
+    feed.mark_unchanged();
+    let ticket = owner.ask(MigrationAsk::Bring).unwrap();
+    loop {
+        feed.changed().await.unwrap();
+        match &**feed.borrow_and_update() {
+            MigrationState::Bringing {
+                part:
+                    MigrationPart::ReadProfiles | MigrationPart::Browser | MigrationPart::Workspaces,
+                ..
+            } => break,
+            MigrationState::Bringing { .. } => continue,
+            state => panic!("Copy stopped before conversion: {state:?}"),
+        }
+    }
+    // 1.0 can reopen during conversion, even if the user then cancels.
+    let exclusive = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(old.join(".store-lock"))
+        .unwrap();
+    exclusive.try_lock().unwrap();
+    ask(&owner, MigrationAsk::Cancel).await.unwrap();
+    assert_eq!(ticket.await.unwrap(), Err(CANCELLED));
+    assert!(!root.join(".carry-stage").exists());
+    drop(exclusive);
+    assert_eq!(first.profiles.latest().value.profiles.len(), 1);
+    ask(&owner, MigrationAsk::Bring).await.unwrap();
+    let value = owner.latest();
+    let MigrationState::Done(report) = &*value else {
+        panic!()
+    };
+    assert_eq!(
+        (report.pages, report.notes, report.skipped_notes),
+        (2, 1, 1)
+    );
+    assert_eq!((report.visits, report.bookmarks), (1, 1));
+    assert_eq!(fs::read(old.join("meta.sqlite")).unwrap(), before);
+    assert!(!root.join(".carry-stage").exists());
+    assert_eq!(first.id(), original);
+    assert_eq!(first.profiles.latest().value.selected, id);
+    assert_eq!(first.profiles.latest().value.profiles.len(), 2);
+    assert_eq!(first.settings.latest().value.zoom(), 125);
+    assert_eq!(ask(&owner, MigrationAsk::Bring).await, Err(DUPLICATE));
+    assert_eq!(first.profiles.latest().value.profiles.len(), 2);
+    assert!(owner.drain().await);
+    drop(window);
+    assert!(writer.finish().await);
+    assert!(first.close().await);
+    let store = SqliteStore::open(root).unwrap();
+    assert_eq!(
+        store
+            .history_page_checked(id, "Article", None, None, 100)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(store.download_sites(id).unwrap().len(), 1);
+    assert!(
+        matches!(store.bookmarks(id,BookmarkRequest::Children{parent:None}),BookmarkReply::Nodes(v) if v.len()==1)
+    );
+    assert_eq!(store.app_setting("zoom.default").as_deref(), Some("125"));
+    assert_eq!(
+        store.shutdown_until(Instant::now() + std::time::Duration::from_secs(8)),
+        StoreShutdownOutcome::Clean
+    );
+    drop(store);
+    let profile = open().await.unwrap();
+    assert_eq!(profile.id(), id);
+    let owner = new(
+        root.clone(),
+        Some(old.join("missing")),
+        profile.fixture_store(),
+        &profile.profiles,
+        &profile.settings,
+    );
+    ask(&owner, MigrationAsk::Check).await.unwrap();
+    assert!(matches!(&*owner.latest(),MigrationState::Done(m) if m.notes==1));
+    assert!(owner.drain().await);
+    let snap = profile
+        .product()
+        .snapshot(Scope {
+            profile: id,
+            space,
+            workspace: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(snap.apps.len(), 1);
+    assert_eq!(snap.active.len(), 2);
+    let workspace = snap.active.iter().find(|w| w.name == "Imported").unwrap();
+    let scope = Scope {
+        profile: id,
+        space,
+        workspace: Some(workspace.id),
+    };
+    let canvas = profile
+        .product()
+        .snapshot(scope)
+        .await
+        .unwrap()
+        .canvas
+        .unwrap();
+    let card = canvas.cards.first().unwrap().id;
+    let history = &profile.history;
+    let visit = history.record(scope, card, url.into()).unwrap();
+    history
+        .title(visit, "Arrived later".into())
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    let alien = Scope {
+        profile: ProfileId::generate(),
+        ..scope
+    };
+    let missing = CardId::generate();
+    for (scope, card) in [(alien, card), (scope, missing)] {
+        drop(history.record(scope, card, url.into()).unwrap());
+    }
+    history
+        .ask(crate::history::HistoryAsk::Search {
+            query: String::new(),
+            before: None,
+        })
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    let page = history.feed().borrow().value.clone();
+    assert_eq!(page.visits.len(), 2);
+    assert_eq!(page.visits[0].title, "Arrived later");
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn late_import_keeps_the_open_work_and_explicit_settings() {
+    use crate::contract::{Ask, Content, Outcome};
+    let (source, _keep) = ProfileDirectory::throwaway().unwrap();
+    let (destination, _dest) = ProfileDirectory::throwaway().unwrap();
+    let root = destination.path.clone();
+    let old = SqliteStore::open(&source.path).unwrap();
+    let ids = [ProfileId::generate(), ProfileId::generate()];
+    old.save_session(SessionState {
+        profiles: ids
+            .iter()
+            .map(|&id| PersistedProfile {
+                id,
+                name: "Personal".into(),
+                kind: ProfileKind::Named,
+            })
+            .collect(),
+        ..Default::default()
+    });
+    assert!(old.set_app_setting("zoom.default".into(), "125".into()));
+    assert!(old.set_app_setting("search.suggestions".into(), "false".into()));
+    assert!(old.flush());
+    assert_eq!(
+        old.shutdown_until(Instant::now() + Duration::from_secs(8)),
+        StoreShutdownOutcome::Clean
+    );
+    drop(old);
+    let first = Profile::prepare(destination).await.unwrap();
+    let original = first.id();
+    let (mut link, writer) = Window::connect(&first).await.unwrap();
+    let Outcome::Done(saved) = link
+        .ask(Ask::Note {
+            note: None,
+            text: "Keep me".into(),
+        })
+        .settled
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    link.advance();
+    let card = saved.card.unwrap();
+    let store = first.fixture_store();
+    assert!(store.set_app_setting("zoom.default".into(), "100".into()));
+    assert!(store.flush());
+    let owner = new(
+        root.clone(),
+        Some(source.path.clone()),
+        store.clone(),
+        &first.profiles,
+        &first.settings,
+    );
+    let lock = source.path.join(".store-lock");
+    fs::remove_file(&lock).unwrap();
+    ask(&owner, MigrationAsk::Check).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Available));
+    assert!(ask(&owner, MigrationAsk::Bring).await.is_err());
+    assert!(!lock.exists());
+    assert_eq!(first.profiles.latest().value.profiles.len(), 1);
+    fs::File::create_new(lock).unwrap();
+    let collision = root.join(format!("product/product-{}.sqlite", ids[1]));
+    fs::write(&collision, b"existing").unwrap();
+    assert!(ask(&owner, MigrationAsk::Bring).await.is_err());
+    assert_eq!(fs::read(&collision).unwrap(), b"existing");
+    assert_eq!(store.app_setting("search.suggestions"), None);
+    assert!(!root.join(format!("profile-{}.sqlite", ids[0])).exists());
+    fs::remove_file(collision).unwrap();
+    ask(&owner, MigrationAsk::Bring).await.unwrap();
+    assert_eq!(first.profiles.latest().value.profiles.len(), 3);
+    assert_eq!(first.profiles.latest().value.selected, original);
+    assert_eq!(store.app_setting("zoom.default").as_deref(), Some("100"));
+    assert_eq!(
+        store.app_setting("search.suggestions").as_deref(),
+        Some("false")
+    );
+    assert!(matches!(link.content(card).await.unwrap(),Content::Note(s) if &*s=="Keep me"));
+    assert!(owner.drain().await);
+    drop(store);
+    drop(link);
+    assert!(writer.finish().await);
+    assert!(first.close().await);
+    let next = Profile::prepare(ProfileDirectory::open(root).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(next.id(), original);
+    assert_eq!(next.profiles.latest().value.profiles.len(), 3);
+    assert!(next.close().await);
+}
