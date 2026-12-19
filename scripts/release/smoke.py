@@ -86,8 +86,12 @@ def check(exe, root, token):
         if snapshot[0][:2] != snapshot[1][:2] or not list(root.glob(".session-*")):
             raise RuntimeError("Expected one live Today session")
         subprocess.run([*cmd, "--quit-check"], env=env, check=True, timeout=15)
-        if first.wait(timeout=120) or list(root.glob(".session-*")) or rows(root) != snapshot:
-            raise RuntimeError("Shutdown failed or the stored cards changed")
+        if status := first.wait(timeout=120):
+            raise RuntimeError(f"The first instance ended with {status}")
+        if list(root.glob(".session-*")):
+            raise RuntimeError("The session was still open after a quit")
+        if (after := rows(root)) != snapshot:
+            raise RuntimeError(f"Stored cards changed: {len(snapshot)} before, {len(after)} after")
         print("PASS  Cold launch, second launch, Today, clean quit and stored cards")
     finally:
         if first.poll() is None:
