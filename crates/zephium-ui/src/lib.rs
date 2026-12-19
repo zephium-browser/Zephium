@@ -52,7 +52,7 @@ pub mod theme;
 pub use assets::Assets;
 pub use button::{Appear, Button, ButtonKind, ButtonSize, Handler, Keys, ValueHandler};
 pub use icon::{Glyph, Icon, IconName};
-pub use look::{ActiveLook, Appearance, Elevation, Look, Palette, Platform, SystemColors};
+pub use look::{ActiveLook, Appearance, Elevation, Look, Palette, Platform};
 
 /// GPUI's opaque id fits a four-byte role and a full row key.
 pub fn element_id(role: &[u8; 4], key: u128) -> gpui::ElementId {

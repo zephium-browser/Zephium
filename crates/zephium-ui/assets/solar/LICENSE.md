@@ -2,7 +2,8 @@
 
 The icons in this folder come from the Solar icon set, linear style, by
 480 Design, under the Creative Commons Attribution 4.0 International licence
-(CC BY 4.0): https://creativecommons.org/licenses/by/4.0/
+(CC BY 4.0): https://creativecommons.org/licenses/by/4.0/. Its full text is
+beside this file.
 
 Source: https://www.figma.com/community/file/1166831539721848736
 

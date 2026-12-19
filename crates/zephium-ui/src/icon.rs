@@ -7,92 +7,82 @@ use gpui::{
 };
 
 use crate::look::{size, ActiveLook};
+use crate::sign::Sign;
 use crate::style::TextStyled;
 
 macro_rules! icon_names {
-    ($($variant:ident => $file:literal),* $(,)?) => {
-        /// The Hugeicons (Stroke Rounded, MIT) this interface uses.
+    ($($name:ident => $sign:ident),* $(,)?) => {
+        /// The icons of the screens before [`crate::sign`], drawn from it.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        pub enum IconName { $($variant),* }
+        pub enum IconName { $($name),* }
 
         impl IconName {
-            pub fn path(self) -> &'static str {
-                match self { $(Self::$variant => concat!("icons/", $file, ".svg")),* }
+            pub fn sign(self) -> Sign {
+                match self { $(Self::$name => Sign::$sign),* }
+            }
+            pub fn path(self) -> SharedString {
+                self.sign().path(size::ICON)
             }
         }
-
-        pub(crate) fn icon_bytes(name: &str) -> Option<&'static [u8]> {
-            match name {
-                $($file => Some(include_bytes!(concat!("../assets/icons/", $file, ".svg"))),)*
-                _ => None,
-            }
-        }
-
-        pub(crate) const ICON_FILES: &[&str] = &[$($file),*];
     };
 }
 
 icon_names! {
-    Add => "add-01",
-    Alert => "alert-02",
-    AlertCircle => "alert-circle",
-    ArrowDown => "arrow-down-01",
-    ArrowUp => "arrow-up-01",
-    ArrowLeft => "arrow-left-01",
-    Back => "arrow-left-02",
-    Forward => "arrow-right-02",
-    Canvas => "dashboard-square-01",
-    Restore => "copy-01",
-    Rename => "pencil-edit-01",
-    Square => "square",
-    Today => "sun-03",
-    ArrowRight => "arrow-right-01",
-    Calendar => "calendar-03",
-    Cancel => "cancel-01",
-    Cards => "cards-01",
-    Command => "command",
-    Comment => "comment-01",
-    Delete => "delete-02",
-    Discord => "discord",
-    Figma => "figma",
-    Download => "download-01",
-    File => "file-01",
-    Film => "film-01",
-    Folder => "folder-01",
-    Github => "github",
-    Globe => "globe-02",
-    Image => "image-01",
-    Inbox => "inbox",
-    Link => "link-01",
-    Lock => "lock",
-    Mail => "mail-01",
-    Maximize => "maximize-01",
-    Mic => "mic-01",
-    Minus => "minus-sign",
-    More => "more-horizontal",
-    Note => "note-01",
-    Play => "play",
-    Refresh => "refresh",
-    Search => "search-01",
-    Settings => "settings-01",
-    Share => "share-08",
-    Sidebar => "sidebar-left",
-    Split => "split",
-    Stop => "stop",
-    Table => "table-01",
-    Task => "task-01",
-    TaskDone => "task-done-01",
-    Tick => "tick-02",
-    User => "user-circle",
-    Video => "video-01",
-    WifiOff => "wifi-disconnected-01",
-    X => "new-twitter",
-    Youtube => "youtube",
-    Bell => "notification-01",
-    Unfold => "unfold-more",
-    Plus => "plus-sign",
-    Fit => "fit-to-screen",
-    Grid => "layout-grid",
+    Add => Add,
+    Alert => Warning,
+    AlertCircle => Wrong,
+    ArrowDown => Down,
+    ArrowLeft => Previous,
+    ArrowRight => Next,
+    ArrowUp => Up,
+    Back => Back,
+    Bell => NeedsYou,
+    Calendar => Calendar,
+    Cancel => Close,
+    Canvas => Canvas,
+    Cards => Folder,
+    Command => Keys,
+    Comment => Comment,
+    Delete => Delete,
+    Download => Download,
+    File => File,
+    Film => Film,
+    Fit => Whole,
+    Folder => Folder,
+    Forward => Forward,
+    Globe => Page,
+    Grid => Canvas,
+    Image => Picture,
+    Inbox => Inbox,
+    Link => Link,
+    Lock => Lock,
+    Mail => Mail,
+    Maximize => Open,
+    Mic => Speak,
+    Minus => Minus,
+    More => More,
+    Note => Note,
+    Play => Play,
+    Plus => Add,
+    Refresh => Reload,
+    Rename => Rename,
+    Restore => Copy,
+    Search => Search,
+    Settings => Settings,
+    Share => Share,
+    Sidebar => Sidebar,
+    Split => Split,
+    Square => Stop,
+    Stop => Stop,
+    Table => Table,
+    Task => Task,
+    TaskDone => Done,
+    Tick => Tick,
+    Today => Today,
+    Unfold => Unfold,
+    User => Person,
+    Video => Video,
+    WifiOff => Offline,
 }
 
 /// A tinted icon. Decorative by default; the control that holds it carries the name.

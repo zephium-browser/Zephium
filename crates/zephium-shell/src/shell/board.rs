@@ -628,7 +628,7 @@ impl Cards for Painter {
                             ),
                             size(px(g), px(g)),
                         ),
-                        zephium_ui::IconName::File.path().into(),
+                        zephium_ui::IconName::File.path(),
                         None,
                         TransformationMatrix::unit(),
                         p.text.secondary,
@@ -799,7 +799,7 @@ fn paint_plate(
         None => {
             let _ = window.paint_svg(
                 gb,
-                zephium_ui::IconName::Globe.path().into(),
+                zephium_ui::IconName::Globe.path(),
                 None,
                 TransformationMatrix::unit(),
                 p.text.tertiary,

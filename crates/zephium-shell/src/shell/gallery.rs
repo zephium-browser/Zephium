@@ -1255,8 +1255,8 @@ fn side_lists(name: &'static str, look: &Look) -> (gpui::ScrollHandle, gpui::Scr
 
 fn side_apps() -> Vec<SidebarApp> {
     [
-        ("YouTube", Glyph::from(IconName::Youtube)),
-        ("GitHub", IconName::Github.into()),
+        ("YouTube", Glyph::from(IconName::Video)),
+        ("GitHub", IconName::Globe.into()),
         ("Wikipedia", Glyph::letter("Wikipedia")),
         ("Gmail", IconName::Mail.into()),
     ]

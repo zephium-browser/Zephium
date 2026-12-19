@@ -23,12 +23,6 @@ impl Global for Settings {}
 pub fn install(appearance: Appearance, cx: &mut App) {
     let settings = *cx.default_global::<Settings>();
     let material = cx.try_global::<Look>().is_some_and(|l| l.material);
-    if cfg!(windows) {
-        let names = cx.text_system().all_font_names();
-        text::choose(|family| names.iter().any(|n| n == family));
-    } else {
-        text::choose(|_| true);
-    }
     let mut look = Look::with(appearance, &settings.platform);
     look.reduce_motion |= settings.prefer_reduced_motion;
     look.material = material;
@@ -43,10 +37,7 @@ pub fn install(appearance: Appearance, cx: &mut App) {
     }
     cx.set_global(tokens::Look {
         reduce_motion: look.reduce_motion,
-        ..tokens::Look::new(match appearance {
-            Appearance::Light => tokens::Mode::Light,
-            Appearance::Dark => tokens::Mode::Dark,
-        })
+        ..tokens::Look::new(appearance.into())
     });
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
@@ -74,7 +65,7 @@ pub fn install(appearance: Appearance, cx: &mut App) {
         c.border = p.separator;
         c.input = p.control.border;
         c.ring = p.focus;
-        c.caret = p.accent;
+        c.caret = p.text.primary;
         c.selection = p.accent.opacity(0.25);
         c.primary = p.accent;
         c.primary_hover = p.accent.opacity(0.9);
