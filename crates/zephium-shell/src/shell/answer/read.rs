@@ -53,6 +53,11 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                         (None, Some(a), Some(n)) => (amount(*n, &a.unit), None),
                         _ => (String::new(), None),
                     };
+                    // The number has its name under it already.
+                    let shown = match shown.rsplit_once(": ") {
+                        Some((_, n)) if n.contains(|c: char| c.is_ascii_digit()) => n.to_owned(),
+                        _ => shown,
+                    };
                     (f.label.clone().into(), shown.into(), source)
                 })
                 .collect(),

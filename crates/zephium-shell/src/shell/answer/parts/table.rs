@@ -121,6 +121,9 @@ impl AnswerLayer {
         if rows.is_empty() {
             return None;
         }
+        let sums: Vec<bool> = rows.iter().map(|(_, row)| sum(&named(row))).collect();
+        // Amounts beside what they rest on are added up, not chosen from.
+        let chosen = !sums.contains(&true);
         let grid = look::Grid {
             id,
             heads: columns.clone(),
@@ -132,8 +135,8 @@ impl AnswerLayer {
                     (named(row), cells.map(|(c, one)| cell(r, c, one)).collect())
                 })
                 .collect(),
-            sums: rows.iter().map(|(_, row)| sum(&named(row))).collect(),
-            pick: pick.filter(|p| *p > 0 && *p < columns.len() && !old),
+            sums,
+            pick: pick.filter(|p| *p > 0 && *p < columns.len() && !old && chosen),
             from: self.pick_from(id),
             trace: self.trace(cx),
             scale: sight.scale,
