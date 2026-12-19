@@ -79,6 +79,21 @@ the secondary ink, not smaller type.
   to the pages opened from it.
 - The view follows a run until the person moves it, then never again during
   that run.
+- A page is live by its size on screen, never by the zoom alone. The page a run
+  needs stays live while its workspace is shown, wherever the view is. A page
+  with a sign-in is never read unseen: the run asks for it in Needs you.
+
+## Today
+
+- The day is a sheet that lies on Today's canvas, left of where the first card
+  goes. It moves and grows with the canvas, so what is opened lands beside it
+  and nothing is lost.
+- It says only what is there: what needs the person, today's tasks, what was
+  finished with its result, and the last workspaces as small boards. A part with
+  nothing in it is left out, never filled with an example or a number.
+- The examples of a first day are shown only while there is nothing else.
+- `shell::day::plan` says where everything lies. Drawing, arrow keys and the view
+  use the same places.
 
 ## Icons
 
@@ -99,6 +114,19 @@ has the ink of its words; only states and site marks have colour.
 - At rest nothing asks for a frame. A working agent redraws its own mark and
   nothing else.
 - Reduced motion takes away travel, lift and turning; short fades stay.
+
+### Between canvas and page
+
+- The view and the card that opens are one spring (`zephium-canvas`, `travel`).
+  It starts on the press, waits for nothing, and keeps its speed when it is
+  turned round. With less movement everything is in its place at once.
+- A live page stays live on the way. It keeps its layout and is only drawn
+  larger or smaller (`Placement::laid`), so never set a new scale while the view
+  moves.
+- At rest the page is laid out anew. Its size and scale reach the screen one
+  after the other, so on macOS a picture of it lies over it until both have.
+  Windows has no such picture yet.
+- A workspace comes in from its side of the list.
 
 ## Interaction
 

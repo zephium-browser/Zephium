@@ -57,6 +57,8 @@ impl MainThread {
                         let state = Arc::make_mut(&mut p.state);
                         state.url = url;
                         state.failed = false;
+                        state.failure = None;
+                        state.refused = None;
                         state.navigation = None;
                         self.save(page);
                     }
@@ -103,7 +105,14 @@ impl MainThread {
                 if let Some(page) = self.page_of(id)
                     && let Some(p) = self.pages.get_mut(&page)
                 {
-                    Arc::make_mut(&mut p.state).loading = loading;
+                    let state = Arc::make_mut(&mut p.state);
+                    state.loading = loading;
+                    if loading {
+                        // The address is tried again.
+                        state.failed = false;
+                        state.failure = None;
+                        state.refused = None;
+                    }
                 }
                 if !loading && self.items.contains_key(&id) {
                     let _ = self.engine.discover_favicon(id);
@@ -231,11 +240,20 @@ impl MainThread {
             }
             | NavigationFailed { id, .. }
             | NavigationFailureReported { id, .. } => {
+                let (why, at) = match event {
+                    NavigationFailureReported { reason, url, .. } => (Some(reason), url),
+                    NavigationBlocked { url, reason, .. } => {
+                        (Some(NavigationFailureReason::Blocked(reason)), Some(url))
+                    }
+                    _ => (None, None),
+                };
                 if let Some(page) = self.page_of(id)
                     && let Some(p) = self.pages.get_mut(&page)
                 {
                     let state = Arc::make_mut(&mut p.state);
                     state.failed = true;
+                    state.failure = why.or(state.failure);
+                    state.refused = at.or(state.refused.take());
                     state.loading = false;
                 }
             }

@@ -13,6 +13,7 @@ impl SearchPlaces {
         let size = |n: f32| n.is_finite() && (0.0..=16384.).contains(&n);
         if !size(plan.subject)
             || !size(plan.part)
+            || !size(plan.needs)
             || plan.parts > 256
             || plan.arms.len() > 32
             || plan.past > 256

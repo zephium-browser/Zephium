@@ -22,7 +22,7 @@ use zephium_ui::tokens::{radius, ActiveLook as _};
 
 use zephium_ui::parts::RunState;
 
-pub(super) use face::run_state;
+pub(super) use face::{highest, run_state};
 use face::{paint_card, plate, Plan};
 
 use crate::media::Media;
@@ -45,6 +45,20 @@ pub fn unseen(board: Rc<RefCell<Board>>) -> impl IntoElement {
             let page = board.borrow_mut().unseen.take();
             if let Some(mut page) = page {
                 page.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
+}
+
+/// Paints the second of two open pages, which no card shows either.
+pub fn second(board: Rc<RefCell<Board>>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, (), window, cx| {
+            let layers = std::mem::take(&mut board.borrow_mut().second);
+            for mut layer in layers {
+                layer.paint(window, cx);
             }
         },
     )
@@ -84,8 +98,9 @@ pub struct Board {
     pub loading: HashSet<CardId>,
     pub crashed: HashSet<CardId>,
     pub notes: HashMap<CardId, AnyView>,
-    /// Pages kept as pictures for now, such as one about to travel.
-    pub hold: HashSet<CardId>,
+    /// The card that opens or closes, and the most its page is high on that
+    /// way, as a part of its width.
+    pub highest: Option<(CardId, f32)>,
     pub reduce_motion: bool,
     pub icons: super::icons::Icons,
     /// Cards a running workflow is using, with what it is doing there.
@@ -94,6 +109,9 @@ pub struct Board {
     pub needed: Option<CardId>,
     /// That page while no card shows it, to be painted at the window's corner.
     pub unseen: Option<AnyElement>,
+    /// The second of two open pages, and where it lies in the window.
+    pub beside: Option<(CardId, Bounds<Pixels>)>,
+    second: Vec<AnyElement>,
 }
 
 impl Board {
@@ -109,12 +127,14 @@ impl Board {
             loading: HashSet::new(),
             crashed: HashSet::new(),
             notes: HashMap::new(),
-            hold: HashSet::new(),
+            highest: None,
             reduce_motion: false,
             icons: Default::default(),
             runs: HashMap::new(),
             needed: None,
             unseen: None,
+            beside: None,
+            second: Vec::new(),
         }
     }
 
@@ -142,11 +162,18 @@ impl Render for Blank {
     }
 }
 
+/// A card that fills the view or is on its way.
+#[derive(Clone, Copy)]
+struct Entered {
+    id: CardId,
+    corner: f32,
+}
+
 pub struct Painter {
     pub board: Rc<RefCell<Board>>,
     pub pages: Rc<RefCell<Surfaces>>,
     live: RefCell<HashMap<CardId, Vec<AnyElement>>>,
-    entered: RefCell<Option<CardId>>,
+    entered: RefCell<Option<Entered>>,
     blank: Option<AnyView>,
 }
 
@@ -203,17 +230,18 @@ impl Cards for Painter {
         let id = CardId::from(frame.id);
         let board = self.board.borrow();
         let face = board.faces.get(&id)?;
-        if face.kind != Kind::Page || board.hold.contains(&id) {
+        if face.kind != Kind::Page {
             return None;
         }
-        if frame.entered {
-            *self.entered.borrow_mut() = Some(id);
-            return Some(rect(Plan::of(frame).pane));
-        }
+        let plan = Plan::of(frame);
+        let slot = rect(plan.pane);
         if frame.opening > 0. {
-            return None;
+            *self.entered.borrow_mut() = Some(Entered {
+                id,
+                corner: f32::from(plan.corner) * frame.opening,
+            });
+            return Some(slot);
         }
-        let slot = rect(Plan::of(frame).pane);
         let state = board.runs.get(&id).map(|(state, _)| run_state(*state));
         let least = match state {
             Some(RunState::Working(_) | RunState::Waiting) => FOLLOWED,
@@ -251,11 +279,22 @@ impl Cards for Painter {
             let c = p.bounds.center();
             (c.x - f32::from(center.x)).hypot(c.y - f32::from(center.y))
         };
+        let beside = board.beside.filter(|_| entered.is_some());
+        let beside = beside.map(|(id, at)| PagePlacement {
+            id: crate::shell::canvas_id(id),
+            bounds: rect(at),
+            clip: rect(at),
+            scale: 1.,
+            display_scale: window.scale_factor(),
+            order: placements.len(),
+            moving: false,
+        });
         let mut chosen: Vec<&PagePlacement> = placements
             .iter()
-            .filter(|p| Some(CardId::from(p.id)) != entered)
+            .filter(|p| entered.is_none_or(|e| e.id != p.id.into()))
+            .filter(|p| beside.is_none_or(|b| b.id != p.id))
             .collect();
-        let needed = board.needed.filter(|id| !board.hold.contains(id));
+        let needed = board.needed;
         let spare = |p: &PagePlacement| Some(CardId::from(p.id)) != needed;
         chosen.sort_by(|a, b| {
             let order = distance(a).total_cmp(&distance(b));
@@ -263,12 +302,21 @@ impl Cards for Painter {
         });
         // A page nobody sees takes one of the places.
         let unseen = needed.filter(|_| placements.iter().all(spare));
-        chosen.truncate(if unseen.is_some() { 1 } else { 2 });
+        // Two open pages cover all the others.
+        chosen.truncate(match (beside.is_some(), unseen.is_some()) {
+            (true, _) => 0,
+            (_, true) => 1,
+            _ => 2,
+        });
+        chosen.extend(&beside);
         chosen.extend(
             placements
                 .iter()
-                .filter(|p| Some(CardId::from(p.id)) == entered),
+                .filter(|p| entered.is_some_and(|e| e.id == p.id.into())),
         );
+        // Making a page takes longer than a frame, so one that isn't there yet
+        // comes when the view rests.
+        chosen.retain(|p| !p.moving || pages.at_hand(p.id.into()));
 
         let mut shown = HashSet::new();
         let wanted = chosen.iter().map(|p| CardId::from(p.id)).chain(unseen);
@@ -286,6 +334,7 @@ impl Cards for Painter {
                 radius: 0.,
                 foot: false,
                 scale: 1.,
+                laid: None,
                 order: 0,
             };
             let mut element = pages.place(id, place, window, cx)?;
@@ -298,19 +347,32 @@ impl Cards for Painter {
             let Some(face) = board.faces.get(&id).cloned() else {
                 continue;
             };
-            let open = Some(CardId::from(p.id)) == entered;
+            let second = beside.is_some_and(|b| b.id == p.id);
+            // The second of two lies as the first does, and never travels.
+            let entered = entered
+                .filter(|e| second || e.id == id)
+                .map(|e| Entered { id, ..e });
             let slot = bounds(p.bounds);
             let clip = bounds(p.clip);
+            let wide = match entered {
+                Some(_) => px(board.doc_width),
+                None => slot.size.width,
+            };
+            let scale = match entered {
+                Some(_) => 1.,
+                None => (p.bounds.size.x / board.doc_width).clamp(0.05, 1.),
+            };
+            let high = match board.highest {
+                Some((on, high)) if on == id && entered.is_some() => high,
+                _ => p.bounds.size.y / p.bounds.size.x,
+            };
             let place = Live {
                 bounds: slot,
                 clip,
-                radius: if open { f32::from(radius::well()) } else { 0. },
-                foot: open,
-                scale: if open {
-                    1.
-                } else {
-                    (p.bounds.size.x / board.doc_width).clamp(0.05, 1.)
-                },
+                radius: entered.map_or(0., |e| e.corner),
+                foot: entered.is_some(),
+                scale,
+                laid: p.moving.then(|| size(wide, wide * high)),
                 order: p.order as i32,
             };
             let Some(mut element) = pages.place(id, place, window, cx) else {
@@ -386,7 +448,11 @@ impl Cards for Painter {
                 cover.prepaint_as_root(origin, space, window, cx);
                 layers.push(cover);
             }
-            live.insert(id, layers);
+            if second {
+                board.second = layers;
+            } else {
+                live.insert(id, layers);
+            }
         }
         pages.placed();
         board.reveals.retain(|id, _| shown.contains(id));

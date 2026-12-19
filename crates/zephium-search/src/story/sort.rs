@@ -2,7 +2,8 @@
 //! rest under what there is to see in them.
 
 use super::words::{self, forwards, host, joined, label, names, tokens};
-use super::{pending, shopping, About, Branch, Details, Entry, Topic, MAX_READS};
+use super::{goods, pending, shopping, who, About, Branch, Details, Entry, Topic};
+use super::{MAX_READS, SHOP_READS};
 use crate::{Evidence, Hit, Item, Kind, Mode, Part, Picture, Role, Subject, Value};
 use std::collections::{HashMap, HashSet};
 use url::Url;
@@ -125,7 +126,10 @@ pub(super) fn is_listing(url: &Url) -> bool {
     matches!(
         first,
         "topics" | "tag" | "tags" | "search" | "category" | "s"
-    ) || url.query_pairs().any(|(k, _)| matches!(&*k, "q" | "k"))
+    ) || url.path().ends_with("/s")
+        || url
+            .query_pairs()
+            .any(|(k, _)| matches!(&*k, "q" | "k" | "keywords"))
         || host(url).starts_with("maps.")
 }
 
@@ -150,7 +154,8 @@ fn speaks(item: &Item, query: &[String]) -> bool {
 
 impl<'a> Sorted<'a> {
     pub fn new(subject: &'a Subject, details: &'a Details) -> Self {
-        let query = tokens(&subject.request().query);
+        let request = subject.request();
+        let query = tokens(&words::asked(&request.query, request.mode).0);
         let of = |kind: fn(Kind) -> bool| {
             subject
                 .hits()
@@ -247,7 +252,7 @@ impl<'a> Sorted<'a> {
         shops >= 3 && shops * 2 >= self.pages.len().min(10)
     }
 
-    fn entry(&self, hit: &Hit) -> Entry {
+    pub(super) fn entry(&self, hit: &Hit) -> Entry {
         let item = &hit.first.item;
         let detail = self.details.get(&item.url);
         let source = self.source(item);
@@ -299,7 +304,13 @@ impl<'a> Sorted<'a> {
             price: hit
                 .price()
                 .map(|(p, _)| p.clone())
-                .or_else(|| detail.and_then(|d| d.price.clone())),
+                .or_else(|| detail.and_then(|d| d.price.clone()))
+                // A shop's own line in the results often says it.
+                .or_else(|| {
+                    let sold = is_shop(&item.url) || goods::sells(&item.url);
+                    let said = item.text.as_deref().filter(|_| sold)?;
+                    Some(goods::amount(said, &item.url)?.2)
+                }),
             stock: detail.and_then(|d| d.in_stock),
             rating: detail.and_then(|d| d.rating),
             seconds: detail.and_then(|d| d.seconds),
@@ -353,7 +364,7 @@ impl<'a> Sorted<'a> {
                 } else if is_talk(&item.url) {
                     Topic::Discussions
                 } else if (self.is_product() || shopping(self.subject))
-                    && (is_shop(&item.url) || priced)
+                    && (is_shop(&item.url) || priced || goods::sells(&item.url))
                 {
                     Topic::Shops
                 } else {
@@ -401,8 +412,30 @@ impl<'a> Sorted<'a> {
             {
                 continue;
             }
-            let topic = self.topic(item);
             let mut entry = self.entry(hit);
+            let mut topic = self.topic(item);
+            if matches!(self.mode(), Mode::Companies)
+                && matches!(topic, Topic::News | Topic::Views)
+                && who::money(&item.title)
+            {
+                topic = Topic::Money;
+            }
+            // Where people say what they do, it stands under their name.
+            if matches!(self.mode(), Mode::Companies | Mode::People)
+                && place(&item.url) == Some("LinkedIn")
+                && item.url.path().starts_with("/in/")
+            {
+                let title = words::title(&item.title, &item.url, None);
+                let name = words::head(&title);
+                entry.text = who::role(&title, name);
+                entry.title = name.to_owned();
+                entry.waiting = false;
+                topic = Topic::People;
+            }
+            // What is for sale is gathered with the rest of it below.
+            if shopping(self.subject) && matches!(topic, Topic::Products) {
+                continue;
+            }
             match topic {
                 Topic::Discussions => {
                     let said = item
@@ -417,7 +450,7 @@ impl<'a> Sorted<'a> {
                     put(topic, entry);
                     continue;
                 }
-                Topic::News => {
+                Topic::News | Topic::Money => {
                     if words::junk(&entry.title) {
                         continue;
                     }
@@ -441,10 +474,35 @@ impl<'a> Sorted<'a> {
             }
             put(topic, entry);
         }
+        let mut goods = Vec::new();
+        if shopping(self.subject) {
+            goods = self.goods();
+            // With something to choose from, a guide's word is for reading.
+            if goods.len() < 4 {
+                for pick in self.picks() {
+                    put(Topic::Picks, pick);
+                }
+            }
+            // One thing is not a choice.
+            if goods.len() >= 2 {
+                for entry in &goods {
+                    put(Topic::Products, entry.clone());
+                }
+            }
+        }
+        if self.mode() == Mode::Companies {
+            for leader in &about.leaders {
+                put(Topic::Leaders, leader.clone());
+            }
+        }
         for hit in &self.others {
             put(Topic::Other, self.entry(hit));
         }
+        let sold: HashSet<&Url> = goods.iter().filter_map(|e| e.url.as_ref()).collect();
         for entry in self.mosaic(about) {
+            if entry.url.as_ref().is_some_and(|u| sold.contains(u)) {
+                continue;
+            }
             put(Topic::Pictures, entry);
         }
         if let Some(entity) = self.subject.entity() {
@@ -476,14 +534,15 @@ impl<'a> Sorted<'a> {
         if let Some(news) = by.get_mut(&Topic::News) {
             news.sort_by_key(|e| (!names(&e.title, &self.query), e.source.is_none()));
         }
-        if let Some(products) = by.get_mut(&Topic::Products) {
-            products.sort_by_key(|e| e.price.is_none());
-        }
         if let Some(shops) = by.get_mut(&Topic::Shops) {
+            *shops = self.shops(&goods, std::mem::take(shops));
             shops.sort_by_key(|e| e.price.is_none());
-            // Each shop once, with its first offer.
-            let mut known = HashSet::new();
-            shops.retain(|e| e.source.as_ref().is_none_or(|s| known.insert(s.clone())));
+        } else if goods.iter().any(|e| e.price.is_some()) {
+            let shops = self.shops(&goods, Vec::new());
+            if shops.len() >= 2 {
+                order.push(Topic::Shops);
+                by.insert(Topic::Shops, shops);
+            }
         }
         order
             .into_iter()
@@ -527,8 +586,13 @@ impl<'a> Sorted<'a> {
     /// What is worth reading, the subject first.
     pub fn wants(&self, about: &About, branches: &[Branch]) -> Vec<Url> {
         let mut wants: Vec<Url> = Vec::new();
+        let most = if shopping(self.subject) {
+            SHOP_READS
+        } else {
+            MAX_READS
+        };
         let mut want = |url: &Url| {
-            if !forwards(url) && !wants.contains(url) && wants.len() < MAX_READS {
+            if !forwards(url) && !wants.contains(url) && wants.len() < most {
                 wants.push(url.clone());
             }
         };
@@ -538,7 +602,13 @@ impl<'a> Sorted<'a> {
             }
         }
         about.url.iter().for_each(&mut want);
-        for topic in [Topic::Views, Topic::Shops, Topic::Videos, Topic::Products] {
+        for topic in [
+            Topic::Products,
+            Topic::Shops,
+            Topic::Views,
+            Topic::Videos,
+            Topic::Money,
+        ] {
             let Some(branch) = branches.iter().find(|b| b.topic == topic) else {
                 continue;
             };

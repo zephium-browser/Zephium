@@ -6,6 +6,8 @@ use std::future::Future;
 use url::Url;
 use zephium_search::{Picture, Pictures};
 
+use crate::media::{bytes, Cache};
+
 use gpui::Hsla;
 
 /// Pages read at once, and pictures.
@@ -17,24 +19,26 @@ const PICTURE_TIME: Duration = Duration::from_secs(8);
 /// How large the mark of a site is read.
 pub(in crate::shell) const ICON: u32 = 64;
 const SMALLEST: i32 = 110;
-/// Pictures kept ready to draw.
-const KEPT: usize = 72;
+/// Bytes of pictures kept ready to draw, and of the faces of earlier searches.
+const KEPT: usize = 24 << 20;
+const FACES: usize = 10 << 20;
 
-enum Load {
-    Coming(#[allow(dead_code, reason = "dropping it stops the read")] Task<()>),
-    Ready {
-        image: Arc<RenderImage>,
-        ground: Option<Hsla>,
-        at: Instant,
-    },
-    Failed,
+struct Ready {
+    image: Arc<RenderImage>,
+    ground: Option<Hsla>,
+    at: Instant,
 }
 
 #[derive(Default)]
 pub(super) struct Reads {
     pub reader: Option<Arc<Pictures>>,
     pages: HashMap<Url, Task<()>>,
-    pictures: HashMap<Url, Load>,
+    /// Pictures on their way; dropping one stops the read.
+    coming: HashMap<Url, Task<()>>,
+    ready: Cache<Url, Ready, KEPT>,
+    failed: HashSet<Url>,
+    faces: Cache<u64, Arc<RenderImage>, FACES>,
+    next_face: u64,
     /// What each thing on the map shows, so a better picture that is found
     /// later does not take the place of one already seen.
     shown: HashMap<u64, Url>,
@@ -52,31 +56,50 @@ pub(super) enum Seen {
 
 impl Reads {
     pub fn clear(&mut self, except: Option<&Arc<RenderImage>>, cx: &mut Context<SearchLayer>) {
-        for (_, load) in self.pictures.drain() {
-            if let Load::Ready { image, .. } = load
-                && except.is_none_or(|e| !Arc::ptr_eq(e, &image))
-            {
+        for Ready { image, .. } in self.ready.drain() {
+            if except.is_none_or(|e| !Arc::ptr_eq(e, &image)) {
                 cx.drop_image(image, None);
             }
         }
+        self.coming.clear();
+        self.failed.clear();
         self.pages.clear();
         self.shown.clear();
         self.used.clear();
     }
 
+    /// Keeps what an earlier search is known by.
+    pub fn keep_face(&mut self, face: Arc<RenderImage>, cx: &mut Context<SearchLayer>) -> u64 {
+        self.next_face += 1;
+        let size = bytes(&face);
+        self.faces
+            .insert(self.next_face, face, size, |old| cx.drop_image(old, None));
+        self.next_face
+    }
+
+    pub fn face(&self, id: u64) -> Option<&Arc<RenderImage>> {
+        self.faces.get(&id)
+    }
+
+    pub fn drop_face(&mut self, id: u64, cx: &mut Context<SearchLayer>) {
+        if let Some(face) = self.faces.remove(&id) {
+            cx.drop_image(face, None);
+        }
+    }
+
     /// The first of `candidates` that is there, or may still come.
     pub fn look(&self, key: u64, candidates: &[Picture], waiting: bool) -> Seen {
         if let Some(url) = self.shown.get(&key)
-            && matches!(self.pictures.get(url), Some(Load::Ready { .. }))
+            && self.ready.get(url).is_some()
         {
             return Seen::Ready(url.clone());
         }
         for picture in candidates {
-            match self.pictures.get(&picture.url) {
-                Some(Load::Failed) => {}
-                Some(Load::Ready { .. }) => return Seen::Ready(picture.url.clone()),
-                Some(Load::Coming(_)) | None if self.reader.is_some() => return Seen::Coming,
-                _ => {}
+            if self.ready.get(&picture.url).is_some() {
+                return Seen::Ready(picture.url.clone());
+            }
+            if self.reader.is_some() && !self.failed(picture) {
+                return Seen::Coming;
             }
         }
         if waiting && self.reader.is_some() {
@@ -87,26 +110,22 @@ impl Reads {
     }
 
     pub fn ready(&self, url: &Url) -> Option<(&Arc<RenderImage>, Option<Hsla>, Instant)> {
-        match self.pictures.get(url)? {
-            Load::Ready { image, ground, at } => Some((image, *ground, *at)),
-            _ => None,
-        }
+        let Ready { image, ground, at } = self.ready.get(url)?;
+        Some((image, *ground, *at))
     }
 
     pub fn failed(&self, picture: &Picture) -> bool {
-        matches!(self.pictures.get(&picture.url), Some(Load::Failed))
+        self.failed.contains(&picture.url)
     }
 
     /// Whether any page or picture is still on its way.
     pub fn reading(&self) -> bool {
-        !self.pages.is_empty() || self.pictures.values().any(|l| matches!(l, Load::Coming(_)))
+        !self.pages.is_empty() || !self.coming.is_empty()
     }
 
     /// Whether a picture still comes in.
     pub fn arriving(&self, takes: Duration) -> bool {
-        self.pictures
-            .values()
-            .any(|l| matches!(l, Load::Ready { at, .. } if at.elapsed() < takes))
+        self.ready.values().any(|r| r.at.elapsed() < takes)
     }
 
     pub fn frame(&mut self) {
@@ -212,21 +231,12 @@ impl SearchLayer {
         let Some(picture) = candidates.iter().find(|p| !self.reads.failed(p)) else {
             return;
         };
-        let coming = |l: &&Load| matches!(l, Load::Coming(_));
-        if self.reads.pictures.contains_key(&picture.url)
-            || self.reads.pictures.values().filter(coming).count() >= PICTURES
+        let url = &picture.url;
+        if self.reads.coming.len() >= PICTURES
+            || self.reads.coming.contains_key(url)
+            || self.reads.ready.get(url).is_some()
         {
             return;
-        }
-        if self.reads.pictures.len() >= KEPT {
-            let used = &self.reads.used;
-            let idle = self.reads.pictures.iter().find_map(|(url, load)| {
-                (matches!(load, Load::Ready { .. }) && !used.contains(url)).then(|| url.clone())
-            });
-            let Some(idle) = idle else { return };
-            if let Some(Load::Ready { image, .. }) = self.reads.pictures.remove(&idle) {
-                cx.drop_image(image, None);
-            }
         }
         let wanted = picture.clone();
         let url = picture.url.clone();
@@ -248,25 +258,28 @@ impl SearchLayer {
             })
             .await;
             let _ = this.update(cx, |this, cx| {
-                let load = match image {
-                    Some((image, ground)) => Load::Ready {
-                        image,
-                        ground,
-                        at: Instant::now(),
-                    },
-                    None => Load::Failed,
-                };
-                let gone = matches!(load, Load::Failed);
-                this.reads.pictures.insert(url, load);
-                // Whatever kept a place for it closes up.
-                if gone {
-                    this.lay(cx);
+                let reads = &mut this.reads;
+                reads.coming.remove(&url);
+                match image {
+                    Some((image, ground)) => {
+                        let size = bytes(&image);
+                        let at = Instant::now();
+                        let ready = Ready { image, ground, at };
+                        let used = &reads.used;
+                        let held = |url: &Url| used.contains(url);
+                        reads.ready.insert_beside(url, ready, size, held, |old| {
+                            cx.drop_image(old.image, None);
+                        });
+                    }
+                    None => {
+                        reads.failed.insert(url);
+                        // Whatever kept a place for it closes up.
+                        this.lay(cx);
+                    }
                 }
                 cx.notify();
             });
         });
-        self.reads
-            .pictures
-            .insert(picture.url.clone(), Load::Coming(task));
+        self.reads.coming.insert(picture.url.clone(), task);
     }
 }

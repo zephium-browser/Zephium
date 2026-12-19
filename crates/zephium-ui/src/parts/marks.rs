@@ -108,6 +108,10 @@ impl RenderOnce for KeyHint {
         let mut caps: Vec<String> = Vec::new();
         let mut word = false;
         for c in self.0.chars() {
+            if c.is_whitespace() {
+                word = false;
+                continue;
+            }
             let letter = c.is_ascii_alphanumeric();
             match caps.last_mut() {
                 Some(cap) if letter && word => cap.push(c),
@@ -485,6 +489,8 @@ pub enum AppIcon {
     },
     /// It has no picture yet.
     Letter(SharedString),
+    /// Not an app, but a way to one.
+    Sign(Sign),
 }
 
 impl AppIcon {
@@ -531,6 +537,8 @@ pub struct AppTile {
     held: Held,
     open: bool,
     news: bool,
+    ticked: Option<bool>,
+    corner: Pixels,
     press: Option<Handler>,
 }
 
@@ -550,6 +558,8 @@ impl AppTile {
             held: Held::default(),
             open: false,
             news: false,
+            ticked: None,
+            corner: radius::groove(),
             press: None,
         }
     }
@@ -565,6 +575,19 @@ impl AppTile {
     /// Takes the width it is given instead of being square.
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = Some(width);
+        self
+    }
+    /// The size apps are chosen at.
+    pub fn large(mut self) -> Self {
+        self.height = size::app();
+        self.icon_size = size::app_icon();
+        self.corner = radius::window();
+        self
+    }
+    /// One of many to choose from, and whether it is chosen.
+    pub fn ticked(mut self, ticked: bool) -> Self {
+        self.ticked = Some(ticked);
+        self.open = ticked;
         self
     }
     /// The app is what fills the window now.
@@ -610,12 +633,12 @@ impl RenderOnce for AppTile {
             .justify_center()
             .w(self.width.unwrap_or(self.height))
             .h(self.height)
-            .rounded(radius::groove())
+            .rounded(self.corner)
             .bg(tone)
             .when(raised && !warm.down, |el| {
                 el.shadow(look.shadow(look.slip_depth()))
             })
-            .when_some(edge, |el, edge| el.lit(radius::groove(), edge))
+            .when_some(edge, |el, edge| el.lit(self.corner, edge))
             .child(match self.icon {
                 AppIcon::Picture { light, dark } => img(if look.is_dark() { dark } else { light })
                     .size(self.icon_size)
@@ -623,6 +646,10 @@ impl RenderOnce for AppTile {
                     .into_any_element(),
                 AppIcon::Letter(name) => letter(&name, self.icon_size, &look)
                     .text_size(self.icon_size * LETTER)
+                    .into_any_element(),
+                AppIcon::Sign(sign) => Glyph::new(sign)
+                    .size(size::icon_l())
+                    .color(look.ink.secondary)
                     .into_any_element(),
             })
             .when(self.news, |el| {
@@ -634,13 +661,37 @@ impl RenderOnce for AppTile {
                         .child(Dot(Tone::Plain)),
                 )
             })
+            .when(self.ticked == Some(true), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(space::s6())
+                        .right(space::s6())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(size::key())
+                        .rounded_full()
+                        .bg(look.ink.primary)
+                        .child(
+                            Glyph::new(Sign::Tick)
+                                .size(size::key_sign())
+                                .color(look.tone.well),
+                        ),
+                )
+            })
             .when(touch.shows_focus(window), |el| {
-                el.child(focus_ring(radius::groove(), &look))
+                el.child(focus_ring(self.corner, &look))
             })
             .when_some(self.name, |el, name| {
-                el.role(Role::Button)
-                    .aria_label(name.clone())
-                    .tooltip(move |_, cx| Tooltip::new(name.clone()).view(cx))
+                el.role(if self.ticked.is_some() {
+                    Role::CheckBox
+                } else {
+                    Role::Button
+                })
+                .when_some(self.ticked, |el, on| el.aria_toggled(on.into()))
+                .aria_label(name.clone())
+                .tooltip(move |_, cx| Tooltip::new(name.clone()).view(cx))
             });
         touch.wire(el, self.press)
     }

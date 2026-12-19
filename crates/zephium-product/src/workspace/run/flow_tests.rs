@@ -5,7 +5,6 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
 };
-use std::time::Instant;
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile, work::model::*};
 
 /// Serves a search with six results; each page takes a moment.
@@ -304,18 +303,20 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
             ("finish", json!({})),
         ],
     ));
-    let started = Instant::now();
     let mut shown = vec![];
+    let mut step = 0;
     while !run.state.status.closed() {
         for event in run.advance(&lead).await.unwrap() {
             if let Event::Part(block, _) = event {
-                shown.push((block.id, started.elapsed()));
+                shown.push((block.id, step));
             }
         }
+        step += 1;
     }
+    // The first part is out before the last one is written.
     let first = shown.first().unwrap();
     let last = shown.last().unwrap();
-    assert!(last.1 - first.1 >= Duration::from_millis(80), "{shown:?}");
+    assert!(last.1 > first.1, "{shown:?}");
     assert_eq!(script.1.lock().unwrap().len(), 2, "two turns in all");
     // Pages the run opened by itself are no second look of the model's, and
     // a tool with nothing behind it is not offered.

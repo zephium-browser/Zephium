@@ -1,5 +1,5 @@
 //! What lies over the map and does not grow with it: a longer look at one
-//! thing, a few things side by side, and what something may cost.
+//! thing.
 
 use super::draw::Sight;
 use super::reads::Seen;
@@ -9,43 +9,29 @@ use gpui::{
     div, px, AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement as _, Styled, Window,
 };
-use zephium_search::{Entry, Money, Value};
+use zephium_search::{Entry, Value};
 use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::movement::arrival;
 use zephium_ui::parts::found::{say, Pane, Scale, Still};
-use zephium_ui::parts::{Button, ButtonKind, Slider, Typed as _};
-use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook, Depth, Look};
+use zephium_ui::parts::{Button, ButtonKind, Typed as _};
+use zephium_ui::tokens::{motion, radius, space, text, ActiveLook, Depth, Look};
 
 const LOOK_WIDTH: f32 = 420.;
 const LOOK_PICTURE: f32 = 220.;
 /// Between a thing and the longer look at it.
 const BESIDE: f32 = 20.;
-/// What can be held against each other even if only one of them says it.
-const COMMON: [&str; 6] = ["Price", "Rated", "Date", "Length", "Written by", "Place"];
-const COLUMN: f32 = 210.;
-const NAMES: f32 = 96.;
+pub(super) const NAMES: f32 = 96.;
 /// The field hangs over this much of the canvas.
 const TOP: f32 = 64.;
 
 /// A panel over the canvas.
-fn panel(look: &Look) -> Div {
+pub(super) fn panel(look: &Look) -> Div {
     let corner = radius::card();
     div()
         .occlude()
         .bg(look.tone.overlay)
         .shadow(look.shadow(Depth::Overlay))
         .lit(corner, look.edge(Relief::Raised, Reach::Panel))
-}
-
-/// Its place: the middle of the canvas, near the lower edge.
-fn low() -> Div {
-    div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom(space::s24())
-        .flex()
-        .justify_center()
 }
 
 /// What a value is called and said as, for the facts a search gives.
@@ -63,9 +49,9 @@ fn value(fact: &zephium_search::Fact) -> String {
     }
 }
 
-type Act = fn(&mut SearchLayer, &mut Context<SearchLayer>);
+pub(super) type Act = fn(&mut SearchLayer, &mut Context<SearchLayer>);
 
-fn act(act: Act, cx: &Context<SearchLayer>) -> impl Fn(&mut Window, &mut App) + 'static {
+pub(super) fn act(act: Act, cx: &Context<SearchLayer>) -> impl Fn(&mut Window, &mut App) + 'static {
     let weak = cx.weak_entity();
     move |_, cx| {
         let _ = weak.update(cx, act);
@@ -84,13 +70,11 @@ impl SearchLayer {
             out.push(look);
         } else if !self.marked.is_empty() {
             out.push(self.marked_panel(view, cx));
-        } else if let Some(budget) = self.budget_panel(cx) {
-            out.push(budget);
         }
         out
     }
 
-    fn seen_still(&self, seen: Seen) -> Still {
+    pub(super) fn seen_still(&self, seen: Seen) -> Still {
         match seen {
             Seen::None => Still::None,
             Seen::Coming => Still::Coming,
@@ -278,7 +262,7 @@ impl SearchLayer {
     }
 
     /// Everything a page says of itself, where it was read.
-    fn whole_text(&self, e: &Entry) -> Option<String> {
+    pub(super) fn whole_text(&self, e: &Entry) -> Option<String> {
         let read = e
             .url
             .as_ref()
@@ -295,7 +279,7 @@ impl SearchLayer {
     }
 
     /// What can be held against another thing of its kind.
-    fn facts(&self, e: &Entry) -> Vec<(String, String)> {
+    pub(super) fn facts(&self, e: &Entry) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         if let Some(price) = &e.price {
             out.push(("Price".into(), zephium_search::price(price)));
@@ -310,6 +294,7 @@ impl SearchLayer {
         if let Some(stock) = e.stock {
             out.push(("In stock".into(), if stock { "Yes" } else { "No" }.into()));
         }
+        out.extend(e.traits.iter().cloned());
         let given = self
             .subject()
             .and_then(|s| s.find(&e.id))
@@ -323,253 +308,5 @@ impl SearchLayer {
             }
         }
         out
-    }
-
-    /// The same, with what stands beside its name on the map.
-    fn compared(&self, e: &Entry) -> Vec<(String, String)> {
-        let page = e
-            .url
-            .as_ref()
-            .and_then(|u| self.now.as_ref()?.details.get(u));
-        let mut out = Vec::new();
-        let mut add = |name: &str, value: Option<String>| {
-            out.extend(value.map(|v| (name.to_owned(), v)));
-        };
-        add("From", e.source.clone());
-        add("Written by", page.and_then(|p| p.author.clone()));
-        add("Date", e.when.clone());
-        add("Length", e.seconds.map(super::draw::clock));
-        out.extend(self.facts(e));
-        out
-    }
-
-    fn marked_entries(&self) -> Vec<Entry> {
-        let Some(now) = &self.now else {
-            return Vec::new();
-        };
-        let all = || now.story.branches.iter().flat_map(|b| &b.entries);
-        self.marked
-            .iter()
-            .filter_map(|k| all().find(|e| key(&e.id) == *k).cloned())
-            .collect()
-    }
-
-    /// The things that are marked: how many, and side by side when asked.
-    fn marked_panel(&self, view: Point, cx: &mut Context<Self>) -> AnyElement {
-        let look = cx.look();
-        let one = Scale(1.);
-        let entries = self.marked_entries();
-        let n = entries.len();
-        let words = match n {
-            1 => "1 marked. Mark another to compare.".to_owned(),
-            n => format!("{n} marked"),
-        };
-        let bar = div()
-            .flex()
-            .items_center()
-            .gap(space::s8())
-            .p(space::s8())
-            .pl(space::s16())
-            .child(say(words, text::body(), 1, look.ink.secondary, one).flex_1())
-            .child(
-                Button::new("clear-marks", "Clear")
-                    .kind(ButtonKind::Bare)
-                    .on_press(act(
-                        |this, cx| {
-                            this.marked.clear();
-                            this.compare(false, cx);
-                        },
-                        cx,
-                    )),
-            )
-            .child(
-                Button::new("keep-marks", if n == 1 { "Keep" } else { "Keep all" })
-                    .on_press(act(Self::keep_marked, cx)),
-            )
-            .when(n > 1, |el| {
-                let words = if self.comparing { "Fold" } else { "Compare" };
-                el.child(
-                    Button::new("compare-marks", words)
-                        .kind(ButtonKind::Main)
-                        .on_press(act(|this, cx| this.compare(!this.comparing, cx), cx)),
-                )
-            });
-        let table = (self.comparing && n > 1).then(|| self.table(&entries, view, &look));
-        let weak = cx.weak_entity();
-        low()
-            .on_children_prepainted(move |all, _, cx| {
-                if let Some(sheet) = all.first() {
-                    let high = f32::from(sheet.size.height);
-                    let _ = weak.update(cx, |this, cx| this.sheet_is(high, cx));
-                }
-            })
-            .child(
-                panel(&look)
-                    .flex()
-                    .flex_col()
-                    .max_w(px(view.x - 32.))
-                    .min_w(size::sidebar())
-                    .children(table)
-                    .child(bar),
-            )
-            .into_any_element()
-    }
-
-    fn table(&self, entries: &[Entry], view: Point, look: &Look) -> impl IntoElement + use<> {
-        let one = Scale(1.);
-        let facts: Vec<Vec<(String, String)>> = entries.iter().map(|e| self.compared(e)).collect();
-        // What only one of them says cannot be compared, but for what most
-        // things have.
-        let mut names: Vec<String> = Vec::new();
-        for (name, _) in facts.iter().flatten() {
-            let said = facts
-                .iter()
-                .filter(|f| f.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
-                .count();
-            if (said > 1 || name == "From" || COMMON.contains(&name.as_str()))
-                && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
-            {
-                names.push(name.clone());
-            }
-        }
-        let column = COLUMN.min((view.x - 64. - NAMES) / entries.len() as f32);
-        let cell = |el: Div| {
-            el.flex_none()
-                .w(px(column))
-                .pr(space::s16())
-                .overflow_hidden()
-        };
-        let line = || div().flex().px(space::s16());
-        let label = |name: String| {
-            say(name, text::small(), 1, look.ink.tertiary, one)
-                .flex_none()
-                .w(px(NAMES))
-        };
-        let heads = line()
-            .pt(space::s16())
-            .pb(space::s8())
-            .child(label(String::new()))
-            .children(entries.iter().map(|e| {
-                cell(div()).child(say(
-                    e.title.clone(),
-                    text::label(),
-                    2,
-                    look.ink.primary,
-                    one,
-                ))
-            }));
-        // Pictures only where each has one, so nothing stands across a hole.
-        let stills: Vec<Still> = entries
-            .iter()
-            .map(|e| self.seen_still(self.entry_seen(e)))
-            .collect();
-        let pictured = stills.iter().all(|s| !s.is_none());
-        let pictures = pictured.then(|| {
-            line()
-                .pt(space::s16())
-                .child(label(String::new()))
-                .children(stills.into_iter().map(|still| {
-                    cell(div()).child(div().h(px(column * 0.5)).child(Pane {
-                        still,
-                        corner: radius::badge(),
-                        scale: one,
-                    }))
-                }))
-        });
-        let rows = names.into_iter().map(|name| {
-            let values: Vec<String> = facts
-                .iter()
-                .map(|f| {
-                    f.iter()
-                        .find(|(n, _)| n.eq_ignore_ascii_case(&name))
-                        .map_or("–".to_owned(), |(_, v)| v.clone())
-                })
-                .collect();
-            line()
-                .py(space::s4())
-                .child(label(name))
-                .children(values.into_iter().map(|v| {
-                    cell(div()).child(say(v, text::body(), 2, look.ink.primary, one).figures())
-                }))
-        });
-        let texts: Vec<Option<String>> = entries.iter().map(|e| self.whole_text(e)).collect();
-        let says = texts.iter().any(Option::is_some).then(|| {
-            line()
-                .py(space::s4())
-                .child(label("In short".into()))
-                .children(texts.into_iter().map(|t| {
-                    cell(div()).child(say(
-                        t.unwrap_or("–".into()),
-                        text::small(),
-                        6,
-                        look.ink.secondary,
-                        one,
-                    ))
-                }))
-        });
-        div()
-            .id("compared")
-            .max_h(px(view.y * 0.5))
-            .overflow_y_scroll()
-            .children(pictures)
-            .child(heads)
-            .children(rows)
-            .children(says)
-            .child(div().h(space::s8()))
-    }
-
-    /// What may be spent, between the lowest and the highest price there is.
-    fn budget_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (low_end, high_end, currency) = self.now.as_ref()?.story.prices()?;
-        let look = cx.look();
-        let one = Scale(1.);
-        // Whole steps that read well on a price tag.
-        let step = (10f32).powf(((high_end - low_end) / 20.).log10().ceil().max(0.));
-        let (from, to) = (
-            (low_end / step).ceil() * step,
-            (high_end / step).ceil() * step,
-        );
-        let most = self.budget.unwrap_or(to).clamp(from, to);
-        let money = |v: f32| {
-            zephium_search::price(&Money {
-                amount: format!("{v:.0}"),
-                currency: currency.clone(),
-            })
-        };
-        let words = if most >= to {
-            "Any price".to_owned()
-        } else {
-            format!("Up to {}", money(most))
-        };
-        let at = (most - from) / (to - from).max(f32::EPSILON);
-        let weak = cx.weak_entity();
-        Some(
-            low()
-                .child(
-                    panel(&look)
-                        .flex()
-                        .items_center()
-                        .gap(space::s12())
-                        .py(space::s8())
-                        .px(space::s16())
-                        .child(
-                            say(words, text::label(), 1, look.ink.primary, one)
-                                .figures()
-                                .flex_none()
-                                .w(px(NAMES)),
-                        )
-                        .child(Slider::new("budget", "What it may cost", at).on_change(
-                            move |part, _, cx| {
-                                let v = from + (to - from) * part;
-                                let v = (v / step).round() * step;
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.budget = (v < to).then_some(v);
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                )
-                .into_any_element(),
-        )
     }
 }

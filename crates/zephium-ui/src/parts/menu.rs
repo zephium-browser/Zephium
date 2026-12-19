@@ -11,7 +11,7 @@ use gpui::{
 
 use super::flyout::{panel, From, Line, Places};
 use super::slip::{Ground, Place, Slip};
-use super::{held, Changed, Handler, Held, KeyHint, Pointer, Touch, Typed};
+use super::{held, Avatar, Changed, Handler, Held, KeyHint, Pointer, Touch, Typed};
 use crate::material::{Lit, Reach, Relief};
 use crate::movement::{Arrival, Shown};
 use crate::sign::{Glyph, Sign};
@@ -164,6 +164,8 @@ type Lines = (Option<SharedString>, Vec<MenuItem>);
 pub struct Menu {
     id: ElementId,
     width: Pixels,
+    /// Whose menu it is.
+    head: Option<(SharedString, SharedString)>,
     groups: Vec<Lines>,
     shown: Shown,
     from: From,
@@ -187,6 +189,7 @@ impl Menu {
         Self {
             id: id.into(),
             width,
+            head: None,
             groups: Vec::new(),
             shown: Shown::WHOLE,
             from: From::default(),
@@ -194,6 +197,15 @@ impl Menu {
             picked: None,
             tells: None,
         }
+    }
+    /// A person at its top: the name and a line about it.
+    pub fn head(mut self, name: impl Into<SharedString>, about: impl Into<SharedString>) -> Self {
+        self.head = Some((name.into(), about.into()));
+        self
+    }
+    /// How high it comes out, to place it above something.
+    pub fn tall(&self) -> Pixels {
+        self.height()
     }
     pub fn group(mut self, items: Vec<MenuItem>) -> Self {
         self.groups.push((None, items));
@@ -266,6 +278,9 @@ impl Menu {
 
     fn height(&self) -> Pixels {
         let mut height = size::menu_pad() * 2.;
+        if self.head.is_some() {
+            height += size::table_row() + space::s4();
+        }
         for (i, (title, items)) in self.groups.iter().enumerate() {
             if i > 0 {
                 height += space::s8();
@@ -349,6 +364,37 @@ impl RenderOnce for Menu {
                 .child(item)
                 .into_any_element()
         };
+        let head = self.head.map(|(name, about)| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::s8() + space::s2())
+                .h(size::table_row())
+                .mb(space::s4())
+                .px(space::s8())
+                .child(Avatar::new(name.clone()).size(size::control_m()))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .one_line()
+                                .step(text::label())
+                                .text_color(look.ink.primary)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .one_line()
+                                .step(text::caption())
+                                .text_color(look.ink.tertiary)
+                                .child(about),
+                        ),
+                )
+        });
         let groups: Vec<_> = self
             .groups
             .into_iter()
@@ -380,6 +426,7 @@ impl RenderOnce for Menu {
             .size_full()
             .p(size::menu_pad())
             .children(slip)
+            .children(head)
             .children(groups);
         panel(whole, self.shown, self.from, lines, cx)
             .id(self.id)

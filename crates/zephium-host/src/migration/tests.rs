@@ -236,10 +236,7 @@ async fn locked_interrupted_then_reopened() {
         drop(history.record(scope, card, url.into()).unwrap());
     }
     history
-        .ask(crate::history::HistoryAsk::Search {
-            query: String::new(),
-            before: None,
-        })
+        .ask(crate::history::HistoryAsk::Search(String::new()))
         .unwrap()
         .await
         .unwrap()

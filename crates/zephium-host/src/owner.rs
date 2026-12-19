@@ -21,7 +21,26 @@ pub struct Owner<A, T> {
     feed: Feed<T>,
     worker: tokio::task::JoinHandle<()>,
 }
+/// What a window holds of an owner. It never keeps a closing profile's
+/// queue open: once the owner drains, an ask is refused.
+pub(crate) struct Line<A>(mpsc::WeakSender<Job<A>>);
+impl<A> Line<A> {
+    pub(crate) fn ask(&self, ask: A) -> Result<Receipt> {
+        give(&self.0.upgrade().ok_or(CLOSED)?, ask)
+    }
+}
+fn give<A>(send: &mpsc::Sender<Job<A>>, ask: A) -> Result<Receipt> {
+    let (tx, rx) = oneshot::channel();
+    send.try_send((ask, tx)).map_err(|e| match e {
+        mpsc::error::TrySendError::Full(_) => BUSY,
+        mpsc::error::TrySendError::Closed(_) => CLOSED,
+    })?;
+    Ok(rx)
+}
 impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
+    pub(crate) fn line(&self) -> Line<A> {
+        Line(self.send.downgrade())
+    }
     pub(crate) fn new(
         initial: T,
         mut apply: impl FnMut(A, &T) -> Result<T> + Send + 'static,
@@ -65,12 +84,7 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
         self.feed.borrow().clone()
     }
     pub fn ask(&self, ask: A) -> Result<Receipt> {
-        let (tx, rx) = oneshot::channel();
-        self.send.try_send((ask, tx)).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => BUSY,
-            mpsc::error::TrySendError::Closed(_) => CLOSED,
-        })?;
-        Ok(rx)
+        give(&self.send, ask)
     }
     /// A window can outlive shutdown. Its setting control must not hold the mailbox open.
     pub(crate) fn weak_ask(&self) -> impl Fn(A) -> Result<Receipt> + Send + Sync + use<A, T> {

@@ -7,9 +7,12 @@
 //! from `zephium_search::Story`, and how it looks from
 //! `zephium_ui::parts::found`.
 
+mod compare;
 mod draw;
+mod hand;
 mod ink;
 mod keys;
+mod needs;
 mod panels;
 mod place;
 pub(super) mod reads;
@@ -55,6 +58,16 @@ impl Mode {
         Mode::Pictures,
     ];
 
+    /// Those the field offers beside everything. Figures over time and papers
+    /// are not among what a search gives yet, and without them these would
+    /// only be the same pages again.
+    pub const OFFERED: [Mode; 4] = [
+        Mode::Shopping,
+        Mode::Companies,
+        Mode::People,
+        Mode::Pictures,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Mode::Everything => "Everything",
@@ -71,7 +84,7 @@ impl Mode {
     pub fn guess(words: &str) -> Option<Mode> {
         let w = words.to_lowercase();
         let has = |list: &[&str]| list.iter().any(|k| w.split_whitespace().any(|t| t == *k));
-        if has(&[
+        let guess = if has(&[
             "stock", "shares", "ticker", "earnings", "nasdaq", "nyse", "filings",
         ]) {
             Some(Mode::Finance)
@@ -79,15 +92,21 @@ impl Mode {
             Some(Mode::Research)
         } else if has(&["photos", "pictures", "images", "wallpaper", "inspiration"]) {
             Some(Mode::Pictures)
-        } else if has(&["buy", "price", "cheap", "deal", "deals", "under"]) {
+        } else if has(&[
+            "buy", "price", "prices", "cheap", "cheapest", "deal", "deals", "sale",
+        ]) || zephium_search::asked(&w, zephium_search::Mode::Shopping)
+            .1
+            .is_some()
+        {
             Some(Mode::Shopping)
         } else if has(&["company", "companies", "funding", "headcount", "hiring"]) {
             Some(Mode::Companies)
-        } else if has(&["ceo", "founder", "who"]) {
+        } else if has(&["ceo", "founder"]) || w.starts_with("who is ") {
             Some(Mode::People)
         } else {
             None
-        }
+        };
+        guess.filter(|m| Self::OFFERED.contains(m))
     }
 }
 
@@ -192,7 +211,8 @@ pub(super) struct Folded {
     details: Details,
     name: SharedString,
     count: usize,
-    face: Option<Arc<RenderImage>>,
+    /// Its picture among the kept faces.
+    face: Option<u64>,
 }
 
 impl Folded {
@@ -256,6 +276,8 @@ pub struct SearchLayer {
     looked: Instant,
     /// What a thing may cost.
     budget: Option<f32>,
+    /// What it should be: the values wanted of each thing to choose by.
+    wanted: HashMap<String, HashSet<String>>,
     slow: Option<Task<()>>,
     icons: super::icons::Icons,
     /// What was kept from this search as cards, and where those are.
@@ -295,6 +317,7 @@ impl SearchLayer {
             look: None,
             looked: Instant::now(),
             budget: None,
+            wanted: HashMap::new(),
             slow: None,
             icons: Default::default(),
             pulled: HashMap::new(),
@@ -337,6 +360,9 @@ impl SearchLayer {
         };
         self.fold_now(cx);
         self.narrow = narrow;
+        if search.mode == Mode::Shopping {
+            self.budget = zephium_search::asked(&search.query, zephium_search::Mode::Shopping).1;
+        }
         self.now = Some(Now {
             search,
             state: State::Looking,
@@ -370,6 +396,7 @@ impl SearchLayer {
     fn fold_now(&mut self, cx: &mut Context<Self>) {
         self.rest();
         self.budget = None;
+        self.wanted.clear();
         self.pulled.clear();
         self.laid = Default::default();
         let face = self.subject_picture();
@@ -381,6 +408,7 @@ impl SearchLayer {
             }
             return;
         };
+        let face = face.map(|face| self.reads.keep_face(face, cx));
         self.trail.push(Folded {
             name: now.story.about.name.clone().into(),
             count: subject.hits().len(),
@@ -399,13 +427,13 @@ impl SearchLayer {
         let over = self.trail.len().saturating_sub(PAST_KEPT);
         for old in self.trail.drain(..over) {
             if let Some(face) = old.face {
-                cx.drop_image(face, None);
+                self.reads.drop_face(face, cx);
             }
         }
         let hidden = self.trail.len().saturating_sub(PAST_SHOWN);
         for old in &mut self.trail[..hidden] {
             if let Some(face) = old.face.take() {
-                cx.drop_image(face, None);
+                self.reads.drop_face(face, cx);
             }
         }
     }
@@ -429,7 +457,7 @@ impl SearchLayer {
 
     fn open(&mut self, past: Folded, origin: Point, cx: &mut Context<Self>) {
         if let Some(face) = past.face {
-            cx.drop_image(face, None);
+            self.reads.drop_face(face, cx);
         }
         self.now = Some(Now {
             search: past.search,
@@ -531,12 +559,13 @@ impl SearchLayer {
         self.reads.clear(None, cx);
         for past in self.trail.drain(..) {
             if let Some(face) = past.face {
-                cx.drop_image(face, None);
+                self.reads.drop_face(face, cx);
             }
         }
         self.rest();
         self.now = None;
         self.budget = None;
+        self.wanted.clear();
         self.slow = None;
         self.listed = false;
         self.laid = Default::default();
@@ -622,7 +651,9 @@ mod tests {
 
     #[test]
     fn modes_follow_the_words() {
-        assert_eq!(Mode::guess("Apple stock"), Some(Mode::Finance));
+        assert_eq!(Mode::guess("macbook air m5 price"), Some(Mode::Shopping));
+        // Nothing is offered that has nothing to show.
+        assert_eq!(Mode::guess("Apple stock"), None);
         assert_eq!(
             Mode::guess("espresso machine under 300"),
             Some(Mode::Shopping)

@@ -659,6 +659,7 @@ impl Render for Workspace {
             open,
             tall: px(self.tall.value()),
             beside: px(0.),
+            over: None,
         };
         // A real window has its own corners.
         let corner = if self.live { px(0.) } else { radius::window() };

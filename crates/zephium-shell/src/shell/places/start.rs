@@ -1,0 +1,1226 @@
+//! The first minutes with Zephium: bring what you have, keep the sites you
+//! live in, try the field. Any of it can be skipped. The first of the three
+//! also stands alone, to bring things over later.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, img, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, RenderImage, SharedString, StatefulInteractiveElement as _, Styled,
+    Window,
+};
+use gpui_component::input::{InputEvent, InputState};
+use zephium_core::preferences::{Preference, PreferenceValue};
+use zephium_host::bookmarks::{BookmarkAsk, Browser};
+use zephium_host::contract::Ask;
+use zephium_host::history::HistoryAsk;
+use zephium_host::migration::{MigrationAsk, MigrationState};
+use zephium_ui::material::{Lit as _, Reach, Relief};
+use zephium_ui::movement::{between, Spring};
+use zephium_ui::parts::{
+    AppIcon, AppTile, Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens,
+    Progress, RunMark, RunState, TextField, Turning, Typed as _,
+};
+use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
+
+use super::act;
+use crate::model::{Intent, ResourceId};
+use crate::shell::side::drag_area;
+use crate::shell::Shell;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Step {
+    #[default]
+    Bring,
+    Apps,
+    Try,
+}
+
+impl Step {
+    const ALL: [Self; 3] = [Self::Bring, Self::Apps, Self::Try];
+    fn name(self) -> &'static str {
+        match self {
+            Self::Bring => "Bring what you have",
+            Self::Apps => "Keep the sites you live in",
+            Self::Try => "One field for everything",
+        }
+    }
+    fn about(self) -> &'static str {
+        match self {
+            Self::Bring => {
+                "Bookmarks and history from the browsers on this computer. They are copied, and \
+                 nothing changes there."
+            }
+            Self::Apps => "They stay at the side, one press away.",
+            Self::Try => "Write where to go, what to find, or what you want done.",
+        }
+    }
+}
+
+/// Sites many people live in, whose marks Zephium carries.
+const KNOWN: [(&str, &str); 13] = [
+    ("YouTube", "https://www.youtube.com/"),
+    ("Gmail", "https://mail.google.com/"),
+    ("Calendar", "https://calendar.google.com/"),
+    ("WhatsApp", "https://web.whatsapp.com/"),
+    ("Spotify", "https://open.spotify.com/"),
+    ("GitHub", "https://github.com/"),
+    ("Slack", "https://app.slack.com/"),
+    ("Notion", "https://notion.so/"),
+    ("Figma", "https://www.figma.com/"),
+    ("Linear", "https://linear.app/"),
+    ("ChatGPT", "https://chatgpt.com/"),
+    ("Claude", "https://claude.ai/"),
+    ("Wikipedia", "https://www.wikipedia.org/"),
+];
+/// Three lines of seven, with the last place for a site of one's own.
+const IN_A_LINE: usize = 7;
+const OFFERED: usize = IN_A_LINE * 3 - 1;
+
+/// How far one step stands from the next, and how much of a step's way one
+/// is seen from: the old one has gone before the next one is read.
+fn apart() -> Pixels {
+    size::field_open() * 0.4
+}
+const SEEN: f32 = 0.5;
+
+/// The room at the foot of every step.
+fn foot() -> Pixels {
+    size::control_l() + space::s32() * 2.5
+}
+fn column() -> Pixels {
+    size::place() * 0.92
+}
+
+/// How far one browser's things have come.
+#[derive(Clone, Debug)]
+enum Bringing {
+    Bookmarks,
+    History { bookmarks: u32 },
+    Done { bookmarks: u32, visits: u32 },
+    Failed(&'static str),
+}
+
+pub(in crate::shell) struct Start {
+    step: Step,
+    /// Where the strip of steps stands, counted in steps. Everything that
+    /// moves between them hangs on it.
+    way: Spring,
+    /// Only bringing things over, from the menu.
+    alone: bool,
+    /// Which of a browser's profiles is taken.
+    profiles: HashMap<Browser, usize>,
+    brought: Vec<(Browser, Bringing)>,
+    /// Sites to offer, with their address: pinned elsewhere, or seen often.
+    offers: Vec<(SharedString, String)>,
+    site: Option<(Entity<InputState>, gpui::Subscription)>,
+    /// The line for a site that is not among them is open.
+    adding: bool,
+    /// The browsers' own icons, or nothing where the system has none.
+    icons: HashMap<Browser, Option<Arc<RenderImage>>>,
+    pub(super) greeting: super::start_mark::Greeting,
+    pub(super) field: super::start_field::Trial,
+}
+
+impl Start {
+    pub(super) fn step(&self) -> Step {
+        self.step
+    }
+    fn new(step: Step, alone: bool) -> Self {
+        Self {
+            step,
+            way: Spring::at(step as usize as f32, motion::open()),
+            alone,
+            profiles: HashMap::new(),
+            brought: Vec::new(),
+            offers: Vec::new(),
+            site: None,
+            adding: false,
+            icons: HashMap::new(),
+            greeting: super::start_mark::Greeting::none(),
+            field: Default::default(),
+        }
+    }
+}
+
+fn many(n: usize, one: &str, more: &str) -> String {
+    let digits = n.to_string();
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("{grouped} {}", if n == 1 { one } else { more })
+}
+
+impl Shell {
+    /// A profile nobody has used begins here, also after it was left halfway.
+    pub(super) fn start_if_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = self.everyday.view.as_ref().is_some_and(|v| {
+            v.settings.value.values.get(&Preference::FirstStart)
+                == Some(&PreferenceValue::Text("pending".into()))
+        });
+        if pending && self.everyday.start.is_none() {
+            self.show_start(Step::Bring, window, cx);
+            self.greet(cx);
+        }
+    }
+
+    pub fn show_start(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_start(Start::new(step, false), cx);
+        self.focus_place(window, cx);
+    }
+
+    /// Brings things over any time later.
+    pub(super) fn show_bringing(&mut self, cx: &mut Context<Self>) {
+        self.show_panel(None, cx);
+        self.begin_start(Start::new(Step::Bring, true), cx);
+    }
+
+    fn begin_start(&mut self, start: Start, cx: &mut Context<Self>) {
+        self.everyday.start = Some(start);
+        for (_, url) in KNOWN {
+            let Some(site) = crate::media::site(url) else {
+                continue;
+            };
+            let media = &mut self.board.borrow_mut().media;
+            if media.site_icon(&site).is_none()
+                && let Some(mark) = crate::media::bundled_mark(&site)
+            {
+                media.set_site_icon(site, Arc::new(mark), cx);
+            }
+        }
+        // Not finding another browser is an answer, not a fault.
+        self.browse_then(
+            Ask::Bookmarks(BookmarkAsk::Discover),
+            |this, _, cx| this.read_app_icons(cx),
+            cx,
+        );
+        self.browse_then(Ask::Bring(MigrationAsk::Check), |_, _, _| {}, cx);
+        cx.notify();
+    }
+
+    /// Reads the icons of the browsers that were found, away from the window.
+    fn read_app_icons(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &self.everyday.view else {
+            return;
+        };
+        let Some(start) = &mut self.everyday.start else {
+            return;
+        };
+        let wanted: Vec<Browser> = view
+            .bookmarks
+            .value
+            .sources
+            .iter()
+            .map(|s| s.browser)
+            .filter(|b| !start.icons.contains_key(b))
+            .collect();
+        let read = cx.background_executor().spawn(async move {
+            let side = 96;
+            let icons: Vec<_> = wanted
+                .into_iter()
+                .map(|browser| {
+                    let png = zephium_host::bookmarks::icons::app_icon(browser);
+                    let icon = png.and_then(|png| crate::media::decode(&png, side));
+                    (browser, icon.map(Arc::new))
+                })
+                .collect();
+            icons
+        });
+        cx.spawn(async move |this, cx| {
+            let icons = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(start) = &mut this.everyday.start {
+                    start.icons.extend(icons);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Leaves the start, into the field with these words if there are any.
+    pub(super) fn end_start(
+        &mut self,
+        field: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let alone = self.everyday.start.take().is_none_or(|s| s.alone);
+        if !alone {
+            self.set(
+                Preference::FirstStart,
+                PreferenceValue::Text("done".into()),
+                cx,
+            );
+        }
+        if let Some(words) = field {
+            self.new_field(window, cx);
+            if !words.is_empty() {
+                self.write_in_field(&words, window, cx);
+            }
+        } else {
+            self.return_focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// True when Escape left it. The first start itself is skipped on purpose,
+    /// not by a key.
+    pub(in crate::shell) fn start_escape(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match &self.everyday.start {
+            Some(start) if start.alone => {
+                self.end_start(None, window, cx);
+                true
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    pub(in crate::shell) fn starting(&self) -> bool {
+        self.everyday.start.is_some()
+    }
+
+    pub fn turn_start(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        let reduce = self.reduce();
+        if let Some(start) = &mut self.everyday.start {
+            start.step = step;
+            start.way.aim(step as usize as f32, motion::open(), reduce);
+            start.field.turn(false, reduce);
+        }
+        self.focus_place(window, cx);
+        cx.notify();
+    }
+
+    // Bringing ------------------------------------------------------------------
+
+    fn brought(&mut self, browser: Browser, now: Bringing, cx: &mut Context<Self>) {
+        if let Some(start) = &mut self.everyday.start {
+            match start.brought.iter_mut().find(|(b, _)| *b == browser) {
+                Some((_, was)) => *was = now,
+                None => start.brought.push((browser, now)),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Bookmarks first, then the pages, each counted as it arrives.
+    pub fn bring_from(&mut self, browser: Browser, profile: String, cx: &mut Context<Self>) {
+        self.brought(browser, Bringing::Bookmarks, cx);
+        let next = profile.clone();
+        self.browse_then(
+            Ask::Bookmarks(BookmarkAsk::Browser { browser, profile }),
+            move |this, done, cx| {
+                let view = this
+                    .everyday
+                    .view
+                    .as_ref()
+                    .map(|v| v.bookmarks.value.clone());
+                let bookmarks = match (done, &view) {
+                    (Ok(()), Some(list)) => list.imported.map_or(0, |(n, _)| n),
+                    // A browser may have pages but no bookmarks.
+                    _ => 0,
+                };
+                if let Some(list) = view {
+                    this.offer_sites(list.pinned.iter().map(|e| (e.title.clone(), e.url.clone())));
+                }
+                this.brought(browser, Bringing::History { bookmarks }, cx);
+                this.browse_then(
+                    Ask::History(HistoryAsk::Browser {
+                        browser,
+                        profile: next,
+                    }),
+                    move |this, read, cx| {
+                        let visits = this
+                            .everyday
+                            .view
+                            .as_ref()
+                            .and_then(|v| v.history.value.imported)
+                            .unwrap_or(0);
+                        let now = match (done, read) {
+                            (Err(why), Err(_)) => Bringing::Failed(why),
+                            (_, Err(_)) => Bringing::Done {
+                                bookmarks,
+                                visits: 0,
+                            },
+                            _ => Bringing::Done { bookmarks, visits },
+                        };
+                        this.brought(browser, now, cx);
+                        this.offer_often_seen(cx);
+                    },
+                    cx,
+                );
+            },
+            cx,
+        );
+    }
+
+    fn offer_sites(&mut self, sites: impl Iterator<Item = (String, String)>) {
+        let Some(start) = &mut self.everyday.start else {
+            return;
+        };
+        for (title, url) in sites {
+            let Some(site) = crate::media::site(&url) else {
+                continue;
+            };
+            let known = |url: &str| crate::media::site(url).as_deref() == Some(site.as_str());
+            if start.offers.len() >= IN_A_LINE || start.offers.iter().any(|(_, u)| known(u)) {
+                continue;
+            }
+            let name =
+                crate::media::site_name(&url).unwrap_or_else(|| title.chars().take(24).collect());
+            start.offers.push((name.into(), url));
+        }
+    }
+
+    /// The sites among the last pages that came over, most seen first.
+    fn offer_often_seen(&mut self, cx: &mut Context<Self>) {
+        self.browse_then(
+            Ask::History(HistoryAsk::Search(String::new())),
+            |this, _, cx| {
+                let Some(view) = this.everyday.view.as_ref() else {
+                    return;
+                };
+                let mut seen: Vec<(String, usize)> = Vec::new();
+                for visit in view.history.value.visits.iter() {
+                    let Some(site) = crate::media::site(&visit.url) else {
+                        continue;
+                    };
+                    let origin = format!("https://{site}");
+                    match seen.iter_mut().find(|(o, _)| *o == origin) {
+                        Some((_, n)) => *n += 1,
+                        None => seen.push((origin, 1)),
+                    }
+                }
+                seen.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+                this.offer_sites(
+                    seen.into_iter()
+                        .filter(|(_, n)| *n > 1)
+                        .take(8)
+                        .map(|(origin, _)| (String::new(), format!("{origin}/"))),
+                );
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
+    fn bring_file(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Bring".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.pop() else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.browse_then(
+                    Ask::Bookmarks(BookmarkAsk::Html(path)),
+                    |this, done, cx| match done {
+                        Ok(()) => {
+                            let n = this
+                                .everyday
+                                .view
+                                .as_ref()
+                                .and_then(|v| v.bookmarks.value.imported)
+                                .map_or(0, |(n, _)| n);
+                            let words = many(n as usize, "bookmark", "bookmarks");
+                            this.say(Sign::Bookmark, format!("Brought {words}"), None, cx);
+                        }
+                        Err(words) => this.notice(words, cx),
+                    },
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    /// One place things come from.
+    fn source_row(
+        &self,
+        id: usize,
+        (name, icon): (&'static str, Option<Arc<RenderImage>>),
+        about: String,
+        end: Vec<AnyElement>,
+        under: Option<AnyElement>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let look = cx.look();
+        div()
+            .id(("source", id))
+            .role(gpui::Role::Group)
+            .aria_label(format!("{name}. {about}"))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(space::s8())
+            .min_h(size::table_row() + space::s24())
+            .px(space::s16())
+            .py(space::s8())
+            .bg(look.tone.raised)
+            .lit(radius::card(), look.edge(Relief::Level, Reach::Panel))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::s12())
+                    .child(match icon {
+                        Some(icon) => img(icon)
+                            .flex_none()
+                            // A system draws an app's icon with air around it.
+                            .size(size::table_row())
+                            .m(-space::s4())
+                            .into_any_element(),
+                        // No app to ask: the sign of any browser.
+                        None => div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(size::control_l())
+                            .rounded(radius::groove())
+                            .bg(look.fill.quiet)
+                            .child(
+                                Glyph::new(Sign::Page)
+                                    .size(size::icon_l())
+                                    .color(look.ink.secondary),
+                            )
+                            .into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .step(text::title())
+                                    .text_color(look.ink.primary)
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .step(text::body())
+                                    .text_color(look.ink.tertiary)
+                                    .child(about),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(space::s8())
+                            .children(end),
+                    ),
+            )
+            .children(under)
+            .into_any_element()
+    }
+
+    /// Everything from the version before, as its owner tells it.
+    fn before_row(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let view = self.everyday.view.as_ref()?;
+        let ask = |id: &'static str, name: &'static str, ask: MigrationAsk| {
+            Button::new(id, name)
+                .on_press(act(cx, move |this, _, cx| this.browse(Ask::Bring(ask), cx)))
+                .into_any_element()
+        };
+        let tick = || {
+            Glyph::new(Sign::Tick)
+                .size(size::icon_m())
+                .color(cx.look().status.good.text)
+                .into_any_element()
+        };
+        let mut under = None;
+        let (about, end) = match view.bringing.as_ref() {
+            MigrationState::Absent => return None,
+            MigrationState::Available | MigrationState::NotNow => (
+                "Spaces, pages, notes, bookmarks, history and settings".to_owned(),
+                vec![ask("bring-before", "Bring", MigrationAsk::Bring)],
+            ),
+            MigrationState::Open { message, action } => (
+                (*message).to_owned(),
+                vec![ask("bring-before", action, MigrationAsk::Bring)],
+            ),
+            MigrationState::Failed { message, action } => (
+                (*message).to_owned(),
+                vec![ask("bring-before", action, MigrationAsk::Bring)],
+            ),
+            MigrationState::Bringing {
+                can_cancel,
+                part,
+                completed,
+                total,
+            } => {
+                let total = total.filter(|t| *t > 0);
+                under = Some(match total {
+                    Some(total) => {
+                        Progress::new(*completed as f32 / total as f32).into_any_element()
+                    }
+                    None => Progress::new(0.).into_any_element(),
+                });
+                let end = if *can_cancel {
+                    vec![ask("stop-before", "Stop", MigrationAsk::Cancel)]
+                } else {
+                    Vec::new()
+                };
+                (part.label().to_owned(), end)
+            }
+            MigrationState::Done(n) => (
+                [
+                    many(n.pages, "page", "pages"),
+                    many(n.bookmarks, "bookmark", "bookmarks"),
+                    many(n.visits, "visit", "visits"),
+                ]
+                .join(" · "),
+                vec![tick()],
+            ),
+        };
+        let start = self.everyday.start.as_ref();
+        let mine = start.and_then(|s| s.greeting.mark());
+        Some(self.source_row(999, ("Zephium 1.0", mine), about, end, under, cx))
+    }
+
+    fn bring_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let look = cx.look();
+        let sources = self
+            .everyday
+            .view
+            .as_ref()
+            .map(|v| v.bookmarks.value.sources.clone())
+            .unwrap_or_default();
+        let Some(start) = &self.everyday.start else {
+            return div().into_any_element();
+        };
+        let mut rows: Vec<AnyElement> = self.before_row(cx).into_iter().collect();
+        for (n, source) in sources.iter().enumerate() {
+            let browser = source.browser;
+            let name = browser.name();
+            let icon = start.icons.get(&browser).cloned().flatten();
+            if source.needs_permission {
+                rows.push(
+                    self.source_row(
+                        n,
+                        (name, icon),
+                        "The system keeps its files closed until you allow Zephium to read them."
+                            .into(),
+                        vec![Button::new(("allow", n), "Open system settings")
+                            .size(ButtonSize::Small)
+                            .on_press(|_, cx| {
+                                cx.open_url(
+                                    "x-apple.systempreferences:com.apple.preference.security\
+                                 ?Privacy_AllFiles",
+                                )
+                            })
+                            .into_any_element()],
+                        None,
+                        cx,
+                    ),
+                );
+                continue;
+            }
+            let at = start.profiles.get(&browser).copied().unwrap_or(0);
+            let Some(profile) = source.profiles.get(at) else {
+                continue;
+            };
+            let state = start.brought.iter().find(|(b, _)| *b == browser);
+            let mut end = Vec::new();
+            let busy = matches!(
+                state,
+                Some((_, Bringing::Bookmarks | Bringing::History { .. }))
+            );
+            let about = match state.map(|(_, s)| s) {
+                None => match (profile.bookmarks, profile.history) {
+                    (true, true) => "Bookmarks and history".to_owned(),
+                    (true, false) => "Bookmarks".to_owned(),
+                    _ => "History".to_owned(),
+                },
+                Some(Bringing::Bookmarks) => "Reading its bookmarks…".into(),
+                Some(Bringing::History { bookmarks }) => format!(
+                    "{} · reading its history…",
+                    many(*bookmarks as usize, "bookmark", "bookmarks")
+                ),
+                Some(Bringing::Done { bookmarks, visits }) => format!(
+                    "{} · {}",
+                    many(*bookmarks as usize, "bookmark", "bookmarks"),
+                    many(*visits as usize, "visit", "visits")
+                ),
+                Some(Bringing::Failed(why)) => (*why).to_owned(),
+            };
+            if source.profiles.len() > 1 && !busy {
+                let items = source
+                    .profiles
+                    .iter()
+                    .enumerate()
+                    .map(|(p, profile)| {
+                        let item =
+                            MenuItem::new(("their-profile", n * 100 + p), profile.name.clone())
+                                .on_press(act(cx, move |this, _, cx| {
+                                    if let Some(start) = &mut this.everyday.start {
+                                        start.profiles.insert(browser, p);
+                                        start.brought.retain(|(b, _)| *b != browser);
+                                    }
+                                    cx.notify();
+                                }));
+                        if p == at {
+                            item.ticked()
+                        } else {
+                            item
+                        }
+                    })
+                    .collect();
+                let menu = Menu::new(("their-profiles", n), size::kept() * 1.6).group(items);
+                let chosen = profile.name.clone();
+                end.push(
+                    Opens::new(
+                        ("their-profile-open", n),
+                        move |open, press| {
+                            MenuButton::new(("their-profile-button", n), chosen)
+                                .kind(ButtonKind::Bare)
+                                .open(open)
+                                .on_press(move |window, cx| press(window, cx))
+                        },
+                        Body::Menu(menu),
+                    )
+                    .anchor(gpui::Anchor::TopRight)
+                    .into_any_element(),
+                );
+            }
+            match state.map(|(_, s)| s) {
+                Some(Bringing::Done { .. }) => end.push(
+                    Glyph::new(Sign::Tick)
+                        .size(size::icon_m())
+                        .color(look.status.good.text)
+                        .into_any_element(),
+                ),
+                Some(Bringing::Bookmarks | Bringing::History { .. }) => {
+                    end.push(RunMark::new(RunState::Working(Turning::Going)).into_any_element())
+                }
+                other => {
+                    let again = other.is_some();
+                    let profile = profile.id.clone();
+                    end.push(
+                        Button::new(("bring", n), if again { "Try again" } else { "Bring" })
+                            .on_press(act(cx, move |this, _, cx| {
+                                this.bring_from(browser, profile.clone(), cx)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+            }
+            rows.push(self.source_row(n, (name, icon), about, end, None, cx));
+        }
+        let none = rows.is_empty();
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::s8())
+            .children(rows)
+            .when(none, |el| {
+                el.child(
+                    div()
+                        .step(text::reading())
+                        .text_center()
+                        .text_color(look.ink.secondary)
+                        .child("No other browser was found on this computer."),
+                )
+            })
+            .child(
+                div().flex().justify_center().pt(space::s8()).child(
+                    Button::new("bring-file", "Choose a bookmarks file…")
+                        .kind(ButtonKind::Bare)
+                        .size(ButtonSize::Small)
+                        .sign(Sign::File)
+                        .on_press(act(cx, |this, _, cx| this.bring_file(cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
+    // Apps ----------------------------------------------------------------------
+
+    fn add_app(&mut self, title: String, url: String, cx: &mut Context<Self>) {
+        let apps = &self.store.state.places.apps;
+        let order = apps.iter().map(|a| a.order).max().unwrap_or(0) + 1;
+        let app = zephium_core::product::App {
+            id: ResourceId::generate(),
+            title,
+            url,
+            order,
+        };
+        self.enqueue(Ask::Edit(Intent::SaveApp(app)));
+        cx.notify();
+    }
+
+    fn turn_app(&mut self, name: String, url: String, cx: &mut Context<Self>) {
+        let site = crate::media::site(&url);
+        let apps = &self.store.state.places.apps;
+        match apps.iter().find(|a| crate::media::site(&a.url) == site) {
+            Some(app) => {
+                let id = app.id;
+                self.enqueue(Ask::Edit(Intent::RemoveApp(id)));
+                cx.notify();
+            }
+            None => self.add_app(name, url, cx),
+        }
+    }
+
+    /// A site that is not among those offered.
+    fn add_written_app(
+        &mut self,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let words = input.read(cx).value().trim().to_owned();
+        if words.is_empty() {
+            return;
+        }
+        let url = if words.contains("://") {
+            words
+        } else {
+            format!("https://{words}/")
+        };
+        let Some(site) = crate::media::site(&url).filter(|s| s.contains('.')) else {
+            return self.notice("Write a site like example.com.", cx);
+        };
+        let name = crate::media::site_name(&url).unwrap_or(site);
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        if let Some(start) = &mut self.everyday.start {
+            start.adding = false;
+            start.offers.push((name.clone().into(), url.clone()));
+        }
+        self.add_app(name, url, cx);
+        self.focus_place(window, cx);
+    }
+
+    fn site_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some((input, _)) = self.everyday.start.as_ref().and_then(|s| s.site.as_ref()) {
+            return input.clone();
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("example.com"));
+        let sub = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, w, cx| {
+            if matches!(e, InputEvent::PressEnter { .. }) {
+                this.add_written_app(&input.clone(), w, cx);
+            }
+        });
+        if let Some(start) = &mut self.everyday.start {
+            start.site = Some((input.clone(), sub));
+        }
+        input
+    }
+
+    fn apps_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let look = cx.look();
+        let input = self.site_input(window, cx);
+        let Some(start) = &self.everyday.start else {
+            return div().into_any_element();
+        };
+        let adding = start.adding;
+        let apps = &self.store.state.places.apps;
+        // Their own sites first, then the well known. A place in the grid is
+        // kept, whatever is chosen.
+        let mut offers: Vec<(SharedString, String)> = Vec::new();
+        let own = start.offers.iter().cloned();
+        let known = KNOWN.iter().map(|(n, u)| ((*n).into(), (*u).to_owned()));
+        let kept = apps.iter().map(|a| (a.title.clone().into(), a.url.clone()));
+        for (name, url) in own.chain(known).chain(kept) {
+            let site = crate::media::site(&url);
+            if offers.iter().all(|(_, u)| crate::media::site(u) != site) {
+                offers.push((name, url));
+            }
+        }
+        offers.truncate(OFFERED);
+        let wide = (column() - space::s4() * 2.) / IN_A_LINE as f32;
+        let place = |id: (&'static str, usize), tile: AppTile, name: SharedString, on: bool| {
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .flex_none()
+                .items_center()
+                .gap(space::s8())
+                .w(wide)
+                .child(tile.large())
+                .child(
+                    div()
+                        .max_w_full()
+                        .px(space::s4())
+                        .one_line()
+                        .step(text::body())
+                        .text_color(if on {
+                            look.ink.primary
+                        } else {
+                            look.ink.secondary
+                        })
+                        .child(name),
+                )
+        };
+        let tiles: Vec<_> = offers
+            .into_iter()
+            .enumerate()
+            .map(|(n, (name, url))| {
+                let site = crate::media::site(&url);
+                let icon = match site
+                    .as_ref()
+                    .and_then(|site| self.board.borrow().media.site_icon(site))
+                {
+                    Some(icon) => AppIcon::drawn(icon),
+                    None => AppIcon::Letter(name.clone()),
+                };
+                let on = apps.iter().any(|a| crate::media::site(&a.url) == site);
+                let title = name.to_string();
+                let tile = AppTile::new(("app", n), icon)
+                    .name(name.clone())
+                    .ticked(on)
+                    .on_press(act(cx, move |this, _, cx| {
+                        this.turn_app(title.clone(), url.clone(), cx)
+                    }));
+                place(("app-choice", n), tile, name, on)
+            })
+            .collect();
+        let another = place(
+            ("app-choice", OFFERED),
+            AppTile::new("app-another", AppIcon::Sign(Sign::Add))
+                .name("Add another site")
+                .open(adding)
+                .on_press(act(cx, |this, window, cx| {
+                    let input = this.site_input(window, cx);
+                    if let Some(start) = &mut this.everyday.start {
+                        start.adding = !start.adding;
+                        if start.adding {
+                            input.update(cx, |input, cx| input.focus(window, cx));
+                        }
+                    }
+                    cx.notify();
+                })),
+            "Another".into(),
+            adding,
+        );
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(space::s24())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_y(space::s24())
+                    .children(tiles)
+                    .child(another),
+            )
+            .when(adding, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::s8())
+                        .child(TextField::new(&input, "Site to add", size::kept() * 2.2))
+                        .child(
+                            Button::new("add-site", "Add")
+                                .on_press(act(cx, move |this, window, cx| {
+                                    this.add_written_app(&input, window, cx)
+                                })),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// One step, as far along the strip as it stands.
+    fn render_step(
+        &mut self,
+        step: Step,
+        alone: bool,
+        way: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = cx.look();
+        let off = step as usize as f32 - way;
+        let body = match step {
+            Step::Bring => self.bring_step(cx),
+            Step::Apps => self.apps_step(window, cx),
+            Step::Try => self.try_step(cx),
+        };
+        let name = if alone {
+            "Bring from another browser"
+        } else {
+            step.name()
+        };
+        let start = self.everyday.start.as_ref();
+        let come = start.map_or(1., |s| s.greeting.come());
+        let mark = (step == Step::Bring && !alone)
+            .then(|| self.mark_slot())
+            .flatten();
+        let words = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(space::s12())
+            .opacity(come)
+            .child(
+                div()
+                    .id("start-name")
+                    .role(gpui::Role::Heading)
+                    .aria_label(name)
+                    .step(text::display())
+                    .child(name),
+            )
+            .child(
+                div()
+                    .max_w(size::ask() * 1.2)
+                    .step(text::lead())
+                    .text_color(look.ink.secondary)
+                    .child(step.about()),
+            );
+        let head = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .gap(space::s24())
+            .text_center()
+            .children(mark)
+            .child(words);
+        let tall = window.viewport_size().height;
+        div()
+            .id(("start-step", step as usize))
+            .absolute()
+            .top(size::sidebar_top())
+            .bottom(foot())
+            .left(apart() * off)
+            .w_full()
+            // The eye's middle lies above the measured one.
+            .pb(tall * 0.05)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .opacity(between(1. - off.abs(), SEEN, 1.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .max_h_full()
+                    .w(column())
+                    .max_w(gpui::relative(0.9))
+                    .gap(space::s32() + space::s8())
+                    .child(head)
+                    .child(
+                        div()
+                            .id("start-body")
+                            .min_h_0()
+                            // Room for the edges and shadows of what is in it.
+                            .p(space::s4())
+                            .opacity(come)
+                            .overflow_y_scroll()
+                            .child(body),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Where one is, and the way on and back. It stays where it is while the
+    /// steps go by.
+    fn start_foot(&self, way: f32, cx: &Context<Self>) -> Option<AnyElement> {
+        let start = self.everyday.start.as_ref()?;
+        let (step, alone) = (start.step, start.alone);
+        let busy = start
+            .brought
+            .iter()
+            .any(|(_, s)| matches!(s, Bringing::Bookmarks | Bringing::History { .. }));
+        let some = start
+            .brought
+            .iter()
+            .any(|(_, s)| matches!(s, Bringing::Done { .. }));
+        let look = cx.look();
+        let marks = (!alone).then(|| {
+            div()
+                .id("start-steps")
+                .role(gpui::Role::Group)
+                .aria_label(format!("Step {} of 3", step as usize + 1))
+                .flex()
+                .gap(space::s6())
+                .children((0..Step::ALL.len()).map(|n| {
+                    let near = (1. - (n as f32 - way).abs()).clamp(0., 1.);
+                    div()
+                        .h(size::dot())
+                        .w(size::dot() + (space::s24() - size::dot()) * near)
+                        .rounded(size::dot() / 2.)
+                        .bg(look.ink.primary.opacity(0.18 + 0.82 * near))
+                }))
+        });
+        let on = match (alone, step) {
+            (true, _) => "Done",
+            (_, Step::Bring) if !some => "Continue without",
+            (_, Step::Try) => "Start",
+            _ => "Continue",
+        };
+        let mut next = Button::new("start-on", on)
+            .kind(ButtonKind::Main)
+            .size(ButtonSize::Large)
+            .on_press(act(cx, move |this, window, cx| match (alone, step) {
+                (true, _) => this.end_start(None, window, cx),
+                (_, Step::Bring) => this.turn_start(Step::Apps, window, cx),
+                (_, Step::Apps) => this.turn_start(Step::Try, window, cx),
+                (_, Step::Try) => this.leave_for_the_field(false, window, cx),
+            }));
+        if busy {
+            next = next.busy(Some(Turning::Going));
+        }
+        let back = (!alone).then(|| match step {
+            Step::Bring => Button::new("start-skip", "Skip all")
+                .on_press(act(cx, |this, window, cx| this.end_start(None, window, cx))),
+            Step::Apps => Button::new("start-back", "Back")
+                .on_press(act(cx, |this, window, cx| {
+                    this.turn_start(Step::Bring, window, cx)
+                })),
+            Step::Try => Button::new("start-back", "Back").on_press(act(cx, |this, window, cx| {
+                this.turn_start(Step::Apps, window, cx)
+            })),
+        });
+        let back = back.map(|b| b.kind(ButtonKind::Bare).size(ButtonSize::Large));
+        Some(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .w_full()
+                .h(foot())
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .w(column())
+                        .max_w(gpui::relative(0.9))
+                        .h(size::control_l())
+                        .mt(space::s16())
+                        .px(space::s4())
+                        // The words of a bare button stand on the cards' edge.
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .relative()
+                                .left(-space::s12())
+                                .children(back),
+                        )
+                        .children(marks)
+                        .child(div().flex().flex_1().justify_end().child(next)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Over the whole window until it is done or skipped.
+    pub(in crate::shell) fn render_start(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let now = cx.background_executor().now();
+        let start = self.everyday.start.as_mut()?;
+        let moving = start.way.step(now) | start.field.step(now) | start.greeting.step(now);
+        if moving {
+            window.request_animation_frame();
+        }
+        let (alone, way) = (start.alone, start.way.value());
+        let come = start.greeting.come();
+        let look = cx.look();
+        let mut steps = Vec::new();
+        for step in Step::ALL {
+            if (step as usize as f32 - way).abs() < 1. - SEEN {
+                steps.push(self.render_step(step, alone, way, window, cx));
+            }
+        }
+        let line = self.greeting_line(window, cx);
+        let foot = self
+            .start_foot(way, cx)
+            .map(|foot| div().opacity(come).child(foot));
+        let field = self.trial_field(way - 1., window, cx);
+        let focus = self
+            .places
+            .focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let chrome = self.chrome;
+        let said = self.render_said(cx);
+        Some(
+            div()
+                .id("start")
+                .key_context("Start")
+                .track_focus(&focus)
+                .absolute()
+                .inset_0()
+                .occlude()
+                .overflow_hidden()
+                .bg(look.tone.well)
+                .text_color(look.ink.primary)
+                .capture_key_down(cx.listener(|this, _, _, cx| {
+                    if this.greeted(cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    if this.greeted(cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_key_down(cx.listener(Self::trial_key))
+                .children(steps)
+                .children(line)
+                .children(foot)
+                .child(drag_area(
+                    div()
+                        .id("start-band")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(size::sidebar_top()),
+                    chrome,
+                ))
+                .children(field)
+                .children(said)
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Shell {
+    /// The start as a new person sees it open.
+    pub fn open_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_start(Step::Bring, window, cx);
+        self.greet(cx);
+    }
+    /// Chooses the first few well-known sites, as presses on them do.
+    pub fn keep_known(&mut self, sites: usize, cx: &mut Context<Self>) {
+        for (name, url) in KNOWN.iter().take(sites) {
+            self.turn_app((*name).into(), (*url).into(), cx);
+        }
+    }
+}

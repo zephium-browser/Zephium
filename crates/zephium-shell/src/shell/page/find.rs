@@ -1,0 +1,129 @@
+//! Finding words in the page in front.
+
+use std::rc::Rc;
+
+use gpui::{
+    div, point, AnyElement, AppContext as _, Bounds, Context, Entity, InteractiveElement,
+    IntoElement, ParentElement, Pixels, SharedString, Styled, Subscription, Window,
+};
+use gpui_component::input::{InputEvent, InputState};
+use zephium_ui::parts::FindBar;
+use zephium_ui::tokens::{size, space};
+
+use super::PageAsk;
+use crate::shell::Shell;
+
+pub(super) struct Find {
+    input: Entity<InputState>,
+    _typed: Subscription,
+}
+
+impl Shell {
+    pub(in crate::shell) fn find_words(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.open_page_id() else {
+            return self.notice("Open a page first, then look for words in it.", cx);
+        };
+        self.field.close(window, cx);
+        self.pages.borrow_mut().blur(id, &self.focus, window, cx);
+        self.follow_page(cx);
+        if self.front.find.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this page"));
+            let typed = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| match e {
+                InputEvent::Change => this.find_next(true, cx),
+                InputEvent::PressEnter { secondary, .. } => this.find_next(!secondary, cx),
+                _ => {}
+            });
+            self.front.find = Some(Find {
+                input,
+                _typed: typed,
+            });
+        }
+        if let Some(find) = &self.front.find {
+            find.input.update(cx, |input, cx| {
+                input.select_all(window, cx);
+                input.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// The next one, or the one before.
+    pub(in crate::shell) fn find_next(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(find) = &self.front.find else { return };
+        let query = find.input.read(cx).value().to_string();
+        let ask = if query.is_empty() {
+            PageAsk::EndFind
+        } else {
+            PageAsk::Find { query, forward }
+        };
+        self.ask_page(ask, cx);
+    }
+
+    /// Puts the line away. True when it was there.
+    pub(in crate::shell) fn end_find(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.front.find.take().is_none() {
+            return false;
+        }
+        self.ask_page(PageAsk::EndFind, cx);
+        self.return_focus(window, cx);
+        true
+    }
+
+    pub(in crate::shell) fn render_find(
+        &mut self,
+        room: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, Bounds<Pixels>)> {
+        self.open_page_id()?;
+        let find = self.front.find.as_ref()?;
+        let typed = !find.input.read(cx).value().is_empty();
+        let wide = size::find().min(room.size.width - space::s12() * 2.);
+        let at = Bounds::new(
+            point(room.right() - wide - space::s12(), room.top() + space::s8()),
+            gpui::size(wide, FindBar::height()),
+        );
+        let mut bar = FindBar::new(
+            &find.input,
+            "Find in this page",
+            Rc::new(self.on_shell(cx, |this, _, cx| this.find_next(false, cx))),
+            Rc::new(self.on_shell(cx, |this, _, cx| this.find_next(true, cx))),
+            Rc::new(self.on_shell(cx, |this, window, cx| {
+                this.end_find(window, cx);
+            })),
+        );
+        if let Some((many, active)) = self.front.tools.matches.filter(|_| typed) {
+            let words: SharedString = match (many, active) {
+                (0, _) => "Not found".into(),
+                (many, Some(n)) => format!("{n} of {many}").into(),
+                (1, None) => "1 found".into(),
+                (many, None) => format!("{many} found").into(),
+            };
+            bar = bar.count(words, many == 0);
+        }
+        let el = div()
+            .absolute()
+            .left(at.left())
+            .top(at.top())
+            .w(at.size.width)
+            .occlude()
+            .child(bar)
+            .into_any_element();
+        Some((el, at))
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Shell {
+    pub fn find_in_page(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_words(window, cx);
+        if let Some(find) = &self.front.find {
+            let input = find.input.clone();
+            input.update(cx, |i, cx| i.set_value(words.to_owned(), window, cx));
+            self.find_next(true, cx);
+        }
+    }
+}

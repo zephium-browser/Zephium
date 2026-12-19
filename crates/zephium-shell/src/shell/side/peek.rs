@@ -8,10 +8,10 @@ use gpui::{
 };
 use zephium_canvas::model::Rect;
 use zephium_ui::material::Outline;
-use zephium_ui::parts::card::{close, frame, pane, pane_corner, pane_edge, piece, Hold};
+use zephium_ui::parts::card::{close_at, frame, pane, pane_corner, pane_edge, piece_at, Hold};
 use zephium_ui::parts::Typed as _;
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look};
+use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look, Near};
 
 use crate::model::{self as m, CanvasBounds as _, WorkspaceId};
 use crate::shell::field::card_sign;
@@ -72,14 +72,8 @@ impl Shell {
     }
 }
 
-/// How a workspace is shown at a glance.
-#[derive(Clone, Copy, PartialEq)]
-pub(in crate::shell) enum Glance {
-    /// Everything where it lies.
-    Map,
-    /// Its largest picture, with the next two beside it.
-    Cover,
-}
+/// The height of a board's picture, as a part of its width.
+const PICTURE: f32 = 0.58;
 
 impl Peek {
     fn count(&self) -> SharedString {
@@ -91,62 +85,64 @@ impl Peek {
         }
     }
 
-    /// The workspace as a piece `width` wide: its picture, its name and how
-    /// much is in it.
+    /// The height of [`Self::tile`] this wide, on a canvas at its own size.
+    pub(in crate::shell) fn height(width: Pixels) -> Pixels {
+        ((width - frame() * 2.) * PICTURE).round() + size::control_m() + frame() * 2.
+    }
+
+    /// The workspace as a piece `width` wide: everything in it where it lies,
+    /// its name, and at the end how much is in it or what `about` says.
     pub(in crate::shell) fn tile(
         &self,
-        glance: Glance,
         width: Pixels,
+        about: Option<SharedString>,
         hold: Hold,
+        near: Near,
         look: &Look,
     ) -> Div {
-        const PICTURE: f32 = 0.6;
         let inside = width - frame() * 2.;
         let cards = self.cards.clone();
         let painted = *look;
+        let corner = near.of(pane_corner());
         let picture = canvas(
             |_, _, _| {},
-            move |at, _, window, cx| {
-                let many = cards.iter().filter(|card| card.picture.is_some()).count();
-                match glance {
-                    Glance::Cover if many > 0 => paint_cover(at, &cards, &painted, window),
-                    _ => paint_map(at, &cards, &painted, window, cx),
-                }
-            },
+            move |at, _, window, cx| paint_map(at, &cards, near, &painted, window, cx),
         )
-        .w(inside)
-        .h((inside * PICTURE).round());
-        let picture = pane(picture, pane_corner(), look)
-            .rounded(pane_corner())
+        .w(near.of(inside))
+        .h(near.of((inside * PICTURE).round()));
+        let picture = pane(picture, corner, look)
+            .rounded(corner)
             .bg(look.tone.well);
         let words = div()
             .flex()
             .items_center()
-            .gap(space::s8())
-            .h(size::control_m())
-            .px(space::s8())
+            .gap(near.of(space::s8()))
+            .h(near.of(size::control_m()))
+            .px(near.of(space::s8()))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .one_line()
-                    .step(text::label())
+                    .step(near.step(text::label()))
                     .text_color(look.ink.primary)
                     .child(self.name.clone()),
             )
             .child(
                 div()
                     .flex_none()
-                    .step(text::small())
+                    .max_w(near.of(width * 0.6))
+                    .one_line()
+                    .step(near.step(text::small()))
                     .text_color(look.ink.tertiary)
-                    .child(self.count()),
+                    .child(about.unwrap_or_else(|| self.count())),
             );
-        let tile = piece(hold, look)
-            .w(width)
-            .p(frame())
+        let tile = piece_at(hold, near, look)
+            .w(near.of(width))
+            .p(near.of(frame()))
             .child(picture)
             .child(words);
-        close(tile, hold, look)
+        close_at(tile, hold, near, look)
     }
 }
 
@@ -156,7 +152,7 @@ pub(super) fn quick_look(peek: &Peek, cx: &App) -> AnyElement {
     div()
         .pl(space::s12())
         .pb(space::s16())
-        .child(peek.tile(Glance::Map, size::peek(), Hold::default(), &look))
+        .child(peek.tile(size::peek(), None, Hold::default(), Near::HERE, &look))
         .into_any_element()
 }
 
@@ -179,6 +175,7 @@ fn paint_card(
 fn paint_map(
     within: Bounds<Pixels>,
     cards: &[PeekCard],
+    near: Near,
     look: &Look,
     window: &mut Window,
     cx: &mut App,
@@ -190,33 +187,31 @@ fn paint_map(
     let Some(all) = cards.iter().map(|card| card.rect).reduce(m::union) else {
         return;
     };
-    let pad = space::s12();
+    let pad = near.of(space::s12());
     let room = (within.size.width - pad * 2., within.size.height - pad * 2.);
-    let near = (f32::from(room.0) / all.size.x)
+    let small = (f32::from(room.0) / all.size.x)
         .min(f32::from(room.1) / all.size.y)
-        .min(LARGEST);
-    let from = point(
-        within.center().x - px(all.size.x * near / 2.),
-        within.center().y - px(all.size.y * near / 2.),
-    );
+        .min(LARGEST * near.0);
+    let from = within.center() - point(px(all.size.x * small / 2.), px(all.size.y * small / 2.));
     for card in cards {
         let off = point(
-            px((card.rect.origin.x - all.origin.x) * near),
-            px((card.rect.origin.y - all.origin.y) * near),
+            px((card.rect.origin.x - all.origin.x) * small),
+            px((card.rect.origin.y - all.origin.y) * small),
         );
         let at = Bounds::new(
             from + off,
-            area(px(card.rect.size.x * near), px(card.rect.size.y * near)),
+            area(px(card.rect.size.x * small), px(card.rect.size.y * small)),
         );
-        let corner = (radius::card() * near).max(space::s2());
+        let corner = (radius::card() * small).max(near.of(space::s2()));
         paint_card(at, corner, card, look, window);
         if card.picture.is_some() {
             continue;
         }
         // No picture yet: its mark, and its name where there is room.
-        let side = (at.size.height * 0.34).clamp(space::s8(), size::icon_l());
-        let named = f32::from(at.size.width) > NAMED.0 && f32::from(at.size.height) > NAMED.1;
-        let step = text::caption();
+        let side = (at.size.height * 0.34).clamp(near.of(space::s8()), near.of(size::icon_l()));
+        let named = f32::from(at.size.width) > NAMED.0 * near.0
+            && f32::from(at.size.height) > NAMED.1 * near.0;
+        let step = near.step(text::caption());
         let mut mark = at.center() - point(side / 2., side / 2.);
         if named {
             mark.y -= step.line / 2.;
@@ -224,7 +219,7 @@ fn paint_map(
         let mark = Bounds::new(mark, area(side, side));
         match &card.icon {
             Some(icon) => {
-                let corners = Corners::all(radius::mark());
+                let corners = Corners::all(near.of(radius::mark()));
                 let _ = window.paint_image(mark, mark, corners, icon.clone(), 0, false);
             }
             None => card.sign.paint(
@@ -237,12 +232,15 @@ fn paint_map(
             ),
         }
         if named {
-            let room = f32::from(at.size.width - space::s8() * 2.);
+            let room = f32::from(at.size.width - near.of(space::s8()) * 2.);
             paint::line(
                 window,
                 cx,
                 &card.title,
-                point(at.left() + space::s8(), mark.bottom() + space::s2()),
+                point(
+                    at.left() + near.of(space::s8()),
+                    mark.bottom() + near.of(space::s2()),
+                ),
                 paint::Text {
                     size: f32::from(step.size),
                     weight: FontWeight::MEDIUM,
@@ -251,37 +249,5 @@ fn paint_map(
                 },
             );
         }
-    }
-}
-
-fn paint_cover(within: Bounds<Pixels>, cards: &[PeekCard], look: &Look, window: &mut Window) {
-    /// How much of the width the smaller pictures take.
-    const BESIDE: f32 = 0.36;
-    let size_of = |card: &PeekCard| card.rect.size.x * card.rect.size.y;
-    let mut shown: Vec<_> = cards.iter().filter(|card| card.picture.is_some()).collect();
-    shown.sort_by(|a, b| size_of(b).total_cmp(&size_of(a)));
-    let Some((lead, rest)) = shown.split_first() else {
-        return;
-    };
-    let rest = &rest[..rest.len().min(2)];
-    let (pad, gap) = (space::s8(), space::s6());
-    let room = within.inset(pad);
-    let beside = if rest.is_empty() {
-        px(0.)
-    } else {
-        (room.size.width * BESIDE).floor() + gap
-    };
-    let corner = radius::badge();
-    let large = area(room.size.width - beside, room.size.height);
-    paint_card(Bounds::new(room.origin, large), corner, lead, look, window);
-    let many = rest.len() as f32;
-    let high = (room.size.height - gap * (many - 1.).max(0.)) / many.max(1.);
-    for (i, card) in rest.iter().enumerate() {
-        let at = point(
-            room.left() + large.width + gap,
-            room.top() + (high + gap) * i as f32,
-        );
-        let at = Bounds::new(at, area(beside - gap, high));
-        paint_card(at, corner, card, look, window);
     }
 }

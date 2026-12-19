@@ -14,6 +14,10 @@ use zephium_map::{
 
 /// The most parts of a site worth naming.
 pub const MAX_PARTS: usize = 6;
+/// Parts kept from a page, as what is worth naming depends on the search.
+const KEPT_PARTS: usize = 14;
+/// The most things with a price kept from one page.
+const MAX_NAMED: usize = 24;
 /// Facts kept from a page's own summary table.
 const MAX_FACTS: usize = 24;
 
@@ -26,6 +30,18 @@ pub(crate) const LIMITS: DocLimits = DocLimits {
 pub struct Part {
     pub name: String,
     pub url: Url,
+}
+
+/// Something a page names with its price.
+#[derive(Clone)]
+pub struct Named {
+    pub name: String,
+    pub price: Money,
+    /// What the page says it is best at.
+    pub note: Option<String>,
+    /// Its own page, where the name leads to one.
+    pub url: Option<Url>,
+    pub picture: Option<Picture>,
 }
 
 #[derive(Clone, Default)]
@@ -48,6 +64,9 @@ pub struct Detail {
     /// What a summary table beside the text says, in its order.
     pub facts: Vec<(String, String)>,
     pub parts: Vec<Part>,
+    /// Where it says whom it wants to hire.
+    pub openings: Option<Url>,
+    pub named: Vec<Named>,
 }
 
 fn money(amount: &Decimal, currency: &glance::Currency) -> Money {
@@ -77,6 +96,8 @@ pub fn detail(doc: &Doc) -> Detail {
         lead: glance.title.as_deref().and_then(|t| lead(doc, t)),
         facts: table(doc),
         parts: parts(doc),
+        named: named(doc),
+        openings: openings(doc),
         ..Default::default()
     };
     for fact in &glance.facts {
@@ -93,6 +114,83 @@ pub fn detail(doc: &Doc) -> Detail {
             | glance::Fact::Author(_)
             | glance::Fact::Version(_) => {}
         }
+    }
+    // A page that only asks whether someone is there says nothing of itself.
+    if out.text.as_deref().is_some_and(asks_for_a_person) {
+        out.text = None;
+        out.picture = None;
+        out.parts.clear();
+    }
+    out
+}
+
+fn asks_for_a_person(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "you’re human",
+        "you're human",
+        "you are human",
+        "not a robot",
+        "unusual traffic",
+    ]
+    .iter()
+    .any(|w| text.contains(w))
+}
+
+fn openings(doc: &Doc) -> Option<Url> {
+    const SAID: [&str; 8] = [
+        "careers",
+        "jobs",
+        "open roles",
+        "open positions",
+        "join us",
+        "we’re hiring",
+        "we're hiring",
+        "work with us",
+    ];
+    doc.nodes().iter().find_map(|n| {
+        let said = n.accessible_name().trim().to_lowercase();
+        let fits = n.role == Role::Link && SAID.contains(&said.as_str());
+        n.destination.clone().filter(|_| fits)
+    })
+}
+
+/// The things a page lists with their prices: what a guide recommends, or what
+/// a shop has.
+fn named(doc: &Doc) -> Vec<Named> {
+    let nodes = doc.nodes();
+    let mut out: Vec<Named> = Vec::new();
+    for (at, node) in nodes.iter().enumerate() {
+        let lists = matches!(node.role, Role::Heading { .. } | Role::ListItem);
+        if !lists || node.hidden || node.text.len() > 600 || out.len() >= MAX_NAMED {
+            continue;
+        }
+        let Some((note, name, price)) = crate::story::named(&node.text, doc.page()) else {
+            continue;
+        };
+        if out.iter().any(|n| n.name == name) {
+            continue;
+        }
+        let inside = || {
+            nodes[at + 1..]
+                .iter()
+                .take_while(|n| n.parent.is_some_and(|p| p as usize >= at))
+                .take(40)
+        };
+        out.push(Named {
+            url: inside().find_map(|n| n.destination.clone()),
+            picture: inside()
+                .find_map(|n| n.image_source.clone())
+                .map(|url| Picture {
+                    url,
+                    width: None,
+                    height: None,
+                    shape: None,
+                }),
+            name,
+            price,
+            note,
+        });
     }
     out
 }
@@ -311,6 +409,6 @@ fn parts(doc: &Doc) -> Vec<Part> {
     found.sort_by_key(|(rank, i, _)| (*rank, *i));
     let mut last = None;
     found.retain(|(rank, ..)| *rank == 11 || last.replace(*rank) != Some(*rank));
-    found.truncate(MAX_PARTS);
+    found.truncate(KEPT_PARTS);
     found.into_iter().map(|(_, _, part)| part).collect()
 }

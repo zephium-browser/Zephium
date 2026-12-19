@@ -99,6 +99,11 @@ impl Shell {
             if !ok {
                 let now = match result {
                     Outcome::Refused(Refusal::NotSetUp) => Now::NotSetUp,
+                    Outcome::Refused(Refusal::Off) => Now::Failed {
+                        what: "The agent is turned off. Turn it on in Settings, under Agent."
+                            .into(),
+                        remedies: Vec::new(),
+                    },
                     Outcome::Refused(Refusal::Run(e)) => failure(*e),
                     Outcome::Refused(Refusal::Busy) => failure(runs::Error::Capacity),
                     _ => failure(runs::Error::Stale),
@@ -528,7 +533,9 @@ impl Shell {
             {
                 board.runs.insert(id, (RunState::Working, "Reading".into()));
             }
-            if let Some(id) = row.needs_page {
+            // The page it asks about waits too, read or not.
+            let asks = row.permission.as_ref().and(row.show);
+            if let Some(id) = row.needs_page.or(asks) {
                 board
                     .runs
                     .insert(id, (RunState::NeedsYou, "Waiting for you".into()));

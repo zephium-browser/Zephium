@@ -13,10 +13,8 @@ use zephium_core::{
     ports::{engine::*, store::Store},
     zoom,
 };
-use zephium_engine::{
-    page_reader::{PagePassage, PageRole},
-    WebviewEngine,
-};
+pub use zephium_engine::page_reader::{PagePassage, PageRole};
+use zephium_engine::WebviewEngine;
 use zephium_store::SqliteStore;
 
 pub enum PageAsk {

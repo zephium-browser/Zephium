@@ -1,5 +1,6 @@
 //! What words in the field lead to.
 
+use zephium_host::memory;
 use zephium_ui::parts::Lead;
 use zephium_ui::sign::Sign;
 
@@ -8,12 +9,21 @@ use crate::model::Title as _;
 use crate::shell::{side, Shell};
 
 /// The most things of the person's own the field offers at once.
-const FOUND: usize = 5;
+const FOUND: usize = 6;
+
+/// Something of the person's that the words name.
+struct Match {
+    score: f32,
+    /// Return may go there before anything else is tried.
+    goes: bool,
+    row: Row,
+}
 
 impl Shell {
-    /// What words lead to: what they do themselves, then what is found here,
-    /// then keeping them as a note.
+    /// What words lead to: a page whose address they begin, what they do
+    /// themselves, then what is found of the person's own.
     pub(super) fn offer(&mut self, words: &str, here: bool) -> Vec<Row> {
+        let mut found = self.find(words, here);
         let go = zephium_core::navigation::classify(words).map(|url| {
             let url = url.to_string();
             if zephium_core::navigation::is_query(words) {
@@ -25,52 +35,78 @@ impl Shell {
                     lead: Lead::Sign(Sign::Search),
                     name: "Search the web".into(),
                     detail: words.to_owned().into(),
+                    tag: None,
                 }
             } else {
                 Row {
                     lead: Lead::Sign(Sign::Page),
-                    name: crate::media::site(&url)
-                        .map(|site| format!("{site}{}", path_of(&url)))
-                        .unwrap_or_else(|| url.clone())
-                        .into(),
+                    name: memory::address(&url).unwrap_or_else(|| url.clone()).into(),
                     detail: "Open the site".into(),
+                    tag: None,
                     pick: Pick::Go(url),
                 }
             }
         });
-        if !here {
-            return go.into_iter().collect();
+        // An address written in full is that address. It is offered once,
+        // and where it is open it is gone to.
+        let whole = match &go {
+            Some(Row {
+                pick: Pick::Go(url),
+                ..
+            }) => {
+                let address = memory::address(url);
+                let same = |m: &Match| address.is_some() && m.row.address() == address;
+                let at = found.iter().position(same);
+                at.map(|at| found.remove(at))
+            }
+            _ => None,
+        };
+        let begins = found.iter().position(|m| m.goes).filter(|_| {
+            self.field.agent != Some(true)
+                && matches!(&go, Some(row) if matches!(row.pick, Pick::Search { .. }))
+        });
+        let begins = begins.map(|at| found.remove(at).row);
+        let go = whole.map(|m| m.row).or(go);
+        let mut rows: Vec<Row> = begins.into_iter().collect();
+        if here {
+            let ask = Row {
+                pick: Pick::Agent(words.to_owned()),
+                lead: Lead::Sign(Sign::Agent),
+                name: "Ask the agent".into(),
+                detail: words.to_owned().into(),
+                tag: None,
+            };
+            // The switch decides over the guess, and only one of the two is a
+            // row.
+            let asks = self.field.agent.unwrap_or_else(|| {
+                matches!(
+                    go,
+                    Some(Row {
+                        pick: Pick::Search { .. },
+                        ..
+                    })
+                ) && self.is_question(words)
+            });
+            let (first, other) = match go {
+                Some(go) if asks => (ask, Some(go.pick)),
+                Some(go) => (go, Some(ask.pick)),
+                None => (ask, None),
+            };
+            self.field.other = other;
+            rows.push(first);
+        } else {
+            rows.extend(go);
         }
-        let ask = Row {
-            pick: Pick::Agent(words.to_owned()),
-            lead: Lead::Sign(Sign::Agent),
-            name: "Ask the agent".into(),
-            detail: words.to_owned().into(),
-        };
-        // The switch decides over the guess, and only one of the two is a row.
-        let asks = self.field.agent.unwrap_or_else(|| {
-            matches!(
-                go,
-                Some(Row {
-                    pick: Pick::Search { .. },
-                    ..
-                })
-            ) && self.is_question(words)
-        });
-        let (first, other) = match go {
-            Some(go) if asks => (ask, Some(go.pick)),
-            Some(go) => (go, Some(ask.pick)),
-            None => (ask, None),
-        };
-        self.field.other = other;
-        let mut rows = vec![first];
-        rows.extend(self.find(&words.to_lowercase()).into_iter().take(FOUND));
-        rows.push(Row {
-            pick: Pick::Note(words.to_owned()),
-            lead: Lead::Sign(Sign::Note),
-            name: "Write a note".into(),
-            detail: words.to_owned().into(),
-        });
+        rows.extend(found.into_iter().take(FOUND).map(|m| m.row));
+        if here {
+            rows.push(Row {
+                pick: Pick::Note(words.to_owned()),
+                lead: Lead::Sign(Sign::Note),
+                name: "Write a note".into(),
+                detail: words.to_owned().into(),
+                tag: None,
+            });
+        }
         rows
     }
 
@@ -103,61 +139,110 @@ impl Shell {
                 lead: Lead::Sign(Sign::Record),
                 name: "Record a workflow".into(),
                 detail: "Show it once, run it later".into(),
+                tag: None,
             });
         }
         rows
     }
 
-    /// The person's own things that `words` names: workflows, cards here,
-    /// other workspaces, apps.
-    fn find(&self, words: &str) -> Vec<Row> {
-        let long = words.len() >= 3;
-        let workflows = self.flow.workflows.iter();
-        let mut rows: Vec<Row> = workflows
-            .filter(|w| long && w.name.to_lowercase().contains(words))
-            .map(workflow_row)
-            .collect();
+    /// The person's own things that the words name, best first: their pages
+    /// however they know them, other cards here, workspaces and workflows.
+    fn find(&self, words: &str, here: bool) -> Vec<Match> {
+        let plain = words.to_lowercase();
+        let mut found = self.find_pages(words);
+        if here && plain.len() >= 3 {
+            let named = |name: &str| memory::fits(&plain, &name.to_lowercase(), "");
+            found.extend(self.flow.workflows.iter().filter_map(|w| {
+                Some(Match {
+                    score: named(&w.name)? + 18.,
+                    goes: false,
+                    row: workflow_row(w),
+                })
+            }));
+        }
         let board = self.board.borrow();
         for card in self.cards() {
-            let Some(face) = board.faces.get(&card.id) else {
+            let Some(face) = board.faces.get(&card.id).filter(|f| f.url.is_none()) else {
                 continue;
             };
-            let address = face.url.as_deref().unwrap_or("").to_lowercase();
-            if !face.title.to_lowercase().contains(words) && !address.contains(words) {
+            let Some(fit) = memory::fits(&plain, &face.title.to_lowercase(), "") else {
                 continue;
-            }
-            rows.push(Row {
-                pick: Pick::Card(card.id),
-                lead: board
-                    .icon(card.id, face.site.as_deref())
-                    .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture),
-                name: face.title.clone(),
-                detail: "On this canvas".into(),
+            };
+            found.push(Match {
+                score: fit + 22.,
+                goes: false,
+                row: Row {
+                    pick: Pick::Card(card.id),
+                    lead: Lead::Sign(card_sign(&card.kind)),
+                    name: face.title.clone(),
+                    detail: "".into(),
+                    tag: Some("On this canvas".into()),
+                },
             });
         }
+        let active = &self.store.state.places.active;
+        let others = active.iter().filter(|w| Some(w.id) != self.workspace());
+        found.extend(others.filter_map(|w| {
+            Some(Match {
+                score: memory::fits(&plain, &w.title().to_lowercase(), "")? + 20.,
+                goes: false,
+                row: workspace_row(w),
+            })
+        }));
+        found.sort_by(|a, b| b.score.total_cmp(&a.score));
+        found
+    }
+
+    /// Open pages, apps, bookmarks and where the person has been.
+    fn find_pages(&self, words: &str) -> Vec<Match> {
+        let Some(memory) = self.everyday.view.as_ref().map(|v| v.memory.value.clone()) else {
+            return Vec::new();
+        };
+        let (here, open) = (self.workspace(), self.front_card());
+        let hits = memory.find(words, FOUND + 2);
         let places = &self.store.state.places;
-        rows.extend(
-            places
-                .active
-                .iter()
-                .filter(|w| Some(w.id) != self.workspace())
-                .filter(|w| w.title().to_lowercase().contains(words))
-                .map(workspace_row),
-        );
-        for app in &places.apps {
-            if app.title.to_lowercase().starts_with(words) {
-                let site = crate::media::site(&app.url);
-                rows.push(Row {
-                    pick: Pick::App(app.id),
-                    lead: board
-                        .site_icon(site.as_deref().unwrap_or(""))
-                        .map_or_else(|| Lead::Letter(app.title.clone().into()), Lead::Picture),
-                    name: app.title.clone().into(),
-                    detail: "App".into(),
-                });
+        let mut found = Vec::new();
+        for hit in hits {
+            let page = hit.page;
+            // The page it is typed over is no news.
+            if open.is_some_and(|id| page.open.iter().any(|(_, card)| *card == id)) {
+                continue;
             }
+            let on = page.open.iter().find(|(w, _)| Some(*w) == here);
+            let away = page.open.iter().find_map(|(w, card)| {
+                let there = places.active.iter().find(|row| row.id == *w)?;
+                Some((there, *card))
+            });
+            let (pick, tag) = if let Some((_, card)) = on {
+                (Pick::Card(*card), Some("Open".into()))
+            } else if let Some((there, card)) = away {
+                let tag = format!("Open in {}", there.title()).into();
+                (Pick::Away(there.id, card), Some(tag))
+            } else if let Some(app) = page.app {
+                (Pick::App(app), Some("App".into()))
+            } else {
+                let tag = if page.kept { "Bookmark" } else { "History" };
+                (Pick::Go(page.url.clone()), Some(tag.into()))
+            };
+            let named = page.title != page.address;
+            found.push(Match {
+                score: hit.score,
+                goes: hit.goes,
+                row: Row {
+                    pick,
+                    lead: self.site_lead(&page.url, &page.title),
+                    name: page.title.clone().into(),
+                    detail: if named {
+                        page.address.clone()
+                    } else {
+                        String::new()
+                    }
+                    .into(),
+                    tag,
+                },
+            });
         }
-        rows
+        found
     }
 
     /// With nothing typed: what a finished run made, and the workspaces the
@@ -170,6 +255,7 @@ impl Shell {
                 lead: Lead::Sign(Sign::Answer),
                 name,
                 detail: "The agent finished this".into(),
+                tag: None,
             })
             .into_iter()
             .collect();
@@ -185,11 +271,14 @@ impl Shell {
     }
 }
 
-fn path_of(url: &str) -> String {
-    url::Url::parse(url)
-        .ok()
-        .map(|u| u.path().trim_end_matches('/').to_owned())
-        .unwrap_or_default()
+impl Row {
+    /// The page it opens, as its address is read.
+    fn address(&self) -> Option<String> {
+        match &self.pick {
+            Pick::Go(url) => memory::address(url),
+            _ => Some(self.detail.to_string()).filter(|a| !a.is_empty()),
+        }
+    }
 }
 
 fn workflow_row(workflow: &crate::shell::flow::WorkflowItem) -> Row {
@@ -198,6 +287,7 @@ fn workflow_row(workflow: &crate::shell::flow::WorkflowItem) -> Row {
         lead: Lead::Sign(Sign::Play),
         name: workflow.name.clone(),
         detail: workflow.command.clone(),
+        tag: Some("Workflow".into()),
     }
 }
 
@@ -211,6 +301,7 @@ fn workspace_row(workspace: &zephium_host::contract::WorkspaceRow) -> Row {
         } else {
             workspace.title().to_owned().into()
         },
-        detail: "Workspace".into(),
+        detail: "".into(),
+        tag: Some("Workspace".into()),
     }
 }

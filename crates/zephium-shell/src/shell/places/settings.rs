@@ -1,0 +1,1300 @@
+//! Settings as a place. Each one is a sentence about what happens as it
+//! stands, and changing it changes that at once. A setting that would do
+//! nothing here is not shown.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window,
+};
+use gpui_component::input::{InputEvent, InputState};
+use zephium_core::preferences::{Preference as P, PreferenceValue as V};
+use zephium_core::search::SearchEngine;
+use zephium_host::contract::Ask;
+use zephium_host::settings::SettingChange;
+use zephium_host::updates::Status as Update;
+use zephium_ui::parts::place::{Empty, GroupHead, PlaceHead};
+use zephium_ui::parts::{
+    Badge, Body, Button, ButtonKind, ButtonSize, Chip, KeyPlate, ListRow, Menu, MenuButton,
+    MenuItem, Opens, Scene, SceneCard, SearchField, SettingRow, Switch, TextField, Tone, Turning,
+    Typed as _,
+};
+use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+
+use super::keys::{pressed, shown, KNOWN};
+use super::{act, Panel};
+use crate::shell::Shell;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Group {
+    #[default]
+    General,
+    Look,
+    Search,
+    Privacy,
+    Agent,
+    Extensions,
+    Keys,
+    About,
+}
+
+impl Group {
+    const ALL: [Self; 8] = [
+        Self::General,
+        Self::Look,
+        Self::Search,
+        Self::Privacy,
+        Self::Agent,
+        Self::Extensions,
+        Self::Keys,
+        Self::About,
+    ];
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Look => "Look",
+            Self::Search => "Search",
+            Self::Privacy => "Privacy",
+            Self::Agent => "Agent",
+            Self::Extensions => "Extensions",
+            Self::Keys => "Shortcuts",
+            Self::About => "About",
+        }
+    }
+    fn sign(self) -> Sign {
+        match self {
+            Self::General => Sign::Tune,
+            Self::Look => Sign::Moon,
+            Self::Search => Sign::Search,
+            Self::Privacy => Sign::Shield,
+            Self::Agent => Sign::Agent,
+            Self::Extensions => Sign::Canvas,
+            Self::Keys => Sign::Keyboard,
+            Self::About => Sign::Info,
+        }
+    }
+}
+
+/// Keys just pressed that another command has.
+struct Clash {
+    command: &'static str,
+    keys: String,
+    with: SharedString,
+}
+
+#[derive(Default)]
+pub(in crate::shell) struct Place {
+    group: Group,
+    find: Option<Entity<InputState>>,
+    /// The command that gets the next keys pressed.
+    listens: Option<(&'static str, gpui::Subscription)>,
+    clash: Option<Clash>,
+    /// Why the last keys pressed can't be used.
+    refused: Option<(&'static str, &'static str)>,
+    /// Addresses being typed, kept until Return.
+    typed: std::collections::BTreeMap<&'static str, (Entity<InputState>, gpui::Subscription)>,
+    system: System,
+    pub(super) owned: super::settings_owned::Owned,
+}
+
+/// What the system says, asked for when the place opens.
+#[derive(Default)]
+struct System {
+    default: Option<zephium_host::default_browser::DefaultBrowserStatus>,
+    login: zephium_host::login_item::LoginItemStatus,
+    asking: bool,
+}
+
+impl Place {
+    pub(super) fn turn(&mut self) {
+        self.find = None;
+        self.listens = None;
+        self.clash = None;
+        self.refused = None;
+        self.typed.clear();
+    }
+}
+
+/// A setting, and the words it is found by.
+struct Item {
+    group: Group,
+    words: String,
+    el: AnyElement,
+}
+
+const ZOOMS: [u16; 9] = [75, 80, 90, 100, 110, 125, 150, 175, 200];
+
+impl Shell {
+    fn value(&self, what: P) -> Option<V> {
+        let view = self.everyday.view.as_ref()?;
+        view.settings.value.values.get(&what).cloned()
+    }
+
+    pub(super) fn is_on(&self, what: P, otherwise: bool) -> bool {
+        match self.value(what) {
+            Some(V::Switch(on)) => on,
+            _ => otherwise,
+        }
+    }
+
+    pub(super) fn word(&self, what: P, otherwise: &str) -> String {
+        match self.value(what) {
+            Some(V::Text(word)) => word,
+            _ => otherwise.to_owned(),
+        }
+    }
+
+    /// Puts what was set into effect in the window.
+    pub(super) fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let reduce = self.is_on(P::Motion, false);
+        if reduce != zephium_ui::theme::prefers_reduced_motion(cx) {
+            zephium_ui::theme::set_reduce_motion(reduce, cx);
+            let look = zephium_ui::look::ActiveLook::look(&**cx);
+            self.set_look(look, cx);
+        }
+        use gpui::WindowAppearance as W;
+        let want = match self.word(P::Appearance, "system").as_str() {
+            "light" => Some(W::Light),
+            "dark" => Some(W::Dark),
+            _ => None,
+        };
+        crate::system::choose_appearance(want, cx);
+        self.follow_keys(cx);
+    }
+
+    /// Opens settings at one of their groups.
+    pub fn show_settings(&mut self, group: Group, cx: &mut Context<Self>) {
+        self.show_panel(Some(Panel::Settings), cx);
+        self.everyday.settings.group = group;
+        self.places.scroll = Default::default();
+        cx.notify();
+    }
+
+    pub(super) fn show_about(&mut self, cx: &mut Context<Self>) {
+        self.show_settings(Group::About, cx);
+    }
+
+    pub(super) fn settings_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let place = &mut self.everyday.settings;
+        let left = place.listens.take().is_some()
+            | place.clash.take().is_some()
+            | place.refused.take().is_some();
+        if left {
+            cx.notify();
+        }
+        left
+    }
+
+    /// Reads what only the system knows. Never in a window that is thrown
+    /// away: it changes nothing on this computer.
+    pub(super) fn ask_system(&mut self, cx: &mut Context<Self>) {
+        if self.store.link.private {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let (default, login) = tokio::join!(
+                zephium_host::default_browser::default_browser_status(|| true),
+                zephium_host::login_item::login_item_status(|| true),
+            );
+            let _ = this.update(cx, |this, cx| {
+                let system = &mut this.everyday.settings.system;
+                system.default = default;
+                system.login = login;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn make_default(&mut self, cx: &mut Context<Self>) {
+        self.everyday.settings.system.asking = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let asked = tokio::spawn(zephium_host::default_browser::default_browser_request(
+                || true,
+            ));
+            let status = asked.await.ok().flatten();
+            let _ = this.update(cx, |this, cx| {
+                let system = &mut this.everyday.settings.system;
+                system.asking = false;
+                if status.is_some() {
+                    system.default = status;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_at_login(&mut self, on: bool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let status = zephium_host::login_item::login_item_set(|| true, on).await;
+            let _ = this.update(cx, |this, cx| {
+                this.everyday.settings.system.login = status;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // The settings themselves -----------------------------------------------
+
+    fn switch(
+        &self,
+        what: P,
+        name: &'static str,
+        on: bool,
+        about: &str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let shell = cx.weak_entity();
+        SettingRow::new(("set", what as usize), name)
+            .about(about.to_owned())
+            .control(Switch::new(("switch", what as usize), name, on).on_change(
+                move |on, _, cx| {
+                    let _ = shell.update(cx, |this, cx| this.set(what, V::Switch(on), cx));
+                },
+            ))
+            .into_any_element()
+    }
+
+    fn choice(
+        &self,
+        what: P,
+        name: &'static str,
+        about: String,
+        options: Vec<(SharedString, V)>,
+        chosen: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let now = options.get(chosen).map(|o| o.0.clone()).unwrap_or_default();
+        let items = options
+            .into_iter()
+            .enumerate()
+            .map(|(n, (name, value))| {
+                let item =
+                    MenuItem::new(("option", (what as usize) * 100 + n), name)
+                        .on_press(act(cx, move |this, _, cx| {
+                            this.set(what, value.clone(), cx)
+                        }));
+                if n == chosen {
+                    item.ticked()
+                } else {
+                    item
+                }
+            })
+            .collect();
+        let menu = Menu::new(("options", what as usize), size::kept() * 1.7).group(items);
+        SettingRow::new(("set", what as usize), name)
+            .about(about)
+            .control(
+                Opens::new(
+                    ("choose", what as usize),
+                    move |open, press| {
+                        MenuButton::new(("choice", what as usize), now)
+                            .open(open)
+                            .on_press(move |window, cx| press(window, cx))
+                    },
+                    Body::Menu(menu),
+                )
+                .anchor(gpui::Anchor::TopRight),
+            )
+            .into_any_element()
+    }
+
+    /// A line something is typed into; Return or leaving it keeps it.
+    pub(super) fn typed(
+        &mut self,
+        what: &'static str,
+        placeholder: &'static str,
+        start: String,
+        keep: fn(&mut Self, String, &mut Context<Self>) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some((input, _)) = self.everyday.settings.typed.get(what) {
+            return input.clone();
+        }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(start)
+        });
+        let sub = cx.subscribe_in(&input, window, move |this, input, e: &InputEvent, w, cx| {
+            if !matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                return;
+            }
+            let words = input.read(cx).value().trim().to_owned();
+            if keep(this, words, cx) {
+                input.update(cx, |input, cx| input.set_value("", w, cx));
+            }
+        });
+        self.everyday
+            .settings
+            .typed
+            .insert(what, (input.clone(), sub));
+        input
+    }
+
+    fn general(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, AnyElement)> {
+        let mut rows = Vec::new();
+        let system = &self.everyday.settings.system;
+        let private = self.store.link.private;
+        let default = system.default;
+        let mine = default.is_some_and(|d| d.is_default);
+        let can = default.is_some_and(|d| d.can_request);
+        let row = SettingRow::new("default-browser", "Default browser").about(if mine {
+            "Links in your other apps open in Zephium."
+        } else if can {
+            "Links in your other apps open in another browser."
+        } else if private {
+            "A private window can’t be your default browser."
+        } else {
+            "Zephium can be your default browser once it is installed."
+        });
+        let row = if mine {
+            row.control(Badge::new("Yes", Tone::Good).dot())
+        } else if can {
+            let asking = system.asking.then_some(Turning::Going);
+            row.control(
+                Button::new("make-default", "Make default")
+                    .busy(asking)
+                    .on_press(act(cx, |this, _, cx| this.make_default(cx))),
+            )
+        } else {
+            row
+        };
+        rows.push(("default browser links open".into(), row.into_any_element()));
+
+        let login = system.login;
+        if login.supported {
+            let shell = cx.weak_entity();
+            let mut row = SettingRow::new("at-login", "Open when you log in").about(
+                if login.needs_approval {
+                    "Allow Zephium in the system’s login items first."
+                } else {
+                    "Zephium opens by itself when you log in to this computer."
+                },
+            );
+            row = if login.needs_approval {
+                row.control(
+                    Button::new("login-allow", "Open system settings").on_press(|_, _| {
+                        zephium_host::login_item::login_item_open_settings(|| true);
+                    }),
+                )
+            } else {
+                row.control(
+                    Switch::new("login-switch", "Open when you log in", login.enabled).on_change(
+                        move |on, _, cx| {
+                            let _ = shell.update(cx, |this, cx| this.open_at_login(on, cx));
+                        },
+                    ),
+                )
+            };
+            rows.push((
+                "open when you log in startup start".into(),
+                row.into_any_element(),
+            ));
+        }
+
+        let zoom = match self.value(P::Zoom) {
+            Some(V::Number(n)) => n,
+            _ => 100,
+        };
+        let mut zooms = ZOOMS.to_vec();
+        if !zooms.contains(&zoom) {
+            zooms.push(zoom);
+            zooms.sort_unstable();
+        }
+        let chosen = zooms.iter().position(|z| *z == zoom).unwrap_or(0);
+        rows.push((
+            "page size zoom larger smaller".into(),
+            self.choice(
+                P::Zoom,
+                "Page size",
+                format!("Pages open at {zoom}%, except where you zoomed a site yourself."),
+                zooms
+                    .iter()
+                    .map(|z| (format!("{z}%").into(), V::Number(*z)))
+                    .collect(),
+                chosen,
+                cx,
+            ),
+        ));
+
+        let pip = self.is_on(P::Pip, false);
+        rows.push((
+            "keep videos in view picture in picture video small window".into(),
+            self.switch(
+                P::Pip,
+                "Keep videos in view",
+                pip,
+                "A playing video goes on in a small window when you leave its page.",
+                cx,
+            ),
+        ));
+
+        rows.extend(self.saving_rows(cx));
+
+        let sleep = self.is_on(P::Sleep, true);
+        let memory = self.word(P::Memory, "balanced");
+        let modes = ["save-memory", "balanced", "keep-ready"];
+        let mode = match (sleep, modes.iter().position(|m| *m == memory)) {
+            (false, _) => 3,
+            (true, at) => at.unwrap_or(1),
+        };
+        rows.push((
+            "pages you don’t look at memory sleep inactive performance battery rest".into(),
+            self.rest_choice(mode, cx),
+        ));
+        if mode != 3 {
+            rows.push((
+                "sites that never rest memory sleep awake exceptions".into(),
+                self.awake(window, cx),
+            ));
+        }
+        rows
+    }
+
+    /// How long pages nobody looks at stay ready, as one choice.
+    fn rest_choice(&self, mode: usize, cx: &Context<Self>) -> AnyElement {
+        const NAMES: [(&str, &str); 4] = [
+            (
+                "Save memory",
+                "Pages rest after 5 minutes and load again when you come back.",
+            ),
+            (
+                "Balanced",
+                "Pages rest after 15 minutes and load again when you come back.",
+            ),
+            (
+                "Keep ready",
+                "Pages rest after an hour. Coming back is quicker, and takes more memory.",
+            ),
+            (
+                "Never rest",
+                "Every open page stays loaded, and takes the memory it wants.",
+            ),
+        ];
+        let items = NAMES
+            .iter()
+            .enumerate()
+            .map(|(n, (name, _))| {
+                let item = MenuItem::new(("rest", n), *name)
+                    .on_press(act(cx, move |this, _, cx| this.rest_pages(n, cx)));
+                if n == mode {
+                    item.ticked()
+                } else {
+                    item
+                }
+            })
+            .collect();
+        let menu = Menu::new("rest-menu", size::kept() * 1.7).group(items);
+        SettingRow::new("set-rest", "Pages you don’t look at")
+            .about(NAMES[mode].1)
+            .control(
+                Opens::new(
+                    "rest-choose",
+                    move |open, press| {
+                        MenuButton::new("rest-button", NAMES[mode].0)
+                            .open(open)
+                            .on_press(move |window, cx| press(window, cx))
+                    },
+                    Body::Menu(menu),
+                )
+                .anchor(gpui::Anchor::TopRight),
+            )
+            .into_any_element()
+    }
+
+    fn rest_pages(&mut self, mode: usize, cx: &mut Context<Self>) {
+        let modes = ["save-memory", "balanced", "keep-ready"];
+        self.set(P::Sleep, V::Switch(mode < modes.len()), cx);
+        if let Some(mode) = modes.get(mode) {
+            self.set(P::Memory, V::Text((*mode).into()), cx);
+        }
+    }
+
+    /// The site somebody wrote, or a word about what a site looks like.
+    pub(super) fn written_site(&mut self, words: &str, cx: &mut Context<Self>) -> Option<String> {
+        let site = crate::media::site(words)
+            .or_else(|| crate::media::site(&format!("https://{words}")))
+            .filter(|s| s.contains('.'));
+        if site.is_none() {
+            self.notice("Write a site like example.com.", cx);
+        }
+        site
+    }
+
+    fn awake(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let sites = self.word(P::Exceptions, "");
+        let sites: Vec<String> = sites.lines().map(str::to_owned).collect();
+        let input = self.typed(
+            "exceptions",
+            "example.com",
+            String::new(),
+            |this, words, cx| {
+                if words.is_empty() {
+                    return false;
+                }
+                let Some(site) = this.written_site(&words, cx) else {
+                    return false;
+                };
+                let now = this.word(P::Exceptions, "");
+                if !now.lines().any(|s| s == site) {
+                    let all = now.lines().chain([site.as_str()]);
+                    let all = all.collect::<Vec<_>>().join("\n");
+                    this.set(P::Exceptions, V::Text(all), cx);
+                }
+                true
+            },
+            window,
+            cx,
+        );
+        let chips = sites.iter().enumerate().map(|(n, site)| {
+            let (gone, all) = (site.clone(), sites.clone());
+            Chip::new(("awake", n), site.clone())
+                .removable()
+                .on_press(act(cx, move |this, _, cx| {
+                    let left: Vec<_> = all.iter().filter(|s| **s != gone).cloned().collect();
+                    this.set(P::Exceptions, V::Text(left.join("\n")), cx);
+                }))
+        });
+        let row = SettingRow::new("awake", "Sites that never rest")
+            .about("For a site that has to keep working behind the others, like a call or music.")
+            .control(TextField::new(&input, "Add a site", size::kept() * 1.7));
+        if sites.is_empty() {
+            return row.into_any_element();
+        }
+        row.under(div().flex().flex_wrap().gap(space::s6()).children(chips))
+            .into_any_element()
+    }
+
+    fn look_rows(&mut self, cx: &mut Context<Self>) -> Vec<(String, AnyElement)> {
+        let now = self.word(P::Appearance, "system");
+        let cards = [
+            (Scene::System, "system", "Like the system"),
+            (Scene::Light, "light", "Light"),
+            (Scene::Dark, "dark", "Dark"),
+        ]
+        .map(|(scene, id, name)| {
+            SceneCard::new(id, scene, name, now == id).on_press(act(cx, move |this, _, cx| {
+                this.set(P::Appearance, V::Text(id.into()), cx)
+            }))
+        });
+        let look = SettingRow::new("appearance", "Appearance")
+            .about(match now.as_str() {
+                "light" => "Zephium stays light, day and night, and so do pages that have both.",
+                "dark" => "Zephium stays dark, day and night, and so do pages that have both.",
+                _ => "Zephium turns dark and light together with your computer.",
+            })
+            .under(div().flex().gap(space::s16()).children(cards));
+        let reduce = self.is_on(P::Motion, false);
+        let system = crate::system::read().reduce_motion;
+        vec![
+            (
+                "appearance dark light theme colour mode".into(),
+                look.into_any_element(),
+            ),
+            (
+                "less movement animation reduce motion accessibility".into(),
+                self.switch(
+                    P::Motion,
+                    "Less movement",
+                    reduce,
+                    if system {
+                        "Your computer asks for less movement already, and Zephium follows it."
+                    } else {
+                        "Views change at once, without sliding or growing."
+                    },
+                    cx,
+                ),
+            ),
+        ]
+    }
+
+    fn search_rows(&mut self, cx: &mut Context<Self>) -> Vec<(String, AnyElement)> {
+        let engines = [
+            SearchEngine::DuckDuckGo,
+            SearchEngine::Google,
+            SearchEngine::Bing,
+            SearchEngine::Brave,
+        ];
+        let now = SearchEngine::from_id(&self.word(P::Engine, "")).unwrap_or_default();
+        let chosen = engines.iter().position(|e| *e == now).unwrap_or(0);
+        let suggests = self.is_on(P::Suggestions, true);
+        let visited = self.is_on(P::History, true);
+        vec![
+            (
+                "search with engine google duckduckgo bing brave".into(),
+                self.choice(
+                    P::Engine,
+                    "Search with",
+                    format!("What you search for in the field goes to {}.", now.name()),
+                    engines
+                        .iter()
+                        .map(|e| (e.name().into(), V::Text(e.id().into())))
+                        .collect(),
+                    chosen,
+                    cx,
+                ),
+            ),
+            (
+                "suggest while you type suggestions autocomplete".into(),
+                self.switch(
+                    P::Suggestions,
+                    "Suggest while you type",
+                    suggests,
+                    &format!(
+                        "{} gets what you type, letter by letter, and offers the rest of it.",
+                        now.name()
+                    ),
+                    cx,
+                ),
+            ),
+            (
+                "offer pages you were on history visited".into(),
+                self.switch(
+                    P::History,
+                    "Offer pages you were on",
+                    visited,
+                    "The field finds pages from your history, which stays on this computer.",
+                    cx,
+                ),
+            ),
+        ]
+    }
+
+    fn privacy_rows(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, AnyElement)> {
+        let private = self.store.link.private;
+        let mut rows = self.blocking_rows(window, cx);
+        rows.extend(self.given_row(cx));
+        let history = SettingRow::new("history-kept", "Pages you were on").about(if private {
+            "This window is private. Nothing is kept when it closes."
+        } else {
+            "They are kept on this computer only, so you can find them again."
+        });
+        let history = if private {
+            history
+        } else {
+            history.control(
+                div()
+                    .flex()
+                    .gap(space::s8())
+                    .child(
+                        Button::new("see-history", "Look through")
+                            .kind(ButtonKind::Bare)
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, |this, _, cx| {
+                                this.show_panel(Some(Panel::History), cx)
+                            })),
+                    )
+                    .child(self.clear_menu(cx)),
+            )
+        };
+        rows.push((
+            "pages you were on clear history delete".into(),
+            history.into_any_element(),
+        ));
+
+        let proxy = self.word(P::Proxy, "system");
+        let options = [
+            ("system", "Like the system"),
+            ("http", "HTTP proxy"),
+            ("socks5", "SOCKS5 proxy"),
+        ];
+        let chosen = options.iter().position(|o| o.0 == proxy).unwrap_or(0);
+        let address = self.word(P::ProxyAddress, "");
+        let about = match (chosen, address.is_empty()) {
+            (0, _) => "Pages take the way your computer’s network settings say.".to_owned(),
+            (_, true) => "Write the proxy’s address to use it.".to_owned(),
+            (_, false) => format!("Every page goes through {address}."),
+        };
+        rows.push((
+            "connection proxy network vpn".into(),
+            self.choice(
+                P::Proxy,
+                "Connection",
+                about,
+                options
+                    .iter()
+                    .map(|(id, name)| ((*name).into(), V::Text((*id).into())))
+                    .collect(),
+                chosen,
+                cx,
+            ),
+        ));
+        if chosen > 0 {
+            let input = self.typed(
+                "proxy",
+                "host:port",
+                address,
+                |this, words, cx| {
+                    if this.word(P::ProxyAddress, "") != words {
+                        this.set(P::ProxyAddress, V::Text(words), cx);
+                    }
+                    false
+                },
+                window,
+                cx,
+            );
+            rows.push((
+                "proxy address".into(),
+                SettingRow::new("proxy-address", "Proxy address")
+                    .about("The host and the port, like 127.0.0.1:8080.")
+                    .control(TextField::new(&input, "Proxy address", size::kept() * 1.7))
+                    .into_any_element(),
+            ));
+        }
+        rows
+    }
+
+    // Keys --------------------------------------------------------------------
+
+    fn listen_for_keys(
+        &mut self,
+        command: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_escape(cx);
+        self.focus_place(window, cx);
+        let shell = cx.weak_entity();
+        let sub = cx.intercept_keystrokes(move |e, _, cx| {
+            let k = e.keystroke.clone();
+            let took = shell.update(cx, |this, cx| this.take_keys(command, &k, cx));
+            if took.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
+        self.everyday.settings.listens = Some((command, sub));
+        cx.notify();
+    }
+
+    fn take_keys(
+        &mut self,
+        command: &'static str,
+        k: &gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.places.open != Some(Panel::Settings) {
+            self.everyday.settings.listens = None;
+            return false;
+        }
+        let bare = !k.modifiers.modified();
+        match k.key.as_str() {
+            "escape" if bare => {
+                self.everyday.settings.listens = None;
+            }
+            "backspace" | "delete" if bare => {
+                self.everyday.settings.listens = None;
+                self.bind(command, None, false, cx);
+            }
+            _ => {
+                let Some(keys) = pressed(k) else {
+                    return true;
+                };
+                self.everyday.settings.listens = None;
+                self.use_keys(command, keys, cx);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn use_keys(&mut self, command: &'static str, keys: String, cx: &mut Context<Self>) {
+        use zephium_core::accelerator::{Accelerator, Platform};
+        if Accelerator::parse(&keys, Platform::CURRENT)
+            .is_none_or(|a| a.bindable(Platform::CURRENT).is_err())
+        {
+            self.everyday.settings.refused = Some((
+                command,
+                if cfg!(target_os = "macos") {
+                    "These keys belong to the system or to writing. Add ⌘ or ⌃ to them."
+                } else {
+                    "These keys belong to the system or to writing. Add Ctrl to them."
+                },
+            ));
+            return;
+        }
+        let Some(view) = &self.everyday.view else {
+            return;
+        };
+        let keymap = view.settings.value.keymap.clone();
+        let other = keymap
+            .iter()
+            .find(|e| e.accelerator.as_deref() == Some(&keys) && e.id != command);
+        // A command that does nothing here gives its keys up unasked.
+        let clash = other.and_then(|e| KNOWN.iter().find(|k| k.id == e.id));
+        match clash {
+            Some(with) => {
+                self.everyday.settings.clash = Some(Clash {
+                    command,
+                    keys,
+                    with: with.name.into(),
+                });
+            }
+            None => self.bind(command, Some(keys), other.is_some(), cx),
+        }
+    }
+
+    fn bind(
+        &mut self,
+        command: &'static str,
+        keys: Option<String>,
+        replace: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.browse_then(
+            Ask::Set(SettingChange::Bind {
+                command: command.into(),
+                accelerator: keys,
+                replace,
+            }),
+            move |this, done, _| {
+                if let Err(words) = done {
+                    this.everyday.settings.refused = Some((command, words));
+                }
+            },
+            cx,
+        );
+    }
+
+    fn key_rows(&mut self, cx: &mut Context<Self>) -> Vec<(String, AnyElement)> {
+        let keymap = self
+            .everyday
+            .view
+            .as_ref()
+            .map(|v| v.settings.value.keymap.clone())
+            .unwrap_or_default();
+        let place = &self.everyday.settings;
+        let mut rows = Vec::new();
+        for (n, known) in KNOWN.iter().enumerate() {
+            let id = known.id;
+            let entry = keymap.iter().find(|e| e.id == id);
+            let keys = entry.and_then(|e| e.accelerator.as_deref().map(shown));
+            let listening = place.listens.as_ref().is_some_and(|(l, _)| *l == id);
+            let clash = place.clash.as_ref().filter(|c| c.command == id);
+            let plate = match clash {
+                Some(clash) => KeyPlate::new(("keys", n), known.name, Some(shown(&clash.keys))),
+                None => KeyPlate::new(("keys", n), known.name, keys.clone()),
+            }
+            .listening(listening)
+            .on_press(act(cx, move |this, window, cx| {
+                if this.everyday.settings.listens.is_some() {
+                    this.settings_escape(cx);
+                } else {
+                    this.listen_for_keys(id, window, cx)
+                }
+            }));
+            let customized = entry.is_some_and(|e| e.customized);
+            let control = div()
+                .flex()
+                .items_center()
+                .gap(space::s4())
+                .when(customized && clash.is_none() && !listening, |el| {
+                    el.child(
+                        Button::icon(("reset-keys", n), Sign::Reload, "Use the usual keys")
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, move |this, _, cx| {
+                                this.browse(Ask::Set(SettingChange::ResetKey(id.into())), cx)
+                            })),
+                    )
+                })
+                .when_some(clash, |el, clash| {
+                    let keys = clash.keys.clone();
+                    el.child(
+                        Button::new(("keep-keys", n), "Leave it")
+                            .kind(ButtonKind::Bare)
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, |this, _, cx| {
+                                this.settings_escape(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(("take-keys", n), "Use it here")
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, move |this, _, cx| {
+                                this.settings_escape(cx);
+                                this.bind(id, Some(keys.clone()), true, cx);
+                            })),
+                    )
+                })
+                .child(plate);
+            let mut row = SettingRow::new(("command", n), known.name).control(control);
+            if let Some(clash) = clash {
+                row = row.about(format!(
+                    "{} is “{}” now, which would have no keys.",
+                    shown(&clash.keys),
+                    clash.with
+                ));
+            } else if listening {
+                row = row.about("Escape leaves it as it is. Delete takes the keys away.");
+            }
+            row = row.error(
+                place
+                    .refused
+                    .filter(|(refused, _)| *refused == id)
+                    .map(|(_, why)| why),
+            );
+            rows.push((
+                format!(
+                    "{} shortcut keyboard {} {}",
+                    known.name,
+                    known.group,
+                    keys.unwrap_or_default()
+                ),
+                row.into_any_element(),
+            ));
+        }
+        rows
+    }
+
+    // About -------------------------------------------------------------------
+
+    /// None where this copy doesn't update itself.
+    fn update_state(&self) -> Option<Update> {
+        let view = self.everyday.view.as_ref()?;
+        Some(*view.updates).filter(|s| *s != Update::Unavailable)
+    }
+
+    /// What the updater says, as a sentence and the one thing to do.
+    pub(super) fn update_words(&self) -> (&'static str, Option<&'static str>) {
+        match self.update_state() {
+            None | Some(Update::Unavailable) => ("This copy doesn’t update itself.", None),
+            Some(Update::Idle) if !self.is_on(P::Updates, true) => {
+                ("You look for newer versions yourself.", Some("Look now"))
+            }
+            Some(Update::Idle | Update::Checking) => ("Looking for a newer version…", None),
+            Some(Update::Available) => ("A newer version is coming in.", None),
+            Some(Update::Current) => ("You have the newest version.", Some("Check again")),
+            Some(Update::Ready) => ("A newer version is ready.", Some("Quit and update")),
+            Some(Update::Failed) => (
+                "The newest version couldn’t be checked. Look at your connection.",
+                Some("Try again"),
+            ),
+        }
+    }
+
+    pub(super) fn update_pressed(&mut self, cx: &mut Context<Self>) {
+        match self.update_state() {
+            // A clean quit puts the new version in place.
+            Some(Update::Ready) => cx.quit(),
+            Some(Update::Idle | Update::Current | Update::Failed) => {
+                self.browse(Ask::CheckUpdates, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn about_rows(&mut self, cx: &mut Context<Self>) -> Vec<(String, AnyElement)> {
+        let look = cx.look();
+        let (words, action) = self.update_words();
+        let update = self.update_state();
+        let turns = action.is_none() && update.is_some();
+        let mut version =
+            SettingRow::new("version", concat!("Zephium ", env!("CARGO_PKG_VERSION"))).about(words);
+        if turns {
+            version = version.control(zephium_ui::parts::RunMark::new(
+                zephium_ui::parts::RunState::Working(Turning::Going),
+            ));
+        } else if let Some(action) = action {
+            version = version.control(
+                Button::new("update", action)
+                    .kind(if action == "Quit and update" {
+                        ButtonKind::Main
+                    } else {
+                        ButtonKind::Usual
+                    })
+                    .on_press(act(cx, |this, _, cx| this.update_pressed(cx))),
+            );
+        }
+        let mut rows = vec![("version update new".into(), version.into_any_element())];
+        if update.is_some() {
+            rows.push((
+                "look for updates by itself automatic".into(),
+                self.switch(
+                    P::Updates,
+                    "Look for updates",
+                    self.is_on(P::Updates, true),
+                    "Zephium looks for a newer version each time it opens, and puts it in place \
+                     when you quit.",
+                    cx,
+                ),
+            ));
+        }
+        let credit = |n: usize, name: &'static str, about: &'static str, url: &'static str| {
+            (
+                "credits licence license open source thanks".to_owned(),
+                SettingRow::new(("credit", n), name)
+                    .about(about)
+                    .control(
+                        Button::icon(("credit-open", n), Sign::Link, format!("Open {name}"))
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, move |this, window, cx| {
+                                this.open_from_place(url.into(), name.into(), window, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            )
+        };
+        rows.push((
+            "credits licence license".into(),
+            div()
+                .px(space::s12())
+                .pt(space::s16())
+                .step(text::small())
+                .text_color(look.ink.tertiary)
+                .child("Zephium is built on the work of others. Thank you.")
+                .into_any_element(),
+        ));
+        rows.push(credit(
+            0,
+            "Icons by 480 Design",
+            "Solar, linear style, with changes. Creative Commons Attribution 4.0.",
+            "https://creativecommons.org/licenses/by/4.0/",
+        ));
+        rows.push(credit(
+            1,
+            "Geist by Vercel",
+            "The typeface of Zephium. SIL Open Font License 1.1.",
+            "https://openfontlicense.org/",
+        ));
+        rows.push(credit(
+            2,
+            "GPUI by Zed Industries",
+            "Draws every part of this window. Apache License 2.0.",
+            "https://www.gpui.rs/",
+        ));
+        rows.push(credit(
+            3,
+            "Filter lists by EasyList and uBlock Origin",
+            "What blocks ads and trackers. Creative Commons BY-SA 3.0 and GPL 3.0.",
+            "https://easylist.to/",
+        ));
+        rows
+    }
+
+    fn items(
+        &mut self,
+        only: Option<Group>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Item> {
+        let mut items = Vec::new();
+        for group in Group::ALL {
+            if only.is_some_and(|only| only != group) {
+                continue;
+            }
+            let rows = match group {
+                Group::General => self.general(window, cx),
+                Group::Look => self.look_rows(cx),
+                Group::Search => self.search_rows(cx),
+                Group::Privacy => self.privacy_rows(window, cx),
+                Group::Agent => self.agent_rows(cx),
+                Group::Extensions => self.extension_rows(window, cx),
+                Group::Keys => self.key_rows(cx),
+                Group::About => self.about_rows(cx),
+            };
+            items.extend(
+                rows.into_iter()
+                    .map(|(words, el)| Item { group, words, el }),
+            );
+        }
+        items
+    }
+
+    pub(super) fn render_settings(
+        &mut self,
+        wide: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let find = match &self.everyday.settings.find {
+            Some(find) => find.clone(),
+            None => {
+                let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find a setting"));
+                cx.observe(&find, |_, _, cx| cx.notify()).detach();
+                self.everyday.settings.find = Some(find.clone());
+                find
+            }
+        };
+        let words = find.read(cx).value().trim().to_lowercase();
+        let group = self.everyday.settings.group;
+        let narrow = wide < size::place() * 0.7;
+        let body = if words.is_empty() {
+            let rows = self.items(Some(group), window, cx);
+            let mut page = div().flex().flex_col();
+            let mut under = "";
+            for (n, item) in rows.into_iter().enumerate() {
+                if group == Group::Keys && KNOWN[n].group != under {
+                    under = KNOWN[n].group;
+                    page = page.child(GroupHead::new(("key-group", n), under, 0));
+                }
+                page = page.child(item.el);
+            }
+            page
+        } else {
+            self.found_settings(&words, window, cx)
+        };
+        let look = cx.look();
+        let rail = Group::ALL.map(|g| {
+            ListRow::new(("group", g as usize), g.name())
+                .lead(
+                    Glyph::new(g.sign())
+                        .size(size::icon_m())
+                        .color(look.ink.secondary),
+                )
+                .chosen(g == group && words.is_empty())
+                .on_press(act(cx, move |this, window, cx| {
+                    this.turn_group(g, window, cx)
+                }))
+        });
+        let head = PlaceHead::new("Settings").end(SearchField::field(
+            &find,
+            "Find a setting",
+            "",
+            size::kept() * 1.8,
+        ));
+        let groups = if narrow {
+            let items = Group::ALL
+                .iter()
+                .map(|g| {
+                    let g = *g;
+                    let item = MenuItem::new(("group-item", g as usize), g.name())
+                        .sign(g.sign())
+                        .on_press(act(cx, move |this, window, cx| {
+                            this.turn_group(g, window, cx)
+                        }));
+                    if g == group {
+                        item.ticked()
+                    } else {
+                        item
+                    }
+                })
+                .collect();
+            let menu = Menu::new("groups-menu", size::kept() * 1.7).group(items);
+            div().px(space::s12()).child(Opens::new(
+                "groups-open",
+                move |open, press| {
+                    MenuButton::new("groups", group.name())
+                        .sign(group.sign())
+                        .open(open)
+                        .on_press(move |window, cx| press(window, cx))
+                },
+                Body::Menu(menu),
+            ))
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(space::s2())
+                .w(size::kept() * 1.35)
+                .children(rail)
+        };
+        let sure = self.render_sure(cx);
+        let said = self.render_said(cx);
+        let content = div()
+            .id("settings-page")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.places.scroll)
+            .child(body.pb(space::s32() * 2.));
+        self.place_frame("settings", cx)
+            .gap(space::s24())
+            .child(div().flex_none().w(wide).mx_auto().child(head))
+            .child(
+                div()
+                    .flex()
+                    .when(narrow, |el| el.flex_col().gap(space::s12()))
+                    .when(!narrow, |el| el.gap(space::s24()))
+                    .flex_1()
+                    .min_h_0()
+                    .w(wide)
+                    .mx_auto()
+                    .child(groups)
+                    .child(content),
+            )
+            .children(said)
+            .children(sure)
+            .into_any_element()
+    }
+
+    fn turn_group(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_escape(cx);
+        self.everyday.settings.group = group;
+        self.places.scroll = Default::default();
+        if let Some(find) = self.everyday.settings.find.clone() {
+            find.update(cx, |find, cx| find.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Settings with these words anywhere, under the groups they belong to.
+    fn found_settings(
+        &mut self,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut page = div().flex().flex_col();
+        let mut under = None;
+        let items = self.items(None, window, cx);
+        let mut rows = Vec::new();
+        for item in items {
+            let text = format!("{} {}", item.words, item.group.name()).to_lowercase();
+            if words.split_whitespace().all(|w| text.contains(w)) {
+                rows.push(item);
+            }
+        }
+        if rows.is_empty() {
+            return page.child(Empty::new(
+                "No setting like that",
+                "Try another word for it, like “dark” or “memory”.",
+            ));
+        }
+        for item in rows {
+            if under != Some(item.group) {
+                under = Some(item.group);
+                page = page.child(GroupHead::new(
+                    ("found-group", item.group as usize),
+                    item.group.name(),
+                    0,
+                ));
+            }
+            page = page.child(item.el);
+        }
+        page
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Shell {
+    /// Looks for a setting, as from the keyboard.
+    pub fn find_setting(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = self.everyday.settings.find.clone() {
+            find.update(cx, |find, cx| {
+                find.set_value(words.to_owned(), window, cx);
+            });
+            cx.notify();
+        }
+    }
+    /// Starts changing the keys of a command, as a press on them does.
+    pub fn change_keys(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(known) = KNOWN.iter().find(|k| k.id == command) {
+            self.listen_for_keys(known.id, window, cx);
+        }
+    }
+}

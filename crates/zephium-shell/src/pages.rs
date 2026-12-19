@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, px, AnyElement, App, Bounds, FocusHandle, Hsla, IntoElement, ParentElement, Pixels,
-    RenderImage, Styled, Window,
+    RenderImage, Size, Styled, Window,
 };
 
 pub use crate::model::CardId;
@@ -25,6 +25,8 @@ pub struct Live {
     /// Only the corners at its foot are round: it lies under a bar.
     pub foot: bool,
     pub scale: f32,
+    /// Set while the page moves: how large it is laid out if it isn't yet.
+    pub laid: Option<Size<Pixels>>,
     pub order: i32,
 }
 
@@ -152,6 +154,11 @@ impl Surfaces {
             m.borrow_mut().reject(child)
         }
     }
+    pub fn stored_icon(&self, url: &str) {
+        if let Some(m) = &self.main {
+            m.borrow_mut().stored_icon(url)
+        }
+    }
     pub fn fetch_icon(&mut self, url: &str) {
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if std::env::args_os().any(|arg| arg == "--check-app")
@@ -168,6 +175,30 @@ impl Surfaces {
         if let Some(m) = &self.main {
             m.borrow_mut().reload(id)
         }
+    }
+    pub fn stop(&mut self, id: CardId) {
+        if let Some(m) = &self.main {
+            m.borrow_mut().stop(id)
+        }
+    }
+    pub fn tools(&self, id: CardId) -> Option<zephium_host::page_tools::PageFeed> {
+        self.main.as_ref()?.borrow().tools(id)
+    }
+    pub fn ask_page(
+        &self,
+        id: CardId,
+        ask: zephium_host::page_tools::PageAsk,
+    ) -> Result<(), &'static str> {
+        match &self.main {
+            Some(m) => m.borrow_mut().ask_page(id, ask),
+            None => Ok(()),
+        }
+    }
+    /// The keyboard is in this page.
+    pub fn has_keyboard(&self, id: CardId, window: &Window, cx: &App) -> bool {
+        self.surfaces
+            .get(&id)
+            .is_some_and(|(_, s)| s.has_keyboard(window, cx))
     }
     pub fn back(&mut self, id: CardId) {
         if let Some(m) = &self.main {
@@ -258,10 +289,32 @@ impl Surfaces {
             surface.reserve::<Reload>();
             surface.reserve::<GoBack>();
             surface.reserve::<GoForward>();
+            surface.reserve::<OpenSettings>();
+            surface.reserve::<OpenHistory>();
+            surface.reserve::<OpenBookmarks>();
+            surface.reserve::<Downloads>();
+            surface.reserve::<KeepPage>();
+            surface.reserve::<PrivateWindow>();
+            surface.reserve::<FindWords>();
+            surface.reserve::<FindNext>();
+            surface.reserve::<FindPrevious>();
+            surface.reserve::<ReadPage>();
+            surface.reserve::<SideBySide>();
+            surface.reserve::<CopyLink>();
+            surface.reserve::<SavePage>();
+            surface.reserve::<PrintPage>();
+            surface.reserve::<PageSource>();
+            surface.reserve::<ZoomIn>();
+            surface.reserve::<ZoomOut>();
+            surface.reserve::<ShowAll>();
 
             self.surfaces.insert(id, (page.stage, surface));
             window.refresh();
         }
+    }
+    /// Whether the page can be shown on this very frame.
+    pub fn at_hand(&self, id: CardId) -> bool {
+        self.main.is_none() || self.surfaces.contains_key(&id)
     }
     pub fn begin_place(&mut self, wanted: Vec<CardId>, window: &mut Window) {
         self.frame.clear();
@@ -302,6 +355,9 @@ impl Surfaces {
         }
         let placement = Placement {
             bounds: rect(live.bounds),
+            laid: live
+                .laid
+                .map(|size| (f64::from(size.width), f64::from(size.height))),
             clip: rect(live.clip),
             radius: f64::from(live.radius),
             round: if live.foot { Round::Foot } else { Round::All },
