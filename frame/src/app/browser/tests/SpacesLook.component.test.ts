@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { ProfileEntryView, ProfilesView, SpaceView } from "$shared/ipc/bindings";
@@ -8,6 +8,7 @@ import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { favicons } from "$domain/favicons";
 import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
+import { uiCommands } from "$domain/ui-commands";
 import { preferences } from "$domain/preferences";
 import { keymap } from "$domain/keymap";
 import * as sidebar from "$session/sidebar-mode.svelte";
@@ -17,6 +18,7 @@ import { paint, settle, themed, wallpaper } from "./look-bench";
 const native = vi.hoisted(() => ({
   settings: { appearance: "light" } as Record<string, string>,
   profiles: null as ProfilesView | null,
+  peek: vi.fn(async (_raised: boolean, _shown: boolean, _slide: boolean) => {}),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -25,7 +27,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     pagePermissionCardHost: async () => {},
     tabsBootstrap: async () => {},
     sidebarSetHidden: async () => {},
-    sidebarPeek: async () => {},
+    sidebarPeek: native.peek,
     sidebarSetWidth: async () => {},
     sidebarResize: async () => false,
     sidebarResizeGuide: async () => true,
@@ -140,7 +142,7 @@ const SPACES: SpaceView[] = [
 
 let projection = 50_000;
 /** The bench's sidebar with real spaces; `empty` shows a space with no tabs. */
-function spaced(active: string, empty = false) {
+function spaced(active: string, empty = false, spaces = SPACES) {
   const open = ["github", "spotify", "ddg", "slack"].map((key) =>
     tabFixture({
       id: key,
@@ -155,7 +157,7 @@ function spaced(active: string, empty = false) {
   emitNativeEvent("itemsChanged", {
     projection_revision: revision((projection += 1)),
     profile: { id: "p", name: "Personal", kind: "default" },
-    spaces: SPACES,
+    spaces,
     active_space_id: active,
     nodes: [
       ...kept.map((tab) => ({
@@ -212,6 +214,7 @@ const THREE: ProfilesView = {
 };
 
 afterEach(() => {
+  uiCommands.dispose();
   sidebar.setMode("default");
   favicons.dispose();
   surface.dispose();
@@ -237,6 +240,39 @@ async function stage(theme: "light" | "dark") {
 }
 
 const away = () => document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+
+test.each(["space.edit", "space.new"])(
+  "%s raises the hidden column over the page",
+  async (command) => {
+    await uiCommands.init();
+    const screen = await stage("dark");
+    sidebar.setMode("hidden");
+    const column = screen.container.querySelector<HTMLElement>(".browser-sidebar")!;
+    await expect.poll(() => column.dataset.hidden).toBe("true");
+    expect(column.dataset.peek).toBeUndefined();
+    native.peek.mockClear();
+
+    emitNativeEvent("uiCommand", command);
+    await expect
+      .poll(() => column.querySelector(".space-panel")?.getAttribute("data-open"))
+      .toBe("true");
+    if (command === "space.new")
+      spaced("made", false, [...SPACES, spaceFixture("made", "Space 5")]);
+    await expect
+      .poll(() => column.querySelector<HTMLInputElement>(".editor-name")?.value)
+      .toBe(command === "space.new" ? "Space 5" : "Personal");
+    await expect
+      .poll(() => native.peek.mock.calls.some(([raised, shown]) => raised && shown))
+      .toBe(true);
+    await expect.poll(() => column.dataset.peek).toBe("true");
+    expect(sidebar.isHidden()).toBe(true);
+
+    await userEvent.click(document.body, { position: { x: 800, y: 340 } });
+    await expect.poll(() => column.dataset.peek).toBeUndefined();
+    await expect.poll(() => native.peek.mock.calls.at(-1)?.[0]).toBe(false);
+    expect(sidebar.isHidden()).toBe(true);
+  },
+);
 
 type Stage = Awaited<ReturnType<typeof stage>>;
 type ColumnLook = {
