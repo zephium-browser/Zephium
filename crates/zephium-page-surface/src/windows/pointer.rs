@@ -80,6 +80,13 @@ unsafe extern "system" fn messages(
                 }
             }
         }
+        // The window has the keyboard back, from another program or from a
+        // page that let go of it. The page the person was in takes it again.
+        WM_SETFOCUS => {
+            for page in pages(hwnd) {
+                page.resume();
+            }
+        }
         WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERENTER | WM_POINTERLEAVE => {
             if forward(hwnd, msg, w.0 as u16 as u32).unwrap_or(false) {
                 return LRESULT(0);

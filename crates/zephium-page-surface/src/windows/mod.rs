@@ -362,8 +362,9 @@ impl Page {
     }
 
     /// A page can be given the keyboard before it is on screen, and loses it
-    /// when a commit hides it. It takes it once it is there, if the window and
-    /// GPUI both still designate this exact page.
+    /// when a commit hides it or the person turns to another program. It takes
+    /// it once it is there, if the window and GPUI both still designate this
+    /// exact page.
     fn resume(&self) {
         use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
         if !self.showing() || self.keyboard.get() {
