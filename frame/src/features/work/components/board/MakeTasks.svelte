@@ -5,22 +5,21 @@
   import { canvasOpenTasks } from "../../lib/canvas-context";
   let { id }: { id: string } = $props();
   const tasks = getContext<WorkTasks | undefined>(workTasksKey);
-  const state = $derived(tasks?.state(id) ?? "none");
+  const action = $derived(tasks?.action(id));
   const openTasks = getContext<(() => void) | undefined>(canvasOpenTasks);
 </script>
 
 <!-- Once made, the steps are the tasks: they show their own ticks, and the way to them is one quiet link. -->
-{#if state === "made"}{#if openTasks}<button
+{#if !action}{#if openTasks && tasks?.state(id) === "made"}<button
       type="button"
       class="open nodrag nopan"
       onclick={() => openTasks?.()}>{m.work_open_in_tasks()}</button
-    >{/if}{:else if state !== "none"}<button
+    >{/if}{:else}<button
     type="button"
     class="make nodrag nopan"
-    disabled={state !== "ready"}
-    title={m.work_make_tasks_hint()}
-    onclick={() => void tasks?.make(id)}
-    >{state === "making" ? m.work_making_tasks() : m.work_make_tasks()}</button
+    disabled={action.disabled}
+    title={action.title}
+    onclick={action.onclick}>{action.label}</button
   >{/if}
 
 <style>

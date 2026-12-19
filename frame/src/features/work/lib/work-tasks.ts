@@ -1,5 +1,6 @@
 import { SvelteSet } from "svelte/reactivity";
 import { commands } from "$shared/ipc/bindings";
+import * as m from "$shared/i18n/messages";
 import type {
   ResourceCall_Deserialize as ResourceCall,
   ResourceDraft_Deserialize as ResourceDraft,
@@ -100,6 +101,7 @@ export class WorkTasks {
   /** Requests whose outcome was never seen, replayed rather than made twice. */
   #requests = new Map<string, string>();
   #open: (id: string) => void;
+  #stopped = false;
 
   constructor(
     profile: string,
@@ -111,6 +113,36 @@ export class WorkTasks {
     this.session = session;
     this.#plans = plans;
     this.#open = open;
+  }
+
+  // A plan's existing tasks can be past the first page.
+  get #more() {
+    return this.session.next !== null && this.session.items.length < 500;
+  }
+
+  async start() {
+    await this.session.start();
+    if (!this.session.error) await this.#fill();
+  }
+
+  stop() {
+    this.#stopped = true;
+    this.session.stop();
+  }
+
+  async #fill() {
+    while (!this.#stopped && !this.session.loading && this.#more) {
+      const before = this.session.items.length;
+      await this.session.reload(true);
+      if (this.session.error || this.session.items.length <= before) break;
+    }
+  }
+
+  async #retry() {
+    if (this.#stopped || this.session.loading) return;
+    // A cursor issued before midnight no longer matches today's query.
+    await this.session.reload();
+    if (!this.session.error) await this.#fill();
   }
 
   /** Each step's task, by its title in the lane's Work, in the plan's order. */
@@ -128,12 +160,36 @@ export class WorkTasks {
     });
   }
 
-  /** Whether a result has steps, is making them, or already made every one. */
-  state(result: string): "none" | "ready" | "making" | "made" {
+  state(result: string): "none" | "loading" | "retry" | "ready" | "making" | "made" {
     if (!this.#plans().get(result)?.steps.length) return "none";
     if (this.#making.has(result)) return "making";
+    if (this.#stopped || this.session.loading) return "loading";
+    if (this.session.error || this.#more) return "retry";
     const tasks = this.tasks(result);
     return tasks.length && tasks.every(Boolean) ? "made" : "ready";
+  }
+
+  /** The card and its expanded view must agree on when creating tasks is safe. */
+  action(result: string) {
+    const state = this.state(result);
+    if (state === "none" || state === "made") return;
+    if (state === "retry")
+      return {
+        label: m.surface_retry(),
+        title: m.task_failed(),
+        onclick: () => void this.#retry(),
+      };
+    return {
+      label:
+        state === "loading"
+          ? m.task_loading()
+          : state === "making"
+            ? m.work_making_tasks()
+            : m.work_make_tasks(),
+      title: m.work_make_tasks_hint(),
+      disabled: state !== "ready",
+      onclick: () => void this.make(result),
+    };
   }
 
   get failed(): boolean {
