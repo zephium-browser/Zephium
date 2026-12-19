@@ -15,8 +15,8 @@ use {
     zephium_core::ids::ItemId,
 };
 
+#[cfg(target_os = "macos")]
 pub(super) trait ChromeLayer {
-    #[cfg(target_os = "macos")]
     fn mount(&self, parent: &objc2_app_kit::NSView, stage: &crate::platform::imp::ContentStage);
 }
 
@@ -26,8 +26,8 @@ pub(super) struct Composed {
     pages: std::collections::HashMap<ItemId, Rc<Destination>>,
 }
 
+#[cfg(target_os = "macos")]
 impl ChromeLayer for Composed {
-    #[cfg(target_os = "macos")]
     fn mount(&self, parent: &objc2_app_kit::NSView, stage: &crate::platform::imp::ContentStage) {
         parent.addSubview(stage);
     }
