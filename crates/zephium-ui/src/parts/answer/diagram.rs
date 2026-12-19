@@ -145,10 +145,15 @@ impl RenderOnce for Diagram {
                             .absolute()
                             .left(s.at(x - 60.))
                             .w(s.at(120.))
-                            .top(s.at(y - 18.))
+                            .top(s.at(y - f32::from(text::caption().line) / 2.))
                             .flex()
                             .justify_center()
-                            .child(words(label, text::caption(), 1, look.ink.tertiary, s))
+                            .child(
+                                // On its line, which it interrupts.
+                                words(label, text::caption(), 1, look.ink.tertiary, s)
+                                    .px(s.of(space::s4()))
+                                    .bg(look.tone.well),
+                            )
                     }),
             )
             .children(self.joints.into_iter().zip(places).enumerate().map(

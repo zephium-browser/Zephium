@@ -1296,6 +1296,9 @@ fn render(
             draw(&mut cx)?;
             if budget != 0 && stage == 2 {
                 act(&mut cx, &|s, _, cx| {
+                    let written = std::collections::HashMap::from([(2, 300)]);
+                    s.answers()
+                        .update(cx, |l, _| l.set_choices(written, Default::default()));
                     s.show_answer(Some(espresso_answer(product, shop, 2, budget)), cx)
                 })?;
             }
