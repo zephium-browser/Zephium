@@ -80,9 +80,6 @@ impl State {
     /// drops as a duplicate, would otherwise refuse every later action.
     fn begin(&mut self) {
         self.pending = None;
-        if self.model.switcher.is_some() {
-            self.content_height = geometry::INITIAL_HEIGHT;
-        }
         self.model.search();
     }
     /// Holds the launcher for one action until it settles, so a second one
@@ -281,9 +278,6 @@ impl Overlay {
             {
                 let mut state = this.state();
                 state.pending = None;
-                if state.model.switcher.is_some() {
-                    state.content_height = geometry::INITIAL_HEIGHT;
-                }
                 if mini {
                     state.model.edit_mini(tab, url);
                 } else {
@@ -306,7 +300,6 @@ impl Overlay {
                 let mut state = this.state();
                 state.pending = None;
                 state.model.show_switcher(snapshot);
-                state.content_height = f64::INFINITY;
             }
             if opening {
                 this.cancel_search(old);
@@ -792,7 +785,11 @@ impl Overlay {
             return;
         };
         let placement = self.placement(work.width, work.height);
-        let height = placement.height(self.state().content_height);
+        let height = window_height(
+            self.state().model.switcher.is_some(),
+            self.state().content_height,
+            placement,
+        );
         crate::panel::place(
             &self.window,
             work.left + placement.x,
@@ -838,7 +835,11 @@ impl Overlay {
             f64::from(work.size.width) / scale,
             f64::from(work.size.height) / scale,
         );
-        let height = placement.height(self.state().content_height);
+        let height = window_height(
+            self.state().model.switcher.is_some(),
+            self.state().content_height,
+            placement,
+        );
         // Windows rescales a window that lands on a display of another scale,
         // so it moves first and is then sized in that display's own units.
         // Sized in the previous display's units, its viewport and clip were
@@ -996,6 +997,18 @@ pub fn update_context(app: &tauri::AppHandle, context: &PanelOwner) {
                 this.present();
             }
         });
+    }
+}
+
+/// The height this presentation stands at: the switcher is a plate sized to
+/// its cards, while the launcher follows the height its content asked for.
+/// Keeping the two apart means the switcher never overwrites the launcher's
+/// own height, which the next search would otherwise reopen at.
+fn window_height(switcher: bool, content_height: f64, placement: geometry::Placement) -> f64 {
+    if switcher {
+        placement.height(f64::INFINITY)
+    } else {
+        placement.height(content_height)
     }
 }
 
@@ -1183,6 +1196,24 @@ fn construct(handle: &tauri::AppHandle, build: BuildPanel) {
             }
             action(&panel);
         }
+    }
+}
+
+#[cfg(test)]
+mod window_height_tests {
+    use super::*;
+
+    #[test]
+    fn the_switcher_stands_at_its_plate_while_the_launcher_keeps_its_content() {
+        let switcher = geometry::Placement::switcher(1440.0, 875.0, 0.0, 6);
+        assert_eq!(
+            window_height(true, geometry::INITIAL_HEIGHT, switcher),
+            switcher.height(f64::INFINITY)
+        );
+        // The launcher's own height survives a switcher and sizes it again.
+        assert_eq!(window_height(false, 250.0, switcher), 250.0);
+        let launcher = geometry::Placement::new(1440.0, 875.0, 0.0);
+        assert_eq!(window_height(false, 250.0, launcher), 250.0);
     }
 }
 
