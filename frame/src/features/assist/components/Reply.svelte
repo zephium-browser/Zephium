@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
   import * as m from "$shared/i18n/messages";
+  import { observe } from "$shared/lib/observe";
   import { tabs } from "$domain/tabs";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
@@ -46,18 +46,42 @@
   const words = $derived(replyText(reply.blocks));
   const site = $derived(session.status?.page?.host ?? null);
 
-  let copied = $state(false);
+  let copyState = $state<"idle" | "writing" | "copied" | "failed">("idle");
+  const copied = $derived(copyState === "copied");
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
-  onDestroy(() => clearTimeout(copyTimer));
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(words);
-      copied = true;
+  let pending: AbortController | undefined;
+  // Reply IDs are local to a conversation. A reused row can also get new text.
+  const owner = $derived(`${session.conversation.id}:${reply.id}`);
+  $effect.pre(() => {
+    void owner;
+    void words;
+    void settled;
+    copyState = "idle";
+    return () => {
+      pending?.abort();
+      pending = undefined;
       clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => (copied = false), 1600);
+    };
+  });
+
+  async function copy() {
+    if (pending) return;
+    const attempt = new AbortController();
+    pending = attempt;
+    clearTimeout(copyTimer);
+    copyState = "writing";
+    let written: boolean;
+    try {
+      const result = await observe(navigator.clipboard.writeText(words), 10_000, attempt.signal);
+      written = result.state === "received";
     } catch {
-      // A denied clipboard leaves the words on screen to select.
+      // The host may not expose the clipboard API.
+      written = false;
     }
+    if (attempt.signal.aborted) return;
+    pending = undefined;
+    copyState = written ? "copied" : "failed";
+    if (written) copyTimer = setTimeout(() => (copyState = "idle"), 1600);
   }
 
   function focus(block: number, tab: string, n: number | null, pressed = false) {
@@ -149,7 +173,7 @@
   {/if}
   {#if settled && words}
     <footer class="foot">
-      <button type="button" class="tool" onclick={copy}>
+      <button type="button" class="tool" aria-disabled={copyState === "writing"} onclick={copy}>
         <Icon icon={copied ? Tick02Icon : Copy01Icon} size={13} strokeWidth={1.8} />{copied
           ? m.assist_copied()
           : m.assist_copy()}
@@ -161,6 +185,9 @@
         </span>
       {/if}
     </footer>
+    {#if copyState === "failed"}
+      <p class="assist-quiet" role="alert">{m.work_code_copy_failed()}</p>
+    {/if}
   {/if}
 </article>
 
