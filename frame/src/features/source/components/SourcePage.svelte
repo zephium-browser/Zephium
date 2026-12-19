@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { commands, type PageSourceView } from "$shared/ipc/bindings";
+  import { observe } from "$shared/lib/observe";
   import { surface as browser } from "$domain/surface";
   import Button from "$shared/ui/Button";
   import IconButton from "$shared/ui/IconButton";
@@ -9,46 +11,78 @@
 
   let { tab }: { tab: string } = $props();
 
-  /** `undefined` while asking; `null` is a document no longer held. */
-  let source = $state<PageSourceView | null | undefined>(undefined);
-  let copied = $state(false);
+  // Native waits up to eight seconds for the document.
+  const REPLY_TIMEOUT_MS = 10_000;
+  let source = $state<PageSourceView | null>(null);
+  let fault = $state<"gone" | "failed" | null>(null);
+  let reading = $state(false);
+  let viewer = $state<HTMLElement>();
+  let copyState = $state<"idle" | "pending" | "copied" | "failed">("idle");
   let reset: ReturnType<typeof setTimeout> | undefined;
-  let lifetime = 0;
+  let visit: AbortController;
 
   $effect(() => {
-    const asked = tab;
-    let active = true;
-    source = undefined;
-    copied = false;
-    void commands
-      .pageSource(asked)
-      .catch(() => null)
-      .then((found) => {
-        if (active) source = found;
-      });
+    const current = new AbortController();
+    visit = current;
+    source = null;
+    fault = null;
+    copyState = "idle";
+    void read(tab, current.signal);
     return () => {
-      active = false;
-      lifetime += 1;
+      current.abort();
       clearTimeout(reset);
     };
   });
+
+  async function read(id: string, signal: AbortSignal, retry?: HTMLButtonElement) {
+    reading = true;
+    const result = await observe(commands.pageSource(id), REPLY_TIMEOUT_MS, signal);
+    if (signal.aborted) return;
+    reading = false;
+    if (
+      result.state !== "received" ||
+      (result.value !== null &&
+        (typeof result.value?.text !== "string" ||
+          typeof result.value.url !== "string" ||
+          typeof result.value.truncated !== "boolean"))
+    ) {
+      fault = "failed";
+      return;
+    }
+    source = result.value;
+    fault = source ? null : "gone";
+    if (source && retry && document.activeElement === retry) {
+      await tick();
+      if (!signal.aborted && document.activeElement === document.body) viewer?.focus();
+    }
+  }
 
   let lines = $derived(source ? sourceLines(source.text) : null);
   let digits = $derived(String(lines?.total ?? 1).length);
   const number = new Intl.NumberFormat();
 
   async function copy() {
-    if (!source) return;
-    const asked = lifetime;
-    try {
-      await navigator.clipboard.writeText(source.text);
-    } catch {
-      return;
-    }
-    if (asked !== lifetime) return;
-    copied = true;
+    if (!source || copyState === "pending") return;
+    const { signal } = visit;
     clearTimeout(reset);
-    reset = setTimeout(() => (copied = false), 1600);
+    copyState = "pending";
+    try {
+      const result = await observe(
+        navigator.clipboard.writeText(source.text),
+        REPLY_TIMEOUT_MS,
+        signal,
+      );
+      if (signal.aborted) return;
+      if (result.state !== "received") {
+        copyState = "failed";
+        return;
+      }
+      copyState = "copied";
+      reset = setTimeout(() => (copyState = "idle"), 1600);
+    } catch {
+      // The Clipboard API can be unavailable in the host.
+      if (!signal.aborted) copyState = "failed";
+    }
   }
 </script>
 
@@ -63,14 +97,27 @@
     <span class="spacer"></span>
     {#if lines}<span class="count">{m.source_lines({ count: number.format(lines.total) })}</span
       >{/if}
-    {#if source}<Button size="compact" onclick={() => void copy()}
-        >{copied ? m.source_copied() : m.source_copy()}</Button
+    {#if source}<Button
+        size="compact"
+        aria-disabled={copyState === "pending"}
+        onclick={() => void copy()}
+        >{copyState === "copied" ? m.source_copied() : m.source_copy()}</Button
       >{/if}
   </header>
 
-  {#if source === null}
-    <p class="note" role="alert">{m.source_gone()}</p>
+  {#if fault}
+    <div class="note retry">
+      <span role="alert">{fault === "gone" ? m.source_gone() : m.surface_render_failed()}</span>
+      <Button
+        size="compact"
+        aria-disabled={reading}
+        onclick={(event) => {
+          if (!reading) void read(tab, visit.signal, event.currentTarget);
+        }}>{m.surface_retry()}</Button
+      >
+    </div>
   {:else if source && lines}
+    {#if copyState === "failed"}<p class="note" role="alert">{m.panel_action_failed()}</p>{/if}
     {#if source.truncated || lines.cut}<p class="note" role="status">
         {m.source_truncated()}
       </p>{/if}
@@ -79,6 +126,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div
       class="viewer"
+      bind:this={viewer}
       role="region"
       aria-label={m.source_title()}
       tabindex="0"
@@ -92,6 +140,8 @@
         </div>
       {/each}
     </div>
+  {:else if reading}
+    <p class="note" role="status">{m.surface_loading()}</p>
   {/if}
 </section>
 
@@ -120,6 +170,13 @@
     padding: 6px 16px 10px;
     color: var(--color-muted);
     font-size: var(--text-body);
+  }
+
+  .retry {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   .viewer {
