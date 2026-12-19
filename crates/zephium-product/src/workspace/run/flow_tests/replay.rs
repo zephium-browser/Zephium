@@ -78,6 +78,7 @@ async fn live() -> LeadModel {
 struct Meter {
     client: Arc<dyn WorkModelClient>,
     tokens: Mutex<(u64, u64, u64)>,
+    stops: Mutex<Vec<String>>,
 }
 
 impl WorkModelClient for Meter {
@@ -87,7 +88,13 @@ impl WorkModelClient for Meter {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
-            let reply = self.client.call(request, events).await?;
+            let result = self.client.call(request, events).await;
+            let stop = match &result {
+                Ok(reply) => format!("{:?}", reply.stop),
+                Err(error) => format!("{error:?}"),
+            };
+            self.stops.lock().unwrap().push(stop);
+            let reply = result?;
             let mut used = self.tokens.lock().unwrap();
             used.0 += reply.usage.input_tokens;
             used.1 += reply.usage.output_tokens;
@@ -101,6 +108,7 @@ async fn once(lead: &LeadModel, words: &str, pages: &str) -> Value {
     let meter = Arc::new(Meter {
         client: lead.client.clone(),
         tokens: Mutex::default(),
+        stops: Mutex::default(),
     });
     let lead = &LeadModel {
         entry: lead.entry.clone(),
@@ -170,6 +178,7 @@ async fn once(lead: &LeadModel, words: &str, pages: &str) -> Value {
         "design":run.answer().design,
         "done": run.status_now() == TaskState::Done,
         "tokens": *meter.tokens.lock().unwrap(),
+        "stops": *meter.stops.lock().unwrap(),
         "verdict_ms": verdict_ms,
         "ms": began.elapsed().as_millis(),
         "plan": run.state.plan,

@@ -125,8 +125,14 @@ pub(super) fn cut(passages: &[Passage], terms: &Terms, room: usize) -> String {
         }
         // What opens a page usually says what it is.
         score += [2.5, 1.5, 0.8].get(scored.len()).copied().unwrap_or(0.);
-        // A price on its own does not say what it buys.
-        if !text
+        // A short product heading gives a standalone price its context.
+        if heading.is_some_and(|h| i - h <= 5 && lines[h].1.len() <= 100)
+            && super::money::prices(text)
+                .next()
+                .is_some_and(|(raw, _, _)| raw == text)
+        {
+            score += 5.;
+        } else if !text
             .split_whitespace()
             .any(|w| w.chars().filter(|c| c.is_alphabetic()).count() > 2)
         {

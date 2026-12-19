@@ -989,7 +989,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         card(&self.product, scope, item.id).await.map(Some)
     }
 
-    fn private(&self) -> bool {
+    pub(super) fn private(&self) -> bool {
         self.state.request.workspace
             || self.state.chosen().next().is_some()
             || self.state.earlier.private

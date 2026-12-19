@@ -7,7 +7,7 @@ use super::comparison::{around, as_written, contains_value, ends_a_range, tells}
 use super::formula::{self, ONE};
 use super::money::measured;
 use super::*;
-pub(super) use draft::check;
+pub(super) use draft::{check, shopping};
 use std::collections::{BTreeMap, HashSet};
 pub(crate) use verdict::{Choice, Design};
 use zephium_core::work::{artifact::*, comparison::*, context::truncate};

@@ -99,6 +99,7 @@ pub(super) fn prices(text: &str) -> impl Iterator<Item = (&str, &'static str, i1
         let end = at + a.len;
         let rest = &text[end..];
         if rest.starts_with(char::is_alphanumeric)
+            && !rest.starts_with("at ")
             && !rest.starts_with("List:")
             && !rest.starts_with("Typical:")
         {
