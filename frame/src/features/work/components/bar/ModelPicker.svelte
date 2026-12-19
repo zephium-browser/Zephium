@@ -230,6 +230,22 @@
   });
   /** No model can run yet: the one thing to do is add a key, so the control is that, not a menu. */
   const keyless = $derived(!!models && leadMissing);
+  const control = $derived(
+    !models && session?.unavailable ? "retry" : keyless ? "setup" : "picker",
+  );
+  $effect.pre(() => {
+    void control;
+    const before = untrack(() => trigger);
+    if (!before || document.activeElement !== before) return;
+    // Chromium blurs the outgoing button before Svelte binds its replacement.
+    // Keep an empty Work composer engaged through that handoff.
+    const field = before.closest(".surface")?.querySelector("textarea");
+    field?.focus({ preventScroll: true });
+    void tick().then(() => {
+      const active = document.activeElement;
+      if (active === document.body || active === field) trigger?.focus({ preventScroll: true });
+    });
+  });
 
   /** The card shows the effort control until it is put away: by Escape, a click elsewhere, or a rest. */
   let effortOpen = $state(false);
@@ -575,8 +591,25 @@
   );
 </script>
 
-{#if keyless}
-  <button type="button" class="model-trigger add-key ui-shine ui-shine-press" onclick={settings}>
+{#if control === "retry" && session}
+  <button
+    bind:this={trigger}
+    type="button"
+    class="model-trigger ui-shine ui-shine-press"
+    aria-label={`${m.ai_unavailable()} ${m.surface_retry()}`}
+    aria-busy={session.reading}
+    aria-disabled={session.reading}
+    onclick={() => void session?.retry()}
+  >
+    <span class="trigger-name">{m.surface_retry()}</span>
+  </button>
+{:else if control === "setup"}
+  <button
+    bind:this={trigger}
+    type="button"
+    class="model-trigger add-key ui-shine ui-shine-press"
+    onclick={settings}
+  >
     <span class="trigger-mark" aria-hidden="true"><Icon icon={Key01Icon} size={14} /></span>
     <span class="trigger-name"
       >{hostedOffer ? m.work_model_start() : m.work_model_add_model_key()}</span

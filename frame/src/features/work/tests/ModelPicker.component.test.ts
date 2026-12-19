@@ -783,3 +783,117 @@ test("a model menu opened in a right-to-left layout reads and anchors that way",
     root.dir = "";
   }
 });
+
+test.each(["lead", "page"] as const)(
+  "retry loads the saved %s model without changing it",
+  async (role) => {
+    const id = "anthropic/claude-opus-5-5";
+    const saved = view(id);
+    saved.effective.page = id;
+    let release!: () => void;
+    const wait = new Promise<void>((done) => (release = done));
+    native.read
+      .mockReset()
+      .mockResolvedValueOnce({ ...saved, fault: "unavailable" })
+      .mockImplementationOnce(async () => {
+        await wait;
+        return saved;
+      });
+    native.choose.mockClear();
+    native.ready.mockImplementation(ready(true));
+    const screen = await render(ModelPicker, { profile: PROFILE, role });
+    try {
+      const retry = screen.getByRole("button", { name: /Try again/ });
+      await expect.element(retry).toBeEnabled();
+      (retry.element() as HTMLButtonElement).focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(retry).toHaveAttribute("aria-busy", "true");
+      await userEvent.keyboard("{Enter}");
+      await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+      expect(native.read).toHaveBeenCalledTimes(2);
+      release();
+      const trigger = screen.getByRole("button", { name: /Model: Claude Opus 5\.5/u });
+      await expect.element(trigger).toHaveFocus();
+      await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+      await trigger.click();
+      await expect.element(page.getByRole("listbox")).toHaveFocus();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+      expect(native.read).toHaveBeenCalledTimes(2);
+      expect(native.choose).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await screen.unmount();
+    }
+  },
+);
+
+test.each(["picker", "draft"] as const)(
+  "a late missing-key reply keeps focus on the %s after retry",
+  async (where) => {
+    await page.viewport(1200, 800);
+    native.account.mockResolvedValueOnce({
+      account: accountFixture({ hosted_models: false }),
+      fault: null,
+      retry_after: null,
+    });
+    native.read.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(models({}));
+    let release!: () => void;
+    const wait = new Promise<void>((done) => (release = done));
+    native.ready.mockImplementationOnce(ready(true)).mockImplementation(async (profile) => {
+      await wait;
+      return ready(false)(profile);
+    });
+    const screen = await render(ModelBarStage, { profile: PROFILE });
+    try {
+      const field = screen.getByRole("textbox");
+      await field.click();
+      const retry = screen.getByRole("button", { name: /Try again/u });
+      await expect.element(retry).toBeVisible();
+      (retry.element() as HTMLButtonElement).focus();
+      await userEvent.keyboard("{Enter}");
+      const trigger = screen.getByRole("button", { name: "Model", exact: true });
+      await expect.element(trigger).toHaveFocus();
+      if (where === "draft") await field.fill("Back to writing");
+      release();
+      const add = screen.getByRole("button", { name: "Add a model key" });
+      await expect.element(add).toBeVisible();
+      await expect.element(where === "draft" ? field : add).toHaveFocus();
+      if (where === "draft") await expect.element(field).toHaveValue("Back to writing");
+    } finally {
+      release();
+      await screen.unmount();
+      native.ready.mockImplementation(ready(true));
+    }
+  },
+);
+
+test("retrying the model list leaves the Work draft and its focus alone", async () => {
+  await page.viewport(1200, 800);
+  const saved = view("anthropic/claude-opus-5-5");
+  let release!: () => void;
+  const wait = new Promise<void>((done) => (release = done));
+  native.ready.mockImplementation(ready(true));
+  native.read.mockRejectedValueOnce(new Error("offline")).mockImplementationOnce(async () => {
+    await wait;
+    return saved;
+  });
+  const screen = await render(ModelBarStage, { profile: PROFILE });
+  try {
+    const words = screen.getByRole("textbox");
+    await words.click();
+    const retry = screen.getByRole("button", { name: /Try again/ });
+    await retry.click();
+    await expect.element(retry).toHaveAttribute("aria-busy", "true");
+    await words.fill("Finish the draft");
+    release();
+    await expect
+      .element(screen.getByRole("button", { name: /Model: Claude Opus 5\.5/u }))
+      .toBeEnabled();
+    await expect.element(words).toHaveValue("Finish the draft");
+    await expect.element(words).toHaveFocus();
+  } finally {
+    release();
+    await screen.unmount();
+  }
+});
