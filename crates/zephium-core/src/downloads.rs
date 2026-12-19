@@ -508,13 +508,14 @@ pub fn is_dangerous_file(name: &str) -> bool {
 
 pub fn is_dangerous_file_on(name: &str, windows: bool) -> bool {
     let name = name.trim_end_matches(['.', ' ']);
-    name.rsplit_once('.').is_some_and(|(stem, extension)| {
+    // The last extension decides even when nothing precedes it: a hidden
+    // `.bat` is still the batch file the system runs from a double click.
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
         let known = |list: &[&str]| {
             list.iter()
                 .any(|known| known.eq_ignore_ascii_case(extension))
         };
-        !stem.is_empty()
-            && !extension.is_empty()
+        !extension.is_empty()
             && (known(DANGEROUS_EXTENSIONS) || (windows && known(WINDOWS_ONLY_EXTENSIONS)))
     })
 }
@@ -713,7 +714,9 @@ fn sanitize_filename(suggested: &str, limit: usize) -> String {
             name.push(ch);
         }
     }
-    let name = name.trim_matches([' ', '.']);
+    // Only trailing dots and spaces are litter the system drops. A leading
+    // dot names a hidden file (`.env`), which is a name people keep.
+    let name = name.trim_start_matches(' ').trim_end_matches([' ', '.']);
     if name.is_empty() {
         return "download".into();
     }
@@ -769,6 +772,20 @@ mod tests {
         let bounded = safe_filename(&"é".repeat(1000));
         assert!(bounded.len() <= 220);
         assert_eq!(safe_filename(&bounded), bounded);
+    }
+    #[test]
+    fn a_leading_dot_names_a_hidden_file_and_is_not_litter() {
+        for name in [".env", ".gitignore", ".config", ".env.local"] {
+            assert_eq!(safe_filename(name), name, "{name}");
+            assert!(valid_filename(name), "{name}");
+        }
+        // A name made only of dots still cannot be a file.
+        for name in [".", "..", "...", " . "] {
+            assert_eq!(safe_filename(name), "download", "{name}");
+            assert!(!valid_filename(name), "{name}");
+        }
+        // The trailing litter the system drops is still dropped.
+        assert_eq!(safe_filename(".env. "), ".env");
     }
     #[test]
     fn escaping_reserved_names_respects_the_suggestion_budget() {
@@ -927,12 +944,22 @@ mod tests {
             "data.csv",
             "exe.txt",
             "exe",
-            ".exe",
             "download",
             "page.html",
             "movie.mp4",
             "README",
         ] {
+            assert!(!is_dangerous_file(name), "{name}");
+        }
+    }
+    #[test]
+    fn a_hidden_name_is_held_for_the_type_the_system_would_run() {
+        // Explorer hides the extension, so a name whose stem is only a dot
+        // still reads as the program type to the shell.
+        for name in [".exe", ".bat", ".dmg", ".ps1", ".pkg"] {
+            assert!(is_dangerous_file(name), "{name}");
+        }
+        for name in [".txt", ".pdf", ".env", ".", ".."] {
             assert!(!is_dangerous_file(name), "{name}");
         }
     }
@@ -1001,6 +1028,7 @@ mod tests {
                     format!("file.{extension}."),
                     format!("file.{extension}  "),
                     format!("file.{extension}. . "),
+                    format!(".{extension}"),
                 ] {
                     assert!(is_dangerous_file_on(&name, windows), "{name} {windows}");
                 }
@@ -1008,7 +1036,6 @@ mod tests {
                     format!("photo.{extension}.txt"),
                     format!("notes.{extension}.pdf"),
                     format!("{extension}.txt"),
-                    format!(".{extension}"),
                     extension.to_string(),
                 ] {
                     assert!(!is_dangerous_file_on(&name, windows), "{name} {windows}");
@@ -1040,6 +1067,7 @@ mod tests {
                 format!("disk.{extension}."),
                 format!("disk.{extension}  "),
                 format!("disk.{extension}. . "),
+                format!(".{extension}"),
             ] {
                 assert!(is_dangerous_file_on(&name, true), "{name}");
                 assert!(!is_dangerous_file_on(&name, false), "{name}");
@@ -1048,7 +1076,6 @@ mod tests {
                 format!("photo.{extension}.txt"),
                 format!("notes.{extension}.pdf"),
                 format!("{extension}.txt"),
-                format!(".{extension}"),
                 extension.to_string(),
             ] {
                 assert!(!is_dangerous_file_on(&name, true), "{name}");
