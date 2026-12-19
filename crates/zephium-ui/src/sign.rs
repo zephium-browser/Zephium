@@ -107,6 +107,8 @@ signs! {
     Video => "videocamera",
     Warning => "danger-triangle",
     Whole => "full-screen",
+    WindowFill => "window-fill",
+    WindowRestore => "window-restore",
     Wrong => "danger-circle",
 }
 

@@ -30,7 +30,7 @@ struct Beside {
 }
 
 /// Where a button or an open menu lies.
-type Spot = Rc<Cell<Bounds<Pixels>>>;
+pub(super) type Spot = Rc<Cell<Bounds<Pixels>>>;
 /// The same, for as long as its owner is there.
 type Lent = Weak<Cell<Bounds<Pixels>>>;
 
@@ -44,6 +44,12 @@ thread_local! {
     static PANELS: RefCell<Vec<Weak<Cell<Bounds<Pixels>>>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Remembers where something that lies over the window stands, for as long as
+/// `spot` is kept.
+pub(super) fn stands(spot: &Spot) {
+    PANELS.with_borrow_mut(|panels| panels.push(Rc::downgrade(spot)));
+}
+
 /// The pointer is on a button that opens something.
 fn on_button(at: Point<Pixels>) -> bool {
     BUTTONS.with_borrow_mut(|buttons| {
@@ -53,7 +59,7 @@ fn on_button(at: Point<Pixels>) -> bool {
     })
 }
 
-/// The parts of the window that open menus and panels cover.
+/// The parts of the window that open menus, panels and notices cover.
 pub fn flyouts() -> Vec<Bounds<Pixels>> {
     PANELS.with_borrow_mut(|panels| {
         panels.retain(|panel| panel.strong_count() > 0);
@@ -95,9 +101,8 @@ impl Flyout {
         let trigger = Spot::default();
         BUTTONS.with_borrow_mut(|buttons| buttons.push(Rc::downgrade(&trigger)));
         let (submenu, out) = (Spot::default(), Spot::default());
-        PANELS.with_borrow_mut(|panels| {
-            panels.extend([&submenu, &out].map(Rc::downgrade));
-        });
+        stands(&submenu);
+        stands(&out);
         Self {
             opening: Arrival::new(),
             open: false,

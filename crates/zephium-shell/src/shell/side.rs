@@ -25,6 +25,7 @@ use zephium_ui::parts::{AppIcon, Lead, RunState, Turning};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::size;
 
+use super::board::run_state as card_run;
 use super::field::card_sign;
 use super::menu::Subject;
 use super::places::Panel;
@@ -32,7 +33,7 @@ use super::{Chrome, Place, Shell};
 use crate::model::{self as m, CardId, CardKind, GroupId, Outline as _, ResourceId, WorkspaceId};
 use zephium_host::contract::WorkspaceRow;
 
-pub(super) use names::chosen;
+pub(super) use names::{chosen, NO_TITLE};
 use peek::quick_look;
 pub(super) use peek::Glance;
 pub(super) use zephium_ui::parts::sidebar::keys;
@@ -203,17 +204,19 @@ impl Shell {
                 row.chosen = selected.contains(&card.id);
                 row
             });
-            let name = group.name.trim();
+            let count = cards.len();
+            let own = !matches!(group.name.trim(), "" | "Group");
             // A group without a name of its own goes by its first card.
             let mut head = match cards.next() {
                 Some(only) if cards.len() == 0 => {
                     rows.push(only);
                     continue;
                 }
-                Some(first) if name.is_empty() => first,
+                Some(first) if !own => first,
                 Some(first) => {
                     let lead = Lead::Sign(Sign::Folder);
-                    let mut head = SidebarRow::new(group_key(group.id), name.to_owned(), lead);
+                    let mut head =
+                        SidebarRow::new(group_key(group.id), group.name.trim().to_owned(), lead);
                     head.inside.push(first);
                     head
                 }
@@ -223,7 +226,7 @@ impl Shell {
             let open = self.side.folds.get(&group.id).copied();
             let holds = head.inside.iter().any(|row| row.chosen);
             head.arrow = Some(open.unwrap_or(holds || canvas.cards.len() <= ALL_OPEN));
-            head.end = Some(head.inside.len().to_string().into());
+            head.end = Some(count.to_string().into());
             rows.push(head);
         }
         rows
@@ -249,16 +252,7 @@ impl Shell {
             ),
             (None, _) => ("File".into(), true),
         };
-        let run = board.runs.get(&id).map(|(state, _)| {
-            use super::flow::RunState as Flow;
-            match state {
-                Flow::Waiting => RunState::Starting,
-                Flow::NeedsYou => RunState::Waiting,
-                Flow::Working => RunState::Working(Turning::Going),
-                Flow::Done => RunState::Done,
-                Flow::Failed => RunState::Failed,
-            }
-        });
+        let run = board.runs.get(&id).map(|(state, _)| card_run(*state));
         // An agent at work leads with its state; once done, the card is
         // itself again.
         let lead = match run.filter(|run| *run != RunState::Done) {

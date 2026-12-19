@@ -11,7 +11,7 @@ use zephium_ui::parts::{
     Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens, Typed as _,
 };
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
 use super::flow::FlowIntent;
 use super::side::{self, keys};
@@ -102,7 +102,12 @@ impl Shell {
                         div()
                             .min_w_0()
                             .max_w(room - size::control_m() * away)
-                            .px(space::s6())
+                            .px(space::s8())
+                            .py(space::s4())
+                            .ml(-space::s2())
+                            // Cards that pass beneath it don't run into it.
+                            .rounded(radius::row())
+                            .bg(cx.look().tone.well)
                             .one_line()
                             .step(text::title())
                             .text_color(cx.look().ink.primary)

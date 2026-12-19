@@ -173,7 +173,7 @@ impl Shell {
     /// past them.
     fn aligned(rows: Found) -> Div {
         let mark = (size::control_s() - size::icon_m()) / 2.;
-        div().mx(-space::s12() - mark).child(rows)
+        div().mx(-space::s8() - mark).child(rows)
     }
 
     /// Rows of offers under one slip. Each comes with its place in the walk.

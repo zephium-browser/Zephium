@@ -1,0 +1,232 @@
+//! Where the view of the canvas goes: to a card, to everything, along with a
+//! run, and never under the field.
+
+use gpui::{Context, Window};
+use zephium_canvas::model::{Camera, Point, Rect};
+use zephium_ui::tokens::space;
+
+use super::{camera, canvas_id, join, Place, Shell};
+use crate::model::{self as m, CanvasBounds as _, CardId};
+
+/// The nearest the view goes along with a run.
+const CALM: f32 = 0.8;
+/// The room it leaves around what a run made.
+const AIR: f32 = 24.;
+
+impl Shell {
+    /// The canvas and the part of it nothing covers, as the layout is heading.
+    pub(super) fn area(&self) -> camera::Area {
+        let well = self.well_at(self.sidebar.target());
+        let side = |v: gpui::Pixels| f32::from(v);
+        let (x, y) = (side(well.left()), side(well.top()));
+        let (w, h) = (
+            side(well.size.width).max(1.),
+            side(well.size.height).max(1.),
+        );
+        // Clear of the field hanging from the top edge.
+        let field = self.field.settled();
+        let (air, top) = (side(space::s32()), side(field + space::s24()));
+        let free = Rect::new(
+            x + air,
+            y + top,
+            (w - air * 2.).max(160.),
+            (h - top - air).max(160.),
+        );
+        camera::Area {
+            view: Rect::new(x, y, w, h),
+            free,
+        }
+    }
+
+    /// The canvas in the window, beside as much of the sidebar as shows.
+    pub(super) fn well(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.well_at(self.sidebar.value())
+    }
+
+    pub(super) fn well_at(&self, sidebar: f32) -> gpui::Bounds<gpui::Pixels> {
+        let (w, h) = self.size;
+        zephium_ui::parts::ground::well(gpui::size(gpui::px(w), gpui::px(h)), sidebar)
+    }
+
+    /// Goes along with a run until the person takes the view themselves. Shows
+    /// everything the run has made, calmly from a little way off, or only
+    /// `newest` once the whole would be smaller than `least`.
+    pub(super) fn follow(&mut self, newest: Rect, least: f32, cx: &mut Context<Self>) {
+        if self.canvas.read(cx).touched() || self.place != Place::Canvas {
+            return;
+        }
+        let area = self.area();
+        let air = |rect: Rect| rect.expand(Point::new(AIR, AIR));
+        let mut made = self.cards().iter().filter(|card| self.is_run_card(card));
+        let whole = made.by_ref().map(|card| card.bounds.rect());
+        let whole = air(whole.fold(newest, join));
+        let least = least.min(CALM);
+        let now = self.canvas.read(cx).camera();
+        let fits = camera::fit(whole, area, 0., CALM);
+        let calm = (least..=CALM).contains(&now.zoom());
+        let to = if fits.zoom() >= least {
+            (!calm || !camera::shows(now, whole, area)).then_some(fits)
+        } else {
+            let near = Camera::new(now.center, now.zoom().clamp(least, CALM));
+            let newest = air(newest);
+            (!calm || !camera::shows(now, newest, area)).then(|| camera::reveal(near, newest, area))
+        };
+        if let Some(to) = to {
+            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
+            cx.notify();
+        }
+    }
+
+    /// Glides the view to `world` without going below `min` zoom: what does
+    /// not fit is cut at the edges rather than shrunk.
+    pub fn look_near(&mut self, world: Rect, min: f32, cx: &mut Context<Self>) {
+        let to = camera::fit(world.expand(Point::new(40., 40.)), self.area(), min, 1.);
+        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        cx.notify();
+    }
+
+    /// Glides the view to show `world`, a part of the canvas.
+    pub fn look_at(&mut self, world: Rect, cx: &mut Context<Self>) {
+        let to = camera::fit(world.expand(Point::new(40., 40.)), self.area(), 0.25, 1.);
+        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        cx.notify();
+    }
+
+    /// A card and what sits around it: its group, and cards just beside it.
+    pub(super) fn surroundings(&self, id: CardId) -> Option<(Rect, Rect)> {
+        let card = self.card(id)?;
+        let rect = card.bounds.rect();
+        let reach = rect.expand(Point::new(rect.size.x * 0.7, rect.size.y * 0.5));
+        let near = self
+            .cards()
+            .iter()
+            .filter(|c| c.group == card.group || c.bounds.rect().overlaps(reach))
+            .map(|c| c.bounds.rect())
+            .fold(rect, crate::model::union);
+        Some((rect, near))
+    }
+
+    /// Shows every card, or the start of an empty canvas.
+    pub(super) fn frame_cards(&mut self, _: &Window, cx: &mut Context<Self>) {
+        // Where the person has not been yet, a run may lead.
+        self.canvas.update(cx, |canvas, _| canvas.untouch());
+        let c = self.store.state.canvas.workspace.camera;
+        let saved = (c != m::Camera::default()).then(|| {
+            Camera::new(
+                Point::new(c.x as f32, c.y as f32),
+                c.zoom_milli as f32 / 1000.,
+            )
+        });
+        let camera = saved.unwrap_or_else(|| self.overview(0.4));
+        self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
+    }
+
+    /// Everything at once if it fits above `min`, else the latest group.
+    pub(super) fn overview(&self, min: f32) -> Camera {
+        let area = self.area();
+        let all = self
+            .cards()
+            .iter()
+            .map(|c| c.bounds.rect())
+            .reduce(crate::model::union);
+        let Some(all) = all else {
+            return camera::fit(Rect::new(-1., -1., 2., 2.), area, 1., 1.);
+        };
+        let whole = camera::fit(all, area, 0.05, 1.);
+        if whole.zoom() >= min {
+            return whole;
+        }
+        let latest = self.cards().iter().max_by_key(|c| c.changed);
+        match latest.and_then(|c| self.surroundings(c.id)) {
+            Some((_, near)) => camera::fit(near, area, min, 1.),
+            None => whole,
+        }
+    }
+
+    /// Cmd+0: the whole canvas.
+    pub(super) fn show_all(&mut self, cx: &mut Context<Self>) {
+        self.canvas.update(cx, |canvas, _| canvas.touch());
+        if self.place != Place::Canvas {
+            return;
+        }
+        let extras = self
+            .answer_bounds(cx)
+            .into_iter()
+            .chain(self.connected.workflow.rect)
+            .chain(self.search.read(cx).bounds())
+            .reduce(join);
+        if let Some(rect) = extras {
+            let all = self
+                .cards()
+                .iter()
+                .fold(rect, |all, c| join(all, c.bounds.rect()));
+            let to = camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.);
+            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
+        } else {
+            let c = self.overview(0.05);
+            self.canvas.update(cx, |canvas, cx| canvas.glide(c, cx));
+        }
+    }
+
+    pub(super) fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        self.canvas.update(cx, |canvas, _| canvas.touch());
+        if self.place != Place::Canvas {
+            return;
+        }
+        self.canvas.update(cx, |c, cx| {
+            let now = c.camera();
+            let to = Camera::new(now.center, (now.zoom() * factor).clamp(0.1, 2.));
+            c.glide(to, cx);
+        });
+    }
+
+    /// Goes to one card: framed at a size you can read, centred in the free area.
+    pub(super) fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
+        self.canvas.update(cx, |canvas, _| canvas.touch());
+        let Some(card) = self.card(id).map(|c| c.bounds.rect()) else {
+            return;
+        };
+        let to = camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.);
+        self.canvas.update(cx, |c, cx| {
+            c.selection.select(canvas_id(id), false);
+            c.glide(to, cx);
+        });
+    }
+
+    /// A new card came: the view moves only as far as it must to show it.
+    pub(super) fn bring_into_view(&mut self, id: CardId, cx: &mut Context<Self>) {
+        let Some((card, _)) = self.surroundings(id) else {
+            return;
+        };
+        let area = self.area();
+        let alone = self.cards().len() == 1;
+        self.canvas.update(cx, |c, cx| {
+            c.selection.select(canvas_id(id), false);
+            let now = c.camera();
+            if alone {
+                c.glide(
+                    camera::fit(card.expand(Point::new(40., 40.)), area, 0.4, 1.),
+                    cx,
+                );
+            } else if !camera::shows(now, card, area) {
+                let to = camera::reveal(now, card.expand(Point::new(24., 24.)), area);
+                c.glide(to, cx);
+            } else {
+                cx.notify();
+            }
+        });
+    }
+
+    /// Leaves the open card for a view that shows it among its neighbours.
+    pub(super) fn land(&mut self, id: CardId, cx: &mut Context<Self>) {
+        let area = self.area();
+        let target = self.surroundings(id).and_then(|(card, near)| {
+            let before = self.canvas.read(cx).home()?;
+            Some(camera::landing(before, card, near, area))
+        });
+        self.canvas.update(cx, |c, cx| match target {
+            Some(to) => c.back_to(to, cx),
+            None => c.back(cx),
+        });
+    }
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::side::NO_TITLE;
 use std::sync::Arc;
 use zephium_host::contract::{CanvasView, Content};
 
@@ -82,7 +83,12 @@ impl Shell {
             let url = view.addresses.get(&c.id).cloned();
             let site = url.as_deref().and_then(media::site);
             let body = board.faces.get(&c.id).and_then(|f| f.body.clone());
-            let title = c.title.clone().into();
+            // A page without a title goes by its site.
+            let unnamed = c.title.trim().is_empty() || c.title == NO_TITLE;
+            let title = match site.clone().filter(|_| unnamed) {
+                Some(site) => site.into(),
+                None => c.title.clone().into(),
+            };
             board.faces.insert(
                 c.id,
                 Face {

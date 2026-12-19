@@ -202,7 +202,7 @@ fn paint_map(
             from + off,
             area(px(card.rect.size.x * near), px(card.rect.size.y * near)),
         );
-        let corner = (radius::card() * near).max(px(2.));
+        let corner = (radius::card() * near).max(space::s2());
         paint_card(at, corner, card, look, window);
         if card.picture.is_some() {
             continue;

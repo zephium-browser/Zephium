@@ -15,16 +15,17 @@ use crate::shell::Shell;
 
 /// The longest name taken from what is in a workspace.
 const LONGEST: usize = 120;
+/// What a page without a title is kept as.
+pub(in crate::shell) const NO_TITLE: &str = "Untitled";
 
-/// A name a person gave, as opposed to an empty one or one made up for them
-/// by an earlier version ("New workspace 3", the address of a page without a
-/// title).
+/// A name a person gave, as opposed to an empty one or one made up for
+/// them ("New workspace 3", "Untitled", the address of a page without a title).
 pub(in crate::shell) fn chosen(name: &str) -> Option<&str> {
     let name = name.trim();
     let made = name
         .strip_prefix("New workspace")
         .is_some_and(|rest| rest.is_empty() || rest.trim().parse::<u32>().is_ok());
-    (!name.is_empty() && !made && !is_machine(name)).then_some(name)
+    (!name.is_empty() && !made && name != NO_TITLE && !is_machine(name)).then_some(name)
 }
 
 /// The bare address of a computer, like "127.0.0.1:8080".
@@ -54,7 +55,7 @@ pub(super) fn as_name(title: &str, site: Option<&str>) -> Option<String> {
                     && matches!(title[site.len()..].chars().next(), None | Some(':' | '/'))
             })
         });
-    (!title.is_empty() && !address && title != "Note")
+    (!title.is_empty() && !address && title != "Note" && title != NO_TITLE)
         .then(|| title.chars().take(LONGEST).collect())
 }
 

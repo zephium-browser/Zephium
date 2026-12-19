@@ -10,16 +10,15 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, SharedString,
-    Subscription, Window,
+    px, AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, Pixels,
+    SharedString, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::product::{FieldPlace, MAX_FIELD_DRAFTS};
 use zephium_ui::movement::{Opening, Spring};
 use zephium_ui::parts::Lead;
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::motion;
-use zephium_ui::IconName;
+use zephium_ui::tokens::{motion, size};
 
 use super::search::Mode;
 use super::{Place, SearchAsked, Shell};
@@ -113,6 +112,17 @@ pub struct FieldState {
 }
 
 impl FieldState {
+    /// How far down it reaches once it has come to rest, when it stays open
+    /// over the canvas: for a run, not for a moment's typing.
+    pub fn settled(&self) -> Pixels {
+        match self.shows {
+            draw::Shows::Run | draw::Shows::Stop if self.opening.heads_open() => {
+                px(self.tall.target())
+            }
+            _ => size::field_bar(),
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Shell>, subs: &mut Vec<Subscription>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(""));
         subs.push(cx.subscribe_in(&input, window, Shell::field_event));
@@ -725,14 +735,5 @@ pub(super) fn card_sign(kind: &CardKind) -> Sign {
         CardKind::Note(_) => Sign::Note,
         CardKind::Image(_) | CardKind::Piece(_) => Sign::Picture,
         _ => Sign::File,
-    }
-}
-
-pub fn card_icon(kind: &CardKind) -> IconName {
-    match kind {
-        CardKind::Search(_) | CardKind::Page(_) => IconName::Globe,
-        CardKind::Note(_) => IconName::Note,
-        CardKind::Image(_) | CardKind::Piece(_) => IconName::Image,
-        _ => IconName::File,
     }
 }

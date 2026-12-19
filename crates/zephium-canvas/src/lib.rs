@@ -7,8 +7,8 @@ mod input;
 mod paint;
 
 use gpui::{
-    AnyView, App, Context, EventEmitter, FocusHandle, Focusable, Hsla, RenderImage, SharedString,
-    Subscription, Task, Window,
+    AnyElement, AnyView, App, Context, EventEmitter, FocusHandle, Focusable, Hsla, RenderImage,
+    SharedString, Subscription, Task, Window,
 };
 pub use images::Image;
 use model::{Camera, Culling, Detail, Id, Point, Rect, Selection, SpatialIndex};
@@ -26,21 +26,25 @@ pub struct Style {
     pub grid: Option<Hsla>,
     pub connection: Hsla,
     pub selection: Hsla,
-    /// Corner radius of a card at unit zoom, for its selection ring.
-    pub radius: f32,
     pub text_size: f32,
     pub travel: Duration,
+    /// How long a card takes into the hand, and back out of it.
+    pub lift: Duration,
+    /// How far the pointer goes before a press is a drag.
+    pub drag: f32,
+    /// Whether a drag with Alt held draws a line from card to card.
+    pub connects: bool,
 }
 
+/// Cards that belong together, and where they begin.
 #[derive(Clone, Debug)]
 pub struct Shape {
     /// Shapes with the same key between scenes move instead of jumping.
     pub key: (Id, usize),
     pub rect: Rect,
-    pub color: Hsla,
-    pub radius: f32,
-    /// A name drawn just above the shape at a constant, readable size.
-    pub label: Option<(gpui::SharedString, Hsla)>,
+    /// What the cards in it are called together.
+    pub name: SharedString,
+    pub count: usize,
 }
 
 #[derive(Default)]
@@ -73,7 +77,15 @@ pub struct CardFrame {
     pub detail: Detail,
     pub scale: f32,
     pub text_size: Option<f32>,
+    /// The side of one dot of the screen.
+    pub pixel: f32,
     pub selected: bool,
+    /// The keyboard is on it.
+    pub focused: bool,
+    /// The pointer is on it.
+    pub over: bool,
+    /// How far it is in the hand, from 0 to 1.
+    pub lift: f32,
     pub entered: bool,
     /// How far the card has grown toward filling the view, from 0 to 1.
     pub opening: f32,
@@ -95,7 +107,16 @@ pub struct PagePlacement {
 pub trait Cards: 'static {
     fn label(&self, id: Id) -> SharedString;
     fn full(&mut self, id: Id, window: &mut Window, cx: &mut App) -> AnyView;
+    /// Nothing clips this, so a shadow or a ring may reach past the card.
     fn paint(&self, card: &CardFrame, window: &mut Window, cx: &mut App);
+    /// Something that lies on the card and draws itself, as large as the card.
+    fn over(&self, _card: &CardFrame, _cx: &mut App) -> Option<AnyElement> {
+        None
+    }
+    /// Paints what says that cards belong together.
+    fn group(&self, _shape: &Shape, _at: Rect, _zoom: f32, _window: &mut Window, _cx: &mut App) {}
+    /// Paints the line from one card to another.
+    fn link(&self, _from: Rect, _to: Rect, _window: &mut Window, _cx: &mut App) {}
     fn image(&self, _id: Id) -> Option<Image> {
         None
     }
@@ -140,6 +161,13 @@ impl EventEmitter<Intent> for Canvas {}
 pub struct Visible(pub Vec<Id>);
 impl EventEmitter<Visible> for Canvas {}
 
+/// A card on its way into the hand or out of it.
+struct Lift {
+    held: bool,
+    from: f32,
+    since: Instant,
+}
+
 struct Travel {
     start: Instant,
     from: Camera,
@@ -148,7 +176,8 @@ struct Travel {
     target: f32,
 }
 
-/// Drag a selected lower-right corner to resize. Alt-drag links two cards.
+/// Drag the lower-right corner of a chosen card to resize it. Where the style
+/// allows it, Alt-drag links two cards.
 /// Arrows and Tab navigate, Alt-arrows move, Alt-Shift-arrows resize.
 /// C then Enter connects the starting card to the focused card. Escape backs out.
 pub struct Canvas {
@@ -165,6 +194,12 @@ pub struct Canvas {
     images: images::Images,
     gesture: Option<input::Gesture>,
     space: bool,
+    /// The card the pointer is on, and whether it is on the corner that
+    /// changes its size.
+    over: Option<(Id, bool)>,
+    lifts: HashMap<Id, Lift>,
+    /// The person has moved the view or something on it.
+    touched: bool,
     connecting: Option<Id>,
     travel: Option<Travel>,
     opened: Option<(Id, Camera)>,
@@ -215,6 +250,9 @@ impl Canvas {
             culling: Culling::default(),
             gesture: None,
             space: false,
+            over: None,
+            lifts: HashMap::new(),
+            touched: false,
             connecting: None,
             travel: None,
             opened: None,
@@ -280,6 +318,7 @@ impl Canvas {
         changed: &[(Id, Rect)],
         removed: &[Id],
         shapes: Vec<Shape>,
+        connections: Vec<(Id, Id)>,
         cx: &mut Context<Self>,
     ) {
         let now = Instant::now();
@@ -313,6 +352,7 @@ impl Canvas {
             self.slide_shapes(&shapes, now)
         }
         self.scene.shapes = shapes;
+        self.scene.connections = connections;
         cx.notify();
     }
     pub fn refresh_view(&mut self, id: Id, cx: &mut Context<Self>) {
@@ -361,6 +401,51 @@ impl Canvas {
         self.shape_moves
             .retain(|_, (_, start)| start.elapsed().as_secs_f32() < slide);
         !self.moves.is_empty() || !self.shape_moves.is_empty()
+    }
+
+    /// Whether the person has moved the view or something on it since
+    /// [`Self::untouch`].
+    pub fn touched(&self) -> bool {
+        self.touched
+    }
+
+    /// Says that the person moved the view by other means than the canvas.
+    pub fn touch(&mut self) {
+        self.touched = true;
+    }
+
+    pub fn untouch(&mut self) {
+        self.touched = false;
+    }
+
+    /// How far a card is in the hand now.
+    fn lift(&self, id: Id) -> f32 {
+        self.lifts.get(&id).map_or(0., |lift| {
+            let whole = self.style.lift.as_secs_f32();
+            let part = if whole > 0. {
+                settle((lift.since.elapsed().as_secs_f32() / whole).min(1.))
+            } else {
+                1.
+            };
+            let to = if lift.held { 1. } else { 0. };
+            lift.from + (to - lift.from) * part
+        })
+    }
+
+    pub(crate) fn hold(&mut self, ids: &[Id], held: bool) {
+        for &id in ids {
+            let from = self.lift(id);
+            let since = Instant::now();
+            self.lifts.insert(id, Lift { held, from, since });
+        }
+    }
+
+    /// Forgets cards that lie on the canvas again; whether any still moves.
+    fn settle_lifts(&mut self) -> bool {
+        let whole = self.style.lift;
+        self.lifts
+            .retain(|_, lift| lift.held || lift.since.elapsed() < whole);
+        self.lifts.values().any(|lift| lift.since.elapsed() < whole)
     }
 
     /// The canvas area in window pixels, as of the last frame.

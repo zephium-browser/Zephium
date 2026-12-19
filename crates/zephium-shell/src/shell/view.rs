@@ -1,23 +1,18 @@
 //! Drawing the shell: sidebar, content, top bar, field and switcher.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::StyledImage as _;
 use gpui::{
-    canvas, div, point, px, size as area, AnyElement, Context, ExternalPaths, FontWeight,
-    InteractiveElement, IntoElement, ModifiersChangedEvent, MouseButton, ParentElement, Render,
-    Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea,
+    canvas, div, px, Context, ExternalPaths, InteractiveElement, IntoElement,
+    ModifiersChangedEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Window,
 };
-use zephium_ui::button::Button;
-use zephium_ui::look::{radius, space, text, Elevation};
 use zephium_ui::parts::{ground, Menu};
 use zephium_ui::sign::Sign;
-use zephium_ui::style::TextStyled;
-use zephium_ui::tokens::{self, size};
-use zephium_ui::{Glyph, IconName};
+use zephium_ui::tokens::{self, size, ActiveLook as _};
 
 use super::actions::*;
-use super::field::card_icon;
 use super::menu::Subject;
+use super::notices::captions;
 use super::side::keys;
 use super::{head, Chrome, Command, Place, Shell};
 
@@ -34,9 +29,7 @@ impl Render for Shell {
         if moving {
             window.request_animation_frame();
         }
-        let look = self.look;
-        let p = look.palette;
-        let new = tokens::ActiveLook::look(&**cx);
+        let look = cx.look();
         let whole = window.viewport_size();
         let vw = f32::from(whole.width);
         self.size = (vw, f32::from(whole.height));
@@ -57,7 +50,7 @@ impl Render for Shell {
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
         if let Some(material) = &mut self.material {
-            material.frame(well, new.tone.material);
+            material.frame(well, look.tone.material);
         }
         {
             let mut b = self.board.borrow_mut();
@@ -71,11 +64,8 @@ impl Render for Shell {
         let mut overlays = Vec::new();
         let head = self.render_head(well, cx);
         let zoom = self.render_zoom(cx);
-        let caption = (self.chrome == Chrome::Windows).then(|| caption_buttons(window, &look));
-        let switcher = self.render_switcher(cw, ch, cx).map(|(el, b)| {
-            overlays.push(b);
-            el
-        });
+        let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
+        let switcher = self.render_switcher(well.size.width, window, cx);
         let question = (self.top.value() > 0.99)
             .then(|| self.render_question(cw, bar, cx))
             .flatten()
@@ -114,12 +104,6 @@ impl Render for Shell {
             el
         });
         let menu = self.render_menu(window, cx);
-        if self.connected.message.is_some() {
-            overlays.push(gpui::Bounds::new(
-                point(px(24.), px(50.)),
-                gpui::size(px(390.), px(38.)),
-            ));
-        }
         // What lies over the canvas is placed in it; the field and the menu
         // are placed in the window.
         let mut overlays: Vec<_> = overlays.into_iter().map(|b| b + well.origin).collect();
@@ -238,72 +222,7 @@ impl Render for Shell {
             .children(review)
             .children(panel)
             .children(downloads)
-            .when(
-                self.place
-                    .card()
-                    .is_some_and(|id| self.board.borrow().crashed.contains(&id)),
-                |el| {
-                    let weak = cx.weak_entity();
-                    el.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::S12)
-                                    .bg(p.surface.overlay)
-                                    .rounded(radius::BUTTON)
-                                    .p(space::S12)
-                                    .occlude()
-                                    .child("This page stopped working.")
-                                    .child(Button::new("reload-stopped", "Reload").on_click(
-                                        move |w, cx| {
-                                            let _ = weak.update(cx, |s, cx| {
-                                                s.command(Command::Reload, w, cx)
-                                            });
-                                        },
-                                    )),
-                            ),
-                    )
-                },
-            )
-            .when_some(self.store.state.pending.warning, |el, message| {
-                el.child(
-                    div()
-                        .absolute()
-                        .bottom(space::S16)
-                        .left(space::S16)
-                        .bg(p.surface.overlay)
-                        .rounded(radius::BUTTON)
-                        .p(space::S12)
-                        .child(message),
-                )
-            })
-            .when_some(self.connected.message, |el, message| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(50.))
-                        .left(px(24.))
-                        .bg(p.surface.overlay)
-                        .rounded(radius::BUTTON)
-                        .occlude()
-                        .child(Button::new("notice", message).on_click({
-                            let weak = cx.weak_entity();
-                            move |_, cx| {
-                                let _ = weak.update(cx, |s, cx| {
-                                    s.connected.message = None;
-                                    cx.notify()
-                                });
-                            }
-                        })),
-                )
-            })
+            .child(self.render_notices(cx))
             .children(permission);
 
         div()
@@ -313,7 +232,7 @@ impl Render for Shell {
             .size_full()
             .relative()
             .font_family(tokens::text::family())
-            .text_color(new.ink.primary)
+            .text_color(look.ink.primary)
             .on_action(
                 cx.listener(|this, _: &FocusField, w, cx| this.command(Command::Field, w, cx)),
             )
@@ -361,7 +280,7 @@ impl Render for Shell {
                 }
             }))
             // A real window has its own corners.
-            .child(ground::material(whole, well, px(0.), &new))
+            .child(ground::material(whole, well, px(0.), &look))
             .child(content)
             .child(drawn.outline)
             .child(drawn.field)
@@ -418,190 +337,6 @@ impl Shell {
             menu.group(with).group(here)
         })
     }
-
-    /// Ctrl+Tab: recent cards, released to open.
-    fn render_switcher(
-        &mut self,
-        cw: f32,
-        ch: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
-        let at = self.switcher?;
-        let list = self.recent_list();
-        let look = self.look;
-        let p = look.palette;
-        let tile = (148., 112.);
-        let gap = 10.;
-        let n = list
-            .len()
-            .min(((cw - 64.) / (tile.0 + gap)).floor().max(1.) as usize);
-        let w = n as f32 * tile.0 + (n as f32 - 1.) * gap + 24.;
-        let h = tile.1 + 24. + 28.;
-        let x = (cw - w) / 2.;
-        let y = (ch - h) / 2.;
-        let board = self.board.borrow();
-        let tiles = list.iter().take(n).enumerate().map(|(i, id)| {
-            let face = board.faces.get(id);
-            let title = face.map(|f| f.title.clone()).unwrap_or_default();
-            let picture = board.media.picture(*id);
-            let kind = self.card(*id).map(|c| &c.kind);
-            let icon = face
-                .and_then(|f| board.icon(*id, f.site.as_deref()))
-                .map(Glyph::Image)
-                .unwrap_or_else(|| kind.map_or(IconName::Globe, card_icon).into());
-            let lit = i == at;
-            let id = *id;
-            div()
-                .id(zephium_ui::element_id(
-                    b"swit",
-                    u128::from_be_bytes(id.bytes()),
-                ))
-                .w(px(tile.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.switcher = None;
-                        this.open_card(id, window, cx);
-                    }),
-                )
-                .child(
-                    div()
-                        .w(px(tile.0))
-                        .h(px(tile.1 - 22.))
-                        .rounded(radius::BUTTON)
-                        .overflow_hidden()
-                        .bg(p.control.fill)
-                        .border_1()
-                        .border_color(p.separator)
-                        .when(lit, |el| el.shadow(look.focus_ring()))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .map(|el| match picture {
-                            Some(pic) => el.child(
-                                gpui::img(pic)
-                                    .size_full()
-                                    .object_fit(gpui::ObjectFit::Cover),
-                            ),
-                            None => el.child(icon.clone().render(px(24.), p.text.tertiary)),
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S4)
-                        .child(icon.render(px(12.), p.text.secondary))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .one_line()
-                                .text_step(text::CALLOUT)
-                                .when(lit, |el| el.font_weight(FontWeight::MEDIUM))
-                                .text_color(if lit {
-                                    p.text.primary
-                                } else {
-                                    p.text.secondary
-                                })
-                                .child(title),
-                        ),
-                )
-        });
-        let el = div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .p(px(12.))
-            .flex()
-            .gap(px(gap))
-            .rounded(radius::PANEL + px(2.))
-            .bg(p.surface.overlay)
-            .border_1()
-            .border_color(if look.is_dark() {
-                p.control.border
-            } else {
-                p.separator
-            })
-            .shadow(look.depth(Elevation::Sheet))
-            .occlude()
-            .children(tiles)
-            .into_any_element();
-        Some((
-            el,
-            gpui::Bounds::new(point(px(x), px(y)), area(px(w), px(h))),
-        ))
-    }
-}
-
-fn caption_buttons(window: &Window, look: &zephium_ui::Look) -> AnyElement {
-    let p = look.palette;
-    let maximized = window.is_maximized();
-    let button = |id: &'static str,
-                  icon: IconName,
-                  area: WindowControlArea,
-                  close: bool|
-     -> Stateful<gpui::Div> {
-        let danger = zephium_ui::look::platform::CLOSE_HOVER;
-        div()
-            .id(id)
-            .w(size::caption_button())
-            .h(size::rim() + size::field_bar())
-            .flex()
-            .items_center()
-            .justify_center()
-            .window_control_area(area)
-            .group(id)
-            .map(|el| {
-                if close {
-                    el.hover(move |s| s.bg(danger))
-                } else {
-                    el.hover(move |s| s.bg(p.control.fill))
-                        .active(move |s| s.bg(p.control.pressed))
-                }
-            })
-            .child(
-                gpui::svg()
-                    .path(icon.path())
-                    .size(px(12.))
-                    .text_color(p.text.primary)
-                    .when(close, |el| {
-                        el.group_hover(id, |s| s.text_color(gpui::white()))
-                    }),
-            )
-    };
-    div()
-        .absolute()
-        .top_0()
-        .right_0()
-        .flex()
-        .occlude()
-        .child(button(
-            "min",
-            IconName::Minus,
-            WindowControlArea::Min,
-            false,
-        ))
-        .child(button(
-            "max",
-            if maximized {
-                IconName::Restore
-            } else {
-                IconName::Square
-            },
-            WindowControlArea::Max,
-            false,
-        ))
-        .child(button(
-            "close",
-            IconName::Cancel,
-            WindowControlArea::Close,
-            true,
-        ))
-        .into_any_element()
 }
 
 pub(super) fn pretty_url(url: &str) -> Option<String> {

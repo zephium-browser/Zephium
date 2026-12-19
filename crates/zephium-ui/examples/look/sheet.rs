@@ -443,6 +443,25 @@ impl Sheet {
             )
         };
         out.push(line(
+            "Notice",
+            WIDE,
+            px(60.),
+            vec![
+                Notice::new("notice-words", "Saved to Downloads").into_any_element(),
+                Notice::new("notice-wait", "Changes are not saved yet")
+                    .sign(Sign::Warning, Tone::Wait)
+                    .into_any_element(),
+                Notice::new("notice-act", "This page stopped")
+                    .sign(Sign::Wrong, Tone::Bad)
+                    .act("Reload", |_, _| {})
+                    .into_any_element(),
+                Notice::new("notice-close", "Could not read it")
+                    .on_close(|_, _| {})
+                    .into_any_element(),
+            ],
+            cx,
+        ));
+        out.push(line(
             "Choice",
             WIDE,
             px(50.),

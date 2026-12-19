@@ -9,6 +9,7 @@ mod flyout;
 pub mod ground;
 mod marks;
 mod menu;
+mod notice;
 mod row;
 pub mod sidebar;
 mod slide;
@@ -23,6 +24,7 @@ pub use marks::{
     Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
+pub use notice::{covers, Notice};
 pub use row::{Fold, ListRow, TabRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
