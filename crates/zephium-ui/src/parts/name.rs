@@ -1,7 +1,7 @@
 //! A name on one line. Where it is too long it ends between two words.
 
 use gpui::{
-    canvas, px, App, IntoElement, ParentElement, RenderOnce, ShapedLine, SharedString, Styled,
+    canvas, App, IntoElement, ParentElement, RenderOnce, ShapedLine, SharedString, Styled,
     TextAlign, TextRun, TruncateFrom, Window,
 };
 
@@ -52,7 +52,8 @@ impl Name {
             window.text_system().shape_line(words, size, &runs, None)
         };
         let whole = shape(name.clone());
-        if whole.width() <= room + px(0.5) {
+        // Less than a point over is rounding, not a name too long.
+        if whole.width().floor() <= room {
             return whole;
         }
         let cut = cx
