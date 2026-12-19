@@ -3,10 +3,15 @@
 //! pages always tell the same story.
 
 mod about;
+mod goods;
 mod sort;
+mod who;
 mod words;
 
 pub use about::price;
+pub(crate) use goods::named;
+pub use goods::Need;
+pub use words::asked;
 pub(crate) use words::head;
 pub use words::{when, when_short};
 
@@ -34,8 +39,11 @@ impl Details {
 /// One direction to look in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Topic {
-    Shops,
     Products,
+    Picks,
+    Shops,
+    Leaders,
+    Money,
     Figures,
     Papers,
     People,
@@ -56,6 +64,9 @@ impl Topic {
         match self {
             Self::Shops => "Where to buy",
             Self::Products => "Products",
+            Self::Picks => "What guides recommend",
+            Self::Leaders => "Who leads it",
+            Self::Money => "Funding and value",
             Self::Figures => "Over time",
             Self::Papers => "Papers",
             Self::People => "People",
@@ -73,7 +84,9 @@ impl Topic {
     /// How many are worth showing before "More".
     pub fn first(self) -> usize {
         match self {
-            Self::Products => 6,
+            Self::Products => 8,
+            Self::Picks | Self::Leaders => 6,
+            Self::Money => 4,
             Self::Pictures | Self::News | Self::Papers | Self::Shops | Self::Filings => 5,
             Self::Views | Self::People | Self::Companies | Self::Related => 4,
             Self::Discussions | Self::Figures => 3,
@@ -81,12 +94,31 @@ impl Topic {
             Self::Other => 0,
         }
     }
+    /// Where it stands among the others when the search was for its kind: what
+    /// was asked for first, the rest as it came.
+    fn rank(self) -> u8 {
+        match self {
+            Self::Products => 0,
+            Self::Picks => 1,
+            Self::Shops => 2,
+            Self::Leaders | Self::Figures | Self::Papers => 3,
+            Self::Money => 4,
+            Self::Pictures => 6,
+            Self::Other => 7,
+            _ => 5,
+        }
+    }
     /// What is read first stands beside the subject with its pictures, and
     /// what others show and say about it farther out.
     pub fn far(self) -> bool {
         matches!(
             self,
-            Self::Discussions | Self::Videos | Self::News | Self::Filings | Self::Related
+            Self::Discussions
+                | Self::Videos
+                | Self::News
+                | Self::Filings
+                | Self::Related
+                | Self::Money
         )
     }
 }
@@ -108,6 +140,8 @@ pub struct About {
     pub places: Vec<Part>,
     /// Pages that may still add a picture, words or facts.
     pub waiting: bool,
+    /// Who leads it, where it is a company.
+    pub(crate) leaders: Vec<Entry>,
 }
 
 #[derive(Clone, Default)]
@@ -123,6 +157,12 @@ pub struct Entry {
     pub when: Option<String>,
     pub price: Option<Money>,
     pub stock: Option<bool>,
+    /// What sets it apart from others of its kind: "Colour", "Silver".
+    pub traits: Vec<(String, String)>,
+    /// The same in a few words, where the name would be that of all.
+    pub short: Option<String>,
+    /// What to search for when it is pressed, as it has no page.
+    pub asks: Option<String>,
     pub rating: Option<(u8, Option<u32>)>,
     pub seconds: Option<u32>,
     pub points: Vec<(String, f32)>,
@@ -143,12 +183,18 @@ pub struct Story {
     pub branches: Vec<Branch>,
     /// Pages worth reading for more, the most wanted first.
     pub wants: Vec<Url>,
+    /// What people choose by among what is for sale.
+    pub needs: Vec<Need>,
+    /// The search was for one kind of thing.
+    special: bool,
     /// Results that now speak for the subject itself.
     taken: HashSet<String>,
 }
 
 /// The most pages read for one search.
 pub const MAX_READS: usize = 12;
+/// Prices stand on the pages, so more of them are worth reading.
+const SHOP_READS: usize = 18;
 
 impl Story {
     pub fn new(subject: &Subject, details: &Details) -> Self {
@@ -160,12 +206,28 @@ impl Story {
         for entry in branches.iter_mut().flat_map(|b| &mut b.entries) {
             entry.waiting &= entry.url.as_ref().is_some_and(|u| wants.contains(u));
         }
-        Self {
+        let mut story = Self {
             about,
             branches,
             wants,
+            needs: Vec::new(),
+            special: subject.request().mode != Mode::Everything,
             taken: sorted.taken,
-        }
+        };
+        story.choose();
+        story
+    }
+
+    /// What is for sale and what differs among it.
+    fn choose(&mut self) {
+        let goods = |b: &&Branch| b.topic == Topic::Products;
+        let goods: Vec<&Entry> = self
+            .branches
+            .iter()
+            .filter(goods)
+            .flat_map(|b| &b.entries)
+            .collect();
+        self.needs = goods::needs(&goods);
     }
 
     pub fn branch(&self, topic: Topic) -> Option<&Branch> {
@@ -215,11 +277,24 @@ impl Story {
         }
         // What there is to read comes first, however late it came in.
         branches.sort_by_key(|b| match b.topic {
-            Topic::Other => 2,
-            Topic::Pictures => 1,
+            Topic::Other => 7,
+            Topic::Pictures => 6,
+            topic if self.special => topic.rank(),
             _ => 0,
         });
+        // The cheapest first, once every price that can come is there.
+        for branch in &mut branches {
+            let sold = matches!(branch.topic, Topic::Products | Topic::Shops);
+            if sold && !branch.entries.iter().any(|e| e.waiting) {
+                let cost = |e: &Entry| {
+                    let amount = e.price.as_ref().and_then(|p| p.amount.parse::<f64>().ok());
+                    amount.unwrap_or(f64::MAX)
+                };
+                branch.entries.sort_by(|a, b| cost(a).total_cmp(&cost(b)));
+            }
+        }
         self.branches = branches;
+        self.choose();
     }
 
     /// The prices a budget can run between, when there are enough to choose by.

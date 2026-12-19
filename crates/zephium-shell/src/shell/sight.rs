@@ -3,7 +3,7 @@
 
 use gpui::{Context, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
-use zephium_ui::tokens::space;
+use zephium_ui::tokens::{motion, space};
 
 use super::board::FOLLOWED;
 use super::{camera, canvas_id, join, Place, Shell};
@@ -173,8 +173,30 @@ impl Shell {
                 c.zoom_milli as f32 / 1000.,
             )
         });
-        let camera = saved.unwrap_or_else(|| self.overview(0.4));
+        // The day is shown from its first line, wherever the last one was left.
+        let day = self.day_view().filter(|_| self.cards().is_empty());
+        let camera = day.or(saved).unwrap_or_else(|| self.overview(0.4));
         self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
+    }
+
+    /// A workspace comes in from where it stands in the list, seen from the
+    /// one before: a lower one from below.
+    pub(super) fn come_in(&mut self, cx: &mut Context<Self>) {
+        let Some(from) = self.left.take().filter(|_| !self.reduce()) else {
+            return;
+        };
+        let rows = &self.store.state.places.active;
+        let place = |id| rows.iter().position(|row| Some(row.id) == id);
+        let above = place(Some(from)).zip(place(self.workspace()));
+        let way = if above.is_some_and(|(from, to)| to < from) {
+            -motion::arrive()
+        } else {
+            motion::arrive()
+        };
+        self.canvas.update(cx, |canvas, cx| {
+            let to = canvas.camera();
+            canvas.arrive(to, Point::new(0., way), cx);
+        });
     }
 
     /// Everything at once if it fits above `min`, else the latest group.
@@ -184,6 +206,7 @@ impl Shell {
             .cards()
             .iter()
             .map(|c| c.bounds.rect())
+            .chain(self.day_rect())
             .reduce(crate::model::union);
         let Some(all) = all else {
             return camera::fit(Rect::new(-1., -1., 2., 2.), area, 1., 1.);
@@ -205,11 +228,18 @@ impl Shell {
         if self.place != Place::Canvas {
             return;
         }
+        if self.only_day(cx)
+            && let Some(to) = self.day_view()
+        {
+            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
+            return;
+        }
         let extras = self
             .answer_bounds(cx)
             .into_iter()
             .chain(self.connected.workflow.rect)
             .chain(self.search.read(cx).bounds())
+            .chain(self.day_rect())
             .reduce(join);
         if let Some(rect) = extras {
             let all = self
@@ -264,11 +294,15 @@ impl Shell {
             return;
         };
         let area = self.area();
+        let day = self.shows_day();
         let alone = self.cards().len() == 1;
+        let beside = self.beside_day(card).filter(|_| alone);
         self.canvas.update(cx, |c, cx| {
             c.selection.select(canvas_id(id), false);
             let now = c.camera();
-            if alone {
+            if let Some(to) = beside {
+                c.glide(to, cx);
+            } else if alone && !day {
                 c.glide(
                     camera::fit(card.expand(Point::new(40., 40.)), area, 0.4, 1.),
                     cx,

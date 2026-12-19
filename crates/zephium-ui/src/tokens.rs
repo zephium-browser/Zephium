@@ -346,6 +346,35 @@ pub struct Step {
     pub weight: f32,
 }
 
+/// How near the canvas is: what lies on it is drawn this many times its size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Near(pub f32);
+
+impl Near {
+    /// Its own size, for what is not on the canvas.
+    pub const HERE: Self = Self(1.);
+
+    pub fn of(self, length: Pixels) -> Pixels {
+        length * self.0
+    }
+    pub fn step(self, step: Step) -> Step {
+        Step {
+            size: self.of(step.size),
+            line: self.of(step.line),
+            weight: step.weight,
+        }
+    }
+    pub fn shadows(self, shadows: Vec<BoxShadow>) -> Vec<BoxShadow> {
+        let scaled = shadows.into_iter().map(|shadow| BoxShadow {
+            offset: point(self.of(shadow.offset.x), self.of(shadow.offset.y)),
+            blur_radius: self.of(shadow.blur_radius),
+            spread_radius: self.of(shadow.spread_radius),
+            ..shadow
+        });
+        scaled.collect()
+    }
+}
+
 /// A number the file may hold: how it is written, and whether it makes sense.
 trait Number: Sized {
     type Written;
@@ -569,6 +598,7 @@ numbers! {
         fold: Duration,
         lift: Duration,
         lift_by: f32,
+        arrive: f32,
         width_ahead: f32,
         hint_gone: f32,
         words_come: f32,

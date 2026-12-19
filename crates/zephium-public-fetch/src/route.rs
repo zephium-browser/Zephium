@@ -67,6 +67,7 @@ pub(crate) fn route(manual: Option<&ProxyServer>, system: impl FnOnce() -> Route
 
 /// `host:port`, `host` (port 80) or `http://host:port`, checked as strictly
 /// as the person's own proxy address.
+#[cfg(any(test, windows, target_os = "macos"))]
 pub(crate) fn http_proxy(entry: &str) -> Route {
     let entry = entry.trim();
     let rest = match entry.split_once("://") {

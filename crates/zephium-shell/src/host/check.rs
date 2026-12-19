@@ -32,14 +32,13 @@ impl crate::check::Capture for Surfaces {
     }
 
     fn product(&self) -> Result<zephium_host::product::Fixture> {
-        Ok(self
-            .main
+        self.main
             .as_ref()
             .context("missing host")?
             .borrow()
             .core
             .fixture()
-            .context("throwaway profile required")?)
+            .context("throwaway profile required")
     }
 
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()> {

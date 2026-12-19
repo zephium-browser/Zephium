@@ -16,6 +16,8 @@ pub struct Product {
     pub pictured: bool,
     pub title: SharedString,
     pub price: SharedString,
+    /// It costs more than may be spent.
+    pub over: bool,
     pub source: Source,
     pub picture: Still,
     pub shelf: Shelf,
@@ -26,7 +28,8 @@ impl Product {
     const PICTURE: f32 = 148.;
     const PAD: f32 = 12.;
     /// Where none of those beside it has a picture, nothing keeps room for one.
-    pub fn height(pictured: bool) -> f32 {
+    /// `brief` names fit on one line.
+    pub fn height(pictured: bool, brief: bool) -> f32 {
         let picture = if pictured {
             f32::from(space::s4()) + Self::PICTURE
         } else {
@@ -36,7 +39,7 @@ impl Product {
             + Self::PAD * 2.
             + high(text::title(), 1)
             + 2.
-            + high(text::small(), 2)
+            + high(text::small(), if brief && !pictured { 1 } else { 2 })
             + 6.
             + high(text::small(), 1)
     }
@@ -76,6 +79,30 @@ impl RenderOnce for Product {
                         }),
                 )
             })
+            .when(bare && self.pictured, |el| {
+                // Its name stands where the others show what they look like.
+                el.child(
+                    div()
+                        .flex_none()
+                        .h(s.at(Self::PICTURE))
+                        .m(s.of(space::s4()))
+                        .mb_0()
+                        .p(s.at(Self::PAD))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_center()
+                        .rounded(s.of(radius::inner(radius::card(), space::s4())))
+                        .bg(look.fill.quiet)
+                        .child(say(
+                            self.title.clone(),
+                            text::label(),
+                            3,
+                            look.ink.secondary,
+                            s,
+                        )),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -83,25 +110,32 @@ impl RenderOnce for Product {
                     .p(s.at(Self::PAD))
                     .flex()
                     .flex_col()
-                    .when(bare, |el| el.justify_end())
+                    .when(bare && !self.pictured, |el| el.justify_end())
                     .gap(s.of(space::s2()))
                     .when(priced, |el| {
-                        el.child(say(self.price, text::title(), 1, look.ink.primary, s).figures())
+                        el.child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(s.of(space::s6()))
+                                .child(
+                                    say(self.price, text::title(), 1, look.ink.primary, s)
+                                        .figures()
+                                        .flex_none(),
+                                )
+                                .when(self.over, |el| {
+                                    el.child(say("over", text::small(), 1, look.ink.tertiary, s))
+                                }),
+                        )
                     })
                     .child(say(
                         self.title,
                         text::small(),
-                        if bare && self.pictured {
-                            5
-                        } else if priced {
-                            2
-                        } else {
-                            3
-                        },
+                        if priced { 2 } else { 3 },
                         look.ink.secondary,
                         s,
                     ))
-                    .when(!bare, |el| el.child(div().flex_1()))
+                    .when(!bare || self.pictured, |el| el.child(div().flex_1()))
                     .child(self.source.draw(&look, s)),
             )
             .lit(corner, look.edge(Relief::Raised, Reach::Panel).gain(gain))
@@ -116,6 +150,8 @@ pub struct Offer {
     pub shop: SharedString,
     pub title: SharedString,
     pub price: SharedString,
+    /// It costs more than may be spent.
+    pub over: bool,
     pub picture: Still,
     pub shelf: Shelf,
     pub scale: Scale,
@@ -131,35 +167,43 @@ impl RenderOnce for Offer {
         let s = self.scale;
         let side = s.at(Self::HEIGHT);
         let marked = self.shelf.marked;
-        row(self.shelf, &look, s)
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .gap(s.of(space::s12()))
-                    .when(!self.picture.is_none(), |el| {
-                        el.child(div().flex_none().size(side).child(Pane {
-                            still: self.picture,
-                            corner: radius::badge(),
-                            scale: s,
-                        }))
-                    })
-                    .child(
+        row(self.shelf, &look, s).child(
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(s.of(space::s12()))
+                .when(!self.picture.is_none(), |el| {
+                    el.child(div().flex_none().size(side).child(Pane {
+                        still: self.picture,
+                        corner: radius::badge(),
+                        scale: s,
+                    }))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(say(self.shop, text::label(), 1, look.ink.primary, s))
+                        .child(say(self.title, text::small(), 1, look.ink.tertiary, s)),
+                )
+                // Beside the price, never over it.
+                .when(marked, |el| {
+                    el.child(tick(&look, s).relative().top_0().right_0().flex_none())
+                })
+                .when(!self.price.is_empty(), |el| {
+                    el.child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(say(self.shop, text::label(), 1, look.ink.primary, s))
-                            .child(say(self.title, text::small(), 1, look.ink.tertiary, s)),
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .items_end()
+                            .child(say(self.price, text::label(), 1, look.ink.primary, s).figures())
+                            .when(self.over, |el| {
+                                el.child(say("over", text::small(), 1, look.ink.tertiary, s))
+                            }),
                     )
-                    .when(!self.price.is_empty(), |el| {
-                        el.child(
-                            say(self.price, text::label(), 1, look.ink.primary, s)
-                                .figures()
-                                .flex_none(),
-                        )
-                    }),
-            )
-            .when(marked, |el| el.child(tick(&look, s)))
+                }),
+        )
     }
 }

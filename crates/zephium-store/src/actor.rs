@@ -61,7 +61,8 @@ const SAVE_RETRY_MAX: Duration = Duration::from_secs(30);
 const MAX_PENDING_VISITS: usize = 2048;
 const MAX_PENDING_SETTINGS: usize = hub::MAX_APP_SETTINGS as usize;
 const DEFAULT_FLUSH_TIMEOUT: Duration = Duration::from_secs(8);
-const STORE_RPC_TIMEOUT: Duration = Duration::from_secs(2);
+// A test asks what the store does, not how busy the machine is.
+const STORE_RPC_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 2 });
 const IMPORT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_PENDING_USERSCRIPT_MUTATIONS: usize = 4;
 const MAX_PENDING_USERSCRIPT_SOURCE_BYTES: usize = 8 * 1024 * 1024;

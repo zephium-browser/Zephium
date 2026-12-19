@@ -35,7 +35,7 @@ use zephium_host::contract::WorkspaceRow;
 
 pub(super) use names::{chosen, NO_TITLE};
 use peek::quick_look;
-pub(super) use peek::Glance;
+pub(super) use peek::Peek;
 pub(super) use zephium_ui::parts::sidebar::keys;
 
 /// The outline's rows that are not cards: the agent at work, the search.
@@ -182,7 +182,11 @@ impl Shell {
     fn outline_rows(&self, cx: &mut Context<Self>) -> Vec<SidebarRow> {
         let mut rows = Vec::new();
         if let Some(run) = &self.running {
-            let state = run_state(&run.view.now);
+            let state = if self.flow.stop.is_some() {
+                RunState::Waiting
+            } else {
+                run_state(&run.view.now)
+            };
             let key = RowKey::Item(RUN_ROW);
             let mut row = SidebarRow::new(key, run.view.asked.clone(), Lead::Run(state));
             row.kind = "agent";

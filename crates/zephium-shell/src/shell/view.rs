@@ -33,7 +33,8 @@ impl Render for Shell {
         let look = cx.look();
         let whole = window.viewport_size();
         let vw = f32::from(whole.width);
-        self.size = (vw, f32::from(whole.height));
+        let size = (vw, f32::from(whole.height));
+        let resized = std::mem::replace(&mut self.size, size) != size;
         // A narrow window gives the canvas the room; the sidebar comes back
         // when the window widens, unless the person moved it themselves.
         let narrow = vw < NARROW;
@@ -64,6 +65,7 @@ impl Render for Shell {
             b.doc_width = f32::from(settled.size.width).max(320.);
             b.center = well.center();
         }
+        self.keep_day(resized, cx);
         let bar = f32::from(head::bar());
         self.follow_sides(window, cx);
         self.follow_page(cx);
@@ -187,7 +189,9 @@ impl Render for Shell {
                 .overflow_hidden()
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
+        let today = self.is_today();
         let offers = (empty > 0.01
+            && !today
             && self.place == Place::Canvas
             && !self.search.read(cx).is_shown())
         .then(|| {
@@ -226,7 +230,11 @@ impl Render for Shell {
                         if plain
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
-                            && this.walk_offers(&e.keystroke.key, window, cx)
+                            && if this.is_today() {
+                                this.walk_day(&e.keystroke.key, window, cx)
+                            } else {
+                                this.walk_offers(&e.keystroke.key, window, cx)
+                            }
                         {
                             cx.stop_propagation();
                         }
@@ -241,8 +249,10 @@ impl Render for Shell {
                     .child({
                         // The first card waits until the field has left the middle.
                         let d = self.dock.value().clamp(0., 1.);
-                        let arriving =
-                            self.place == Place::Canvas && self.dock.target() > 0.5 && d < 1.;
+                        let arriving = !today
+                            && self.place == Place::Canvas
+                            && self.dock.target() > 0.5
+                            && d < 1.;
                         div()
                             .size_full()
                             .when(arriving, |el| el.opacity(((d - 0.7) / 0.3).clamp(0., 1.)))
@@ -254,6 +264,9 @@ impl Render for Shell {
                             )
                             .child(super::board::unseen(self.board.clone()))
                             .child(super::board::second(self.board.clone()))
+                    })
+                    .when(self.place == Place::Canvas && self.shows_day(), |el| {
+                        el.child(self.day_layer.clone())
                     })
                     .when(
                         self.place == Place::Canvas && self.search.read(cx).is_shown(),
@@ -315,10 +328,19 @@ impl Render for Shell {
                 cx.listener(|this, _: &Downloads, w, cx| this.command(Command::Downloads, w, cx)),
             )
             .on_action(cx.listener(|this, _: &Reload, w, cx| this.command(Command::Reload, w, cx)))
-            .on_action(cx.listener(|this, _: &GoBack, w, cx| this.command(Command::Back, w, cx)))
-            .on_action(
-                cx.listener(|this, _: &GoForward, w, cx| this.command(Command::Forward, w, cx)),
-            )
+            // Their keys are the canvas's own while no page is in front.
+            .on_action(cx.listener(|this, _: &GoBack, w, cx| {
+                if this.open_page_id().is_none() {
+                    return cx.propagate();
+                }
+                this.command(Command::Back, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, w, cx| {
+                if this.open_page_id().is_none() {
+                    return cx.propagate();
+                }
+                this.command(Command::Forward, w, cx);
+            }))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.command(Command::Escape, w, cx)))
             .on_action(cx.listener(|this, _: &GroupSelected, _, cx| {
                 let selection = &this.canvas.read(cx).selection.ids;

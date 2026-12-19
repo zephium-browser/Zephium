@@ -13,7 +13,7 @@ use super::slide::{paint_slab, slide, Piece};
 use super::{held, Changed, Handler, Held, Pointer, Touch, Typed, Warm};
 use crate::material::{focus_ring, Edge, Lit};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook};
+use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook, Near};
 
 /// One of a few options.
 #[derive(Clone)]
@@ -322,6 +322,7 @@ pub struct Check {
     checked: Checked,
     words: bool,
     in_list: bool,
+    near: Near,
     held: Held,
     change: Option<Changed<bool>>,
 }
@@ -336,6 +337,7 @@ impl Check {
             checked,
             words: true,
             in_list: false,
+            near: Near::HERE,
             held: Held::default(),
             change: None,
         }
@@ -348,6 +350,11 @@ impl Check {
     /// The list it is in has the keyboard for all its rows.
     pub fn in_list(mut self) -> Self {
         self.in_list = true;
+        self
+    }
+    /// As near as the canvas it lies on.
+    pub fn near(mut self, near: Near) -> Self {
+        self.near = near;
         self
     }
     pub fn on_change(mut self, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -371,7 +378,9 @@ impl RenderOnce for Check {
             .map(|change| -> Handler { Rc::new(move |window, cx| change(next, window, cx)) });
         let line = Edge::closed(look.check_line(), line::edge());
         let lit = line.gain(look.edge.hover_gain);
-        let side = size::control_s() - space::s8();
+        let near = self.near;
+        let side = near.of(size::control_s() - space::s8());
+        let corner = near.of(radius::mark());
         let el = div()
             .id(self.id)
             .role(Role::CheckBox)
@@ -399,7 +408,7 @@ impl RenderOnce for Check {
                         look.fill.paper
                     })
                     .lit(
-                        radius::mark(),
+                        corner,
                         if on {
                             look.main_edge()
                         } else {
@@ -413,12 +422,12 @@ impl RenderOnce for Check {
                             } else {
                                 Sign::Tick
                             })
-                            .size(size::mark())
+                            .size(near.of(size::mark()))
                             .color(look.ink.on_ink),
                         )
                     })
                     .when(touch.shows_focus(window), |el| {
-                        el.child(focus_ring(radius::mark(), &look))
+                        el.child(focus_ring(corner, &look))
                     }),
             )
             .when(self.words, |el| {
