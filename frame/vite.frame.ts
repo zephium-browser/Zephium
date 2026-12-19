@@ -23,6 +23,8 @@ export function frameConfig(pages: readonly Page[]): UserConfig {
       paraglideVitePlugin({
         project: "./project.inlang",
         outdir: "./src/shared/i18n",
+        // Keep the module paths used by i18nLocales and the messages chunk.
+        outputStructure: "message-modules",
         emitTsDeclarations: true,
         strategy: ["baseLocale"],
       }),
