@@ -37,6 +37,8 @@ pub const MAX_RESULT_ICON_CHARS: usize = 16 * 1024;
 
 #[derive(Default, Clone)]
 pub struct ResultBrand {
+    pub duration: Option<String>,
+    pub age: Option<String>,
     pub site: Option<String>,
     pub icon: ResultIcon,
 }
@@ -830,6 +832,18 @@ pub fn read_results_with_stats(
         if doc.body_truncated() && layer.images.is_empty() && layer.video.is_empty() {
             return ResultsRead::Wall {
                 wall: Wall::Unreadable,
+            };
+        }
+        if page.nodes.iter().enumerate().any(|(i, n)| {
+            !page.context[i].hidden
+                && matches!(n.role, Role::Heading { level: Some(1) })
+                && matches!(
+                    words(n).trim().to_ascii_lowercase().as_str(),
+                    "sign in" | "log in" | "login" | "sign in to continue" | "log in to continue"
+                )
+        }) {
+            return ResultsRead::Wall {
+                wall: Wall::LoginRequired,
             };
         }
         for (phrases, wall) in [

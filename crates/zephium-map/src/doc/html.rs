@@ -1145,10 +1145,27 @@ impl DocBuilder {
                             .unwrap_or(ResultIcon::Unavailable),
                         _ => ResultIcon::Unavailable,
                     };
-                    if site.is_some() || icon != ResultIcon::Missing {
-                        self.doc
-                            .result_brands
-                            .insert(index, crate::results::ResultBrand { site, icon });
+                    let fact = |key, limit| {
+                        n.attr(key)
+                            .filter(|_| !n.clipped(key))
+                            .and_then(|s| crate::shown(s, limit))
+                    };
+                    let duration = fact("data-result-duration", 12);
+                    let age = fact("data-result-age", 64);
+                    if site.is_some()
+                        || icon != ResultIcon::Missing
+                        || duration.is_some()
+                        || age.is_some()
+                    {
+                        self.doc.result_brands.insert(
+                            index,
+                            crate::results::ResultBrand {
+                                site,
+                                icon,
+                                duration,
+                                age,
+                            },
+                        );
                     }
                 }
                 if self.limits.reading_runs

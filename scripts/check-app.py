@@ -116,6 +116,13 @@ class Site(http.server.BaseHTTPRequestHandler):
             name = body.split(" |")[0]
             data = (f'<title>{name} body</title><main><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
+        elif self.path == "/results":
+            data = b"""<!doctype html><title>Lume</title><main>
+            <article><h2><a href="https://lume.example.org/">Lume</a></h2>
+            <p>Lume is a guide to walking and photographing the coast.</p>
+            <a href="https://lume.example.org/walks">Walks</a></article>
+            <article><h2><a href="https://journal.example.org/">A walk with Lume</a></h2>
+            <p>Photographs and observations from a summer walk.</p></article></main>"""
         elif self.path == "/workflow":
             data = SITE.split(b"<h1>")[0] + b"""
             <h1 id="walks" style="position:absolute;left:40px;top:80px;margin:0;
@@ -174,7 +181,16 @@ def accessibility(picture):
     return None
 
 
+def search_time(line):
+    match = re.fullmatch(r"SEARCH_MS (\d{1,3}) (first|complete) (\d{1,7})", line.rstrip())
+    if match:
+        run, step, ms = match.groups()
+        label = "first results" if step == "first" else "finished map"
+        return f"Search {run} {label} in {ms} ms"
+
+
 def report(out, log, status, samples, windows):
+    searches = []
     failures, passes, errors, steps = [], [], [], {}
     elapsed = "missing"
     # WebKit prints this once when a download is refused: no destination means
@@ -183,6 +199,8 @@ def report(out, log, status, samples, windows):
     for line in log.splitlines():
         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}", line):
             (passes if line.startswith("PASS ") else failures).append(line[5:])
+        elif timing := search_time(line):
+            searches.append(timing)
         elif line.startswith("PAGE_MS ") and line[8:].isdigit():
             elapsed = line[8:] + " ms"
         elif re.fullmatch(r"STEP \d{1,3} [a-z]{1,12} \d{1,7}", line):
@@ -239,6 +257,7 @@ def report(out, log, status, samples, windows):
                   "Shell RSS " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60))
                   + (f", at rest after the agent {samples['rest']:.1f} MiB" if "rest" in samples else ""),
                   f"Address to presented page {elapsed}",
+                  *searches,
                   *(f"Agent {run}: " + ", ".join(times) for run, times in steps.items()),
                   "## Review"])
     for name, pair in sorted(pairs.items()):
@@ -313,7 +332,12 @@ def run(binary, out, sample=None, windows=False):
                     if len(log) < 4096:
                         line = raw[:512].decode(errors="replace")
                         log.append(line)
-                        # What a failed step found instead.
+                        # What a failed step found instead, or where the app fell
+                        # over. Only the place: the words can hold an address.
+                        if fell := re.search(r"panicked at ([\w./-]+:\d+)", line):
+                            print("SEEN panic at", fell[1], flush=True)
+                        if timing := search_time(line):
+                            print(timing, flush=True)
                         if line.startswith("SEEN "):
                             print(line.rstrip()[:600], flush=True)
                         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}\n", line):

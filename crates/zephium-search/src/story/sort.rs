@@ -61,13 +61,18 @@ pub(super) fn is_shop(url: &Url) -> bool {
     SHOPS.contains(&label(url))
 }
 
-fn is_talk(url: &Url) -> bool {
+pub(super) fn is_talk(url: &Url) -> bool {
     let host = host(url);
     TALK.iter()
         .any(|t| host == *t || host.strip_suffix(t).is_some_and(|h| h.ends_with('.')))
         || ["forum.", "forums.", "community.", "discuss."]
             .iter()
             .any(|p| host.starts_with(p))
+        || url
+            .path_segments()
+            .into_iter()
+            .flatten()
+            .any(|part| matches!(part, "forum" | "forums" | "threads" | "discussions"))
 }
 
 /// The film a page plays, if that is what it is for.
@@ -173,7 +178,11 @@ impl<'a> Sorted<'a> {
             .count();
         // The words were read as something else when no page says them but the
         // pictures' pages do. Then those pages are what was searched for.
-        let astray = query.len() <= 4 && !web.is_empty() && on == 0 && seen >= 2;
+        let astray = subject.engine().is_none()
+            && query.len() <= 4
+            && !web.is_empty()
+            && on == 0
+            && seen >= 2;
         let mut pages = Vec::new();
         let mut others = Vec::new();
         if astray {
@@ -275,7 +284,7 @@ impl<'a> Sorted<'a> {
             // A thumbnail of unknown size only stands in once nothing better
             // can come.
             let waiting = !self.details.answered(&item.url);
-            pictures.retain(|p| p.width.is_some() || !waiting);
+            pictures.retain(|p| p.width.is_some() || !waiting || self.subject.engine().is_some());
             pictures.sort_by_key(|p| host(&p.url).ends_with("gstatic.com"));
         }
         let text = item
@@ -358,8 +367,9 @@ impl<'a> Sorted<'a> {
                     Topic::Videos
                 } else if is_talk(&item.url) {
                     Topic::Discussions
-                } else if (self.is_product() || shopping(self.subject))
-                    && (is_shop(&item.url) || priced || goods::sells(&item.url))
+                } else if is_shop(&item.url)
+                    || (self.is_product() || shopping(self.subject))
+                        && (priced || goods::sells(&item.url))
                 {
                     Topic::Shops
                 } else {
@@ -374,7 +384,8 @@ impl<'a> Sorted<'a> {
         let mut by: HashMap<Topic, Vec<Entry>> = HashMap::new();
         let mut titles = HashSet::new();
         let mut put = |topic: Topic, entry: Entry| {
-            let known = if topic == Topic::Pictures {
+            // Shops often use identical product titles.
+            let known = if matches!(topic, Topic::Pictures | Topic::Shops) {
                 entry.id.clone()
             } else {
                 joined(&entry.title)
@@ -402,7 +413,10 @@ impl<'a> Sorted<'a> {
             let item = &hit.first.item;
             if self.taken.contains(&item.id)
                 || about.places.iter().any(|p| p.url == item.url)
-                || item.kind == Kind::Web && is_listing(&item.url)
+                || item.kind == Kind::Web
+                    && is_listing(&item.url)
+                    && !is_shop(&item.url)
+                    && !is_talk(&item.url)
                 || item.kind == Kind::Image && is_listing(&item.url)
             {
                 continue;
@@ -581,7 +595,10 @@ impl<'a> Sorted<'a> {
     /// What is worth reading, the subject first.
     pub fn wants(&self, about: &About, branches: &[Branch]) -> Vec<Url> {
         let mut wants: Vec<Url> = Vec::new();
-        let most = if shopping(self.subject) {
+        let engine = self.subject.engine().is_some();
+        let most = if engine {
+            super::ENGINE_READS
+        } else if shopping(self.subject) {
             SHOP_READS
         } else {
             MAX_READS
@@ -592,7 +609,7 @@ impl<'a> Sorted<'a> {
             }
         };
         for hit in &self.pages {
-            if self.taken.contains(&hit.first.item.id) {
+            if !engine && self.taken.contains(&hit.first.item.id) {
                 want(&hit.first.item.url);
             }
         }
@@ -607,7 +624,12 @@ impl<'a> Sorted<'a> {
             let Some(branch) = branches.iter().find(|b| b.topic == topic) else {
                 continue;
             };
-            for entry in branch.entries.iter().take(topic.first() + 1) {
+            let shown = if engine && branch.entries.len() > topic.first() + 1 {
+                topic.first()
+            } else {
+                topic.first() + 1
+            };
+            for entry in branch.entries.iter().take(shown) {
                 entry.url.iter().for_each(&mut want);
             }
         }
@@ -653,9 +675,14 @@ fn clock(text: &str) -> Option<u32> {
     let mut seconds = 0u32;
     let mut parts = 0;
     for part in text.trim().split(':') {
-        seconds = seconds
-            .checked_mul(60)?
-            .checked_add(part.parse::<u32>().ok().filter(|n| *n < 1000)?)?;
+        let value = part.parse::<u32>().ok()?;
+        if !part.bytes().all(|b| b.is_ascii_digit())
+            || value >= 1000
+            || parts > 0 && (part.len() != 2 || value >= 60)
+        {
+            return None;
+        }
+        seconds = seconds.checked_mul(60)?.checked_add(value)?;
         parts += 1;
     }
     (2..=3).contains(&parts).then_some(seconds)

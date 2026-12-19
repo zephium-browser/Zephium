@@ -152,6 +152,7 @@ impl SearchLayer {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     if !this.canvas.read(cx).moves_by_hand() {
+                        this.pin();
                         this.focus.focus(window, cx);
                         window.prevent_default();
                         cx.stop_propagation();

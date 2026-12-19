@@ -380,7 +380,7 @@ impl Shell {
             });
         });
         let mut left = vec![who.into_any_element()];
-        if self.draw_searches && !asks {
+        if self.maps_enabled() && !asks {
             left.extend(self.modes(cx));
         }
         let note = self.on_shell(cx, |this, window, cx| {
@@ -487,7 +487,7 @@ impl Shell {
     fn row_name(&self, row: &Row, cx: &gpui::App) -> SharedString {
         let mode = self.field_mode(cx);
         match row.pick {
-            Pick::Search { .. } if self.draw_searches && mode != Mode::Everything => {
+            Pick::Search { .. } if self.maps_enabled() && mode != Mode::Everything => {
                 format!("Search {}", mode.name().to_lowercase()).into()
             }
             _ => row.name.clone(),

@@ -86,6 +86,7 @@ impl Rules<'_> {
             let raw = match source.path() {
                 "/ck/a" => value(&["u"]).and_then(|s| decode_bing(&s)),
                 "/url" => value(&["q", "url"]),
+                "/imgres" if self.engine == SearchEngine::Google => value(&["imgrefurl"]),
                 "/l" | "/l/" => value(&["uddg"]),
                 _ => value(PLAIN_KEYS),
             }

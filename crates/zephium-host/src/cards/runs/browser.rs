@@ -508,9 +508,7 @@ impl w::Host for Host {
                     Some(body) => zephium_search::Subject::restore(&query, &body)
                         .map_err(|_| Error::Invalid)?,
                     None if mode == ReadMode::Public => {
-                        use zephium_search::{ConfiguredServer, Mode, Request};
-                        let mut request = Request::new(query, Mode::Everything);
-                        request.parts = vec![zephium_search::Kind::Web];
+                        let request = agent_search(query, &self.deeper);
                         let mut count = 0;
                         let mut update = |subject: &zephium_search::Subject| {
                             let hits = subject.hits().len();
@@ -519,25 +517,18 @@ impl w::Host for Host {
                                 let _ = self.events.try_send(Update::Found(s.card, hits));
                             }
                         };
-                        let subject =
-                            if let Some(local) = model::development(self.runs.partition) {
-                                let (subject, reader) = ConfiguredServer::new(local)
-                                    .map_err(|_| Error::Invalid)?
-                                    .by(self.runs.search.routes.clone())
-                                    .search_reading(request, &mut update)
-                                    .await
-                                    .map_err(|_| Error::Unavailable)?;
-                                if let Some(reader) = reader {
-                                    self.readers
-                                        .lock()
-                                        .map_err(|_| Error::Unavailable)?
-                                        .insert(s.card, reader);
-                                }
-                                Ok(subject)
-                            } else {
-                                self.runs.search.results(request, &mut update).await
-                            }
+                        let (subject, reader) = self
+                            .runs
+                            .search
+                            .results(request, &mut update)
+                            .await
                             .map_err(|_| Error::Unavailable)?;
+                        if let Some(reader) = reader {
+                            self.readers
+                                .lock()
+                                .map_err(|_| Error::Unavailable)?
+                                .insert(s.card, reader);
+                        }
                         self.runs.check(key)?;
                         let archive = subject.archive(s.card).map_err(|_| Error::Invalid)?;
                         self.runs

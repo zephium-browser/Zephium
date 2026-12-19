@@ -568,6 +568,10 @@ impl Shell {
         );
     }
 
+    fn maps_enabled(&self) -> bool {
+        self.draw_searches && self.pages.borrow().search().is_none_or(|s| s.can_map())
+    }
+
     /// The mode a search from the field would use now.
     pub(super) fn field_mode(&self, cx: &gpui::App) -> Mode {
         self.field
@@ -596,7 +600,8 @@ impl Shell {
         let target = self.field.target;
         let Some(at) = self.field_place() else { return };
         self.show_panel(None, cx);
-        if let (Pick::Search { words, .. }, Target::New, true) = (&pick, target, self.draw_searches)
+        if let (Pick::Search { words, .. }, Target::New, true) =
+            (&pick, target, self.maps_enabled())
         {
             let mode = self.field_mode(cx);
             let query = words.clone();
@@ -612,7 +617,11 @@ impl Shell {
                 },
                 cx,
             );
-            cx.emit(SearchAsked { query, mode });
+            cx.emit(SearchAsked {
+                query,
+                mode,
+                depth: zephium_search::Depth::Engine,
+            });
             self.focus_canvas(window, cx);
             cx.notify();
             return;

@@ -72,14 +72,12 @@ impl Web {
         {
             Ok((at, page)) => match zephium_agentic::wall_address_reason(&at) {
                 None => Some(found(page)),
-                Some(zephium_agentic::WorkReadFailure::Consent) => None,
                 Some(_) => return Err(Error::Unavailable),
             },
-            // The site asks not to be read this way.
-            Err(PageRefusal::Robots | PageRefusal::Read(fetch::ReadRefusal::RedirectRefused)) => {
-                return Err(Error::Unavailable)
-            }
-            Err(PageRefusal::Read(_) | PageRefusal::Empty) => None,
+            // A deeper search can fill in a sparse page, never get around
+            // a refusal, a human check or the profile's network route.
+            Err(PageRefusal::Empty) => None,
+            Err(PageRefusal::Robots | PageRefusal::Read(_)) => return Err(Error::Unavailable),
         };
         let length = |f: &Found| f.passages.iter().map(|p| p.text.len()).sum::<usize>();
         if own.as_ref().is_some_and(|f| length(f) >= ENOUGH) {

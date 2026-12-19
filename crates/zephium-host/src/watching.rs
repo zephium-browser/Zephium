@@ -257,10 +257,11 @@ impl Clock {
     }
 
     async fn results(&self, row: &Watching) -> Result<zephium_search::Subject, Problem> {
-        let request = row.request.clone().ok_or(Problem::Search)?;
+        let request = watch_request(row.request.as_ref().ok_or(Problem::Search)?);
         self.search
             .results(request, |_| {})
             .await
+            .map(|(subject, _)| subject)
             .map_err(|error| match error {
                 zephium_search::Error::Wall(Wall::Challenge | Wall::Consent) => Problem::Person,
                 zephium_search::Error::Wall(Wall::LoginRequired) => Problem::SignIn,
@@ -269,6 +270,13 @@ impl Clock {
                 }
                 _ => Problem::Search,
             })
+    }
+}
+
+pub(crate) fn watch_request(original: &zephium_search::Request) -> zephium_search::Request {
+    zephium_search::Request {
+        depth: zephium_search::Depth::Engine,
+        ..original.clone()
     }
 }
 

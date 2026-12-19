@@ -39,7 +39,10 @@ async fn private_consent_precedes_dispatch_and_first_item_precedes_done() {
     let local = Arc::new(Local(format!("http://{}", listener.local_addr().unwrap())));
     let account = Service::new(local.clone(), local, "test", "1").unwrap();
     account.bearer().unwrap();
-    let request = || Request::new("Lume", Mode::Shopping);
+    let request = || Request {
+        depth: zephium_search::Depth::Deeper,
+        ..Request::new("Lume", Mode::Shopping)
+    };
     let refused = Server(&account)
         .search(request(), Access::Private, |_| panic!())
         .await;
@@ -132,7 +135,10 @@ async fn configured_origin_requires_no_credentials_and_refuses_private_search() 
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let service =
         ConfiguredServer::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-    let request = || Request::new("Lume", Mode::Shopping);
+    let request = || Request {
+        depth: zephium_search::Depth::Deeper,
+        ..Request::new("Lume", Mode::Shopping)
+    };
     assert!(matches!(
         service
             .search(request(), Access::Private, |_| panic!())

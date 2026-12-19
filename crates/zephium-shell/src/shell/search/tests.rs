@@ -1,0 +1,259 @@
+use super::*;
+use zephium_core::search::SearchEngine::{DuckDuckGo, Google};
+use zephium_search::{
+    Access, HiddenPage, Kind, PageFailure, Reading, Request, ResultsPage, ResultsSource, Source,
+};
+
+#[test]
+fn modes_follow_the_words() {
+    assert_eq!(Mode::guess("macbook air m5 price"), Some(Mode::Shopping));
+    // Nothing is offered that has nothing to show.
+    assert_eq!(Mode::guess("Apple stock"), None);
+    assert_eq!(
+        Mode::guess("espresso machine under 300"),
+        Some(Mode::Shopping)
+    );
+    assert_eq!(Mode::guess("gpui"), None);
+}
+
+struct Pages(&'static str);
+
+impl ResultsSource for Pages {
+    fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+        let html = match url
+            .query_pairs()
+            .find(|(k, _)| k == "udm" || k == "ia")
+            .map(|(_, v)| v.into_owned())
+            .as_deref()
+        {
+            Some("images") => {
+                let tiles = include_str!(
+                    "../../../../zephium-map/tests/fixtures/results/duckduckgo-pictures.html"
+                );
+                let tiles = tiles
+                    .trim()
+                    .trim_start_matches("<main>")
+                    .trim_end_matches("</main>");
+                let mut html = String::from("<main>");
+                for n in 0..6 {
+                    html.push_str(
+                        &tiles
+                            .replace("coast", &format!("coast{n}"))
+                            .replace("dune", &format!("dune{n}")),
+                    );
+                }
+                html.push_str("</main>");
+                html
+            }
+            Some("videos") => include_str!(
+                "../../../../zephium-map/tests/fixtures/results/duckduckgo-videos.html"
+            )
+            .to_owned(),
+            Some("2") => {
+                include_str!("../../../../zephium-map/tests/fixtures/results/google-pictures.html")
+                    .to_owned()
+            }
+            Some("7") => {
+                include_str!("../../../../zephium-map/tests/fixtures/results/google-videos.html")
+                    .to_owned()
+            }
+            _ => self.0.to_owned(),
+        };
+        Box::pin(async move {
+            Ok(ResultsPage {
+                url,
+                html,
+                truncated: false,
+            })
+        })
+    }
+}
+
+#[test]
+fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> {
+    const GUIDE: &str = "<main><article><h2><a href='https://blog.example.org/guide'>Weekend guide</a></h2><p>1 day agoHere are the best ways to spend the weekend with friends.</p></article></main>";
+    const PROJECT: &str = "<main><article><h2><a href='https://www.gpui.rs/'>GPUI</a></h2></article><article><h2><a href='https://docs.rs/gpui'>Library documentation</a></h2></article></main>";
+    const PERSON: &str = "<main><article><h2><a href='https://en.wikipedia.org/wiki/Ada_Lovelace'>Ada Lovelace - Wikipedia</a></h2></article><article><h2><a href='https://history.example.org/letters'>Letters</a></h2></article></main>";
+    const CITY: &str = "<main><article><h2><a href='https://en.wikipedia.org/wiki/Lisbon'>Lisbon - Wikipedia</a></h2></article><article><h2><a href='https://city.example.org/trains'>Rail connections</a></h2></article></main>";
+    super::super::tests::with_map(|layer, cx| {
+        for (words, html, site) in [
+            (
+                "sony a7c ii",
+                include_str!("../../../../zephium-search/tests/fixtures/camera.html"),
+                Some("electronics.sony.com"),
+            ),
+            ("best espresso machine under 500", GUIDE, None),
+            ("lisbon weekend", GUIDE, None),
+            ("rust gpui", PROJECT, Some("www.gpui.rs")),
+            ("ada lovelace", PERSON, Some("en.wikipedia.org")),
+            ("lisbon", CITY, Some("en.wikipedia.org")),
+        ] {
+            let pages = Pages(html);
+            let engine = if words == "rust gpui" {
+                Google
+            } else {
+                DuckDuckGo
+            };
+            let page = || HiddenPage {
+                engine,
+                reader: &pages,
+            };
+            let mode = if words.starts_with("best") {
+                zephium_search::Mode::Shopping
+            } else {
+                zephium_search::Mode::Everything
+            };
+            let rt = tokio::runtime::Handle::current();
+            let subject = Arc::new(rt.block_on(page().search(
+                Request::new(words, mode),
+                Access::Ordinary,
+                |_| {},
+            ))?);
+            let with_images = rt.block_on(page().media(&subject, Kind::Image))?;
+            let full = Arc::new(rt.block_on(page().media(&with_images, Kind::Video))?);
+            for narrow in [false, true] {
+                layer.begin(
+                    super::super::connect::maps::asked(&subject),
+                    Point::default(),
+                    narrow,
+                    cx,
+                );
+                layer.fill(None, subject.clone(), Default::default(), cx);
+                layer.finish(None, cx);
+                let first = &layer.laid.map.arms[0];
+                assert_eq!(
+                    first.head.origin.x,
+                    layer.laid.map.subject.end().x + zephium_canvas::model::search::GUTTER
+                );
+                if site.is_none() {
+                    assert!(layer.query_only());
+                    assert!(
+                        layer.laid.map.subject.size.y
+                            <= f32::from(zephium_ui::tokens::text::title().line) * 2.
+                    );
+                    let Spot::Cell(a, i) = layer.first_page() else {
+                        panic!("no default page for {words}")
+                    };
+                    assert_eq!(
+                        layer.entry(a, i).unwrap().url.as_ref().unwrap().path(),
+                        "/guide"
+                    );
+                    layer.go(Spot::Cell(a, i), cx);
+                }
+                let before = layer.laid.map.clone();
+                for picture in full
+                    .hits()
+                    .iter()
+                    .filter_map(|h| h.first.item.picture.as_ref())
+                {
+                    layer.reads.prime(picture.url.clone());
+                }
+                layer.add_media(full.clone(), cx);
+                if site.is_none() {
+                    assert_eq!(layer.laid.map, before);
+                    layer.revisit(cx);
+                }
+                // The same photo is also offered by every article.
+                let picture = full
+                    .hits()
+                    .iter()
+                    .find_map(|h| h.first.item.picture.clone());
+                let detail = zephium_search::Detail {
+                    picture,
+                    ..Default::default()
+                };
+                for url in layer.now.as_ref().unwrap().story.wants.clone() {
+                    layer.receive_detail(url, Some(detail.clone()), cx);
+                }
+                layer.settle(cx);
+                let now = layer.now.as_ref().unwrap();
+                assert_eq!(
+                    now.story.about.url.as_ref().and_then(|u| u.host_str()),
+                    site,
+                    "{words}"
+                );
+                if site.is_none() {
+                    assert_eq!(now.story.about.name, words);
+                    assert!(now.story.about.pictures.is_empty());
+                } else {
+                    assert!(layer.subject_picture().is_some());
+                }
+                for topic in [Topic::Views, Topic::Pictures, Topic::Videos] {
+                    let i = layer
+                        .laid
+                        .arms
+                        .iter()
+                        .position(|a| a.topic == topic)
+                        .unwrap();
+                    let arm = &layer.laid.map.arms[i];
+                    assert!(!arm.cells.is_empty());
+                    if topic == Topic::Pictures && engine == DuckDuckGo {
+                        assert!((4..=6).contains(&arm.cells.len()));
+                        for cell in 0..arm.cells.len() {
+                            let entry = layer.entry(i, cell).unwrap();
+                            assert!(entry
+                                .url
+                                .as_ref()
+                                .unwrap()
+                                .host_str()
+                                .unwrap()
+                                .ends_with(".example.org"));
+                            assert!(matches!(layer.entry_seen(entry), reads::Seen::Ready(_)));
+                        }
+                        assert!(!arm.bounds().overlaps(layer.laid.map.subject));
+                        assert!(!layer
+                            .laid
+                            .map
+                            .parts
+                            .iter()
+                            .any(|r| r.overlaps(arm.bounds())));
+                    }
+                    if topic == Topic::Pictures && site.is_none() {
+                        assert!(arm.head.origin.y > layer.laid.map.subject.end().y);
+                        assert_eq!(arm.head.end().x, layer.laid.map.subject.end().x);
+                        assert!(layer.has_page(Spot::Cell(i, 0)));
+                    }
+                }
+                let mut seen = HashSet::new();
+                if let reads::Seen::Ready(url) = layer.subject_seen() {
+                    seen.insert(url);
+                }
+                for spot in layer.spots() {
+                    if let Spot::Cell(a, i) = spot
+                        && let reads::Seen::Ready(url) =
+                            layer.entry_seen(layer.entry(a, i).unwrap())
+                    {
+                        assert!(seen.insert(url));
+                    }
+                }
+                if engine == Google {
+                    assert_eq!(seen.len(), 2);
+                } else {
+                    assert!(seen.len() >= 5);
+                }
+                // No usable photographs on the next visit. The subject and
+                // the gallery must give up their space together.
+                let pictured = layer.laid.map.subject.size.y;
+                layer.reads.clear(None, cx);
+                layer.media_started();
+                assert!(!layer.settle(cx));
+                layer.media_done(cx);
+                assert!(layer.settle(cx));
+                assert!(!layer.settle(cx));
+                assert!(!layer.laid.arms.iter().any(|a| a.topic == Topic::Pictures));
+                if site.is_some() {
+                    assert!(layer.laid.map.subject.size.y < pictured);
+                } else {
+                    let map = &layer.laid.map;
+                    assert!(map.subject.size.x < before.subject.size.x);
+                    assert!(map.arms[0].head.size.x > before.arms[0].head.size.x);
+                    assert_eq!(
+                        map.arms[0].head.origin.x,
+                        map.subject.end().x + zephium_canvas::model::search::GUTTER
+                    );
+                }
+            }
+        }
+        Ok(())
+    })
+}

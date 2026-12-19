@@ -111,7 +111,7 @@ impl Source for Server<'_> {
         if access == Access::Private {
             return Err(Error::Refused);
         }
-        request.check()?;
+        request.check_deeper()?;
         let (_, token) = self.0.active_session().ok_or(Error::Refused)?;
         let mut response = self.post("/v1/search", &request, &token, true).await?;
         let mut stream = Stream::new(request)?;
@@ -245,7 +245,7 @@ impl ConfiguredServer {
         request: Request,
         mut publish: impl FnMut(&Subject) + Send,
     ) -> Result<(Subject, Option<ResultReader>)> {
-        request.check()?;
+        request.check_deeper()?;
         let mut response =
             post(&self.0, "/v1/search", &request, None, true, self.1.as_ref()).await?;
         let session = response
@@ -278,7 +278,7 @@ impl Source for &ConfiguredServer {
         if access == Access::Private {
             return Err(Error::Refused);
         }
-        request.check()?;
+        request.check_deeper()?;
         let mut response =
             post(&self.0, "/v1/search", &request, None, true, self.1.as_ref()).await?;
         let mut stream = Stream::new(request)?;
