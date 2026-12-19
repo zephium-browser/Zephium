@@ -2,20 +2,17 @@
 //! browser, a private window, and what is about Zephium itself.
 
 use gpui::Context;
-use zephium_host::contract::Ask;
-use zephium_host::profiles::ProfileAsk;
-use zephium_ui::parts::{Menu, MenuItem};
+use zephium_ui::parts::{Avatar, Menu, MenuItem};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space};
 
 use super::{act, settings::Group, Panel};
-use crate::shell::Shell;
+use crate::shell::{actions::PrivateWindow, Shell};
 
 impl Shell {
     /// What comes out of the person's row.
     pub(in crate::shell) fn person_menu(&self, cx: &Context<Self>) -> Menu {
         let state = &self.store.state;
-        let private = self.store.link.private;
         let item = |id: &'static str, name: &'static str, sign: Sign, command: &str| {
             let item = MenuItem::new(id, name).sign(sign);
             match self.keys_of(command) {
@@ -25,9 +22,39 @@ impl Shell {
         };
         let place = |panel: Panel| act(cx, move |this, _, cx| this.show_panel(Some(panel), cx));
 
+        let (name, face) = self.whose();
+        let head = Avatar::new(name.clone()).face(face);
+        // Wide enough for its longest line with three keys beside it.
+        let menu = Menu::new("person", size::sidebar() + space::s16() * 2.);
+        let private = item(
+            "person-private",
+            "New private window",
+            Sign::Private,
+            "window.newPrivate",
+        )
+        .on_press(|window, cx| window.dispatch_action(Box::new(PrivateWindow), cx));
+        let downloads = item(
+            "person-downloads",
+            "Downloads",
+            Sign::Download,
+            "tool.downloads",
+        )
+        .on_press(place(Panel::Downloads));
+        // What would be kept is not offered where nothing is.
+        if self.store.link.private {
+            return menu
+                .head(head, name, "Forgotten when it closes")
+                .group(vec![downloads, private]);
+        }
+
         let current = state.places.space;
         let here = state.places.spaces.iter().find(|s| s.id == current);
         let here = here.map(|s| s.name.clone()).unwrap_or_default();
+        let about = if *here == *name {
+            crate::shell::side::person_name()
+        } else {
+            here
+        };
         let spaces = state.places.spaces.iter().enumerate().map(|(n, space)| {
             let id = space.id;
             let item = MenuItem::new(("person-space", n), space.name.clone()).on_press(act(
@@ -61,24 +88,14 @@ impl Shell {
         let mut first = vec![MenuItem::new("person-space", "Space")
             .sign(Sign::Canvas)
             .opens(spaces)];
-        if let Some(profiles) = self.profiles_menu(cx) {
-            first.push(
+        match self.profiles_menu(cx) {
+            Some(profiles) => first.push(
                 MenuItem::new("person-profile", "Profile")
                     .sign(Sign::Person)
                     .opens(profiles),
-            );
+            ),
+            None => first.push(self.new_profile_line(cx)),
         }
-
-        let name = if private {
-            "Private window".to_owned()
-        } else {
-            crate::shell::side::person_name()
-        };
-        let about = if private {
-            "Forgotten when it closes".to_owned()
-        } else {
-            here
-        };
         let mut about_zephium = vec![item(
             "person-settings",
             "Settings",
@@ -107,23 +124,10 @@ impl Shell {
                 .sign(Sign::Info)
                 .on_press(act(cx, |this, _, cx| this.show_about(cx))),
         );
-        let mut windows = vec![item(
-            "person-private",
-            "New private window",
-            Sign::Private,
-            "window.newPrivate",
-        )
-        .on_press(act(cx, |this, _, cx| this.private_window(cx)))];
-        if !private {
-            windows.push(
-                MenuItem::new("person-bring", "Bring from another browser")
-                    .sign(Sign::Inbox)
-                    .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
-            );
-        }
-        // Wide enough for its longest line with three keys beside it.
-        Menu::new("person", size::sidebar() + space::s16() * 2.)
-            .head(name, about)
+        let bring = MenuItem::new("person-bring", "Bring from another browser")
+            .sign(Sign::Inbox)
+            .on_press(act(cx, |this, _, cx| this.show_bringing(cx)));
+        menu.head(head, name, about)
             .group(first)
             .group(vec![
                 item("person-history", "History", Sign::Clock, "tool.history")
@@ -135,70 +139,9 @@ impl Shell {
                     "tool.bookmarks",
                 )
                 .on_press(place(Panel::Bookmarks)),
-                item(
-                    "person-downloads",
-                    "Downloads",
-                    Sign::Download,
-                    "tool.downloads",
-                )
-                .on_press(place(Panel::Downloads)),
+                downloads,
             ])
-            .group(windows)
+            .group(vec![private, bring])
             .group(about_zephium)
-    }
-
-    /// Profiles are whole other people to the sites: shown once there are two.
-    fn profiles_menu(&self, cx: &Context<Self>) -> Option<Menu> {
-        let profiles = &self.everyday.view.as_ref()?.profiles.value;
-        if profiles.profiles.len() < 2 {
-            return None;
-        }
-        let rows = profiles.profiles.iter().enumerate().map(|(n, p)| {
-            let (id, name) = (p.id, p.name.clone());
-            let item = MenuItem::new(("person-profile", n), p.name.clone()).on_press(act(
-                cx,
-                move |this, _, cx| {
-                    let name = name.clone();
-                    this.browse_then(
-                        Ask::Profiles(ProfileAsk::Select(id)),
-                        move |this, done, cx| match done {
-                            Ok(()) => this.say(
-                                Sign::Person,
-                                format!("Zephium opens as “{name}” next time"),
-                                None,
-                                cx,
-                            ),
-                            Err(words) => this.notice(words, cx),
-                        },
-                        cx,
-                    );
-                },
-            ));
-            if id == profiles.selected {
-                item.ticked()
-            } else {
-                item
-            }
-        });
-        Some(Menu::new("person-profiles", size::kept() * 1.8).group(rows.collect()))
-    }
-
-    /// A window of its own that remembers nothing: another copy of Zephium on
-    /// a profile that is deleted when it closes, so nothing of it can reach
-    /// this one.
-    pub(super) fn private_window(&mut self, cx: &mut Context<Self>) {
-        let opened = std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
-                .arg(crate::PRIVATE)
-                .stdin(std::process::Stdio::null())
-                .spawn()
-        });
-        match opened {
-            Ok(mut window) => {
-                // Waits for it to end, so the system keeps no trace of it.
-                std::thread::spawn(move || drop(window.wait()));
-            }
-            Err(_) => self.notice("Couldn’t open a private window. Try again.", cx),
-        }
     }
 }

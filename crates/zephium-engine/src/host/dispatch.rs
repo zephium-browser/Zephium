@@ -422,6 +422,8 @@ pub(crate) fn install(
         *host = Some(EngineHost {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             parent: ParentHandle(parent),
+            #[cfg(target_os="macos")]
+            parent_view:None,
             #[cfg(not(target_os = "macos"))]
             profiles_root,
             #[cfg(not(target_os = "windows"))]
@@ -429,7 +431,7 @@ pub(crate) fn install(
             #[cfg(target_os = "windows")]
             private_runtime,
             #[cfg(feature="agentic-browser")]
-            public_cards:None,
+            public_cards:Default::default(),
             views: HashMap::new(),
             #[cfg(all(
                 feature = "agentic-browser",
@@ -608,6 +610,19 @@ pub(crate) fn install(
     Ok(cleanup_advisory)
 }
 
+// Surface registration returns a synchronous result. A queued registration
+// would consume the stage even though its caller saw a refusal and dropped
+// the surface. Keep the whole operation, including view creation, on one turn.
+#[cfg(windows)]
+pub(crate) fn surface_busy() -> bool {
+    HOST.with(|host| host.try_borrow_mut().is_err())
+}
+
+#[cfg(windows)]
+pub(crate) fn register_surface(f: impl FnOnce(&mut EngineHost) + 'static) -> bool {
+    !surface_busy() && try_with(f)
+}
+
 // WebView2 construction pumps the Windows message loop. A nested main-thread
 // dispatch must not re-enter the host, but dropping it can lose a close,
 // navigation or security transition. Queue it and drain after the outer
@@ -627,6 +642,36 @@ where
     F: FnOnce(&mut EngineHost) + 'static,
 {
     with_priority(HostTaskPriority::Normal, None, f)
+}
+
+/// A composition controller can move after construction. Ask its current
+/// parent without keeping the controller alive in its own event handler.
+#[cfg(windows)]
+pub(super) fn permission_window(permit: &super::permits::EventPermit) -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
+    use wry::WebViewExtWindows;
+
+    if HOST_SEALED.with(Cell::get) || HOST_INSTALLING.with(Cell::get) {
+        return None;
+    }
+    let controller = HOST.with(|slot| {
+        let host = slot.try_borrow().ok()?;
+        let view = host
+            .as_ref()?
+            .views
+            .values()
+            .find(|view| view.event_permit.same_generation(permit))?;
+        if !view.download_surface_intent.load(Ordering::Acquire) || permit.active_token().is_none()
+        {
+            return None;
+        }
+        Some(view.view.controller())
+    })?;
+    let mut parent = Default::default();
+    unsafe {
+        controller.ParentWindow(&mut parent).ok()?;
+        Some(GetAncestor(parent, GA_ROOT).0 as isize)
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -2111,6 +2156,21 @@ mod tests {
         assert!(PENDING.with(|pending| pending.borrow().is_empty()));
         turn.take().unwrap()();
         assert!(PENDING.with(|pending| pending.borrow().is_empty()));
+        make_unavailable_for_test();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nested_frame_cannot_leave_a_registration_behind_after_refusal() {
+        make_unavailable_for_test();
+        HOST.with(|host| {
+            let _constructing = host.borrow_mut();
+            assert!(!register_surface(|_| panic!("orphaned stage")));
+            // Other engine work must still be admitted behind the constructor.
+            assert!(try_with(|_| {}));
+        });
+        assert!(!surface_busy());
+        assert_eq!(PENDING.with(|pending| pending.borrow().len()), 1);
         make_unavailable_for_test();
     }
 

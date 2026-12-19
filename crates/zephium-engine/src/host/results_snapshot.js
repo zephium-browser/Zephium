@@ -14,11 +14,12 @@ const parent = get(Node.prototype, "parentNode");
 const kind = get(Node.prototype, "nodeType");
 const substring = CharacterData.prototype.substringData;
 const test = RegExp.prototype.exec;
+const decode = decodeURIComponent;
 const select = (el, selector) => el && apply(one, el, [selector]);
 const attribute = (el, key) => (el && apply(attr, el, [key])) || "";
 const within = (el, selector) => apply(nearest, el, [selector]);
 const excluded =
-  '[hidden],[aria-hidden="true"],[inert],a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Ads"]';
+  '[hidden],[aria-hidden="true"],[inert],a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[aria-label="AI Overview"],[data-attrid="wa:/description"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Ads"]';
 const escape = (value) => {
   let out = "";
   for (let i = 0; i < value.length; i++) {
@@ -36,14 +37,31 @@ const escape = (value) => {
   }
   return out;
 };
-function words(root, limit) {
+function words(root, limit, video) {
   let out = "",
     node = root;
   for (let steps = 0; node && steps < 256 && out.length < limit; steps++) {
     const type = apply(kind, node, []);
-    if (type === 3) out += apply(substring, node, [0, limit - out.length]);
+    if (type === 3) {
+      const gap = video && out ? " " : "";
+      let text = apply(substring, node, [0, limit - out.length - gap.length]);
+      // Read the clock before joining adjacent spans. A title can start
+      // with another digit, or even a time of its own.
+      if (video) {
+        const clock = apply(test, /^\s*(\d{1,3}:(?:[0-5]\d:)?[0-5]\d)\s*$/, [text]);
+        const age = apply(test, /^\s*(\d{1,3} (?:seconds?|minutes?|hours?|days?|weeks?|months?|years?) ago)\s*$/i, [text]);
+        if (clock && !video.duration && !apply(test, /\S/, [out])) {
+          video.duration = clock[1];
+          text = "";
+        } else if (age) {
+          video.age = age[1];
+          text = "";
+        }
+      }
+      if (text) out += gap + text;
+    }
     if (
-      type === 1 &&
+      type === 1 && (!video || (node !== video.channel && node !== video.date)) &&
       !within(node, 'script,style,svg,noscript,[hidden],[aria-hidden="true"]')
     ) {
       const child = apply(first, node, []);
@@ -98,6 +116,8 @@ function results(engine) {
   const modal = find('dialog[open],[role="dialog"][aria-modal="true"]');
   if (modal && !within(modal, '[hidden],[aria-hidden="true"]')) {
     const message = words(modal, 2048);
+    if (apply(test, /sign in to continue|log in to continue/i, [message]))
+      return "0<main><h1>Sign in</h1></main>";
     if (
       apply(
         test,
@@ -108,10 +128,13 @@ function results(engine) {
       return "0<main><p>" + escape(message) + "</p></main>";
   }
   const layout = layouts[engine];
-  const hits = apply(all, doc, [layout.hits]);
+  // A tab can still contain the previous results while its grid loads.
+  const images = apply(test, /[?&](?:ia=images|udm=2|tbm=isch)(?:&|$)/, [location.search]);
+  const videos = apply(test, /[?&](?:ia=videos|udm=7|tbm=vid)(?:&|$)/, [location.search]);
+  const hits = images || videos ? null : apply(all, doc, [layout.hits]);
   let html = "<main>",
     kept = 0;
-  for (let i = 0; i < 80 && kept < 20; i++) {
+  for (let i = 0; hits && i < 80 && kept < 20; i++) {
     const hit = apply(item, hits, [i]);
     if (!hit) break;
     if (within(hit, excluded)) continue;
@@ -159,6 +182,107 @@ function results(engine) {
     html += article + "</article>";
     kept++;
   }
+  // Only public links and image sources, never inline image bytes, scripts
+  // or form values. Destination and ad checks still run in the parser.
+  const media = videos ? null : apply(all, doc, [
+    images ? '.tile--img img,[data-testid*="image"] img,[data-docid] img,[data-lpage] img,a[href*="imgres"] img,main img[alt],#search img[alt]' :
+    'main a[href] img[alt],#search a[href] img[alt],#rso img[alt],.tile--img img,[data-testid*="image"] img,[data-docid] img',
+  ]);
+  const skip = excluded + ',.result__icon,[data-testid*="favicon"],.XNo5Ab,.eqA2re,.notranslate';
+  for (let i = 0, count = 0; media && i < 80 && count < 12; i++) {
+    const img = apply(item, media, [i]);
+    if (!img) break;
+    if (within(img, skip)) continue;
+    const target = attribute(within(img, "a[href]"), "href");
+    const tile = within(img, '.tile--img,[data-testid="image-result"],[data-testid="image-tile"],[data-lpage],[data-docid]');
+    let link = select(tile, '.tile--img__title a[href],a.tile--img__title,[data-testid*="title"] a[href],a[data-testid*="title"][href]') ||
+      select(tile, 'a[href^="http"]');
+    // In an unlabelled grid the source can be beside the preview button.
+    // Never borrow a link from the next tile.
+    if (images && !target && !link && !tile) {
+      let box = img;
+      for (let depth = 0; depth < 4 && !link; depth++) {
+        box = apply(parent, box, []);
+        if (!box || apply(kind, box, []) !== 1 || within(box, "main,body") === box) break;
+        if (apply(item, apply(many, box, ["img"]), [1])) break;
+        const links = apply(many, box, ['a[href^="http"],a[href^="/l/?"]']);
+        if (apply(item, links, [1])) break;
+        link = apply(item, links, [0]);
+      }
+    }
+    if (link && within(link, skip)) continue;
+    const href = attribute(tile, "data-lpage") || attribute(link, "href") || target;
+    if ((images && !href) || href.length > 2048) continue;
+    const shown = apply(currentSrc, img, []) || attribute(img, "src");
+    let source = apply(test, /^(?:https?:)?\/\//i, [shown]) ? shown :
+      attribute(img, "data-src") || attribute(img, "data-iurl") || attribute(tile, "data-iurl");
+    // A grid may inline the thumbnail but link to the public original.
+    if (images && engine === "google" && target.length <= 2048 &&
+        apply(test, /^\/imgres\?/, [target]) && !apply(test, /^(?:https?:)?\/\//i, [source])) {
+      const match = apply(test, /[?&]imgurl=([^&]+)/, [target]);
+      if (match) {
+        try { source = apply(decode, undefined, [match[1]]); } catch (_) { continue; }
+      }
+    }
+    const alt = attribute(img, "alt");
+    if (!source || source.length > 2048 || alt.length > 300 ||
+        !apply(test, /^(?:https?:)?\/\//i, [source]) ||
+        apply(test, /favicon|\.ico(?:$|\?)|icons\.duckduckgo\.com/i, [source])) continue;
+    const picture = '<img src="' + escape(source) + '" alt="' + escape(alt) + '">';
+    const row = href ? '<a href="' + escape(href) + '">' + picture + '</a>' : picture;
+    if (html.length + row.length > 650000) break;
+    html += row;
+    if (images) kept++;
+    count++;
+  }
+  // Keep the title separate from the clock, channel and age even when
+  // the tile has no heading link.
+  if (videos) {
+    const links = apply(all, doc, [
+      '.tile--vid a[href],.tile--video a[href],[data-testid*="video"] a[href],a[data-testid*="video"][href],#search a[href]:has(h3),#search a[href]:has([role="heading"]),#search a[href*="youtube.com/watch"],main a[href*="youtube.com/watch"],g-video a[href],[data-vid] a[href]',
+    ]);
+    for (let i = 0; i < 80 && kept < 8; i++) {
+      const link = apply(item, links, [i]);
+      if (!link) break;
+      if (within(link, skip)) continue;
+      const href = attribute(link, "href");
+      const card = within(link, '.tile--vid,.tile--video,[data-testid="video-result"],g-video,[data-vid],.MjjYud') || link;
+      const heading = select(link, 'h3,[role="heading"],.tile__title,[data-testid*="title"]');
+      const channel = select(card, '.tile__channel,.tile__source,[data-testid*="channel"],[itemprop="author"]');
+      const date = select(card, 'time,.tile__date,[data-testid$="-age"],[data-testid*="date"]');
+      const facts = { duration: "", age: words(date, 64), channel, date };
+      const label = words(link, 300, facts);
+      const title = (heading && words(heading, 300, { duration: "", age: "", channel, date })) || label ||
+        attribute(link, "aria-label") || attribute(select(link, "img"), "alt");
+      const duration = facts.duration || words(select(card, '.tile__duration,.tile__time,[data-testid*="duration"],[itemprop="duration"]'), 12);
+      const site = words(channel, 100);
+      if (!href || href.length > 2048 || !title || title.length > 300 ||
+          !apply(test, /^(?:(?:https?:)?\/\/|\/(?:url\?|l\/\?))/i, [href])) continue;
+      html += '<article><h2><a href="' + escape(href) + '"' +
+        (duration ? ' data-result-duration="' + escape(duration) + '"' : '') +
+        (site ? ' data-result-site="' + escape(site) + '"' : '') +
+        (facts.age ? ' data-result-age="' + escape(facts.age) + '"' : '') +
+        '>' + escape(title) + '</a></h2></article>';
+      kept++;
+    }
+  }
+  const extras = images || videos ? null : apply(all, doc, [
+    'aside a[href],#rhs a[href],main [data-testid*="video"] a[href],#search video a[href],#search a[href*="youtube.com/watch"],main [aria-label="Featured snippet"] a[href],#search .xpdopen .hgKElc a[href]',
+  ]);
+  for (let i = 0; extras && i < 40; i++) {
+    const a = apply(item, extras, [i]);
+    if (!a) break;
+    if (within(a, skip)) continue;
+    const url = attribute(a, "href");
+    if (!url || url.length > 2048) continue;
+    const link = '<a href="' + escape(url) + '">' + escape(words(a, 300)) + '</a>';
+    const feature = within(a, '[aria-label="Featured snippet"],.hgKElc');
+    const row = feature
+      ? '<section aria-label="Featured snippet"><p>' + escape(words(feature, 1024)) + '</p>' + link + '</section>'
+      : within(a, "aside,#rhs") ? "<aside>" + link + "</aside>" : link;
+    if (html.length + row.length > 650000) break;
+    html += row;
+  }
   if (!kept) {
     const challenge = find(
       'form#captcha-form,#challenge-form,.cf-turnstile,#anomaly-modal,iframe[src*="/recaptcha/"],iframe[src*="hcaptcha.com"]',
@@ -167,6 +291,9 @@ function results(engine) {
     const status =
       find('.b_no,#topstuff,#no-results,.no-results,[role="dialog"],main h1') ||
       find("main,body");
+    const heading = words(find("main h1,h1"), 128);
+    if (apply(test, /^(sign in|log in|login)( to continue)?$/i, [heading]))
+      html += "<h1>" + escape(heading) + "</h1>";
     html += "<p>" + escape(words(status, 2048)) + "</p>";
     html += "<p>" + escape(words(find("title"), 300)) + "</p>";
   }

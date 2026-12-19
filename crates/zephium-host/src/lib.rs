@@ -24,6 +24,7 @@ pub enum ShutdownOutcome {
 }
 
 pub mod contract;
+pub mod watching;
 pub mod product {
     pub use crate::door::Fixture;
     pub use zephium_core::product::*;
@@ -37,6 +38,7 @@ pub mod downloads;
 pub mod history;
 pub mod owner;
 pub mod page_tools;
+pub mod passwords;
 pub mod profiles;
 pub mod settings;
 pub mod sites;

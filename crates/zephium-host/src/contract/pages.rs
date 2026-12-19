@@ -6,6 +6,7 @@ use crate::cards::{CardPages, Search};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
+use zephium_core::geometry::Rect;
 use zephium_core::ids::{CardId, ItemId, WindowId};
 use zephium_core::ports::engine::{
     Engine, EngineEvent, NativeTabAdoption, NavigationFailureReason, NavigationPresentationId,
@@ -59,6 +60,10 @@ impl From<Vec<u8>> for PictureBytes {
 /// What pages report.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
+    /// The key in a sign-in field was pressed.
+    Passwords {
+        id: CardId,
+    },
     /// The site's icon, decoded.
     Icon {
         url: String,
@@ -102,6 +107,11 @@ pub struct PageState {
     pub refused: Option<String>,
     pub gone: bool,
     pub audible: bool,
+    /// Something on it asks for the whole screen, and the window has to give
+    /// it. Never set where the page's engine has a window of its own for that.
+    pub fills_screen: bool,
+    /// Two requests can come from the same page between window frames.
+    pub screen_request: u64,
     pub navigation: Option<NavigationPresentationId>,
 }
 #[derive(Clone, Default)]
@@ -141,6 +151,39 @@ pub struct Page {
     used: Instant,
 }
 
+impl Page {
+    #[cfg(all(windows, debug_assertions))]
+    pub fn presentation_status(&self) -> String {
+        format!(
+            "shown={} frames={} presented={:?} pending={:?}",
+            self.shown, self.frames, self.presented, self.pending
+        )
+    }
+
+    /// Move the document only after both the issued canvas and the live
+    /// partition binding have accepted it. Discard its old surface identity.
+    fn transfer(
+        source: &mut HashMap<CardId, Self>,
+        target: &mut HashMap<CardId, Self>,
+        id: CardId,
+        scope: zephium_core::product::Scope,
+        admit: impl FnOnce() -> bool,
+    ) -> Option<(ItemId, WindowId)> {
+        if source.get(&id)?.scope.profile != scope.profile || target.contains_key(&id) || !admit() {
+            return None;
+        }
+        let mut page = source.remove(&id)?;
+        let old = (page.item, page.stage);
+        page.stage = crate::door::window_id();
+        page.scope = scope;
+        page.shown = false;
+        page.foreground = false;
+        page.frames = 0;
+        target.insert(id, page);
+        Some(old)
+    }
+}
+
 struct PendingChild {
     opener: ItemId,
     item: ItemId,
@@ -158,7 +201,7 @@ pub struct MainThread {
     /// the system brought it forward.
     held: bool,
     positions: position::Positions,
-    crashed: HashSet<CardId>,
+    stopped: HashMap<CardId, Arc<PageState>>,
     thread: std::marker::PhantomData<*const ()>,
     canvas: Arc<CanvasView>,
     current: super::Feed<CanvasView>,
@@ -190,7 +233,7 @@ impl MainThread {
             covered: false,
             held: false,
             positions: Default::default(),
-            crashed: Default::default(),
+            stopped: Default::default(),
             thread: Default::default(),
             canvas: window.issued.canvas.clone(),
             current: window.feeds.canvas.clone(),
@@ -211,6 +254,9 @@ impl MainThread {
 
     /// Whether the person is in this window, as the system reports it.
     pub fn set_active(&mut self, active: bool) {
+        if active {
+            self.queue.locate(self.scope(), true);
+        }
         self.core.active(active || self.held);
     }
 
@@ -221,9 +267,54 @@ impl MainThread {
         self.core.active(true);
     }
 
+    pub fn scope(&self) -> zephium_core::product::Scope {
+        self.canvas.scope
+    }
+    pub fn has_page(&self, id: CardId) -> bool {
+        self.pages.contains_key(&id)
+    }
+    pub fn owns_item(&self, item: ItemId) -> bool {
+        self.items.contains_key(&item) || self.children.values().any(|c| c.item == item)
+    }
+    pub fn transfer(&mut self, id: CardId, to: &mut Self) -> bool {
+        let Some((item, stage)) =
+            Page::transfer(&mut self.pages, &mut to.pages, id, to.canvas.scope, || {
+                let current = to.current.borrow();
+                current.scope == to.canvas.scope
+                    && to.canvas.bindings.pages.contains(&id)
+                    && current.bindings.pages.contains(&id)
+                    && current.bindings.anonymous.contains(&id)
+                        == to.canvas.bindings.anonymous.contains(&id)
+                    && self.core.transfer(id, &mut to.core)
+            })
+        else {
+            return false;
+        };
+        // The document moves, but its fullscreen request belonged to this window.
+        if let Some(page) = to.pages.get_mut(&id)
+            && page.state.fills_screen
+        {
+            Arc::make_mut(&mut page.state).fills_screen = false;
+            let _ = self.engine.exit_fullscreen(item);
+        }
+        self.cancel_icon(id);
+        self.positions.transferred(id);
+        self.frame.remove(&id);
+        self.items.remove(&item);
+        self.children.retain(|_, c| c.opener != item);
+        let _ = self.engine.release_window(stage);
+        to.stopped.remove(&id);
+        to.items.insert(item, id);
+        self.publish();
+        to.publish();
+        true
+    }
     pub fn visibility(&mut self, visible: bool) {
         if !visible && !self.covered {
             self.save_positions();
+            if self.end_screen() {
+                self.publish();
+            }
         }
         self.covered = !visible;
     }
@@ -247,6 +338,7 @@ impl MainThread {
         }
         let canvas = &window.issued.canvas;
         if self.canvas.scope != canvas.scope {
+            self.end_screen();
             self.frame.clear();
             self.hide_unused();
         }
@@ -295,19 +387,10 @@ impl MainThread {
             })
             .map(|(&id, p)| (id, p.state.clone()))
             .chain(
-                self.crashed
+                self.stopped
                     .iter()
-                    .filter(|id| self.canvas.bindings.pages.contains(id))
-                    .map(|&id| {
-                        (
-                            id,
-                            Arc::new(PageState {
-                                gone: true,
-                                url: self.canvas.addresses.get(&id).cloned().unwrap_or_default(),
-                                ..Default::default()
-                            }),
-                        )
-                    }),
+                    .filter(|(id, _)| self.canvas.bindings.pages.contains(id))
+                    .map(|(&id, state)| (id, state.clone())),
             )
             .collect();
         self.queue
@@ -334,8 +417,7 @@ impl MainThread {
     }
 
     fn stage(&mut self) -> WindowId {
-        self.next += 1;
-        self.next
+        crate::door::window_id()
     }
 
     fn page_of(&self, item: ItemId) -> Option<CardId> {
@@ -486,15 +568,15 @@ impl MainThread {
     pub fn foreground(&self, id: CardId) -> bool {
         self.pages.get(&id).is_some_and(|p| p.foreground)
     }
-    fn open(&mut self, id: CardId, url: &str) -> bool {
+    fn open(&mut self, id: CardId, url: &str, viewport: Option<Rect>) -> bool {
         if self.pages.contains_key(&id) {
             return true;
         }
-        if self.crashed.contains(&id) {
+        if self.stopped.contains_key(&id) {
             return false;
         }
 
-        let Some(item) = self.core.open(id, url) else {
+        let Some(item) = self.core.open(id, url, viewport) else {
             return false;
         };
         let stage = self.stage();
@@ -629,11 +711,31 @@ impl MainThread {
         if !self.canvas.bindings.pages.contains(&id) {
             return;
         }
-        self.crashed.remove(&id);
+        self.stopped.remove(&id);
         self.publish();
         if let Some(item) = self.resident(id).map(|p| p.item) {
             self.core.withdraw(id);
             let _ = self.engine.reload(item);
+        }
+    }
+
+    /// A hidden window or workspace cannot wait for the page to answer.
+    fn end_screen(&mut self) -> bool {
+        let Some(p) = self.pages.values_mut().find(|p| p.state.fills_screen) else {
+            return false;
+        };
+        Arc::make_mut(&mut p.state).fills_screen = false;
+        let _ = self.engine.exit_fullscreen(p.item);
+        true
+    }
+
+    /// Asks the page to give the screen back.
+    pub fn leave_screen(&self, id: CardId, request: u64) {
+        if let Some(p) = self.resident(id)
+            && p.state.fills_screen
+            && p.state.screen_request == request
+        {
+            let _ = self.engine.exit_fullscreen(p.item);
         }
     }
 
@@ -661,10 +763,26 @@ impl MainThread {
             .page_ask(id, shown.ok_or(crate::owner::STALE)?, ask)
     }
 
+    /// Only the unopened view is going away. The card keeps its reading position.
+    pub fn abandon(&mut self, id: CardId, stage: WindowId) {
+        if self
+            .pages
+            .get(&id)
+            .is_some_and(|p| p.stage == stage && !p.shown && !p.adopted && p.presented.is_none())
+        {
+            self.release(id);
+            self.publish();
+        }
+    }
+
     fn close(&mut self, id: CardId) {
-        self.cancel_icon(id);
         self.positions.forget(id);
-        self.crashed.remove(&id);
+        self.stopped.remove(&id);
+        self.release(id);
+    }
+
+    fn release(&mut self, id: CardId) {
+        self.cancel_icon(id);
         if let Some(p) = self.pages.remove(&id) {
             self.items.remove(&p.item);
             self.children.retain(|_, c| c.opener != p.item);
@@ -803,7 +921,7 @@ impl Window {
         main: &mut MainThread,
         card: CardId,
     ) -> crate::owner::Result<()> {
-        if !self.owns(main, card) || !self.issued.credentials.manual_fill {
+        if self.private || !self.owns(main, card) || !self.issued.credentials.manual_fill {
             return Err(crate::owner::STALE);
         }
         let navigation = self
@@ -818,6 +936,27 @@ impl Window {
             navigation,
             crate::page_tools::PageAsk::PasswordSuggestions,
         )
+    }
+    /// Fills in what the person chose from their own passwords, on the page
+    /// and the site it was kept for.
+    pub fn fill_password(
+        &self,
+        main: &mut MainThread,
+        card: CardId,
+        filling: crate::passwords::Filling,
+    ) -> crate::owner::Result<tokio::sync::oneshot::Receiver<bool>> {
+        if self.private || !self.owns(main, card) {
+            return Err(crate::owner::STALE);
+        }
+        main.core.fill(card, filling)
+    }
+    /// Whether this page can be signed in to, and where.
+    pub fn sign_in_site(&self, card: CardId) -> Option<zephium_core::sign_in::SignInSite> {
+        let page =
+            self.issued.pages.cards.get(&card).filter(|_| {
+                !self.private && !self.issued.canvas.bindings.anonymous.contains(&card)
+            })?;
+        zephium_core::sign_in::SignInSite::of(&url::Url::parse(&page.url).ok()?)
     }
     /// Replies can carry credentials. Consume them on the foreground thread,
     /// without copying them into a queued edit, retry or feed.
@@ -854,13 +993,11 @@ impl Window {
             && self.issued.canvas.scope == main.canvas.scope
             && self.issued.canvas.bindings.pages.contains(&id)
     }
-    pub fn visible(&self, main: &mut MainThread, wanted: &[CardId]) {
-        for &id in wanted.iter().take(3) {
-            if self.owns(main, id)
-                && let Some(url) = self.issued.canvas.addresses.get(&id)
-            {
-                main.open(id, url);
-            }
+    pub fn prepare_page(&self, main: &mut MainThread, id: CardId, viewport: Option<Rect>) {
+        if self.owns(main, id)
+            && let Some(url) = self.issued.canvas.addresses.get(&id)
+        {
+            main.open(id, url, viewport);
         }
         main.publish();
     }
@@ -927,4 +1064,61 @@ fn superseded_captures_release_their_budget_only_after_the_last_reader() {
     drop(queued);
     assert_eq!(budget.available_permits(), 1024);
     assert!(reserve().is_some());
+}
+
+#[test]
+fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() {
+    use zephium_core::{
+        ids::ProfileId,
+        product::{Scope, SpaceId, WorkspaceId},
+    };
+    let scope = Scope {
+        profile: ProfileId::generate(),
+        space: SpaceId::generate(),
+        workspace: Some(WorkspaceId::generate()),
+    };
+    let id = CardId::generate();
+    let item = ItemId::generate();
+    let stage = crate::door::window_id();
+    let nav = NavigationPresentationId::from_raw(12);
+    let state = Arc::new(PageState {
+        navigation: Some(nav),
+        back: true,
+        ..Default::default()
+    });
+    let mut a = HashMap::from([(
+        id,
+        Page {
+            scope,
+            item,
+            stage,
+            state: state.clone(),
+            url: "https://example.org/".into(),
+            pending: None,
+            presented: Some(nav),
+            restore: None,
+            shown: true,
+            frames: 9,
+            foreground: true,
+            adopted: false,
+            titled: true,
+            used: Instant::now(),
+        },
+    )]);
+    let mut b = HashMap::new();
+    let foreign = Scope {
+        profile: ProfileId::generate(),
+        ..scope
+    };
+    assert!(Page::transfer(&mut a, &mut b, id, foreign, || true).is_none());
+    assert!(Page::transfer(&mut a, &mut b, id, scope, || false).is_none());
+    assert_eq!(
+        Page::transfer(&mut a, &mut b, id, scope, || true),
+        Some((item, stage))
+    );
+    assert!(a.is_empty() && !b[&id].shown && b[&id].stage != stage);
+    assert_eq!(b[&id].item, item);
+    assert_eq!(b[&id].presented, Some(nav));
+    assert!(Arc::ptr_eq(&state, &b[&id].state));
+    assert!(Page::transfer(&mut a, &mut b, id, scope, || true).is_none());
 }

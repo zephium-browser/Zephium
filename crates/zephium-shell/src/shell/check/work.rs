@@ -752,7 +752,10 @@ impl<H: Capture> Check<'_, H> {
         ensure!(
             self.wait("search map", |s| s.cards().iter().any(|c| s
                 .subject(c.id)
-                .is_some_and(|v| !v.subject.hits().is_empty())))
+                .is_some_and(|v| v
+                    .subject
+                    .at_address("https://lume.example.org/")
+                    .is_some())))
                 .await?
         );
         self.picture("21-map", None).await

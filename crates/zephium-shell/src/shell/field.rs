@@ -77,6 +77,7 @@ pub struct FieldState {
     pub input: Entity<InputState>,
     pub target: Target,
     pub rows: Vec<Row>,
+    pub(super) suggestions: Option<gpui::Task<()>>,
     pub highlight: usize,
     /// The keyboard chose the row, not the pointer.
     by_keys: bool,
@@ -134,6 +135,7 @@ impl FieldState {
             input,
             target: Target::New,
             rows: Vec::new(),
+            suggestions: None,
             highlight: 0,
             by_keys: false,
             other: None,
@@ -194,6 +196,7 @@ impl FieldState {
     /// was typed; an open page's own address is not a draft.
     pub fn close(&mut self, _: &mut Window, _: &mut gpui::App) {
         // What it found is drawn until it has closed.
+        self.suggestions = None;
         self.open = false;
         self.highlight = 0;
         self.tile = None;
@@ -245,6 +248,7 @@ impl FieldState {
             }
         }
         let next = self.take(at);
+        self.suggestions = None;
         self.rows.clear();
         self.highlight = 0;
         self.folded = false;
@@ -312,7 +316,8 @@ impl Shell {
                 self.save_field(cx);
                 self.field.folded = false;
                 self.field.open |= self.field.focused(window, cx);
-                self.suggest(cx)
+                self.suggest(cx);
+                self.suggest_web(window, cx);
             }
             // Cmd/Ctrl+Return gives the words to the agent.
             InputEvent::PressEnter {
@@ -330,6 +335,7 @@ impl Shell {
             }
             InputEvent::PressEnter { .. } => self.accept_field(window, cx),
             InputEvent::Blur => {
+                self.field.suggestions = None;
                 // One of the field's own menus may have the keyboard now. It
                 // is known once the menu has been drawn.
                 cx.notify();
@@ -399,6 +405,7 @@ impl Shell {
     /// Cmd/Ctrl+L: the field, for the open page's address or a new card.
     pub(super) fn edit_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.open_page_id() {
+            let waiting = self.pages.borrow().waiting_beside() == Some(id);
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
             let url = self
                 .page_state(id)
@@ -419,6 +426,11 @@ impl Shell {
                 }
                 s.focus(window, cx);
             });
+            // The address editor is part of this side. Give the page its
+            // turn only after the editor closes and no other focus intervened.
+            if waiting {
+                self.pages.borrow_mut().focus_beside(id, window, cx);
+            }
         } else {
             self.new_field(window, cx);
         }
@@ -500,7 +512,9 @@ impl Shell {
             // The open page's own address, as the field was given it.
             words if !here && Some(words) == self.field.address.as_deref() => Vec::new(),
             words if words.len() > 4096 => Vec::new(),
-            words if here && words.starts_with('/') => self.commands(words),
+            words if here && words.starts_with('/') && !self.store.link.private => {
+                self.commands(words)
+            }
             words => self.offer(words, here),
         };
         self.field.rows = rows;
@@ -560,6 +574,10 @@ impl Shell {
         );
     }
 
+    fn maps_enabled(&self) -> bool {
+        self.draw_searches && self.pages.borrow().search().is_none_or(|s| s.can_map())
+    }
+
     /// The mode a search from the field would use now.
     pub(super) fn field_mode(&self, cx: &gpui::App) -> Mode {
         self.field
@@ -588,7 +606,8 @@ impl Shell {
         let target = self.field.target;
         let Some(at) = self.field_place() else { return };
         self.show_panel(None, cx);
-        if let (Pick::Search { words, .. }, Target::New, true) = (&pick, target, self.draw_searches)
+        if let (Pick::Search { words, .. }, Target::New, true) =
+            (&pick, target, self.maps_enabled())
         {
             let mode = self.field_mode(cx);
             let query = words.clone();
@@ -604,13 +623,19 @@ impl Shell {
                 },
                 cx,
             );
-            cx.emit(SearchAsked { query, mode });
+            cx.emit(SearchAsked {
+                query,
+                mode,
+                depth: zephium_search::Depth::Engine,
+            });
             self.focus_canvas(window, cx);
             cx.notify();
             return;
         }
         let typed = self.field.text(cx);
         self.field.close(window, cx);
+        // The choice is made: the keyboard goes back to where the work is.
+        self.return_focus(window, cx);
         use crate::model::{Ask, Intent, Open};
         let create = |this: &mut Self, ask, words: String, cx: &mut Context<Self>| {
             let page = matches!(&ask, Ask::Edit(Intent::Open { .. }));
@@ -738,6 +763,7 @@ impl Shell {
     /// stay; then the field closes and the focus goes back where it was.
     pub(super) fn field_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.field.open && !self.field.folded && self.field.typed(cx) {
+            self.field.suggestions = None;
             self.field.folded = true;
         } else {
             self.field.close(window, cx);
@@ -767,6 +793,7 @@ impl Shell {
         }
         if key == "tab" && self.can_turn() && !self.field.folded {
             // Tab switches between searching and the agent.
+            self.field.suggestions = None;
             self.field.agent = Some(!self.agent_first());
             self.suggest(cx);
             cx.stop_propagation();

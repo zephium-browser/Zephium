@@ -73,7 +73,11 @@ impl Plan {
         let (near, open) = (frame.scale, frame.opening);
         let mut at = bounds(frame.bounds);
         at.origin.y -= px(motion::lift_by() * frame.lift);
-        let at = whole(at, frame.pixel);
+        Self::at(at, near, open, frame.pixel)
+    }
+
+    pub(super) fn at(at: Bounds<Pixels>, near: f32, open: f32, pixel: f32) -> Self {
+        let at = whole(at, pixel);
         let least = size::badge();
         let named = at.size.width > least * NAMED.0 && at.size.height > least * NAMED.1;
         let rim = card::frame() * near;
@@ -99,7 +103,7 @@ impl Plan {
             corner: between(corner, radius::well(), open),
             head,
             named,
-            pane: whole(pane, frame.pixel),
+            pane: whole(pane, pixel),
             pane_corner: (card::pane_corner() * near).max(px(1.)) * (1. - open),
         }
     }

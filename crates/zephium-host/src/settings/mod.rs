@@ -20,13 +20,60 @@ pub struct Settings {
     pub values: BTreeMap<Preference, PreferenceValue>,
     pub keymap: Arc<[KeymapEntry]>,
 }
+pub const PROXY_ERROR: &str =
+    "Couldn’t use this profile’s proxy. Check the proxy settings and try again.";
+
 impl Settings {
+    pub(crate) fn private(&self) -> Self {
+        use Preference::*;
+        let mut values = BTreeMap::new();
+        for spec in SETTINGS {
+            let key = spec.key;
+            match key {
+                Appearance | Accent | Material | Motion | Language | Density | Contrast | Theme
+                | CustomTheme | ThemeContrast | Tint | Font | FontSize | CodeFont | Sidebar
+                | Width | Engine | Map | Shortcuts | CustomSearch | Zoom | Position | External
+                | Close | CloseButton | SwitchOpen | Proxy | ProxyAddress | Protection | Sleep
+                | After | Memory | Exceptions | Blocked => {
+                    if let Some(value) = self.values.get(&key) {
+                        values.insert(key, value.clone());
+                    }
+                }
+                Suggestions | History | Updates | Outside | Agents | Work | Screenshots | Notes
+                | Tasks | Time | Track | Breaks | Pip | KeepPasswords => {
+                    values.insert(key, PreferenceValue::Switch(false));
+                }
+                FirstStart | Startup | StartupPages | Home | NewPage | Archive | Models
+                | Retention | Minutes | Goal => {}
+            }
+        }
+        Self {
+            values,
+            keymap: self.keymap.clone(),
+        }
+    }
+
+    pub(crate) fn checked_proxy(&self) -> Result<Option<zephium_core::proxy::ProxyServer>> {
+        match self.value(Preference::Proxy) {
+            PreferenceValue::Text(mode) if mode == "system" => Ok(None),
+            _ => self.proxy().map(Some).ok_or(PROXY_ERROR),
+        }
+    }
+
     pub fn value(&self, key: Preference) -> PreferenceValue {
         self.values
             .get(&key)
             .cloned()
             .unwrap_or_else(|| key.spec().default_value())
     }
+    pub fn search_engine(&self) -> zephium_core::search::SearchEngine {
+        use zephium_core::search::SearchEngine;
+        match self.value(Preference::Engine) {
+            PreferenceValue::Text(name) => SearchEngine::from_id(&name).unwrap_or_default(),
+            _ => SearchEngine::default(),
+        }
+    }
+
     pub fn enabled(&self, key: Preference) -> bool {
         matches!(self.value(key), PreferenceValue::Switch(true))
     }
@@ -85,16 +132,18 @@ pub enum SettingChange {
 }
 pub type SettingsOwner = Owner<SettingChange, Settings>;
 const WRITE: &str = "Couldn’t save settings. Try again.";
-fn read_values(store: &SqliteStore) -> Result<BTreeMap<Preference, PreferenceValue>> {
+fn read_values(store: &SqliteStore, prefix: &str) -> Result<BTreeMap<Preference, PreferenceValue>> {
     let mut values = BTreeMap::new();
     for spec in SETTINGS {
         if !spec.available {
             continue;
         }
-        match store.app_setting_readback(spec.name) {
+        match store.app_setting_readback(&format!("{prefix}{}", spec.name)) {
             AppSettingReadback::Value(text) => {
                 if let Some(value) = spec.key.decode(&text) {
                     values.insert(spec.key, value);
+                } else if spec.key == Preference::Proxy {
+                    return Err(PROXY_ERROR);
                 }
             }
             AppSettingReadback::Unavailable => return Err("Couldn’t read settings."),
@@ -104,20 +153,36 @@ fn read_values(store: &SqliteStore) -> Result<BTreeMap<Preference, PreferenceVal
     Ok(values)
 }
 
+#[cfg(test)]
 pub(crate) fn load(
     store: Arc<SqliteStore>,
     engine: Arc<OnceLock<Weak<WebviewEngine>>>,
 ) -> Result<(SettingsOwner, Arc<Keymap>)> {
-    for (name, value) in migrations(|key| store.app_setting(key)) {
-        if !store.set_app_setting(name.into(), value) {
+    load_scoped(
+        store,
+        engine,
+        String::new(),
+        zephium_core::ids::ProfileId::generate(),
+        Arc::default(),
+    )
+}
+pub(crate) fn load_scoped(
+    store: Arc<SqliteStore>,
+    engine: Arc<OnceLock<Weak<WebviewEngine>>>,
+    prefix: String,
+    profile: zephium_core::ids::ProfileId,
+    network: Arc<OnceLock<zephium_public_fetch::RouteSource>>,
+) -> Result<(SettingsOwner, Arc<Keymap>)> {
+    for (name, value) in migrations(|key| store.app_setting(&format!("{prefix}{key}"))) {
+        if !store.set_app_setting(format!("{prefix}{name}"), value) {
             return Err(WRITE);
         }
     }
     if !store.flush() {
         return Err(WRITE);
     }
-    let keys = Arc::new(Keymap::load(&store));
-    let values = read_values(&store)?;
+    let keys = Arc::new(Keymap::scoped(&store, prefix.clone()));
+    let values = read_values(&store, &prefix)?;
     let initial = Settings {
         values,
         keymap: keymap_entries(&keys, || true).into(),
@@ -127,10 +192,11 @@ pub(crate) fn load(
         Owner::new(initial, move |change, old| {
             let mut values = old.values.clone();
             let mut proxy = false;
+            let mut pending = None;
             let mut keys_changed = true;
             match change {
                 SettingChange::Refresh => {
-                    values = read_values(&store)?;
+                    values = read_values(&store, &prefix)?;
                     map.reload(&store);
                     proxy = true;
                 }
@@ -142,14 +208,8 @@ pub(crate) fn load(
                         .encode(&value)
                         .ok_or("Check the value for this setting.")?;
                     let name = key.spec().name;
-                    if !store.set_app_setting(name.into(), text.clone())
-                        || !store.flush()
-                        || store.app_setting_readback(name)
-                            != AppSettingReadback::Value(text.clone())
-                    {
-                        return Err(WRITE);
-                    }
-                    keys_changed = map.follow_preference(name, &text);
+                    pending = Some((name, text));
+                    keys_changed = false;
                     values.insert(key, value);
                     proxy = matches!(key, Preference::Proxy | Preference::ProxyAddress);
                 }
@@ -182,7 +242,7 @@ pub(crate) fn load(
                     }
                 }
             }
-            let next = Settings {
+            let mut next = Settings {
                 values,
                 keymap: if keys_changed {
                     keymap_entries(&map, || true).into()
@@ -190,17 +250,51 @@ pub(crate) fn load(
                     old.keymap.clone()
                 },
             };
-            if let Some(engine) = engine.get().and_then(Weak::upgrade) {
-                if proxy {
-                    engine.set_proxy(next.proxy());
+            let engine = engine.get().and_then(Weak::upgrade);
+            let install = |settings: &Settings| -> Result<()> {
+                let Some(engine) = &engine else { return Ok(()) };
+                let (send, recv) = std::sync::mpsc::sync_channel(1);
+                engine.profile_proxy(
+                    profile,
+                    settings.checked_proxy()?,
+                    Box::new(move |ok| {
+                        let _ = send.send(ok);
+                    }),
+                );
+                if recv.recv_timeout(std::time::Duration::from_secs(8)) != Ok(true) {
+                    return Err("Couldn’t switch proxies while pages are open.");
                 }
-                if matches!(
+                Ok(())
+            };
+            if proxy {
+                install(&next)?;
+            }
+            if let Some((name, text)) = pending {
+                let key = format!("{prefix}{name}");
+                if !store.set_app_setting(key.clone(), text.clone())
+                    || !store.flush()
+                    || store.app_setting_readback(&key) != AppSettingReadback::Value(text.clone())
+                {
+                    if proxy {
+                        install(old)?;
+                    }
+                    return Err(WRITE);
+                }
+                if map.follow_preference(name, &text) {
+                    next.keymap = keymap_entries(&map, || true).into();
+                }
+            }
+            if proxy && let Some(routes) = network.get() {
+                routes.set_app_proxy(next.checked_proxy()?);
+            }
+            if let Some(engine) = engine
+                && matches!(
                     next.values.get(&Preference::Pip),
                     Some(PreferenceValue::Switch(false))
-                ) && old.values.get(&Preference::Pip) != next.values.get(&Preference::Pip)
-                {
-                    engine.cancel_automatic_pip();
-                }
+                )
+                && old.values.get(&Preference::Pip) != next.values.get(&Preference::Pip)
+            {
+                engine.cancel_automatic_pip();
             }
             Ok(next)
         }),

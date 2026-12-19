@@ -19,7 +19,7 @@ type Job<A> = (A, oneshot::Sender<Result<u64>>);
 pub struct Owner<A, T> {
     send: mpsc::Sender<Job<A>>,
     feed: Feed<T>,
-    worker: tokio::task::JoinHandle<()>,
+    worker: tokio::task::JoinHandle<bool>,
 }
 /// What a window holds of an owner. It never keeps a closing profile's
 /// queue open: once the owner drains, an ask is refused.
@@ -41,9 +41,14 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
     pub(crate) fn line(&self) -> Line<A> {
         Line(self.send.downgrade())
     }
-    pub(crate) fn new(
+    pub(crate) fn new(initial: T, apply: impl FnMut(A, &T) -> Result<T> + Send + 'static) -> Self {
+        Self::with_final(initial, apply, None)
+    }
+    /// Run one last operation after all writers have disconnected.
+    pub(crate) fn with_final(
         initial: T,
         mut apply: impl FnMut(A, &T) -> Result<T> + Send + 'static,
+        last: Option<A>,
     ) -> Self {
         let (send, mut queue) = mpsc::channel::<Job<A>>(32);
         let (publish, feed) = watch::channel(Arc::new(State {
@@ -63,7 +68,7 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
                 .await
                 else {
                     let _ = settle.send(Err("The operation stopped unexpectedly."));
-                    break;
+                    return false;
                 };
                 apply = next;
                 let error = result.as_ref().err().copied();
@@ -74,6 +79,41 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
                 }));
                 let _ = settle.send(error.map_or(Ok(revision), Err));
             }
+            let Some(last) = last else { return true };
+            let old = publish.borrow().value.clone();
+            tokio::task::spawn_blocking(move || apply(last, &old).is_ok())
+                .await
+                .unwrap_or(false)
+        });
+        Self { send, feed, worker }
+    }
+    /// A private profile can observe a filtered value but has no write port.
+    pub(crate) fn following(&self, project: fn(&T) -> T) -> Self {
+        let mut source = self.feed();
+        let snapshot = move |source: &mut Feed<T>| {
+            let state = source.borrow_and_update();
+            Arc::new(State {
+                revision: state.revision,
+                value: Arc::new(project(&state.value)),
+                error: None,
+            })
+        };
+        let (publish, feed) = watch::channel(snapshot(&mut source));
+        let (send, mut stop) = mpsc::channel::<Job<A>>(1);
+        let worker = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    ask = stop.recv() => {
+                        let Some((_, reply)) = ask else { break };
+                        let _ = reply.send(Err("Change this in the original window."));
+                    }
+                    result = source.changed() => {
+                        if result.is_err() { break; }
+                        publish.send_replace(snapshot(&mut source));
+                    }
+                }
+            }
+            true
         });
         Self { send, feed, worker }
     }
@@ -127,6 +167,6 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
     }
     pub(crate) async fn drain(self) -> bool {
         drop(self.send);
-        self.worker.await.is_ok()
+        self.worker.await.unwrap_or(false)
     }
 }

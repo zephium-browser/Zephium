@@ -1227,6 +1227,9 @@ impl RetirementGate {
             | event @ EngineEvent::DownloadPermissionRequested { id, .. }
             | event @ EngineEvent::DownloadPermissionEnded { id, .. }
             | event @ EngineEvent::InsecureAutofillRequested { id }
+            | event @ EngineEvent::SignInSent { id, .. }
+            | event @ EngineEvent::SignInGone { id }
+            | event @ EngineEvent::PasswordsRequested { id }
             | event @ EngineEvent::FocusBlocked { id, .. }
             | event @ EngineEvent::NavigationBlocked { id, .. }
             | event @ EngineEvent::NativeTabOpened { id, .. }
@@ -1969,6 +1972,13 @@ pub fn downloads_in_progress(done: impl FnOnce(bool) + 'static) -> bool {
 }
 
 impl WebviewEngine {
+    /// A frame inside a WebView2 callback must retry before creating or moving
+    /// a view. Its native stage and visual must both register synchronously.
+    #[cfg(windows)]
+    pub fn surface_busy(&self) -> bool {
+        host::surface_busy()
+    }
+
     /// Register the page's visual on its STA before requesting creation.
     #[cfg(target_os = "windows")]
     pub fn attach_visual(
@@ -1978,7 +1988,7 @@ impl WebviewEngine {
     ) -> bool {
         let attached = std::rc::Rc::new(std::cell::Cell::new(false));
         let result = attached.clone();
-        host::try_with(move |host| result.set(host.attach_visual(id, page)));
+        host::register_surface(move |host| result.set(host.attach_visual(id, page)));
         attached.get()
     }
 
@@ -2000,10 +2010,72 @@ impl WebviewEngine {
         }
         let attached = std::rc::Rc::new(std::cell::Cell::new(false));
         let result = attached.clone();
-        host::try_with(move |host| result.set(host.attach_window(window, handle)));
+        let register =
+            move |host: &mut host::EngineHost| result.set(host.attach_window(window, handle));
+        #[cfg(windows)]
+        host::register_surface(register);
+        #[cfg(target_os = "macos")]
+        host::try_with(register);
         attached.get()
     }
 
+    #[cfg(feature = "agentic-browser")]
+    fn register_network(
+        &self,
+        id: ProfileId,
+        public: ProfileId,
+        owner: Option<ProfileId>,
+        proxy: Option<zephium_core::proxy::ProxyServer>,
+    ) -> bool {
+        let registered = network::register(id, public, owner, proxy);
+        #[cfg(target_os = "macos")]
+        if registered
+            && !network::for_profile(id).is_ok_and(|route| {
+                route.is_none_or(|proxy| platform::imp::proxy::configuration_for(&proxy).is_some())
+            })
+        {
+            network::retire(id, public);
+            return false;
+        }
+        registered
+    }
+
+    pub fn profile_proxy(
+        &self,
+        id: ProfileId,
+        proxy: Option<zephium_core::proxy::ProxyServer>,
+        done: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(7);
+        self.answer_on_host(
+            done,
+            |done| done(false),
+            move |_host, done| {
+                if std::time::Instant::now() >= deadline {
+                    return done(false);
+                }
+                #[cfg(any(target_os = "macos", windows))]
+                if network::for_profile(id).is_err() || !_host.refresh_proxy(id, proxy.as_ref()) {
+                    return done(false);
+                }
+                done(network::set_profile(id, proxy))
+            },
+        );
+    }
+
+    pub fn forget_profile_proxy(&self, id: ProfileId, public: ProfileId) {
+        network::retire(id, public);
+    }
+
+    /// Update the construction parent before the previous window goes away.
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn set_parent(&self, window: &dyn raw_window_handle::HasWindowHandle) -> bool {
+        let Ok(handle) = window.window_handle() else {
+            return false;
+        };
+        let raw = handle.as_raw();
+        host::try_with(move |host| host.set_parent(raw))
+    }
     /// Installs the profile-scoped download service before raw views are made.
     pub fn initialize_downloads(
         &self,
@@ -2065,16 +2137,27 @@ impl WebviewEngine {
 
     /// Only this fresh, process-local partition admits anonymous card reads.
     #[cfg(feature = "agentic-browser")]
-    pub fn public_card_partition(&self) -> Option<Partition> {
+    pub fn public_card_partition(
+        &self,
+        profile: ProfileId,
+        owner: Option<ProfileId>,
+        proxy: Option<zephium_core::proxy::ProxyServer>,
+    ) -> Option<Partition> {
         let id = ProfileId::generate();
-        self.run(move || {
+        if !self.register_network(profile, id, owner, proxy) {
+            return None;
+        }
+        if !self.run(move || {
             host::try_with(move |host| {
-                host.public_cards.get_or_insert(id);
+                host.public_cards.insert(id);
                 #[cfg(target_os = "macos")]
                 host.prepare_profile(Partition::Ephemeral(id));
             });
-        })
-        .then_some(Partition::Ephemeral(id))
+        }) {
+            network::retire(profile, id);
+            return None;
+        }
+        Some(Partition::Ephemeral(id))
     }
 
     /// Switches the Ask panel's Browse reader on with `policy`, or off with
@@ -2606,6 +2689,75 @@ impl WebviewEngine {
                 }
             }
         }))
+    }
+}
+
+/// Asks the system who is at the computer, in its own window. `why` ends its
+/// sentence, such as "show a password". Never call it without a press.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn check_person(
+    why: &'static str,
+    done: impl FnOnce(bool) + Send + 'static,
+) -> Result<(), String> {
+    platform::imp::person::check(why, done)
+}
+
+/// Whether Zephium sees a site's own sign-in form here. WebView2 saves and
+/// fills passwords by itself and tells nobody.
+pub const SIGN_IN_FORMS: bool = cfg!(target_os = "macos");
+
+/// The person's kept passwords, on the pages of profiles that keep them.
+impl WebviewEngine {
+    /// Pages of `profile` made from now on can be filled in, and say when a
+    /// sign-in was sent while `offers` is on. A private window never asks.
+    pub fn keep_sign_ins(&self, profile: ProfileId, offers: bool) {
+        #[cfg(target_os = "macos")]
+        {
+            let retirement = self.retirement.clone();
+            let _ = self.run(move || {
+                if lock_retirement_gate(&retirement).profile_is_active(profile) {
+                    platform::macos::sign_in::set_keeping(profile, offers);
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (profile, offers);
+    }
+
+    /// Fills in the form the page shows now. `done` says whether there was one.
+    pub fn fill_sign_in(
+        &self,
+        id: ItemId,
+        document: NavigationPresentationId,
+        sign_in: zephium_core::sign_in::SignIn,
+        done: impl Fn(bool) + Send + 'static,
+    ) -> NativeDispatch {
+        #[cfg(target_os = "macos")]
+        {
+            self.run_for_active_item(id, move |h| h.fill_sign_in(id, document, &sign_in, done))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (id, document, sign_in, done);
+            NativeDispatch::Unsupported
+        }
+    }
+
+    /// Whether the page still asks for a password.
+    pub fn sign_in_stays(
+        &self,
+        id: ItemId,
+        done: impl Fn(bool) + Send + 'static,
+    ) -> NativeDispatch {
+        #[cfg(target_os = "macos")]
+        {
+            self.run_for_active_item(id, move |h| h.sign_in_stays(id, done))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (id, done);
+            NativeDispatch::Unsupported
+        }
     }
 }
 
@@ -4328,6 +4480,7 @@ pub fn run_windows_semantic_action_guard_probe(
 }
 
 #[cfg(feature = "agentic-browser")]
+#[derive(Clone)]
 pub struct PageActions(MainThreadDispatch);
 #[cfg(feature = "agentic-browser")]
 impl PageActions {

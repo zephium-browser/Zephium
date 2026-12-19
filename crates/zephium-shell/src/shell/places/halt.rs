@@ -20,6 +20,8 @@ use crate::shell::{Command, Shell};
 #[derive(Default)]
 pub(in crate::shell) struct Known {
     left: Option<(CardId, Option<String>)>,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    proxy_notice: std::rc::Rc<std::cell::Cell<Option<CardId>>>,
 }
 
 /// The one thing to do about it.
@@ -154,8 +156,9 @@ fn certificate(a: &Asking, cx: &Context<Shell>) -> Option<Halt> {
         Sign::Lock,
         format!("{} can’t prove who it is", a.site),
         format!(
-            "{problem} Someone could be reading or changing what you send. Go back, unless you \
-             know why this happens."
+            "{} Someone could be reading or changing what you send. Go back, unless you \
+             know why this happens.",
+            crate::shell::ask::sentence(problem)
         ),
     )
     .tone(Tone::Bad)
@@ -178,6 +181,11 @@ fn certificate(a: &Asking, cx: &Context<Shell>) -> Option<Halt> {
 }
 
 impl Shell {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn proxy_notice(&self, id: CardId) -> bool {
+        self.everyday.halt.proxy_notice.get() == Some(id)
+    }
+
     /// Over the place of a page that has nothing to show, and the room it
     /// takes from the page.
     pub(in crate::shell) fn render_stopped(
@@ -196,6 +204,8 @@ impl Shell {
         let certificate = asked.and_then(|a| certificate(a, cx));
         let address = page.refused.clone().unwrap_or_else(|| page.url.clone());
         let host = crate::media::site(&address).unwrap_or_default();
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let mut probe = None;
         let halt = if let Some(halt) = certificate {
             halt
         } else if crashed {
@@ -216,13 +226,44 @@ impl Shell {
             {
                 return None;
             }
-            let told = told(page.failure, &host);
+            let through_proxy = self.store.state.settings.value.proxy().is_some()
+                && matches!(
+                    page.failure,
+                    None | Some(
+                        Why::Offline
+                            | Why::HostNotFound
+                            | Why::Unreachable
+                            | Why::TimedOut
+                            | Why::Other
+                    )
+                );
+            let told = if through_proxy {
+                Told {
+                    sign: Sign::Offline,
+                    tone: Tone::Plain,
+                    name: "Couldn’t open this page through the proxy".into(),
+                    about: "Check the proxy address and your connection, then try again.".into(),
+                    first: Do::Again,
+                    then: Some(Do::Back),
+                }
+            } else {
+                told(page.failure, &host)
+            };
             let mut halt = Halt::new("halt", told.sign, told.name, told.about)
                 .tone(told.tone)
                 .address(address.clone())
                 .action(self.halt_button("halt-first", told.first, true, id, &address, cx));
             if let Some(then) = told.then {
                 halt = halt.aside(self.halt_button("halt-then", then, false, id, &address, cx));
+            }
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            if through_proxy {
+                let painted = self.everyday.halt.proxy_notice.clone();
+                probe = Some(
+                    gpui::canvas(|_, _, _| (), move |_, _, _, _| painted.set(Some(id)))
+                        .absolute()
+                        .inset_0(),
+                );
             }
             halt
         };
@@ -247,8 +288,10 @@ impl Shell {
             // A little above the middle, where the eye rests.
             .pb(crate::shell::head::bar() * 1.5)
             .bg(cx.look().tone.well)
-            .child(halt)
-            .into_any_element();
+            .child(halt);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let el = el.children(probe);
+        let el = el.into_any_element();
         Some((el, room))
     }
 

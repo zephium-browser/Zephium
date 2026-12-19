@@ -733,8 +733,9 @@ struct ProcessRecord {
 }
 
 /// `pending` is written before a browser can exist; its id and creation time,
-/// then `resolved`, once it is recorded. Anything else, an id without its
-/// `pending` or its `resolved`, or a torn last line, reads as no record.
+/// then `resolved`, once it is recorded, or `withdrawn` if none started.
+/// Anything else, an id without its `pending` or its `resolved`, or a torn
+/// last line, reads as no record.
 fn parse_process_record(text: &str) -> Option<ProcessRecord> {
     if !text.is_empty() && !text.ends_with('\n') {
         return None;
@@ -744,6 +745,7 @@ fn parse_process_record(text: &str) -> Option<ProcessRecord> {
     for line in text.lines() {
         match line {
             "pending" if !unresolved => record.pending += 1,
+            "withdrawn" if !unresolved && record.pending > 0 => record.pending -= 1,
             "resolved" if unresolved => {
                 unresolved = false;
                 record.pending -= 1;
@@ -910,6 +912,21 @@ impl RuntimeGeneration {
                 error.kind(),
                 format!("{error}; the record could not be invalidated either: {invalidate}"),
             ),
+        })
+    }
+
+    /// An expected browser never started: the page joined one that is already
+    /// recorded. A failure leaves it expected, which keeps the generation for
+    /// a reboot.
+    pub fn withdraw_browser(&self) -> io::Result<()> {
+        self.append_to_record(|record| {
+            if record.pending == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "no WebView2 browser was expected",
+                ));
+            }
+            Ok(Some("withdrawn\n".to_owned()))
         })
     }
 
@@ -1217,6 +1234,33 @@ mod tests {
         next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
     }
 
+    #[test]
+    fn a_browser_expected_and_withdrawn_leaves_the_record_whole() {
+        let temp = tempfile::tempdir().unwrap();
+        let kind = RuntimeGenerationKind::RawPrivate;
+        let run = RuntimeGeneration::prepare(temp.path(), kind, &NoLeftovers).unwrap();
+        fs::write(run.root().join("private-data"), b"private").unwrap();
+        run.withdraw_browser().unwrap_err();
+        run.expect_browser().unwrap();
+        run.record_browser_process(BROWSER).unwrap();
+        run.expect_browser().unwrap();
+        run.withdraw_browser().unwrap();
+        run.withdraw_browser().unwrap_err();
+        assert_eq!(
+            read_process_record(run.root()).unwrap(),
+            Some(ProcessRecord {
+                processes: vec![BROWSER],
+                pending: 0
+            })
+        );
+        let left = run.cleanup_ticket();
+        drop(run);
+        // Its one browser is gone, so nothing keeps the data for a reboot.
+        let next = RuntimeGeneration::prepare(temp.path(), kind, &NoLeftovers).unwrap();
+        assert!(!left.root().exists());
+        next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+    }
+
     /// Every recorded process can be checked but these.
     struct Unchecked(Vec<BrowserProcessRecord>);
 
@@ -1370,7 +1414,13 @@ mod tests {
                 pending: 1
             })
         );
+        assert_eq!(
+            parse_process_record("pending\nwithdrawn\n"),
+            Some(ProcessRecord::default())
+        );
         for malformed in [
+            "withdrawn\n",
+            "pending\n4242 5\nwithdrawn\n",
             "pending\n4242 5\n",
             "pending\n4242 5\nresolved",
             "pending\n4242 5\nresol",

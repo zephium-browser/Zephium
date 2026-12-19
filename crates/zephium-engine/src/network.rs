@@ -1,10 +1,86 @@
-//! The proxy new content views are created with. The shell sets it from the
-//! person's preference before any view exists and again when it changes;
-//! a view takes whatever is current as it is built.
+//! Proxy selection follows the partition of each new native view.
+//! Public cards use their owner's network settings without sharing cookies.
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, RwLock},
+};
+use zephium_core::{ids::ProfileId, proxy::ProxyServer};
 
-use std::sync::RwLock;
+#[derive(Default)]
+struct Routes {
+    proxies: HashMap<ProfileId, Option<ProxyServer>>,
+    owners: HashMap<ProfileId, ProfileId>,
+}
+static ROUTES: LazyLock<RwLock<Routes>> = LazyLock::new(Default::default);
 
-use zephium_core::proxy::ProxyServer;
+impl Routes {
+    fn owner(&self, id: ProfileId) -> ProfileId {
+        self.owners.get(&id).copied().unwrap_or(id)
+    }
+}
+
+#[cfg(any(feature = "agentic-browser", test))]
+pub(crate) fn register(
+    id: ProfileId,
+    public: ProfileId,
+    owner: Option<ProfileId>,
+    proxy: Option<ProxyServer>,
+) -> bool {
+    let Ok(mut routes) = ROUTES.write() else {
+        return false;
+    };
+    if [id, public]
+        .iter()
+        .any(|key| routes.owners.contains_key(key) || routes.proxies.contains_key(key))
+        || id == public
+    {
+        return false;
+    }
+    let source = owner.unwrap_or(id);
+    if owner.is_some() {
+        if !routes.proxies.contains_key(&source) {
+            return false;
+        }
+        routes.owners.insert(id, source);
+    } else {
+        routes.proxies.insert(id, proxy);
+    }
+    routes.owners.insert(public, source);
+    true
+}
+
+pub(crate) fn set_profile(id: ProfileId, proxy: Option<ProxyServer>) -> bool {
+    let Ok(mut routes) = ROUTES.write() else {
+        return false;
+    };
+    let Some(value) = routes.proxies.get_mut(&id) else {
+        return false;
+    };
+    *value = proxy;
+    true
+}
+
+pub(crate) fn retire(id: ProfileId, public: ProfileId) {
+    let mut routes = ROUTES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    routes.proxies.remove(&id);
+    routes
+        .owners
+        .retain(|key, owner| *owner != id && *key != id && *key != public);
+}
+pub(crate) fn for_profile(id: ProfileId) -> Result<Option<ProxyServer>, &'static str> {
+    let routes = ROUTES.read().map_err(|_| "network settings unavailable")?;
+    routes
+        .proxies
+        .get(&routes.owner(id))
+        .cloned()
+        .ok_or("unknown network profile")
+}
+
+pub(crate) fn owner(id: ProfileId) -> Option<ProfileId> {
+    ROUTES.read().ok()?.owners.get(&id).copied()
+}
 
 static PROXY: RwLock<Option<ProxyServer>> = RwLock::new(None);
 
@@ -14,6 +90,7 @@ pub(crate) fn set(proxy: Option<ProxyServer>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = proxy;
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn current() -> Option<ProxyServer> {
     PROXY
         .read()
@@ -23,12 +100,22 @@ pub(crate) fn current() -> Option<ProxyServer> {
 
 /// WebView2's browser arguments for a new environment. An environment keeps
 /// them for as long as its browser process runs.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn browser_arguments() -> String {
+    arguments(current())
+}
+#[cfg(windows)]
+pub(crate) fn profile_arguments(id: ProfileId) -> Option<String> {
+    Some(arguments(for_profile(id).ok()?))
+}
+#[cfg(any(windows, test))]
+fn arguments(proxy: Option<ProxyServer>) -> String {
     let mut arguments = String::from("--disable-features=msWebOOUI,msPdfOOUI");
-    if let Some(proxy) = current() {
+    if let Some(proxy) = proxy {
         arguments.push(' ');
         arguments.push_str(&proxy.browser_argument());
+        // WebView2 otherwise silently bypasses an explicit proxy for loopback.
+        arguments.push_str(" --proxy-bypass-list=<-loopback>");
     }
     arguments
 }
@@ -37,6 +124,31 @@ pub(crate) fn browser_arguments() -> String {
 mod tests {
     use super::*;
     use zephium_core::proxy::from_settings;
+
+    #[test]
+    fn private_and_public_views_follow_only_the_registered_owner() {
+        let [named, public, private, anonymous] = std::array::from_fn(|_| ProfileId::generate());
+        let proxy = from_settings("http", "127.0.0.1:8080");
+        assert!(for_profile(public).is_err());
+        assert!(!register(private, anonymous, Some(named), None));
+        assert!(register(named, public, None, proxy.clone()));
+        assert!(register(private, anonymous, Some(named), None));
+        for id in [named, public, private, anonymous] {
+            assert_eq!(for_profile(id), Ok(proxy.clone()));
+        }
+        let changed = from_settings("socks5", "127.0.0.1:9050");
+        assert!(set_profile(named, changed.clone()));
+        assert_eq!(for_profile(private), Ok(changed.clone()));
+        assert_eq!(for_profile(anonymous), Ok(changed.clone()));
+        retire(private, anonymous);
+        assert!(for_profile(private).is_err() && for_profile(anonymous).is_err());
+        assert_eq!(for_profile(public), Ok(changed));
+        assert!(set_profile(named, None));
+        assert_eq!(for_profile(public), Ok(None));
+        retire(named, public);
+        assert!(!set_profile(named, proxy));
+        assert!(for_profile(named).is_err() && for_profile(public).is_err());
+    }
 
     // The proxy is process-wide; tests that set it take turns.
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -54,7 +166,7 @@ mod tests {
         set(from_settings("socks5", "127.0.0.1:9050"));
         assert_eq!(
             browser_arguments(),
-            "--disable-features=msWebOOUI,msPdfOOUI --proxy-server=socks5://127.0.0.1:9050"
+            "--disable-features=msWebOOUI,msPdfOOUI --proxy-server=socks5://127.0.0.1:9050 --proxy-bypass-list=<-loopback>"
         );
         set(None);
         assert_eq!(current(), None);

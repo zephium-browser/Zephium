@@ -37,6 +37,7 @@ pub mod proxy;
 pub mod runtime_security;
 pub mod search;
 pub mod session;
+pub mod sign_in;
 pub mod spaces;
 pub mod split;
 /// Time on the web and focus sessions.

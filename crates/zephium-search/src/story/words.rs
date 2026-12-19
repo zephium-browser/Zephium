@@ -84,9 +84,14 @@ pub fn asked(query: &str, mode: Mode) -> (String, Option<f32>) {
 pub fn spelled<'a>(words: &str, titles: impl Iterator<Item = &'a str>) -> String {
     let mut seen: HashMap<String, HashMap<&str, usize>> = HashMap::new();
     for title in titles {
+        let mut counted = std::collections::HashSet::new();
         for word in title.split(|c: char| !(c.is_alphanumeric() || c == '-')) {
             let word = word.trim_matches('-');
-            let as_is = seen.entry(word.to_lowercase()).or_default();
+            let key = word.to_lowercase();
+            if word.is_empty() || !counted.insert(key.clone()) {
+                continue;
+            }
+            let as_is = seen.entry(key).or_default();
             *as_is.entry(word).or_default() += 1;
         }
     }

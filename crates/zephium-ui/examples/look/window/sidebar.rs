@@ -111,6 +111,8 @@ impl Workspace {
                 tasks: 3,
                 open: self.here.checked_sub(workspaces).map(|at| FOOT[at]),
                 person: "Crynta".into(),
+                face: Default::default(),
+                alone: false,
             },
             hide_keys: "⌘B".into(),
             new_keys: Some("⌘N".into()),
@@ -177,7 +179,7 @@ impl Workspace {
         };
         Sidebar::new(model, actions)
             .list(&self.places)
-            .space_menu(menu("space-menu", ["Personal", "Work", "New space"]))
+            .space_menu(Some(menu("space-menu", ["Personal", "Work", "New space"])))
             .person_menu(menu("person-menu", ["Crynta", "Work", "Guest"]))
             .band(if self.live { Band::Mac } else { Band::Still })
     }

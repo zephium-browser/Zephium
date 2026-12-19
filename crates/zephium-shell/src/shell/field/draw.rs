@@ -23,6 +23,7 @@ use crate::shell::status::RunLine;
 use crate::shell::{view, Place, Shell};
 
 const HINT: &str = "Search, open or ask";
+const PRIVATE_HINT: &str = "Search or open";
 
 /// What the field opens into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,11 +147,23 @@ impl Shell {
         let writing = Writing {
             input: self.field.input.clone(),
             typed,
-            hint: HINT.into(),
+            hint: self.hint().into(),
         };
         let runs = matches!(self.field.shows, Shows::Run | Shows::Stop)
             || self.field.shows == Shows::Line && line.is_some();
         let (rest, end) = self.rest(line.as_ref().filter(|_| runs), over_page, cx);
+        let end = match (self.private_mark(cx).filter(|_| !runs), end) {
+            (Some(mark), end) => Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .child(mark)
+                    .children(end)
+                    .into_any_element(),
+            ),
+            (None, end) => end,
+        };
         let mut field = Field::new(hang, rest, writing)
             .children(parts)
             .on_open(self.on_shell(cx, |this, window, cx| this.press_field(window, cx)));
@@ -235,7 +248,7 @@ impl Shell {
         if typed.is_empty() {
             let rest = Rest {
                 lead: Lead::Sign(Sign::Search),
-                words: HINT.into(),
+                words: self.hint().into(),
                 detail: None,
                 aside: false,
                 hint: true,
@@ -294,6 +307,14 @@ impl Shell {
         })
     }
 
+    fn hint(&self) -> &'static str {
+        if self.store.link.private {
+            PRIVATE_HINT
+        } else {
+            HINT
+        }
+    }
+
     /// The switch and what was found, and how high the field is over them.
     fn words_parts(
         &self,
@@ -306,7 +327,8 @@ impl Shell {
             return size::field_bar();
         }
         let mut high = px(0.);
-        if anew {
+        // There is no agent to turn to, and nothing to record.
+        if anew && !self.store.link.private {
             parts.push(self.controls(cx).into_any_element());
             high += controls_height();
         }
@@ -351,13 +373,14 @@ impl Shell {
         )
         .on_change(move |choice, window, cx| {
             let _ = shell.update(cx, |this, cx| {
+                this.field.suggestions = None;
                 this.field.agent = Some(choice == 1);
                 this.field.focus(window, cx);
                 this.suggest(cx);
             });
         });
         let mut left = vec![who.into_any_element()];
-        if self.draw_searches && !asks {
+        if self.maps_enabled() && !asks {
             left.extend(self.modes(cx));
         }
         let note = self.on_shell(cx, |this, window, cx| {
@@ -464,7 +487,7 @@ impl Shell {
     fn row_name(&self, row: &Row, cx: &gpui::App) -> SharedString {
         let mode = self.field_mode(cx);
         match row.pick {
-            Pick::Search { .. } if self.draw_searches && mode != Mode::Everything => {
+            Pick::Search { .. } if self.maps_enabled() && mode != Mode::Everything => {
                 format!("Search {}", mode.name().to_lowercase()).into()
             }
             _ => row.name.clone(),

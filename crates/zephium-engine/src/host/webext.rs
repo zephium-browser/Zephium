@@ -130,6 +130,10 @@ impl WebextHost {
             .and_then(|entry| Some((entry.runtime.as_ref()?, entry.downloads.clone())))
     }
 
+    pub(super) fn data_store(&self, profile: ProfileId) -> Option<&Retained<WKWebsiteDataStore>> {
+        self.profiles.get(&profile).map(|p| &p.store)
+    }
+
     /// A fresh configuration for one of the profile's tabs, attached to its
     /// runtime when supported. The runtime is created with the profile's
     /// first view, so every tab can run content scripts on macOS 15.4 or later.
@@ -841,6 +845,10 @@ impl WebextHost {
             .ok_or("the extension is not running")?;
         let configuration = unsafe { context.webViewConfiguration() }
             .ok_or("the extension has no page configuration")?;
+        crate::platform::imp::proxy::apply(
+            &configuration,
+            crate::network::for_profile(profile)?.as_ref(),
+        )?;
         let mtm = MainThreadMarker::new().ok_or("main thread required")?;
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(960.0, 720.0));
         let view = unsafe {

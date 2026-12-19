@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 use zephium_account::{AccountToken, Service};
+use zephium_public_fetch::RouteSource;
 
 pub struct Server<'a>(pub &'a Service);
 
@@ -26,7 +27,7 @@ impl Server<'_> {
         if !Arc::ptr_eq(&active, token) {
             return Err(Error::Refused);
         }
-        post(&origin, path, body, Some(token.expose()), stream).await
+        post(&origin, path, body, Some(token.expose()), stream, None).await
     }
 
     fn active(&self, token: &Arc<AccountToken>) -> Result<()> {
@@ -110,7 +111,7 @@ impl Source for Server<'_> {
         if access == Access::Private {
             return Err(Error::Refused);
         }
-        request.check()?;
+        request.check_deeper()?;
         let (_, token) = self.0.active_session().ok_or(Error::Refused)?;
         let mut response = self.post("/v1/search", &request, &token, true).await?;
         let mut stream = Stream::new(request)?;
@@ -135,13 +136,17 @@ async fn post(
     body: &impl serde::Serialize,
     token: Option<&str>,
     stream: bool,
+    routes: Option<&RouteSource>,
 ) -> Result<reqwest::Response> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(45))
-        .build()
-        .map_err(|_| Error::Unavailable)?;
+        .timeout(Duration::from_secs(45));
+    let client = match routes {
+        Some(routes) => routes.service_client(client).await.ok(),
+        None => client.build().ok(),
+    }
+    .ok_or(Error::Unavailable)?;
     let mime = if stream {
         "text/event-stream"
     } else {
@@ -185,12 +190,16 @@ async fn post(
 /// An explicitly configured Zephium endpoint. No account session, cookies
 /// or vault access. Authenticated continuations remain exclusive to Server.
 #[derive(Clone)]
-pub struct ConfiguredServer(zephium_account::Origin);
+pub struct ConfiguredServer(zephium_account::Origin, Option<RouteSource>);
 impl ConfiguredServer {
     pub fn new(origin: &str) -> Result<Self> {
         zephium_account::Origin::parse(origin)
-            .map(Self)
+            .map(|origin| Self(origin, None))
             .map_err(|_| Error::Invalid)
+    }
+    /// Asked the way the profile reaches everything else.
+    pub fn by(self, routes: RouteSource) -> Self {
+        Self(self.0, Some(routes))
     }
 }
 /// Reads the results of one search on a configured endpoint, under the
@@ -199,6 +208,7 @@ impl ConfiguredServer {
 pub struct ResultReader {
     origin: zephium_account::Origin,
     session: String,
+    routes: Option<RouteSource>,
 }
 
 impl ResultReader {
@@ -210,6 +220,7 @@ impl ResultReader {
             &serde_json::json!({"kind":kind,"url":url}),
             Some(&self.session),
             false,
+            self.routes.as_ref(),
         )
         .await?;
         let mut bytes = Vec::new();
@@ -234,8 +245,9 @@ impl ConfiguredServer {
         request: Request,
         mut publish: impl FnMut(&Subject) + Send,
     ) -> Result<(Subject, Option<ResultReader>)> {
-        request.check()?;
-        let mut response = post(&self.0, "/v1/search", &request, None, true).await?;
+        request.check_deeper()?;
+        let mut response =
+            post(&self.0, "/v1/search", &request, None, true, self.1.as_ref()).await?;
         let session = response
             .headers()
             .get("x-zephium-search-session")
@@ -244,6 +256,7 @@ impl ConfiguredServer {
             .map(|session| ResultReader {
                 origin: self.0.clone(),
                 session: session.to_owned(),
+                routes: self.1.clone(),
             });
         let mut stream = Stream::new(request)?;
         while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
@@ -265,8 +278,9 @@ impl Source for &ConfiguredServer {
         if access == Access::Private {
             return Err(Error::Refused);
         }
-        request.check()?;
-        let mut response = post(&self.0, "/v1/search", &request, None, true).await?;
+        request.check_deeper()?;
+        let mut response =
+            post(&self.0, "/v1/search", &request, None, true, self.1.as_ref()).await?;
         let mut stream = Stream::new(request)?;
         while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
             if stream.push(&chunk, &mut publish)? {

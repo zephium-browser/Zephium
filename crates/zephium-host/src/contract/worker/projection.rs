@@ -66,7 +66,13 @@ impl Worker {
             snap.removed_workspace = menu.removed_workspace;
         }
 
-        let raw = snap.canvas.take().ok_or(Error::Missing)?;
+        let mut raw = snap.canvas.take().ok_or(Error::Missing)?;
+        if self.slot != 0 {
+            raw.workspace.camera = *self
+                .cameras
+                .entry(raw.workspace.id)
+                .or_insert(raw.workspace.camera);
+        }
         let revision = snap.revision;
         let View::Visits(visits) = self
             .service
@@ -208,6 +214,9 @@ impl Worker {
     async fn details(&self, v: &mut CanvasView, c: &mut Card) -> Result<bool> {
         let scope = v.scope;
         let card = c.id;
+        if self.slot != 0 {
+            c.open = self.fronts.get(&v.workspace.id) == Some(&card);
+        }
         let bindings = Arc::make_mut(&mut v.bindings);
         bindings.cards.insert(card, c.changed);
         if matches!(
@@ -454,11 +463,14 @@ impl Worker {
                 }
                 Change::Workspace(id) => {
                     if Some(id) == scope.workspace {
-                        let View::Workspace(ws) =
+                        let View::Workspace(mut ws) =
                             self.service.read(scope, Query::Workspace(id)).await?
                         else {
                             return Err(Error::Missing);
                         };
+                        if self.slot != 0 {
+                            ws.camera = state.canvas.workspace.camera;
+                        }
                         attention |= state.canvas.workspace.name != ws.name;
                         if let Some(i) = state.places.active.iter().position(|w| w.id == id)
                             && state.places.active[i].name != ws.name

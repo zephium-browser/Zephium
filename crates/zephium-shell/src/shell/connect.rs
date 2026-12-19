@@ -55,10 +55,11 @@ impl Shell {
                 s.handle_download(i, cx)
             }),
         ]);
-        self.draw_searches(
-            std::env::var("ZEPHIUM_SEARCH_ORIGIN")
-                .is_ok_and(|s| zephium_search::ConfiguredServer::new(&s).is_ok()),
-        );
+        let source = self.pages.borrow().search();
+        self.draw_searches(source.is_some());
+        self.search.update(cx, |layer, _| {
+            layer.offers_deeper = source.is_some_and(|s| s.offers_deeper());
+        });
         self.download_call(
             String::new(),
             DownloadCall::List {

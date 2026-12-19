@@ -95,6 +95,33 @@ impl Shell {
             }
         });
     }
+    /// The profile this window belongs to, once there is more than one.
+    pub(crate) fn profile_name(&self) -> Option<String> {
+        let profiles = &self.store.state.profiles.value.profiles;
+        let mine = self.store.scope().0.profile;
+        let mine = profiles.iter().find(|p| p.id == mine);
+        mine.filter(|_| profiles.len() > 1).map(|p| p.name.clone())
+    }
+
+    /// What tells this window from the others in the system's lists.
+    pub(crate) fn window_title(&self) -> String {
+        let name = if self.store.link.private {
+            "Private window".to_owned()
+        } else {
+            let here = (&self.store.state.canvas.workspace).into();
+            let here = self.name_of(&here).to_string();
+            match self.profile_name() {
+                Some(profile) => format!("{here} — {profile}"),
+                None => here,
+            }
+        };
+        if cfg!(target_os = "windows") {
+            format!("{name} — Zephium")
+        } else {
+            name
+        }
+    }
+
     pub fn search_source(&self) -> Option<zephium_host::cards::WorkspaceSearch> {
         let (scope, rev) = self.store.scope();
         Some(self.pages.borrow().search()?.workspace(scope, rev))
@@ -171,8 +198,12 @@ impl Shell {
         id: u64,
         question: &ask::Question,
         answer: &ask::Answer,
+        cx: &mut Context<Self>,
     ) -> Option<bool> {
         use crate::pages::Answer as To;
+        if self.password_chosen(card, id, answer, cx).is_some() {
+            return Some(true);
+        }
         let ticket = self
             .store
             .state
@@ -183,6 +214,7 @@ impl Shell {
             .ticket;
         let answer = match answer {
             ask::Answer::Proceed if matches!(question, ask::Question::Stuck) => To::EndProcess,
+            ask::Answer::Deny if matches!(question, ask::Question::Keep { .. }) => To::Never,
             ask::Answer::Allow
             | ask::Answer::Proceed
             | ask::Answer::Save
@@ -205,6 +237,35 @@ impl Shell {
         )
     }
 
+    pub(crate) fn page_moved(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.place.card() == Some(id) && !self.pages.borrow().exists(id) {
+            self.go_back(window, cx);
+        }
+        self.canvas.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+    /// The look and the keys are the app's: they follow the window in front.
+    pub fn activated(&mut self, cx: &mut Context<Self>) {
+        self.settings_changed(cx);
+        self.read_people(cx);
+    }
+    pub fn window_state(&self) -> (u8, zephium_core::product::Scope, m::Camera, Option<CardId>) {
+        let canvas = &self.store.state.canvas;
+        let camera = self
+            .store
+            .camera
+            .get()
+            .filter(|(w, ..)| *w == canvas.workspace.id)
+            .map_or(canvas.workspace.camera, |(_, _, c)| c);
+        (
+            self.store.link.slot(),
+            canvas.scope,
+            camera,
+            self.place
+                .card()
+                .filter(|_| !matches!(self.place, Place::Closing(_))),
+        )
+    }
     pub fn save_camera(&self, cx: &gpui::App) {
         let product = &self.store;
         let canvas = self.canvas.read(cx);
@@ -258,7 +319,13 @@ impl Shell {
                 }
             }
         }));
-        self.restore_open(window, cx);
+        if let Some(front) = self.store.restore.take() {
+            if let Some(id) = front {
+                self.enter_card(id, window, cx);
+            }
+        } else {
+            self.restore_open(window, cx);
+        }
     }
     /// Takes what the host has answered now rather than with the next frame,
     /// for pictures drawn without a window.
@@ -446,7 +513,9 @@ impl Shell {
                     board.loading.insert(id);
                 }
                 if page.gone {
-                    board.crashed.insert(id);
+                    if !page.failed {
+                        board.crashed.insert(id);
+                    }
                     board.reveals.remove(&id);
                 }
             }
@@ -521,7 +590,9 @@ impl Shell {
                     || !state.bindings.pages.contains(id)
                     || old.bindings.anonymous.contains(id) != state.bindings.anonymous.contains(id)
                 {
-                    self.board.borrow_mut().media.forget(*id, cx);
+                    if !switched {
+                        self.board.borrow_mut().media.forget(*id, cx);
+                    }
                     self.captures.remove(id);
                     self.decoding.remove(id);
                     self.reads.remove(id);
@@ -657,6 +728,7 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
     };
     let site = |origin: &zephium_core::permissions::PageOrigin| host(origin.as_ref());
     match question {
+        From::Permission(r) if r.blocked_by_system => (site(&r.origin), ask::Question::LocationOff),
         From::Permission(r) => (
             site(&r.origin),
             ask::Question::Access(match r.kind {
@@ -693,6 +765,10 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
                 can_continue,
             },
         ),
+        #[cfg(windows)]
+        From::Panel(Panel::Location { origin }) => {
+            (site(&origin), ask::Question::Access(ask::Access::Location))
+        }
         From::Panel(Panel::Files {
             origin, multiple, ..
         }) => (
@@ -721,6 +797,9 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
             },
         ),
         From::Unresponsive => (String::new(), ask::Question::Stuck),
+        From::KeepPassword { site, name, change } => {
+            (site.name().to_owned(), ask::Question::Keep { name, change })
+        }
         From::SignIn(p) => (
             p.host,
             ask::Question::Credentials {

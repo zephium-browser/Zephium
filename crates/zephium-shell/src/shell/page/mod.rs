@@ -4,6 +4,7 @@
 mod beside;
 mod find;
 mod reading;
+pub(super) mod screen;
 mod site;
 
 use std::sync::Arc;
@@ -27,6 +28,8 @@ const LATE: f32 = 9.;
 
 #[derive(Default)]
 pub(super) struct Front {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub check_menu: usize,
     card: Option<CardId>,
     follows: Option<Task<()>>,
     pub tools: Arc<Tools>,
@@ -35,6 +38,7 @@ pub(super) struct Front {
     site: site::Site,
     read: reading::Read,
     pub beside: Option<beside::Beside>,
+    sides: beside::Sides,
     /// The field's way to the side it belongs to.
     field: beside::Way,
 }
@@ -88,10 +92,13 @@ impl Shell {
     pub(super) fn follow_page(&mut self, cx: &mut Context<Self>) {
         let id = self.open_page_id();
         if self.front.card != id {
-            let beside = self.front.beside.take();
+            // What moves goes on moving, whichever page the person is in.
+            let was = std::mem::take(&mut self.front);
             self.front = Front {
                 card: id,
-                beside,
+                beside: was.beside,
+                sides: was.sides,
+                field: was.field,
                 ..Default::default()
             };
         }
@@ -274,12 +281,28 @@ impl Shell {
                 this.ask_page(make(), cx);
             })
         };
+        let can_fill = zephium_host::passwords::FORMS
+            && self
+                .open_page_id()
+                .is_some_and(|id| self.store.link.sign_in_site(id).is_some());
         let read = vec![
             item("page-find", "Find in page…", Sign::Search, "find.show")
                 .on_press(self.on_shell(cx, |this, window, cx| this.find_words(window, cx))),
             item("page-read", "Reader", Sign::Answer, "page.reader")
                 .disabled(self.store.link.private)
                 .on_press(self.on_shell(cx, |this, _, cx| this.read_page(cx))),
+            item(
+                "page-password",
+                "Fill in a password…",
+                Sign::Key,
+                "page.autofillPassword",
+            )
+            .disabled(!can_fill)
+            .on_press(self.on_shell(cx, |this, window, cx| {
+                if let Some(id) = this.open_page_id() {
+                    this.choose_password(id, window, cx);
+                }
+            })),
             item("page-pip", "Picture in picture", Sign::Pip, "")
                 .on_press(ask(|| PageAsk::PictureInPicture)),
             self.beside_item(cx),
@@ -301,7 +324,7 @@ impl Shell {
             .group(read)
             .group(keep)
             .group(under);
-        Opens::new(
+        let more = Opens::new(
             "page-more-opens",
             |open, key| {
                 Button::icon("page-more", Sign::More, "More for this page")
@@ -310,8 +333,10 @@ impl Shell {
             },
             Body::Menu(menu),
         )
-        .anchor(Anchor::TopRight)
-        .into_any_element()
+        .anchor(Anchor::TopRight);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let more = more.asked(self.front.check_menu);
+        more.into_any_element()
     }
 
     /// Other pages here that could stand beside this one, last used first.

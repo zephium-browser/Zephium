@@ -83,7 +83,7 @@ fn new_owned_agent_configuration(
 
     match (storage_class, ephemeral_store) {
         (ContextProfileStorageClass::Ephemeral, Some(store)) => {
-            super::new_configuration_with_data_store(store)
+            super::new_configuration_with_data_store(store, Some(profile))
                 .map_err(|_| AgentOwnedViewConstructionError::Storage)
         }
         (ContextProfileStorageClass::Durable, None) => {
@@ -107,8 +107,13 @@ fn new_owned_agent_configuration(
             if Retained::as_ptr(&actual_store) != Retained::as_ptr(&store) {
                 return Err(AgentOwnedViewConstructionError::Storage);
             }
-            super::proxy::apply(&configuration, crate::network::current().as_ref())
-                .map_err(|_| AgentOwnedViewConstructionError::Native)?;
+            super::proxy::apply(
+                &configuration,
+                crate::network::for_profile(profile)
+                    .map_err(|_| AgentOwnedViewConstructionError::Storage)?
+                    .as_ref(),
+            )
+            .map_err(|_| AgentOwnedViewConstructionError::Native)?;
             Ok(configuration)
         }
         // A durable class with its own store is Work's persistent store.
@@ -128,8 +133,13 @@ fn new_owned_agent_configuration(
             if Retained::as_ptr(&actual_store) != Retained::as_ptr(store) {
                 return Err(AgentOwnedViewConstructionError::Storage);
             }
-            super::proxy::apply(&configuration, crate::network::current().as_ref())
-                .map_err(|_| AgentOwnedViewConstructionError::Native)?;
+            super::proxy::apply(
+                &configuration,
+                crate::network::for_profile(profile)
+                    .map_err(|_| AgentOwnedViewConstructionError::Storage)?
+                    .as_ref(),
+            )
+            .map_err(|_| AgentOwnedViewConstructionError::Native)?;
             Ok(configuration)
         }
         (ContextProfileStorageClass::Ephemeral, None) => {

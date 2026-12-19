@@ -131,6 +131,8 @@ pub(crate) use dispatch::{agent_context_terminal_depth_for_audit, try_with_agent
 pub(crate) use dispatch::{
     best_effort_with, install, shutdown, try_with, try_with_close, try_with_profile_erasure,
 };
+#[cfg(windows)]
+pub(crate) use dispatch::{register_surface, surface_busy};
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) use profiles::release_linux_erasure_obligations;
 #[cfg(target_os = "macos")]
@@ -326,6 +328,8 @@ struct ObservedView {
     find: Option<crate::platform::imp::FindSession>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     store_button: store_button::StoreButtonSlot,
+    #[cfg(target_os = "macos")]
+    sign_in: Option<crate::platform::macos::sign_in::SignInForms>,
     // Before `view`: the Ask panel's reader removes its scripts and
     // handlers from the view's controller while the view lives.
     #[cfg(all(
@@ -570,6 +574,8 @@ struct ProfileContentPolicy {
 pub(crate) struct EngineHost {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     parent: ParentHandle,
+    #[cfg(target_os = "macos")]
+    parent_view: Option<objc2::rc::Retained<objc2_app_kit::NSView>>,
     // Content web data never shares a directory or WebContext with the
     // privileged Tauri chrome. A context is further partitioned per profile.
     #[cfg(not(target_os = "macos"))]
@@ -579,7 +585,7 @@ pub(crate) struct EngineHost {
     #[cfg(target_os = "windows")]
     private_runtime: zephium_core::webview2::RuntimeGeneration,
     #[cfg(feature = "agentic-browser")]
-    pub(crate) public_cards: Option<ProfileId>,
+    pub(crate) public_cards: std::collections::HashSet<ProfileId>,
     views: HashMap<ItemId, ObservedView>,
     // Run-owned agent pages are intentionally absent from ordinary tab,
     // session, stage, navigation-snapshot, and extension-principal maps. The

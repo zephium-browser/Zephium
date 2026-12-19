@@ -657,6 +657,7 @@ const workflowRecipe = (() => {
       case "point": return point(hit(document.elementFromPoint(request.x,request.y),request.x,request.y),request.follow);
       case "named": {
         const e=document.getElementById(request.id);
+        if (!e) refuse("item_gone");
         if (!eligible(e) || short(e.id)!==request.id || e.closest(excluded)) refuse("invalid_target");
         if (document.querySelectorAll('[id="'+CSS.escape(request.id)+'"]').length!==1) refuse("ambiguous");
         const a=describe(e,[]);

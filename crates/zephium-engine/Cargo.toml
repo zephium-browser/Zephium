@@ -134,6 +134,7 @@ windows = { version = "0.61", features = [
     "UI_Composition_Desktop",
     "Wdk_System_SystemServices",
     "Wdk_System_Threading",
+    "Security_Credentials_UI",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",

@@ -1,8 +1,31 @@
 use super::*;
-use crate::check::{Frame, PixelsReady};
+use crate::check::{Frame, PixelsReady, Press};
 use anyhow::{ensure, Context, Result};
 use zephium_core::ports::engine::{Engine, TabPreviewTarget, TabPreviewTiming};
 use zephium_core::{ports::engine::NativeDispatch, product::PagePosition};
+
+#[cfg(windows)]
+impl Surfaces {
+    pub(crate) fn presentation_status(&self, id: CardId) -> String {
+        let Some(main) = &self.main else {
+            return "no host".into();
+        };
+        let main = main.borrow();
+        let state = main
+            .resident(id)
+            .map(|p| p.presentation_status())
+            .unwrap_or_default();
+        format!(
+            "{state} covered={} surface={} showing={} fault={:?}",
+            main.covered,
+            self.surfaces.contains_key(&id),
+            self.surfaces
+                .get(&id)
+                .is_some_and(|(_, surface)| surface.showing()),
+            self.faults.get(&id),
+        )
+    }
+}
 
 impl crate::check::Capture for Surfaces {
     fn hold_active(&mut self) {
@@ -22,13 +45,29 @@ impl crate::check::Capture for Surfaces {
             .replay_click(100., y)
     }
 
-    fn press(&self, id: CardId, y: f64) -> Result<()> {
-        let surface = self.surfaces.get(&id).map(|(_, s)| s);
-        let surface = surface.context("missing surface")?;
+    fn press(&self, id: CardId, y: f64) -> Result<Option<Press>> {
+        let (_stage, surface) = self.surfaces.get(&id).context("missing surface")?;
         #[cfg(target_os = "macos")]
-        return surface.replay_press(100., y);
+        {
+            let Some(press) = surface.replay_press(100., y)? else {
+                return Ok(None);
+            };
+            let main = self.main.as_ref().context("missing host")?.borrow();
+            println!(
+                "SEEN press current={} covered={} placed={} shown={} presented={}",
+                main.holds(id, *_stage),
+                main.covered,
+                self.frame.contains(&id),
+                main.shown_pages().count(),
+                self.presented(id)
+            );
+            Ok(Some(Box::new(move || press.send())))
+        }
         #[cfg(target_os = "windows")]
-        return surface.replay_click(100., y);
+        {
+            surface.replay_click(100., y)?;
+            Ok(Some(Box::new(|| ())))
+        }
     }
 
     fn product(&self) -> Result<zephium_host::product::Fixture> {
@@ -83,6 +122,28 @@ impl crate::check::Capture for Surfaces {
         Ok(())
     }
 
+    fn access(&self, id: CardId) -> Result<[tokio::sync::oneshot::Receiver<bool>; 2]> {
+        let main = self.main.as_ref().context("missing host")?.borrow();
+        let p = main.resident(id).context("missing card")?;
+        let epoch = p.presented.context("missing navigation")?.into_raw();
+        let (reader, read) = tokio::sync::oneshot::channel();
+        let (workflow, chosen) = tokio::sync::oneshot::channel();
+        main.engine.page_read(p.item, epoch, move |result| {
+            // Whether it was let in. Once inside, the reader may still find
+            // nothing to read; a filled page is turned away at the door.
+            let let_in = !matches!(
+                result,
+                Err(zephium_page_surface::PageReadFailure::PageChanged)
+            );
+            let _ = reader.send(let_in);
+        });
+        main.engine
+            .chosen_document(main.scope().profile, p.item, move |doc| {
+                let _ = workflow.send(doc.is_some());
+            });
+        Ok([read, chosen])
+    }
+
     fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>> {
         let mut captures = vec![];
         let main = self.main.as_ref().context("missing host")?.borrow();
@@ -135,5 +196,31 @@ impl crate::check::Capture for Surfaces {
             cx.drop_image(frame.pixels, None);
         }
         complete
+    }
+}
+
+impl Surfaces {
+    pub(crate) fn retains_page(&self, id: CardId) -> bool {
+        self.main.as_ref().is_some_and(|m| m.borrow().has_page(id))
+    }
+
+    pub(crate) fn policy_ready(&self) -> bool {
+        self.main.as_ref().is_some_and(|m| m.borrow().core.ready())
+    }
+
+    /// A letter typed while this page is in front of its window.
+    pub(crate) fn letter(&self, id: CardId, letter: char) -> Result<Press> {
+        let surface = self.surfaces.get(&id).map(|(_, s)| s);
+        let surface = surface.context("missing surface")?;
+        #[cfg(target_os = "macos")]
+        {
+            let letter = surface.replay_letter(letter)?;
+            Ok(Box::new(move || letter.send()))
+        }
+        #[cfg(target_os = "windows")]
+        {
+            surface.replay_letter(letter)?;
+            Ok(Box::new(|| ()))
+        }
     }
 }

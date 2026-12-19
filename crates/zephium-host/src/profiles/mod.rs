@@ -13,6 +13,30 @@ use zephium_store::SqliteStore;
 
 pub(crate) type Native = Arc<OnceLock<(Weak<WebviewEngine>, async_channel::Sender<Event>)>>;
 
+#[derive(Default, Clone)]
+pub(crate) struct OpenProfiles(Arc<std::sync::Mutex<std::collections::HashSet<ProfileId>>>);
+pub(crate) struct Registration {
+    pub profiles: OpenProfiles,
+    id: ProfileId,
+}
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Ok(mut ids) = self.profiles.0.lock() {
+            ids.remove(&self.id);
+        }
+    }
+}
+impl OpenProfiles {
+    pub fn register(&self, id: ProfileId) -> Result<Registration> {
+        if !self.0.lock().map_err(|_| STALE)?.insert(id) {
+            return Err("This profile is already open.");
+        }
+        Ok(Registration {
+            profiles: self.clone(),
+            id,
+        })
+    }
+}
 #[derive(Clone)]
 pub enum ProfileAsk {
     Refresh,
@@ -88,6 +112,7 @@ fn settle(
     id: ProfileId,
     target: ProfileId,
     native: &Native,
+    forget: &dyn Fn(ProfileId) -> bool,
 ) -> Result<ProfilesView> {
     let mut before = view(store, id)?;
     let row = before
@@ -120,8 +145,10 @@ fn settle(
             return Ok(before);
         }
     }
-    if store.finalize_profile_deletion(target, Instant::now() + Duration::from_secs(8))
-        != ProfileDeletionFinalizeOutcome::Completed
+    // Its passwords, and the key to them.
+    if !forget(target)
+        || store.finalize_profile_deletion(target, Instant::now() + Duration::from_secs(8))
+            != ProfileDeletionFinalizeOutcome::Completed
     {
         before = view(store, id)?;
         before.cleanup_error = Some("Some profile files may remain. Retry removal.");
@@ -130,9 +157,44 @@ fn settle(
     view(store, id)
 }
 
-pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId, native: Native) -> Result<ProfileOwner> {
+/// A picture the person chose, small and square as it is kept.
+pub fn photo(path: &std::path::Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    const BAD: &str = "Choose a local image up to 32 MB.";
+    const LIMIT: u64 = 32 << 20;
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|_| BAD)?;
+    let meta = file.metadata().map_err(|_| BAD)?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err(BAD);
+    }
+    let mut v = Vec::with_capacity(meta.len() as usize);
+    file.take(meta.len() + 1)
+        .read_to_end(&mut v)
+        .map_err(|_| BAD)?;
+    if v.len() as u64 != meta.len() {
+        return Err(BAD);
+    }
+    zephium_store::prepare_avatar_photo(&v).map_err(|_| "Choose a smaller image.")
+}
+
+pub(crate) fn new(
+    store: Arc<SqliteStore>,
+    id: ProfileId,
+    native: Native,
+    open: OpenProfiles,
+    forget: Box<dyn Fn(ProfileId) -> bool + Send>,
+) -> Result<ProfileOwner> {
     let initial = view(&store, id)?;
     Ok(Owner::new(initial, move |ask, old| {
+        // Serialize registry edits across profile owners and opening a sibling.
+        let open = open.0.lock().map_err(|_| STALE)?;
         let mut state = read(&store)?;
         if state.profiles != old.profiles
             && !matches!(ask, ProfileAsk::Refresh | ProfileAsk::Publish(_))
@@ -244,35 +306,7 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId, native: Native) -> Res
                 if path.is_some() != (avatar.style == ProfileAvatarStyle::Photo) {
                     return Err("Choose a picture for this avatar.");
                 }
-                let photo = path
-                    .map(|path| {
-                        use std::io::Read;
-                        const BAD: &str = "Choose a local image up to 32 MB.";
-                        const LIMIT: u64 = 32 << 20;
-                        let mut options = std::fs::File::options();
-                        options.read(true);
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::OpenOptionsExt;
-                            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-                        }
-                        let file = options.open(path).map_err(|_| BAD)?;
-                        let meta = file.metadata().map_err(|_| BAD)?;
-                        if !meta.is_file() || meta.len() > LIMIT {
-                            return Err(BAD);
-                        }
-                        let mut v = Vec::with_capacity(meta.len() as usize);
-                        file.take(meta.len() + 1)
-                            .read_to_end(&mut v)
-                            .map_err(|_| BAD)?;
-                        if v.len() as u64 != meta.len() {
-                            return Err(BAD);
-                        }
-                        zephium_store::prepare_avatar_photo(&v)
-                            .map(Arc::new)
-                            .map_err(|_| "Choose a smaller image.")
-                    })
-                    .transpose()?;
+                let photo = path.map(|path| photo(&path).map(Arc::new)).transpose()?;
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
                 store.save_profile_avatar(
                     target,
@@ -287,10 +321,12 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId, native: Native) -> Res
                 }
                 return view(&store, id);
             }
-            ProfileAsk::RetryRemoval(target) => return settle(&store, id, target, &native),
+            ProfileAsk::RetryRemoval(target) => {
+                return settle(&store, id, target, &native, &forget)
+            }
             ProfileAsk::Remove(target) => {
                 let i = index(target)?;
-                if target == id
+                if open.contains(&target)
                     || target == old.selected
                     || rows.len() == 1
                     || rows[i].kind == ProfileKind::Default
@@ -312,7 +348,7 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId, native: Native) -> Res
                 ) {
                     return Err("Couldn’t confirm profile removal. Refresh profiles.");
                 }
-                return settle(&store, id, target, &native);
+                return settle(&store, id, target, &native, &forget);
             }
         }
         store.save_session(state.clone());

@@ -882,7 +882,9 @@ impl WindowsWindowInner {
         self.executor
             .spawn(async move {
                 if let Some(mut func) = this.state.callbacks.active_status_change.take() {
-                    func(activated);
+                    // COM can pump another activation before this task runs.
+                    // Publish the current owner of the input queue.
+                    func(unsafe { GetActiveWindow() == this.hwnd });
                     this.state.callbacks.active_status_change.set(Some(func));
                 }
             })

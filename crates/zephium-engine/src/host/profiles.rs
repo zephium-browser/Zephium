@@ -318,6 +318,47 @@ fn linux_erasure_release_matches(
 }
 
 impl EngineHost {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn refresh_proxy(
+        &self,
+        owner: ProfileId,
+        proxy: Option<&zephium_core::proxy::ProxyServer>,
+    ) -> bool {
+        let stores = self
+            .macos_ephemeral_data_stores
+            .iter()
+            .filter(|&(&id, _)| id == owner || crate::network::owner(id) == Some(owner))
+            .map(|(_, store)| store)
+            .chain(self.webext.data_store(owner));
+        crate::platform::imp::proxy::apply_stores(stores, proxy).is_ok()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn refresh_proxy(
+        &self,
+        owner: ProfileId,
+        proxy: Option<&zephium_core::proxy::ProxyServer>,
+    ) -> bool {
+        // A retained WebView2 environment ignores new browser arguments. Never
+        // acknowledge a route switch while it can still use the old process.
+        if crate::network::for_profile(owner).is_ok_and(|prior| prior.as_ref() == proxy) {
+            return true;
+        }
+        #[cfg(feature = "agentic-browser")]
+        if self
+            .anonymous_work_environments
+            .values()
+            .any(|entry| entry.profile == owner)
+        {
+            return false;
+        }
+        !self
+            .environments
+            .keys()
+            .chain(self.unproven_environments.keys())
+            .any(|&id| id == owner || crate::network::owner(id) == Some(owner))
+    }
+
     #[cfg(all(unix, not(target_os = "macos")))]
     pub(super) fn retain_linux_data_manager_obligation(
         &mut self,
@@ -641,6 +682,33 @@ impl EngineHost {
         }
     }
 
+    /// Whether anything still holds the profile's browser process. Without
+    /// one it ends on its own, and a page opened meanwhile may start another.
+    #[cfg(target_os = "windows")]
+    pub(super) fn windows_profile_has_views(&self, profile: ProfileId) -> bool {
+        #[cfg(feature = "agentic-browser")]
+        if self.has_windows_agent_view_or_transfer_for_profile(profile)
+            || self.work_resources.values().any(|resource| {
+                resource
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.work_native_profile() == Some(profile))
+            })
+        {
+            return true;
+        }
+        self.windows_extensions
+            .has_native_views_for_profile(profile)
+            || self
+                .partitions
+                .values()
+                .any(|partition| partition.profile() == profile)
+            || self
+                .spare
+                .as_ref()
+                .is_some_and(|spare| spare.partition.profile() == profile)
+    }
+
     #[cfg(target_os = "windows")]
     pub(super) fn settle_idle_windows_work_generation(
         &mut self,
@@ -676,30 +744,9 @@ impl EngineHost {
             || self.native_resource_accounting_failed
             || !self.native_resources.is_healthy()
             || wry::webview2_cleanup_overflowed()
-            || self
-                .windows_extensions
-                .has_native_views_for_profile(profile)
-            || self
-                .partitions
-                .values()
-                .any(|partition| partition.profile() == profile)
-            || self
-                .spare
-                .as_ref()
-                .is_some_and(|spare| spare.partition.profile() == profile)
+            || self.windows_profile_has_views(profile)
             || !self.environments.get(&profile).is_some_and(|existing| {
                 crate::platform::imp::same_environment(existing, environment)
-            })
-        {
-            return false;
-        }
-        #[cfg(feature = "agentic-browser")]
-        if self.has_windows_agent_view_or_transfer_for_profile(profile)
-            || self.work_resources.values().any(|resource| {
-                resource
-                    .view
-                    .as_ref()
-                    .is_some_and(|view| view.work_native_profile() == Some(profile))
             })
         {
             return false;
@@ -846,6 +893,8 @@ impl EngineHost {
     ) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         self.forget_certificate_exceptions(profile);
+        #[cfg(feature = "agentic-browser")]
+        self.public_cards.remove(&profile);
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(downloads) = self
             .downloads
@@ -915,6 +964,8 @@ impl EngineHost {
         // owned until the controllers are closed below.
         self.retire_content_policy(profile);
         self.user_content.remove_profile(profile);
+        #[cfg(target_os = "macos")]
+        crate::platform::macos::sign_in::remove_profile(profile);
         #[cfg(target_os = "macos")]
         let ephemeral_stores = self
             .macos_ephemeral_data_stores
@@ -1486,6 +1537,23 @@ pub(super) fn expect_private_browser(
             );
             false
         }
+    }
+}
+
+/// The page joined the browser its profile already had, so the one expected
+/// for it never started.
+#[cfg(target_os = "windows")]
+pub(super) fn withdraw_private_browser(
+    private_runtime: &zephium_core::webview2::RuntimeGeneration,
+    folder: &std::path::Path,
+) {
+    if !folder.starts_with(private_runtime.root()) {
+        return;
+    }
+    if let Err(error) = private_runtime.withdraw_browser() {
+        eprintln!(
+            "privacy: an expected private WebView2 browser could not be withdrawn, so its data waits for a reboot after an unclean quit: {error}"
+        );
     }
 }
 

@@ -21,6 +21,7 @@ use super::{
     AppTile, Badge, Body, Button, ButtonSize, Fold, Ground, Held, Menu, Opens, Place, Pointer,
     Slip, TabRow, Tone,
 };
+use crate::parts::Private;
 use crate::sign::Sign;
 use crate::tokens::{motion, radius, size, space, ActiveLook, Look};
 use ends::{DragWorkspace, Ghost, PersonRow, SpaceName};
@@ -45,6 +46,7 @@ pub struct Sidebar {
     space_editor: Option<AnyElement>,
     space_menu: Option<Menu>,
     person_menu: Option<Menu>,
+    person_asked: usize,
     over_foot: Option<AnyElement>,
     list: ScrollHandle,
     focus: Option<FocusHandle>,
@@ -60,6 +62,7 @@ impl Sidebar {
             space_editor: None,
             space_menu: None,
             person_menu: None,
+            person_asked: 0,
             over_foot: None,
             list: ScrollHandle::default(),
             focus: None,
@@ -77,13 +80,18 @@ impl Sidebar {
         self
     }
     /// What comes out of the space's name.
-    pub fn space_menu(mut self, menu: Menu) -> Self {
-        self.space_menu = Some(menu);
+    pub fn space_menu(mut self, menu: Option<Menu>) -> Self {
+        self.space_menu = menu;
         self
     }
     /// What comes out of the person's row.
     pub fn person_menu(mut self, menu: Menu) -> Self {
         self.person_menu = Some(menu);
+        self
+    }
+    /// How often that menu was asked for by key.
+    pub fn person_asked(mut self, asked: usize) -> Self {
+        self.person_asked = asked;
         self
     }
     /// Something under way that has to do with no workspace, like a download.
@@ -182,7 +190,9 @@ impl Sidebar {
             open: false,
             press: None,
         };
-        let name = match (self.space_editor.take(), self.space_menu.take()) {
+        let menu = self.space_menu.take().filter(|_| !self.model.private);
+        let name = match (self.space_editor.take(), menu) {
+            _ if self.model.private => Private::new().into_any_element(),
             (Some(editor), _) => div().flex_1().child(editor).into_any_element(),
             (None, Some(menu)) => Opens::new(
                 "space-opens",
@@ -367,61 +377,67 @@ impl Sidebar {
 
     fn foot(&mut self, place: &Place) -> Vec<AnyElement> {
         let foot = self.model.foot.clone();
-        let rows = FootPlace::ALL.map(|at| {
-            let (name, sign) = at.about();
-            let chosen = foot.open == Some(at);
-            let mut row = TabRow::new(name, name)
-                .sign(sign)
-                .chosen(chosen)
-                .place(place, u128::MAX - at as u128);
-            let mut badge = None;
-            match at {
-                FootPlace::NeedsYou if foot.needs_you > 0 => {
-                    row = row
-                        .strong()
-                        .spoken(format!("{name}, {} waiting", foot.needs_you));
-                    badge = Some(Badge::new(foot.needs_you.to_string(), Tone::Wait));
+        let there = FootPlace::ALL.into_iter().filter(|_| !foot.alone);
+        let rows: Vec<_> = there
+            .map(|at| {
+                let (name, sign) = at.about();
+                let chosen = foot.open == Some(at);
+                let mut row = TabRow::new(name, name)
+                    .sign(sign)
+                    .chosen(chosen)
+                    .place(place, u128::MAX - at as u128);
+                let mut badge = None;
+                match at {
+                    FootPlace::NeedsYou if foot.needs_you > 0 => {
+                        row = row
+                            .strong()
+                            .spoken(format!("{name}, {} waiting", foot.needs_you));
+                        badge = Some(Badge::new(foot.needs_you.to_string(), Tone::Wait));
+                    }
+                    FootPlace::Tasks if foot.tasks > 0 => {
+                        row = row
+                            .end(foot.tasks.to_string())
+                            .spoken(format!("{name}, {} open", foot.tasks));
+                    }
+                    _ => {}
                 }
-                FootPlace::Tasks if foot.tasks > 0 => {
-                    row = row
-                        .end(foot.tasks.to_string())
-                        .spoken(format!("{name}, {} open", foot.tasks));
+                if let Some(press) = self.actions.on_foot.clone() {
+                    row = row.on_press(move |window, cx| press(at, window, cx));
                 }
-                _ => {}
-            }
-            if let Some(press) = self.actions.on_foot.clone() {
-                row = row.on_press(move |window, cx| press(at, window, cx));
-            }
-            div()
-                .relative()
-                .flex_none()
-                .child(row)
-                .when_some(badge, |el, badge| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .right(space::s8())
-                            .top((size::row() - size::badge()) / 2.)
-                            .child(badge),
-                    )
-                })
-                .into_any_element()
-        });
-        let name = foot.person;
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(row)
+                    .when_some(badge, |el, badge| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .right(space::s8())
+                                .top((size::row() - size::badge()) / 2.)
+                                .child(badge),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let (name, face) = (foot.person, foot.face);
         let person = match self.person_menu.take() {
             Some(menu) => Opens::new(
                 "person-opens",
                 move |open, press| PersonRow {
                     name,
+                    face,
                     open,
                     press: Some(press),
                 },
                 Body::Menu(menu),
             )
             .anchor(Anchor::BottomLeft)
+            .asked(self.person_asked)
             .into_any_element(),
             None => PersonRow {
                 name,
+                face,
                 open: false,
                 press: None,
             }

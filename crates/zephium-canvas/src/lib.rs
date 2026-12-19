@@ -104,6 +104,8 @@ pub struct PagePlacement {
     pub display_scale: f32,
     /// The view is on its way, so what lies here is about to lie elsewhere.
     pub moving: bool,
+    /// Card and zoom at the end of the camera's travel, before the page inset.
+    pub destination: Option<(Rect, f32)>,
     pub order: usize,
 }
 
@@ -131,6 +133,11 @@ pub trait Cards: 'static {
     }
     /// Complete visible set, in paint order. Hide attachments missing from it.
     fn pages(&mut self, _placements: &[PagePlacement], _window: &mut Window, _cx: &mut App) {}
+    /// Layers beside the canvas, in paint order. Its clip must apply to
+    /// neither their hitboxes nor their paint.
+    fn beside(&self) -> Vec<AnyElement> {
+        Vec::new()
+    }
     /// Paints what the cards lie on and says whether it did. `origin` is where
     /// the middle of the canvas is in the window.
     fn ground(
@@ -473,6 +480,11 @@ impl Canvas {
             self.opened = Some((id, camera));
             self.animate(camera, 0., cx);
         }
+    }
+
+    /// How far a card is open over the canvas: 0 not at all, 1 all the way.
+    pub fn opening(&self) -> f32 {
+        self.progress
     }
 
     pub fn image_bytes(&self) -> usize {

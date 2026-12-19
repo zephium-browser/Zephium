@@ -1,0 +1,203 @@
+//! What the system does to windows and to the app, done to this app only.
+use super::*;
+
+/// The red button, or the cross.
+pub(super) fn close(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let window = native(handle, cx)?;
+        // SAFETY: a live NSWindow on the main thread, outside of any update of
+        // the app, which its delegate is about to make.
+        unsafe {
+            let _: () = objc2::msg_send![&*window, performClose: std::ptr::null::<objc2::runtime::AnyObject>()];
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        let (hwnd, _) = native(handle, cx)?;
+        // SAFETY: post WM_CLOSE only to this check window. Dispatching the
+        // global shortcut here would close whichever window is in front.
+        ensure!(
+            unsafe { PostMessageW(hwnd, 0x0010, 0, 0) } != 0,
+            "close not posted"
+        );
+        Ok(())
+    }
+}
+
+/// Puts a window somewhere, as dragging and resizing it does.
+pub(super) fn place(handle: AnyWindowHandle, at: [f64; 4], cx: &mut AsyncApp) -> Result<()> {
+    let [x, y, w, h] = at;
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        let window = native(handle, cx)?;
+        // SAFETY: as above.
+        unsafe {
+            let screen: Option<&objc2::runtime::AnyObject> = objc2::msg_send![&*window, screen];
+            let screen = screen.context("no window display")?;
+            let area: NSRect = objc2::msg_send![screen, visibleFrame];
+            let w = w.min(area.size.width);
+            let h = h.min(area.size.height);
+            let x = area.origin.x + x.min(area.size.width - w);
+            let y = area.origin.y + y.min(area.size.height - h);
+            let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+            let _: () = objc2::msg_send![&*window, setFrame: frame, display: true];
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MoveWindow(
+                hwnd: isize,
+                x: i32,
+                y: i32,
+                width: i32,
+                height: i32,
+                repaint: i32,
+            ) -> i32;
+        }
+        let (hwnd, scale) = native(handle, cx)?;
+        let area = cx
+            .update(|cx| cx.primary_display().map(|d| d.visible_bounds()))
+            .context("no primary display")?;
+        let width = f64::from(f32::from(area.size.width));
+        let height = f64::from(f32::from(area.size.height));
+        let (w, h) = (w.min(width), h.min(height));
+        let x = f64::from(f32::from(area.origin.x)) + x.min(width - w);
+        let y = f64::from(f32::from(area.origin.y)) + y.min(height - h);
+        let [x, y, w, h] = [x, y, w, h].map(|v| (v * scale).round() as i32);
+        // SAFETY: the live check window on its owning thread, outside GPUI updates.
+        ensure!(
+            unsafe { MoveWindow(hwnd, x, y, w, h, 1) } != 0,
+            "move refused"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn foreground(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<bool> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+    let (hwnd, _) = native(handle, cx)?;
+    // SAFETY: this reads the desktop foreground window without changing it.
+    Ok(unsafe { GetForegroundWindow() } == hwnd)
+}
+
+#[cfg(windows)]
+fn native(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(isize, f64)> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    handle.update(cx, |_, window, _| {
+        let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window)?.as_raw() else {
+            anyhow::bail!("no check window")
+        };
+        Ok((raw.hwnd.get(), f64::from(window.scale_factor())))
+    })?
+}
+
+#[cfg(target_os = "macos")]
+fn native(
+    handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let window = handle.update(cx, |_, window, _| {
+        let raw = HasWindowHandle::window_handle(window).ok()?.as_raw();
+        let RawWindowHandle::AppKit(raw) = raw else {
+            return None;
+        };
+        // SAFETY: GPUI owns this NSView for the duration of the update.
+        unsafe {
+            let view = raw.ns_view.cast::<objc2::runtime::AnyObject>().as_ref();
+            objc2::msg_send![view, window]
+        }
+    })?;
+    window.context("no native window")
+}
+
+/// Leaving as the system asks for it, from the Dock or when logging out: a
+/// quit event, sent by this app to itself from its run loop. It reaches no
+/// other app, so nobody is asked for a permission.
+#[cfg(target_os = "macos")]
+pub(super) fn quit() {
+    use std::ffi::c_void;
+    type Fire = extern "C" fn(*mut c_void, *mut c_void);
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopCommonModes: *const c_void;
+        fn CFAbsoluteTimeGetCurrent() -> f64;
+        fn CFRunLoopGetMain() -> *mut c_void;
+        fn CFRunLoopAddTimer(run: *mut c_void, timer: *mut c_void, mode: *const c_void);
+        fn CFRunLoopTimerCreate(
+            allocator: *const c_void,
+            at: f64,
+            interval: f64,
+            flags: usize,
+            order: isize,
+            fire: Fire,
+            context: *mut c_void,
+        ) -> *mut c_void;
+        fn CFRelease(value: *const c_void);
+    }
+    extern "C" fn fire(_: *mut c_void, _: *mut c_void) {
+        use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+        const fn code(name: &[u8; 4]) -> u32 {
+            u32::from_be_bytes(*name)
+        }
+        // SAFETY: on the main thread; the event goes to the current process.
+        unsafe {
+            let me: Retained<AnyObject> =
+                msg_send![class!(NSAppleEventDescriptor), currentProcessDescriptor];
+            let event: Retained<AnyObject> = msg_send![
+                class!(NSAppleEventDescriptor),
+                appleEventWithEventClass: code(b"aevt"),
+                eventID: code(b"quit"),
+                targetDescriptor: &*me,
+                returnID: -1i16,
+                transactionID: 0i32
+            ];
+            let mut error: *mut AnyObject = std::ptr::null_mut();
+            const NO_REPLY_NEVER_INTERACT: usize = 0x01 | 0x10;
+            let _reply: Option<Retained<AnyObject>> = msg_send![
+                &*event,
+                sendEventWithOptions: NO_REPLY_NEVER_INTERACT,
+                timeout: 5f64,
+                error: &mut error
+            ];
+            // kAENoReply has no reply descriptor on success.
+            if !error.is_null() {
+                println!("SEEN self quit send returned an error");
+                record("quit event sent", false);
+            }
+        }
+    }
+    // SAFETY: plain Core Foundation; the run loop keeps the timer.
+    unsafe {
+        let timer = CFRunLoopTimerCreate(
+            std::ptr::null(),
+            CFAbsoluteTimeGetCurrent() + 0.05,
+            0.,
+            0,
+            0,
+            fire,
+            std::ptr::null_mut(),
+        );
+        if timer.is_null() {
+            println!("SEEN self quit timer unavailable");
+            record("quit event sent", false);
+            return;
+        }
+        CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
+        CFRelease(timer);
+    }
+}

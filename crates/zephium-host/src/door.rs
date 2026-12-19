@@ -40,6 +40,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
     let has = |id: &CardId| c.bindings.cards.contains_key(id);
     let active = |id: &WorkspaceId| frame.places.active.iter().any(|w| w.id == *id);
     let in_scope = match ask {
+        Ask::Watch(ask) => crate::watching::permitted(frame, ask),
         Ask::Set(_) | Ask::Site(_) | Ask::Extension(_) | Ask::Download(_) | Ask::CheckUpdates => {
             true
         }
@@ -233,6 +234,12 @@ pub(crate) struct Offered {
 }
 
 impl Native {
+    pub(crate) fn for_profile(&self, pages: Presentation) -> Self {
+        Self {
+            pages,
+            actions: self.actions.clone(),
+        }
+    }
     pub(crate) fn new(engine: &mut WebviewEngine, pages: Presentation) -> Self {
         Self {
             actions: engine.page_actions(),

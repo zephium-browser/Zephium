@@ -24,6 +24,7 @@ const KEPT: usize = 24 << 20;
 const FACES: usize = 10 << 20;
 
 struct Ready {
+    revision: u64,
     image: Arc<RenderImage>,
     ground: Option<Hsla>,
     at: Instant,
@@ -32,16 +33,15 @@ struct Ready {
 #[derive(Default)]
 pub(super) struct Reads {
     pub reader: Option<Arc<Pictures>>,
-    pages: HashMap<Url, Task<()>>,
+    pub(super) pages: HashMap<Url, Task<()>>,
     /// Pictures on their way; dropping one stops the read.
     coming: HashMap<Url, Task<()>>,
     ready: Cache<Url, Ready, KEPT>,
     failed: HashSet<Url>,
     faces: Cache<u64, Arc<RenderImage>, FACES>,
     next_face: u64,
-    /// What each thing on the map shows, so a better picture that is found
-    /// later does not take the place of one already seen.
-    shown: HashMap<u64, Url>,
+    /// One owner per photograph, even when it came from several results.
+    assigned: HashMap<u64, Picture>,
     /// Drawn in this frame, so never let go for another.
     used: HashSet<Url>,
 }
@@ -54,6 +54,20 @@ pub(super) enum Seen {
     Ready(Url),
 }
 
+pub(super) fn shows_picture(topic: Topic) -> bool {
+    !matches!(
+        topic,
+        Topic::News
+            | Topic::Filings
+            | Topic::Papers
+            | Topic::Discussions
+            | Topic::Figures
+            | Topic::Money
+            | Topic::Picks
+            | Topic::Leaders
+    )
+}
+
 impl Reads {
     pub fn clear(&mut self, except: Option<&Arc<RenderImage>>, cx: &mut Context<SearchLayer>) {
         for Ready { image, .. } in self.ready.drain() {
@@ -64,7 +78,7 @@ impl Reads {
         self.coming.clear();
         self.failed.clear();
         self.pages.clear();
-        self.shown.clear();
+        self.assigned.clear();
         self.used.clear();
     }
 
@@ -87,34 +101,76 @@ impl Reads {
         }
     }
 
-    /// The first of `candidates` that is there, or may still come.
-    pub fn look(&self, key: u64, candidates: &[Picture], waiting: bool) -> Seen {
-        if let Some(url) = self.shown.get(&key)
-            && self.ready.get(url).is_some()
+    #[cfg(test)]
+    pub(super) fn prime(&mut self, url: Url) {
+        let image = Arc::new(crate::media::render(image::RgbaImage::new(4, 4)));
+        self.ready.insert(
+            url,
+            Ready {
+                revision: 1,
+                image,
+                ground: None,
+                at: Instant::now(),
+            },
+            64,
+            |_| {},
+        );
+    }
+
+    // Reserve only the chosen candidate. The subject has first choice,
+    // followed by articles and then the mosaic. Failed choices release it.
+    pub fn assign(&mut self, story: &Story) {
+        let mut used = HashSet::new();
+        let mut assigned = HashMap::new();
+        let mut reserve = |id, pictures: &[Picture]| {
+            let shown = self.assigned.get(&id).filter(|p| {
+                self.ready.get(&p.url).is_some()
+                    && pictures.iter().any(|candidate| candidate.url == p.url)
+            });
+            if let Some(p) = shown
+                .into_iter()
+                .chain(pictures)
+                .find(|p| !self.failed.contains(&p.url) && used.insert(p.url.clone()))
+            {
+                assigned.insert(id, p.clone());
+            }
+        };
+        reserve(key("subject"), &story.about.pictures);
+        for b in &story.branches {
+            if shows_picture(b.topic) {
+                for entry in &b.entries {
+                    reserve(key(&entry.id), &entry.pictures);
+                }
+            }
+        }
+        self.assigned = assigned;
+    }
+
+    pub fn look(&self, key: u64, waiting: bool) -> Seen {
+        let picture = self.assigned.get(&key);
+        if let Some(p) = picture
+            && self.ready.get(&p.url).is_some()
         {
-            return Seen::Ready(url.clone());
-        }
-        for picture in candidates {
-            if self.ready.get(&picture.url).is_some() {
-                return Seen::Ready(picture.url.clone());
-            }
-            if self.reader.is_some() && !self.failed(picture) {
-                return Seen::Coming;
-            }
-        }
-        if waiting && self.reader.is_some() {
+            Seen::Ready(p.url.clone())
+        } else if (waiting || picture.is_some()) && self.reader.is_some() {
             Seen::Coming
         } else {
             Seen::None
         }
     }
 
+    pub fn picture(&self, key: u64) -> Option<&Picture> {
+        self.assigned.get(&key)
+    }
+
     pub fn ready(&self, url: &Url) -> Option<(&Arc<RenderImage>, Option<Hsla>, Instant)> {
-        let Ready { image, ground, at } = self.ready.get(url)?;
+        let Ready {
+            image, ground, at, ..
+        } = self.ready.get(url)?;
         Some((image, *ground, *at))
     }
 
-    pub fn failed(&self, picture: &Picture) -> bool {
+    fn failed(&self, picture: &Picture) -> bool {
         self.failed.contains(&picture.url)
     }
 
@@ -132,9 +188,8 @@ impl Reads {
         self.used.clear();
     }
 
-    pub fn show(&mut self, key: u64, url: &Url) {
+    pub fn show(&mut self, url: &Url) {
         self.used.insert(url.clone());
-        self.shown.entry(key).or_insert_with(|| url.clone());
     }
 }
 
@@ -194,7 +249,7 @@ pub(in crate::shell) fn ground(image: &RenderImage) -> Option<Hsla> {
 
 impl SearchLayer {
     /// Reads the pages the story would be better with.
-    pub(super) fn read_on(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_on(&mut self, seen: Rect, cx: &mut Context<Self>) {
         let Some(reader) = self.reads.reader.clone() else {
             return;
         };
@@ -206,31 +261,62 @@ impl SearchLayer {
             if now.details.answered(url) || self.reads.pages.contains_key(url) {
                 continue;
             }
+            if now.subject.as_ref().is_some_and(|s| s.engine().is_some()) {
+                let visible = |rect| seen.overlaps(self.world(rect));
+                let subject =
+                    now.story.about.url.as_ref() == Some(url) && visible(self.laid.map.subject);
+                let result = self.laid.map.arms.iter().enumerate().any(|(a, arm)| {
+                    arm.cells.iter().enumerate().any(|(i, r)| {
+                        visible(*r) && self.entry(a, i).and_then(|e| e.url.as_ref()) == Some(url)
+                    })
+                });
+                if !subject && !result {
+                    continue;
+                }
+            }
             let (reader, page) = (reader.clone(), url.clone());
             let task = cx.spawn(async move |this, cx| {
                 let read = page.clone();
                 let detail =
                     beside(PAGE_TIME, async move { reader.detail(&read).await.ok() }).await;
                 let _ = this.update(cx, |this, cx| {
-                    this.reads.pages.remove(&page);
-                    if let Some(now) = &mut this.now {
-                        now.details.insert(page, detail);
-                    }
-                    this.tell(cx);
+                    this.receive_detail(page, detail, cx);
                 });
             });
             self.reads.pages.insert(url.clone(), task);
         }
     }
 
-    /// Loads the first of `candidates` that can be had, `side` pixels large.
-    pub(super) fn load(&mut self, candidates: &[Picture], side: u32, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn receive_detail(
+        &mut self,
+        page: Url,
+        detail: Option<zephium_search::Detail>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reads.pages.remove(&page);
+        let Some(now) = &mut self.now else { return };
+        let engine = now.subject.as_ref().is_some_and(|s| s.engine().is_some());
+        if engine {
+            now.story.fill_page(&page, detail.as_ref());
+        }
+        now.details.insert(page, detail);
+        if engine {
+            self.reads.assign(&now.story);
+            now.remeasure = true;
+            cx.notify();
+        } else {
+            self.tell(cx);
+        }
+    }
+
+    /// Load the chosen picture only once it is in view.
+    pub(super) fn load(&mut self, picture: &Picture, side: u32, cx: &mut Context<Self>) {
         let Some(reader) = self.reads.reader.clone() else {
             return;
         };
-        let Some(picture) = candidates.iter().find(|p| !self.reads.failed(p)) else {
+        if self.reads.failed(picture) {
             return;
-        };
+        }
         let url = &picture.url;
         if self.reads.coming.len() >= PICTURES
             || self.reads.coming.contains_key(url)
@@ -242,16 +328,16 @@ impl SearchLayer {
         let url = picture.url.clone();
         let task = cx.spawn(async move |this, cx| {
             let image = beside(PICTURE_TIME, async move {
-                let bytes = reader.fetch(&wanted).await.ok()?.image().bytes;
+                let fetched = reader.fetch(&wanted).await.ok()?.image();
                 tokio::task::spawn_blocking(move || {
-                    let image = crate::media::decode(&bytes, side)?;
+                    let image = crate::media::decode(&fetched.bytes, side)?;
                     let size = image.size(0);
                     // An icon where a picture should be would only be blown up.
                     if side > ICON && size.width.0.min(size.height.0) < SMALLEST {
                         return None;
                     }
                     let ground = ground(&image);
-                    Some((Arc::new(image), ground))
+                    Some((Arc::new(image), ground, fetched.key))
                 })
                 .await
                 .ok()?
@@ -260,11 +346,19 @@ impl SearchLayer {
             let _ = this.update(cx, |this, cx| {
                 let reads = &mut this.reads;
                 reads.coming.remove(&url);
+                let image = image.filter(|(_, _, revision)| {
+                    side == ICON || !reads.ready.values().any(|r| r.revision == *revision)
+                });
                 match image {
-                    Some((image, ground)) => {
+                    Some((image, ground, revision)) => {
                         let size = bytes(&image);
                         let at = Instant::now();
-                        let ready = Ready { image, ground, at };
+                        let ready = Ready {
+                            image,
+                            ground,
+                            at,
+                            revision,
+                        };
                         let used = &reads.used;
                         let held = |url: &Url| used.contains(url);
                         reads.ready.insert_beside(url, ready, size, held, |old| {
@@ -273,8 +367,13 @@ impl SearchLayer {
                     }
                     None => {
                         reads.failed.insert(url);
-                        // Whatever kept a place for it closes up.
-                        this.lay(cx);
+                        if let Some(now) = &mut this.now {
+                            reads.assign(&now.story);
+                            now.remeasure = true;
+                        }
+                        if !this.subject().is_some_and(|s| s.engine().is_some()) {
+                            this.lay(cx);
+                        }
                     }
                 }
                 cx.notify();

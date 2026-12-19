@@ -430,6 +430,7 @@ pub use self::webview2::{
 use webview2_com::Microsoft::Web::WebView2::Win32::{
   ICoreWebView2, ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2Controller,
   ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
+  ICoreWebView2PermissionRequestedEventArgs,
 };
 
 use std::{borrow::Cow, collections::HashMap, path::PathBuf, rc::Rc};
@@ -2371,6 +2372,9 @@ pub(crate) struct PlatformSpecificWebViewAttributes {
   native_download_handler: Option<
     std::sync::Arc<dyn Fn(&ICoreWebView2Controller, &ICoreWebView2DownloadStartingEventArgs)>,
   >,
+  geolocation_handler: Option<
+    Rc<dyn Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()>>,
+  >,
   permission_decisions_saved: bool,
 }
 
@@ -2395,6 +2399,7 @@ impl Default for PlatformSpecificWebViewAttributes {
       native_context_menu_handler: None,
       native_resource_save_handler: None,
       native_download_handler: None,
+      geolocation_handler: None,
       permission_decisions_saved: false,
     }
   }
@@ -2457,6 +2462,14 @@ pub trait WebViewBuilderExtWindows {
   ///
   /// <https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2settings#aredefaultcontextmenusenabled>
   fn with_default_context_menus(self, enabled: bool) -> Self;
+
+  /// Give geolocation exclusively to a native handler before any synchronous
+  /// decision. It must take a deferral or answer before returning. An error
+  /// denies the request. Decisions on this route are never saved.
+  fn with_geolocation_handler(
+    self,
+    handler: impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> + 'static,
+  ) -> Self;
 
   /// Lets WebView2 save the person's answer to its own permission prompt in
   /// the profile, as a browser does. Off by default: every request then asks
@@ -2629,6 +2642,14 @@ impl WebViewBuilderExtWindows for WebViewBuilder<'_> {
 
   fn with_default_context_menus(mut self, enabled: bool) -> Self {
     self.platform_specific.default_context_menus = enabled;
+    self
+  }
+
+  fn with_geolocation_handler(
+    mut self,
+    handler: impl Fn(ICoreWebView2PermissionRequestedEventArgs) -> windows_core::Result<()> + 'static,
+  ) -> Self {
+    self.platform_specific.geolocation_handler = Some(Rc::new(handler));
     self
   }
 

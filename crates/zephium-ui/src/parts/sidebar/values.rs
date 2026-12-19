@@ -8,7 +8,7 @@ use gpui::{
     Window,
 };
 
-use crate::parts::{AppIcon, Changed, Handler, Lead, RunState};
+use crate::parts::{AppIcon, Changed, Face, Handler, Lead, RunState};
 use crate::sign::Sign;
 use crate::tokens::size;
 
@@ -169,6 +169,9 @@ pub struct Foot {
     /// The one the window shows.
     pub open: Option<FootPlace>,
     pub person: SharedString,
+    pub face: Face,
+    /// The window keeps nothing, so nothing is listed over the person.
+    pub alone: bool,
 }
 
 /// Everything the sidebar shows.
@@ -176,6 +179,8 @@ pub struct Foot {
 pub struct SidebarModel {
     pub apps: Vec<SidebarApp>,
     pub space: SharedString,
+    /// The window keeps nothing, and its sidebar says so.
+    pub private: bool,
     pub rows: Vec<SidebarRow>,
     /// The workspace you are in.
     pub current: Option<u128>,

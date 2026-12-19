@@ -4,7 +4,7 @@ use zephium_host::page_tools::{PageAsk, Reading};
 
 impl<H: Capture> Check<'_, H> {
     /// A page opened as an address typed in the field opens, and in front.
-    async fn enter(&mut self, url: &str) -> Result<CardId> {
+    pub(super) async fn enter(&mut self, url: &str) -> Result<CardId> {
         let before: Vec<CardId> = self
             .shell
             .read_with(self.cx, |s, _| s.cards().iter().map(|c| c.id).collect())?;
@@ -20,7 +20,14 @@ impl<H: Capture> Check<'_, H> {
         ensure!(self.wait("front card", |s| there(s).is_some()).await?);
         let id = self.shell.read_with(self.cx, |s, _| there(s))?;
         let id = id.context("missing card")?;
-        ensure!(self.open(id).await?);
+        if self
+            .shell
+            .read_with(self.cx, |s, _| s.place.card() == Some(id))?
+        {
+            ensure!(self.wait_open(id).await?);
+        } else {
+            ensure!(self.open(id).await?);
+        }
         self.wait("front loaded", |s| {
             s.page_state(id)
                 .is_some_and(|p| !p.loading && !p.url.is_empty())
@@ -36,6 +43,11 @@ impl<H: Capture> Check<'_, H> {
             .shell
             .read_with(self.cx, |s, _| s.place == Place::Open(page))?;
         ensure!(record(label, stayed));
+        // The page is told, and says so in its own time.
+        ensure!(
+            self.wait("tool gone", |s| s.front.tools.reading.is_none())
+                .await?
+        );
         Ok(())
     }
 
@@ -70,7 +82,11 @@ impl<H: Capture> Check<'_, H> {
     async fn walk_front(&mut self) -> Result<()> {
         let (home, long) = (self.url.clone(), format!("{}long", self.url));
         let first = self.enter(&home).await?;
+        #[cfg(windows)]
+        self.fullscreen(first).await?;
         let second = self.enter(&long).await?;
+        let held = self.update(|s, w, cx| s.pages.borrow().has_keyboard(second, w, cx))?;
+        record("new page has the keyboard before a press", held);
         self.picture("20-front", Some(second)).await?;
 
         self.update(|s, w, cx| s.find_in_page("Mile", w, cx))?;
@@ -97,8 +113,7 @@ impl<H: Capture> Check<'_, H> {
 
         self.beside(first, second).await?;
 
-        // The reader stays out of private windows, like this one, except for
-        // the page the check made for it.
+        // The check's throwaway profile keeps the reader to the page made for it.
         let walks = self.enter(&format!("{}workflow", self.url)).await?;
         self.update(|s, _, cx| s.ask_page(PageAsk::Reader, cx))?;
         self.wait("reader", |s| {
@@ -120,6 +135,99 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
+    pub(super) async fn press_page(&mut self, page: CardId, y: f64) -> Result<()> {
+        let host = self.host()?;
+        self.update(|s, _, cx| {
+            let board = s.board.borrow();
+            println!(
+                "SEEN press y={y} front={} beside={} moving={} travelling={}",
+                s.front_card() == Some(page),
+                board.beside.is_some(),
+                board.first_laid.is_some(),
+                s.canvas.read(cx).travelling()
+            );
+        })?;
+        let start = Instant::now();
+        let mut waiting = false;
+        loop {
+            let event = host.borrow().press(page, y)?;
+            if let Some(send) = event {
+                if waiting {
+                    println!(
+                        "SEEN press cover left after {} ms",
+                        start.elapsed().as_millis()
+                    );
+                }
+                send();
+                break;
+            }
+            if !waiting {
+                println!("SEEN press waiting for navigation cover");
+                waiting = true;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "navigation cover still present"
+            );
+            self.pause(35).await;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    async fn fullscreen(&mut self, id: CardId) -> Result<()> {
+        let before = self.update(|s, w, _| (s.place, s.sidebar.target(), w.is_fullscreen()))?;
+        // A loaded page can still be on its way to the screen, and takes no
+        // press until it is there.
+        let since = std::time::Instant::now();
+        loop {
+            let pressed = self.host()?.borrow().click(id, &self.url, 464.);
+            if pressed.is_ok() {
+                break;
+            }
+            if since.elapsed() > std::time::Duration::from_secs(2) {
+                return pressed;
+            }
+            self.pause(20).await;
+        }
+        // The page measures its own viewport after the window changes size.
+        ensure!(
+            self.wait("page fills the screen", |s| {
+                s.screen.card() == Some(id)
+                    && s.page_state(id).is_some_and(|p| p.title == "Full walk")
+            })
+            .await?
+        );
+        record(
+            "window fills the screen",
+            self.update(|_, w, _| w.is_fullscreen())?,
+        );
+        self.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+        ensure!(
+            self.wait("page gives the screen back", |s| {
+                s.screen.card().is_none()
+                    && s.page_state(id)
+                        .is_some_and(|p| !p.fills_screen && p.title == "Field notes")
+            })
+            .await?
+        );
+        let after = self.update(|s, w, _| (s.place, s.sidebar.target(), w.is_fullscreen()))?;
+        record("same page and sidebar and window", before == after);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn press_side(&mut self, id: CardId) -> Result<()> {
+        let position = self.shell.read_with(self.cx, |s, _| {
+            let well = s.well();
+            let sides = s.sides(well.size.width.into(), well.size.height.into());
+            let (_, room) = sides.iter().find(|(card, _)| *card == id)?;
+            // Stay above the links and buttons on the local page.
+            Some(well.origin + gpui::point(room.center().x, room.top() + head::bar()))
+        })?;
+        self.click(position.context("missing page beside")?)
+    }
+
     async fn beside(&mut self, first: CardId, second: CardId) -> Result<()> {
         self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
         let both = |s: &Shell| {
@@ -133,9 +241,11 @@ impl<H: Capture> Check<'_, H> {
         // A page that has just come back has no picture yet.
         self.pause(1200).await;
         self.picture("24-beside", Some(first)).await?;
-        // A press in the other page takes the field there.
-        let host = self.host.upgrade().context("missing host")?;
-        let pressed = host.borrow().press(second, 420.);
+        // The last page opened is on the left. The first is now on the right.
+        #[cfg(windows)]
+        let pressed = self.press_side(second);
+        #[cfg(target_os = "macos")]
+        let pressed = self.press_page(second, 420.).await;
         if let Err(why) = &pressed {
             eprintln!("press in the second page: {why}");
         }
@@ -146,7 +256,10 @@ impl<H: Capture> Check<'_, H> {
         .await?;
         self.pause(600).await;
         self.picture("24-beside-pressed", Some(second)).await?;
-        self.update(|s, w, cx| s.enter_side(first, w, cx))?;
+        #[cfg(windows)]
+        self.press_side(first)?;
+        #[cfg(target_os = "macos")]
+        self.press_page(first, 80.).await?;
         self.wait("the field comes back", |s| s.field_side() == 1.)
             .await?;
         // Closing the one in use leaves the other in front, alone.

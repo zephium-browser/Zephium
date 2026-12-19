@@ -210,6 +210,21 @@ control = [{ y = 0.5, blur = 1.5, spread = 0, dark = 0.13 }, { y = 2, blur = 6, 
 card = [{ y = 1, blur = 2, spread = 0, dark = 0.05 }, { y = 8, blur = 22, spread = -6, dark = 0.1 }]
 overlay = [{ y = 2, blur = 6, spread = 0, dark = 0.05 }, { y = 20, blur = 44, spread = -12, dark = 0.17 }]
 
+# The colours people tell their profiles apart by, the same in both looks, and
+# the ink on them. They are pigments, not lights: none is louder than another.
+[people]
+ink = "white 0.96"
+graphite = "#6a6e75"
+blue = "#3e76b5"
+slate = "#5a69a3"
+heather = "#83639a"
+rose = "#b0576f"
+brick = "#b4554b"
+clay = "#b26a42"
+amber = "#9d7a2b"
+fern = "#4b8659"
+teal = "#37838a"
+
 # Seven steps of one face. No step is told apart by size alone.
 [text]
 # Counts, times, key hints.
@@ -335,6 +350,8 @@ greeting = 128
 # A place, like the tasks, and a question that is asked somewhere.
 place = 760
 ask = 420
+# A person's picture where it is chosen.
+face = 64
 field_closed = 440
 field_open = 640
 field_bar = 40
@@ -406,6 +423,8 @@ lift = 170
 lift_by = 3
 # How far off its place a workspace comes in, in points.
 arrive = 56
+# The part of a card's way to the front by which what lay beside it has gone.
+beside_gone = 0.4
 # The field's width runs ahead of its height by this much.
 width_ahead = 0.8
 # The part of the field's opening by which its hint has gone, and by which

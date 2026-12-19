@@ -17,9 +17,9 @@ const ENOUGH: usize = 1200;
 const LEAST: (u32, u32) = (440, 260);
 
 /// One anonymous reader for a run's pages, so their connections are shared.
-#[derive(Default)]
 pub(super) struct Web {
-    reader: tokio::sync::OnceCell<PublicReader>,
+    reader: PublicReader,
+    routes: RouteSource,
     /// Held while one opened page is brought into view and read.
     pub watched: Arc<tokio::sync::Mutex<()>>,
     /// Reads waiting for that; showing a page gives way to them.
@@ -38,6 +38,16 @@ pub(super) fn public_page(url: &url::Url) -> bool {
     page_reader::public_target(url.as_str()) && !super::super::sensitive_page(url.as_str())
 }
 impl Web {
+    /// By the profile's own way to the network, its proxy included.
+    pub fn by(routes: RouteSource) -> Self {
+        Self {
+            reader: PublicReader::new(Default::default(), routes.clone()),
+            routes,
+            watched: Arc::default(),
+            wanted: Arc::default(),
+        }
+    }
+
     pub async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.wanted.fetch_add(1, Ordering::SeqCst);
         let _waiting = Waiting(&self.wanted);
@@ -45,14 +55,8 @@ impl Web {
     }
 
     async fn reader(&self) -> &PublicReader {
-        self.reader
-            .get_or_init(|| async {
-                let routes = RouteSource::new(&tokio::runtime::Handle::current());
-                routes.set_app_proxy(None);
-                routes.settled().await;
-                PublicReader::new(Default::default(), routes)
-            })
-            .await
+        self.routes.settled().await;
+        &self.reader
     }
 
     /// A page's words, read here; when the page shows too few without being
@@ -68,14 +72,12 @@ impl Web {
         {
             Ok((at, page)) => match zephium_agentic::wall_address_reason(&at) {
                 None => Some(found(page)),
-                Some(zephium_agentic::WorkReadFailure::Consent) => None,
                 Some(_) => return Err(Error::Unavailable),
             },
-            // The site asks not to be read this way.
-            Err(PageRefusal::Robots | PageRefusal::Read(fetch::ReadRefusal::RedirectRefused)) => {
-                return Err(Error::Unavailable)
-            }
-            Err(PageRefusal::Read(_) | PageRefusal::Empty) => None,
+            // A deeper search can fill in a sparse page, never get around
+            // a refusal, a human check or the profile's network route.
+            Err(PageRefusal::Empty) => None,
+            Err(PageRefusal::Robots | PageRefusal::Read(_)) => return Err(Error::Unavailable),
         };
         let length = |f: &Found| f.passages.iter().map(|p| p.text.len()).sum::<usize>();
         if own.as_ref().is_some_and(|f| length(f) >= ENOUGH) {

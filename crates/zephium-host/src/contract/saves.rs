@@ -29,6 +29,7 @@ struct State {
 #[derive(Clone)]
 pub(super) struct Queue {
     pub id: zephium_core::ids::WindowId,
+    pub windows: watch::Sender<Vec<(zephium_core::ids::WindowId, Scope)>>,
     pub runs: watch::Sender<Arc<RunsView>>,
     pub prompts: watch::Sender<Arc<Prompts>>,
     pub pages: watch::Sender<Arc<PagesView>>,
@@ -89,6 +90,7 @@ impl Ask {
                     | Self::NewSpace(_)
                     | Self::External(_)
                     | Self::Decide { .. }
+                    | Self::Watch(_)
                     | Self::Remember(_)
                     | Self::Edit(
                         Intent::Open {
@@ -137,6 +139,7 @@ impl Queue {
     pub fn new(revision: Revision) -> Self {
         Self {
             id: crate::door::window_id(),
+            windows: watch::channel(Vec::new()).0,
             state: Arc::new(Mutex::new(State {
                 revision,
                 ..Default::default()
@@ -212,6 +215,7 @@ impl Queue {
             extensions: feeds.extensions.borrow().clone(),
             downloads: feeds.downloads.borrow().clone(),
             credentials: feeds.credentials.borrow().clone(),
+            passwords: feeds.passwords.borrow().clone(),
             updates: feeds.updates.borrow().clone(),
             prompts: feeds.prompts.borrow().clone(),
             history: feeds.history.borrow().clone(),
@@ -511,8 +515,43 @@ impl Queue {
 }
 
 impl Queue {
+    pub fn locate(&self, scope: Scope, focused: bool) {
+        self.windows.send_if_modified(|windows| {
+            if let Some(i) = windows.iter().position(|(id, _)| *id == self.id) {
+                if !focused || i + 1 == windows.len() {
+                    if windows[i].1 == scope {
+                        return false;
+                    }
+                    windows[i].1 = scope;
+                    return true;
+                }
+                windows.remove(i);
+            }
+            windows.push((self.id, scope));
+            true
+        });
+    }
+    pub fn retire(&self) {
+        self.windows.send_if_modified(|windows| {
+            let before = windows.len();
+            windows.retain(|(id, _)| *id != self.id);
+            before != windows.len()
+        });
+    }
+    pub fn receives(&self, scope: Scope) -> bool {
+        let windows = self.windows.borrow();
+        windows
+            .iter()
+            .rev()
+            .find(|(_, s)| *s == scope)
+            .or_else(|| windows.last())
+            .is_none_or(|(id, _)| *id == self.id)
+    }
     pub fn project_runs(&self, scope: Scope, runs: &RunsView) {
-        let entries = runs.scoped(scope);
+        let mut entries = runs.scoped(scope);
+        entries
+            .waiting
+            .retain(|(key, _)| self.receives(key.scope()));
         if self.runs.send_if_modified(|old| {
             let same = match (&old.workflow, &entries.workflow) {
                 (None, None) => true,

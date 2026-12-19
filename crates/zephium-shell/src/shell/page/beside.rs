@@ -12,6 +12,7 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, motion, radius, size, space, ActiveLook as _};
 
 use crate::model::{CardId, CardKind};
+use crate::shell::board::FirstLaid;
 use crate::shell::{head, Place, Shell};
 
 /// How far one press of an arrow moves the divider.
@@ -24,8 +25,6 @@ pub(in crate::shell) struct Beside {
     part: f32,
     /// The person is in the second one.
     pub there: bool,
-    /// The page that takes the keyboard once it is on screen.
-    arrives: Option<CardId>,
     held: bool,
 }
 
@@ -50,7 +49,73 @@ impl Default for Way {
     }
 }
 
+/// The second page's way in and out. The first keeps its layout on it, so
+/// neither page is laid out anew before both lie still.
+pub(super) struct Sides {
+    way: Spring,
+    /// The second page, for as long as any of it is seen.
+    card: Option<CardId>,
+    part: f32,
+}
+
+impl Default for Sides {
+    fn default() -> Self {
+        Self {
+            way: Spring::at(0., motion::open()),
+            card: None,
+            part: 0.5,
+        }
+    }
+}
+
+impl Sides {
+    fn way(&self) -> f32 {
+        self.way.value() / SIDE
+    }
+}
+
 impl Shell {
+    /// Moves the two sides on. Says whether they are still on their way.
+    pub(in crate::shell) fn move_sides(&mut self, now: std::time::Instant) -> bool {
+        let reduce = self.reduce();
+        let sides = &mut self.front.sides;
+        if let Some(beside) = &self.front.beside {
+            (sides.card, sides.part) = (Some(beside.card), beside.part);
+        }
+        let aim = if self.front.beside.is_some() {
+            SIDE
+        } else {
+            0.
+        };
+        if sides.way.target() != aim {
+            sides.way.aim(aim, motion::open(), reduce);
+        }
+        let moving = sides.way.step(now);
+        if !moving && aim == 0. {
+            sides.card = None;
+        }
+        moving
+    }
+
+    /// Nothing of them is left, as in another workspace.
+    pub(in crate::shell) fn drop_sides(&mut self) {
+        self.front.beside = None;
+        self.front.sides = Sides::default();
+    }
+
+    /// How the first page is laid out while the sides move.
+    pub(in crate::shell) fn first_laid(&self, wide: Pixels) -> Option<FirstLaid> {
+        let comes = self.front.beside.is_some();
+        let moves = self.front.sides.way.moving();
+        let seen = self.first_width(wide);
+        moves.then_some(FirstLaid { wide, seen, comes })
+    }
+
+    /// How wide the first page is once the sides lie still.
+    pub(in crate::shell) fn first_settled(&self, wide: Pixels) -> Pixels {
+        ((wide - gap()) * within(self.front.sides.part, wide)).round()
+    }
+
     /// Which side the field belongs to: -1 the first, 1 the second, 0 neither.
     pub(in crate::shell) fn field_side(&self) -> f32 {
         let open = matches!(self.place, Place::Open(_) | Place::Opening(_));
@@ -84,7 +149,7 @@ impl Shell {
         }
         let whole = field::closed(wide, free);
         let middle = ((wide - whole) / 2., (wide + whole) / 2.);
-        let first = self.first_width(wide);
+        let first = self.first_settled(wide);
         let (from, to) = if way < 0. {
             (ends.0, first)
         } else {
@@ -115,10 +180,8 @@ impl Shell {
 
     /// How wide the canvas is, which the first page fills.
     pub(in crate::shell) fn first_width(&self, wide: Pixels) -> Pixels {
-        match &self.front.beside {
-            Some(beside) => ((wide - gap()) * within(beside.part, wide)).round(),
-            None => wide,
-        }
+        let way = self.front.sides.way();
+        (wide + (self.first_settled(wide) - wide) * way).round()
     }
 
     /// Where each open page lies under the line, counted from the canvas's
@@ -131,10 +194,10 @@ impl Shell {
         let high = (px(ch) - top).max(px(0.));
         let first = self.first_width(wide);
         let mut sides = vec![(id, Bounds::new(point(px(0.), top), gpui::size(first, high)))];
-        if let Some(beside) = &self.front.beside {
-            let left = first + gap();
-            let room = gpui::size((wide - left).max(px(1.)), high);
-            sides.push((beside.card, Bounds::new(point(left, top), room)));
+        if let Some(second) = self.front.sides.card.filter(|_| first < wide) {
+            let room = (wide - gap() - self.first_settled(wide)).max(px(1.));
+            let room = Bounds::new(point(first + gap(), top), gpui::size(room, high));
+            sides.push((second, room));
         }
         sides
     }
@@ -148,37 +211,50 @@ impl Shell {
 
     /// Follows where the keyboard is, and lets go of a page that is gone.
     pub(in crate::shell) fn follow_sides(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut beside) = self.front.beside.take() else {
-            return;
-        };
-        let first = match self.place {
-            Place::Open(id) | Place::Opening(id) => id,
-            Place::Canvas | Place::Closing(_) => return,
-        };
-        if first == beside.card || self.card(beside.card).is_none() {
-            return;
-        }
+        let waiting = self.pages.borrow().waiting_beside();
+        if let Some(beside) = &self.front.beside
+            && (self.place.card() == Some(beside.card)
+                || self.card(beside.card).is_none()
+                || !matches!(self.place, Place::Open(_) | Place::Opening(_)))
         {
-            let mut pages = self.pages.borrow_mut();
-            if let Some(id) = beside.arrives.filter(|id| pages.presented(*id)) {
-                pages.focus(id, window, cx);
-                beside.arrives = None;
-            } else if pages.has_keyboard(beside.card, window, cx) {
-                beside.there = true;
-            } else if pages.has_keyboard(first, window, cx) {
-                beside.there = false;
-            }
+            self.front.beside = None;
         }
-        self.front.beside = Some(beside);
+        let (Some(first), Some(beside)) = (self.place.card(), &mut self.front.beside) else {
+            if let Some(id) = waiting {
+                self.pages.borrow_mut().cancel_focus(id);
+            }
+            return;
+        };
+        let pages = self.pages.borrow();
+        if pages.has_keyboard(beside.card, window, cx) {
+            beside.there = true;
+        } else if pages.has_keyboard(first, window, cx) {
+            beside.there = false;
+        }
+        drop(pages);
+        if waiting.is_some() && !(self.field.open && self.field.focused(window, cx)) {
+            self.give_keyboard(window, cx);
+        }
     }
 
-    pub(in crate::shell) fn put_beside(&mut self, card: CardId, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn put_beside(
+        &mut self,
+        card: CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The page they leave would otherwise seem to be where they went.
+        if let Some(was) = self.front_card().filter(|was| *was != card)
+            && !self.field.focused(window, cx)
+        {
+            self.pages.borrow_mut().blur(was, &self.focus, window, cx);
+        }
         self.touch(card);
+        self.pages.borrow_mut().focus_beside(card, window, cx);
         self.front.beside = Some(Beside {
             card,
             part: self.front.beside.as_ref().map_or(0.5, |b| b.part),
             there: true,
-            arrives: Some(card),
             held: false,
         });
         cx.notify();
@@ -210,7 +286,7 @@ impl Shell {
         }
         match self.other_pages().first().copied() {
             _ if self.open_page_id().is_none() => self.notice("Open a page first.", cx),
-            Some(id) => self.put_beside(id, cx),
+            Some(id) => self.put_beside(id, window, cx),
             None => self.notice("Open a second page here, then put them side by side.", cx),
         }
     }
@@ -224,9 +300,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.open_card(first, window, cx);
-        self.put_beside(second, cx);
+        self.put_beside(second, window, cx);
         if let Some(beside) = &mut self.front.beside {
-            (beside.there, beside.arrives) = (false, None);
+            beside.there = false;
+            self.pages.borrow_mut().focus_on_arrival(first, window, cx);
         }
     }
 
@@ -256,11 +333,11 @@ impl Shell {
         } else {
             return false;
         }
-        beside.arrives = Some(id);
         self.field.close(window, cx);
         if was != id {
             self.pages.borrow_mut().blur(was, &self.focus, window, cx);
         }
+        self.pages.borrow_mut().focus_beside(id, window, cx);
         cx.notify();
         true
     }
@@ -301,8 +378,9 @@ impl Shell {
         }
         let rows = others.into_iter().enumerate().map(|(n, id)| {
             let name = self.card(id).map(|c| c.title.clone()).unwrap_or_default();
-            MenuItem::new(("beside", n), name)
-                .on_press(self.on_shell(cx, move |this, _, cx| this.put_beside(id, cx)))
+            MenuItem::new(("beside", n), name).on_press(
+                self.on_shell(cx, move |this, window, cx| this.put_beside(id, window, cx)),
+            )
         });
         item.opens(Menu::new("beside-menu", size::peek()).group(rows.collect()))
     }
@@ -324,6 +402,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Vec<Bounds<Pixels>>)> {
         let beside = self.front.beside.as_ref()?;
+        if self.front.sides.way.moving() {
+            return None;
+        }
         let sides = self.sides(cw, ch);
         let [(_, first), (_, second)] = sides.as_slice() else {
             return None;
@@ -438,7 +519,7 @@ impl Shell {
 
     /// The ground both pages lie on.
     pub(in crate::shell) fn beside_ground(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        self.front.beside.as_ref()?;
+        self.front.sides.card?;
         let ground = div().absolute().top_0().left_0().size_full();
         Some(
             ground

@@ -7,8 +7,8 @@ use zephium_public_fetch::PublicReader;
 /// One bounded read session per search, for pictures and for what a result's
 /// page says about itself. No account and no cookies go with it.
 pub struct Pictures {
-    io: PublicIo,
-    robots: media::RobotsBook,
+    pub(crate) io: PublicIo,
+    pub(crate) robots: media::RobotsBook,
 }
 
 pub struct Fetched {

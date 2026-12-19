@@ -22,6 +22,7 @@ mod notices;
 mod page;
 mod paint;
 pub mod places;
+mod private;
 pub mod search;
 mod side;
 mod sight;
@@ -67,6 +68,11 @@ pub mod actions {
         [
             FocusField,
             NewPage,
+            NewWindow,
+            PrivateWindow,
+            ProfileWindow,
+            CloseWindow,
+            ShowPersonMenu,
             CloseCard,
             ToggleSidebar,
             Downloads,
@@ -103,10 +109,25 @@ pub mod actions {
             SavePage,
             PrintPage,
             PageSource,
-            PrivateWindow,
             About,
+            NewProfile,
+            Profiles,
         ]
     );
+
+    /// The window of one profile.
+    #[derive(Clone, Debug, PartialEq, gpui::Action)]
+    #[action(namespace = shell, no_json)]
+    pub struct OpenProfile(pub zephium_core::ids::ProfileId);
+
+    /// Closes what one profile has open, so it can be removed. The window
+    /// that asks hears how it went.
+    #[derive(Clone, Debug, PartialEq, gpui::Action)]
+    #[action(namespace = shell, no_json)]
+    pub struct CloseProfile {
+        pub profile: zephium_core::ids::ProfileId,
+        pub asks: u64,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -130,6 +151,8 @@ pub mod measure;
 /// The window's keys. Pages on macOS hand these to the shell first.
 pub fn bind_keys(cx: &mut gpui::App) {
     use actions::*;
+    #[cfg(not(windows))]
+    cx.on_action(|_: &Quit, cx| cx.quit());
     places::keys::bind_defaults(cx);
     let at = Some("Shell");
     cx.bind_keys([
@@ -148,7 +171,6 @@ pub fn bind_keys(cx: &mut gpui::App) {
 #[cfg(target_os = "macos")]
 pub fn install_menus(cx: &mut gpui::App) {
     use actions::*;
-    cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowOthers, cx| cx.unhide_other_apps());
@@ -168,6 +190,17 @@ fn refresh_menus(cx: &mut gpui::App) {
     use actions::*;
     use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
     use gpui_base::input;
+    let people = cx.try_global::<places::people::People>();
+    let mut profiles: Vec<_> = people
+        .iter()
+        .flat_map(|p| &p.0)
+        .map(|(id, name)| MenuItem::action(name.clone(), OpenProfile(*id)))
+        .collect();
+    if !profiles.is_empty() {
+        profiles.push(MenuItem::separator());
+    }
+    profiles.push(MenuItem::action("New Profile…", NewProfile));
+    profiles.push(MenuItem::action("Edit Profiles…", Profiles));
     cx.set_menus([
         Menu::new("Zephium").items([
             MenuItem::action("About Zephium", About),
@@ -183,14 +216,17 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Quit Zephium", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("New Window", NewWindow),
+            MenuItem::action("New Private Window", PrivateWindow),
+            MenuItem::separator(),
             MenuItem::action("New Card", NewPage),
             MenuItem::action("Open Address…", FocusField),
-            MenuItem::action("New Private Window", PrivateWindow),
             MenuItem::separator(),
             MenuItem::action("Save Page…", SavePage),
             MenuItem::action("Print…", PrintPage),
             MenuItem::separator(),
             MenuItem::action("Close Card", CloseCard),
+            MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
             MenuItem::action("Undo", Undo),
@@ -231,6 +267,7 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Next Recent Card", NextRecent),
             MenuItem::action("Previous Recent Card", PreviousRecent),
         ]),
+        Menu::new("Profiles").items(profiles),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize)]),
     ]);
 }
@@ -326,9 +363,12 @@ pub struct Shell {
     top: Spring,
     place: Place,
     front: page::Front,
+    screen: page::screen::Screen,
     remove_after: Option<CardId>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
+    /// The title the system has for this window.
+    titled: String,
     recent: Vec<CardId>,
     switcher: Option<usize>,
     look: Look,
@@ -369,6 +409,7 @@ impl EventEmitter<SearchAsked> for Shell {}
 
 /// Someone searched from the field while searches are drawn on the canvas.
 pub struct SearchAsked {
+    pub depth: zephium_search::Depth,
     pub query: String,
     pub mode: search::Mode,
 }
@@ -392,6 +433,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        check::opened(window, cx);
         let settings = &store.state.settings.value;
         zephium_ui::theme::set_reduce_motion(settings.enabled(Preference::Motion), cx);
         let hidden = matches!(settings.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode == "hidden");
@@ -413,6 +456,8 @@ impl Shell {
                 let active = window.is_window_active();
                 zephium_ui::theme::set_caret_live(active, cx);
                 if !active {
+                    this.leave_map(cx);
+                    this.field.suggestions = None;
                     this.picture_live(cx);
                 }
                 // Live marks hold still behind other windows and pick up
@@ -438,12 +483,18 @@ impl Shell {
             }),
         );
         subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::OpenEngine, _| {
+                this.open_page(e.0.to_string(), Origin::Field);
+            }),
+        );
+        subs.push(
             cx.subscribe(&search, |this: &mut Self, _, e: &search::Again, cx| {
                 let search = e.0.clone();
                 this.begin_search(search.clone(), cx);
                 cx.emit(SearchAsked {
                     query: search.query.to_string(),
                     mode: search.mode,
+                    depth: e.1,
                 });
             }),
         );
@@ -547,9 +598,11 @@ impl Shell {
             top: Spring::new(0.),
             place: Place::Canvas,
             front: Default::default(),
+            screen: Default::default(),
             remove_after: None,
 
             notes: HashMap::new(),
+            titled: String::new(),
             recent: Vec::new(),
             switcher: None,
             look,
@@ -623,6 +676,10 @@ impl Shell {
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |_, cx| cx.notify());
         cx.notify();
+    }
+
+    pub fn window_failed(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        self.notice(message, cx);
     }
 
     pub fn interrupted(&mut self, cx: &mut Context<Self>) {
@@ -721,6 +778,7 @@ impl Shell {
     /// Frames the search on the canvas with the cards pulled out of it, as
     /// its sidebar row does.
     pub fn show_search(&mut self, cx: &mut Context<Self>) {
+        self.search.update(cx, |layer, cx| layer.revisit(cx));
         self.canvas.update(cx, |canvas, _| canvas.touch());
         let Some(mut b) = self.search.read(cx).bounds() else {
             return;
@@ -886,7 +944,7 @@ impl Shell {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
         self.place = Place::Canvas;
-        self.front.beside = None;
+        self.drop_sides();
         self.board.borrow_mut().open = None;
         self.top.set(0., true);
         self.save_camera(cx);
@@ -1014,10 +1072,27 @@ impl Shell {
                 {
                     self.pages.borrow_mut().blur(open, &self.focus, window, cx);
                 }
+                self.pages.borrow_mut().claim(id);
                 self.field.close(window, cx);
+                if matches!(card.kind, CardKind::Page(_)) {
+                    self.pages.borrow_mut().focus_on_arrival(id, window, cx);
+                    // Both sides are known at the end of the command. Queue the
+                    // view before the canvas takes its first step.
+                    cx.defer_in(window, move |s, w, cx| {
+                        if s.place == Place::Opening(id)
+                            && w.is_visible()
+                            && let Some((_, at)) = s.opening_page(w)
+                        {
+                            s.pages
+                                .borrow_mut()
+                                .open_early(&s.store.link, id, at, w, cx);
+                        }
+                    });
+                }
                 self.board.borrow_mut().open = None;
                 self.carry(id, cx);
                 self.canvas.update(cx, |c, cx| c.enter(canvas_id(id), cx));
+                self.leave_map(cx);
                 self.place = Place::Opening(id);
             }
         }
@@ -1062,10 +1137,21 @@ impl Shell {
     fn arrived(&mut self, entered: Option<CardId>, window: &mut Window, cx: &mut Context<Self>) {
         match entered {
             Some(id) => {
+                let opening = self.place == Place::Opening(id);
                 self.place = Place::Open(id);
                 self.board.borrow_mut().open = Some(id);
                 self.top.set(1., self.reduce());
-                self.pages.borrow_mut().focus(id, window, cx);
+                if self.open_page_id() == Some(id)
+                    && !self.field.open
+                    && !self.asking.iter().any(|a| a.card == id)
+                {
+                    let mut pages = self.pages.borrow_mut();
+                    if opening {
+                        pages.give_keyboard(Some(id), window, cx);
+                    } else {
+                        pages.focus(id, window, cx);
+                    }
+                }
                 self.submit(Intent::SetOpen(id, true), window, cx);
                 self.picture_soon(id, Duration::from_millis(1200), cx);
             }
@@ -1075,6 +1161,9 @@ impl Shell {
                     self.submit(Intent::SetOpen(id, false), window, cx);
                 }
                 self.place = Place::Canvas;
+                if left.is_some() {
+                    self.search.update(cx, |layer, cx| layer.revisit(cx));
+                }
                 self.board.borrow_mut().open = None;
                 if let Some(id) = self.remove_after.take() {
                     self.remove(vec![id], window, cx);
@@ -1082,7 +1171,9 @@ impl Shell {
                 // The view also moves by itself, and the map moves it to what
                 // its keys lead to: who has the keyboard then keeps it.
                 let held = if left.is_some() {
-                    self.search.read(cx).focus().is_focused(window)
+                    window.focused(cx).is_some()
+                        && !self.focus.is_focused(window)
+                        && !self.field.focused(window, cx)
                 } else {
                     window.focused(cx).is_some()
                 };
@@ -1201,6 +1292,17 @@ impl Shell {
             .borrow_mut()
             .prepare(&self.store.link, wanted, w, cx)
     }
+    pub(crate) fn give_keyboard(&self, w: &mut Window, cx: &mut gpui::App) {
+        let front = self.open_page_id().filter(|id| {
+            matches!(self.place, Place::Open(_))
+                && self.screen.card().is_none_or(|shown| shown == *id)
+                && !self.side.focus.is_focused(w)
+                && !self.page_state(*id).is_some_and(|p| p.gone || p.failed)
+                && !self.asking.iter().any(|a| a.card == *id)
+                && !self.field.open
+        });
+        self.pages.borrow_mut().give_keyboard(front, w, cx)
+    }
     pub(crate) fn ack_pages(
         &self,
         main: &mut crate::pages::MainThread,
@@ -1214,6 +1316,7 @@ impl Shell {
     /// Receives what pages report.
     pub fn page_event(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            PageEvent::Passwords { id } => self.choose_password(id, window, cx),
             PageEvent::Icon { id, icon, url } => {
                 if !self.pages.borrow().matches_icon(id, &url) {
                     return;
@@ -1379,9 +1482,17 @@ impl Shell {
         matches!(self.card(id)?.kind, CardKind::Page(_)).then_some(id)
     }
 
-    /// The card that fills the canvas, while nothing lies over it.
+    /// The card that fills the canvas, while nothing lies over it. One on its
+    /// way back is already left.
     fn shown_card(&self) -> Option<CardId> {
-        self.front_card().filter(|_| self.places.open.is_none())
+        let left = matches!(self.place, Place::Closing(_)) || self.places.open.is_some();
+        self.front_card().filter(|_| !left)
+    }
+
+    /// How much is still seen of what lies on the canvas beside its cards
+    /// while one of them opens over it.
+    fn beside_card(&self, cx: &Context<Self>) -> f32 {
+        (1. - self.canvas.read(cx).opening() / motion::beside_gone()).clamp(0., 1.)
     }
 
     /// How the page on a card stands, as the host says it.
@@ -1390,6 +1501,9 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave_screen(cx) {
+            return;
+        }
         if self.start_escape(window, cx) {
             return;
         }
@@ -1437,16 +1551,26 @@ impl Shell {
     }
 
     fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.place {
-            Place::Open(id) => {
-                let id = self.front_card().unwrap_or(id);
-                self.pages.borrow_mut().focus(id, window, cx)
-            }
-            _ => self.focus_canvas(window, cx),
+        if matches!(self.place, Place::Open(_))
+            && let Some(id) = self.open_page_id()
+        {
+            self.pages.borrow_mut().focus(id, window, cx)
+        } else {
+            self.focus_canvas(window, cx)
         }
     }
 
+    /// Opens the person's menu by key, with the sidebar it stands in.
+    pub(in crate::shell) fn ask_person(&mut self, cx: &mut Context<Self>) {
+        if self.side_aside || self.sidebar.target() < 0.5 {
+            self.toggle_sidebar(cx);
+        }
+        self.side.person_asked += 1;
+        cx.notify();
+    }
+
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.leave_screen(cx);
         if self.side_aside {
             self.side_aside = false;
             self.sidebar.set(1., self.reduce());

@@ -37,6 +37,31 @@ pub const FOLLOWED: f32 = 0.22;
 /// The height of a page nobody sees, as a share of its width.
 const NEEDED_HIGH: f32 = 0.7;
 
+/// Use the same pixel rounding and bar as the card on its last frame.
+pub(super) fn open_pane(at: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    Plan::at(at, 1., 1., 1. / window.scale_factor()).pane
+}
+
+/// Where a page lies that a run needs and nobody sees. It stays alive while a
+/// window shows a point of it, and this one is in the window's round corner,
+/// out of sight and reach.
+pub fn out_of_sight(doc_width: f32, window: &Window) -> Live {
+    let point = size(px(1.), px(1.)) / window.scale_factor();
+    let end = window.viewport_size();
+    let corner = gpui::point(end.width - point.width, end.height - point.height);
+    let wide = px(doc_width);
+    Live {
+        bounds: Bounds::new(corner, size(wide, wide * NEEDED_HIGH)),
+        clip: Bounds::new(corner, point),
+        radius: 0.,
+        foot: false,
+        scale: 1.,
+        laid: None,
+        order: 0,
+        under: None,
+    }
+}
+
 /// Paints the page that a run needs and no card shows.
 pub fn unseen(board: Rc<RefCell<Board>>) -> impl IntoElement {
     gpui::canvas(
@@ -51,18 +76,23 @@ pub fn unseen(board: Rc<RefCell<Board>>) -> impl IntoElement {
     .absolute()
 }
 
-/// Paints the second of two open pages, which no card shows either.
-pub fn second(board: Rc<RefCell<Board>>) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |_, (), window, cx| {
-            let layers = std::mem::take(&mut board.borrow_mut().second);
-            for mut layer in layers {
-                layer.paint(window, cx);
-            }
-        },
-    )
-    .absolute()
+/// The second of two open pages: where it lies in the window, and what of it
+/// is seen there.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Beside {
+    pub id: CardId,
+    pub at: Bounds<Pixels>,
+    pub seen: Bounds<Pixels>,
+}
+
+/// The first of two open pages while the second comes or goes over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FirstLaid {
+    pub wide: Pixels,
+    /// How wide it is seen, where the ground between the two begins.
+    pub seen: Pixels,
+    /// The second comes; it goes otherwise.
+    pub comes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +123,8 @@ pub struct Board {
     pub center: gpui::Point<Pixels>,
     /// The card filling the view, once it has arrived.
     pub open: Option<CardId>,
+    /// The destination of a page opening from the canvas, even before it enters the window.
+    pub opening: Option<(CardId, Bounds<Pixels>)>,
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
     pub loading: HashSet<CardId>,
@@ -109,9 +141,11 @@ pub struct Board {
     pub needed: Option<CardId>,
     /// That page while no card shows it, to be painted at the window's corner.
     pub unseen: Option<AnyElement>,
-    /// The second of two open pages, and where it lies in the window.
-    pub beside: Option<(CardId, Bounds<Pixels>)>,
-    second: Vec<AnyElement>,
+    pub beside: Option<Beside>,
+    /// How the first of them is laid out while they are on their way.
+    pub first_laid: Option<FirstLaid>,
+    /// Live pages that reach beyond the canvas, from back to front.
+    beyond: Vec<AnyElement>,
 }
 
 impl Board {
@@ -123,6 +157,7 @@ impl Board {
             doc_width: 1000.,
             center: point(px(600.), px(400.)),
             open: None,
+            opening: None,
             reveals: HashMap::new(),
             loading: HashSet::new(),
             crashed: HashSet::new(),
@@ -134,7 +169,8 @@ impl Board {
             needed: None,
             unseen: None,
             beside: None,
-            second: Vec::new(),
+            first_laid: None,
+            beyond: Vec::new(),
         }
     }
 
@@ -267,11 +303,16 @@ impl Cards for Painter {
         true
     }
 
+    fn beside(&self) -> Vec<AnyElement> {
+        std::mem::take(&mut self.board.borrow_mut().beyond)
+    }
+
     fn pages(&mut self, placements: &[PagePlacement], window: &mut Window, cx: &mut App) {
         let entered = self.entered.borrow_mut().take();
         let mut live = self.live.borrow_mut();
         live.clear();
         let mut board = self.board.borrow_mut();
+        board.beyond.clear();
         let mut pages = self.pages.borrow_mut();
 
         let center = board.center;
@@ -280,14 +321,15 @@ impl Cards for Painter {
             (c.x - f32::from(center.x)).hypot(c.y - f32::from(center.y))
         };
         let beside = board.beside.filter(|_| entered.is_some());
-        let beside = beside.map(|(id, at)| PagePlacement {
-            id: crate::shell::canvas_id(id),
-            bounds: rect(at),
-            clip: rect(at),
+        let beside = beside.map(|beside| PagePlacement {
+            id: crate::shell::canvas_id(beside.id),
+            bounds: rect(beside.at),
+            clip: rect(beside.seen),
             scale: 1.,
             display_scale: window.scale_factor(),
             order: placements.len(),
             moving: false,
+            destination: None,
         });
         let mut chosen: Vec<&PagePlacement> = placements
             .iter()
@@ -301,7 +343,7 @@ impl Cards for Painter {
             spare(a).cmp(&spare(b)).then(order)
         });
         // A page nobody sees takes one of the places.
-        let unseen = needed.filter(|_| placements.iter().all(spare));
+        let unseen = needed.filter(|_| placements.iter().chain(&beside).all(spare));
         // Two open pages cover all the others.
         chosen.truncate(match (beside.is_some(), unseen.is_some()) {
             (true, _) => 0,
@@ -314,29 +356,61 @@ impl Cards for Painter {
                 .iter()
                 .filter(|p| entered.is_some_and(|e| e.id == p.id.into())),
         );
-        // Making a page takes longer than a frame, so one that isn't there yet
-        // comes when the view rests.
-        chosen.retain(|p| !p.moving || pages.at_hand(p.id.into()));
-
-        let mut shown = HashSet::new();
-        let wanted = chosen.iter().map(|p| CardId::from(p.id)).chain(unseen);
-        pages.begin_place(wanted.collect(), window);
-        board.unseen = unseen.and_then(|id| {
-            // A page stays alive while a window shows a point of it. This one
-            // lies in the window's round corner, out of sight and reach.
-            let point = gpui::size(px(1.), px(1.)) / window.scale_factor();
-            let end = window.viewport_size();
-            let corner = gpui::point(end.width - point.width, end.height - point.height);
-            let wide = px(board.doc_width);
-            let place = Live {
-                bounds: Bounds::new(corner, gpui::size(wide, wide * NEEDED_HIGH)),
-                clip: Bounds::new(corner, point),
-                radius: 0.,
-                foot: false,
-                scale: 1.,
-                laid: None,
-                order: 0,
+        // A new page loads behind its picture. Only a page already at hand
+        // travels with its card, even after the hidden controller attaches.
+        let comes = board.first_laid.and(beside).map(|b| b.id);
+        let mut wanted = Vec::with_capacity(3);
+        let pixel = 1. / window.scale_factor();
+        if let Some((id, at)) = board.opening
+            && !pages.at_hand(id)
+            && (board.first_laid.is_some()
+                || !placements
+                    .iter()
+                    .any(|p| CardId::from(p.id) == id && !p.moving))
+            && pages.start(id, at, 1.)
+        {
+            wanted.push(id);
+        }
+        chosen.retain(|p| {
+            let id = CardId::from(p.id);
+            if wanted.contains(&id) {
+                return false;
+            }
+            let rests = !p.moving && comes != Some(p.id);
+            if rests || pages.at_hand(id) {
+                wanted.push(id);
+                return true;
+            }
+            if entered.is_some_and(|e| e.id == id) {
+                return false;
+            }
+            let second = comes == Some(p.id);
+            if second && board.first_laid.is_some_and(|first| !first.comes) {
+                return false;
+            }
+            let at = p.destination.map_or_else(
+                || bounds(p.bounds),
+                |(card, zoom)| Plan::at(bounds(card), zoom, 0., pixel).pane,
+            );
+            let scale = if second {
+                1.
+            } else {
+                (f32::from(at.size.width) / board.doc_width).clamp(0.05, 1.)
             };
+            if pages.start(id, at, scale) {
+                wanted.push(id);
+            }
+            false
+        });
+        if let Some(id) = unseen
+            && !wanted.contains(&id)
+        {
+            wanted.push(id);
+        }
+        let mut shown = HashSet::new();
+        pages.begin_place(wanted, window, cx);
+        board.unseen = unseen.and_then(|id| {
+            let place = out_of_sight(board.doc_width, window);
             let mut element = pages.place(id, place, window, cx)?;
             let space = window.viewport_size().into();
             element.prepaint_as_root(gpui::Point::default(), space, window, cx);
@@ -352,8 +426,9 @@ impl Cards for Painter {
             let entered = entered
                 .filter(|e| second || e.id == id)
                 .map(|e| Entered { id, ..e });
-            let slot = bounds(p.bounds);
-            let clip = bounds(p.clip);
+            let mut slot = bounds(p.bounds);
+            let mut clip = bounds(p.clip);
+            let mut under = None;
             let wide = match entered {
                 Some(_) => px(board.doc_width),
                 None => slot.size.width,
@@ -366,25 +441,53 @@ impl Cards for Painter {
                 Some((on, high)) if on == id && entered.is_some() => high,
                 _ => p.bounds.size.y / p.bounds.size.x,
             };
+            let mut laid = p.moving.then(|| size(wide, wide * high));
+            if let Some(first) = board.first_laid.filter(|_| entered.is_some() && !p.moving) {
+                // Neither is laid out anew on the way. The first gets its whole
+                // width back at once, for it is seen more and more.
+                if second {
+                    laid = Some(slot.size);
+                } else {
+                    slot.size.width = first.wide;
+                    laid = first.comes.then_some(slot.size);
+                    if cfg!(target_os = "macos") {
+                        // Pages reach the screen a frame before what is drawn
+                        // around them. So this one lies there whole, and the
+                        // other and the ground between them move over it.
+                        clip.size.width = first.wide;
+                        under = Some(zephium_page_surface::Under {
+                            from: f64::from(first.seen),
+                            ground: cx.look().tone.well.into(),
+                        });
+                    }
+                }
+            }
             let place = Live {
                 bounds: slot,
                 clip,
                 radius: entered.map_or(0., |e| e.corner),
                 foot: entered.is_some(),
                 scale,
-                laid: p.moving.then(|| size(wide, wide * high)),
+                laid,
                 order: p.order as i32,
+                under,
             };
             let Some(mut element) = pages.place(id, place, window, cx) else {
                 continue;
             };
+            let defer = second || under.is_some();
             let origin = point(px(0.), px(0.));
             let space = window.viewport_size().into();
-            element.prepaint_as_root(origin, space, window, cx);
+            if !defer {
+                element.prepaint_as_root(origin, space, window, cx);
+            }
             let mut layers = vec![element];
             shown.insert(id);
             let presented = pages.presented(id);
-            let duration = if board.reduce_motion {
+            // A page that comes beside another moves by itself, and a picture
+            // fading over it would not keep up.
+            let comes = second && board.first_laid.is_some();
+            let duration = if board.reduce_motion || comes {
                 Duration::ZERO
             } else {
                 zephium_ui::motion::REVEAL
@@ -445,11 +548,15 @@ impl Cards for Painter {
                             }),
                     )
                     .into_any_element();
-                cover.prepaint_as_root(origin, space, window, cx);
+                if !defer {
+                    cover.prepaint_as_root(origin, space, window, cx);
+                }
                 layers.push(cover);
             }
             if second {
-                board.second = layers;
+                board.beyond.extend(layers);
+            } else if under.is_some() {
+                board.beyond.splice(..0, layers);
             } else {
                 live.insert(id, layers);
             }

@@ -1,27 +1,11 @@
 use super::*;
+use zephium_core::ports::engine::FullscreenPresentation;
 impl MainThread {
     /// Translates one engine event into what the shell understands.
     pub fn event(&mut self, event: EngineEvent) -> Vec<PageEvent> {
         use EngineEvent::*;
         let mut out = Vec::new();
-        let item = match &event {
-            UrlChanged { id, .. }
-            | TitleChanged { id, .. }
-            | PresentationPending { id, .. }
-            | PresentationReady { id, .. }
-            | NavState { id, .. }
-            | LoadingChanged { id, .. }
-            | PermissionRequested { id, .. }
-            | HttpAuthRequested { id, .. }
-            | HttpAuthEnded { id, .. }
-            | DownloadPermissionEnded { id, .. }
-            | DownloadPermissionRequested { id, .. }
-            | NativeTabCloseRequested { id }
-            | NavigationFailureReported { id, .. }
-            | Crashed { id }
-            | ViewCreationFailed { id } => Some(*id),
-            _ => None,
-        };
+        let item = Self::event_item(&event);
         if let Some(item) = item
             && let Some(child) = self.children.values_mut().find(|c| c.item == item)
         {
@@ -59,6 +43,9 @@ impl MainThread {
                         state.failed = false;
                         state.failure = None;
                         state.refused = None;
+                        if std::mem::take(&mut state.fills_screen) {
+                            let _ = self.engine.exit_fullscreen(id);
+                        }
                         state.navigation = None;
                         self.save(page);
                     }
@@ -98,7 +85,11 @@ impl MainThread {
                 {
                     self.refresh = true;
                     p.pending = Some(navigation);
-                    Arc::make_mut(&mut p.state).navigation = Some(navigation);
+                    let state = Arc::make_mut(&mut p.state);
+                    if state.navigation.is_some_and(|was| was != navigation) {
+                        state.fills_screen = false;
+                    }
+                    state.navigation = Some(navigation);
                 }
             }
             LoadingChanged { id, loading } => {
@@ -131,9 +122,30 @@ impl MainThread {
                     state.forward = can_go_forward;
                 }
             }
+            PasswordsRequested { id } => {
+                if let Some(id) = self.page_of(id) {
+                    out.push(PageEvent::Passwords { id });
+                }
+            }
             AudioChanged { id, audible, .. } => {
                 if let Some(p) = self.page_of(id).and_then(|id| self.pages.get_mut(&id)) {
                     Arc::make_mut(&mut p.state).audible = audible;
+                }
+            }
+            FullscreenChanged { id, active } => {
+                if self.engine.fullscreen_presentation() == FullscreenPresentation::FillHostWindow
+                    && let Some(p) = self.page_of(id).and_then(|id| self.pages.get_mut(&id))
+                {
+                    if active && (self.covered || !p.shown || p.scope != self.canvas.scope) {
+                        let _ = self.engine.exit_fullscreen(id);
+                    } else {
+                        let state = Arc::make_mut(&mut p.state);
+                        if active {
+                            self.next += 1;
+                            state.screen_request = self.next;
+                        }
+                        state.fills_screen = active;
+                    }
                 }
             }
             FaviconCandidates {
@@ -252,27 +264,20 @@ impl MainThread {
                 {
                     let state = Arc::make_mut(&mut p.state);
                     state.failed = true;
+                    if std::mem::take(&mut state.fills_screen) {
+                        let _ = self.engine.exit_fullscreen(id);
+                    }
                     state.failure = why.or(state.failure);
                     state.refused = at.or(state.refused.take());
                     state.loading = false;
                 }
             }
             ViewCreationFailed { id } | Crashed { id } => {
-                if let Some(page) = self.page_of(id) {
-                    self.forget(page);
-                    self.crashed.insert(page);
-                    self.core.stopped(page);
-                    self.refresh = true;
-                }
+                self.stopped_page(id, matches!(event, ViewCreationFailed { .. }));
             }
             ProfileProcessExited { ids, .. } => {
                 for id in ids {
-                    if let Some(page) = self.page_of(id) {
-                        self.forget(page);
-                        self.crashed.insert(page);
-                        self.core.stopped(page);
-                        self.refresh = true;
-                    }
+                    self.stopped_page(id, false);
                 }
             }
             _ => {}
@@ -280,6 +285,18 @@ impl MainThread {
         self.publish();
         out
     }
+    fn stopped_page(&mut self, item: ItemId, creation_failed: bool) {
+        let Some(id) = self.page_of(item) else { return };
+        let Some(page) = self.pages.get(&id) else {
+            return;
+        };
+        let state = page.state.stopped(creation_failed);
+        self.forget(id);
+        self.stopped.insert(id, Arc::new(state));
+        self.core.stopped(id);
+        self.refresh = true;
+    }
+
     pub(super) fn title(&mut self, id: CardId, title: String) {
         let title: String = title
             .chars()
@@ -302,4 +319,82 @@ impl MainThread {
             .and_then(|card| self.pages.get(&card))
             .is_some_and(|p| p.url == url)
     }
+}
+
+impl MainThread {
+    pub fn event_item(event: &EngineEvent) -> Option<ItemId> {
+        use EngineEvent::*;
+        match event {
+            UrlChanged { id, .. }
+            | TitleChanged { id, .. }
+            | PresentationPending { id, .. }
+            | PresentationReady { id, .. }
+            | NavState { id, .. }
+            | LoadingChanged { id, .. }
+            | PermissionRequested { id, .. }
+            | SignInSent { id, .. }
+            | SignInGone { id }
+            | PasswordsRequested { id }
+            | HttpAuthRequested { id, .. }
+            | HttpAuthEnded { id, .. }
+            | DownloadPermissionEnded { id, .. }
+            | DownloadPermissionRequested { id, .. }
+            | NativeTabCloseRequested { id }
+            | NavigationFailureReported { id, .. }
+            | Crashed { id }
+            | ViewCreationFailed { id }
+            | NativeTabOpened { id, .. }
+            | NewWindowRequested { id, .. }
+            | NavigationBlocked { id, .. }
+            | NativeNavigationRefused { id, .. }
+            | NavigationFailed { id, .. }
+            | FindResult { id, .. }
+            | ZoomSettled { id, .. }
+            | ZoomGesture { id, .. }
+            | MediaChanged { id, .. }
+            | DocumentRead { id, .. }
+            | MediaCaptureChanged { id, .. }
+            | AudioChanged { id, .. }
+            | DiscardSafety { id, .. }
+            | ViewDiscarded { id, .. }
+            | ViewDiscardRefused { id, .. }
+            | PageResponsiveness { id, .. }
+            | FaviconCandidates { id, .. }
+            | FaviconImage { id, .. }
+            | FaviconPixels { id, .. } => Some(*id),
+            ShortcutPressed { item, .. } => Some(*item),
+            _ => None,
+        }
+    }
+}
+
+impl PageState {
+    fn stopped(&self, creation_failed: bool) -> Self {
+        // The engine retires a view whose first navigation failed before
+        // commit. Keep the reported cause, but never mask a renderer exit.
+        let failed = creation_failed && self.navigation.is_none() && self.failed;
+        Self {
+            url: self.url.clone(),
+            gone: true,
+            failed,
+            failure: if failed { self.failure } else { None },
+            refused: if failed { self.refused.clone() } else { None },
+            ..Self::default()
+        }
+    }
+}
+
+#[test]
+fn retiring_an_uncommitted_view_preserves_the_load_error_only_for_creation_failure() {
+    let mut page = PageState {
+        failed: true,
+        failure: Some(NavigationFailureReason::Unreachable),
+        ..Default::default()
+    };
+    let stopped = page.stopped(true);
+    assert!(stopped.gone && stopped.failed && !stopped.loading);
+    assert_eq!(stopped.failure, Some(NavigationFailureReason::Unreachable));
+    assert!(!page.stopped(false).failed);
+    page.navigation = Some(NavigationPresentationId::from_raw(1));
+    assert!(!page.stopped(true).failed);
 }

@@ -58,6 +58,8 @@ pub(in crate::shell) struct Everyday {
     icons: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Taken off the list, and forgotten once it can't be taken back.
     pub(super) cleared: Vec<SharedString>,
+    pub(super) people: super::people::State,
+    pub(super) passwords: super::passwords::State,
 }
 
 /// What a place with a list is made of.
@@ -90,9 +92,18 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let old = self.everyday.view.replace(view.clone());
+        let title = self.window_title();
+        if self.titled != title {
+            window.set_window_title(&title);
+            self.titled = title;
+        }
         let same = |f: fn(&Frame) -> *const ()| old.as_ref().is_some_and(|o| f(o) == f(view));
         if !same(|v| std::sync::Arc::as_ptr(&v.settings).cast()) {
-            self.settings_changed(cx);
+            // Another window in front may belong to another profile.
+            let here = window.window_handle();
+            if cx.active_window().is_none_or(|front| front == here) {
+                self.settings_changed(cx);
+            }
             cx.notify();
         }
         if !same(|v| std::sync::Arc::as_ptr(&v.history).cast()) {
@@ -108,6 +119,9 @@ impl Shell {
             || !same(|v| std::sync::Arc::as_ptr(&v.updates).cast())
         {
             cx.notify();
+        }
+        if !same(|v| std::sync::Arc::as_ptr(&v.profiles).cast()) {
+            self.people_changed(cx);
         }
         if old.is_none() {
             self.recall();
@@ -187,8 +201,14 @@ impl Shell {
         day.sole = None;
         day.editing = None;
         day.sure = false;
+        day.people.leave();
+        day.passwords.leave();
         day.settings.turn();
         self.unsay(cx);
+        // It keeps nothing, and its settings are its owner's.
+        if self.store.link.private {
+            return;
+        }
         if panel == Some(Panel::Settings) {
             self.read_settings(cx);
         }
@@ -213,7 +233,10 @@ impl Shell {
             self.focus_place(window, cx);
             return true;
         }
-        if std::mem::take(&mut self.everyday.sure) || self.everyday.editing.take().is_some() {
+        if self.everyday.people.leave()
+            || std::mem::take(&mut self.everyday.sure)
+            || self.everyday.editing.take().is_some()
+        {
             self.focus_place(window, cx);
             return true;
         }
@@ -462,7 +485,7 @@ impl Shell {
     }
 
     /// The whole room of a place, holding the keyboard.
-    pub(super) fn place_frame(
+    pub(in crate::shell) fn place_frame(
         &mut self,
         id: &'static str,
         cx: &mut Context<Self>,

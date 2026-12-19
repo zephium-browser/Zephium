@@ -897,14 +897,22 @@ impl PlatformWindow for WindowsWindow {
                 this.show_initially();
 
                 unsafe {
-                    // If the window is minimized, restore it.
                     if IsIconic(hwnd).as_bool() {
-                        ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
                     }
 
-                    // Windows may deny activation. A launcher forwarding an open
-                    // request can grant permission with AllowSetForegroundWindow.
-                    let _ = SetForegroundWindow(hwnd);
+                    // An in-app switch belongs to this input queue. A launch
+                    // from outside it still needs Windows' foreground grant.
+                    let active = GetActiveWindow();
+                    if !active.is_invalid() && active == GetForegroundWindow() {
+                        let _ = SetActiveWindow(hwnd);
+                    } else {
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                    // Restore keyboard focus only if no child owns it.
+                    if GetForegroundWindow() == hwnd && GetFocus().is_invalid() {
+                        let _ = SetFocus(Some(hwnd));
+                    }
                 }
             })
             .detach();
@@ -949,6 +957,13 @@ impl PlatformWindow for WindowsWindow {
 
     fn is_subpixel_rendering_supported(&self) -> bool {
         true
+    }
+
+    fn get_title(&self) -> String {
+        // Read the native caption, including changes made outside GPUI.
+        let mut title = [0; 1024];
+        let count = unsafe { GetWindowTextW(self.inner.hwnd, &mut title) };
+        String::from_utf16_lossy(&title[..count as usize])
     }
 
     fn set_title(&mut self, title: &str) {

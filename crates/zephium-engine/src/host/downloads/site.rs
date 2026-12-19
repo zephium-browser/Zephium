@@ -92,11 +92,20 @@ impl Downloads {
             return SiteAdmission::Open;
         };
         let site = ask.site.clone().unwrap_or_else(|| fallback.clone());
-        let remembered = self
-            .sites
-            .borrow()
-            .get(&profile)
-            .and_then(|sites| sites.get(&site).copied());
+        let remembered = {
+            let sites = self.sites.borrow();
+            if let Some(owner) = crate::network::owner(profile) {
+                // Refusals travel with network policy. Permission never does.
+                let Some(rules) = sites.get(&owner) else {
+                    return SiteAdmission::Refuse;
+                };
+                rules.get(&site).copied().filter(|allowed| !allowed)
+            } else {
+                sites
+                    .get(&profile)
+                    .and_then(|rules| rules.get(&site).copied())
+            }
+        };
         let burst = {
             let mut recent = self.recent_sites.borrow_mut();
             let now = Instant::now();

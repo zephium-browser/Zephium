@@ -136,9 +136,39 @@ pub struct Runs {
     search: Search,
     store: Arc<SqliteStore>,
 }
+pub(super) fn asks_deeper(question: &str) -> bool {
+    let words = question.trim_start().to_ascii_lowercase();
+    let words = words
+        .strip_prefix("can you ")
+        .or_else(|| words.strip_prefix("could you "))
+        .unwrap_or(&words);
+    let words = words.strip_prefix("please ").unwrap_or(words);
+    words.strip_prefix("look deeper").is_some_and(|rest| {
+        rest.is_empty()
+            || rest.starts_with([':', ','])
+            || [" into ", " at ", " for ", " on "]
+                .iter()
+                .any(|prefix| rest.starts_with(prefix))
+    })
+}
+
+pub(super) fn agent_search(
+    query: String,
+    deeper: &std::sync::atomic::AtomicBool,
+) -> zephium_search::Request {
+    use zephium_search::{Depth, Kind, Mode, Request};
+    let mut request = Request::new(query, Mode::Everything);
+    request.parts = vec![Kind::Web];
+    if deeper.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        request.depth = Depth::Deeper;
+    }
+    request
+}
+
 struct Host {
     runs: Runs,
     offers: Mutex<Vec<browser::Offer>>,
+    deeper: std::sync::atomic::AtomicBool,
     readers: Mutex<HashMap<CardId, zephium_search::ResultReader>>,
     selected: HashMap<CardId, Page>,
     events: mpsc::Sender<Update>,
@@ -221,14 +251,16 @@ impl Runs {
         &self,
         events: mpsc::Sender<Update>,
         selected: HashMap<CardId, Page>,
+        deeper: bool,
     ) -> w::RunService<Host> {
         self.product.runs(Arc::new(Host {
             runs: self.clone(),
             events,
             selected,
             offers: Mutex::default(),
+            deeper: deeper.into(),
             readers: Mutex::default(),
-            web: pages::Web::default(),
+            web: pages::Web::by(self.search.routes.clone()),
         }))
     }
     async fn start_request(
@@ -295,13 +327,13 @@ impl Runs {
     }
     pub async fn document(&self, card: CardId) -> Result<Document> {
         self.current()?;
-        self.service(mpsc::channel(1).0, HashMap::new())
+        self.service(mpsc::channel(1).0, HashMap::new(), false)
             .document(self.scope, card)
             .await
     }
     pub async fn progress(&self, key: Key) -> Result<(Vec<String>, Vec<Activity>)> {
         self.check(key)?;
-        self.service(mpsc::channel(1).0, HashMap::new())
+        self.service(mpsc::channel(1).0, HashMap::new(), false)
             .progress(key)
             .await
     }
@@ -313,7 +345,7 @@ impl Runs {
     }
     pub async fn history(&self, key: Key) -> Result<Vec<Activity>> {
         self.check(key)?;
-        self.service(mpsc::channel(1).0, HashMap::new())
+        self.service(mpsc::channel(1).0, HashMap::new(), false)
             .history(key)
             .await
     }
@@ -327,7 +359,7 @@ impl Runs {
         if !task.state.closed() {
             return Err(Error::Stale);
         }
-        self.service(mpsc::channel(1).0, HashMap::new())
+        self.service(mpsc::channel(1).0, HashMap::new(), false)
             .resume(key)
             .await?
             .adjust(id, value)
@@ -342,7 +374,7 @@ impl Runs {
         if task.state != p::TaskState::Done {
             return Err(Error::Stale);
         }
-        self.service(mpsc::channel(1).0, HashMap::new())
+        self.service(mpsc::channel(1).0, HashMap::new(), false)
             .resume(key)
             .await?
             .rewrite()
@@ -360,7 +392,10 @@ impl Runs {
             .clone()
             .try_reserve_owned()
             .map_err(|_| Error::Capacity)?;
-        let service = self.service(tx.clone(), selected);
+        // Only the person's starting question can authorize one deeper search.
+        let deeper =
+            input.as_ref().is_ok_and(|(r, _)| asks_deeper(&r.words)) && self.search.offers_deeper();
+        let service = self.service(tx.clone(), selected, deeper);
         // Reserve a worker before creating durable state. The capacity
         // refusal must never strand a running task without its session.
         let (start, ready) = oneshot::channel();

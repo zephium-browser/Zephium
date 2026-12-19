@@ -171,6 +171,14 @@ impl Shell {
             });
         }
         for asking in &self.asking {
+            // An offer, or what the person is choosing from just now, is no
+            // reason to come back to a page.
+            if matches!(
+                asking.question,
+                Question::Keep { .. } | Question::SignIn { .. }
+            ) {
+                continue;
+            }
             let (sign, tone, asks, means) = ask::words(asking);
             let mut answers = Vec::new();
             if !matches!(asking.question, Question::Certificate { .. }) {

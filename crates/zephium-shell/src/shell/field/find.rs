@@ -24,7 +24,11 @@ impl Shell {
     /// themselves, then what is found of the person's own.
     pub(super) fn offer(&mut self, words: &str, here: bool) -> Vec<Row> {
         let mut found = self.find(words, here);
-        let go = zephium_core::navigation::classify(words).map(|url| {
+        let target = match self.pages.borrow().search() {
+            Some(source) => source.field_target(words),
+            None => zephium_core::navigation::classify(words),
+        };
+        let go = target.map(|url| {
             let url = url.to_string();
             if zephium_core::navigation::is_query(words) {
                 Row {
@@ -68,7 +72,7 @@ impl Shell {
         let begins = begins.map(|at| found.remove(at).row);
         let go = whole.map(|m| m.row).or(go);
         let mut rows: Vec<Row> = begins.into_iter().collect();
-        if here {
+        if here && !self.store.link.private {
             let ask = Row {
                 pick: Pick::Agent(words.to_owned()),
                 lead: Lead::Sign(Sign::Agent),
@@ -108,6 +112,78 @@ impl Shell {
             });
         }
         rows
+    }
+
+    // Only edits can leave the field. Restoring a draft, focusing it and
+    // refreshing local matches must never submit the words again.
+    pub(super) fn suggest_web(&mut self, window: &gpui::Window, cx: &mut gpui::Context<Self>) {
+        use zephium_core::{preferences::Preference, search::remote_query_allowed};
+        self.field.suggestions = None;
+        let settings = &self.store.state.settings;
+        let words = self.field.text(cx);
+        if self.store.link.private
+            || !settings.value.enabled(Preference::Suggestions)
+            || !window.is_window_active()
+            || !self.field.focused(window, cx)
+            || !matches!(
+                self.field.rows.first().map(|r| &r.pick),
+                Some(Pick::Search { .. })
+            )
+            || !remote_query_allowed(&words)
+        {
+            return;
+        }
+        let Some(source) = self.search_source() else {
+            return;
+        };
+        let engine = settings.value.search_engine();
+        let revision = settings.revision;
+        let scope = self.store.scope().0;
+        self.field.suggestions = Some(cx.spawn(async move |this, cx| {
+            let mut work = tokio::task::JoinSet::new();
+            let input = words.clone();
+            work.spawn(async move {
+                let mut results = Vec::new();
+                source.suggest(input, |rows| results = rows).await.ok()?;
+                Some(results)
+            });
+            let Some(Ok(Some(rows))) = work.join_next().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if !this.field.open
+                    || this.field.folded
+                    || this.field.text(cx) != words
+                    || this.store.scope().0 != scope
+                    || this.store.state.settings.revision != revision
+                    || this.agent_first()
+                {
+                    return;
+                }
+                // Append only. Late web text never changes Return or becomes an address.
+                let before = this.field.rows.len();
+                for row in rows {
+                    if let zephium_search::Action::Search(phrase, _) = row.action
+                        && !phrase.eq_ignore_ascii_case(words.trim())
+                        && let Some(url) = engine.search(&phrase)
+                    {
+                        this.field.rows.push(Row {
+                            pick: Pick::Search {
+                                url: url.into(),
+                                words: phrase.clone(),
+                            },
+                            lead: Lead::Sign(Sign::Search),
+                            name: phrase.into(),
+                            detail: "Search the web".into(),
+                            tag: None,
+                        });
+                    }
+                }
+                if this.field.rows.len() != before {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn is_question(&self, words: &str) -> bool {

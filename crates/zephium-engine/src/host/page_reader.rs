@@ -332,6 +332,10 @@ impl EngineHost {
         if committed.presentation_id().into_raw() != epoch {
             return Err(PageReadFailure::PageChanged);
         }
+        // A password was filled in here.
+        if view.navigation.shareable() != Some(committed) {
+            return Err(PageReadFailure::PageChanged);
+        }
         if !admits(&url) {
             return Err(PageReadFailure::Unavailable);
         }

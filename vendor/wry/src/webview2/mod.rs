@@ -1864,24 +1864,30 @@ impl InnerWebView {
     // prompt.
     let clipboard = attributes.clipboard;
     let permission_handler = attributes.permission_handler.take();
+    let geolocation = pl_attrs.geolocation_handler;
     let saves_decisions = pl_attrs.permission_decisions_saved;
     unsafe {
       webview.add_PermissionRequested(
         &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
           let Some(args) = args else { return Ok(()) };
-          args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
-          // A persisted decision would outlive this broker's policy and
-          // suppress later requests, so nothing set here is saved; only the
-          // person's own answer to the native prompt may be, below.
-          let args3 = args
-            .cast::<ICoreWebView2PermissionRequestedEventArgs3>()
-            .ok();
-          if let Some(args3) = &args3 {
-            let _ = args3.SetSavesInProfile(false);
-          }
-
           let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-          args.PermissionKind(&mut kind)?;
+          let known = args.PermissionKind(&mut kind).is_ok();
+          let args3 = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>().ok();
+          let scoped = args3.as_ref().is_some_and(|a| a.SetSavesInProfile(false).is_ok());
+          // A deferred request must have a single owner. In particular, do
+          // not publish the synchronous broker's default denial first.
+          if known && kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+            if let Some(handler) = &geolocation {
+              if !scoped || handler(args.clone()).is_err() {
+                args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+              }
+              return Ok(());
+            }
+          }
+          args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+          if !known {
+            return Ok(());
+          }
 
           let permission_kind = match kind {
             COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => PermissionKind::Microphone,

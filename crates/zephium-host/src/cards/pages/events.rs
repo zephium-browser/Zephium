@@ -50,10 +50,21 @@ impl CardPages {
                 }
                 return None;
             }
+            SignInSent { id, sign_in } => {
+                self.sign_in_sent(*id, sign_in.clone());
+                return None;
+            }
+            SignInGone { id } => {
+                self.sign_in_worked(*id, false);
+                return None;
+            }
+            LoadingChanged { id, loading } => {
+                self.sign_in_lands(*id, Some(!loading));
+                *id
+            }
             UrlChanged { id, .. }
             | PresentationPending { id, .. }
             | PresentationReady { id, .. }
-            | LoadingChanged { id, .. }
             | TitleChanged { id, .. }
             | MediaCaptureChanged { id, .. }
             | AudioChanged { id, .. }
@@ -122,7 +133,13 @@ impl CardPages {
             {
                 return None;
             }
-            let scope = self.visible.history_scope(card)?;
+            let scope = if self.active {
+                self.visible.history_scope(card)?
+            } else {
+                self.binding.scope.filter(|_| {
+                    self.binding.pages.contains(&card) && !self.binding.anonymous.contains(&card)
+                })?
+            };
             self.history
                 .upgrade()?
                 .record(scope, card, url.to_owned())
@@ -237,11 +254,17 @@ impl CardPages {
                     && self.active
                     && p.visible
                     && Some(*navigation) == p.document
-                    && origin.as_ref() == Some(&request.origin)
-                    && !request.blocked_by_system;
+                    && origin.as_ref() == Some(&request.origin);
                 let mut granted = 0;
                 let catalog = self.permissions.borrow_and_update();
                 let mut denied = !valid || catalog.is_none();
+                #[cfg(debug_assertions)]
+                if denied {
+                    // Which condition, never the site.
+                    println!("SEEN permission turned down active={} visible={} document={} origin={} system={} catalog={}",
+                        self.active, p.visible, Some(*navigation) == p.document,
+                        origin.as_ref() == Some(&request.origin), request.blocked_by_system, catalog.is_some());
+                }
                 for grant in catalog
                     .iter()
                     .flat_map(|catalog| catalog.grants())
@@ -249,11 +272,13 @@ impl CardPages {
                 {
                     if grant.decision == RememberedPagePermission::Deny {
                         denied = true
-                    } else {
+                    } else if !self.private {
                         granted += 1
                     }
                 }
-                if denied || granted == request.kind.len() {
+                // Even a remembered grant cannot override the system. Show
+                // why the page cannot get a position, with dismissal only.
+                if denied || (!request.blocked_by_system && granted == request.kind.len()) {
                     let answer = if denied {
                         PagePermissionRequestSettlement::Deny
                     } else {
@@ -304,11 +329,24 @@ impl CardPages {
         };
         p.panel.take();
         let old = p.prompt.take();
+        // A site often takes a few steps after signing in. The offer stays on
+        // through them, for as long as it is the same site.
+        if q.is_none() && sign_in::still_offers(&old, &p.url) {
+            p.prompt = old;
+            return None;
+        }
+        if matches!(old, Some((_, _, Question::KeepPassword { .. }))) {
+            p.sign_in = None;
+        }
         if let Some(q) = q {
             self.serial += 1;
             p.prompt = Some((Ticket(self.serial), Instant::now(), q));
         }
-        if old.is_some() || p.prompt.is_some() {
+        let changed = old.is_some() || p.prompt.is_some();
+        if matches!(event, PresentationPending { .. } | PresentationReady { .. }) {
+            self.sign_in_lands(id, None);
+        }
+        if changed {
             self.publish_prompts();
         }
         if let Some((_, _, old)) = old {

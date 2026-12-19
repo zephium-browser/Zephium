@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::slip::Place;
-use super::{held, Handler, Held, Lead, Pointer, RunState, Touch, Typed, Warm};
+use super::{held, Handler, Held, Lead, Name, Pointer, RunState, Touch, Typed, Warm};
 use crate::material::focus_ring;
 use crate::movement::{arrival, Opening};
 use crate::sign::{Glyph, Sign};
@@ -144,7 +144,7 @@ impl TabRow {
     fn words(editor: Option<AnyElement>, name: SharedString, look: &Look) -> Div {
         let words = div().flex_1().min_w_0();
         match editor {
-            None => words.one_line().child(name),
+            None => words.child(Name::new(name)),
             Some(editor) => words
                 .flex()
                 .items_center()
@@ -472,8 +472,7 @@ impl RenderOnce for ListRow {
                         div()
                             .min_w_0()
                             .max_w(gpui::relative(0.7))
-                            .one_line()
-                            .child(self.name),
+                            .child(Name::new(self.name)),
                     )
                     .when_some(self.detail, |el, detail| {
                         el.child(

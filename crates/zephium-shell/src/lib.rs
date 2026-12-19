@@ -21,5 +21,11 @@ pub use shell::{
     SearchAsked, Shell,
 };
 
-/// Opens a window of its own that forgets everything when it closes.
-pub const PRIVATE: &str = "--private";
+/// Leave the current window update before asking the desktop to drain all
+/// windows. Windows must keep dispatching native messages during that work.
+pub fn request_quit(cx: &mut gpui::App) {
+    #[cfg(windows)]
+    cx.defer(|cx| cx.dispatch_action(&actions::Quit));
+    #[cfg(not(windows))]
+    cx.quit();
+}

@@ -36,6 +36,14 @@ impl Details {
     }
 }
 
+pub(crate) fn shop_price(item: &crate::Item) -> Option<Money> {
+    let said = item
+        .text
+        .as_deref()
+        .filter(|_| sort::is_shop(&item.url) || goods::sells(&item.url))?;
+    Some(goods::amount(said, &item.url)?.2)
+}
+
 /// One direction to look in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Topic {
@@ -133,6 +141,7 @@ pub struct About {
     pub source: Option<String>,
     pub icon: Option<Url>,
     pub text: Option<String>,
+    pub end: Option<String>,
     pub pictures: Vec<Picture>,
     pub facts: Vec<(String, String)>,
     pub parts: Vec<Part>,
@@ -193,15 +202,44 @@ pub struct Story {
 
 /// The most pages read for one search.
 pub const MAX_READS: usize = 12;
+const ENGINE_READS: usize = 5;
 /// Prices stand on the pages, so more of them are worth reading.
 const SHOP_READS: usize = 18;
 
 impl Story {
     pub fn new(subject: &Subject, details: &Details) -> Self {
-        let mut sorted = sort::Sorted::new(subject, details);
-        let about = about::about(&mut sorted);
+        Self::with_pending(subject, details, std::iter::empty())
+    }
+
+    /// The two extra tabs share the first page's budget for reading links.
+    pub fn with_pending<'a>(
+        subject: &Subject,
+        details: &'a Details,
+        pending: impl Iterator<Item = &'a Url>,
+    ) -> Self {
+        // Decide what stands where from results alone, including when
+        // reopening a map with cached details.
+        let empty = Details::default();
+        let engine = subject.engine().is_some();
+        let mut sorted = sort::Sorted::new(subject, if engine { &empty } else { details });
+        let mut about = about::about(&mut sorted);
         let mut branches = sorted.branches(&about);
-        let wants = sorted.wants(&about, &branches);
+        let mut wants = sorted.wants(&about, &branches);
+        if engine {
+            let used: HashSet<_> = details.0.keys().chain(pending).collect();
+            let mut left = ENGINE_READS.saturating_sub(used.len());
+            wants.retain(|url| {
+                if used.contains(url) {
+                    return true;
+                }
+                if left == 0 {
+                    return false;
+                }
+                left -= 1;
+                true
+            });
+            about.waiting = about.url.as_ref().is_some_and(|u| wants.contains(u));
+        }
         // Nobody waits for a page that will not be read.
         for entry in branches.iter_mut().flat_map(|b| &mut b.entries) {
             entry.waiting &= entry.url.as_ref().is_some_and(|u| wants.contains(u));
@@ -215,7 +253,73 @@ impl Story {
             taken: sorted.taken,
         };
         story.choose();
+        if engine {
+            for (url, detail) in &details.0 {
+                story.fill_page(url, detail.as_ref());
+            }
+        }
         story
+    }
+
+    /// A delayed read can fill a row, never move it or add another.
+    pub fn fill_page(&mut self, url: &Url, detail: Option<&Detail>) {
+        if !self.wants.contains(url) {
+            return;
+        }
+        let about = &mut self.about;
+        if about.url.as_ref() == Some(url) {
+            about.waiting = false;
+            if let Some(d) = detail {
+                if d.site.is_some() {
+                    about.source = words::source(url, d.site.as_deref());
+                }
+                if let Some(icon) = &d.icon {
+                    about.icon = Some(icon.clone());
+                }
+                if let Some(picture) = &d.picture {
+                    about.pictures.retain(|p| p.url != picture.url);
+                    about.pictures.insert(0, picture.clone());
+                }
+                let price = d.price.as_ref().map(price);
+                let rating = d.rating.map(|(n, _)| format!("{}.{} of 5", n / 10, n % 10));
+                let date = d.published.as_deref().and_then(words::when);
+                let facts = [price, rating, date]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>();
+                if !facts.is_empty() {
+                    about.end = Some(facts.join(" · "));
+                }
+            }
+        }
+        for (topic, entry) in self
+            .branches
+            .iter_mut()
+            .filter(|b| b.topic != Topic::Pictures)
+            .flat_map(|b| b.entries.iter_mut().map(|e| (b.topic, e)))
+            .filter(|(_, e)| e.url.as_ref() == Some(url))
+        {
+            entry.waiting = false;
+            if let Some(d) = detail {
+                // A video host's own name must not replace the channel.
+                if d.site.is_some() && (topic != Topic::Videos || entry.source.is_none()) {
+                    entry.source = words::source(url, d.site.as_deref());
+                }
+                if let Some(icon) = &d.icon {
+                    entry.icon = Some(icon.clone());
+                }
+                entry.pictures.extend(d.picture.clone());
+                entry.price = d.price.clone().or(entry.price.take());
+                entry.stock = d.in_stock.or(entry.stock);
+                entry.rating = d.rating.or(entry.rating);
+                entry.seconds = d.seconds.or(entry.seconds);
+                entry.when = d
+                    .published
+                    .as_deref()
+                    .and_then(words::when)
+                    .or(entry.when.take());
+            }
+        }
     }
 
     /// What is for sale and what differs among it.

@@ -53,8 +53,10 @@ mod location;
 mod native;
 mod navigation;
 pub(crate) mod page_save;
+pub(crate) mod person;
 pub mod private_api;
 pub(crate) mod proxy;
+pub(crate) mod sign_in;
 pub(crate) use apps::{external_app_name, open_external_app};
 mod paint;
 pub(crate) use paint::{PageSnapshot, PaintCover};
@@ -411,6 +413,7 @@ pub(crate) fn new_ephemeral_data_store() -> Result<WebsiteDataStore, &'static st
 /// Wry installs per-view scripts, delegates and scheme handlers into them.
 pub(crate) fn new_configuration_with_data_store(
     store: &WebsiteDataStore,
+    profile: Option<zephium_core::ids::ProfileId>,
 ) -> Result<Retained<WKWebViewConfiguration>, &'static str> {
     use objc2_foundation::MainThreadMarker;
 
@@ -429,7 +432,15 @@ pub(crate) fn new_configuration_with_data_store(
     if Retained::as_ptr(&configured_store) != Retained::as_ptr(store) {
         return Err("WKWebViewConfiguration did not retain the requested website data store");
     }
-    proxy::apply(&configuration, crate::network::current().as_ref())?;
+    proxy::apply(
+        &configuration,
+        profile
+            .map_or_else(
+                || Ok(crate::network::current()),
+                crate::network::for_profile,
+            )?
+            .as_ref(),
+    )?;
     Ok(configuration)
 }
 

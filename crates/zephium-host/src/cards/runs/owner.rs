@@ -593,7 +593,7 @@ impl RunView {
             row.document = Some(Arc::new(doc));
         }
         if runs
-            .service(mpsc::channel(1).0, HashMap::new())
+            .service(mpsc::channel(1).0, HashMap::new(), false)
             .uncertain(key)
             .await?
         {

@@ -76,6 +76,7 @@ mod semantic_runtime;
 // keeps screenshot dispatch closed with semantic support until qualification.
 mod apps;
 mod native_paths;
+pub(crate) mod person;
 pub(crate) use apps::{external_app_name, open_external_app};
 mod page_memory;
 mod paint;
@@ -2331,17 +2332,38 @@ pub fn try_suspend(view: &wry::WebView, done: impl FnOnce(bool) + 'static) -> bo
     true
 }
 
+/// Wakes a suspended view. One that stays off screen is shown and hidden:
+/// `Resume` alone leaves its page believing it is visible, so it runs at full
+/// speed and every later suspension is refused. The shell holds the view's
+/// place on screen, so nothing appears.
 pub fn resume(view: &wry::WebView) {
+    if !suspended(view) {
+        return;
+    }
+    let controller = view.controller();
+    let mut visible = windows_core::BOOL::default();
+    // SAFETY: the view keeps its controller alive, and this is its apartment.
+    unsafe {
+        if controller.IsVisible(&mut visible).is_ok()
+            && !visible.as_bool()
+            && controller.SetIsVisible(true).is_ok()
+        {
+            let _ = controller.SetIsVisible(false);
+        }
+    }
+}
+
+/// Whether WebView2 still has the view suspended.
+pub fn suspended(view: &wry::WebView) -> bool {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
     use windows_core::Interface;
-    let controller = view.controller();
-    let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
-        return;
-    };
-    let Ok(v3) = core.cast::<ICoreWebView2_3>() else {
-        return;
-    };
-    let _ = unsafe { v3.Resume() };
+    let mut suspended = windows_core::BOOL::default();
+    // SAFETY: as above.
+    unsafe { view.controller().CoreWebView2() }
+        .and_then(|core| core.cast::<ICoreWebView2_3>())
+        .and_then(|core| unsafe { core.IsSuspended(&mut suspended) })
+        .is_ok()
+        && suspended.as_bool()
 }
 
 /// The DevTools protocol's reload with the cache ignored is what Edge's own

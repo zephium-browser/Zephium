@@ -527,6 +527,7 @@ impl ProductEdit<'_> {
     // Session state does not advance the canvas revision or invalidate an edit.
     pub fn field_drafts(
         &self,
+        slot: u8,
         profile: ProfileId,
     ) -> std::result::Result<Vec<(FieldPlace, String)>, Error> {
         if profile != self.profile {
@@ -534,9 +535,9 @@ impl ProductEdit<'_> {
         }
         let mut stmt = self
             .tx
-            .prepare("SELECT workspace,page,body FROM field_drafts ORDER BY rowid DESC LIMIT ?1")
+            .prepare("SELECT workspace,page,body FROM field_drafts WHERE slot=?2 ORDER BY rowid DESC LIMIT ?1")
             .map_err(error)?;
-        stmt.query_map([MAX_FIELD_DRAFTS as i64], |r| {
+        stmt.query_map([MAX_FIELD_DRAFTS as i64, i64::from(slot)], |r| {
             let page: String = r.get(1)?;
             let body: String = r.get(2)?;
             require(text(&body, MAX_FIELD_BYTES))?;
@@ -559,6 +560,7 @@ impl ProductEdit<'_> {
 
     pub fn save_draft(
         &self,
+        slot: u8,
         profile: ProfileId,
         place: FieldPlace,
         body: &str,
@@ -574,8 +576,8 @@ impl ProductEdit<'_> {
         if body.is_empty() {
             self.tx
                 .execute(
-                    "DELETE FROM field_drafts WHERE workspace=?1 AND page=?2",
-                    params![w, card],
+                    "DELETE FROM field_drafts WHERE workspace=?1 AND page=?2 AND slot=?3",
+                    params![w, card, slot],
                 )
                 .map_err(error)?;
         } else {
@@ -593,15 +595,15 @@ impl ProductEdit<'_> {
             }
             self.tx
                 .execute(
-                    "INSERT OR REPLACE INTO field_drafts(workspace,page,body) VALUES(?1,?2,?3)",
-                    params![w, card, body],
+                    "INSERT OR REPLACE INTO field_drafts(workspace,page,body,slot) VALUES(?1,?2,?3,?4)",
+                    params![w, card, body,slot],
                 )
                 .map_err(error)?;
             self.tx
                 .execute(
                     "DELETE FROM field_drafts WHERE rowid IN
-                     (SELECT rowid FROM field_drafts ORDER BY rowid DESC LIMIT -1 OFFSET ?1)",
-                    [MAX_FIELD_DRAFTS as i64],
+                     (SELECT rowid FROM field_drafts WHERE slot=?2 ORDER BY rowid DESC LIMIT -1 OFFSET ?1)",
+                    [MAX_FIELD_DRAFTS as i64,i64::from(slot)],
                 )
                 .map_err(error)?;
         }

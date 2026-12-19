@@ -116,6 +116,7 @@ fn story(item: &Item) -> Option<String> {
 #[derive(Clone)]
 pub struct Subject {
     pub(crate) request: Request,
+    pub(crate) engine: Option<zephium_core::search::SearchEngine>,
     pub(crate) session: Option<Session>,
     pub(crate) entity: Option<Entity>,
     pub(crate) entity_at: usize,
@@ -133,6 +134,7 @@ impl Subject {
         request.check()?;
         Ok(Self {
             request,
+            engine: None,
             session: None,
             entity: None,
             entity_at: 0,
@@ -147,6 +149,9 @@ impl Subject {
     }
     pub fn request(&self) -> &Request {
         &self.request
+    }
+    pub fn engine(&self) -> Option<zephium_core::search::SearchEngine> {
+        self.engine
     }
     pub fn entity(&self) -> Option<&Entity> {
         self.entity.as_ref()
@@ -428,8 +433,10 @@ impl Subject {
             .collect();
         let body = serde_json::to_string(&Archive {
             v: 2,
+            engine: self.engine,
             mode: self.request.mode,
             pictures: self.request.parts == [Kind::Image],
+            request: Some(self.request.clone()),
             records,
         })
         .map_err(|_| Error::Invalid)?;
@@ -450,7 +457,14 @@ impl Subject {
         if saved.v != 2 || saved.records.len() > MAX_ITEMS {
             return Err(Error::Invalid);
         }
-        let mut subject = Self::new(Request::new(query, saved.mode))?;
+        let request = saved
+            .request
+            .unwrap_or_else(|| Request::new(query, saved.mode));
+        if request.query != query || request.mode != saved.mode {
+            return Err(Error::Invalid);
+        }
+        let mut subject = Self::new(request)?;
+        subject.engine = saved.engine;
         let mut records = Vec::new();
         for (i, r) in saved.records.into_iter().enumerate() {
             records.push(match r {
@@ -480,7 +494,17 @@ impl Subject {
                 },
             });
         }
+        // Session links lose their kind on disk. Check full records against
+        // the saved filter, then restore the filter for the next search.
+        if records
+            .iter()
+            .any(|r| r.source != FromSource::SavedLink && !subject.request.accepts(r.item.kind))
+        {
+            return Err(Error::Invalid);
+        }
+        let parts = std::mem::take(&mut subject.request.parts);
         subject.append(records)?;
+        subject.request.parts = parts;
         if saved.pictures {
             subject.request.parts = vec![Kind::Image];
         }
@@ -502,9 +526,14 @@ pub struct Cell<'a> {
 #[derive(Serialize, Deserialize)]
 struct Archive {
     v: u8,
+    // Preserve the five-page read limit when an engine map is reopened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine: Option<zephium_core::search::SearchEngine>,
     mode: Mode,
     #[serde(default)]
     pictures: bool,
+    #[serde(default)]
+    request: Option<Request>,
     records: Vec<Saved>,
 }
 #[derive(Serialize, Deserialize)]

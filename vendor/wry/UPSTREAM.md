@@ -17,7 +17,8 @@ Its security-relevant deltas currently enforce these invariants:
   labelling and navigation/view teardown; no Tauri or agent builder opts in.
 
 - Permission callbacks are available on every supported platform and unhandled
-  permission requests fail closed.
+  permission requests fail closed. WebView2 can give geolocation to one
+  deferred handler before the synchronous broker writes a decision.
 - No script-message/IPC bridge is registered when the embedder supplied no
   handler.
 - GTK regular and ephemeral `WebContext`s opt into cross-site process swapping,

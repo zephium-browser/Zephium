@@ -9,6 +9,8 @@ import subprocess
 import threading
 import time
 
+import check_windows
+
 ROOT = Path(__file__).resolve().parents[1]
 SITE = b"""<!doctype html><meta charset=utf-8><title>Field notes</title>
 <style>
@@ -25,12 +27,62 @@ color:#174c42;border:0;border-radius:8px;font:18px/48px system-ui;text-align:cen
 <button style="top:380px" onclick="document.title=prompt('Name this walk','Cliffs')??'Skipped'">Name walk</button>"""
 
 
+# Only fake values. The browser reports fixed outcomes, never form contents.
+def sign_in(title, user="ana", secret="", *, split=False, same=False):
+    name = "" if split else f'<input id="who" autocomplete="username" value="{user}">'
+    return f"""<!doctype html><title>{title}</title>
+    <style>input,button{{position:absolute;left:40px;width:210px;height:40px}}
+    #who{{top:60px}} #field{{top:120px}} button{{top:200px}}</style>
+    <main><h1>Member area</h1><form action="/try" method="post">
+    {name}<input id="field" type="password" name="check" autocomplete="current-password">
+    <button>Continue</button></form>
+    <button style="top:260px" onclick="field.value='incorrect';field.focus()">Try another</button>
+    </main><script>
+    const field = document.getElementById('field');
+    field.value = '{secret}';
+    field.oninput = () => {{
+      const who = document.getElementById('who');
+      document.title = who?.value === 'ana' && field.value.length > 0 ? 'Filled' : 'Unexpected';
+    }};
+    if ({int(same)}) field.form.onsubmit = event => {{
+      event.preventDefault();
+      if (field.value === '{secret}') {{
+        field.form.remove();
+        document.title = 'Member home';
+      }}
+    }};
+    </script>""".encode()
+
+
+MEMBER = b"""<!doctype html><title>Welcome</title>
+<button style="position:absolute;top:200px;left:40px;width:210px;height:40px"
+onclick="location.href='/workflow'">Sign out</button>"""
+NAME = b"""<!doctype html><title>Account name</title>
+<form action="/next" method="post">
+<input id="who" autocomplete="username" value="bea">
+<button style="position:absolute;top:200px;left:40px;width:210px;height:40px">Next</button></form>"""
+
+
 class Site(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def html(self, data):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
+        if self.path == "/next" and length == 0:
+            return self.html(sign_in("Password only", secret="fixture-one", split=True))
+        if self.path == "/try" and 0 < length <= 128:
+            if self.rfile.read(length) in (b"check=fixture-one", b"check=fixture-two"):
+                return self.html(MEMBER)
+            return self.html(sign_in("Try again", secret="fixture-one"))
         if self.path != "/v1/search" or not 0 < length <= 8192:
             self.send_error(400)
             return
@@ -44,7 +96,18 @@ class Site(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         title = {"/link": "Coastal journal", "/window": "Walking map"}.get(self.path)
-        if title:
+        # Signing out leads to the form at the one address that readers and
+        # recorders may look at here.
+        left = self.path == "/workflow" and self.headers.get("Referer", "").endswith("/try")
+        if self.path == "/signin" or left:
+            data = sign_in("Sign in", user="")
+        elif self.path == "/change":
+            data = sign_in("New password", secret="fixture-two")
+        elif self.path in ("/same", "/again"):
+            data = sign_in("Member form", "cam" if self.path == "/same" else "dan", "fixture-one", same=True)
+        elif self.path == "/name":
+            data = NAME
+        elif title:
             data = SITE.split(b"<a ")[0].replace(b"Field notes", title.encode()).replace(
                 b"Along the coast", title.encode())
         elif self.path in ("/a7c-ii", "/a7-iii") and "Cookie" not in self.headers:
@@ -53,6 +116,13 @@ class Site(http.server.BaseHTTPRequestHandler):
             name = body.split(" |")[0]
             data = (f'<title>{name} body</title><main><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
+        elif self.path == "/results":
+            data = b"""<!doctype html><title>Lume</title><main>
+            <article><h2><a href="https://lume.example.org/">Lume</a></h2>
+            <p>Lume is a guide to walking and photographing the coast.</p>
+            <a href="https://lume.example.org/walks">Walks</a></article>
+            <article><h2><a href="https://journal.example.org/">A walk with Lume</a></h2>
+            <p>Photographs and observations from a summer walk.</p></article></main>"""
         elif self.path == "/workflow":
             data = SITE.split(b"<h1>")[0] + b"""
             <h1 id="walks" style="position:absolute;left:40px;top:80px;margin:0;
@@ -75,15 +145,22 @@ class Site(http.server.BaseHTTPRequestHandler):
             return
         elif self.path == "/":
             data = SITE
+            if os.name == "nt":
+                data += b"""
+                <button style="top:440px" onclick="document.documentElement.requestFullscreen()">Fill screen</button>
+                <script>
+                function measure() {
+                    if (document.fullscreenElement) {
+                        if (Math.abs(innerWidth - screen.width) <= 1 &&
+                            Math.abs(innerHeight - screen.height) <= 1) document.title = "Full walk";
+                    } else if (document.title === "Full walk") document.title = "Field notes";
+                }
+                document.onfullscreenchange = window.onresize = measure;
+                </script>"""
         else:
             self.send_error(404)
             return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        self.html(data)
 
 
 def memory(process):
@@ -116,7 +193,16 @@ def accessibility(picture):
     return None
 
 
-def report(out, log, status, samples):
+def search_time(line):
+    match = re.fullmatch(r"SEARCH_MS (\d{1,3}) (first|complete) (\d{1,7})", line.rstrip())
+    if match:
+        run, step, ms = match.groups()
+        label = "first results" if step == "first" else "finished map"
+        return f"Search {run} {label} in {ms} ms"
+
+
+def report(out, log, status, samples, windows):
+    searches = []
     failures, passes, errors, steps = [], [], [], {}
     elapsed = "missing"
     # WebKit prints this once when a download is refused: no destination means
@@ -125,6 +211,8 @@ def report(out, log, status, samples):
     for line in log.splitlines():
         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}", line):
             (passes if line.startswith("PASS ") else failures).append(line[5:])
+        elif timing := search_time(line):
+            searches.append(timing)
         elif line.startswith("PAGE_MS ") and line[8:].isdigit():
             elapsed = line[8:] + " ms"
         elif re.fullmatch(r"STEP \d{1,3} [a-z]{1,12} \d{1,7}", line):
@@ -136,7 +224,8 @@ def report(out, log, status, samples):
     if status != 0:
         failures.append(f"process exit {status}")
     agent = ("live agent", "live adjustment") if os.getenv("ZEPHIUM_MODEL_ORIGIN") else ("not set up",)
-    for required in ("clean quit", "journey complete", "Today", *agent, "agent refused",
+    passwords = ("saved passwords", "private sign in") if os.name != "nt" else ()
+    for required in (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
                      "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
@@ -144,6 +233,10 @@ def report(out, log, status, samples):
                      "page place restored"):
         if required not in passes and required not in failures:
             failures.append(f"missing {required}")
+    if windows is not None:
+        walked, broken = check_windows.verdict(windows)
+        passes += walked
+        failures += broken
     if not {5, 60} <= set(samples) or elapsed == "missing":
         failures.append("missing measurements")
     if errors:
@@ -176,6 +269,7 @@ def report(out, log, status, samples):
                   "Shell RSS " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60))
                   + (f", at rest after the agent {samples['rest']:.1f} MiB" if "rest" in samples else ""),
                   f"Address to presented page {elapsed}",
+                  *searches,
                   *(f"Agent {run}: " + ", ".join(times) for run, times in steps.items()),
                   "## Review"])
     for name, pair in sorted(pairs.items()):
@@ -197,7 +291,12 @@ def main():
     out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
     binary = ROOT / "target/debug" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
-    return run(binary, out)
+    only = os.getenv("ZEPHIUM_CHECK_ONLY")
+    if only == "windows":
+        passes, failures = check_windows.verdict(check_windows.run(binary, out, Site))
+        print(out, f"{len(passes)} passed", *(f"\n- {name}" for name in failures))
+        return int(bool(failures))
+    return run(binary, out, windows=only is None)
 
 
 # Seconds without a word from the app, and seconds for everything.
@@ -217,12 +316,14 @@ def wait(app, deadline, sample, scenes):
     return app.poll() is not None
 
 
-def run(binary, out, sample=None):
+def run(binary, out, sample=None, windows=False):
     samples = {}
     scenes = threading.Event()
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, \
+            http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as other:
+        threading.Thread(target=other.serve_forever, daemon=True).start()
         threading.Thread(target=site.serve_forever, daemon=True).start()
-        env = dict(os.environ, GPUI_A11Y_ACTIVE="1", ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
+        env = dict(os.environ, GPUI_A11Y_ACTIVE="1", ZEPHIUM_CHECK_OTHER_PORT=str(other.server_port), ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
         local = ("http://127.0.0.1:8787", "http://127.0.0.1:8787/")
         if "ZEPHIUM_MODEL_ORIGIN" in env and env["ZEPHIUM_MODEL_ORIGIN"] not in local:
             raise SystemExit("The agent check requires the local development service")
@@ -243,6 +344,14 @@ def run(binary, out, sample=None):
                     if len(log) < 4096:
                         line = raw[:512].decode(errors="replace")
                         log.append(line)
+                        # What a failed step found instead, or where the app fell
+                        # over. Only the place: the words can hold an address.
+                        if fell := re.search(r"panicked at ([\w./-]+:\d+)", line):
+                            print("SEEN panic at", fell[1], flush=True)
+                        if timing := search_time(line):
+                            print(timing, flush=True)
+                        if line.startswith("SEEN "):
+                            print(line.rstrip()[:600], flush=True)
                         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}\n", line):
                             if line == "PASS journey complete\n":
                                 scenes.clear()
@@ -277,7 +386,9 @@ def run(binary, out, sample=None):
                 app.wait()
                 reader.join(timeout=3)
                 site.shutdown()
-    return report(out, "".join(log), app.returncode, samples)
+                other.shutdown()
+    walked = check_windows.run(binary, out, Site) if windows else None
+    return report(out, "".join(log), app.returncode, samples, walked)
 
 
 if __name__ == "__main__":

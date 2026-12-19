@@ -131,8 +131,10 @@ impl EngineHost {
             // admission proof at physical execution time.
             return;
         }
-        if self.erasure_tombstones.contains(&partition.profile()) {
-            eprintln!("privacy: rejected view creation for tombstoned profile");
+        if crate::network::for_profile(partition.profile()).is_err()
+            || self.erasure_tombstones.contains(&partition.profile())
+        {
+            eprintln!("privacy: rejected view creation for unavailable profile");
             self.sink
                 .emit_for(event_token, EngineEvent::ViewCreationFailed { id });
             return;
@@ -210,11 +212,8 @@ impl EngineHost {
         #[cfg(any(not(all(unix, not(target_os = "macos"))), test))]
         if let Some(mut spare) = self.spare.take_if(|s| {
             #[cfg(target_os = "windows")]
-            {
-                use super::chrome::ChromeLayer;
-                if self.chrome.destination(id).is_some() {
-                    return false;
-                }
+            if self.chrome.places(id) {
+                return false;
             }
             s.partition == partition
         }) {
@@ -668,7 +667,7 @@ impl EngineHost {
         let workflow = false;
         #[cfg(feature = "agentic-browser")]
         let public_card =
-            matches!(partition,Partition::Ephemeral(id) if self.public_cards==Some(id));
+            matches!(partition,Partition::Ephemeral(id) if self.public_cards.contains(&id));
         #[cfg(not(feature = "agentic-browser"))]
         let public_card = false;
         let public_target = move |target: &str| {
@@ -710,7 +709,9 @@ impl EngineHost {
         } else {
             None
         };
-        if self.erasure_tombstones.contains(&partition.profile()) {
+        if crate::network::for_profile(partition.profile()).is_err()
+            || self.erasure_tombstones.contains(&partition.profile())
+        {
             if report_failure {
                 event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
             }
@@ -1064,6 +1065,8 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         let mut environment_bootstrap = None;
         #[cfg(target_os = "windows")]
+        let mut joinable_browser = None;
+        #[cfg(target_os = "windows")]
         let (builder, expected_user_data_folder) = {
             let profile = partition.profile();
             let root = match partition {
@@ -1113,7 +1116,15 @@ impl EngineHost {
                     return None;
                 }
             };
-            if cached_environment.is_none()
+            // With its last page closed a profile's browser may be ending, so
+            // this page may start another one or still join it.
+            if cached_environment.is_some() && !self.windows_profile_has_views(profile) {
+                joinable_browser = self
+                    .browser_process_exit_observers
+                    .get(&profile)
+                    .map(|observer| observer.generation());
+            }
+            if (cached_environment.is_none() || joinable_browser.is_some())
                 && !super::profiles::expect_private_browser(&self.private_runtime, &path)
             {
                 if report_failure {
@@ -1182,7 +1193,10 @@ impl EngineHost {
                         return None;
                     }
                     let configuration =
-                        match crate::platform::imp::new_configuration_with_data_store(&store) {
+                        match crate::platform::imp::new_configuration_with_data_store(
+                            &store,
+                            Some(profile),
+                        ) {
                             Ok(configuration) => configuration,
                             Err(error) => {
                                 // Keep the newly-created store in the host map.
@@ -1212,7 +1226,7 @@ impl EngineHost {
                     self.refresh_profile_scriptlets(profile);
                     if crate::platform::imp::proxy::apply(
                         &configuration,
-                        crate::network::current().as_ref(),
+                        crate::network::for_profile(profile).ok()?.as_ref(),
                     )
                     .is_err()
                     {
@@ -1253,10 +1267,9 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         let permission_presentation = presentation_permit.clone();
         #[cfg(target_os = "windows")]
-        let permission_window = match self.parent.0 {
-            raw_window_handle::RawWindowHandle::Win32(handle) => handle.hwnd.get(),
-            _ => 0,
-        };
+        let permission_source = event_permit.clone();
+        #[cfg(windows)]
+        let card_location = panels.is_some() && !public_card && !workflow;
         #[cfg(target_os = "windows")]
         let navigation_app_link = app_link.clone();
         let mut builder = builder
@@ -1334,11 +1347,16 @@ impl EngineHost {
             })
             // Raw content starts with no device or ambient capabilities. On
             // Windows, a foreground tab's requests go to WebView2's own
-            // origin-labelled prompt; macOS replaces this handler with the
-            // browser-owned broker below.
+            // origin-labelled prompt unless the card handles it below.
+            // macOS replaces this handler with the browser-owned broker.
             .with_permission_handler(move |kind| {
+                #[cfg(windows)]
+                let permission_window =
+                    super::dispatch::permission_window(&permission_source).unwrap_or_default();
                 #[cfg(target_os = "windows")]
-                if !permission_presentation.load(Ordering::Acquire)
+                if (card_location && matches!(kind, wry::PermissionKind::Geolocation))
+                    || matches!(partition, Partition::Ephemeral(_))
+                    || !permission_presentation.load(Ordering::Acquire)
                     || !crate::platform::imp::permission_window_is_foreground(permission_window)
                 {
                     return wry::PermissionResponse::Deny;
@@ -1668,7 +1686,9 @@ impl EngineHost {
                 // Wry disables SmartScreen in its default argument set. Keep
                 // only the browser-UI suppressions so content protection stays
                 // enabled in the WebView2 runtime.
-                .with_additional_browser_args(crate::network::browser_arguments())
+                .with_additional_browser_args(crate::network::profile_arguments(
+                    partition.profile(),
+                )?)
                 .with_browser_accelerator_keys(false)
                 // A page's bars are Windows 11's own thin overlay ones, as in
                 // Edge with them on, not the classic gutter and arrows. Every
@@ -1702,6 +1722,9 @@ impl EngineHost {
                     }
                     *observed = Some(environment.clone());
                 });
+            if let Some(location) = panels.clone().filter(|_| card_location) {
+                builder = builder.with_geolocation_handler(super::panels::location(location));
+            }
             let observe_clicks = self.downloads.is_some() && !workflow;
             let clicks = super::downloads::Click::default();
             let resource_save = Rc::new(super::page_open::ResourceSave::default());
@@ -1903,7 +1926,7 @@ impl EngineHost {
                 // Only views in `views` answer: agent pages never do.
                 .with_autofill_button_handler(move || {
                     let id = autofill_item.get();
-                    let _ = super::try_with(move |host| host.autofill_password(id));
+                    let _ = super::try_with(move |host| host.passwords_requested(id));
                 })
                 .with_permission_request_handler(move |request| {
                     super::page_permissions::admit_native_request(
@@ -2221,16 +2244,14 @@ impl EngineHost {
 
         #[cfg(target_os = "windows")]
         {
-            use super::chrome::ChromeLayer;
             use wry::WebViewBuilderExtWindows;
-            if let Some(destination) = self.chrome.destination(id.get()) {
-                let Some(host) = destination.upgrade() else {
-                    if report_failure {
-                        event_permit
-                            .emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
-                    }
-                    return None;
-                };
+            let Ok(host) = self.chrome.host(id.get(), native_popup) else {
+                if report_failure {
+                    event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+                }
+                return None;
+            };
+            if let Some(host) = host {
                 builder = builder.with_composition_host(host);
             }
         }
@@ -2300,14 +2321,27 @@ impl EngineHost {
                 }
                 return None;
             };
-            let captured = self.capture_windows_environment(profile, environment);
+            // The profile's last page may just have closed. This page then
+            // started a new browser process while the old one was ending, so
+            // wait for the old one's exact exit instead of refusing the page.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let captured =
+                self.capture_windows_environment_impl(profile, environment, Some(deadline));
             // From this point, successful capture is represented by the exact
             // environment/process/observer maps; failed capture is represented
             // by sticky unproven/unverifiable obligations. The temporary marker
             // is no longer needed in either case.
             self.construction_unproven.remove(&profile);
             match captured {
-                Ok(captured) => captured,
+                Ok(captured) => {
+                    if joinable_browser == Some(captured.1) {
+                        super::profiles::withdraw_private_browser(
+                            &self.private_runtime,
+                            &expected_user_data_folder,
+                        );
+                    }
+                    captured
+                }
                 Err(error) => {
                     self.quarantine_unverifiable_windows_profile(profile);
                     eprintln!("engine: cannot retain early WebView2 process obligation: {error}");
@@ -2366,7 +2400,7 @@ impl EngineHost {
                 super::page_reader::enabled(),
                 Rc::new(move || {
                     committed
-                        .current_committed()
+                        .shareable()
                         .map(|epoch| epoch.presentation_id().into_raw())
                 }),
                 Rc::new(move || settled.current() == settled.current_committed()),
@@ -2622,10 +2656,28 @@ impl EngineHost {
             return None;
         }
         #[cfg(target_os = "macos")]
-        crate::platform::macos::autofill::show_key_in_sign_in_fields(
-            &crate::platform::imp::native_webview(&view),
-            partition.profile(),
-        );
+        if !workflow && !public_card {
+            crate::platform::macos::autofill::show_key_in_sign_in_fields(
+                &crate::platform::imp::native_webview(&view),
+                partition.profile(),
+            );
+        }
+        #[cfg(target_os = "macos")]
+        let sign_in = (!workflow
+            && !public_card
+            && crate::platform::macos::sign_in::keeps(partition.profile()))
+        .then(|| {
+            let tab = id.clone();
+            crate::platform::macos::sign_in::SignInForms::install(
+                &crate::platform::imp::native_webview(&view),
+                partition.profile(),
+                move |message| {
+                    let tab = tab.get();
+                    let _ = super::try_with(move |host| host.sign_in_message(tab, message));
+                },
+            )
+        })
+        .flatten();
         // Private windows run no extensions, so their pages carry no button.
         #[cfg(target_os = "macos")]
         let store_button = if matches!(partition, Partition::Ephemeral(_)) {
@@ -3120,6 +3172,8 @@ impl EngineHost {
             find: None,
             #[cfg(target_os = "macos")]
             store_button,
+            #[cfg(target_os = "macos")]
+            sign_in,
             #[cfg(target_os = "windows")]
             store_button: Default::default(),
             #[cfg(all(
@@ -3247,6 +3301,16 @@ impl EngineHost {
         extensions_enabled: bool,
         retain_bootstrap: bool,
     ) -> Result<Option<WindowsEnvironmentBootstrap>, WindowsProfileEnvironmentFailure> {
+        #[cfg(feature = "agentic-browser")]
+        let route = self
+            .anonymous_work_environments
+            .values()
+            .find(|entry| entry.native_profile == profile)
+            .map_or(profile, |entry| entry.profile);
+        #[cfg(not(feature = "agentic-browser"))]
+        let route = profile;
+        let arguments = crate::network::profile_arguments(route)
+            .ok_or(WindowsProfileEnvironmentFailure::Mismatch)?;
         self.collect_pending_windows_cleanup_debts();
         if std::time::Instant::now() >= deadline
             || self.windows_view_admission_blocked(profile)
@@ -3350,7 +3414,7 @@ impl EngineHost {
                 .with_page_close_policy(wry::PageClosePolicy::Ignore);
             use wry::WebViewBuilderExtWindows;
             let builder = builder
-                .with_additional_browser_args(crate::network::browser_arguments())
+                .with_additional_browser_args(arguments)
                 .with_browser_accelerator_keys(false)
                 // The same as a page's, or this profile's pages are refused.
                 .with_scroll_bar_style(wry::ScrollBarStyle::FluentOverlay)

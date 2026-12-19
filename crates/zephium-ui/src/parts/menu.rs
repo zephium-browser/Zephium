@@ -23,6 +23,8 @@ pub struct MenuItem {
     id: ElementId,
     name: SharedString,
     sign: Option<Sign>,
+    /// Whose line it is, in place of a sign.
+    avatar: Option<Avatar>,
     keys: Option<SharedString>,
     ticked: bool,
     submenu: bool,
@@ -44,6 +46,7 @@ impl MenuItem {
             id: id.into(),
             name: name.into(),
             sign: None,
+            avatar: None,
             keys: None,
             ticked: false,
             submenu: false,
@@ -57,6 +60,11 @@ impl MenuItem {
     }
     pub fn sign(mut self, sign: Sign) -> Self {
         self.sign = Some(sign);
+        self
+    }
+    /// The person or profile it stands for.
+    pub fn avatar(mut self, avatar: Avatar) -> Self {
+        self.avatar = Some(avatar.size(size::badge()));
         self
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
@@ -134,6 +142,15 @@ impl RenderOnce for MenuItem {
             .when_some(self.sign, |el, sign| {
                 el.child(Glyph::new(sign).size(size::icon_m()).color(sign_ink))
             })
+            .children(self.avatar.map(|avatar| {
+                // In a sign's place, so the names stand under each other.
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .w(size::icon_m())
+                    .child(avatar)
+            }))
             .child(self.name)
             .child(div().flex_1().min_w(space::s16()))
             .when(self.ticked, |el| {
@@ -165,7 +182,7 @@ pub struct Menu {
     id: ElementId,
     width: Pixels,
     /// Whose menu it is.
-    head: Option<(SharedString, SharedString)>,
+    head: Option<Box<(Avatar, SharedString, SharedString)>>,
     groups: Vec<Lines>,
     shown: Shown,
     from: From,
@@ -199,8 +216,13 @@ impl Menu {
         }
     }
     /// A person at its top: the name and a line about it.
-    pub fn head(mut self, name: impl Into<SharedString>, about: impl Into<SharedString>) -> Self {
-        self.head = Some((name.into(), about.into()));
+    pub fn head(
+        mut self,
+        avatar: Avatar,
+        name: impl Into<SharedString>,
+        about: impl Into<SharedString>,
+    ) -> Self {
+        self.head = Some(Box::new((avatar, name.into(), about.into())));
         self
     }
     /// How high it comes out, to place it above something.
@@ -364,7 +386,8 @@ impl RenderOnce for Menu {
                 .child(item)
                 .into_any_element()
         };
-        let head = self.head.map(|(name, about)| {
+        let head = self.head.map(|head| {
+            let (avatar, name, about) = *head;
             div()
                 .flex()
                 .flex_none()
@@ -373,7 +396,7 @@ impl RenderOnce for Menu {
                 .h(size::table_row())
                 .mb(space::s4())
                 .px(space::s8())
-                .child(Avatar::new(name.clone()).size(size::control_m()))
+                .child(avatar.size(size::control_m()))
                 .child(
                     div()
                         .flex()

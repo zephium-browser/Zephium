@@ -368,40 +368,32 @@ impl RenderOnce for Progress {
     }
 }
 
-/// A person, by picture or first letter.
-#[derive(IntoElement)]
-pub struct Avatar {
-    name: SharedString,
-    size: Pixels,
-}
+/// Says that a window keeps nothing: over the list of its sidebar, and beside
+/// the field while the sidebar is away.
+#[derive(IntoElement, Default)]
+pub struct Private;
 
-impl Avatar {
-    pub fn new(name: impl Into<SharedString>) -> Self {
-        Self {
-            name: name.into(),
-            size: size::control_s(),
-        }
-    }
-    pub fn size(mut self, size: Pixels) -> Self {
-        self.size = size;
-        self
+impl Private {
+    pub fn new() -> Self {
+        Self
     }
 }
 
-impl RenderOnce for Avatar {
+impl RenderOnce for Private {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+        let ink = cx.look().ink.primary;
         div()
+            .id("private")
             .flex()
             .flex_none()
             .items_center()
-            .justify_center()
-            .size(self.size)
-            .rounded(self.size / 2.)
-            .bg(look.fill.quiet_on)
-            .step(text::caption())
-            .text_color(look.ink.primary)
-            .child(first_letter(&self.name))
+            .gap(space::s8())
+            .h(size::control_s())
+            .step(text::label())
+            .text_color(ink)
+            .whitespace_nowrap()
+            .child(Glyph::new(Sign::Private).color(ink))
+            .child("Private")
     }
 }
 
@@ -473,7 +465,7 @@ fn letter(name: &str, side: Pixels, look: &Look) -> Div {
         .child(first)
 }
 
-fn first_letter(name: &str) -> String {
+pub(super) fn first_letter(name: &str) -> String {
     let first = name.chars().find(|c| c.is_alphanumeric());
     first.into_iter().flat_map(char::to_uppercase).collect()
 }

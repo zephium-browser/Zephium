@@ -107,9 +107,26 @@ impl Window {
         main: &MainThread,
         ask: crate::credentials::CredentialAsk,
     ) -> owner::Result<()> {
-        if !self.queue.changed.same_channel(&main.queue.changed) {
+        if self.private || !self.queue.changed.same_channel(&main.queue.changed) {
             return Err(owner::STALE);
         }
         self.credentials.upgrade().ok_or(owner::CLOSED)?.ask(ask)
+    }
+    /// What is asked of the person's passwords. Their replies are secrets, so
+    /// like a page's answers they never pass through the queue or a feed.
+    pub fn password(&self, ask: crate::passwords::PasswordAsk) -> owner::Result<owner::Receipt> {
+        if self.private {
+            return Err("A private window keeps no passwords.");
+        }
+        self.passwords.ask(ask)
+    }
+    /// Has the system check who is here. Only ever on a press: it shows its
+    /// own question.
+    pub fn prove(
+        &self,
+        why: &'static str,
+    ) -> impl Future<Output = owner::Result<crate::passwords::Proven>> + use<> {
+        let system = (!self.private).then(|| self.system.clone());
+        async move { system.ok_or(owner::STALE)?.prove(why).await }
     }
 }

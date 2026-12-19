@@ -3,19 +3,20 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, Anchor, AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, Styled, WindowControlArea,
+    div, px, Anchor, AnyElement, Bounds, Context, Div, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, Stateful, Styled, WindowControlArea,
 };
 use zephium_canvas::model::Camera;
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens, Typed as _,
+    Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Name, Opens, Private,
+    Typed as _,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
 use super::flow::FlowIntent;
 use super::side;
-use super::{Chrome, Command, Place, Shell};
+use super::{Chrome, Command, Shell};
 use crate::model::CardKind;
 
 /// The height of the line over an open card. The closed field hangs in it.
@@ -44,9 +45,19 @@ impl Shell {
         let (left, right) = self.window_buttons();
         let tools = size::control_m() * (4. + self.away());
         (
-            left + tools + space::s24(),
+            left + tools + self.private_room() + space::s24(),
             right + size::control_m() * 4. + space::s24(),
         )
+    }
+
+    /// What "Private" takes of the line while the sidebar, which says it
+    /// otherwise, is away.
+    fn private_room(&self) -> Pixels {
+        if self.store.link.private {
+            size::control_m() * 2.5 * self.away()
+        } else {
+            px(0.)
+        }
     }
 
     /// What the field leaves free on each side while it is closed. The same
@@ -61,7 +72,7 @@ impl Shell {
         &mut self,
         well: Bounds<Pixels>,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Stateful<Div> {
         let away = self.away();
         let (left, right) = self.window_buttons();
         let shell = cx.weak_entity();
@@ -71,6 +82,7 @@ impl Shell {
                 let _ = shell.update(cx, |this, cx| this.command(command, window, cx));
             })
         };
+        let private = self.private_room();
         let show = (away > 0.).then(|| {
             div()
                 .flex_none()
@@ -86,7 +98,7 @@ impl Shell {
                     .help_keys(self.shortcut("sidebar.toggleCompact")),
                 )
         });
-        let line = |shown: f32| {
+        let line = || {
             div()
                 .id("head")
                 .absolute()
@@ -98,49 +110,56 @@ impl Shell {
                 .pr(space::s8() + right)
                 .flex()
                 .items_center()
-                .opacity(shown)
                 .map(|el| side::drag_area(el, self.chrome))
                 .children(show)
+                .children((private > px(0.)).then(|| {
+                    div()
+                        .flex_none()
+                        .w(private)
+                        .overflow_hidden()
+                        .opacity(away)
+                        .child(Private::new())
+                }))
         };
         if self.places.open.is_some() {
-            return Some(line(1.).into_any_element());
+            return line();
         }
-        let Some(id) = self.front_card() else {
+        // What belongs to the canvas goes as a card comes to the front, and
+        // what belongs to its page comes once it is there.
+        let beside = self.beside_card(cx);
+        let mut head = line();
+        if beside > 0. {
             // An empty canvas says where you are in its middle.
             // The open field is wider, and the name gives way to it.
             let open = size::field_open().min(well.size.width - space::s32() * 2.);
             let closed = size::field_closed();
             let field = closed + (open - closed).max(px(0.)) * self.field_part();
             let room = (well.size.width - field) / 2. - left - space::s24();
-            let room = room - size::control_m() * away;
+            let room = room - size::control_m() * away - private;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
             let name = (fits && self.dock.target() > 0.5).then(|| self.workspace_name());
-            return Some(
-                line(1.)
-                    .children(name.map(|name| {
-                        div()
-                            .min_w_0()
-                            .max_w(room)
-                            .px(space::s8())
-                            .py(space::s4())
-                            .ml(-space::s2())
-                            // Cards that pass beneath it don't run into it.
-                            .rounded(radius::row())
-                            .bg(cx.look().tone.well)
-                            .one_line()
-                            .step(text::title())
-                            .text_color(cx.look().ink.primary)
-                            .child(name)
-                    }))
-                    .into_any_element(),
-            );
-        };
-        let shown = self.top.value().clamp(0., 1.);
-        if shown <= 0. {
-            return None;
+            head = head.children(name.map(|name| {
+                div()
+                    .opacity(beside)
+                    .min_w_0()
+                    .max_w(room)
+                    .px(space::s8())
+                    .py(space::s4())
+                    .ml(-space::s2())
+                    // Cards that pass beneath it don't run into it.
+                    .rounded(radius::row())
+                    .bg(cx.look().tone.well)
+                    .step(text::title())
+                    .text_color(cx.look().ink.primary)
+                    .child(Name::new(name))
+            }));
         }
-        let card = self.card(id)?;
+        let shown = self.top.value().clamp(0., 1.);
+        let card = self.front_card().and_then(|id| Some((id, self.card(id)?)));
+        let Some((id, card)) = card.filter(|_| shown > 0.) else {
+            return head;
+        };
         let page = matches!(card.kind, CardKind::Page(_));
         let info = self.page_state(id).cloned().unwrap_or_default();
         let pointing = self.flow.grab.is_some() || self.connected.workflow.pointing;
@@ -150,7 +169,14 @@ impl Shell {
                 let _ = shell.update(cx, |this, cx| this.flow_intent(intent.clone(), cx));
             })
         };
-        let line = line(shown)
+        let tools = div()
+            .absolute()
+            .inset_0()
+            .pl(space::s8() + left + size::control_m() * away + private)
+            .pr(space::s8() + right)
+            .flex()
+            .items_center()
+            .opacity(shown)
             .child(
                 tool(
                     "to-canvas",
@@ -204,7 +230,7 @@ impl Shell {
                 ))
             })
             .children(page.then(|| self.page_menu(cx)));
-        Some(line.into_any_element())
+        head.child(tools)
     }
 
     /// The name of the open workspace, as the sidebar says it.
@@ -214,8 +240,11 @@ impl Shell {
 
     /// How near the canvas is, and the ways to see more or less of it.
     pub(super) fn render_zoom(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let canvas = self.place == Place::Canvas && self.places.open.is_none();
-        if !canvas || self.dock.target() < 0.5 && !self.is_today() {
+        let beside = self.beside_card(cx);
+        if beside <= 0.
+            || self.places.open.is_some()
+            || self.dock.target() < 0.5 && !self.is_today()
+        {
             return None;
         }
         let near = self.canvas.read(cx).camera().zoom();
@@ -259,6 +288,7 @@ impl Shell {
                 .right(space::s16())
                 .bottom(space::s16())
                 .occlude()
+                .opacity(beside)
                 .child(button)
                 .into_any_element(),
         )

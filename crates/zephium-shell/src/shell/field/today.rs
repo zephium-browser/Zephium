@@ -152,7 +152,17 @@ impl Shell {
     ) -> AnyElement {
         let look = cx.look();
         let wide = size::field_open().min(well.size.width - space::s32() * 2.);
-        let title = self.own_name().unwrap_or_else(|| "New workspace".into());
+        let private = self.store.link.private;
+        let title = match self.own_name() {
+            Some(name) => name,
+            None if private => "Private window".into(),
+            None => "New workspace".into(),
+        };
+        let about = if private {
+            "What you open here is forgotten when the window closes. Files you save stay."
+        } else {
+            "What you open, search or ask lands here."
+        };
         let body = div()
             .id("offers")
             .flex()
@@ -175,7 +185,7 @@ impl Shell {
                     .mt(space::s4())
                     .step(text::body())
                     .text_color(look.ink.tertiary)
-                    .child("What you open, search or ask lands here."),
+                    .child(about),
             )
             .child(div().mt(space::s24()).child(self.offer_rows(cx)));
         div()

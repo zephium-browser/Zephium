@@ -357,11 +357,16 @@ callback are denied in every agent, Work, extension and privileged view. Display
 capture uses separate native paths: ordinary human OS-picker consent is not a
 camera/microphone grant, and a deny callback alone does not prove agent display
 capture containment. That boundary still requires native qualification. Ordinary
-human tabs are the only exception. On Windows, a request from the foreground tab of
-the foreground window for camera, microphone, geolocation, notifications, clipboard
+human tabs are the only exception. On Windows, a location request from a
+human card follows the document across windows. The requesting origin must match
+the committed site. Private and public-preview cards, hidden pages and saved
+refusals cannot grant access. An explicit one-time grant also requires the same
+live document, the current permission catalog and the current foreground window.
+The answer is never saved in the native profile. Other requests from the foreground
+tab of the foreground window for camera, microphone, notifications, clipboard
 read, MIDI system-exclusive messages, sensors, local fonts or multiple automatic
-downloads goes to WebView2's own origin-labelled prompt (`PermissionResponse::Prompt`);
-file-system access, window management, autoplay and unknown kinds stay denied. Only
+downloads go to WebView2's own origin-labelled prompt (`PermissionResponse::Prompt`).
+File-system access, window management, autoplay and unknown kinds stay denied. Only
 the person's answer to that prompt is saved, in the WebView2 profile of a non-private
 tab (`SetSavesInProfile(true)`); a denial the handler itself sets, including every
 background or hidden request, is never saved, and private tabs save nothing. A saved

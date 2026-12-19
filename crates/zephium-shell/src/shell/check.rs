@@ -4,7 +4,10 @@ use super::*;
 mod a11y;
 mod front;
 mod look;
+mod passwords;
+mod profiles;
 mod searches;
+pub mod windows;
 mod work;
 use anyhow::{ensure, Context as _, Result};
 use ask::{Access, Answer, Question};
@@ -43,14 +46,19 @@ pub struct Frame {
     pub painted: Cell<bool>,
 }
 
+pub type Press = Box<dyn FnOnce()>;
+
 pub trait Capture {
     /// A picture of each page on screen, but not of `except`.
     fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>>;
+    /// Only whether the agent reader and workflow recorder got access.
+    fn access(&self, id: CardId) -> Result<[tokio::sync::oneshot::Receiver<bool>; 2]>;
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
-    /// A press as the window gets it, which also moves the keyboard.
-    fn press(&self, id: CardId, y: f64) -> Result<()>;
+    /// A press as the window gets it, which also moves the keyboard. It is
+    /// made by calling it, once this is let go: it may draw at once.
+    fn press(&self, id: CardId, y: f64) -> Result<Option<Press>>;
     fn product(&self) -> Result<zephium_host::product::Fixture>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
@@ -69,6 +77,22 @@ struct Held {
     pixels: Arc<gpui::RenderImage>,
 }
 
+type Opened = (gpui::AnyWindowHandle, WeakEntity<Shell>);
+thread_local! {
+    /// Every window of this run, in the order they came.
+    static WINDOWS: RefCell<Vec<Opened>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn opened(window: &Window, cx: &mut Context<Shell>) {
+    let here = (window.window_handle(), cx.weak_entity());
+    WINDOWS.with_borrow_mut(|all| all.push(here));
+}
+
+pub fn is_first(window: &Window) -> bool {
+    let here = window.window_handle();
+    WINDOWS.with_borrow(|all| all.first().is_some_and(|(first, _)| *first == here))
+}
+
 struct Check<'a, H> {
     cx: &'a mut AsyncWindowContext,
     shell: WeakEntity<Shell>,
@@ -85,17 +109,41 @@ fn record(label: &str, passed: bool) -> bool {
 /// What the window shows, for a wait that gave up.
 fn seen(s: &Shell, cx: &gpui::App) -> String {
     let pages = s.pages.borrow();
-    let cards = s.cards().iter().map(|card| {
+    #[cfg(windows)]
+    let front = s.place.card().map(|id| pages.presentation_status(id));
+    let cards = s.cards().iter().take(6).map(|card| {
         let (id, b) = (card.id, card.bounds);
         let shown = (pages.exists(id), pages.presented(id));
         format!(
-            "{} {shown:?} at {},{} {}x{}",
-            card.title, b.x, b.y, b.width, b.height
+            "card {id:?} {shown:?} at {},{} {}x{}, page {:?}",
+            b.x,
+            b.y,
+            b.width,
+            b.height,
+            s.page_state(id).map(|p| (p.loading, p.failed, p.failure))
         )
     });
     let camera = s.canvas.read(cx).camera();
+    // What an Escape goes to before it reaches the canvas.
+    let over = [
+        (!s.outside.is_empty(), "outside"),
+        (s.places.open.is_some(), "panel"),
+        (s.switcher.is_some(), "switcher"),
+        (!s.asking.is_empty(), "question"),
+        (s.field.open, "field"),
+        (s.side.renaming.is_some(), "name"),
+        (s.front.tools.reading.is_some(), "reading"),
+        (s.front.beside.is_some(), "second page"),
+        (matches!(s.place, Place::Closing(_)), "closing"),
+        (s.cards().iter().any(|c| c.open), "saved as open"),
+    ];
+    let over: Vec<_> = over.iter().filter(|o| o.0).map(|o| o.1).collect();
+    #[cfg(windows)]
+    let details = format!("front {front:?}, top {}, ", s.top.value());
+    #[cfg(not(windows))]
+    let details = "";
     format!(
-        "line {:?}, decision {}, place {}, view {:?} {:.2}, cards {:?}",
+        "{details}over {over:?}, line {:?}, decision {}, place {}, view {:?} {:.2}, cards {:?}",
         s.run_line().map(|line| (line.word(), line.step())),
         s.flow.stop.is_some(),
         if s.place == Place::Canvas {
@@ -126,9 +174,17 @@ impl<H: Capture> Check<'_, H> {
             .await;
     }
     async fn wait(&self, label: &str, condition: impl Fn(&Shell) -> bool) -> Result<bool> {
+        self.within_seconds(label, 8, condition).await
+    }
+    async fn within_seconds(
+        &self,
+        label: &str,
+        seconds: u64,
+        condition: impl Fn(&Shell) -> bool,
+    ) -> Result<bool> {
         let start = Instant::now();
         while !self.shell.read_with(self.cx, |s, _| condition(s))? {
-            if start.elapsed() > Duration::from_secs(8) {
+            if start.elapsed() > Duration::from_secs(seconds) {
                 println!("SEEN {}", self.shell.read_with(self.cx, seen)?);
                 return Ok(record(label, false));
             }
@@ -138,7 +194,17 @@ impl<H: Capture> Check<'_, H> {
     }
     fn key(&mut self, key: &'static str) -> Result<()> {
         let key = Keystroke::parse(key)?;
-        self.cx.update(|w, cx| w.dispatch_keystroke(key, cx))?;
+        self.cx.update(|w, cx| {
+            // Windows dispatches the layout's shifted symbol for number and
+            // punctuation keys, even when Control is down.
+            #[cfg(windows)]
+            let key = cx
+                .keyboard_mapper()
+                .map_key_equivalent(key, false)
+                .inner()
+                .clone();
+            w.dispatch_keystroke(key, cx)
+        })?;
         Ok(())
     }
     async fn picture(&mut self, name: &str, live: Option<CardId>) -> Result<()> {
@@ -153,11 +219,8 @@ impl<H: Capture> Check<'_, H> {
         self.pause(400).await;
         for (theme, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
             let file = format!("{name}-{theme}");
-            if self
-                .capture(&file, appearance, live, held.clone())
-                .await
-                .is_err()
-            {
+            if let Err(why) = self.capture(&file, appearance, live, held.clone()).await {
+                println!("SEEN picture {file} unavailable ({why})");
                 record(&format!("picture {file}"), false);
             }
         }
@@ -166,7 +229,15 @@ impl<H: Capture> Check<'_, H> {
     /// The pages on screen now. One still loading has no picture yet.
     async fn held(&self, except: Option<CardId>) -> Result<Vec<Held>> {
         let mut pages = vec![];
-        let previews = self.host()?.borrow().previews(except)?;
+        // A page on its way to the screen has no picture until it is there.
+        let since = std::time::Instant::now();
+        let previews = loop {
+            let previews = self.host()?.borrow().previews(except);
+            if previews.is_ok() || since.elapsed() > Duration::from_secs(2) {
+                break previews?;
+            }
+            self.pause(35).await;
+        };
         for p in previews {
             if let Ok(Ok(Some(bytes))) =
                 tokio::time::timeout(Duration::from_secs(3), p.receive).await
@@ -281,6 +352,9 @@ impl<H: Capture> Check<'_, H> {
     }
     async fn open(&mut self, id: CardId) -> Result<bool> {
         self.update(|s, w, cx| s.open(id, w, cx))?;
+        self.wait_open(id).await
+    }
+    async fn wait_open(&self, id: CardId) -> Result<bool> {
         self.wait("open page", |s| {
             s.place == Place::Open(id)
                 && s.top.value() == 1.
@@ -444,7 +518,7 @@ impl<H: Capture> Check<'_, H> {
                 Question::SignIn {
                     accounts: vec!["Local reader".into()],
                 },
-                Answer::Deny,
+                Answer::Cancel,
                 Some(Answer::Account(0)),
             ),
         ];
@@ -457,9 +531,12 @@ impl<H: Capture> Check<'_, H> {
                 if accept == 0 {
                     // That one stands in the page's place, so none of it shows.
                     let covered = matches!(q, Question::Certificate { .. });
-                    self.picture(name, Some(page).filter(|_| !covered)).await?;
+                    self.picture(name, (!covered).then_some(page)).await?;
                 }
-                let reverse = matches!(q, Question::Certificate { .. } | Question::Stuck);
+                let reverse = matches!(
+                    q,
+                    Question::Certificate { .. } | Question::Stuck | Question::SignIn { .. }
+                );
                 let button = if matches!(expected, Answer::Account(0)) {
                     2
                 } else {
@@ -811,7 +888,7 @@ pub async fn run<H: Capture>(
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
     check.picture("01-start", None).await?;
-    // Only these searches, read from the service the window is set to.
+    // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
         check.searches(&asked).await?;
         println!("PASS journey complete");
@@ -835,6 +912,21 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "passwords") {
+        if check.password_journey().await.is_err() {
+            check.sign_in_seen()?;
+            record("saved passwords", false);
+        }
+        println!("PASS journey complete");
+        return Ok(());
+    }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "profiles") {
+        if check.profiles().await.is_err() {
+            record("profiles interrupted", false);
+        }
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if check.needs_you().await.is_err() {
         record("needs you interrupted", false);
     }
@@ -843,6 +935,13 @@ pub async fn run<H: Capture>(
     }
     if check.front().await.is_err() {
         record("front interrupted", false);
+    }
+    if zephium_host::passwords::FORMS && check.password_journey().await.is_err() {
+        check.sign_in_seen()?;
+        record("saved passwords", false);
+    }
+    if check.profiles().await.is_err() {
+        record("profiles interrupted", false);
     }
     if check.notes().await.is_err() {
         record("notes interrupted", false);

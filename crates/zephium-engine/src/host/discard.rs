@@ -561,6 +561,7 @@ impl EngineHost {
                     && view
                         .navigation
                         .matches_committed_snapshot(state.epoch, &state.url)
+                    && view.navigation.shareable() == Some(state.epoch)
                     && view.replay_safety.current_reloadable()
             })
             && self.native_owned_state_allows_discard(state.id)
@@ -734,6 +735,7 @@ impl EngineHost {
         if self.erasure_tombstones.contains(&profile)
             || self.picker.is_some()
             || view.navigation.has_assistant_edit()
+            || view.navigation.shareable().is_none()
         {
             return false;
         }
@@ -1522,6 +1524,7 @@ impl EngineHost {
                 if let Some(view) = self.views.get(&id) {
                     crate::platform::imp::resume(view);
                 }
+                self.dormant.remove(&id);
             }
             if self.desired_dormant.contains(&id) && self.attempt_is_current(id, &attempt) {
                 self.suspend_refused(id);

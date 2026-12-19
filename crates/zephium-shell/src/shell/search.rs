@@ -156,8 +156,11 @@ pub struct Return(pub Camera);
 /// An earlier search was opened again and is the current one.
 pub struct Reopened(pub Option<CardId>);
 
-/// The person asked for a search that failed once more.
-pub struct Again(pub Search);
+/// Start another search from this map.
+pub struct Again(pub Search, pub zephium_search::Depth);
+
+pub struct OpenEngine(pub url::Url);
+impl EventEmitter<OpenEngine> for SearchLayer {}
 
 impl EventEmitter<Chosen> for SearchLayer {}
 impl EventEmitter<Reveal> for SearchLayer {}
@@ -192,6 +195,10 @@ struct Now {
     sides: HashMap<Topic, bool>,
     /// The topics that have since gone to where more room was.
     moved: HashSet<Topic>,
+    // After interaction late answers can fill slots but cannot move targets.
+    pinned: bool,
+    media_pending: bool,
+    remeasure: bool,
     /// When each thing was first on the map.
     born: HashMap<u64, Instant>,
 }
@@ -247,6 +254,11 @@ const MARKED: usize = 4;
 const SLOW: Duration = Duration::from_secs(4);
 
 pub struct SearchLayer {
+    #[cfg(feature = "check-app")]
+    pub(super) first_results: Option<Instant>,
+    #[cfg(feature = "check-app")]
+    pub(super) finished_map: Option<Instant>,
+    pub(super) offers_deeper: bool,
     canvas: Entity<Canvas>,
     _subs: [Subscription; 2],
     focus: gpui::FocusHandle,
@@ -298,6 +310,11 @@ impl SearchLayer {
         let keys = Self::listen(cx);
         Self {
             canvas,
+            #[cfg(feature = "check-app")]
+            first_results: None,
+            #[cfg(feature = "check-app")]
+            finished_map: None,
+            offers_deeper: false,
             _subs: [follow, keys],
             focus: cx.focus_handle().tab_stop(true),
             now: None,
@@ -342,6 +359,11 @@ impl SearchLayer {
     /// Starts a search with its subject at `origin`. `narrow` gives it one
     /// column instead of two.
     pub fn begin(&mut self, search: Search, origin: Point, narrow: bool, cx: &mut Context<Self>) {
+        #[cfg(feature = "check-app")]
+        {
+            self.first_results = None;
+            self.finished_map = None;
+        }
         // What was open shrinks to the first card of the row.
         let found = self.now.as_ref().and_then(|n| n.subject.as_ref());
         let folds = found.is_some_and(|s| !s.hits().is_empty())
@@ -375,6 +397,9 @@ impl SearchLayer {
             unfolded: HashSet::new(),
             sides: HashMap::new(),
             moved: HashSet::new(),
+            pinned: false,
+            media_pending: false,
+            remeasure: false,
             born: HashMap::new(),
         });
         self.slow = Some(cx.spawn(async move |this, cx| {
@@ -471,6 +496,9 @@ impl SearchLayer {
             unfolded: HashSet::new(),
             sides: HashMap::new(),
             moved: HashSet::new(),
+            pinned: false,
+            media_pending: false,
+            remeasure: false,
             born: HashMap::new(),
         });
         self.tell(cx);
@@ -499,6 +527,8 @@ impl SearchLayer {
     /// Whether the map still reads pages or pictures.
     pub fn reading(&self) -> bool {
         self.reads.reading()
+            || self.now.as_ref().is_some_and(|n| n.remeasure && !n.pinned)
+            || self.laid.moving()
     }
 
     /// Whether one thing is looked at without being opened.
@@ -526,6 +556,13 @@ impl SearchLayer {
         cx: &mut Context<Self>,
     ) {
         let Some(now) = &mut self.now else { return };
+        if now
+            .subject
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, &subject))
+        {
+            return;
+        }
         now.card = card;
         now.places = places;
         now.subject = Some(subject);
@@ -536,22 +573,73 @@ impl SearchLayer {
         self.slow = None;
         if let Some(now) = &mut self.now {
             now.state = problem.map_or(State::Done, State::Failed);
+            if problem.is_none()
+                && now
+                    .subject
+                    .as_ref()
+                    .is_some_and(|s| s.engine().is_some() && !s.hits().is_empty())
+            {
+                cx.notify();
+                return;
+            }
         }
         self.tell(cx);
+    }
+
+    pub(super) fn media_started(&mut self) {
+        if let Some(now) = &mut self.now {
+            now.media_pending = true;
+        }
+    }
+
+    pub(super) fn add_media(&mut self, subject: Arc<Subject>, cx: &mut Context<Self>) {
+        let Some(now) = &mut self.now else { return };
+        now.subject = Some(subject);
+        if !now.pinned {
+            self.tell(cx);
+        }
+    }
+
+    pub(super) fn media_done(&mut self, cx: &mut Context<Self>) {
+        if let Some(now) = &mut self.now {
+            now.media_pending = false;
+            now.remeasure = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn revisit(&mut self, cx: &mut Context<Self>) {
+        if let Some(now) = &mut self.now
+            && now.subject.as_ref().is_some_and(|s| s.engine().is_some())
+        {
+            now.pinned = false;
+            now.remeasure = false;
+            self.tell(cx);
+        }
+    }
+
+    fn pin(&mut self) {
+        if let Some(now) = &mut self.now
+            && !now.story.branches.is_empty()
+        {
+            now.pinned = true;
+        }
     }
 
     /// Tells the story of what is known now, and reads on where that helps.
     fn tell(&mut self, cx: &mut Context<Self>) {
         let Some(now) = &mut self.now else { return };
         if let Some(subject) = &now.subject {
-            let mut story = Story::new(subject, &now.details);
-            story.follow(&now.story);
+            let mut story = Story::with_pending(subject, &now.details, self.reads.pages.keys());
+            if subject.engine().is_none() {
+                story.follow(&now.story);
+            }
             now.story = story;
         } else {
             now.story.about.name = now.search.query.to_string();
             now.story.about.waiting = now.looking();
         }
-        self.read_on(cx);
+        self.reads.assign(&now.story);
         self.lay(cx);
     }
 
@@ -587,6 +675,25 @@ impl SearchLayer {
 
     pub fn is_shown(&self) -> bool {
         self.now.is_some()
+    }
+
+    pub(super) fn engine_page(&self) -> Option<url::Url> {
+        let subject = self.subject()?;
+        subject.request().engine_page(subject.engine()?)
+    }
+
+    fn can_deepen(&self) -> bool {
+        self.offers_deeper
+            && self.now.as_ref().is_some_and(|n| n.state == State::Done)
+            && self.subject().is_some_and(|s| s.engine().is_some())
+    }
+
+    fn deepen(&mut self, cx: &mut Context<Self>) {
+        if self.can_deepen()
+            && let Some(now) = &self.now
+        {
+            cx.emit(Again(now.search.clone(), zephium_search::Depth::Deeper));
+        }
     }
 
     /// The current search could not reach anything.
@@ -646,18 +753,4 @@ impl SearchLayer {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn modes_follow_the_words() {
-        assert_eq!(Mode::guess("macbook air m5 price"), Some(Mode::Shopping));
-        // Nothing is offered that has nothing to show.
-        assert_eq!(Mode::guess("Apple stock"), None);
-        assert_eq!(
-            Mode::guess("espresso machine under 300"),
-            Some(Mode::Shopping)
-        );
-        assert_eq!(Mode::guess("gpui"), None);
-    }
-}
+mod tests;

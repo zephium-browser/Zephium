@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, point, px, Context, ExternalPaths, InteractiveElement, IntoElement,
+    canvas, div, point, px, AnyElement, Context, ExternalPaths, InteractiveElement, IntoElement,
     ModifiersChangedEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
     Window,
 };
@@ -20,8 +20,24 @@ use crate::model::{CardId, CardKind};
 /// Below this width the sidebar steps aside for the canvas.
 const NARROW: f32 = 880.;
 
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Shell {
+    pub(super) fn opening_page(
+        &self,
+        window: &Window,
+    ) -> Option<(CardId, gpui::Bounds<gpui::Pixels>)> {
+        let id = self.place.card()?;
+        if !matches!(self.card(id)?.kind, CardKind::Page(_)) {
+            return None;
+        }
+        let mut at = ground::well(window.viewport_size(), self.sidebar.target());
+        if self.front.beside.is_some() {
+            at.size.width = self.first_settled(at.size.width);
+        }
+        Some((id, super::board::open_pane(at, window)))
+    }
+
+    /// Everything in the window, from the back to the front.
+    fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut moving = false;
         let now = cx.background_executor().now();
         for spring in [&mut self.sidebar, &mut self.dock, &mut self.top] {
@@ -68,6 +84,9 @@ impl Render for Shell {
         self.keep_day(resized, cx);
         let bar = f32::from(head::bar());
         self.follow_sides(window, cx);
+        if self.move_sides(cx.background_executor().now()) {
+            window.request_animation_frame();
+        }
         self.follow_page(cx);
         let sidebar = self.render_sidebar(well, window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
@@ -78,6 +97,9 @@ impl Render for Shell {
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
         let placed = self.places.open.is_some();
+        if placed {
+            self.leave_map(cx);
+        }
         let question = (self.top.value() > 0.99 && !placed)
             .then(|| self.render_question(cw, bar, cx))
             .flatten()
@@ -108,14 +130,34 @@ impl Render for Shell {
             el
         });
         let settled = self.top.value() > 0.99 && !placed;
-        let sides = if settled {
-            self.sides(cw, ch)
-        } else {
+        let sides = if placed {
             Vec::new()
+        } else {
+            self.sides(cw, ch)
         };
-        self.board.borrow_mut().beside = sides.get(1).map(|(id, at)| (*id, *at + well.origin));
+        {
+            let mut board = self.board.borrow_mut();
+            let was = (board.beside, board.first_laid);
+            board.beside = sides.get(1).map(|(id, at)| super::board::Beside {
+                id: *id,
+                at: *at + well.origin,
+                seen: (*at + well.origin).intersect(&well),
+            });
+            board.first_laid = self.first_laid(well.size.width);
+            board.opening = match self.place {
+                Place::Opening(_) => self.opening_page(window),
+                Place::Open(_) if board.first_laid.is_some() => self.opening_page(window),
+                _ => None,
+            };
+            if board.first_laid.is_none() && was != (board.beside, None) {
+                // The canvas paints both pages, and at rest is drawn again
+                // only when it is told. On the way its size changes.
+                let canvas = self.canvas.clone();
+                cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
+            }
+        }
         let mut stopped: Vec<_> = Vec::new();
-        for (id, room) in sides {
+        for (id, room) in sides.into_iter().filter(|_| settled) {
             stopped.extend(self.render_stopped(id, room, cx));
         }
         if settled {
@@ -190,14 +232,20 @@ impl Render for Shell {
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
+        let private = today && self.store.link.private;
+        let beside = self.beside_card(cx);
         let offers = (empty > 0.01
-            && !today
+            && (!today || private)
             && self.place == Place::Canvas
             && !self.search.read(cx).is_shown())
         .then(|| {
             // It steps back while the field is open over it.
             let strong = empty * (1. - 0.75 * self.field_part());
-            self.render_offers(well, strong, cx)
+            if private {
+                self.render_private(strong)
+            } else {
+                self.render_offers(well, strong, cx)
+            }
         });
         let content = place()
             .id("content")
@@ -231,7 +279,7 @@ impl Render for Shell {
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
                             && if this.is_today() {
-                                this.walk_day(&e.keystroke.key, window, cx)
+                                this.shows_day() && this.walk_day(&e.keystroke.key, window, cx)
                             } else {
                                 this.walk_offers(&e.keystroke.key, window, cx)
                             }
@@ -263,23 +311,23 @@ impl Render for Shell {
                                     .child(self.canvas.clone()),
                             )
                             .child(super::board::unseen(self.board.clone()))
-                            .child(super::board::second(self.board.clone()))
                     })
-                    .when(self.place == Place::Canvas && self.shows_day(), |el| {
-                        el.child(self.day_layer.clone())
+                    .when(beside > 0., |el| {
+                        let mut layers = div().absolute().inset_0().opacity(beside);
+                        if self.shows_day() {
+                            layers = layers.child(self.day_layer.clone());
+                        }
+                        if self.search.read(cx).is_shown() {
+                            layers = layers.child(self.search.clone());
+                        }
+                        if !self.flow_layer.read(cx).is_empty() {
+                            layers = layers.child(self.flow_layer.clone());
+                        }
+                        if !self.answer_layer.read(cx).is_empty() {
+                            layers = layers.child(self.answer_layer.clone());
+                        }
+                        el.child(layers)
                     })
-                    .when(
-                        self.place == Place::Canvas && self.search.read(cx).is_shown(),
-                        |el| el.child(self.search.clone()),
-                    )
-                    .when(
-                        self.place == Place::Canvas && !self.flow_layer.read(cx).is_empty(),
-                        |el| el.child(self.flow_layer.clone()),
-                    )
-                    .when(
-                        self.place == Place::Canvas && !self.answer_layer.read(cx).is_empty(),
-                        |el| el.child(self.answer_layer.clone()),
-                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
@@ -290,7 +338,7 @@ impl Render for Shell {
             .children(offers)
             .children(panel)
             .children(stopped)
-            .children(head)
+            .child(head)
             .children(zoom);
         let over = place()
             .children(stop)
@@ -304,14 +352,36 @@ impl Render for Shell {
             .children(said)
             .children(permission);
 
-        div()
+        // A real window has its own corners.
+        let mut parts = vec![ground::material(whole, well, px(0.), &look).into_any_element()];
+        parts.push(content.into_any_element());
+        parts.push(drawn.outline.into_any_element());
+        parts.push(drawn.field.into_any_element());
+        parts.push(sidebar.into_any_element());
+        parts.push(head::rim(self.chrome).into_any_element());
+        parts.extend(caption);
+        parts.push(over.into_any_element());
+        parts.extend(menu.map(IntoElement::into_any_element));
+        parts.extend(start.map(IntoElement::into_any_element));
+        parts.push(frame_end.into_any_element());
+        parts
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let parts = match self.follow_screen(window, cx) {
+            Some(id) => self.render_screen(id, window, cx),
+            None => self.parts(window, cx),
+        };
+        let shell = div()
             .id("shell")
             .key_context("Shell")
             .track_focus(&self.focus)
             .size_full()
             .relative()
             .font_family(tokens::text::family())
-            .text_color(look.ink.primary)
+            .text_color(cx.look().ink.primary)
             .on_action(
                 cx.listener(|this, _: &FocusField, w, cx| this.command(Command::Field, w, cx)),
             )
@@ -352,7 +422,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Redo, _, _| this.redo()))
             .map(|el| super::places::keys::wire(el, cx))
             .on_action(|_: &Minimize, w, _| w.minimize_window())
-            .on_action(|_: &FullScreen, w, _| w.toggle_fullscreen())
+            .on_action(cx.listener(|this, _: &FullScreen, w, cx| {
+                // The window comes back with the page that has the screen.
+                if !this.leave_screen(cx) {
+                    w.toggle_fullscreen();
+                }
+            }))
             .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.zoom_keys(None, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_keys(Some(true), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_keys(Some(false), cx)))
@@ -373,19 +448,16 @@ impl Render for Shell {
                 if this.switcher.is_some() && !e.modifiers.control {
                     this.commit_switcher(window, cx);
                 }
-            }))
-            // A real window has its own corners.
-            .child(ground::material(whole, well, px(0.), &look))
-            .child(content)
-            .child(drawn.outline)
-            .child(drawn.field)
-            .child(sidebar)
-            .child(head::rim(self.chrome))
-            .children(caption)
-            .child(over)
-            .children(menu)
-            .children(start)
-            .child(frame_end)
+            }));
+        #[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
+        let shell = shell.child(
+            canvas(
+                |_, _, _| (),
+                |_, _, window, _| zephium_page_surface::trace_press(window),
+            )
+            .absolute(),
+        );
+        shell.children(parts)
     }
 }
 
