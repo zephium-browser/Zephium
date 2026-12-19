@@ -53,6 +53,7 @@ async function seed(origin: string, site: string) {
 
 export const fakeTabs = {
   init: async () => {},
+  waitForSession: async () => {},
   dispose() {},
   profile: () => ({ id: PROFILE, name, kind: "default" as const }),
   tabs: () => [...kept, ...open],
