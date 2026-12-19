@@ -97,6 +97,23 @@ impl RenderOnce for Dot {
     }
 }
 
+/// Signs stand alone; a named key like "Tab" stays one word. A space only
+/// keeps two keys apart, as in "Ctrl 0", and is no key itself.
+fn caps(keys: &str) -> Vec<String> {
+    let mut caps: Vec<String> = Vec::new();
+    let mut word = false;
+    for c in keys.chars() {
+        let letter = c.is_ascii_alphanumeric();
+        match caps.last_mut() {
+            Some(cap) if letter && word => cap.push(c),
+            _ if c.is_whitespace() => {}
+            _ => caps.push(c.to_string()),
+        }
+        word = letter;
+    }
+    caps
+}
+
 /// The keys that do the same, one cap for each.
 #[derive(IntoElement)]
 pub struct KeyHint(pub SharedString);
@@ -104,22 +121,11 @@ pub struct KeyHint(pub SharedString);
 impl RenderOnce for KeyHint {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        // Signs stand alone; a named key like "Tab" stays one word.
-        let mut caps: Vec<String> = Vec::new();
-        let mut word = false;
-        for c in self.0.chars() {
-            let letter = c.is_ascii_alphanumeric();
-            match caps.last_mut() {
-                Some(cap) if letter && word => cap.push(c),
-                _ => caps.push(c.to_string()),
-            }
-            word = letter;
-        }
         div()
             .flex()
             .flex_none()
             .gap(space::s2())
-            .children(caps.into_iter().map(move |cap| {
+            .children(caps(&self.0).into_iter().map(move |cap| {
                 div()
                     .flex()
                     .items_center()
@@ -643,5 +649,18 @@ impl RenderOnce for AppTile {
                     .tooltip(move |_, cx| Tooltip::new(name.clone()).view(cx))
             });
         touch.wire(el, self.press)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::caps;
+
+    #[test]
+    fn a_space_between_keys_is_no_key() {
+        assert_eq!(caps("Ctrl 0"), ["Ctrl", "0"]);
+        assert_eq!(caps("Ctrl \\"), ["Ctrl", "\\"]);
+        assert_eq!(caps("⌘0"), ["⌘", "0"]);
+        assert_eq!(caps("Tab"), ["Tab"]);
     }
 }
