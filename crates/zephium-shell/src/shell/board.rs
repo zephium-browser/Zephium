@@ -34,6 +34,22 @@ pub const READABLE: f32 = 0.42;
 /// The same while an agent works on it: what happens there is followed from
 /// farther off.
 pub const FOLLOWED: f32 = 0.22;
+/// The height of a page nobody sees, as a share of its width.
+const NEEDED_HIGH: f32 = 0.7;
+
+/// Paints the page that a run needs and no card shows.
+pub fn unseen(board: Rc<RefCell<Board>>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, (), window, cx| {
+            let page = board.borrow_mut().unseen.take();
+            if let Some(mut page) = page {
+                page.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -74,6 +90,10 @@ pub struct Board {
     pub icons: super::icons::Icons,
     /// Cards a running workflow is using, with what it is doing there.
     pub runs: HashMap<CardId, (super::flow::RunState, gpui::SharedString)>,
+    /// The page a run needs. It stays live wherever the view goes.
+    pub needed: Option<CardId>,
+    /// That page while no card shows it, to be painted at the window's corner.
+    pub unseen: Option<AnyElement>,
 }
 
 impl Board {
@@ -93,6 +113,8 @@ impl Board {
             reduce_motion: false,
             icons: Default::default(),
             runs: HashMap::new(),
+            needed: None,
+            unseen: None,
         }
     }
 
@@ -195,6 +217,7 @@ impl Cards for Painter {
         let state = board.runs.get(&id).map(|(state, _)| run_state(*state));
         let least = match state {
             Some(RunState::Working(_) | RunState::Waiting) => FOLLOWED,
+            _ if board.needed == Some(id) => FOLLOWED,
             _ => READABLE,
         };
         (slot.size.x / board.doc_width >= least).then_some(slot)
@@ -232,8 +255,15 @@ impl Cards for Painter {
             .iter()
             .filter(|p| Some(CardId::from(p.id)) != entered)
             .collect();
-        chosen.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
-        chosen.truncate(2);
+        let needed = board.needed.filter(|id| !board.hold.contains(id));
+        let spare = |p: &PagePlacement| Some(CardId::from(p.id)) != needed;
+        chosen.sort_by(|a, b| {
+            let order = distance(a).total_cmp(&distance(b));
+            spare(a).cmp(&spare(b)).then(order)
+        });
+        // A page nobody sees takes one of the places.
+        let unseen = needed.filter(|_| placements.iter().all(spare));
+        chosen.truncate(if unseen.is_some() { 1 } else { 2 });
         chosen.extend(
             placements
                 .iter()
@@ -241,7 +271,28 @@ impl Cards for Painter {
         );
 
         let mut shown = HashSet::new();
-        pages.begin_place(chosen.iter().map(|p| CardId::from(p.id)).collect(), window);
+        let wanted = chosen.iter().map(|p| CardId::from(p.id)).chain(unseen);
+        pages.begin_place(wanted.collect(), window);
+        board.unseen = unseen.and_then(|id| {
+            // A page stays alive while a window shows a point of it. This one
+            // lies in the window's round corner, out of sight and reach.
+            let point = gpui::size(px(1.), px(1.)) / window.scale_factor();
+            let end = window.viewport_size();
+            let corner = gpui::point(end.width - point.width, end.height - point.height);
+            let wide = px(board.doc_width);
+            let place = Live {
+                bounds: Bounds::new(corner, gpui::size(wide, wide * NEEDED_HIGH)),
+                clip: Bounds::new(corner, point),
+                radius: 0.,
+                foot: false,
+                scale: 1.,
+                order: 0,
+            };
+            let mut element = pages.place(id, place, window, cx)?;
+            let space = window.viewport_size().into();
+            element.prepaint_as_root(gpui::Point::default(), space, window, cx);
+            Some(element)
+        });
         for p in chosen {
             let id = CardId::from(p.id);
             let Some(face) = board.faces.get(&id).cloned() else {

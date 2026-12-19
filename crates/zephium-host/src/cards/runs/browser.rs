@@ -11,6 +11,9 @@ use zephium_page_assist::{
     steps::{self, StepEffect, StepRequest},
 };
 
+/// How long a window may take to show a page before the person is asked to.
+const PATIENCE: Duration = Duration::from_secs(3);
+
 pub(super) struct Offer {
     key: Key,
     card: CardId,
@@ -120,6 +123,7 @@ impl Host {
         let current = || visible.page(key.scope(), s.card, revision);
         let mut started = Instant::now();
         let mut asked = None::<Instant>;
+        let mut waiting = None;
         let page = loop {
             self.runs.check(key)?;
             if mode == ReadMode::Workspace && current().is_none() {
@@ -145,16 +149,27 @@ impl Host {
                     break page;
                 }
             }
-            // Ask again if the person looked elsewhere meanwhile.
-            if current().is_none() && asked.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
+            if current().is_some() {
+                waiting = None;
+            } else if asked.is_none() {
                 let _ = self.events.try_send(Update::Show(s.card));
                 asked = Some(Instant::now());
+            } else if waiting.is_none()
+                && !visible.holds(s.card)
+                && asked.is_some_and(|t| t.elapsed() > PATIENCE)
+            {
+                // Its workspace is closed, or the window has no room for it.
+                waiting = Some(NeedsPage::say(s.card, &self.events)?);
+            }
+            if waiting.is_some() {
+                started = Instant::now();
             }
             if started.elapsed() > Duration::from_secs(25) {
                 return Err(Error::Unavailable);
             }
             tokio::time::sleep(Duration::from_millis(60)).await;
         };
+        drop(waiting);
         let _read = visible.reading(page)?;
         let valid = || {
             current() == Some(page) && page_reader::matches_document(page.item, page.epoch, &url)

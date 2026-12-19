@@ -199,6 +199,7 @@ impl Render for Shell {
                             .size_full()
                             .when(arriving, |el| el.opacity(((d - 0.7) / 0.3).clamp(0., 1.)))
                             .child(self.canvas.clone())
+                            .child(super::board::unseen(self.board.clone()))
                     })
                     .when(
                         self.place == Place::Canvas && self.search.read(cx).is_shown(),
