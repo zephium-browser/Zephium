@@ -1313,7 +1313,7 @@ impl CoverContent {
         });
         if let Some((_, _, bgra)) = &mut bitmap {
             let bg = ground.0.to_le_bytes();
-            for pixel in bgra.chunks_exact_mut(4) {
+            for pixel in bgra.as_chunks_mut::<4>().0 {
                 let a = u16::from(pixel[3]);
                 for i in 0..3 {
                     pixel[i] =

@@ -3577,10 +3577,10 @@ impl EngineHost {
             Ok(transfer) => transfer,
             Err(failure) => {
                 drop(watchdog);
-                if let Some(binding) = self.agent_contexts.get_mut(&destination_id) {
-                    if binding.pending_cookie_transfer == Some(transfer_id) {
-                        binding.pending_cookie_transfer = None;
-                    }
+                if let Some(binding) = self.agent_contexts.get_mut(&destination_id)
+                    && binding.pending_cookie_transfer == Some(transfer_id)
+                {
+                    binding.pending_cookie_transfer = None;
                 }
                 self.complete_windows_agent_cookie_refusal(task, failure);
                 return;
@@ -3600,10 +3600,10 @@ impl EngineHost {
                 entry.insert(pending);
             }
             std::collections::hash_map::Entry::Occupied(_) => {
-                if let Some(binding) = self.agent_contexts.get_mut(&destination_id) {
-                    if binding.pending_cookie_transfer == Some(transfer_id) {
-                        binding.pending_cookie_transfer = None;
-                    }
+                if let Some(binding) = self.agent_contexts.get_mut(&destination_id)
+                    && binding.pending_cookie_transfer == Some(transfer_id)
+                {
+                    binding.pending_cookie_transfer = None;
                 }
                 let _ = pending
                     .transfer

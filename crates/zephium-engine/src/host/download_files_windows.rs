@@ -564,15 +564,14 @@ fn protected_zone(content: &str) -> bool {
                 return false;
             }
             seen_section |= section;
-        } else if section {
-            if let Some((key, value)) = line.split_once('=') {
-                if key.trim().eq_ignore_ascii_case("ZoneId") {
-                    if zone.is_some() {
-                        return false;
-                    }
-                    zone = Some(value.trim());
-                }
+        } else if section
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("ZoneId")
+        {
+            if zone.is_some() {
+                return false;
             }
+            zone = Some(value.trim());
         }
     }
     matches!(zone, Some("3" | "4"))

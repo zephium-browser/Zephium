@@ -254,10 +254,10 @@ pub(crate) struct RefusedFrameHandle(std::rc::Weak<RefCell<RefusedFrameDocuments
 
 impl RefusedFrameHandle {
     pub(crate) fn refuse(&self, url: &str) {
-        if let Some(documents) = self.0.upgrade() {
-            if let Ok(mut documents) = documents.try_borrow_mut() {
-                documents.record(url, Instant::now());
-            }
+        if let Some(documents) = self.0.upgrade()
+            && let Ok(mut documents) = documents.try_borrow_mut()
+        {
+            documents.record(url, Instant::now());
         }
     }
 }

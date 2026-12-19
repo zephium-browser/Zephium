@@ -307,10 +307,10 @@ impl State {
             &self.core,
             command,
             move |outcome| {
-                if let Some(state) = weak.upgrade() {
-                    if let Ok(mut state) = state.try_borrow_mut() {
-                        state.completed(generation, stage, outcome);
-                    }
+                if let Some(state) = weak.upgrade()
+                    && let Ok(mut state) = state.try_borrow_mut()
+                {
+                    state.completed(generation, stage, outcome);
                 }
                 schedule_pump(tab);
             },
@@ -464,10 +464,10 @@ impl State {
                 ) else {
                     return Ok(());
                 };
-                if let Some(state) = weak.upgrade() {
-                    if let Ok(mut state) = state.try_borrow_mut() {
-                        state.context_created(&event);
-                    }
+                if let Some(state) = weak.upgrade()
+                    && let Ok(mut state) = state.try_borrow_mut()
+                {
+                    state.context_created(&event);
                 }
                 schedule_pump(tab);
                 Ok(())

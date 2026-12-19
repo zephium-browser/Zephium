@@ -66,12 +66,12 @@ impl CallbackSample {
 }
 pub(super) fn record_matcher(elapsed: Duration) {
     SAMPLES.with(|samples| {
-        if let Some(samples) = samples.borrow_mut().as_mut() {
-            if samples.matcher.len() < SAMPLE_LIMIT {
-                samples
-                    .matcher
-                    .push(elapsed.as_nanos().min(u64::MAX as u128) as u64);
-            }
+        if let Some(samples) = samples.borrow_mut().as_mut()
+            && samples.matcher.len() < SAMPLE_LIMIT
+        {
+            samples
+                .matcher
+                .push(elapsed.as_nanos().min(u64::MAX as u128) as u64);
         }
     });
 }

@@ -270,10 +270,10 @@ impl AgentSemanticRuntimePlan {
                 DocumentPhase::Failed,
                 SemanticRuntimePortFailure::DocumentReplaced,
             );
-        } else if let Ok(mut state) = self.shared.state.try_borrow_mut() {
-            if state.phase != DocumentPhase::Retired {
-                state.phase = DocumentPhase::Failed;
-            }
+        } else if let Ok(mut state) = self.shared.state.try_borrow_mut()
+            && state.phase != DocumentPhase::Retired
+        {
+            state.phase = DocumentPhase::Failed;
         }
     }
     pub(crate) fn begin_document_load(&self) -> Result<(), ()> {
@@ -309,10 +309,10 @@ impl AgentSemanticRuntimePlan {
             native.renderer_lost();
             return;
         }
-        if let Ok(mut state) = self.shared.state.try_borrow_mut() {
-            if state.phase != DocumentPhase::Retired {
-                state.phase = DocumentPhase::RendererLost;
-            }
+        if let Ok(mut state) = self.shared.state.try_borrow_mut()
+            && state.phase != DocumentPhase::Retired
+        {
+            state.phase = DocumentPhase::RendererLost;
         }
     }
 
@@ -708,10 +708,10 @@ impl NativeRuntime {
             self.finish_action(Err(AgentSemanticActionRuntimeFailure::Cancelled));
             return Ok(());
         }
-        if let Ok(mut state) = self.shared.state.try_borrow_mut() {
-            if let Some(pending) = state.pending_action.as_mut() {
-                pending.handed_off = true;
-            }
+        if let Ok(mut state) = self.shared.state.try_borrow_mut()
+            && let Some(pending) = state.pending_action.as_mut()
+        {
+            pending.handed_off = true;
         }
         self.dispatch_command(generation, stage, command)
     }
@@ -890,13 +890,12 @@ impl NativeRuntime {
                 Some((pending.document_generation, command))
             })
         };
-        if let Some((generation, command)) = wait {
-            if self
+        if let Some((generation, command)) = wait
+            && self
                 .dispatch_action_native(generation, CommandStage::ActionQuiet, command)
                 .is_ok()
-            {
-                return;
-            }
+        {
+            return;
         }
         self.finish_action(Ok(evidence));
     }
@@ -1289,17 +1288,16 @@ impl NativeRuntime {
             callback_panicked,
         );
         if dispatched.is_err() {
-            if let Ok(mut state) = self.shared.state.try_borrow_mut() {
-                if state.in_flight
+            if let Ok(mut state) = self.shared.state.try_borrow_mut()
+                && state.in_flight
                     == Some(InFlightCommand {
                         document_generation,
                         stage,
                     })
-                {
-                    state.in_flight = None;
-                    if stage == CommandStage::RuntimeEnable {
-                        state.context_events_enabled = false;
-                    }
+            {
+                state.in_flight = None;
+                if stage == CommandStage::RuntimeEnable {
+                    state.context_events_enabled = false;
                 }
             }
             return Err(());

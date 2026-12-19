@@ -1800,31 +1800,29 @@ pub fn detach_privileged_environment_update(label: &str) -> bool {
     let Ok(removal) = removal else {
         return false;
     };
-    if let Some((environment, token)) = removal {
-        if unsafe { environment.remove_NewBrowserVersionAvailable(token) }.is_err() {
-            // Restore ownership for the final same-apartment retry. Installation
-            // for an existing label is immutable, so no replacement can have
-            // legitimately acquired this empty token slot.
-            let restored = PRIVILEGED_ENVIRONMENT_REGISTRATIONS.with(|registrations| {
-                let Ok(mut registrations) = registrations.try_borrow_mut() else {
-                    return false;
-                };
-                let Some(registration) = registrations.get_mut(label) else {
-                    return false;
-                };
-                if registration.update_token.is_some() {
-                    return false;
-                }
-                registration.update_token = Some(token);
-                true
-            });
-            if !restored {
-                eprintln!(
-                    "runtime: could not restore failed privileged update-observer removal token"
-                );
+    if let Some((environment, token)) = removal
+        && unsafe { environment.remove_NewBrowserVersionAvailable(token) }.is_err()
+    {
+        // Restore ownership for the final same-apartment retry. Installation
+        // for an existing label is immutable, so no replacement can have
+        // legitimately acquired this empty token slot.
+        let restored = PRIVILEGED_ENVIRONMENT_REGISTRATIONS.with(|registrations| {
+            let Ok(mut registrations) = registrations.try_borrow_mut() else {
+                return false;
+            };
+            let Some(registration) = registrations.get_mut(label) else {
+                return false;
+            };
+            if registration.update_token.is_some() {
+                return false;
             }
-            return false;
+            registration.update_token = Some(token);
+            true
+        });
+        if !restored {
+            eprintln!("runtime: could not restore failed privileged update-observer removal token");
         }
+        return false;
     }
     true
 }
