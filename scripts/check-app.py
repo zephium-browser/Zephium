@@ -25,12 +25,62 @@ color:#174c42;border:0;border-radius:8px;font:18px/48px system-ui;text-align:cen
 <button style="top:380px" onclick="document.title=prompt('Name this walk','Cliffs')??'Skipped'">Name walk</button>"""
 
 
+# Only fake values. The browser reports fixed outcomes, never form contents.
+def sign_in(title, user="ana", secret="", *, split=False, same=False):
+    name = "" if split else f'<input id="who" autocomplete="username" value="{user}">'
+    return f"""<!doctype html><title>{title}</title>
+    <style>input,button{{position:absolute;left:40px;width:210px;height:40px}}
+    #who{{top:60px}} #field{{top:120px}} button{{top:200px}}</style>
+    <main><h1>Member area</h1><form action="/try" method="post">
+    {name}<input id="field" type="password" name="check" autocomplete="current-password">
+    <button>Continue</button></form>
+    <button style="top:260px" onclick="field.value='incorrect';field.focus()">Try another</button>
+    </main><script>
+    const field = document.getElementById('field');
+    field.value = '{secret}';
+    field.oninput = () => {{
+      const who = document.getElementById('who');
+      document.title = who?.value === 'ana' && field.value.length > 0 ? 'Filled' : 'Unexpected';
+    }};
+    if ({int(same)}) field.form.onsubmit = event => {{
+      event.preventDefault();
+      if (field.value === '{secret}') {{
+        field.form.remove();
+        document.title = 'Member home';
+      }}
+    }};
+    </script>""".encode()
+
+
+MEMBER = b"""<!doctype html><title>Welcome</title>
+<button style="position:absolute;top:200px;left:40px;width:210px;height:40px"
+onclick="location.href='/signin'">Sign out</button>"""
+NAME = b"""<!doctype html><title>Account name</title>
+<form action="/next" method="post">
+<input id="who" autocomplete="username" value="bea">
+<button style="position:absolute;top:200px;left:40px;width:210px;height:40px">Next</button></form>"""
+
+
 class Site(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def html(self, data):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
+        if self.path == "/next" and length == 0:
+            return self.html(sign_in("Password only", secret="fixture-one", split=True))
+        if self.path == "/try" and 0 < length <= 128:
+            if self.rfile.read(length) in (b"check=fixture-one", b"check=fixture-two"):
+                return self.html(MEMBER)
+            return self.html(sign_in("Try again", secret="fixture-one"))
         if self.path != "/v1/search" or not 0 < length <= 8192:
             self.send_error(400)
             return
@@ -44,7 +94,15 @@ class Site(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         title = {"/link": "Coastal journal", "/window": "Walking map"}.get(self.path)
-        if title:
+        if self.path == "/signin":
+            data = sign_in("Sign in", user="")
+        elif self.path == "/change":
+            data = sign_in("New password", secret="fixture-two")
+        elif self.path in ("/same", "/again"):
+            data = sign_in("Member form", "cam" if self.path == "/same" else "dan", "fixture-one", same=True)
+        elif self.path == "/name":
+            data = NAME
+        elif title:
             data = SITE.split(b"<a ")[0].replace(b"Field notes", title.encode()).replace(
                 b"Along the coast", title.encode())
         elif self.path in ("/a7c-ii", "/a7-iii") and "Cookie" not in self.headers:
@@ -78,12 +136,7 @@ class Site(http.server.BaseHTTPRequestHandler):
         else:
             self.send_error(404)
             return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        self.html(data)
 
 
 def memory(process):
@@ -136,7 +189,8 @@ def report(out, log, status, samples):
     if status != 0:
         failures.append(f"process exit {status}")
     agent = ("live agent", "live adjustment") if os.getenv("ZEPHIUM_MODEL_ORIGIN") else ("not set up",)
-    for required in ("clean quit", "journey complete", "Today", *agent, "agent refused",
+    passwords = ("saved passwords", "private sign in") if os.name != "nt" else ()
+    for required in (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
                      "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
@@ -220,9 +274,11 @@ def wait(app, deadline, sample, scenes):
 def run(binary, out, sample=None):
     samples = {}
     scenes = threading.Event()
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, \
+            http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as other:
+        threading.Thread(target=other.serve_forever, daemon=True).start()
         threading.Thread(target=site.serve_forever, daemon=True).start()
-        env = dict(os.environ, GPUI_A11Y_ACTIVE="1", ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
+        env = dict(os.environ, GPUI_A11Y_ACTIVE="1", ZEPHIUM_CHECK_OTHER_PORT=str(other.server_port), ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
         local = ("http://127.0.0.1:8787", "http://127.0.0.1:8787/")
         if "ZEPHIUM_MODEL_ORIGIN" in env and env["ZEPHIUM_MODEL_ORIGIN"] not in local:
             raise SystemExit("The agent check requires the local development service")
@@ -280,6 +336,7 @@ def run(binary, out, sample=None):
                 app.wait()
                 reader.join(timeout=3)
                 site.shutdown()
+                other.shutdown()
     return report(out, "".join(log), app.returncode, samples)
 
 

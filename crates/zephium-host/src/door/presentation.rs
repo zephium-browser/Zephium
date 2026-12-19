@@ -63,6 +63,29 @@ impl Presentation {
         *s.readers.entry(page.item).or_default() += 1;
         Ok(ReadingPage(self.clone(), page.item))
     }
+    /// Revoke outstanding page offers before dispatching a fill. A reader
+    /// already holding the page must finish before the person can fill it.
+    pub(crate) fn begin_fill(&self, card: CardId, item: ItemId, epoch: u64) -> bool {
+        let Ok(mut s) = self.0.lock() else {
+            return false;
+        };
+        if !s.active
+            || s.readers.contains_key(&item)
+            || s.window.anonymous.contains(&card)
+            || !s
+                .shown
+                .get(&card)
+                .is_some_and(|p| !p.anonymous && p.item == item && p.epoch == epoch)
+        {
+            return false;
+        }
+        s.serial += 1;
+        let serial = s.serial;
+        if let Some(page) = s.shown.get_mut(&card) {
+            page.serial = serial;
+        }
+        true
+    }
     pub(crate) fn in_use(&self, item: ItemId) -> bool {
         self.0
             .lock()
@@ -296,4 +319,41 @@ fn the_last_check_rejects_an_expired_changed_hidden_or_touched_page() {
     let fourth = pin();
     shown.revoke(item);
     assert!(!valid(fourth, 1, true));
+}
+
+#[test]
+fn an_agent_page_or_active_reader_cannot_be_filled_and_a_fill_revokes_old_tools() {
+    let scope = Scope {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: Some(3.into()),
+    };
+    let card = CardId::generate();
+    let item = ItemId::generate();
+    let visible = Presentation::default();
+    let bind = |anonymous: bool| {
+        visible.bind(Arc::new(Window {
+            scope: Some(scope),
+            pages: [card].into(),
+            cards: [(card, 7)].into(),
+            anonymous: if anonymous {
+                [card].into()
+            } else {
+                HashSet::new()
+            },
+        }));
+        visible.active(true);
+        visible.present(card, item, 1, anonymous);
+    };
+    bind(true);
+    assert!(!visible.begin_fill(card, item, 1));
+    bind(false);
+    let page = visible.page(scope, card, Some(7)).unwrap();
+    let reader = visible.reading(page).unwrap();
+    assert!(!visible.begin_fill(card, item, 1));
+    drop(reader);
+    assert!(!visible.begin_fill(card, item, 2));
+    assert!(visible.begin_fill(card, item, 1));
+    assert!(visible.reading(page).is_err());
+    assert!(!visible.current(scope, card, Some(7), page, std::time::Duration::ZERO, true));
 }

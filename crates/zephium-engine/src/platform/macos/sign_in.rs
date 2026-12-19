@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
@@ -54,7 +55,23 @@ pub(crate) fn set_keeping(profile: ProfileId, offers: bool) {
     KEEPING.with(|keeping| keeping.borrow_mut().insert(profile, offers));
 }
 
+pub(crate) fn remove_profile(profile: ProfileId) {
+    KEEPING.with_borrow_mut(|keeping| keeping.remove(&profile));
+}
+
+struct FirstStep {
+    site: SignInSite,
+    name: String,
+    at: Instant,
+}
+impl FirstStep {
+    fn for_site(self, site: &SignInSite) -> Option<String> {
+        (self.site == *site && self.at.elapsed() < Duration::from_secs(60)).then_some(self.name)
+    }
+}
+
 struct HandlerIvars {
+    first: RefCell<Option<FirstStep>>,
     page: Weak<WKWebView>,
     world: Retained<WKContentWorld>,
     profile: ProfileId,
@@ -116,7 +133,7 @@ fn admit(ivars: &HandlerIvars, message: &WKScriptMessage) -> Option<SignInMessag
     };
     match part(0)?.as_str() {
         "gone" => Some(SignInMessage::Gone),
-        "sent" => {
+        action @ ("sent" | "name") => {
             // SAFETY: as above.
             let (scheme, host, port) = unsafe { (origin.protocol(), origin.host(), origin.port()) };
             let port = u16::try_from(port).ok()?;
@@ -131,7 +148,25 @@ fn admit(ivars: &HandlerIvars, message: &WKScriptMessage) -> Option<SignInMessag
                 address.push_str(&format!(":{port}"));
             }
             let site = SignInSite::of(&Url::parse(&address).ok()?)?;
-            SignIn::new(site, part(1)?, part(2)?).map(SignInMessage::Sent)
+            let mut name = part(1)?;
+            if action == "name" {
+                ivars.first.replace(Some(FirstStep {
+                    site,
+                    name,
+                    at: Instant::now(),
+                }));
+                return None;
+            }
+            if let Some(first) = ivars.first.take()
+                && name.is_empty()
+            {
+                name = first.for_site(&site).unwrap_or_default();
+            }
+            let password = part(2)?;
+            if name.trim() == password {
+                name.clear();
+            }
+            SignIn::new(site, name, password).map(SignInMessage::Sent)
         }
         _ => None,
     }
@@ -157,6 +192,7 @@ impl SignInForms {
         // SAFETY: main-thread WebKit calls on a live view.
         let controller = unsafe { page.configuration().userContentController() };
         let handler = Handler::alloc(mtm).set_ivars(HandlerIvars {
+            first: RefCell::default(),
             page: Weak::from(page),
             world: world.clone(),
             profile,
@@ -198,6 +234,7 @@ impl SignInForms {
                 ("name", &sign_in.name),
                 ("password", &sign_in.password),
             ],
+            false,
             done,
         );
     }
@@ -206,14 +243,21 @@ impl SignInForms {
     pub(crate) fn stays(&self, done: impl Fn(bool) + 'static) {
         self.ask(
             "await new Promise((next) => setTimeout(next, 700)); \
-             return globalThis.__zephiumSignIn?.stays() ?? false;",
+             return globalThis.__zephiumSignIn?.stays() ?? true;",
             &[],
+            true,
             done,
         );
     }
-    fn ask(&self, body: &str, given: &[(&str, &str)], done: impl Fn(bool) + 'static) {
+    fn ask(
+        &self,
+        body: &str,
+        given: &[(&str, &str)],
+        fallback: bool,
+        done: impl Fn(bool) + 'static,
+    ) {
         let Some(page) = self.page.load() else {
-            return done(false);
+            return done(fallback);
         };
         let names: Vec<_> = given.iter().map(|(n, _)| NSString::from_str(n)).collect();
         let values: Vec<Retained<AnyObject>> = given
@@ -226,7 +270,7 @@ impl SignInForms {
             // SAFETY: WebKit keeps the value alive for the block's call.
             let yes = unsafe { value.as_ref() }
                 .and_then(|value| value.downcast_ref::<NSNumber>())
-                .is_some_and(NSNumber::boolValue);
+                .map_or(fallback, NSNumber::boolValue);
             done(yes);
         });
         // SAFETY: main-thread WebKit call on a live view and world; no frame
@@ -252,5 +296,38 @@ impl Drop for SignInForms {
                     &self.world,
                 );
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_first_step_belongs_to_one_site_for_one_minute() {
+        let site = SignInSite::parse("https://shop.example").unwrap();
+        let first = |at| FirstStep {
+            site: site.clone(),
+            name: "ana".into(),
+            at,
+        };
+        let now = Instant::now();
+        assert_eq!(first(now).for_site(&site).as_deref(), Some("ana"));
+        assert!(first(now - Duration::from_secs(61))
+            .for_site(&site)
+            .is_none());
+        for other in ["https://shop.example:444", "https://other.example"] {
+            assert!(first(now)
+                .for_site(&SignInSite::parse(other).unwrap())
+                .is_none());
+        }
+    }
+    #[test]
+    fn removing_one_profile_drops_its_forms_only() {
+        let (a, b) = (ProfileId::generate(), ProfileId::generate());
+        set_keeping(a, true);
+        set_keeping(b, false);
+        remove_profile(a);
+        assert!(!keeps(a) && !offers(a) && keeps(b) && !offers(b));
+        remove_profile(b);
     }
 }

@@ -843,6 +843,7 @@ impl Desktop {
     }
 
     fn quit(&self, cx: &mut gpui::App) -> Option<Closing> {
+        zephium_shell::Shell::clear_copied_password(cx);
         if let Some(closing) = self.0.borrow().closing.clone() {
             return Some(closing);
         }

@@ -151,17 +151,22 @@ impl Surfaces {
     pub fn answer(&mut self, link: &Link, ticket: Ticket, answer: Answer) -> bool {
         let Some(main) = &self.main else { return false };
         let mut main = main.borrow_mut();
-        // The check can accept a real script dialog. All other affirmative
-        // paths use shell-only tickets that never reach the native host.
+        // Only script dialogs and the throwaway sign-in fixture can be accepted.
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if std::env::args_os().any(|a| a == "--check-app")
             && !matches!(answer, Answer::Deny)
             && !link.current().prompts.entries.iter().any(|q| {
                 q.ticket == ticket
-                    && matches!(
-                        q.question,
-                        crate::pages::Question::Panel(crate::pages::Panel::Dialog { .. })
-                    )
+                    && match &q.question {
+                        Question::Panel(Panel::Dialog { .. }) => true,
+                        Question::KeepPassword { site, .. } => {
+                            main.core.fixture().is_some()
+                                && std::env::var("ZEPHIUM_CHECK_PORT").is_ok_and(|port| {
+                                    site.as_str() == format!("http://127.0.0.1:{port}")
+                                })
+                        }
+                        _ => false,
+                    }
             })
         {
             println!("FAIL unexpected native prompt");
@@ -216,6 +221,10 @@ impl Surfaces {
     }
     pub fn system_passwords(&self, link: &Link, id: CardId) -> Result<(), &'static str> {
         match &self.main {
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            Some(m) if m.borrow().core.fixture().is_some() => {
+                Err("System passwords are unavailable in the app check.")
+            }
             Some(m) => link.password_suggestions(&mut m.borrow_mut(), id),
             None => Ok(()),
         }

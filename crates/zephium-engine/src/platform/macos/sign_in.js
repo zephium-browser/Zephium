@@ -1,7 +1,7 @@
 (() => {
   // Notes what a person typed to sign in, so it can be kept if they say so,
   // and fills in what they kept when they ask. It runs in a world the page
-  // cannot reach, and does nothing until a password field takes focus.
+  // cannot reach. Only a form submission or password focus starts a sign-in.
   const CHECKS = 24;
   const PAUSE = 500;
   const tell = (what) => webkit.messageHandlers.zephiumSignIn.postMessage(what);
@@ -20,7 +20,7 @@
 
   const nameOf = (password) => {
     const all = inputs(password);
-    const said = all.find((i) => /\busername\b/.test(purpose(i)));
+    const said = all.find((i) => typed.has(i.type) && /\busername\b/.test(purpose(i)));
     if (said) return said;
     const before = all
       .slice(0, all.indexOf(password))
@@ -46,16 +46,36 @@
     let left = CHECKS;
     const watched = field;
     timer = setInterval(() => {
-      if (!watched || !shown(watched)) tell(["gone"]);
-      else if (--left > 0) return;
+      if (!watched || !shown(watched)) {
+        // A failed attempt can replace the whole form with a new one.
+        if (!passwords().length) tell(["gone"]);
+      } else if (--left > 0) return;
       clearInterval(timer);
     }, PAUSE);
   };
+  // Some sites ask for a name on a page of its own.
+  addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!event.isTrusted || !(form instanceof HTMLFormElement) ||
+        form.querySelector('input[type="password"]')) return;
+    const name = form.querySelector('input[autocomplete~="username"],input[type="email"]');
+    if (name && typed.has(name.type) && shown(name) && name.value && name.value.length <= 1024) {
+      tell(["name", name.value]);
+    }
+  }, true);
+
+  let taken = false;
   const take = () => {
+    if (taken) return;
     if (!field || !field.isConnected) return;
     const password = passwordOf(field);
     if (!password) return;
-    tell(["sent", nameOf(password)?.value ?? "", password.value]);
+    // A single press can deliver keydown, click and submit.
+    taken = true;
+    setTimeout(() => { taken = false; }, 0);
+    const name = nameOf(password)?.value ?? "";
+    if (name.length > 1024 || password.value.length > 4096) return;
+    tell(["sent", name, password.value]);
     gone();
   };
 
@@ -124,6 +144,9 @@
       if (!target && !(named && typed.has(named.type))) return false;
       if (named && name && shown(named) && !named.readOnly) write(named, name);
       if (target) {
+        // Writing the name ran the site's input handlers.
+        if (target.type !== "password" || !shown(target) || target.readOnly ||
+            target.ownerDocument !== document || location.origin !== site) return false;
         write(target, password);
         if (!field) listen();
         field = target;

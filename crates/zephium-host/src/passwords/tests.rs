@@ -135,3 +135,109 @@ async fn a_site_turned_away_is_not_asked_about_again() {
     assert!(offered(&owner, typed(SHOP, "ana", "one")).await.is_some());
     assert!(owner.drain().await);
 }
+
+#[tokio::test]
+async fn fills_reorder_immediately_and_write_once_at_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let (id, keys) = (ProfileId::generate(), System::new(true).keys);
+    let owner = new(dir.path(), id, keys.clone());
+    for name in ["ana", "bea", "caro"] {
+        done(
+            &owner,
+            PasswordAsk::Keep(typed(SHOP, name, "fixture-secret")),
+        )
+        .await
+        .unwrap();
+    }
+    let bytes = || std::fs::read(sealed::path(dir.path(), id)).unwrap();
+    let start = bytes();
+    for n in [2, 1, 2] {
+        let (to, recv) = oneshot::channel();
+        done(&owner, PasswordAsk::Fill(n, to)).await.unwrap();
+        assert!(recv.await.is_ok());
+        assert_eq!(owner.latest().value.logins[0].id, n);
+        assert!(bytes() == start);
+    }
+    assert!(owner.drain().await);
+    let end = bytes();
+    assert!(start != end);
+    let owner = new(dir.path(), id, keys);
+    done(&owner, PasswordAsk::Open).await.unwrap();
+    let list = owner.latest();
+    let names = list
+        .value
+        .logins
+        .iter()
+        .map(|one| one.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["bea", "ana", "caro"]);
+    assert!(owner.drain().await);
+    assert!(bytes() == end);
+}
+
+#[test]
+fn retry_removes_the_key_even_when_the_file_is_already_gone() {
+    struct Closed;
+    impl Keys for Closed {
+        fn read(&self, _: ProfileId) -> std::result::Result<Option<sealed::Key>, Fault> {
+            unreachable!()
+        }
+        fn write(&self, _: ProfileId, _: &sealed::Key) -> std::result::Result<(), Fault> {
+            unreachable!()
+        }
+        fn remove(&self, _: ProfileId) -> std::result::Result<(), Fault> {
+            Err(Fault::Closed)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (id, keys) = (ProfileId::generate(), System::new(true).keys);
+    let mut file = sealed::File::new(dir.path(), id, keys.clone());
+    file.write(&Kept::default()).unwrap();
+    assert!(!forget(dir.path(), id, &Closed));
+    assert!(!file.exists() && keys.read(id).unwrap().is_some());
+    assert!(forget(dir.path(), id, &*keys));
+    assert!(keys.read(id).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_filled_password_never_reaches_diagnostics() {
+    // The panic hook is global. Exercise it in a separate test process.
+    const CHILD: &str = "ZEPHIUM_DIAGNOSTICS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "passwords::tests::a_filled_password_never_reaches_diagnostics",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let owner = new(dir.path(), ProfileId::generate(), System::new(true).keys);
+    const SECRET: &str = "private-fixture-marker";
+    done(&owner, PasswordAsk::Keep(typed(SHOP, "ana", SECRET)))
+        .await
+        .unwrap();
+    let (to, recv) = oneshot::channel();
+    done(&owner, PasswordAsk::Fill(1, to)).await.unwrap();
+    let filled = recv.await.unwrap().sign_in;
+    let event = zephium_core::ports::engine::EngineEvent::SignInSent {
+        id: zephium_core::ids::ItemId::generate(),
+        sign_in: filled.clone(),
+    };
+    assert!(!format!("{event:?}").contains(SECRET));
+    assert!(owner.drain().await);
+    crate::diagnostics::install(dir.path().to_owned(), "test");
+    let _ = std::panic::catch_unwind(|| std::panic::panic_any(filled.password.to_string()));
+    let logs = dir.path().join("Logs");
+    for (name, expected) in [
+        ("session.log", "Panic"),
+        ("last-crash.txt", "Zephium test stopped"),
+    ] {
+        let report = std::fs::read_to_string(logs.join(name)).unwrap();
+        assert!(report.contains(expected) && !report.contains(SECRET));
+    }
+}

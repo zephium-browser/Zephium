@@ -55,14 +55,16 @@ impl CardPages {
                 return None;
             }
             SignInGone { id } => {
-                self.sign_in_worked(*id);
+                self.sign_in_worked(*id, false);
                 return None;
             }
-            LoadingChanged { id, loading: false } if self.sign_in_lands(*id) => *id,
+            LoadingChanged { id, loading } => {
+                self.sign_in_lands(*id, Some(!loading));
+                *id
+            }
             UrlChanged { id, .. }
             | PresentationPending { id, .. }
             | PresentationReady { id, .. }
-            | LoadingChanged { id, .. }
             | TitleChanged { id, .. }
             | MediaCaptureChanged { id, .. }
             | AudioChanged { id, .. }
@@ -325,11 +327,18 @@ impl CardPages {
             p.prompt = old;
             return None;
         }
+        if matches!(old, Some((_, _, Question::KeepPassword { .. }))) {
+            p.sign_in = None;
+        }
         if let Some(q) = q {
             self.serial += 1;
             p.prompt = Some((Ticket(self.serial), Instant::now(), q));
         }
-        if old.is_some() || p.prompt.is_some() {
+        let changed = old.is_some() || p.prompt.is_some();
+        if matches!(event, PresentationPending { .. } | PresentationReady { .. }) {
+            self.sign_in_lands(id, None);
+        }
+        if changed {
             self.publish_prompts();
         }
         if let Some((_, _, old)) = old {

@@ -420,11 +420,12 @@ impl Shell {
             sheet = sheet.inside(TextField::new(input, *label, inner));
         }
         if matches!(a.question, Question::Keep { .. }) {
-            sheet = sheet.aside(
-                Button::new("ask-never", "Never for this site")
-                    .kind(ButtonKind::Bare)
-                    .on_press(act(Answer::Deny)),
-            );
+            let never = Button::new("ask-never", "Never for this site")
+                .kind(ButtonKind::Bare)
+                .on_press(act(Answer::Deny));
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            let never = super::check::locate(never, a.buttons[2].clone());
+            sheet = sheet.aside(never);
         }
         if waiting > 0 {
             sheet = sheet.aside(

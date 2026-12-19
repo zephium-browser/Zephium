@@ -10,7 +10,7 @@ use gpui::{ClipboardItem, SharedString};
 use std::{rc::Rc, time::Duration};
 use zephium_core::preferences::Preference as P;
 use zephium_host::passwords::{
-    Filling, Lock, Login, PasswordAsk, Passwords, Secret, FORMS, UNPROVEN,
+    clipboard, Filling, Lock, Login, PasswordAsk, Passwords, Secret, FORMS, UNPROVEN,
 };
 use zephium_ui::parts::{Body, Menu, Turning, Typed as _};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Chip, MenuItem, Opens, SettingRow};
@@ -26,6 +26,13 @@ const ROWS: usize = 60;
 const CHOICES: usize = 3;
 const OURS: u64 = 1 << 63;
 const CLOSED: &str = "Your passwords have closed. Try again.";
+
+// Shared by every window. Replacing it cancels the previous timer.
+struct Copied {
+    _timer: gpui::Task<()>,
+    receipt: Rc<clipboard::Copy>,
+}
+impl gpui::Global for Copied {}
 
 #[derive(Default)]
 pub(in crate::shell) struct State {
@@ -347,19 +354,32 @@ impl Shell {
         self.everyday.passwords.shown = Some((id, secret, hides));
         cx.notify();
     }
+    pub fn clear_copied_password(cx: &mut gpui::App) {
+        if let Some(copy) = cx.try_global::<Copied>() {
+            copy.receipt.clear();
+        }
+    }
+
     fn copy_secret(&mut self, secret: Secret, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(secret.to_string()));
-        // It leaves again, unless something else was copied since.
-        cx.spawn(async move |_, cx| {
+        let Some(receipt) = clipboard::write(&secret) else {
+            return self.notice("Couldn’t copy the password. Try again.", cx);
+        };
+        let receipt = Rc::new(receipt);
+        let pending = receipt.clone();
+        let timer = cx.spawn(async move |_, cx| {
             cx.background_executor().timer(COPIED).await;
-            cx.update(|cx| {
-                let now = cx.read_from_clipboard().and_then(|item| item.text());
-                if now.as_deref() == Some(secret.as_str()) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            // Another program can briefly hold the Windows clipboard open.
+            for _ in 0..10 {
+                if receipt.clear() {
+                    return;
                 }
-            });
-        })
-        .detach();
+                cx.background_executor().timer(clipboard::RETRY).await;
+            }
+        });
+        cx.set_global(Copied {
+            _timer: timer,
+            receipt: pending,
+        });
         self.say(Sign::Key, "Password copied for one minute", None, cx);
     }
 

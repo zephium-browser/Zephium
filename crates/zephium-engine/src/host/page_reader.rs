@@ -58,7 +58,7 @@ pub(super) fn admits(target: &str) -> bool {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     if super::workflow::CHECK_PAGE
         .get()
-        .is_some_and(|(_, url)| url == target)
+        .is_some_and(|(_, url)| super::workflow::fixture_url(url, target))
     {
         return enabled();
     }
@@ -329,7 +329,9 @@ impl EngineHost {
             .navigation
             .committed_snapshot()
             .ok_or(PageReadFailure::NotReady)?;
-        if committed.presentation_id().into_raw() != epoch {
+        if committed.presentation_id().into_raw() != epoch
+            || view.navigation.shareable() != Some(committed)
+        {
             return Err(PageReadFailure::PageChanged);
         }
         if !admits(&url) {

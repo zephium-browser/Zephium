@@ -197,8 +197,8 @@ impl File {
 
 pub(super) fn forget(path: &Path, profile: ProfileId, keys: &dyn Keys) -> Result<(), Fault> {
     match std::fs::remove_file(path) {
-        // Nothing was ever kept, so the system's store is not asked either.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        // A previous attempt may have removed only the file.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => keys.remove(profile),
         Err(_) => Err(Fault::Unsaved),
         Ok(()) => keys.remove(profile),
     }

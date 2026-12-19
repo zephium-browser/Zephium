@@ -2370,7 +2370,7 @@ impl EngineHost {
                 super::page_reader::enabled(),
                 Rc::new(move || {
                     committed
-                        .current_committed()
+                        .shareable()
                         .map(|epoch| epoch.presentation_id().into_raw())
                 }),
                 Rc::new(move || settled.current() == settled.current_committed()),
@@ -2626,24 +2626,28 @@ impl EngineHost {
             return None;
         }
         #[cfg(target_os = "macos")]
-        crate::platform::macos::autofill::show_key_in_sign_in_fields(
-            &crate::platform::imp::native_webview(&view),
-            partition.profile(),
-        );
+        if !workflow && !public_card {
+            crate::platform::macos::autofill::show_key_in_sign_in_fields(
+                &crate::platform::imp::native_webview(&view),
+                partition.profile(),
+            );
+        }
         #[cfg(target_os = "macos")]
-        let sign_in = crate::platform::macos::sign_in::keeps(partition.profile())
-            .then(|| {
-                let tab = id.clone();
-                crate::platform::macos::sign_in::SignInForms::install(
-                    &crate::platform::imp::native_webview(&view),
-                    partition.profile(),
-                    move |message| {
-                        let tab = tab.get();
-                        let _ = super::try_with(move |host| host.sign_in_message(tab, message));
-                    },
-                )
-            })
-            .flatten();
+        let sign_in = (!workflow
+            && !public_card
+            && crate::platform::macos::sign_in::keeps(partition.profile()))
+        .then(|| {
+            let tab = id.clone();
+            crate::platform::macos::sign_in::SignInForms::install(
+                &crate::platform::imp::native_webview(&view),
+                partition.profile(),
+                move |message| {
+                    let tab = tab.get();
+                    let _ = super::try_with(move |host| host.sign_in_message(tab, message));
+                },
+            )
+        })
+        .flatten();
         // Private windows run no extensions, so their pages carry no button.
         #[cfg(target_os = "macos")]
         let store_button = if matches!(partition, Partition::Ephemeral(_)) {

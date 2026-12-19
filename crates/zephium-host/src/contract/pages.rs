@@ -894,12 +894,10 @@ impl Window {
     }
     /// Whether this page can be signed in to, and where.
     pub fn sign_in_site(&self, card: CardId) -> Option<zephium_core::sign_in::SignInSite> {
-        let page = self
-            .issued
-            .pages
-            .cards
-            .get(&card)
-            .filter(|_| !self.private)?;
+        let page =
+            self.issued.pages.cards.get(&card).filter(|_| {
+                !self.private && !self.issued.canvas.bindings.anonymous.contains(&card)
+            })?;
         zephium_core::sign_in::SignInSite::of(&url::Url::parse(&page.url).ok()?)
     }
     /// Replies can carry credentials. Consume them on the foreground thread,

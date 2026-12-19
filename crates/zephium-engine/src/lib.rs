@@ -2700,7 +2700,14 @@ impl WebviewEngine {
     /// sign-in was sent while `offers` is on. A private window never asks.
     pub fn keep_sign_ins(&self, profile: ProfileId, offers: bool) {
         #[cfg(target_os = "macos")]
-        let _ = self.run(move || platform::macos::sign_in::set_keeping(profile, offers));
+        {
+            let retirement = self.retirement.clone();
+            let _ = self.run(move || {
+                if lock_retirement_gate(&retirement).profile_is_active(profile) {
+                    platform::macos::sign_in::set_keeping(profile, offers);
+                }
+            });
+        }
         #[cfg(not(target_os = "macos"))]
         let _ = (profile, offers);
     }
@@ -2709,16 +2716,17 @@ impl WebviewEngine {
     pub fn fill_sign_in(
         &self,
         id: ItemId,
+        document: NavigationPresentationId,
         sign_in: zephium_core::sign_in::SignIn,
         done: impl Fn(bool) + Send + 'static,
     ) -> NativeDispatch {
         #[cfg(target_os = "macos")]
         {
-            self.run_for_active_item(id, move |h| h.fill_sign_in(id, &sign_in, done))
+            self.run_for_active_item(id, move |h| h.fill_sign_in(id, document, &sign_in, done))
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (id, sign_in, done);
+            let _ = (id, document, sign_in, done);
             NativeDispatch::Unsupported
         }
     }

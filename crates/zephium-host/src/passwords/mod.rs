@@ -2,6 +2,7 @@
 //! worked; filled only when the person asks, on the site they were kept for;
 //! and shown only after the system has checked who is there. A password never
 //! enters the list, a log or a question.
+pub mod clipboard;
 mod person;
 mod sealed;
 #[cfg(test)]
@@ -83,6 +84,7 @@ pub enum PasswordAsk {
     Never(SignInSite),
     /// The person may be asked about this site again.
     Allow(SignInSite),
+    FlushOrder,
     Fill(u64, oneshot::Sender<Filling>),
     /// Shown or copied, once the system knows who asks.
     Show(u64, Proven, oneshot::Sender<Secret>),
@@ -105,6 +107,17 @@ struct One {
     name: String,
     password: Secret,
     used: i64,
+}
+impl Kept {
+    // Two accounts may be chosen within the same second.
+    fn next_use(&self) -> i64 {
+        self.logins
+            .iter()
+            .map(|one| one.used.saturating_add(1))
+            .max()
+            .unwrap_or_default()
+            .max(now())
+    }
 }
 impl One {
     fn plain(&self) -> Login {
@@ -151,6 +164,7 @@ struct Service {
     file: sealed::File,
     kept: Option<Kept>,
     removed: Option<One>,
+    order_changed: bool,
 }
 
 fn words(fault: Fault) -> &'static str {
@@ -178,12 +192,17 @@ pub(crate) fn new(root: &Path, profile: ProfileId, keys: Arc<dyn Keys>) -> Passw
         file,
         kept: None,
         removed: None,
+        order_changed: false,
     };
     let first = Passwords {
         lock,
         ..Default::default()
     };
-    Owner::new(first, move |ask, old| service.apply(ask, old))
+    Owner::with_final(
+        first,
+        move |ask, old| service.apply(ask, old),
+        Some(PasswordAsk::FlushOrder),
+    )
 }
 /// What a removed profile kept.
 pub(crate) fn forget(root: &Path, profile: ProfileId, keys: &dyn Keys) -> bool {
@@ -229,7 +248,9 @@ impl Service {
             let kept = self.kept.as_ref().ok_or(STALE)?;
             self.file.write(kept).map_err(words)
         });
-        if done.is_err() {
+        if done.is_ok() {
+            self.order_changed = false;
+        } else {
             self.kept = Some(before);
         }
         done
@@ -263,6 +284,7 @@ impl Service {
                 let _ = to.send(offer);
             }
             A::Keep(sign_in) => self.change(|kept| {
+                let used = kept.next_use();
                 let SignIn {
                     site,
                     name,
@@ -271,7 +293,7 @@ impl Service {
                 let same = |l: &&mut One| l.site == site && l.name == name;
                 if let Some(one) = kept.logins.iter_mut().find(same) {
                     one.password = password;
-                    one.used = now();
+                    one.used = used;
                     return Ok(());
                 }
                 if kept.logins.len() >= MAX_KEPT {
@@ -283,7 +305,7 @@ impl Service {
                     site,
                     name,
                     password,
-                    used: now(),
+                    used,
                 });
                 Ok(())
             })?,
@@ -297,17 +319,27 @@ impl Service {
                 kept.never.retain(|s| *s != site);
                 Ok(())
             })?,
+            A::FlushOrder => {
+                if self.order_changed {
+                    self.file
+                        .write(self.kept.as_ref().ok_or(STALE)?)
+                        .map_err(words)?;
+                    self.order_changed = false;
+                }
+                return Ok(old.clone());
+            }
             A::Fill(id, to) => {
+                let used = self.open()?.next_use();
                 let one = self.one(id)?;
                 let sign_in = SignIn {
                     site: one.site.clone(),
                     name: one.name.clone(),
                     password: one.password.clone(),
                 };
-                one.used = now();
-                // Only the order depends on it, so it may wait for the next
-                // change to be written.
-                let _ = to.send(Filling { sign_in });
+                if to.send(Filling { sign_in }).is_ok() {
+                    one.used = used;
+                    self.order_changed = true;
+                }
             }
             A::Show(id, proven, to) => {
                 if !proven.holds(PROVEN) {
@@ -342,9 +374,11 @@ impl Service {
                 if !proven.holds(PROVEN) {
                     return Err(STALE);
                 }
-                self.file.forget().map_err(words)?;
+                let result = self.file.forget();
+                self.order_changed = false;
                 self.kept = None;
                 self.removed = None;
+                result.map_err(words)?;
             }
         }
         Ok(self.view(Lock::Open))

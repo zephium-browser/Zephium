@@ -277,6 +277,9 @@ impl EngineHost {
         done: impl FnOnce(HtmlRead) + Send + 'static,
     ) {
         let navigation = view.navigation.clone();
+        if navigation.shareable() != Some(epoch) {
+            return done(Err(DocumentReadRefusal::DocumentChanged));
+        }
         let args = match engine {
             Some(engine) => format!("{MAX_HTML_CHARS},'{}'", engine.id()),
             None => MAX_HTML_CHARS.to_string(),
@@ -285,7 +288,7 @@ impl EngineHost {
         let done = Arc::new(HtmlReply(Mutex::new(Some(done))));
         let on_result = done.clone();
         let started = view.evaluate_script_with_callback(&script, move |result| {
-            let read = if navigation.current_committed() == Some(epoch) {
+            let read = if navigation.shareable() == Some(epoch) {
                 decode_html(&result)
             } else {
                 Err(DocumentReadRefusal::DocumentChanged)
@@ -392,24 +395,30 @@ impl EngineHost {
     pub(crate) fn fill_sign_in(
         &self,
         id: ItemId,
+        document: zephium_core::ports::engine::NavigationPresentationId,
         sign_in: &zephium_core::sign_in::SignIn,
         done: impl Fn(bool) + 'static,
     ) {
-        match self.views.get(&id).and_then(|view| view.sign_in.as_ref()) {
-            Some(forms) => {
-                // The press was in our window; the page types on from here.
-                self.focus_page(id);
-                forms.fill(sign_in, done)
-            }
-            None => done(false),
+        let Some(view) = self.views.get(&id) else {
+            return done(false);
+        };
+        let Some(forms) = &view.sign_in else {
+            return done(false);
+        };
+        if !view.navigation.protect_password(document) {
+            return done(false);
         }
+        #[cfg(feature = "agentic-browser")]
+        crate::page_reader::forget(id);
+        self.focus_page(id);
+        forms.fill(sign_in, done)
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn sign_in_stays(&self, id: ItemId, done: impl Fn(bool) + 'static) {
         match self.views.get(&id).and_then(|view| view.sign_in.as_ref()) {
             Some(forms) => forms.stays(done),
-            None => done(false),
+            None => done(true),
         }
     }
 

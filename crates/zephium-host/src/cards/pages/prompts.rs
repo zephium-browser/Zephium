@@ -42,6 +42,11 @@ impl CardPages {
         {
             self.discard(card);
         }
+        for page in self.live.values_mut() {
+            if page.prompt.is_none() && page.sign_in.as_ref().is_some_and(sign_in::Sent::expired) {
+                page.sign_in = None;
+            }
+        }
         let expired = self
             .live
             .values()

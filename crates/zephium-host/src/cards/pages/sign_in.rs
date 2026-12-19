@@ -13,12 +13,14 @@ pub(super) struct Sent {
     at: Instant,
     /// The document it was typed into.
     from: Option<NavigationPresentationId>,
+    considering: bool,
+    finished: bool,
 }
 
 enum Word {
     /// The document after it still asks for a password, or no longer does.
-    Stays(bool),
-    Offer(SignIn, Offer),
+    Stays(Instant, NavigationPresentationId, bool),
+    Offer(Instant, Option<Offer>),
 }
 
 pub(super) struct SignIns {
@@ -28,6 +30,11 @@ pub(super) struct SignIns {
     tell: Option<async_channel::Sender<Event>>,
     /// What the person didn't want kept, until the window closes.
     declined: HashSet<(SignInSite, String)>,
+}
+impl Sent {
+    pub(super) fn expired(&self) -> bool {
+        self.at.elapsed() >= WAIT
+    }
 }
 impl SignIns {
     pub fn new(profile: &Profile) -> Self {
@@ -91,6 +98,7 @@ impl CardPages {
         let here = Url::parse(&p.url).ok().and_then(|url| SignInSite::of(&url));
         // What an agent types on the page is not the person's to keep.
         if p.anonymous
+            || p.prompt.is_some()
             || !p.visible
             || self.binding.anonymous.contains(&card)
             || self.visible.in_use(item)
@@ -102,39 +110,57 @@ impl CardPages {
             sign_in,
             at: Instant::now(),
             from: p.document,
+            considering: false,
+            finished: false,
         });
     }
 
-    /// Another document has finished loading after a sign-in was sent. Always
-    /// false: the event goes on to whoever else listens.
-    pub(super) fn sign_in_lands(&self, item: ItemId) -> bool {
-        let page = self.live.values().find(|p| p.item == item);
-        let moved = page.is_some_and(|p| {
-            let sent = p.sign_in.as_ref();
-            sent.is_some_and(|s| s.from != p.document && s.at.elapsed() < WAIT)
-        });
-        if moved && let Some(tell) = self.sign_ins.teller(item) {
-            let _ = self
-                .engine
-                .sign_in_stays(item, move |stays| tell(Word::Stays(stays)));
-        }
-        false
-    }
-
-    /// It worked: is it new to the person's passwords?
-    pub(super) fn sign_in_worked(&mut self, item: ItemId) {
+    // Finished can precede the queued presentation of a very small page.
+    pub(super) fn sign_in_lands(&mut self, item: ItemId, finished: Option<bool>) {
         let Some(p) = self.live.values_mut().find(|p| p.item == item) else {
             return;
         };
-        let Some(sent) = p.sign_in.take().filter(|s| s.at.elapsed() < WAIT) else {
+        let Some(sent) = &mut p.sign_in else { return };
+        if let Some(finished) = finished {
+            sent.finished = finished;
+        }
+        let Some(doc) = p.document else { return };
+        let at = sent.at;
+        if sent.finished
+            && !sent.considering
+            && p.prompt.is_none()
+            && sent.from != Some(doc)
+            && at.elapsed() < WAIT
+            && let Some(tell) = self.sign_ins.teller(item)
+        {
+            let _ = self
+                .engine
+                .sign_in_stays(item, move |stays| tell(Word::Stays(at, doc, stays)));
+        }
+    }
+
+    /// The form disappeared in its own document, or a new document was checked.
+    pub(super) fn sign_in_worked(&mut self, item: ItemId, landed: bool) {
+        let Some(p) = self.live.values_mut().find(|p| p.item == item) else {
             return;
         };
-        let sign_in = sent.sign_in;
+        let Some(sent) = &mut p.sign_in else { return };
+        if p.prompt.is_some()
+            || sent.considering
+            || (!landed && p.document != sent.from)
+            || sent.at.elapsed() >= WAIT
+        {
+            return;
+        }
+        sent.considering = true;
+        let at = sent.at;
+        let sign_in = &sent.sign_in;
         let who = (sign_in.site.clone(), sign_in.name.clone());
         let Some(tell) = self.sign_ins.teller(item) else {
             return;
         };
         if self.sign_ins.declined.contains(&who) {
+            p.sign_in = None;
             return;
         }
         let (to, offer) = tokio::sync::oneshot::channel();
@@ -144,12 +170,11 @@ impl CardPages {
             .ask(PasswordAsk::Consider(sign_in.clone(), to))
             .is_err()
         {
+            p.sign_in = None;
             return;
         }
         tokio::spawn(async move {
-            if let Ok(Some(offer)) = offer.await {
-                tell(Word::Offer(sign_in, offer));
-            }
+            tell(Word::Offer(at, offer.await.ok().flatten()));
         });
     }
 
@@ -158,25 +183,50 @@ impl CardPages {
         while let Ok((item, word)) = self.sign_ins.words.try_recv() {
             match word {
                 // They are asked again, so it was wrong. Nothing is kept.
-                Word::Stays(true) => {
-                    if let Some(p) = self.live.values_mut().find(|p| p.item == item) {
-                        p.sign_in = None;
+                Word::Stays(at, doc, stays) => {
+                    let Some(page) = self.live.values_mut().find(|p| p.item == item) else {
+                        continue;
+                    };
+                    if page.document != Some(doc)
+                        || !page
+                            .sign_in
+                            .as_ref()
+                            .is_some_and(|s| s.at == at && !s.considering)
+                    {
+                        continue;
+                    }
+                    if stays {
+                        page.sign_in = None;
+                    } else {
+                        self.sign_in_worked(item, true);
                     }
                 }
-                Word::Stays(false) => self.sign_in_worked(item),
-                Word::Offer(sign_in, offer) => self.offer(item, sign_in, offer),
+                Word::Offer(at, offer) => self.offer(item, at, offer),
             }
         }
     }
 
-    fn offer(&mut self, item: ItemId, sign_in: SignIn, offer: Offer) {
-        let active = self.active;
-        let Some(p) = self.live.values_mut().find(|p| p.item == item) else {
+    fn offer(&mut self, item: ItemId, at: Instant, offer: Option<Offer>) {
+        let enabled = self.active && !self.private && self.offers_passwords();
+        let Some((&card, p)) = self.live.iter_mut().find(|(_, p)| p.item == item) else {
             return;
         };
-        // A question of the page itself goes first, and this is no reason to
-        // come back later.
-        if !active || !p.visible || p.prompt.is_some() || p.panel.is_some() {
+        let Some(sent) = p.sign_in.take_if(|s| s.at == at && s.considering) else {
+            return;
+        };
+        let Some(offer) = offer else { return };
+        let sign_in = &sent.sign_in;
+        let here = Url::parse(&p.url).ok().and_then(|url| SignInSite::of(&url));
+        if !enabled
+            || !p.visible
+            || p.prompt.is_some()
+            || p.panel.is_some()
+            || p.anonymous
+            || self.binding.anonymous.contains(&card)
+            || self.visible.in_use(item)
+            || here.as_ref() != Some(&sign_in.site)
+            || at.elapsed() >= WAIT
+        {
             return;
         }
         self.serial += 1;
@@ -189,11 +239,7 @@ impl CardPages {
                 change: offer == Offer::Change,
             },
         ));
-        p.sign_in = Some(Sent {
-            sign_in,
-            at: Instant::now(),
-            from: p.document,
-        });
+        p.sign_in = Some(sent);
         self.publish_prompts();
     }
 
@@ -240,6 +286,14 @@ impl CardPages {
         if here.as_ref() != Some(&filling.sign_in.site) {
             return Err(crate::owner::STALE);
         }
+        let document = page.document.ok_or(crate::owner::STALE)?;
+        if page.picker.available_permits() == 0
+            || !self
+                .visible
+                .begin_fill(card, page.item, document.into_raw())
+        {
+            return Err("Passwords are filled in on your own pages only.");
+        }
         let (to, filled) = tokio::sync::oneshot::channel();
         let to = std::sync::Mutex::new(Some(to));
         let done = move |had| {
@@ -247,7 +301,10 @@ impl CardPages {
                 let _ = to.send(had);
             }
         };
-        match self.engine.fill_sign_in(page.item, filling.sign_in, done) {
+        match self
+            .engine
+            .fill_sign_in(page.item, document, filling.sign_in, done)
+        {
             NativeDispatch::Scheduled => Ok(filled),
             _ => Err("This page can’t be filled in."),
         }

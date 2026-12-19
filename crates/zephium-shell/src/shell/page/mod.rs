@@ -27,6 +27,8 @@ const LATE: f32 = 9.;
 
 #[derive(Default)]
 pub(super) struct Front {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub check_menu: usize,
     card: Option<CardId>,
     follows: Option<Task<()>>,
     pub tools: Arc<Tools>,
@@ -321,7 +323,7 @@ impl Shell {
             .group(read)
             .group(keep)
             .group(under);
-        Opens::new(
+        let more = Opens::new(
             "page-more-opens",
             |open, key| {
                 Button::icon("page-more", Sign::More, "More for this page")
@@ -330,8 +332,10 @@ impl Shell {
             },
             Body::Menu(menu),
         )
-        .anchor(Anchor::TopRight)
-        .into_any_element()
+        .anchor(Anchor::TopRight);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let more = more.asked(self.front.check_menu);
+        more.into_any_element()
     }
 
     /// Other pages here that could stand beside this one, last used first.

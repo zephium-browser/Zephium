@@ -28,6 +28,7 @@ struct NavigationEpochState {
     activity: Option<NavigationActivity>,
     revoked: bool,
     assistant_edit: Option<NavigationEpoch>,
+    password: Option<NavigationEpoch>,
     // Provider redirects may advance epochs. Explicit browser actions and
     // native main-frame link/history/reload navigation relinquish cleanup.
     auth_cleanup_owned: bool,
@@ -103,6 +104,7 @@ impl NavigationEpochTracker {
                 activity: None,
                 revoked: false,
                 assistant_edit: None,
+                password: None,
                 auth_cleanup_owned: true,
                 auth_cleanup_fence: None,
             })),
@@ -550,6 +552,36 @@ impl NavigationEpochTracker {
         }
     }
 
+    /// Recheck at delivery too. A site may turn a filled field into ordinary
+    /// text or paint the value anywhere in this document.
+    pub(crate) fn shareable(&self) -> Option<NavigationEpoch> {
+        let state = self.state.lock().ok()?;
+        let current = state.current.as_ref()?;
+        (!state.revoked
+            && current.phase == TrackedNavigationPhase::Committed
+            && state.password != Some(current.epoch))
+        .then_some(current.epoch)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn protect_password(&self, document: NavigationPresentationId) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        let Some(current) = &state.current else {
+            return false;
+        };
+        if state.revoked
+            || current.phase != TrackedNavigationPhase::Committed
+            || current.epoch.presentation_id() != document
+            || state.assistant_edit == Some(current.epoch)
+        {
+            return false;
+        }
+        state.password = Some(current.epoch);
+        true
+    }
+
     /// Record possible assistant-created draft state before dispatch. Synthetic
     /// DOM input is deliberately not trusted by the page discard monitor.
     #[cfg(feature = "agentic-browser")]
@@ -564,7 +596,10 @@ impl NavigationEpochTracker {
         let Some(current) = state.current.as_ref() else {
             return false;
         };
-        if current.phase != TrackedNavigationPhase::Committed || current.epoch.0 != presentation {
+        if current.phase != TrackedNavigationPhase::Committed
+            || current.epoch.0 != presentation
+            || state.password == Some(current.epoch)
+        {
             return false;
         }
         state.assistant_edit = Some(current.epoch);
@@ -1068,6 +1103,33 @@ mod tests {
             Some(NavigationTransition::Committed(epoch))
         );
         epoch
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn filling_revokes_reads_in_flight_even_after_a_cancelled_navigation() {
+        let tracker = NavigationEpochTracker::new();
+        let url = "https://shop.example/login";
+        let epoch = commit(&tracker, 1, url, url);
+        let pending = tracker.shareable().unwrap();
+        assert!(tracker.protect_password(epoch.presentation_id()));
+        assert_ne!(tracker.shareable(), Some(pending));
+        assert_eq!(tracker.current_committed(), Some(epoch));
+        #[cfg(feature = "agentic-browser")]
+        assert!(!tracker.protect_assistant_edit(epoch.0));
+        tracker.begin(url).unwrap();
+        tracker.observe_navigation(&event(2, NavigationEventPhase::Started, url));
+        tracker.observe_navigation(&event(2, NavigationEventPhase::Cancelled, url));
+        assert_eq!(tracker.current_committed(), Some(epoch));
+        assert_eq!(tracker.shareable(), None);
+        let fresh = commit(&tracker, 3, url, url);
+        assert!(!tracker.protect_password(epoch.presentation_id()));
+        assert_eq!(tracker.shareable(), Some(fresh));
+        #[cfg(feature = "agentic-browser")]
+        {
+            assert!(tracker.protect_assistant_edit(fresh.0));
+            assert!(!tracker.protect_password(fresh.presentation_id()));
+        }
     }
 
     #[test]

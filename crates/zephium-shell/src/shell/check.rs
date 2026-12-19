@@ -4,6 +4,7 @@ use super::*;
 mod a11y;
 mod front;
 mod look;
+mod passwords;
 mod searches;
 mod windows;
 mod work;
@@ -47,6 +48,8 @@ pub struct Frame {
 pub trait Capture {
     /// A picture of each page on screen, but not of `except`.
     fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>>;
+    /// Only whether the agent reader and workflow recorder got access.
+    fn access(&self, id: CardId) -> Result<[tokio::sync::oneshot::Receiver<bool>; 2]>;
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
@@ -889,6 +892,10 @@ pub async fn run<H: Capture>(
     }
     if check.front().await.is_err() {
         record("front interrupted", false);
+    }
+    if zephium_host::passwords::FORMS && check.password_journey().await.is_err() {
+        check.sign_in_seen()?;
+        record("saved passwords", false);
     }
     if check.windows().await.is_err() {
         record("windows interrupted", false);

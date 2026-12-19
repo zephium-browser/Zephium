@@ -96,6 +96,10 @@ impl<H: Capture> Check<'_, H> {
         private.enter(&format!("{}long", self.url)).await?;
         private.picture("33-private-page", None).await?;
         private.back().await?;
+        if zephium_host::passwords::FORMS && private.private_sign_in().await.is_err() {
+            private.sign_in_seen()?;
+            record("private sign in", false);
+        }
 
         // Removing the profile closes both, and it is gone.
         self.update(|s, w, cx| {

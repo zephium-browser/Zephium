@@ -324,7 +324,7 @@ impl EngineHost {
         let (epoch, url) = view.navigation.committed_snapshot()?;
         if !(workflow_allowed(partition, Some(&url))
             || hidden && self.public_watch(partition, &url))
-            || !view.navigation.is_current(epoch)
+            || view.navigation.shareable() != Some(epoch)
             || !page_reader::admits(&url)
         {
             return None;
@@ -353,14 +353,22 @@ pub fn check_fixture(profile: ProfileId, port: u16) -> bool {
             .is_ok()
 }
 
-/// The app check's fixture page in its own throwaway profile. Any other page
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub(super) fn fixture_url(page: &str, target: &str) -> bool {
+    page == target
+        || page
+            .strip_suffix("/workflow")
+            .is_some_and(|origin| target.strip_suffix("/signin") == Some(origin))
+}
+
+/// The app check's fixture pages in its own throwaway profile. Any other page
 /// or partition is refused, and so is everything in a shipping build.
 pub(super) fn check_page(partition: Partition, url: &str) -> bool {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     if let Partition::Ephemeral(id) = partition {
         return CHECK_PAGE
             .get()
-            .is_some_and(|(profile, page)| *profile == id && page == url);
+            .is_some_and(|(profile, page)| *profile == id && fixture_url(page, url));
     }
     let _ = (partition, url);
     false
@@ -371,7 +379,8 @@ pub fn workflow_allowed(partition: Partition, _url: Option<&str>) -> bool {
     if let Some((id, url)) = CHECK_PAGE.get()
         && partition.profile() == *id
     {
-        return matches!(partition, Partition::Ephemeral(_)) && _url.is_none_or(|u| u == url);
+        return matches!(partition, Partition::Ephemeral(_))
+            && _url.is_none_or(|u| fixture_url(url, u));
     }
     !matches!(partition, Partition::Ephemeral(_))
 }

@@ -147,7 +147,9 @@ impl EngineHost {
             navigation
                 .committed_snapshot()
                 .filter(|(epoch, committed)| {
-                    *committed == target.url && Some(epoch.presentation_id()) == target.navigation
+                    navigation.shareable() == Some(*epoch)
+                        && *committed == target.url
+                        && Some(epoch.presentation_id()) == target.navigation
                 })
         else {
             done(None);
@@ -167,7 +169,10 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         let checked_url = committed.clone();
         let done: Box<dyn FnOnce(Option<Vec<u8>>) + Send> = Box::new(move |bytes| {
-            done(bytes.filter(|_| navigation.matches_committed_snapshot(epoch, &committed)));
+            done(bytes.filter(|_| {
+                navigation.shareable() == Some(epoch)
+                    && navigation.matches_committed_snapshot(epoch, &committed)
+            }));
         });
         #[cfg(target_os = "windows")]
         if background {

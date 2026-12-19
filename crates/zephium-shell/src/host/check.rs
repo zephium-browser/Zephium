@@ -83,6 +83,22 @@ impl crate::check::Capture for Surfaces {
         Ok(())
     }
 
+    fn access(&self, id: CardId) -> Result<[tokio::sync::oneshot::Receiver<bool>; 2]> {
+        let main = self.main.as_ref().context("missing host")?.borrow();
+        let p = main.resident(id).context("missing card")?;
+        let epoch = p.presented.context("missing navigation")?.into_raw();
+        let (reader, read) = tokio::sync::oneshot::channel();
+        let (workflow, chosen) = tokio::sync::oneshot::channel();
+        main.engine.page_read(p.item, epoch, move |result| {
+            let _ = reader.send(result.is_ok());
+        });
+        main.engine
+            .chosen_document(main.scope().profile, p.item, move |doc| {
+                let _ = workflow.send(doc.is_some());
+            });
+        Ok([read, chosen])
+    }
+
     fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>> {
         let mut captures = vec![];
         let main = self.main.as_ref().context("missing host")?.borrow();
