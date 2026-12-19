@@ -18,6 +18,7 @@ use crate::tokens::{line, radius, size, space, text, ActiveLook};
 #[derive(IntoElement)]
 pub struct SettingRow {
     id: ElementId,
+    lead: Option<AnyElement>,
     name: SharedString,
     about: Option<SharedString>,
     error: Option<SharedString>,
@@ -29,12 +30,18 @@ impl SettingRow {
     pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            lead: None,
             name: name.into(),
             about: None,
             error: None,
             control: None,
             under: None,
         }
+    }
+    /// Who or what it is, before its name.
+    pub fn lead(mut self, lead: impl IntoElement) -> Self {
+        self.lead = Some(lead.into_any_element());
+        self
     }
     pub fn about(mut self, about: impl Into<SharedString>) -> Self {
         self.about = Some(about.into());
@@ -73,7 +80,7 @@ impl RenderOnce for SettingRow {
             .gap(space::s12())
             .px(space::s12())
             // A bare name needs less room than one with a sentence under it.
-            .py(if about.is_some() {
+            .py(if about.is_some() || self.lead.is_some() {
                 space::s8() + space::s2()
             } else {
                 space::s2()
@@ -84,6 +91,10 @@ impl RenderOnce for SettingRow {
                     .items_center()
                     .gap(space::s24())
                     .min_h(size::control_l())
+                    .children(self.lead.map(|lead| {
+                        // Nearer to its name than the control is.
+                        div().flex_none().mr(-space::s12()).child(lead)
+                    }))
                     .child(
                         div()
                             .flex()

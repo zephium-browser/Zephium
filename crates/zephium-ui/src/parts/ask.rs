@@ -7,7 +7,7 @@ use gpui::{
     RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 
-use super::{Tone, Typed};
+use super::{Avatar, Tone, Typed};
 use crate::material::{Lit, Reach, Relief};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
@@ -25,6 +25,8 @@ pub struct AskFact {
 pub struct Ask {
     id: ElementId,
     sign: Sign,
+    /// Who it is about, in place of the sign.
+    avatar: Option<Avatar>,
     tone: Tone,
     over: Option<SharedString>,
     asks: SharedString,
@@ -50,6 +52,7 @@ impl Ask {
         Self {
             id: id.into(),
             sign,
+            avatar: None,
             tone: Tone::Plain,
             over: None,
             asks: asks.into(),
@@ -64,6 +67,11 @@ impl Ask {
     }
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
+        self
+    }
+    /// Who it is about, seen large in place of its sign.
+    pub fn avatar(mut self, avatar: Avatar) -> Self {
+        self.avatar = Some(avatar);
         self
     }
     /// The work it comes from, over the question.
@@ -233,8 +241,9 @@ impl RenderOnce for Ask {
                 div()
                     .flex()
                     .gap(space::s12())
-                    .child(
-                        div()
+                    .child(match self.avatar {
+                        Some(avatar) => avatar.into_any_element(),
+                        None => div()
                             .flex()
                             .flex_none()
                             .items_center()
@@ -242,8 +251,9 @@ impl RenderOnce for Ask {
                             .size(size::control_l())
                             .rounded(radius::groove())
                             .bg(wash)
-                            .child(Glyph::new(self.sign).size(size::icon_l()).color(ink)),
-                    )
+                            .child(Glyph::new(self.sign).size(size::icon_l()).color(ink))
+                            .into_any_element(),
+                    })
                     .child(words)
                     .children(near),
             )

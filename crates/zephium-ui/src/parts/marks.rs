@@ -368,43 +368,6 @@ impl RenderOnce for Progress {
     }
 }
 
-/// A person, by picture or first letter.
-#[derive(IntoElement)]
-pub struct Avatar {
-    name: SharedString,
-    size: Pixels,
-}
-
-impl Avatar {
-    pub fn new(name: impl Into<SharedString>) -> Self {
-        Self {
-            name: name.into(),
-            size: size::control_s(),
-        }
-    }
-    pub fn size(mut self, size: Pixels) -> Self {
-        self.size = size;
-        self
-    }
-}
-
-impl RenderOnce for Avatar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(self.size)
-            .rounded(self.size / 2.)
-            .bg(look.fill.quiet_on)
-            .step(text::caption())
-            .text_color(look.ink.primary)
-            .child(first_letter(&self.name))
-    }
-}
-
 /// A picture in the order the renderer wants its bytes.
 pub fn to_render(mut image: RgbaImage) -> Arc<RenderImage> {
     for pixel in image.pixels_mut() {
@@ -473,7 +436,7 @@ fn letter(name: &str, side: Pixels, look: &Look) -> Div {
         .child(first)
 }
 
-fn first_letter(name: &str) -> String {
+pub(super) fn first_letter(name: &str) -> String {
     let first = name.chars().find(|c| c.is_alphanumeric());
     first.into_iter().flat_map(char::to_uppercase).collect()
 }

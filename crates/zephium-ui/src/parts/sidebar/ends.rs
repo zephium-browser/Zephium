@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::material::{focus_ring, mix, Lit, Reach, Relief};
-use crate::parts::{Avatar, Handler, Held, Pointer, Touch, Typed};
+use crate::parts::{Avatar, Face, Handler, Held, Pointer, Touch, Typed};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
 
@@ -97,6 +97,7 @@ impl RenderOnce for SpaceName {
 #[derive(IntoElement)]
 pub(super) struct PersonRow {
     pub name: SharedString,
+    pub face: Face,
     pub open: bool,
     pub press: Option<Handler>,
 }
@@ -131,7 +132,7 @@ impl RenderOnce for PersonRow {
             .pl(space::s6())
             .rounded(radius::groove())
             .bg(tone)
-            .child(Avatar::new(self.name.clone()))
+            .child(Avatar::new(self.name.clone()).face(self.face))
             .child(
                 div()
                     .flex_1()

@@ -8,7 +8,7 @@ use gpui::{
     Window,
 };
 
-use crate::parts::{AppIcon, Changed, Handler, Lead, RunState};
+use crate::parts::{AppIcon, Changed, Face, Handler, Lead, RunState};
 use crate::sign::Sign;
 use crate::tokens::size;
 
@@ -169,6 +169,9 @@ pub struct Foot {
     /// The one the window shows.
     pub open: Option<FootPlace>,
     pub person: SharedString,
+    pub face: Face,
+    /// The window keeps nothing, so nothing is listed over the person.
+    pub alone: bool,
 }
 
 /// Everything the sidebar shows.

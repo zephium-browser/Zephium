@@ -84,6 +84,27 @@ colours! {
     MainFill { top, bottom, hover_top, hover_bottom, pressed, }
     /// The sidebar's own pieces while they lie on it.
     Raised { tile, tile_hover, tile_pressed, slip, }
+    /// What a person can be told by. The order is kept with each profile.
+    People {
+        ink, graphite, blue, slate, heather, rose, brick, clay, amber, fern, teal,
+    }
+}
+
+impl People {
+    pub const COUNT: u8 = 10;
+    /// The ink on any of them.
+    pub fn on() -> Hsla {
+        now().people.ink
+    }
+    /// The colour kept as `n`, in both looks.
+    pub fn of(n: u8) -> Hsla {
+        let p = &now().people;
+        let all = [
+            p.graphite, p.blue, p.slate, p.heather, p.rose, p.brick, p.clay, p.amber, p.fern,
+            p.teal,
+        ];
+        all[usize::from(n) % all.len()]
+    }
 }
 
 /// One colour with the wash and the words that belong to it.
@@ -563,6 +584,7 @@ numbers! {
         reading: Pixels,
         place: Pixels,
         ask: Pixels,
+        face: Pixels,
         field_closed: Pixels,
         field_open: Pixels,
         field_bar: Pixels,
@@ -651,6 +673,7 @@ pub struct File {
     glint: Lights,
     depth: Depths,
     opacity: Opacities,
+    people: People,
 }
 
 const CLOSEST_DOTS: Pixels = px(4.);

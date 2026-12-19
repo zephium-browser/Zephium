@@ -79,8 +79,8 @@ impl Sidebar {
         self
     }
     /// What comes out of the space's name.
-    pub fn space_menu(mut self, menu: Menu) -> Self {
-        self.space_menu = Some(menu);
+    pub fn space_menu(mut self, menu: Option<Menu>) -> Self {
+        self.space_menu = menu;
         self
     }
     /// What comes out of the person's row.
@@ -374,52 +374,56 @@ impl Sidebar {
 
     fn foot(&mut self, place: &Place) -> Vec<AnyElement> {
         let foot = self.model.foot.clone();
-        let rows = FootPlace::ALL.map(|at| {
-            let (name, sign) = at.about();
-            let chosen = foot.open == Some(at);
-            let mut row = TabRow::new(name, name)
-                .sign(sign)
-                .chosen(chosen)
-                .place(place, u128::MAX - at as u128);
-            let mut badge = None;
-            match at {
-                FootPlace::NeedsYou if foot.needs_you > 0 => {
-                    row = row
-                        .strong()
-                        .spoken(format!("{name}, {} waiting", foot.needs_you));
-                    badge = Some(Badge::new(foot.needs_you.to_string(), Tone::Wait));
+        let there = FootPlace::ALL.into_iter().filter(|_| !foot.alone);
+        let rows: Vec<_> = there
+            .map(|at| {
+                let (name, sign) = at.about();
+                let chosen = foot.open == Some(at);
+                let mut row = TabRow::new(name, name)
+                    .sign(sign)
+                    .chosen(chosen)
+                    .place(place, u128::MAX - at as u128);
+                let mut badge = None;
+                match at {
+                    FootPlace::NeedsYou if foot.needs_you > 0 => {
+                        row = row
+                            .strong()
+                            .spoken(format!("{name}, {} waiting", foot.needs_you));
+                        badge = Some(Badge::new(foot.needs_you.to_string(), Tone::Wait));
+                    }
+                    FootPlace::Tasks if foot.tasks > 0 => {
+                        row = row
+                            .end(foot.tasks.to_string())
+                            .spoken(format!("{name}, {} open", foot.tasks));
+                    }
+                    _ => {}
                 }
-                FootPlace::Tasks if foot.tasks > 0 => {
-                    row = row
-                        .end(foot.tasks.to_string())
-                        .spoken(format!("{name}, {} open", foot.tasks));
+                if let Some(press) = self.actions.on_foot.clone() {
+                    row = row.on_press(move |window, cx| press(at, window, cx));
                 }
-                _ => {}
-            }
-            if let Some(press) = self.actions.on_foot.clone() {
-                row = row.on_press(move |window, cx| press(at, window, cx));
-            }
-            div()
-                .relative()
-                .flex_none()
-                .child(row)
-                .when_some(badge, |el, badge| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .right(space::s8())
-                            .top((size::row() - size::badge()) / 2.)
-                            .child(badge),
-                    )
-                })
-                .into_any_element()
-        });
-        let name = foot.person;
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(row)
+                    .when_some(badge, |el, badge| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .right(space::s8())
+                                .top((size::row() - size::badge()) / 2.)
+                                .child(badge),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let (name, face) = (foot.person, foot.face);
         let person = match self.person_menu.take() {
             Some(menu) => Opens::new(
                 "person-opens",
                 move |open, press| PersonRow {
                     name,
+                    face,
                     open,
                     press: Some(press),
                 },
@@ -430,6 +434,7 @@ impl Sidebar {
             .into_any_element(),
             None => PersonRow {
                 name,
+                face,
                 open: false,
                 press: None,
             }
