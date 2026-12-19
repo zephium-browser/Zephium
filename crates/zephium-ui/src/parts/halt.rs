@@ -46,7 +46,7 @@ impl Halt {
     }
     /// What was asked for, so a wrong letter is seen.
     pub fn address(mut self, address: impl Into<SharedString>) -> Self {
-        self.address = Some(address.into());
+        self.address = Some(address.into()).filter(|address: &SharedString| !address.is_empty());
         self
     }
     pub fn action(mut self, action: impl IntoElement) -> Self {
