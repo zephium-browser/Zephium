@@ -6,11 +6,10 @@
 //! top-level per-pixel-alpha layered window in screen coordinates.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
@@ -1143,8 +1142,32 @@ impl Stage {
     }
 }
 
+// A frame lays out its pages and sidebar in the CSS pixels of its own
+// WebView2. Other hosts, including mini windows, still use monitor DIPs.
+static CHROME_SCALES: Mutex<BTreeMap<isize, f64>> = Mutex::new(BTreeMap::new());
+
+pub fn set_window_chrome_scale(parent: isize, scale: Option<f64>) -> bool {
+    let mut scales = CHROME_SCALES.lock().unwrap_or_else(|e| e.into_inner());
+    match scale {
+        Some(scale) if scale.is_finite() && scale > 0.0 => {
+            scales.insert(parent, scale) != Some(scale)
+        }
+        Some(_) => false,
+        None => scales.remove(&parent).is_some(),
+    }
+}
+
+pub fn window_chrome_scale(parent: isize) -> Option<f64> {
+    CHROME_SCALES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&parent)
+        .copied()
+}
+
 fn scale_of(hwnd: HWND) -> f64 {
-    (unsafe { GetDpiForWindow(hwnd) } as f64 / 96.0).max(0.5)
+    window_chrome_scale(hwnd.0 as isize)
+        .unwrap_or_else(|| (unsafe { GetDpiForWindow(hwnd) } as f64 / 96.0).max(0.5))
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -2658,6 +2681,42 @@ mod tests {
         assert!(!delta.controller_size);
         assert!(!delta.rounded);
         assert!(!delta.notify_parent_position);
+    }
+
+    #[test]
+    fn page_and_sidebar_card_follow_the_scale_of_their_frame() {
+        use super::{scale_of, set_window_chrome_scale, window_chrome_scale, HWND};
+        use zephium_core::geometry::Size;
+        use zephium_core::layout::{compute, hidden_card, Metrics, Mode};
+
+        let parent = 703_isize;
+        let owner = HWND(parent as *mut _);
+        assert!(set_window_chrome_scale(parent, Some(1.25)));
+        assert!(!set_window_chrome_scale(parent, Some(1.25)));
+        assert_eq!(window_chrome_scale(parent + 1), None);
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(!set_window_chrome_scale(parent, Some(bad)));
+        }
+        let scale = scale_of(owner);
+        let size = Size::new(1920.0 / scale, 1080.0 / scale);
+        for (width, edge) in [(56.0, 90.0), (240.0, 320.0), (460.0, 595.0)] {
+            let metrics = Metrics {
+                sidebar_width: width,
+                ..Metrics::default()
+            };
+            let page = compute(size, Mode::Sidebar, metrics, true).content.unwrap();
+            assert_eq!(page.x * scale, edge);
+            assert_eq!((page.x + page.width) * scale, 1910.0);
+        }
+        let card = hidden_card(size, Metrics::default());
+        assert_eq!(
+            crate::card_geometry::card_pixels(card, (1920, 1080), scale),
+            Some((10, 10, 320, 1060))
+        );
+        assert!(set_window_chrome_scale(parent, Some(1.5)));
+        assert_eq!(scale_of(owner), 1.5);
+        assert!(set_window_chrome_scale(parent, None));
+        assert_eq!(window_chrome_scale(parent), None);
     }
 
     #[test]

@@ -108,7 +108,7 @@ struct State {
     drag_start: Option<POINT>,
     motion_paused: Option<std::time::Instant>,
     surface: Option<paint::Surface>,
-    geometry: Option<(i32, i32, i32, i32, i32, u32)>,
+    geometry: Option<Geometry>,
     render_failed: bool,
     // The pointer was near the window's top at the last reading.
     near_top: bool,
@@ -119,6 +119,30 @@ struct State {
     pacer: Option<Pacer>,
     // A step is posted and not yet taken, so a busy window gets one, not a queue.
     step_queued: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Geometry {
+    origin: (i32, i32),
+    width: i32,
+    left: i32,
+    displacement: i32,
+    dpi: u32,
+    reveal_height: i32,
+}
+
+impl Geometry {
+    fn new(origin: POINT, width: i32, left: i32, displacement: i32, dpi: u32, scale: f64) -> Self {
+        Self {
+            origin: (origin.x, origin.y),
+            width,
+            left,
+            displacement,
+            dpi,
+            // This strip spans the whole window even when there is no page.
+            reveal_height: (8.0 * scale).round() as i32,
+        }
+    }
 }
 
 pub fn install(window: &WebviewWindow) -> bool {
@@ -265,6 +289,15 @@ unsafe fn installed_state(owner: HWND) -> Option<*mut State> {
     (GetWindowSubclass(owner, Some(owner_proc), ID, Some(&mut data as *mut usize)).as_bool()
         && data != 0)
         .then_some(data as *mut State)
+}
+
+pub(super) fn scale_changed(owner: HWND) {
+    // SAFETY: the frame reports scale changes on the window's UI thread.
+    unsafe {
+        if let Some(state) = installed_state(owner) {
+            layout(state);
+        }
+    }
 }
 
 /// The causes left after one holder sets or clears its own, and whether that
@@ -472,7 +505,7 @@ unsafe fn layout(p: *mut State) {
     (*p).laying_out = true;
     let owner = (*p).owner;
     let dpi = GetDpiForWindow(owner).max(96);
-    let scale = dpi as f64 / 96.0;
+    let scale = super::scale::frame_scale(owner, dpi);
     let (controls_width, height, button_width, padding) = paint::dimensions(dpi);
     let button_height = height - padding * 2;
     let mut rect = RECT::default();
@@ -518,10 +551,10 @@ unsafe fn layout(p: *mut State) {
         },
         (*p).page_left.is_some() && (*p).opacity > 0 && (*p).opacity < 255,
     );
-    let geometry = (origin.x, origin.y, rect.right, left, displacement, dpi);
+    let geometry = Geometry::new(origin, rect.right, left, displacement, dpi, scale);
     if (*p).geometry != Some(geometry) {
         (*p).geometry = Some(geometry);
-        let reveal_height = (8.0 * scale).round() as i32;
+        let reveal_height = geometry.reveal_height;
         let _ = SetWindowPos(
             (*p).edge,
             None,
@@ -900,7 +933,7 @@ unsafe fn near_top(p: *mut State) -> bool {
     let Some(page_left) = (*p).page_left else {
         return false;
     };
-    let scale = GetDpiForWindow(owner).max(96) as f64 / 96.0;
+    let scale = super::scale::frame_scale(owner, GetDpiForWindow(owner).max(96));
     let reach = (TOP_REACH * scale).round() as i32;
     at.y >= 0 && at.y < reach && at.x >= (page_left * scale).round() as i32 && at.x < client.right
 }
@@ -1665,11 +1698,11 @@ unsafe extern "system" fn strip_proc(
             }
             let mut rect = RECT::default();
             let _ = GetWindowRect((*p).edge, &mut rect);
-            rect.left += (*p).geometry.map_or(0, |(_, _, _, left, _, _)| left);
-            let mut edge = RECT::default();
-            let _ = GetWindowRect((*p).edge, &mut edge);
-            edge.bottom =
-                edge.top + (8.0 * GetDpiForWindow((*p).owner).max(96) as f64 / 96.0).round() as i32;
+            let mut edge = rect;
+            if let Some(geometry) = (*p).geometry {
+                rect.left += geometry.left;
+                edge.bottom = edge.top + geometry.reveal_height;
+            }
             // Moving along the reveal strip must not dismiss the controls.
             let hovered = WindowFromPoint(cursor);
             let on_caption = hovered == (*p).edge || (*p).buttons.contains(&hovered);
@@ -2132,6 +2165,14 @@ mod tests {
         assert_eq!(apply_suppression(0, window, false), (0, false));
         assert_eq!(apply_suppression(content, content, true), (content, false));
     }
+    #[test]
+    fn the_reveal_region_tracks_scale_even_when_the_controls_do_not_move() {
+        let hidden = |scale| Geometry::new(POINT::default(), 1200, 1040, 0, 96, scale);
+        assert_eq!(hidden(1.25).reveal_height, 10);
+        assert_eq!(hidden(1.5).reveal_height, 12);
+        assert_ne!(hidden(1.25), hidden(1.5));
+    }
+
     #[test]
     fn a_held_reveal_waits_for_the_pointer_to_leave_the_drag_rectangle() {
         let origin = POINT { x: 100, y: 0 };
