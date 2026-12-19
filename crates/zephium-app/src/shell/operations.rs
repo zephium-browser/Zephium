@@ -1069,7 +1069,21 @@ impl Shell {
                 || operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged),
                 |id| self.operation_activate(id),
             ),
-            "tab.reopen" => self.operation_reopen_closed_tab(None),
+            "tab.reopen" => {
+                let from = self.windows.focused().map(|window| window.space);
+                let result = self.operation_reopen_closed_tab(None);
+                // The caller already saw Deferred on a chrome return. A cross-space
+                // restore also retires the requesting list before it can report failure.
+                if matches!(
+                    result.outcome,
+                    OperationOutcome::Rejected | OperationOutcome::NativeAdmissionFailed
+                ) && (self.browser_return_ready
+                    || self.windows.focused().map(|window| window.space) != from)
+                {
+                    (self.emit)(Projection::UiCommand("tab.reopen-unconfirmed".into()));
+                }
+                result
+            }
             _ if id.starts_with("tab.reopen=") => {
                 match zephium_core::ids::ClosedSessionId::parse(&id["tab.reopen=".len()..]) {
                     Some(named) => self.operation_reopen_closed_tab(Some(named)),
@@ -1186,7 +1200,7 @@ impl Shell {
         &mut self,
         named: Option<zephium_core::ids::ClosedSessionId>,
     ) -> OperationDisposition {
-        if self.active_browser_page().is_some() {
+        if self.active_browser_page().is_some() && !self.browser_return_ready {
             let command =
                 named.map_or_else(|| "tab.reopen".into(), |id| format!("tab.reopen={id}"));
             self.browser_after_return = Some(Box::new(Command::Run(command)));

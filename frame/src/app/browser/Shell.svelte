@@ -119,6 +119,8 @@
     void events.uiCommand
       .listen((event) => {
         if (event.payload === "note.new") void newNote();
+        else if (event.payload === "tab.reopen-unconfirmed")
+          notices.show(m.notice_tab_reopen_unconfirmed(), "warning");
         else handleNativeSection(event.payload);
       })
       .then((unsubscribe) => {

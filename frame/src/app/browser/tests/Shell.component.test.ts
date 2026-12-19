@@ -4,6 +4,8 @@ import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { flushSync } from "svelte";
 import type { SidebarNodeView } from "$shared/ipc/bindings";
+import { notice as currentNotice, dismiss } from "$session/notice.svelte";
+import * as m from "$shared/i18n/messages";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
@@ -233,4 +235,64 @@ test("the new tab settings button opens General after another section was select
   await screen.getByRole("button", { name: "Customize New Tab" }).click();
   await expect.poll(() => surface.currentPage()).toBe("settings");
   await expect.element(screen.getByRole("heading", { name: "General", exact: true })).toBeVisible();
+});
+
+test("focus follows the only surviving tab when closing a row reveals a folded folder", async () => {
+  await page.viewport(900, 640);
+  await surface.init();
+  await tabs.init();
+  const nodes: SidebarNodeView[] = [
+    { id: "a", parent_id: null, section: "today", kind: { type: "tab", tab_id: "a" } },
+    { id: "folder", parent_id: null, section: "today", kind: { type: "folder", name: "Folder" } },
+    { id: "b", parent_id: "folder", section: "today", kind: { type: "tab", tab_id: "b" } },
+  ];
+  const first = tabFixture({ id: "a" });
+  const last = tabFixture({ id: "b" });
+  const items = {
+    projection_revision: revision(51),
+    profile: null,
+    spaces: [],
+    active_space_id: null,
+    nodes,
+    tabs: [first, last],
+    active: "a",
+    split_group: null,
+  };
+  emitNativeEvent("itemsChanged", items);
+  const screen = await render(Shell);
+  await screen.getByRole("button", { name: "Folder" }).click();
+  const button = () =>
+    screen.container.querySelector<HTMLButtonElement>('[data-zephium-tab-id="b"] .tab-open')!;
+  expect(button().closest(".hidden")).not.toBeNull();
+  screen.container
+    .querySelector<HTMLButtonElement>('[data-zephium-tab-id="a"] .tab-close')!
+    .focus();
+
+  emitNativeEvent("itemsChanged", {
+    ...items,
+    projection_revision: revision(52),
+    nodes: nodes.slice(1),
+    tabs: [last],
+    active: "b",
+  });
+  await expect.element(button()).toHaveFocus();
+});
+
+test("a deferred reopen refusal survives the return to Browse", async () => {
+  await surface.init();
+  await tabs.init();
+  const screen = await render(Shell);
+  flushSync(() => {
+    emitNativeEvent("uiCommand", "tab.reopen-unconfirmed");
+    emitNativeEvent("uiCommand", "browser.return");
+  });
+  const notice = currentNotice();
+  try {
+    expect(notice).toMatchObject({ text: m.notice_tab_reopen_unconfirmed(), kind: "warning" });
+    await expect
+      .element(screen.getByRole("status"))
+      .toHaveTextContent(m.notice_tab_reopen_unconfirmed());
+  } finally {
+    if (notice) dismiss(notice.id);
+  }
 });

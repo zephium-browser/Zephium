@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    Alert02Icon,
     Delete02Icon,
     Download01Icon,
     HourglassIcon,
@@ -19,13 +20,15 @@
     download: Download01Icon,
     focus: HourglassIcon,
     data: Delete02Icon,
+    warning: Alert02Icon,
   };
 
   let current = $derived(notices.notice());
   let leaving = $state(false);
 
   $effect(() => {
-    if (current?.kind === "focus" || current?.kind === "download") return attention.hold();
+    if (current?.kind === "focus" || current?.kind === "download" || current?.kind === "warning")
+      return attention.hold();
   });
 
   $effect(() => {
@@ -45,7 +48,7 @@
   {#key current.id}
     <div class="notice" class:leaving role="status">
       <span class="glyph" aria-hidden="true"><Icon icon={GLYPHS[current.kind]} size={15} /></span>
-      <span class="text">{current.text}</span>
+      <span class="text" class:warning={current.kind === "warning"}>{current.text}</span>
     </div>
   {/key}
 {/if}
@@ -90,6 +93,11 @@
     font-weight: 500;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  .text.warning {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   @keyframes rise {

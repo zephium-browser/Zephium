@@ -22,6 +22,7 @@
   import { IS_MAC } from "$shared/platform";
   import type { TabSelection } from "../lib/tab-selection.svelte";
   import { isSelectionModifier } from "../lib/tab-selection";
+  import { tabFocus } from "../lib/tab-keys";
 
   let {
     entries,
@@ -151,6 +152,12 @@
   // state changing moves nothing, so only a change of order or membership
   // is measured at all.
   let list = $state<HTMLUListElement>();
+  const focus = tabFocus();
+  // Removing a member can leave a split's motion key unchanged.
+  $effect.pre(() => {
+    void visibleOrder;
+    untrack(() => focus.restore(list));
+  });
   const motion = new ListMotion({ enter: () => (variant === "essentials" ? "grow" : "rise") });
   let shape = $derived(
     `${displayUnits.map((unit) => unit.key).join(" ")}|${[...hiddenUnits].join(" ")}`,
@@ -225,6 +232,7 @@
 >
   <ul
     bind:this={list}
+    onfocusin={focus.remember}
     class:flex={variant === "list"}
     class:dock-row={variant === "essentials" && columns === undefined}
     class:dock-stack={variant === "essentials" && columns !== undefined}
