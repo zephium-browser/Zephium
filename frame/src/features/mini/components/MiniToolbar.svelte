@@ -3,6 +3,7 @@
     ArrowDown01Icon,
     ArrowLeft02Icon,
     ArrowRight02Icon,
+    ArrowUpRight01Icon,
     Cancel01Icon,
     MinusSignIcon,
     PinIcon,
@@ -92,11 +93,13 @@
     <button
       type="button"
       class="mini-open"
+      aria-label={m.mini_open_in_main()}
       disabled={!tab}
       title={m.mini_open_in_main_hint()}
       onclick={() => onAction("open_in_main")}
     >
-      {m.mini_open_in_main()}
+      <span class="mini-open-label">{m.mini_open_in_main()}</span>
+      <span class="mini-open-icon"><Icon icon={ArrowUpRight01Icon} size={16} /></span>
     </button>
     {#if tab && spaces > 1}
       <button
@@ -140,6 +143,7 @@
 
 <style>
   .mini-toolbar {
+    container-type: inline-size;
     position: relative;
     display: flex;
     align-items: center;
@@ -230,6 +234,31 @@
   .mini-open {
     padding: 0 10px;
     font-weight: 500;
+  }
+
+  .mini-open-label {
+    max-inline-size: 35cqi;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mini-open-icon {
+    display: none;
+  }
+
+  /* At the minimum width a translated label can push Close outside the window. */
+  @container (width < 500px) {
+    .mini-open {
+      padding-inline: 8px;
+    }
+
+    .mini-open-label {
+      display: none;
+    }
+
+    .mini-open-icon {
+      display: flex;
+    }
   }
 
   .mini-space {
