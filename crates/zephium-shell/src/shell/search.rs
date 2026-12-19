@@ -97,6 +97,17 @@ pub struct Search {
     pub mode: Mode,
 }
 
+impl Search {
+    /// What it goes by in a list: two searches for the same words are told
+    /// apart by what they looked for.
+    pub fn name(&self) -> SharedString {
+        match self.mode {
+            Mode::Everything => self.query.clone(),
+            mode => format!("{} · {}", self.query, mode.name().to_lowercase()).into(),
+        }
+    }
+}
+
 /// Something on the map was opened or kept.
 pub struct Chosen {
     /// Stands for the thing on the map while the search is open.
@@ -158,6 +169,8 @@ struct Now {
     unfolded: HashSet<Topic>,
     /// Which column each topic was given when it was first there.
     sides: HashMap<Topic, bool>,
+    /// The topics that have since gone to where more room was.
+    moved: HashSet<Topic>,
     /// When each thing was first on the map.
     born: HashMap<u64, Instant>,
 }
@@ -304,6 +317,7 @@ impl SearchLayer {
             story: Story::default(),
             unfolded: HashSet::new(),
             sides: HashMap::new(),
+            moved: HashSet::new(),
             born: HashMap::new(),
         });
         self.slow = Some(cx.spawn(async move |this, cx| {
@@ -406,6 +420,7 @@ impl SearchLayer {
             story: Story::default(),
             unfolded: HashSet::new(),
             sides: HashMap::new(),
+            moved: HashSet::new(),
             born: HashMap::new(),
         });
         self.tell(cx);
@@ -526,11 +541,18 @@ impl SearchLayer {
         self.now.as_ref()?.subject.as_ref()
     }
 
-    /// What was asked, and how many results there are, for the sidebar.
-    pub fn summary(&self) -> Option<(SharedString, Mode, usize)> {
-        let now = self.now.as_ref()?;
-        let count = now.subject.as_ref().map_or(0, |s| s.hits().len());
-        Some((now.search.query.clone(), now.search.mode, count))
+    /// What was asked, for the sidebar.
+    pub fn asked(&self) -> Option<&Search> {
+        self.now.as_ref().map(|n| &n.search)
+    }
+
+    /// Opens an earlier search by its card. False if it is not one of them.
+    pub fn reopen_card(&mut self, card: CardId, cx: &mut Context<Self>) -> bool {
+        let at = self.trail.iter().rev().position(|f| f.card == Some(card));
+        if let Some(i) = at {
+            self.reopen(i, cx);
+        }
+        at.is_some()
     }
 
     /// Which things on the map lead to `url`, for cards kept in an earlier

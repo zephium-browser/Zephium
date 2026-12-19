@@ -239,6 +239,15 @@ impl Shell {
     /// Goes to one card: framed at a size you can read, centred in the free area.
     pub(super) fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, _| canvas.touch());
+        // A search is shown by its map, never by a card of its own.
+        if self.store.subject(id).is_some() {
+            if self.search.read(cx).card() == Some(id) {
+                self.show_search(cx);
+            } else {
+                self.search.update(cx, |l, cx| l.reopen_card(id, cx));
+            }
+            return;
+        }
         let Some(card) = self.card(id).map(|c| c.bounds.rect()) else {
             return;
         };

@@ -87,6 +87,16 @@ fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App
     }
 }
 
+/// The part at the end of the longer column, if the map is clearly shorter
+/// with it in the other.
+fn better(plans: &[Arm], ends: [f32; 2]) -> Option<usize> {
+    let far = ends[1] > ends[0];
+    let i = plans.iter().rposition(|a| a.wide || a.far == far)?;
+    let after = ends[usize::from(!far)] + search::arm_height(&plans[i]);
+    let longer = ends[usize::from(far)];
+    (!plans[i].wide && after + UNEVEN / 2. < longer).then_some(i)
+}
+
 /// Once everything is there, pictures at the end of a column take the room
 /// beside the other one.
 fn grow(plans: &mut [Arm], ends: [f32; 2]) {
@@ -351,6 +361,23 @@ impl SearchLayer {
                 open,
             });
         }
+        let mut moved = now.moved.clone();
+        // Nobody has unfolded anything yet, so what ends a column may still
+        // go to the other.
+        if !self.narrow
+            && now.unfolded.is_empty()
+            && let Some(i) = better(&plans, ends)
+            // What is about something else stays out of the way.
+            && arms[i].topic != Topic::Other
+            && moved.insert(arms[i].topic)
+        {
+            let tall = search::arm_height(&plans[i]);
+            let from = usize::from(plans[i].far);
+            ends[from] -= tall;
+            ends[1 - from] += tall;
+            plans[i].far = !plans[i].far;
+            sides.insert(arms[i].topic, plans[i].far);
+        }
         if !looking && !self.narrow {
             grow(&mut plans, ends);
         }
@@ -394,6 +421,7 @@ impl SearchLayer {
         let keys: Vec<u64> = after.into_keys().collect();
         if let Some(now) = &mut self.now {
             now.sides = sides;
+            now.moved = moved;
             for key in keys {
                 now.born.entry(key).or_insert(seen);
             }

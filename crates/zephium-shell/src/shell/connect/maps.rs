@@ -12,6 +12,24 @@ pub(in crate::shell) struct Map {
     current: Option<p::CardId>,
 }
 
+/// What was searched for to find `subject`.
+pub(in crate::shell) fn asked(subject: &Subject) -> Search {
+    let request = subject.request();
+    let mode = match request.mode {
+        M::Everything if request.parts == [Kind::Image] => Mode::Pictures,
+        M::Everything => Mode::Everything,
+        M::Research => Mode::Research,
+        M::Shopping => Mode::Shopping,
+        M::People => Mode::People,
+        M::Companies => Mode::Companies,
+        M::Finance => Mode::Finance,
+    };
+    Search {
+        query: request.query.clone().into(),
+        mode,
+    }
+}
+
 impl Shell {
     pub(in crate::shell) fn open_result_page(
         &mut self,
@@ -34,6 +52,12 @@ impl Shell {
             }
         }));
         self.open_card(page, window, cx);
+    }
+    /// Whether the search in front has come to its end.
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) fn map_ended(&self) -> bool {
+        let map = &self.connected.map;
+        map.task.is_none() && map.current.is_some()
     }
     pub(in crate::shell) fn current_search(&self, id: p::CardId) -> bool {
         self.connected.map.current == Some(id)
@@ -149,21 +173,7 @@ impl Shell {
             .filter_map(|c| {
                 self.store.subject(c.id)?;
                 let subject = self.store.state.canvas.searches.get(&c.id)?.clone();
-                let request = subject.request();
-                let mode = match request.mode {
-                    M::Everything if request.parts == [Kind::Image] => Mode::Pictures,
-                    M::Everything => Mode::Everything,
-                    M::Research => Mode::Research,
-                    M::Shopping => Mode::Shopping,
-                    M::People => Mode::People,
-                    M::Companies => Mode::Companies,
-                    M::Finance => Mode::Finance,
-                };
-                let search = Search {
-                    query: request.query.clone().into(),
-                    mode,
-                };
-                Some((c.id, search, subject))
+                Some((c.id, asked(&subject), subject))
             })
             .collect();
         let Some((card, ..)) = searches.last() else {
