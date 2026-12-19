@@ -94,13 +94,11 @@ impl Page {
         match event {
             PlatformInput::MouseDown(e) => {
                 let (kind, mask, data) = button(e.button, true, e.click_count == 2);
+                self.enter(&binding, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+                if self.generation.get() != generation {
+                    return Ok(true);
+                }
                 unsafe {
-                    binding
-                        .controller
-                        .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
-                    if self.generation.get() != generation {
-                        return Ok(true);
-                    }
                     SetCapture(self.hwnd);
                 }
                 self.buttons.set(self.buttons.get() | mask);

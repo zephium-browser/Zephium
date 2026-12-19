@@ -5,6 +5,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
 use webview2_com::{
     CursorChangedEventHandler, FocusChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
@@ -33,6 +34,10 @@ pub(super) struct Host {
     page: Option<Rc<Page>>,
 }
 
+/// How long a page shown again may still be given its old focus. WebView2 does
+/// it within milliseconds; the rest is room for a busy computer.
+const RETURNING: Duration = Duration::from_secs(2);
+
 struct Page {
     hwnd: HWND,
     portal: WindowCompositionSurface,
@@ -41,6 +46,9 @@ struct Page {
     focus_update: RefCell<Option<gpui::Task<()>>>,
     presented: Cell<bool>,
     keyboard: Cell<bool>,
+    /// Set while WebView2 may give a page shown again the focus it last had,
+    /// whoever has the keyboard by then.
+    returning: Cell<Option<Instant>>,
     generation: Cell<u64>,
     binding: RefCell<Option<Rc<Binding>>>,
     geometry: Cell<Option<(Placement, f64)>>,
@@ -250,9 +258,6 @@ impl Page {
                 && page.presented.get()
             {
                 page.keyboard.set(true);
-                if let Some(binding) = page.live() {
-                    binding.accessibility.focused();
-                }
                 page.sync_focus(None);
             }
             Ok(())
@@ -302,7 +307,22 @@ impl Page {
                 if page.live().is_none() || !page.keyboard.get() {
                     return;
                 }
+                let returned = page
+                    .returning
+                    .take()
+                    .is_some_and(|until| Instant::now() < until);
                 let _ = cx.update(|window, cx| {
+                    if exit.is_none() {
+                        if returned && !page.focus.is_focused(window) {
+                            unsafe {
+                                let _ = SetFocus(Some(page.hwnd));
+                            }
+                            return;
+                        }
+                        if let Some(binding) = page.live() {
+                            binding.accessibility.focused();
+                        }
+                    }
                     page.focus.focus(window, cx);
                     if let Some(reason) = exit {
                         unsafe {
@@ -317,6 +337,16 @@ impl Page {
                     }
                 });
             })));
+    }
+
+    /// Gives the page the keyboard because the person asked for it.
+    fn enter(
+        &self,
+        binding: &Binding,
+        reason: COREWEBVIEW2_MOVE_FOCUS_REASON,
+    ) -> windows_core::Result<()> {
+        self.returning.set(None);
+        unsafe { binding.controller.MoveFocus(reason) }
     }
 
     fn configure(&self, p: Placement, dpi: f64) -> Result<()> {
@@ -443,6 +473,7 @@ impl Host {
             focus_update: RefCell::default(),
             presented: Cell::new(false),
             keyboard: Cell::new(false),
+            returning: Cell::new(None),
             generation: Cell::new(0),
             binding: RefCell::new(None),
             geometry: Cell::new(None),
@@ -577,10 +608,10 @@ impl Host {
         };
         // Let the address finish editing even while the document is concealed.
         self.focus.focus(w, cx);
-        if let Some(binding) = self.page.as_ref().and_then(|page| page.live()) {
-            unsafe {
-                let _ = binding.controller.MoveFocus(reason);
-            }
+        if let Some(page) = &self.page
+            && let Some(binding) = page.live()
+        {
+            let _ = page.enter(&binding, reason);
         }
     }
     pub fn blur(&self, _: &mut Window) {
@@ -617,6 +648,9 @@ impl zephium_engine::WebView2CompositionHost for Page {
 
     fn set_presented(&self, visible: bool) -> windows_core::Result<()> {
         let was_visible = self.presented.replace(visible);
+        if visible && !was_visible {
+            self.returning.set(Some(Instant::now() + RETURNING));
+        }
         self.visibility()
             .map_err(|_| windows::Win32::Foundation::E_FAIL)?;
         // A commit can interrupt keyboard ownership. Resume only if the
