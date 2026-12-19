@@ -183,20 +183,17 @@ test("the mode pictures mirror the sideways arrows in a right-to-left window", a
     const screen = await render(AppearanceStage);
     const modes = screen.getByRole("radiogroup", { name: "Appearance" });
     const dark = modes.getByRole("radio", { name: "Dark" });
-    await dark.click();
-    await expect.poll(() => native.settings.appearance).toBe("dark");
-    const press = (key: string) =>
-      (dark.element() as HTMLElement).dispatchEvent(
-        new KeyboardEvent("keydown", { key, bubbles: true }),
-      );
-    // In a right-to-left row the left arrow is the next picture and the right
-    // arrow the previous; up and down keep their meaning.
-    press("ArrowLeft");
-    await expect.poll(() => native.settings.appearance).toBe("system");
-    press("ArrowRight");
-    await expect.poll(() => native.settings.appearance).toBe("dark");
-    press("ArrowDown");
-    await expect.poll(() => native.settings.appearance).toBe("system");
+    await expect.element(dark).toBeChecked();
+    const system = modes.getByRole("radio", { name: "System" });
+    const press = async (from: typeof dark, key: string, to: typeof dark) => {
+      from.element().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      // The write reaches the mock before the preference has been read back.
+      await expect.element(to).toBeChecked();
+      await expect.element(to).toHaveFocus();
+    };
+    await press(dark, "ArrowLeft", system);
+    await press(system, "ArrowRight", dark);
+    await press(dark, "ArrowDown", system);
   } finally {
     document.documentElement.removeAttribute("dir");
   }
