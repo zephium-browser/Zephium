@@ -635,6 +635,8 @@ impl RunView {
                 self.serves.insert(search, step);
             }
             Update::Agent(Event::Permission(q)) => {
+                // The page in question stays live until the person decides.
+                self.show = Some(q.card);
                 self.permission = Some(Arc::new(DecisionView {
                     id: q.id,
                     target: q.target,

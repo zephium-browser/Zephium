@@ -155,6 +155,11 @@ impl Host {
             tokio::time::sleep(Duration::from_millis(60)).await;
         };
         drop(waiting);
+        if asked.is_none() {
+            // In view already. The window has to keep it there all the same,
+            // and not the page that was read before it.
+            let _ = self.events.try_send(Update::Show(s.card));
+        }
         let _read = visible.reading(page)?;
         let valid = || {
             current() == Some(page) && page_reader::matches_document(page.item, page.epoch, &url)
