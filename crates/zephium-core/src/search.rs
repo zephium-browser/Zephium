@@ -542,7 +542,6 @@ mod policy_tests {
     }
 }
 
-/// The hosts of the built-in engines' search result pages.
 const SEARCH_HOSTS: &[&str] = &[
     "www.google.com",
     "duckduckgo.com",
@@ -554,7 +553,8 @@ const SEARCH_HOSTS: &[&str] = &[
 /// Recognizes built-in search result pages for local source labeling.
 pub fn is_search_url(value: &str) -> bool {
     Url::parse(value).is_ok_and(|url| {
-        url.host_str().is_some_and(|host| SEARCH_HOSTS.contains(&host))
+        url.host_str()
+            .is_some_and(|host| SEARCH_HOSTS.contains(&host))
             && url.query_pairs().any(|(key, _)| key == "q")
     })
 }
