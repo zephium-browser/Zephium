@@ -9,6 +9,9 @@ use zephium_core::work::{context::truncate, model::*};
 pub(super) enum Tool {
     Plan {
         steps: Vec<String>,
+        /// What the workspace is called while nobody has named it.
+        #[serde(default)]
+        name: Option<String>,
     },
     WebFetch {
         url: String,
@@ -105,6 +108,7 @@ fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
         "look",
         "Say what you will find out and search for it, all in this one call.",
         json!({
+            "name":string,
             "steps":{"type":"array","items":string,"minItems":2,"maxItems":4},
             "searches":{"type":"array","items":string,"minItems":1,"maxItems":4},
             "trust":{"type":"array","items":string,"maxItems":10},
@@ -181,6 +185,7 @@ const RULES: &str = "You work inside Zephium, a browser that answers on a canvas
 /// Turn one: decide what to find out. Reading follows without a model.
 const LOOK: &str = r#"
 A search for the person's own words is already running. Call look once, with:
+- name: what this is about, as on a folder, in 2 to 4 words ("Headphones for flights", "Weekend in Lisbon").
 - steps: 2 to 4 steps in plain words, under 50 characters each, saying what you will find out ("Compare comfort with glasses"), not how.
 - searches: 3 more searches that together can settle the question. Each covers a different need, in the words a careful person would type, with the year, place, model names and units that matter:
   a choice between things to buy: tests for the exact need; the current price of each of the two or three options you expect to win, by model name; the one property that decides (weight, comfort, battery).
@@ -201,11 +206,11 @@ You write the answer from the numbered sources below, as parts laid out on the c
 Aim for 5 to 8 parts in all. Publish only what helps the person decide or act. If a deciding fact is missing and an unread result clearly has it, call read_results once first; otherwise work with what was read.
 
 What makes the answer worth having:
-- Decide. The lead's title is the verdict, with the name or the number in it (under 70 characters). Its text is 2 to 4 sentences: why this one for this person, what it costs, and the main reason someone would choose differently. Never "it depends" alone.
+- Decide. The lead's title is the verdict, with the name or the number in it (under 70 characters). Its text is at most two sentences: why this one for this person with what it costs, and the main reason someone would choose differently. Never "it depends" alone.
 - Answer every condition the person set (budget, dates, people, distance, the special need), each visibly.
 - Compare on the criteria that decide this question: 5 to 8 rows, the deciding ones first, each telling the options apart. Never a row that is the same or unknown for most options; never only two rows.
 - Give the question the parts it needs:
-  a choice between things to buy: a budget control with a range around the options' prices; a table of 3 or 4 named options with price, the person's special need, how well it does the main job, and what reviewers dislike; the picture of your pick.
+  a choice between things to buy: a budget control with a range around the options' prices; a table of 3 or 4 named options with price, the person's special need, how well it does the main job, and its downside, which is a fault that testers or owners name ("Case is bulky"), never a rating or praise; the picture of your pick.
   a trip: a control for the nights (and people if it matters); a cost table ending in the total and what is left of the budget, with travel, room, food and getting around; a plan by day (days:true) with named places grouped by area and what they cost; what to book first and why.
   tools or methods: a table of what separates them for this use; a diagram of how each one gets the work done; when to take the other one.
   running costs: controls for use and for the price of a unit, starting at the person's number; figures with each option's total and the difference; a chart of the totals; a table with the measured use, the unit price and the other costs that differ.
@@ -213,12 +218,12 @@ What makes the answer worth having:
 - Say in words exactly what a sum uses: the low end of a range is the low end, an average is an average, an allowance is an allowance. A heading never holds a number a control changes ("Room, all nights", not "Room for 2 nights").
 - Compare like with like: the same test, version, currency and period for every option. If the pages only have unlike figures, say which way that tilts the result.
 - Use real prices, rates and dates from the pages. Prefer the newest source ("dated") and the maker, shop, operator or official body. Say the month of a price when it matters.
-- If two sources disagree on something that matters, say so in a short text part titled "Where the sources disagree", with both values. If something important could not be found, say it in one sentence in the lead. Never mention tools, searches, sources by number, or how you worked.
+- If two sources disagree on something that matters, say so in a short text part titled "Where the sources disagree", with both values. If something important could not be found, say it in the part it belongs to, or in a short text part of its own. Never mention tools, searches, sources by number, or how you worked.
 - Money is written one way: "€7.25", "€60–140 a night".
-- Plain words a friend who knows the subject would use. No filler. Each thing is said once: no part repeats the lead, and a doubt is told once, in the lead, not in a part of its own.
+- Plain words a friend who knows the subject would use. No filler. Each thing is said once: no part repeats the lead, and a doubt is told once.
 - After a correction from the person, republish the parts it changes under the same id, and say in the lead what you now assume.
 
-Facts. Every fact is {"text":"...","source":n} with the number of the source that says it. Numbers, prices and names are copied exactly as that source writes them. In a table cell the few words around them may be yours: 1 to 7 plain words that make sense on their own beside the row heading and mean what the source says ("You build accessibility yourself"), never code, symbols or half a sentence. Elsewhere a fact is copied word for word. Never write what you know but did not read; leave that row out. Money in titles and texts must be on a page or worked out with {1}.
+Facts. Every fact is {"text":"...","source":n} with the number of the source that says it. Numbers, prices and names are copied exactly as that source writes them. In a table cell the few words around them may be yours: at most 6 plain words that make sense on their own beside the row heading and mean what the source says ("You build accessibility yourself"), never code, symbols or half a sentence. Elsewhere a fact is copied word for word. Never write what you know but did not read; leave that row out. Money in titles and texts must be on a page or worked out with {1}.
 
 A block is {"id":n,"part":{"kind":...}}, ids from 1.
 text {"kind":"text","title":"...","text":"...","sources":[n],"cases":[{"when":"formula","title":"...","text":"..."}],"values":[{"value":"formula","unit":"EUR"}]}. The first text is the lead. cases and values are optional. The first case whose formula holds replaces title and text: give one case per outcome a control can lead to. {1}, {2} show the values. No markdown.
@@ -488,7 +493,11 @@ pub(super) fn parse(call: WorkModelToolCall) -> Result<Vec<Asked>> {
     Ok(match call.name.as_str() {
         "look" => {
             let steps = list(arguments["steps"].take());
-            let mut asked = vec![one("plan", json!({"steps":steps}), false)];
+            let mut asked = vec![one(
+                "plan",
+                json!({"steps":steps,"name":arguments["name"].take()}),
+                false,
+            )];
             for query in list(arguments["searches"].take()).into_iter().take(4) {
                 asked.push(one("web_search", json!({"query":query}), false));
             }

@@ -366,7 +366,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn execute(&mut self, tool: Tool) -> Result<()> {
         let key = self.key();
         match tool {
-            Tool::Plan { steps } => {
+            Tool::Plan { steps, name } => {
                 // A plan already shown stays; it is not worth a turn.
                 if !self.state.plan.is_empty() {
                     return Ok(());
@@ -380,6 +380,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 require(steps.len() >= 2)?;
                 self.state.plan = steps.clone();
                 self.events.push(Event::Plan(steps));
+                if let Some(name) = name {
+                    self.name_workspace(&name).await?;
+                }
             }
             Tool::WebFetch { url, parent } => {
                 require(safe(&url, 4096) && valid_url(&url))?;
@@ -829,6 +832,30 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         });
     }
 
+    /// Names the workspace after the work, unless someone named it.
+    async fn name_workspace(&mut self, name: &str) -> Result<()> {
+        let name = name.trim().trim_end_matches('.');
+        if !safe(name, 40) || !(1..=6).contains(&name.split_whitespace().count()) {
+            return Ok(());
+        }
+        let scope = self.key().scope();
+        let snapshot = self.product.snapshot(scope).await?;
+        let unnamed = snapshot
+            .active
+            .iter()
+            .find(|w| Some(w.id) == scope.workspace)
+            .is_some_and(|w| {
+                let rest = w.name.trim().strip_prefix("New workspace");
+                w.name.trim().is_empty()
+                    || rest.is_some_and(|n| n.trim().is_empty() || n.trim().parse::<u32>().is_ok())
+            });
+        if unnamed {
+            // A name is a convenience; the run goes on without one.
+            let _ = self.submit(Intent::RenameWorkspace(name.into())).await;
+        }
+        Ok(())
+    }
+
     pub(super) async fn publish(&mut self, mut block: Block) -> Result<()> {
         if let Part::Image { source, .. } = block.part
             && !matches!(self.state.source(source)?.kind, CardKind::Image(_))
@@ -836,11 +863,29 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return self.picture(block, source);
         }
         answer::fit(&mut block.part);
-        // A table without its total has no point; any other row may go.
-        if let Some((lack, total)) = answer::unworked(&block.part, &self.state.sources)
-            && (self.asked.insert(block.id) || total)
-        {
-            return Err(why(lack));
+        // A table without its total has no point; anything else it lacks is
+        // asked for once.
+        let unworked = answer::unworked(&block.part, &self.state.sources);
+        let total = unworked.as_ref().is_some_and(|u| u.1);
+        let lacks: Vec<_> = unworked
+            .map(|u| u.0)
+            .into_iter()
+            .chain(answer::wordy(&block.part))
+            .collect();
+        if !lacks.is_empty() && (self.asked.insert(block.id) || total) {
+            return Err(why(lacks.join("; ")));
+        }
+        // The lead gives its reason in two sentences.
+        let lead = self
+            .answer()
+            .blocks()
+            .iter()
+            .find(|b| matches!(b.part, Part::Text { .. }))
+            .is_none_or(|b| b.id == block.id);
+        if lead && let Some(rest) = answer::brief(&mut block.part) {
+            self.dropped = Some(format!(
+                "the lead keeps two sentences; left out: \"{rest}\". Say it in another part if it matters"
+            ));
         }
         let left_out = match answer::prune(&mut block.part, &self.state.sources) {
             // A quote nobody wrote is left out; the rest of the answer stands.

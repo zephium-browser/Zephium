@@ -496,20 +496,9 @@ fn a_search_under_way_is_not_cut_off_by_the_pages_already_read() {
 
 #[test]
 fn a_cost_table_is_worked_out_to_its_total_or_sent_back() {
-    let source = |text: &str| Source {
-        card: CardId::generate(),
-        kind: CardKind::Page(zephium_core::ids::ItemId::generate()),
-        page: Some(("https://example.com/".into(), "Lisbon".into())),
-        text: text.into(),
-        changed: 1,
-        detail: None,
-        dated: None,
-        picture: None,
-        extraction: zephium_core::work::WorkArtifactId::generate(),
-    };
     let sources = [
-        source("The median fare is €179. Expect from 60 to 140 € per night."),
-        source("A day ticket costs 7.25 euros."),
+        page("The median fare is €179. Expect from 60 to 140 € per night."),
+        page("A day ticket costs 7.25 euros."),
     ];
     let sum = |words: &str| json!({"calculated":words,"unit":"EUR"});
     let table = |room: &str| {
@@ -571,4 +560,50 @@ fn a_cost_table_is_worked_out_to_its_total_or_sent_back() {
     assert!(matches!(&text, Part::Figures { items }
         if items[0].fact.as_ref().unwrap().text == "€60–140"
             && items[1].fact.as_ref().unwrap().text == "€7.25"));
+}
+
+#[test]
+fn a_lead_is_two_sentences_a_cell_a_few_words_and_a_downside_a_fault() {
+    let mut lead: Part = serde_json::from_value(json!({"kind":"text","title":"Take it",
+        "text":"It costs $249.99 vs. $300. It folds flat. Batteries last 30 hours.","sources":[]}))
+    .unwrap();
+    assert_eq!(
+        answer::brief(&mut lead).as_deref(),
+        Some("Batteries last 30 hours.")
+    );
+    assert!(matches!(&lead, Part::Text { text, .. } if text.ends_with("It folds flat.")));
+    assert!(answer::brief(&mut lead).is_none());
+
+    let sources = [page(
+        "The case is bulky. 3.8 out of 5 Customer Rating. Costs $79.",
+    )];
+    let cell = |t: &str| json!({"observed":{"text":t,"source":1}});
+    let mut table: Part = serde_json::from_value(json!({"kind":"table","columns":["","A","B","C"],"rows":[
+        [{"label":"Price"}, cell("$79"), cell("$79"), cell("$79")],
+        [{"label":"Downside"}, cell("3.8 out of 5 Customer Rating"), cell("Case is bulky"), cell("The case is bulky")],
+        [{"label":"Main downside"}, cell("3.8 out of 5"), cell("3.8 out of 5"), cell("Case is bulky")],
+    ]}))
+    .unwrap();
+    assert!(answer::wordy(&table).is_none());
+    answer::prune(&mut table, &sources).unwrap();
+    let Part::Table { rows, .. } = &table else {
+        panic!("no table")
+    };
+    assert_eq!(rows.len(), 2);
+    assert!(matches!(&rows[1][1], Cell::Label(t) if t == "—"));
+    assert!(matches!(&rows[1][2], Cell::Observed(_)));
+}
+
+fn page(text: &str) -> Source {
+    Source {
+        card: CardId::generate(),
+        kind: CardKind::Page(zephium_core::ids::ItemId::generate()),
+        page: Some(("https://example.com/".into(), "Lisbon".into())),
+        text: text.into(),
+        changed: 1,
+        detail: None,
+        dated: None,
+        picture: None,
+        extraction: zephium_core::work::WorkArtifactId::generate(),
+    }
 }

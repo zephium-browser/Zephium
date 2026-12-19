@@ -1625,10 +1625,12 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                     return false;
                 }
                 let (mut cells, mut blank) = (0, 0);
+                let fault = matches!(row.first(), Some(Cell::Label(t)) if faults(t));
                 for (i, cell) in row.iter_mut().enumerate() {
                     // A row heading is the lead's own word, not a claim.
                     let heading = i == 0 && matches!(cell, Cell::Observed(_));
                     let bad = match &*cell {
+                        Cell::Observed(f) if fault && rating(&f.text) => Some(String::new()),
                         Cell::Observed(f) if nothing(&f.text) => Some(String::new()),
                         Cell::Observed(f) if !said(f) => Some(f.text.clone()),
                         Cell::Label(words) if i > 0 && nothing(words) => Some(String::new()),
@@ -1889,6 +1891,80 @@ pub(super) fn one_way(part: &mut Part) {
         }
         _ => {}
     }
+}
+
+/// A row of what speaks against each option.
+fn faults(heading: &str) -> bool {
+    let heading = heading.to_lowercase();
+    [
+        "downside",
+        "drawback",
+        "weakness",
+        "weak point",
+        "dislike",
+        "complaint",
+    ]
+    .iter()
+    .any(|w| heading.contains(w))
+}
+
+/// A score says how good a thing is, not what is wrong with it.
+fn rating(words: &str) -> bool {
+    let words = words.to_lowercase();
+    words.bytes().any(|b| b.is_ascii_digit())
+        && ["out of 5", "out of 10", "/5", "/10", "star", "rating"]
+            .iter()
+            .any(|w| words.contains(w))
+}
+
+/// Cells that are sentences where a few words belong.
+pub(super) fn wordy(part: &Part) -> Option<String> {
+    let Part::Table { rows, .. } = part else {
+        return None;
+    };
+    let long: Vec<String> = rows
+        .iter()
+        .flatten()
+        .filter_map(|c| match c {
+            Cell::Observed(Fact { text, .. }) | Cell::Label(text)
+                if text.split_whitespace().count() > 7 =>
+            {
+                Some(format!("\"{}\"", truncate(text, 70).0))
+            }
+            _ => None,
+        })
+        .take(4)
+        .collect();
+    (!long.is_empty()).then(|| {
+        format!(
+            "say these cells in at most 6 words each: {}",
+            long.join(", ")
+        )
+    })
+}
+
+/// Keeps a lead to two sentences and gives back what was left out.
+pub(super) fn brief(part: &mut Part) -> Option<String> {
+    let Part::Text { text, cases, .. } = part else {
+        return None;
+    };
+    let mut rest = None;
+    for words in std::iter::once(text).chain(cases.iter_mut().map(|c| &mut c.text)) {
+        let mut ends = words.match_indices(['.', '!', '?']).filter(|(at, _)| {
+            let word = words[..*at].rsplit([' ', '(']).next().unwrap_or("");
+            let mut after = words[at + 1..].chars();
+            // "vs. the", "St. George", "e.g. Alfama" end nothing.
+            after.next() == Some(' ')
+                && after.next().is_some_and(|c| !c.is_lowercase())
+                && !matches!(word, "St" | "Dr" | "Mr" | "Ms" | "vs" | "approx" | "No")
+                && !word.contains('.')
+        });
+        if let Some((end, _)) = ends.nth(1) {
+            let cut = words.split_off(end + 1);
+            rest.get_or_insert_with(|| truncate(cut.trim(), 300).0);
+        }
+    }
+    rest
 }
 
 /// Words that stand for a missing value.
