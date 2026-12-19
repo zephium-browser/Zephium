@@ -13,7 +13,7 @@ use zephium_ui::parts::Typed as _;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look};
 
-use crate::model::{self as m, CanvasBounds as _ as _, WorkspaceId};
+use crate::model::{self as m, CanvasBounds as _, WorkspaceId};
 use crate::shell::field::card_sign;
 use crate::shell::{paint, Shell};
 
