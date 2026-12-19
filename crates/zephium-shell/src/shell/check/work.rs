@@ -259,8 +259,9 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
     /// A real question through the local service, pictured at every stage.
-    /// `n` numbers the pictures; the second question follows the first.
-    pub(super) async fn live_agent(&mut self, words: &str, n: u8) -> Result<()> {
+    /// `n` numbers the pictures; the second question follows the first. A
+    /// `short` one ends with its answer, seen near and from afar.
+    pub(super) async fn live_agent(&mut self, words: &str, n: u8, short: bool) -> Result<()> {
         // The last run closes its journal after its answer is shown.
         for _ in 0..250 {
             if self
@@ -373,6 +374,18 @@ impl<H: Capture> Check<'_, H> {
         self.pause(900).await;
         self.picture(&name(4, "answer"), None).await?;
         self.check_answer()?;
+        if short {
+            self.update(|s, _, cx| {
+                if let Some(answer) = s.answer_bounds(cx) {
+                    s.canvas.update(cx, |c, cx| {
+                        c.glide(Camera::new(answer.center(), 0.34), cx);
+                    });
+                }
+            })?;
+            self.pause(900).await;
+            self.picture(&name(5, "far"), None).await?;
+            return Ok(());
+        }
         let folded = self.update(|s, _, cx| {
             let map = s.search.read(cx);
             let work = s.answer_layer.read(cx);

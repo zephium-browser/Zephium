@@ -51,6 +51,11 @@ enum Over {
 }
 
 pub struct IslandState {
+    /// A drag moves the canvas. Kept here too, for reading the canvas while
+    /// the window is drawn would draw the window whenever the canvas moves.
+    hand: bool,
+    /// What the finished answer is called.
+    pub result: Option<SharedString>,
     /// The line was opened.
     pub open: bool,
     pub voice: Option<Voice>,
@@ -63,12 +68,14 @@ pub struct IslandState {
     laid: Rc<Cell<(f32, f32)>>,
     tools: Rc<Cell<f32>>,
     /// A finished run whose answer the person has had before them.
-    had: Option<u64>,
+    pub had: Option<u64>,
 }
 
 impl Default for IslandState {
     fn default() -> Self {
         Self {
+            hand: false,
+            result: None,
             open: false,
             voice: None,
             over: Over::Nothing,
@@ -148,13 +155,8 @@ impl Shell {
         if over_page && !elsewhere {
             return (Over::Nothing, None);
         }
-        if let RunLine::Done { id, .. } = line {
-            if self.answer_in_sight(cx) {
-                self.island.had = Some(id);
-            }
-            if self.island.had == Some(id) {
-                return (Over::Nothing, None);
-            }
+        if matches!(line, RunLine::Done { id, .. } if self.island.had == Some(id)) {
+            return (Over::Nothing, None);
         }
         let many = self.at_work();
         if many > 1 && !matches!(line, RunLine::Asking { .. }) {
@@ -171,11 +173,7 @@ impl Shell {
             return (Over::Run, Some(self.run_part(&line, wide, cx)));
         }
         let says = match &line {
-            RunLine::Done { .. } => self
-                .answer_layer
-                .read(cx)
-                .called()
-                .unwrap_or_else(|| line.step()),
+            RunLine::Done { .. } => self.island.result.clone().unwrap_or_else(|| line.step()),
             line => line.step(),
         };
         let acts = self.run_actions(&line, cx);

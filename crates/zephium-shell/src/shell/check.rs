@@ -836,6 +836,17 @@ impl<H: Capture> Check<'_, H> {
 }
 
 async fn live<H: Capture>(check: &mut Check<'_, H>) {
+    // Only these questions, one on each line, each seen near and from afar.
+    if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_ASK") {
+        for (i, words) in asked.lines().enumerate() {
+            let asked = check.live_agent(words, 60 + i as u8 * 10, true).await;
+            if let Err(e) = asked {
+                eprintln!("CHECK {e:#}");
+                record(&format!("question {i}"), false);
+            }
+        }
+        return;
+    }
     for (words, n) in [
         (
             "How does GPUI compare with Tauri for a canvas application?",
@@ -847,7 +858,7 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
         if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| !words.contains(only.as_str())) {
             continue;
         }
-        if let Err(e) = check.live_agent(words, n).await {
+        if let Err(e) = check.live_agent(words, n, false).await {
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
                 eprintln!("CHECK {e:#}");
             }

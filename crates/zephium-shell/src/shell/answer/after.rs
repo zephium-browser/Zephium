@@ -215,13 +215,6 @@ impl AnswerLayer {
     }
 }
 
-impl AnswerLayer {
-    /// What the answer on the canvas is called.
-    pub(in crate::shell) fn called(&self) -> Option<SharedString> {
-        self.doc.as_ref().map(|(doc, _)| doc.name())
-    }
-}
-
 impl AnswerView {
     /// What the answer is called: its own heading, or what was asked.
     pub(super) fn name(&self) -> SharedString {

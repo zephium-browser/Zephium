@@ -724,6 +724,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let card = match i {
+            AnswerIntent::Seen => {
+                self.island.had = self.running.as_ref().map(|run| run.view.id);
+                return cx.notify();
+            }
             AnswerIntent::Search(id) => return self.open_run_map(*id, cx),
             AnswerIntent::Result(id, hit) => {
                 if let Some(subject) = self.store.search_results(*id)

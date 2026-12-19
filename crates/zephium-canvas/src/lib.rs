@@ -573,9 +573,6 @@ impl Canvas {
     pub fn moves_by_hand(&self) -> bool {
         self.hand || self.space
     }
-    pub fn hand(&self) -> bool {
-        self.hand
-    }
     pub fn set_hand(&mut self, hand: bool, cx: &mut Context<Self>) {
         if self.hand != hand {
             self.hand = hand;

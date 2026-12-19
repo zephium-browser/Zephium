@@ -178,6 +178,7 @@ impl Shell {
             .map(|c| (c.id, c.bounds.rect()))
             .collect();
         let held = self.answer_layer.read(cx).place();
+        self.island.result = view.as_ref().map(AnswerView::name);
         let doc = view.map(|v| {
             let question = self.answer_layer.read(cx).question.as_ref();
             let at = held

@@ -288,6 +288,8 @@ pub enum AnswerIntent {
     },
     /// Show the card a figure came from.
     OpenSource(CardId),
+    /// The finished answer came before the person.
+    Seen,
     /// Show everything a search found.
     Search(CardId),
     Result(CardId, String),

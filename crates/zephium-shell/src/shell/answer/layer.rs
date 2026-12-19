@@ -57,6 +57,8 @@ pub struct AnswerLayer {
     pub(super) fold_high: std::rc::Rc<std::cell::Cell<f32>>,
     /// When each page was first opened.
     pub(super) landed: HashMap<String, Instant>,
+    /// The person has had the finished answer before them.
+    seen: bool,
     pub(super) further: Option<(Entity<InputState>, gpui::Subscription)>,
     /// Where the light of a ring stands, for a still picture.
     pub(super) turning: zephium_ui::parts::Turning,
@@ -147,6 +149,7 @@ impl AnswerLayer {
             far: Opening::fold(),
             fold_high: Default::default(),
             landed: HashMap::new(),
+            seen: false,
             further: None,
             turning: zephium_ui::parts::Turning::Going,
         }
@@ -195,9 +198,25 @@ impl AnswerLayer {
         if now.as_ref().map(|n| n.0) != self.now.as_ref().map(|n| n.0) {
             self.unfolded = false;
             self.fold = Opening::fold();
+            self.seen = false;
         }
         self.now = now;
         cx.notify();
+    }
+
+    /// Whether what the answer comes to can be read in this view.
+    fn reads(&self, sight: &Sight) -> bool {
+        self.bounds().is_some_and(|answer| {
+            let high = answer.size.y.min(200.);
+            let says = Rect::new(answer.origin.x, answer.origin.y, answer.size.x, high);
+            let at = sight.camera.project(says, sight.view);
+            let (from, to) = (sight.view.origin, sight.view.end());
+            sight.camera.zoom() >= 0.5
+                && at.origin.x >= from.x
+                && at.origin.y >= from.y
+                && at.end().x <= to.x
+                && at.end().y <= to.y
+        })
     }
 
     /// What the controls were set to when the words were written, and what
@@ -538,6 +557,10 @@ impl Render for AnswerLayer {
         let folds = self.fold.step(Instant::now());
         self.draw_answer(&sight, &mut lines, &mut kids, window, cx);
         let turns = self.far.step(Instant::now());
+        if !self.seen && matches!(self.now, Some((_, Now::Done(_)))) && self.reads(&sight) {
+            self.seen = true;
+            cx.emit(AnswerIntent::Seen);
+        }
         if folds || turns || self.busy() {
             window.request_animation_frame();
         }

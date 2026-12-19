@@ -13,11 +13,12 @@ use crate::shell::Shell;
 impl Shell {
     /// Choosing things on the canvas, or moving it by hand.
     pub(super) fn pointers(&self, cx: &mut Context<Self>) -> [Button; 2] {
-        let hand = self.canvas.read(cx).hand();
+        let hand = self.island.hand;
         let tool = |id, sign, name: &'static str, to: bool, cx: &mut Context<Self>| {
             Button::icon(id, sign, name)
                 .on(hand == to)
                 .on_press(self.on_shell(cx, move |this, _, cx| {
+                    this.island.hand = to;
                     this.canvas.update(cx, |canvas, cx| canvas.set_hand(to, cx));
                     cx.notify();
                 }))
