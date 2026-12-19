@@ -301,7 +301,13 @@ impl SearchLayer {
             && self.now.as_ref().is_some_and(|n| n.origin == origin);
         let before: Vec<Rect> = if folds {
             let past = self.laid.map.past.iter().map(|p| p.0);
-            std::iter::once(self.laid.map.subject).chain(past).collect()
+            // At its small size at once: shrinking, it would sweep over what
+            // takes its place.
+            let subject = Rect {
+                size: zephium_canvas::model::search::PAST,
+                ..self.laid.map.subject
+            };
+            std::iter::once(subject).chain(past).collect()
         } else {
             Vec::new()
         };
@@ -451,6 +457,12 @@ impl SearchLayer {
         self.reads.reading()
     }
 
+    /// Whether one thing is looked at without being opened.
+    #[cfg(feature = "check-app")]
+    pub fn peeking(&self) -> bool {
+        self.look.is_some()
+    }
+
     /// The keyboard's place on the map.
     pub fn focus(&self) -> gpui::FocusHandle {
         self.focus.clone()
@@ -544,6 +556,11 @@ impl SearchLayer {
     /// What was asked, for the sidebar.
     pub fn asked(&self) -> Option<&Search> {
         self.now.as_ref().map(|n| &n.search)
+    }
+
+    /// Whether `card` is an earlier search.
+    pub fn folded(&self, card: CardId) -> bool {
+        self.trail.iter().any(|f| f.card == Some(card))
     }
 
     /// Opens an earlier search by its card. False if it is not one of them.

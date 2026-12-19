@@ -68,7 +68,9 @@ impl SearchLayer {
             (_, "space") => self.peek(at, cx),
             (_, "k") => self.choose(at, true, None, cx),
             (_, "c") => self.mark(at, cx),
-            (_, "escape") => self.step_back(window, cx),
+            (_, "escape") => {
+                self.step_back(window, cx);
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -76,18 +78,22 @@ impl SearchLayer {
 
     /// Leaves one thing at a time: the look, the comparison, the marks, and
     /// last the map.
-    fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// False if there is nothing to leave.
+    pub fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use gpui::Focusable as _;
         if self.look.take().is_some() {
         } else if self.comparing {
             self.compare(false, cx);
         } else if !self.marked.is_empty() {
             self.marked.clear();
-        } else {
+        } else if self.focus.is_focused(window) {
             self.cursor = None;
             self.canvas.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            return false;
         }
         cx.notify();
+        true
     }
 
     /// What one press does.

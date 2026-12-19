@@ -15,8 +15,8 @@ use zephium_ui::parts::found::{
 use zephium_ui::parts::Handler;
 use zephium_ui::tokens::{motion, ActiveLook};
 
-/// A column may be this much longer before what comes next goes to the other.
-const UNEVEN: f32 = 140.;
+/// A map must become this much shorter before a part changes its column.
+const UNEVEN: f32 = 70.;
 /// How high a row of pictures may be, the least first.
 const ROWS: [f32; 5] = [104., 132., 168., 208., 250.];
 /// The most of one topic that is ever drawn.
@@ -89,12 +89,15 @@ fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App
 
 /// The part at the end of the longer column, if the map is clearly shorter
 /// with it in the other.
-fn better(plans: &[Arm], ends: [f32; 2]) -> Option<usize> {
+fn better(plans: &[Arm], laid: &[LaidArm], ends: [f32; 2]) -> Option<usize> {
     let far = ends[1] > ends[0];
-    let i = plans.iter().rposition(|a| a.wide || a.far == far)?;
+    // What is about something else stays where it is, under the rest.
+    let i = (0..plans.len())
+        .rev()
+        .find(|i| (plans[*i].wide || plans[*i].far == far) && laid[*i].topic != Topic::Other)?;
     let after = ends[usize::from(!far)] + search::arm_height(&plans[i]);
     let longer = ends[usize::from(far)];
-    (!plans[i].wide && after + UNEVEN / 2. < longer).then_some(i)
+    (!plans[i].wide && after + UNEVEN < longer).then_some(i)
 }
 
 /// Once everything is there, pictures at the end of a column take the room
@@ -346,11 +349,7 @@ impl SearchLayer {
                 ends = [ends[0].max(ends[1]) + tall; 2];
             } else if !self.narrow {
                 // It stays in the column it was given first.
-                arm.far = *sides.entry(topic).or_insert_with(|| {
-                    let own = usize::from(arm.far);
-                    let crowded = ends[own] > ends[1 - own] + UNEVEN;
-                    topic != Topic::Other && arm.far != crowded
-                });
+                arm.far = *sides.entry(topic).or_insert(arm.far);
                 ends[usize::from(arm.far)] += tall;
             }
             plans.push(arm);
@@ -362,13 +361,12 @@ impl SearchLayer {
             });
         }
         let mut moved = now.moved.clone();
-        // Nobody has unfolded anything yet, so what ends a column may still
-        // go to the other.
-        if !self.narrow
+        // Once all of it is there and nobody has unfolded anything, what ends
+        // the longer column goes to the other.
+        if !looking
+            && !self.narrow
             && now.unfolded.is_empty()
-            && let Some(i) = better(&plans, ends)
-            // What is about something else stays out of the way.
-            && arms[i].topic != Topic::Other
+            && let Some(i) = better(&plans, &arms, ends)
             && moved.insert(arms[i].topic)
         {
             let tall = search::arm_height(&plans[i]);
@@ -445,6 +443,8 @@ impl SearchLayer {
         self.spots()
             .into_iter()
             .filter_map(|spot| Some((self.spot_key(spot)?, self.rect(spot)?)))
+            // Nothing comes from where nothing was.
+            .filter(|(_, rect)| rect.size.x > 0.)
             .chain(
                 (0..self.laid.arms.len()).filter_map(|a| Some((self.head_key(a)?, self.head(a)?))),
             )

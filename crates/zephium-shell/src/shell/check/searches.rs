@@ -59,6 +59,8 @@ impl<H: Capture> Check<'_, H> {
             }
             self.picture(&name("e-look"), None).await?;
             self.key("escape")?;
+            let closed = self.until(2, |s, cx| !s.search.read(cx).peeking()).await;
+            record(&format!("search {n} look closed"), closed);
             self.key("escape")?;
             self.cx.update(|w, cx| map.focus(w, cx))?;
             // The subject itself, which is a well-known site.
@@ -78,6 +80,23 @@ impl<H: Capture> Check<'_, H> {
             self.pause(700).await;
             self.picture(&name("g-back"), None).await?;
         }
+        // The first one again, as its row in the sidebar opens it.
+        let reader = zephium_host::cards::public_pictures().await;
+        let first = self.update(|s, _, cx| {
+            let first = s.cards().iter().find(|c| s.subject(c.id).is_some())?.id;
+            s.go_to(first, cx);
+            Some(first)
+        })?;
+        self.update(|s, _, cx| s.search.update(cx, |l, _| l.set_reader(Some(reader))))?;
+        let again = self
+            .until(15, |s, cx| {
+                let layer = s.search.read(cx);
+                layer.card() == first && !layer.reading()
+            })
+            .await;
+        record("search reopened", again);
+        self.pause(2500).await;
+        self.picture("real-again", None).await?;
         Ok(())
     }
 }

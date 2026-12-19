@@ -91,20 +91,66 @@ impl SearchLayer {
         all.extend(out.into_iter().map(|(_, cable)| cable));
         // Cards kept from the map stay tied to what they came from.
         for (key, card) in &self.pulled {
-            if let Some(from) = self.slot_of(*key) {
-                all.push(Cable {
-                    points: tie(sight.at(from), sight.at(*card))
-                        .into_iter()
-                        .map(|p| point(px(p.x), px(p.y)))
-                        .collect(),
-                    ink: link,
-                    dot: true,
-                });
-            }
+            let Some(from) = self.slot_of(*key) else {
+                continue;
+            };
+            let points = match self.lane(*key, *card) {
+                Some(points) => points.into_iter().map(|p| sight.point(p)).collect(),
+                None => tie(sight.at(from), sight.at(*card))
+                    .into_iter()
+                    .map(|p| point(px(p.x), px(p.y)))
+                    .collect(),
+            };
+            all.push(Cable {
+                points,
+                ink: link,
+                dot: true,
+            });
         }
         all
     }
+
+    /// The way from a card over the map to what it came from, in the room
+    /// beside the columns, so it never crosses words.
+    fn lane(&self, wanted: u64, card: Rect) -> Option<Vec<Point>> {
+        let map = &self.laid.map;
+        let over = |r: Rect| card.end().y < self.world(r).origin.y;
+        if !over(map.subject) {
+            return None;
+        }
+        if wanted == self.subject_key() {
+            let to = self.world(map.subject);
+            let x = (card.end().x - ASIDE).min(to.end().x - ASIDE);
+            return (x > card.origin.x.max(to.origin.x))
+                .then(|| vec![Point::new(x, card.end().y), Point::new(x, to.origin.y)]);
+        }
+        let spot = self
+            .spots()
+            .into_iter()
+            .find(|s| self.spot_key(*s) == Some(wanted))?;
+        let Spot::Cell(arm, _) = spot else {
+            return None;
+        };
+        let cell = self.world(map.rect(spot)?);
+        let cable = &map.arms.get(arm)?.cable;
+        let x = match cable.len() {
+            0..=2 => cell.origin.x - ASIDE,
+            n => self.world(Rect::new(cable[n - 2].x, 0., 0., 0.)).origin.x,
+        };
+        let y = cell.center().y;
+        let start = x.clamp(card.origin.x + ASIDE, card.end().x - ASIDE);
+        let turn = card.end().y + ASIDE / 2.;
+        let mut way = vec![Point::new(start, card.end().y)];
+        if start != x {
+            way.extend([Point::new(start, turn), Point::new(x, turn)]);
+        }
+        way.extend([Point::new(x, y), Point::new(cell.origin.x - ASIDE / 4., y)]);
+        Some(way)
+    }
 }
+
+/// How far a line keeps from the edge it follows.
+const ASIDE: f32 = 32.;
 
 /// A right-angled way from one thing to another, leaving and arriving at the
 /// sides that face each other.

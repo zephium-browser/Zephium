@@ -811,6 +811,8 @@ impl Shell {
         pairs.sort_unstable();
         pairs.dedup();
         pairs.retain(|(from, to)| !runs(*from) && !runs(*to));
+        // A search's map draws its own lines to what was kept from it.
+        pairs.retain(|(from, _)| self.store.subject(*from).is_none());
         pairs
             .into_iter()
             .map(|(from, to)| (canvas_id(from), canvas_id(to)))
@@ -1374,7 +1376,7 @@ impl Shell {
         }
         if self.place != Place::Canvas {
             self.go_back(window, cx);
-        } else {
+        } else if !self.search.update(cx, |l, cx| l.step_back(window, cx)) {
             self.canvas.update(cx, |c, cx| {
                 c.selection = Default::default();
                 cx.notify();

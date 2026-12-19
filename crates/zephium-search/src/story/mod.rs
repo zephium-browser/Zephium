@@ -81,11 +81,12 @@ impl Topic {
             Self::Other => 0,
         }
     }
-    /// The topics with the most to see stand farther from the subject.
+    /// What is read first stands beside the subject with its pictures, and
+    /// what others show and say about it farther out.
     pub fn far(self) -> bool {
         matches!(
             self,
-            Self::Pictures | Self::Videos | Self::News | Self::Filings | Self::Related
+            Self::Discussions | Self::Videos | Self::News | Self::Filings | Self::Related
         )
     }
 }

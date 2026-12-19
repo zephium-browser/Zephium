@@ -138,6 +138,10 @@ impl Shell {
     ) {
         self.connected.map.task = None;
         self.connected.map.current = card;
+        // Each search reads within its own bounds, so an opened one does not
+        // go on with what the last one left.
+        let reader = self.pages.borrow().search_pictures();
+        self.search.update(cx, |l, _| l.set_reader(reader));
         self.adopt_kept(cx);
     }
     /// Ties the cards kept from the current search to what they came from.
@@ -211,7 +215,9 @@ impl Shell {
         let (Some(slot), Some(area)) = (layer.slot_of(e.key), layer.bounds()) else {
             return;
         };
-        let mut bounds = Rect::new(slot.origin.x, area.origin.y - 490., 480., 394.);
+        // Over the map and the row of earlier searches, out of its view.
+        let over = zephium_canvas::model::search::PAST_REACH + 540.;
+        let mut bounds = Rect::new(slot.origin.x, area.origin.y - over, 480., 394.);
         if let Some(point) = e.drop_at {
             bounds = Rect::new(point.x - 240., point.y - 197., 480., 394.);
         }
