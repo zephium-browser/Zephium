@@ -113,6 +113,7 @@ CI runs these platform-neutral checks on Ubuntu:
 ```sh
 cargo fmt --all -- --check
 node scripts/blocker-scriptlets/library.test.mjs
+node --test scripts/test-automatic-pip.mjs scripts/test-content-style-picker.mjs scripts/test-record-media-association.mjs
 cargo xtask check-engine-floors
 cargo xtask check-advisory-exceptions
 cargo fetch --locked
