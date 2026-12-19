@@ -2,12 +2,11 @@
 //! agent and extensions. Each shows what its owner says, never a guess.
 
 use gpui::{div, AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window};
-use zephium_core::downloads::{
-    DownloadCall, DownloadCompletion, DownloadPreferences, DownloadResponse,
-};
+use zephium_core::blocker::BlockerSite;
+use zephium_core::downloads::DownloadCall;
 use zephium_core::permissions::{RememberedPagePermission, SitePermission, SitePermissionKind};
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
-use zephium_host::contract::BrowserAsk;
+use zephium_host::contract::Ask;
 use zephium_host::extensions::{Extension, ExtensionAsk, Review, SiteAccess};
 use zephium_host::sites::SiteAsk;
 use zephium_ui::material::{Lit as _, Reach, Relief};
@@ -87,13 +86,13 @@ impl Shell {
     pub(super) fn read_settings(&mut self, cx: &mut Context<Self>) {
         self.everyday.settings.owned.all_sites = false;
         self.download_setting(DownloadCall::Preferences, cx);
-        if self.store.link.browser.private {
+        if self.store.link.private {
             return;
         }
-        self.browse(BrowserAsk::Site(SiteAsk::Everywhere), cx);
+        self.browse(Ask::Site(SiteAsk::List), cx);
         // A library that can't be read says so where extensions are shown.
         self.browse_then(
-            BrowserAsk::Extensions(ExtensionAsk::List),
+            Ask::Extension(ExtensionAsk::List),
             |this, done, _| this.everyday.settings.owned.unread = done.err(),
             cx,
         );
@@ -102,35 +101,21 @@ impl Shell {
     // Downloads ---------------------------------------------------------------
 
     fn download_setting(&mut self, call: DownloadCall, cx: &mut Context<Self>) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
         let quiet = matches!(call, DownloadCall::Preferences);
-        let asked = self.pages.borrow().downloads(
-            call,
-            DownloadCompletion::new(move |r| {
-                let _ = tx.send(r);
-            }),
-        );
-        if !asked {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let reply = rx.await;
-            let _ = this.update(cx, |this, cx| match reply {
-                Ok(DownloadResponse::Preferences { preferences, .. }) => {
-                    this.everyday.settings.owned.downloads = Some(preferences);
-                    cx.notify();
-                }
-                Ok(DownloadResponse::Error { .. }) | Err(_) if !quiet => {
+        self.browse_then(
+            Ask::Download(call),
+            move |this, done, cx| {
+                if done.is_err() && !quiet {
                     this.notice("The download setting could not be changed.", cx)
                 }
-                _ => {}
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     pub(super) fn saving_rows(&self, cx: &Context<Self>) -> Vec<Row> {
-        let Some(now) = &self.everyday.settings.owned.downloads else {
+        let view = self.everyday.view.as_ref();
+        let Some(now) = view.and_then(|v| v.downloads.value.preferences.as_ref()) else {
             return Vec::new();
         };
         let folder: SharedString = match &now.directory {
@@ -188,8 +173,9 @@ impl Shell {
         let Some(view) = &self.everyday.view else {
             return Vec::new();
         };
-        let site = &view.site.value;
-        let (on, allowed) = (site.blocks, site.everywhere.allowed_ads.clone());
+        let site = &view.sites.value;
+        let (on, allowed) = (site.enabled, site.exceptions.clone());
+        let private = self.store.link.private;
         let name = "Block ads and trackers";
         let shell = cx.weak_entity();
         let mut rows = vec![(
@@ -197,14 +183,16 @@ impl Shell {
             SettingRow::new("blocking", name)
                 .about("Pages load without most ads and without what follows you around.")
                 .control(
-                    Switch::new("blocking-switch", name, on).on_change(move |on, _, cx| {
-                        let ask = BrowserAsk::Site(SiteAsk::Blocking(on));
-                        let _ = shell.update(cx, |this, cx| this.browse(ask, cx));
-                    }),
+                    Switch::new("blocking-switch", name, on)
+                        .disabled(private)
+                        .on_change(move |on, _, cx| {
+                            let ask = Ask::Site(SiteAsk::Blocking(on));
+                            let _ = shell.update(cx, |this, cx| this.browse(ask, cx));
+                        }),
                 )
                 .into_any_element(),
         )];
-        if !on || self.store.link.browser.private {
+        if !on || private {
             return rows;
         }
         let input = self.typed(
@@ -218,8 +206,11 @@ impl Shell {
                 let Some(site) = this.written_site(&words, cx) else {
                     return false;
                 };
-                let ask = SiteAsk::AllowAds { site, allow: true };
-                this.browse(BrowserAsk::Site(ask), cx);
+                let Some(site) = BlockerSite::from_url(&format!("https://{site}/")) else {
+                    this.notice("Write a site like example.com.", cx);
+                    return false;
+                };
+                this.browse(Ask::Site(SiteAsk::Pause(site)), cx);
                 true
             },
             window,
@@ -227,14 +218,11 @@ impl Shell {
         );
         let chips = allowed.iter().enumerate().map(|(n, site)| {
             let gone = site.clone();
-            Chip::new(("ads", n), site.clone())
+            Chip::new(("ads", n), site.as_str().to_owned())
                 .removable()
                 .on_press(act(cx, move |this, _, cx| {
-                    let ask = SiteAsk::AllowAds {
-                        site: gone.clone(),
-                        allow: false,
-                    };
-                    this.browse(BrowserAsk::Site(ask), cx)
+                    let ask = SiteAsk::Resume(gone.clone());
+                    this.browse(Ask::Site(ask), cx)
                 }))
         });
         let mut row = SettingRow::new("ads-allowed", "Sites that may show ads")
@@ -252,11 +240,11 @@ impl Shell {
 
     /// What was decided for each site, with a press to take each back.
     pub(super) fn given_row(&self, cx: &Context<Self>) -> Option<Row> {
-        if self.store.link.browser.private {
+        if self.store.link.private {
             return None;
         }
         let view = self.everyday.view.as_ref()?;
-        let given = &view.site.value.everywhere.given;
+        let given = &view.sites.value.grants;
         let look = cx.look();
         let mut sites: indexmap::IndexMap<String, Vec<(usize, &SitePermission)>> =
             indexmap::IndexMap::new();
@@ -306,8 +294,8 @@ impl Shell {
                             Chip::new(("given", n), what(one)).removable().on_press(act(
                                 cx,
                                 move |this, _, cx| {
-                                    let ask = SiteAsk::TakeBack(back.clone());
-                                    this.browse(BrowserAsk::Site(ask), cx)
+                                    let ask = SiteAsk::Revoke(back.clone());
+                                    this.browse(Ask::Site(ask), cx)
                                 },
                             ))
                         })),
@@ -380,7 +368,7 @@ impl Shell {
     fn extend(&mut self, ask: ExtensionAsk, cx: &mut Context<Self>) {
         self.everyday.settings.owned.busy = true;
         self.browse_then(
-            BrowserAsk::Extensions(ask),
+            Ask::Extension(ask),
             |this, done, cx| {
                 this.everyday.settings.owned.busy = false;
                 let view = this.everyday.view.as_ref();
@@ -535,7 +523,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<Row> {
         let words = "add an extension plugin addon".to_owned();
-        if self.store.link.browser.private {
+        if self.store.link.private {
             let row = SettingRow::new("extensions-none", "Extensions")
                 .about("They don’t run in a private window.");
             return vec![(words, row.into_any_element())];
@@ -600,7 +588,6 @@ impl Shell {
 /// What the owners said last, and what is being asked of them.
 #[derive(Default)]
 pub(super) struct Owned {
-    downloads: Option<DownloadPreferences>,
     all_sites: bool,
     /// Why the extensions could not be read.
     unread: Option<&'static str>,
@@ -612,21 +599,12 @@ impl Shell {
     /// For pictures of what only a running page host could have said.
     pub fn pretend(
         &mut self,
-        change: impl FnOnce(&mut zephium_host::contract::BrowserView),
+        change: impl FnOnce(&mut zephium_host::contract::Frame),
         cx: &mut Context<Self>,
     ) {
         if let Some(view) = &mut self.everyday.view {
-            change(view);
+            change(std::sync::Arc::make_mut(view));
             cx.notify();
         }
-    }
-    /// For pictures, where no pages run.
-    pub fn say_download_settings(&mut self, ask: bool, cx: &mut Context<Self>) {
-        self.everyday.settings.owned.downloads = Some(DownloadPreferences {
-            ask_destination: ask,
-            directory: None,
-            directory_identity: None,
-        });
-        cx.notify();
     }
 }

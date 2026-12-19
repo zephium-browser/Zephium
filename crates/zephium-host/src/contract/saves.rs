@@ -30,6 +30,7 @@ struct State {
 pub(super) struct Queue {
     pub id: zephium_core::ids::WindowId,
     pub runs: watch::Sender<Arc<RunsView>>,
+    pub prompts: watch::Sender<Arc<Prompts>>,
     pub pages: watch::Sender<Arc<PagesView>>,
     state: Arc<Mutex<State>>,
     wake: Arc<Notify>,
@@ -39,6 +40,7 @@ pub(super) struct Queue {
 impl Ask {
     fn target(&self, scope: Scope) -> Target {
         match self {
+            ask if services::Services::owns(ask) => Target::Profile,
             Self::Draft(place, _) => Target::Draft(*place),
             Self::Position(id, ..) => Target::Page(*id),
             Self::Note { note: Some(id), .. } => Target::Note(*id),
@@ -140,6 +142,7 @@ impl Queue {
                 ..Default::default()
             })),
             runs: watch::channel(Arc::default()).0,
+            prompts: watch::channel(Arc::default()).0,
             pages: watch::channel(Arc::default()).0,
             wake: Default::default(),
             changed: watch::channel(0).0,
@@ -160,6 +163,22 @@ impl Queue {
     }
     pub fn revision(&self) -> Revision {
         self.lock().revision
+    }
+    pub(super) fn publish_prompts(
+        &self,
+        canvas: &Feed<CanvasView>,
+        mut entries: Vec<crate::cards::Prompt>,
+    ) {
+        let _guard = self.lock();
+        let current = canvas.borrow();
+        entries.retain(|p| current.bindings.pages.contains(&p.card));
+        self.prompts.send_modify(|old| {
+            *old = Arc::new(Prompts {
+                revision: old.revision.wrapping_add(1),
+                entries,
+            })
+        });
+        self.signal();
     }
     pub(super) fn publish_pages(
         &self,
@@ -188,6 +207,19 @@ impl Queue {
         let q = self.lock();
         Arc::new(Frame {
             window: self.id,
+            settings: feeds.settings.borrow().clone(),
+            sites: feeds.sites.borrow().clone(),
+            extensions: feeds.extensions.borrow().clone(),
+            downloads: feeds.downloads.borrow().clone(),
+            credentials: feeds.credentials.borrow().clone(),
+            updates: feeds.updates.borrow().clone(),
+            prompts: feeds.prompts.borrow().clone(),
+            history: feeds.history.borrow().clone(),
+            bookmarks: feeds.bookmarks.borrow().clone(),
+            profiles: feeds.profiles.borrow().clone(),
+            bringing: feeds.bringing.borrow().clone(),
+            memory: feeds.memory.borrow().clone(),
+
             runs: feeds.runs.borrow().clone(),
             pages: feeds.pages.borrow().clone(),
             revision: q.revision,
@@ -203,7 +235,7 @@ impl Queue {
         q.revision = revision;
         self.signal();
     }
-    fn signal(&self) {
+    pub(super) fn signal(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
     fn update(&self, q: &State) {

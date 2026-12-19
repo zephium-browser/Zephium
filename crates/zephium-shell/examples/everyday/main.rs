@@ -487,7 +487,7 @@ fn downloads() -> Vec<Downloading> {
 }
 
 /// What a person has decided for a few sites, and two extensions.
-fn decided(view: &mut zephium_host::contract::BrowserView) {
+fn decided(view: &mut zephium_host::contract::Frame) {
     use zephium_core::permissions::{
         PageOrigin, RememberedPagePermission as Said, SitePermission, SitePermissionKind as Kind,
     };
@@ -497,22 +497,32 @@ fn decided(view: &mut zephium_host::contract::BrowserView) {
         decision,
         scheme: None,
     };
-    view.site = said(zephium_host::sites::SiteState {
-        blocks: true,
-        everywhere: Arc::new(zephium_host::sites::Everywhere {
-            given: vec![
-                one("https://calendar.example", Kind::Notifications, Said::Allow),
-                one("https://mail.example", Kind::Camera, Said::Allow),
-                one("https://mail.example", Kind::Microphone, Said::Allow),
-                one("https://maps.example", Kind::Geolocation, Said::Allow),
-                one("https://news.example", Kind::Notifications, Said::Deny),
-                one("https://video.example", Kind::Popups, Said::Allow),
-            ],
-            allowed_ads: vec!["news.example".into()],
-        }),
+    view.sites = said(zephium_host::sites::SiteState {
+        enabled: true,
+        grants: vec![
+            one("https://calendar.example", Kind::Notifications, Said::Allow),
+            one("https://mail.example", Kind::Camera, Said::Allow),
+            one("https://mail.example", Kind::Microphone, Said::Allow),
+            one("https://maps.example", Kind::Geolocation, Said::Allow),
+            one("https://news.example", Kind::Notifications, Said::Deny),
+            one("https://video.example", Kind::Popups, Said::Allow),
+        ]
+        .into(),
+        exceptions: zephium_core::blocker::BlockerSite::from_url("https://news.example/")
+            .into_iter()
+            .collect(),
         ..Default::default()
     });
     view.extensions = said(extensions());
+    view.updates = Arc::new(zephium_host::updates::Status::Ready);
+    view.downloads = said(zephium_host::downloads::Downloads {
+        preferences: Some(zephium_core::downloads::DownloadPreferences {
+            ask_destination: false,
+            directory: None,
+            directory_identity: None,
+        }),
+        ..Default::default()
+    });
 }
 
 fn said<T>(value: T) -> Arc<zephium_host::owner::State<T>> {
@@ -640,11 +650,6 @@ fn render(
         gpui_component::init(cx);
         zephium_ui::theme::install(look, cx);
         zephium_shell::bind_keys(cx);
-        if shot == Shot::Settings(Group::About) {
-            cx.set_global(zephium_shell::UpdateStatus(
-                zephium_host::updater::State::Ready,
-            ));
-        }
     });
     let pages = Rc::new(RefCell::new(StandIn::new()));
     let mut made = None;
@@ -709,10 +714,7 @@ fn render(
         Shot::Settings(group) => {
             act(&mut cx, &|s, _, cx| s.show_settings(group, cx))?;
             pass(&mut cx, 6)?;
-            act(&mut cx, &|s, _, cx| {
-                s.say_download_settings(false, cx);
-                s.pretend(decided, cx)
-            })?;
+            act(&mut cx, &|s, _, cx| s.pretend(decided, cx))?;
         }
         Shot::ExtensionReview => {
             act(&mut cx, &|s, _, cx| s.show_settings(Group::Extensions, cx))?;

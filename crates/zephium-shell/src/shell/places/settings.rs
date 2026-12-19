@@ -10,9 +10,9 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_core::search::SearchEngine;
-use zephium_host::contract::BrowserAsk;
+use zephium_host::contract::Ask;
 use zephium_host::settings::SettingChange;
-use zephium_host::updater::State as Update;
+use zephium_host::updates::Status as Update;
 use zephium_ui::parts::place::{Empty, GroupHead, PlaceHead};
 use zephium_ui::parts::{
     Badge, Body, Button, ButtonKind, ButtonSize, Chip, KeyPlate, ListRow, Menu, MenuButton,
@@ -25,7 +25,6 @@ use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 use super::keys::{pressed, shown, KNOWN};
 use super::{act, Panel};
 use crate::shell::Shell;
-use crate::{CheckUpdates, UpdateStatus};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Group {
@@ -190,7 +189,7 @@ impl Shell {
     /// Reads what only the system knows. Never in a window that is thrown
     /// away: it changes nothing on this computer.
     pub(super) fn ask_system(&mut self, cx: &mut Context<Self>) {
-        if self.store.link.browser.private {
+        if self.store.link.private {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -345,7 +344,7 @@ impl Shell {
     ) -> Vec<(String, AnyElement)> {
         let mut rows = Vec::new();
         let system = &self.everyday.settings.system;
-        let private = self.store.link.browser.private;
+        let private = self.store.link.private;
         let default = system.default;
         let mine = default.is_some_and(|d| d.is_default);
         let can = default.is_some_and(|d| d.can_request);
@@ -676,7 +675,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<(String, AnyElement)> {
-        let private = self.store.link.browser.private;
+        let private = self.store.link.private;
         let mut rows = self.blocking_rows(window, cx);
         rows.extend(self.given_row(cx));
         let history = SettingRow::new("history-kept", "Pages you were on").about(if private {
@@ -856,7 +855,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.browse_then(
-            BrowserAsk::Settings(SettingChange::Bind {
+            Ask::Set(SettingChange::Bind {
                 command: command.into(),
                 accelerator: keys,
                 replace,
@@ -907,10 +906,7 @@ impl Shell {
                         Button::icon(("reset-keys", n), Sign::Reload, "Use the usual keys")
                             .size(ButtonSize::Small)
                             .on_press(act(cx, move |this, _, cx| {
-                                this.browse(
-                                    BrowserAsk::Settings(SettingChange::ResetKey(id.into())),
-                                    cx,
-                                )
+                                this.browse(Ask::Set(SettingChange::ResetKey(id.into())), cx)
                             })),
                     )
                 })
@@ -965,10 +961,16 @@ impl Shell {
 
     // About -------------------------------------------------------------------
 
+    /// None where this copy doesn't update itself.
+    fn update_state(&self) -> Option<Update> {
+        let view = self.everyday.view.as_ref()?;
+        Some(*view.updates).filter(|s| *s != Update::Unavailable)
+    }
+
     /// What the updater says, as a sentence and the one thing to do.
-    pub(super) fn update_words(&self, cx: &Context<Self>) -> (&'static str, Option<&'static str>) {
-        match cx.try_global::<UpdateStatus>().map(|s| s.0) {
-            None => ("This copy doesn’t update itself.", None),
+    pub(super) fn update_words(&self) -> (&'static str, Option<&'static str>) {
+        match self.update_state() {
+            None | Some(Update::Unavailable) => ("This copy doesn’t update itself.", None),
             Some(Update::Idle) if !self.is_on(P::Updates, true) => {
                 ("You look for newer versions yourself.", Some("Look now"))
             }
@@ -984,13 +986,11 @@ impl Shell {
     }
 
     pub(super) fn update_pressed(&mut self, cx: &mut Context<Self>) {
-        match cx.try_global::<UpdateStatus>().map(|s| s.0) {
+        match self.update_state() {
             // A clean quit puts the new version in place.
             Some(Update::Ready) => cx.quit(),
             Some(Update::Idle | Update::Current | Update::Failed) => {
-                if let Some(check) = cx.try_global::<CheckUpdates>() {
-                    check.0.notify_one();
-                }
+                self.browse(Ask::CheckUpdates, cx);
             }
             _ => {}
         }
@@ -998,8 +998,8 @@ impl Shell {
 
     fn about_rows(&mut self, cx: &mut Context<Self>) -> Vec<(String, AnyElement)> {
         let look = cx.look();
-        let (words, action) = self.update_words(cx);
-        let update = cx.try_global::<UpdateStatus>().map(|s| s.0);
+        let (words, action) = self.update_words();
+        let update = self.update_state();
         let turns = action.is_none() && update.is_some();
         let mut version =
             SettingRow::new("version", concat!("Zephium ", env!("CARGO_PKG_VERSION"))).about(words);

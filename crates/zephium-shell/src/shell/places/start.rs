@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::bookmarks::{BookmarkAsk, Browser};
-use zephium_host::contract::BrowserAsk;
+use zephium_host::contract::Ask;
 use zephium_host::history::HistoryAsk;
 use zephium_host::migration::{MigrationAsk, MigrationState};
 use zephium_ui::material::{Lit as _, Reach, Relief};
@@ -27,7 +27,7 @@ use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
 
 use super::act;
-use crate::model::{Ask, Intent, ResourceId};
+use crate::model::{Intent, ResourceId};
 use crate::shell::side::drag_area;
 use crate::shell::Shell;
 
@@ -197,11 +197,11 @@ impl Shell {
         }
         // Not finding another browser is an answer, not a fault.
         self.browse_then(
-            BrowserAsk::Bookmarks(BookmarkAsk::Discover),
+            Ask::Bookmarks(BookmarkAsk::Discover),
             |this, _, cx| this.read_app_icons(cx),
             cx,
         );
-        self.browse_then(BrowserAsk::Bring(MigrationAsk::Check), |_, _, _| {}, cx);
+        self.browse_then(Ask::Bring(MigrationAsk::Check), |_, _, _| {}, cx);
         cx.notify();
     }
 
@@ -320,7 +320,7 @@ impl Shell {
         self.brought(browser, Bringing::Bookmarks, cx);
         let next = profile.clone();
         self.browse_then(
-            BrowserAsk::Bookmarks(BookmarkAsk::Browser { browser, profile }),
+            Ask::Bookmarks(BookmarkAsk::Browser { browser, profile }),
             move |this, done, cx| {
                 let view = this
                     .everyday
@@ -337,7 +337,7 @@ impl Shell {
                 }
                 this.brought(browser, Bringing::History { bookmarks }, cx);
                 this.browse_then(
-                    BrowserAsk::History(HistoryAsk::Browser {
+                    Ask::History(HistoryAsk::Browser {
                         browser,
                         profile: next,
                     }),
@@ -387,7 +387,7 @@ impl Shell {
     /// The sites among the last pages that came over, most seen first.
     fn offer_often_seen(&mut self, cx: &mut Context<Self>) {
         self.browse_then(
-            BrowserAsk::History(HistoryAsk::Search(String::new())),
+            Ask::History(HistoryAsk::Search(String::new())),
             |this, _, cx| {
                 let Some(view) = this.everyday.view.as_ref() else {
                     return;
@@ -430,7 +430,7 @@ impl Shell {
             let Some(path) = paths.pop() else { return };
             let _ = this.update(cx, |this, cx| {
                 this.browse_then(
-                    BrowserAsk::Bookmarks(BookmarkAsk::Html(path)),
+                    Ask::Bookmarks(BookmarkAsk::Html(path)),
                     |this, done, cx| match done {
                         Ok(()) => {
                             let n = this
@@ -540,9 +540,7 @@ impl Shell {
         let view = self.everyday.view.as_ref()?;
         let ask = |id: &'static str, name: &'static str, ask: MigrationAsk| {
             Button::new(id, name)
-                .on_press(act(cx, move |this, _, cx| {
-                    this.browse(BrowserAsk::Bring(ask), cx)
-                }))
+                .on_press(act(cx, move |this, _, cx| this.browse(Ask::Bring(ask), cx)))
                 .into_any_element()
         };
         let tick = || {

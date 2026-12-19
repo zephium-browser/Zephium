@@ -5,15 +5,17 @@ use zephium_host::page_tools::{PageAsk, Reading};
 impl<H: Capture> Check<'_, H> {
     /// A page opened as an address typed in the field opens, and in front.
     async fn enter(&mut self, url: &str) -> Result<CardId> {
-        let wanted = url.to_owned();
-        let open = wanted.clone();
+        let before: Vec<CardId> = self
+            .shell
+            .read_with(self.cx, |s, _| s.cards().iter().map(|c| c.id).collect())?;
+        let url = url.to_owned();
         self.update(move |s, _, cx| {
-            s.open_page(open, Origin::Field);
+            s.open_page(url, Origin::Field);
             cx.notify();
         })?;
         let there = |s: &Shell| {
             let mut cards = s.cards().iter().map(|c| c.id);
-            cards.find(|id| s.store.address(*id).is_some_and(|u| u == wanted))
+            cards.find(|id| !before.contains(id))
         };
         ensure!(self.wait("front card", |s| there(s).is_some()).await?);
         let id = self.shell.read_with(self.cx, |s, _| there(s))?;
@@ -25,6 +27,16 @@ impl<H: Capture> Check<'_, H> {
         })
         .await?;
         Ok(id)
+    }
+
+    /// Escape puts the tool away and leaves the page where it is.
+    async fn put_away(&mut self, page: CardId, label: &str) -> Result<()> {
+        self.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+        let stayed = self
+            .shell
+            .read_with(self.cx, |s, _| s.place == Place::Open(page))?;
+        ensure!(record(label, stayed));
+        Ok(())
     }
 
     pub(super) async fn front(&mut self) -> Result<()> {
@@ -39,11 +51,7 @@ impl<H: Capture> Check<'_, H> {
         })
         .await?;
         self.picture("21-find", Some(second)).await?;
-        self.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
-        let stayed = self
-            .shell
-            .read_with(self.cx, |s, _| s.place == Place::Open(second))?;
-        record("find closed alone", stayed);
+        self.put_away(second, "find closed alone").await?;
 
         self.update(|s, _, cx| s.ask_page(PageAsk::Zoom(125), cx))?;
         self.wait("page larger", |s| s.front.tools.zoom == Some(125))
@@ -51,21 +59,37 @@ impl<H: Capture> Check<'_, H> {
         self.picture("22-larger", Some(second)).await?;
         self.update(|s, _, cx| s.ask_page(PageAsk::ResetZoom, cx))?;
 
-        self.update(|s, _, cx| s.read_page(cx))?;
-        self.wait("reader", |s| {
-            matches!(s.front.tools.reading, Some(Reading::Reader(_)))
-        })
-        .await?;
-        self.picture("23-reader", None).await?;
-        self.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
         self.update(|s, _, cx| s.read_source(cx))?;
         self.wait("source", |s| {
             matches!(s.front.tools.reading, Some(Reading::Source { .. }))
         })
         .await?;
-        self.picture("24-source", None).await?;
-        self.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+        self.picture("23-source", None).await?;
+        self.put_away(second, "source closed alone").await?;
 
+        self.beside(first, second).await?;
+
+        // One address of the open web, when the person running this names
+        // it. The reader keeps out of addresses of this computer.
+        if let Ok(site) = std::env::var("ZEPHIUM_CHECK_SITE") {
+            let article = self.enter(&site).await?;
+            self.pause(2500).await;
+            self.picture("25-site", None).await?;
+            self.update(|s, _, cx| s.read_page(cx))?;
+            self.wait("reader", |s| {
+                matches!(s.front.tools.reading, Some(Reading::Reader(_)))
+            })
+            .await?;
+            self.picture("26-reader", None).await?;
+            self.put_away(article, "reader closed alone").await?;
+            self.update(|s, w, cx| s.open_both(article, second, w, cx))?;
+            self.pause(2500).await;
+            self.picture("27-site-beside", None).await?;
+        }
+        self.back().await
+    }
+
+    async fn beside(&mut self, first: CardId, second: CardId) -> Result<()> {
         self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
         let both = |s: &Shell| {
             let pages = s.pages.borrow();
@@ -73,18 +97,15 @@ impl<H: Capture> Check<'_, H> {
             beside == Some(first) && pages.presented(first) && pages.presented(second)
         };
         self.wait("two pages", both).await?;
-        self.picture("25-beside", Some(first)).await?;
+        self.wait("second page in use", |s| s.front_card() == Some(first))
+            .await?;
+        self.picture("24-beside", Some(first)).await?;
+        // Closing the one in use leaves the other in front, alone.
         self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
         self.wait("one page again", |s| {
             s.front.beside.is_none() && s.place == Place::Open(second)
         })
         .await?;
-        // One address of the open web, when the person running this names it.
-        if let Ok(site) = std::env::var("ZEPHIUM_CHECK_SITE") {
-            self.enter(&site).await?;
-            self.pause(4000).await;
-            self.picture("26-site", None).await?;
-        }
-        self.back().await
+        Ok(())
     }
 }

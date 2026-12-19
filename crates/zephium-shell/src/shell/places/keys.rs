@@ -8,6 +8,7 @@ use gpui::{
     NoAction, SharedString, Stateful,
 };
 use zephium_core::accelerator::{Accelerator, Platform};
+use zephium_core::commands;
 
 use super::Panel;
 use crate::shell::{actions::*, page::PageAsk, Shell};
@@ -151,12 +152,18 @@ fn binding(keys: &str, action: Box<dyn Action>, cx: &App) -> Option<KeyBinding> 
     KeyBinding::load(keys, action, Some(window.into()), false, None, cx).ok()
 }
 
+/// What a command does here, or the one it is a second key for.
+fn known(id: &str) -> Option<&'static Known> {
+    let id = commands::runs_as(id);
+    KNOWN.iter().find(|k| k.id == id)
+}
+
 /// Binds every command that differs from what is bound now.
 fn rebind(want: impl Iterator<Item = (&'static str, Option<String>)>, cx: &mut App) -> bool {
     let mut bound = std::mem::take(&mut cx.default_global::<Bound>().0);
     let (mut off, mut on) = (Vec::new(), Vec::new());
     for (id, accelerator) in want {
-        let Some(known) = KNOWN.iter().find(|k| k.id == id) else {
+        let Some(known) = known(id) else {
             continue;
         };
         let keys = accelerator.as_deref().and_then(written);
@@ -184,11 +191,9 @@ fn rebind(want: impl Iterator<Item = (&'static str, Option<String>)>, cx: &mut A
 /// The keys everyone starts with.
 pub(in crate::shell) fn bind_defaults(cx: &mut App) {
     rebind(
-        KNOWN.iter().map(|k| {
-            let spec = zephium_core::commands::get(k.id);
-            let keys = spec.and_then(|s| s.default_accelerator());
-            (k.id, keys.map(str::to_owned))
-        }),
+        commands::REGISTRY
+            .iter()
+            .map(|c| (c.id, c.default_accelerator().map(str::to_owned))),
         cx,
     );
 }
@@ -203,15 +208,15 @@ impl Shell {
             return;
         }
         let changed = rebind(
-            KNOWN.iter().map(|k| {
-                let entry = keymap.iter().find(|e| e.id == k.id);
-                (k.id, entry.and_then(|e| e.accelerator.clone()))
+            keymap.iter().filter_map(|e| {
+                let command = commands::get(&e.id)?;
+                Some((command.id, e.accelerator.clone()))
             }),
             cx,
         );
         #[cfg(target_os = "macos")]
         if changed {
-            crate::shell::set_menus(cx);
+            crate::shell::refresh_menus(cx);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = changed;
@@ -219,7 +224,7 @@ impl Shell {
 
     /// A page in front kept the keys and says which command they were for.
     pub fn page_keys(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        if let Some(known) = KNOWN.iter().find(|k| k.id == id) {
+        if let Some(known) = known(id) {
             let (focus, action) = (self.focus.clone(), (known.action)());
             window.defer(cx, move |window, cx| {
                 focus.dispatch_action(action.as_ref(), window, cx);
@@ -235,9 +240,7 @@ impl Shell {
         });
         match entry {
             Some(entry) => entry.accelerator.as_deref().map(shown),
-            None => zephium_core::commands::get(id)?
-                .default_accelerator()
-                .map(shown),
+            None => commands::get(id)?.default_accelerator().map(shown),
         }
     }
 }
@@ -287,7 +290,7 @@ mod tests {
     #[test]
     fn every_listed_command_has_keys_the_window_understands() {
         for k in KNOWN {
-            let spec = zephium_core::commands::get(k.id).expect(k.id);
+            let spec = commands::get(k.id).expect(k.id);
             if let Some(keys) = spec.default_accelerator() {
                 let written = written(keys).expect(keys);
                 let stroke = gpui::Keystroke::parse(Box::leak(written.into_boxed_str()))

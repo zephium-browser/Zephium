@@ -21,17 +21,23 @@ impl Positions {
         let current = product.current().canvas.positions.as_ref();
         self.cards
             .retain(|id, entry| current.get(id).is_some_and(|(page, _)| entry.page == *page));
-        for (&id, &(page, at)) in current {
-            self.cards.entry(id).or_insert_with(|| Entry {
-                page,
-                latest: Arc::new(Mutex::new((0, at))),
-                read: None,
-            });
-        }
+    }
+
+    pub(super) fn forget(&mut self, card: CardId) {
+        self.cards.remove(&card);
+    }
+
+    fn entry(&mut self, id: CardId) -> Option<&mut Entry> {
+        let &(page, at) = self.writer.as_ref()?.pages.get(&id)?;
+        Some(self.cards.entry(id).or_insert_with(|| Entry {
+            page,
+            latest: Arc::new(Mutex::new((0, at))),
+            read: None,
+        }))
     }
 
     pub(super) fn restore(&mut self, id: CardId, url: &str) -> Option<(String, PagePosition)> {
-        let entry = self.cards.get_mut(&id)?;
+        let entry = self.entry(id)?;
         entry.read = None;
         let mut current = entry.latest.lock().ok()?;
         current.0 += 1;
@@ -42,7 +48,7 @@ impl Positions {
         let Some(writer) = self.writer.clone() else {
             return;
         };
-        let Some(entry) = self.cards.get_mut(&id) else {
+        let Some(entry) = self.entry(id) else {
             return;
         };
         let Some(navigation) = p
@@ -118,6 +124,48 @@ mod tests {
         };
         link.advance();
         done
+    }
+
+    #[tokio::test]
+    async fn closed_pages_release_positions_even_after_repeated_restore() {
+        let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = crate::cards::Profile::prepare(dir).await.unwrap();
+        let (mut link, writer) = Window::connect(&profile).await.unwrap();
+        let mut ids = Vec::new();
+        for n in 0..64 {
+            let open = Ask::Edit(Intent::Open {
+                content: Open::Page {
+                    url: format!("https://example.org/{n}"),
+                    title: "Page".into(),
+                },
+                origin: Origin::Field,
+            });
+            ids.push(done(&mut link, open).await.card.unwrap());
+        }
+        let mut positions = Positions::default();
+        for _ in 0..3 {
+            positions.bind(&link);
+            assert!(positions.cards.is_empty());
+            for &id in &ids {
+                positions.restore(id, &link.current().canvas.addresses[&id]);
+                let held = Arc::downgrade(&positions.cards[&id].latest);
+                positions.forget(id);
+                assert!(held.upgrade().is_none());
+                positions.restore(id, &link.current().canvas.addresses[&id]);
+            }
+            done(&mut link, Ask::Remove(ids.clone())).await;
+            positions.bind(&link);
+            assert!(positions.cards.is_empty());
+            let canvas = &link.current().canvas;
+            assert!(
+                ids.iter()
+                    .all(|id| !canvas.positions.contains_key(id)
+                        && !canvas.addresses.contains_key(id))
+            );
+            done(&mut link, Ask::Undo).await;
+        }
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ mod download;
 pub mod field;
 mod find;
 mod flyout;
+pub mod found;
 pub mod ground;
 mod halt;
 mod marks;

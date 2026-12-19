@@ -23,11 +23,3 @@ pub use shell::{
 
 /// Opens a window of its own that forgets everything when it closes.
 pub const PRIVATE: &str = "--private";
-
-/// Asks the updater to look again. Set together with [`UpdateStatus`].
-pub struct CheckUpdates(pub std::sync::Arc<tokio::sync::Notify>);
-impl gpui::Global for CheckUpdates {}
-
-/// Only installed builds check for updates. Observe this global for changes.
-pub struct UpdateStatus(pub zephium_host::updater::State);
-impl gpui::Global for UpdateStatus {}

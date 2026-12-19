@@ -200,7 +200,7 @@ impl Shell {
         let card = self.asking[i].card;
         let id = self.asking[i].id;
         let question = self.asking[i].question.clone();
-        match self.settle(id, &question, &answer) {
+        match self.settle(card, id, &question, &answer) {
             Some(true) => {}
             Some(false) => self.notice("This page is no longer waiting for an answer", cx),
             None => cx.emit(Answered { card, id, answer }),

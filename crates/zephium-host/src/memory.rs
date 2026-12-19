@@ -12,6 +12,7 @@ const BOOKMARKS: u32 = 4000;
 const KNOWN_SITE: f32 = 2.5;
 
 /// Reads everything again, for this window's workspace.
+#[derive(Clone, Copy)]
 pub struct MemoryAsk(pub Scope);
 
 /// One page of the person, however many ways they know it.

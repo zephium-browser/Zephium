@@ -128,8 +128,7 @@ fn main() -> Result<()> {
     else {
         return Ok(());
     };
-    let updates = (!temporary && !cfg!(debug_assertions) && bundled())
-        .then(|| zephium_host::updater::Updates::start(env!("CARGO_PKG_VERSION"), root.clone()));
+    let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
     let startup = runtime.spawn(async move {
         #[cfg(feature = "measure")]
         let temp = if measuring {
@@ -145,7 +144,9 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "measure")]
         println!("MEASURE directory");
-        let profile = Profile::prepare_for_shell(dir).await?;
+        let mut profile = Profile::prepare_for_shell(dir).await?;
+        let updates =
+            update_root.map(|root| profile.start_updates(root, env!("CARGO_PKG_VERSION")));
         #[cfg(feature = "measure")]
         println!("MEASURE profile");
         let (marker, interrupted) = profile.begin_session().await?;
@@ -279,7 +280,7 @@ impl Render for Opening {
 
 struct Startup {
     requests: async_channel::Receiver<Request>,
-    updates: Option<zephium_host::updater::Updates>,
+    updates: Option<zephium_host::updates::Session>,
     listener: Option<tokio::task::JoinHandle<()>>,
     check: bool,
     marker: SessionMarker,
@@ -291,7 +292,7 @@ struct Startup {
 }
 
 struct Session {
-    updates: Option<zephium_host::updater::Updates>,
+    updates: Option<zephium_host::updates::Session>,
     listener: Option<tokio::task::JoinHandle<()>>,
     marker: SessionMarker,
     core: CardHost,
@@ -387,7 +388,6 @@ struct App {
     quit_when_ready: bool,
     requests: async_channel::Receiver<Request>,
     _requests: Task<()>,
-    _update_status: Option<Task<()>>,
     _pictures: Task<()>,
     _quit: Subscription,
     _appearance: Subscription,
@@ -415,27 +415,6 @@ impl App {
         } = startup;
         #[cfg(windows)]
         let _ = check;
-        let update_status = updates.as_ref().map(|updates| {
-            use zephium_shell::UpdateStatus;
-            let mut state = updates.state();
-            cx.set_global(UpdateStatus(*state.borrow_and_update()));
-            cx.set_global(zephium_shell::CheckUpdates(updates.again()));
-            cx.spawn(async move |_, cx| {
-                while state.changed().await.is_ok() {
-                    let value = *state.borrow_and_update();
-                    cx.update(|cx| cx.set_global(UpdateStatus(value)));
-                }
-            })
-        });
-        if let Some(updates) = &updates
-            && profile
-                .settings
-                .latest()
-                .value
-                .enabled(zephium_core::preferences::Preference::Updates)
-        {
-            updates.again().notify_one();
-        }
         let (dispatcher, dispatch) = Dispatcher::new(cx);
         let (core, pages, rx) = CardHost::start(profile, window, dispatch, advisories)?;
         let (pictures_tx, pictures_rx) = async_channel::bounded(64);
@@ -536,7 +515,6 @@ impl App {
         Ok(Self {
             shell,
             host,
-            _update_status: update_status,
             quit_when_ready: verifying(),
             requests: requests.clone(),
             _requests: cx.spawn_in(window, async move |this, cx| {
@@ -755,17 +733,11 @@ impl App {
             }
             Event::Panel => {
                 self.host.borrow_mut().core.panel();
-                self.shell.update(cx, |s, cx| s.pull_questions(window, cx));
                 return;
             }
             Event::Expire => {
                 self.shell.update(cx, |s, cx| s.expire_outside(cx));
-                if self.host.borrow_mut().core.expire() {
-                    self.shell.update(cx, |s, cx| {
-                        s.pull_questions(window, cx);
-                        cx.notify()
-                    });
-                }
+                self.host.borrow_mut().core.expire();
                 return;
             }
             Event::Pressure(level) => {
@@ -825,24 +797,11 @@ impl App {
                     .update(cx, |s, cx| s.page_keys(&command, window, cx));
             }
             event => {
-                let notify = matches!(
-                    &event,
-                    EngineEvent::PermissionRequested { .. }
-                        | EngineEvent::DownloadPermissionRequested { .. }
-                        | EngineEvent::DownloadPermissionEnded { .. }
-                        | EngineEvent::HttpAuthRequested { .. }
-                        | EngineEvent::HttpAuthEnded { .. }
-                        | EngineEvent::PageResponsiveness { .. }
-                );
                 let out = self.host.borrow_mut().event(event);
                 if self.host.borrow_mut().take_refresh() {
                     window.refresh()
                 }
-                if notify {
-                    self.shell.update(cx, |_, cx| cx.notify())
-                }
                 self.deliver(out, window, cx);
-                self.shell.update(cx, |s, cx| s.pull_questions(window, cx));
             }
         }
     }

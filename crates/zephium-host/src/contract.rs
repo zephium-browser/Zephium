@@ -7,10 +7,16 @@ use tokio::sync::{broadcast, oneshot, watch};
 use zephium_core::{product::*, resources::ResourceContent};
 use zephium_product::CanvasEdit;
 
-mod browser;
+use crate::owner;
+mod services;
+pub use crate::settings::SettingChange;
+#[derive(Default)]
+pub struct Prompts {
+    pub revision: u64,
+    pub entries: Vec<crate::cards::Prompt>,
+}
 mod pages;
-pub use browser::{Browser, BrowserAsk, BrowserView};
-pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView};
+pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
 pub use runs::{RunAsk, RunsView};
 mod saves;
 mod worker;
@@ -24,7 +30,21 @@ mod tests;
 
 type Result<T> = std::result::Result<T, Error>;
 pub type Feed<T> = watch::Receiver<Arc<T>>;
+#[derive(Clone)]
 pub struct Feeds {
+    pub settings: Feed<owner::State<crate::settings::Settings>>,
+    pub sites: Feed<owner::State<crate::sites::SiteState>>,
+    pub extensions: Feed<owner::State<crate::extensions::Extensions>>,
+    pub downloads: Feed<owner::State<crate::downloads::Downloads>>,
+    pub credentials: Feed<crate::credentials::Credentials>,
+    pub updates: Feed<crate::updates::Status>,
+    pub prompts: Feed<Prompts>,
+    pub history: Feed<owner::State<crate::history::HistoryPage>>,
+    pub bookmarks: Feed<owner::State<crate::bookmarks::BookmarkList>>,
+    pub profiles: Feed<owner::State<crate::profiles::ProfilesView>>,
+    pub bringing: Feed<crate::migration::MigrationState>,
+    pub memory: Feed<owner::State<crate::memory::Memory>>,
+
     pub runs: Feed<RunsView>,
     pub pages: Feed<PagesView>,
     pub places: Feed<Places>,
@@ -113,6 +133,17 @@ impl CanvasView {
 
 #[derive(Clone)]
 pub enum Ask {
+    Set(SettingChange),
+    Site(crate::sites::SiteAsk),
+    Extension(crate::extensions::ExtensionAsk),
+    Download(crate::downloads::DownloadAsk),
+    CheckUpdates,
+    History(crate::history::HistoryAsk),
+    Bookmarks(crate::bookmarks::BookmarkAsk),
+    Profiles(crate::profiles::ProfileAsk),
+    /// What another browser or the earlier version of this one has.
+    Bring(crate::migration::MigrationAsk),
+    Memory(crate::memory::MemoryAsk),
     Run(RunAsk),
     Edit(Intent),
     Note {
@@ -181,6 +212,8 @@ pub enum Refusal {
     Invalid,
     Busy,
     Superseded,
+    /// An owner's own words for why it did not.
+    Said(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,9 +246,22 @@ pub struct PendingView {
     pub warning: Option<&'static str>,
 }
 
-/// The four latest values, taken together at a frame boundary.
+/// The latest values, taken together at a frame boundary.
 #[derive(Clone)]
 pub struct Frame {
+    pub settings: Arc<owner::State<crate::settings::Settings>>,
+    pub sites: Arc<owner::State<crate::sites::SiteState>>,
+    pub extensions: Arc<owner::State<crate::extensions::Extensions>>,
+    pub downloads: Arc<owner::State<crate::downloads::Downloads>>,
+    pub credentials: Arc<crate::credentials::Credentials>,
+    pub updates: Arc<crate::updates::Status>,
+    pub prompts: Arc<Prompts>,
+    pub history: Arc<owner::State<crate::history::HistoryPage>>,
+    pub bookmarks: Arc<owner::State<crate::bookmarks::BookmarkList>>,
+    pub profiles: Arc<owner::State<crate::profiles::ProfilesView>>,
+    pub bringing: Arc<crate::migration::MigrationState>,
+    pub memory: Arc<owner::State<crate::memory::Memory>>,
+
     pub(crate) window: zephium_core::ids::WindowId,
     pub runs: Arc<RunsView>,
     pub pages: Arc<PagesView>,
@@ -226,14 +272,16 @@ pub struct Frame {
     pub pending: Arc<PendingView>,
 }
 pub struct Window {
+    credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     runs: Arc<runs::Book>,
     service: Product,
     media: Arc<crate::cards::MediaStore>,
     feeds: Feeds,
     queue: Queue,
     issued: Arc<Frame>,
-    pub browser: Browser,
     pub drafts: Vec<(FieldPlace, String)>,
+    /// Nothing of this window outlives it.
+    pub private: bool,
 }
 pub struct Writer {
     queue: Queue,
@@ -256,6 +304,10 @@ impl Window {
     pub fn advance(&mut self) -> Arc<Frame> {
         self.issued = self.queue.frame(&self.feeds);
         self.issued.clone()
+    }
+    /// The latest values, which this window has not been given yet.
+    pub fn latest(&self) -> Arc<Frame> {
+        self.queue.frame(&self.feeds)
     }
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.queue.changed.subscribe()

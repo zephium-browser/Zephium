@@ -28,6 +28,7 @@ pub struct BookmarkList {
     /// The page last asked about, and its bookmark.
     pub current: Option<(String, Option<i64>)>,
 }
+#[derive(Clone)]
 pub enum BookmarkAsk {
     Folder(Option<i64>),
     Search(String),

@@ -123,6 +123,7 @@ impl Shell {
         if let Some(find) = &self.front.find {
             let input = find.input.clone();
             input.update(cx, |i, cx| i.set_value(words.to_owned(), window, cx));
+            self.find_next(true, cx);
         }
     }
 }

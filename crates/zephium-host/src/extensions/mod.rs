@@ -7,6 +7,7 @@ use zephium_core::ports::engine::{Engine, NativeDispatch};
 use zephium_engine::WebviewEngine;
 use zephium_webext::{limits, package, permissions};
 
+#[derive(Clone)]
 pub enum ExtensionAsk {
     List,
     ReviewFile(PathBuf),

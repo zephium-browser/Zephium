@@ -1,19 +1,12 @@
 //! Prepare on a worker. Only the clean shutdown path can consume a ready update.
 use super::{check, Pending, Version};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{path::PathBuf, process::Command};
-use tokio::{
-    sync::{watch, Notify},
-    task::JoinHandle,
-};
+use tokio::{sync::watch, task::JoinHandle};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     Idle,
-    Checking,
-    /// There is nothing newer.
-    Current,
     Available,
     Ready,
     Failed,
@@ -21,37 +14,26 @@ pub enum State {
 
 pub struct Updates {
     state: watch::Receiver<State>,
-    again: Arc<Notify>,
     task: JoinHandle<Option<Prepared>>,
 }
 
 impl Updates {
     pub fn start(current: &'static str, root: PathBuf) -> Self {
         let (send, state) = watch::channel(State::Idle);
-        let again = Arc::new(Notify::new());
-        let asked = again.clone();
         let task = tokio::spawn(async move {
-            loop {
-                // Looks when told: at the start if the person lets it, and
-                // whenever they ask.
-                asked.notified().await;
-                send.send_replace(State::Checking);
-                match prepare(current, root.clone(), &send).await {
-                    Ok(Some(item)) => {
-                        send.send_replace(State::Ready);
-                        return Some(item);
-                    }
-                    Ok(None) => send.send_replace(State::Current),
-                    Err(_) => send.send_replace(State::Failed),
-                };
+            match prepare(current, root, &send).await {
+                Ok(Some(item)) => {
+                    send.send_replace(State::Ready);
+                    Some(item)
+                }
+                Ok(None) => None,
+                Err(_) => {
+                    send.send_replace(State::Failed);
+                    None
+                }
             }
         });
-        Self { state, again, task }
-    }
-
-    /// Notify it to look again.
-    pub fn again(&self) -> Arc<Notify> {
-        self.again.clone()
+        Self { state, task }
     }
 
     pub fn state(&self) -> watch::Receiver<State> {

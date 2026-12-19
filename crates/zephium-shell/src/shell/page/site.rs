@@ -5,7 +5,7 @@ use gpui::{
     div, Anchor, AnyElement, Context, IntoElement, ParentElement, Pixels, SharedString, Styled,
 };
 use zephium_core::permissions::PageOrigin;
-use zephium_host::contract::BrowserAsk;
+use zephium_host::contract::Ask;
 use zephium_host::sites::SiteAsk;
 use zephium_ui::parts::{Body, Button, ButtonKind, ButtonSize, Chip, Opens, Switch, Typed as _};
 use zephium_ui::sign::Sign;
@@ -27,6 +27,21 @@ pub(super) struct Site {
 
 fn origin(url: &str) -> Option<PageOrigin> {
     PageOrigin::from_url(&url::Url::parse(url).ok()?).ok()
+}
+
+/// Nobody between here and the site can read the page. One of this computer
+/// never leaves it.
+pub(super) fn unread_by_others(url: &str) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return true;
+    };
+    url.scheme() != "http"
+        || match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+            None => true,
+        }
 }
 
 impl Shell {
@@ -69,9 +84,9 @@ impl Shell {
         }
         self.front.site.asked = at.clone();
         self.front.site.sure = false;
-        if let Some(at) = at.filter(|_| !self.store.link.browser.private) {
+        if let Some(at) = at.filter(|_| !self.store.link.private) {
             // A page still asleep has nothing to tell yet. That is no news.
-            self.browse_then(BrowserAsk::Site(SiteAsk::Inspect(at)), |_, _, _| (), cx);
+            self.browse_then(Ask::Site(SiteAsk::Inspect(at)), |_, _, _| (), cx);
         }
         cx.notify();
     }
@@ -80,9 +95,9 @@ impl Shell {
         let look = cx.look();
         let host = crate::media::site(url).unwrap_or_else(|| url.to_owned());
         let at = origin(url);
-        let safe = url.starts_with("https:");
-        let private = self.store.link.browser.private;
-        let view = self.everyday.view.as_ref().map(|v| v.site.value.clone());
+        let safe = unread_by_others(url);
+        let private = self.store.link.private;
+        let view = self.everyday.view.as_ref().map(|v| v.sites.value.clone());
         let known = view.filter(|v| v.origin.is_some() && v.origin == at);
         let line = || {
             div()
@@ -109,7 +124,7 @@ impl Shell {
             .everyday
             .view
             .as_ref()
-            .is_none_or(|v| v.site.value.blocks);
+            .is_none_or(|v| v.sites.value.enabled);
         let on = all && known.as_ref().and_then(|k| k.blocking).unwrap_or(true);
         let count: SharedString = match known.as_ref().and_then(|k| k.blocked) {
             _ if !all => "Off everywhere".into(),
@@ -124,7 +139,7 @@ impl Shell {
             .disabled(!all || private || known.is_none())
             .on_change(move |enabled, _, cx| {
                 let Some(origin) = turns.clone() else { return };
-                let ask = BrowserAsk::Site(SiteAsk::Block { origin, enabled });
+                let ask = Ask::Site(SiteAsk::Block { origin, enabled });
                 let _ = shell.update(cx, |this, cx| {
                     this.browse_then(
                         ask,
@@ -313,17 +328,17 @@ impl Shell {
                 decision: None,
             },
         };
-        self.browse(BrowserAsk::Site(ask), cx);
+        self.browse(Ask::Site(ask), cx);
     }
 
     fn clear_site(&mut self, origin: PageOrigin, cx: &mut Context<Self>) {
         self.front.site.sure = false;
         self.browse_then(
-            BrowserAsk::Site(SiteAsk::ClearData(origin)),
+            Ask::Site(SiteAsk::ClearData(origin)),
             |this, done, cx| match done {
                 Ok(()) => {
                     let view = this.everyday.view.as_ref();
-                    let partly = view.is_some_and(|v| v.site.value.partially_cleared);
+                    let partly = view.is_some_and(|v| v.sites.value.partially_cleared);
                     this.say(
                         Sign::Delete,
                         if partly {
@@ -356,11 +371,11 @@ impl Shell {
             return;
         };
         let mut site = SiteState {
-            blocks: true,
+            enabled: true,
             ..Default::default()
         };
         change(&mut site);
-        view.site = std::sync::Arc::new(State {
+        std::sync::Arc::make_mut(view).sites = std::sync::Arc::new(State {
             revision: 0,
             value: std::sync::Arc::new(site),
             error: None,

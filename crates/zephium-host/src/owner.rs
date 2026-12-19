@@ -23,19 +23,10 @@ pub struct Owner<A, T> {
 }
 /// What a window holds of an owner. It never keeps a closing profile's
 /// queue open: once the owner drains, an ask is refused.
-pub struct Line<A, T> {
-    send: mpsc::WeakSender<Job<A>>,
-    feed: Feed<T>,
-}
-impl<A, T> Line<A, T> {
-    pub fn feed(&self) -> Feed<T> {
-        self.feed.clone()
-    }
-    pub fn latest(&self) -> Arc<State<T>> {
-        self.feed.borrow().clone()
-    }
-    pub fn ask(&self, ask: A) -> Result<Receipt> {
-        give(&self.send.upgrade().ok_or(CLOSED)?, ask)
+pub(crate) struct Line<A>(mpsc::WeakSender<Job<A>>);
+impl<A> Line<A> {
+    pub(crate) fn ask(&self, ask: A) -> Result<Receipt> {
+        give(&self.0.upgrade().ok_or(CLOSED)?, ask)
     }
 }
 fn give<A>(send: &mpsc::Sender<Job<A>>, ask: A) -> Result<Receipt> {
@@ -47,11 +38,8 @@ fn give<A>(send: &mpsc::Sender<Job<A>>, ask: A) -> Result<Receipt> {
     Ok(rx)
 }
 impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
-    pub(crate) fn line(&self) -> Line<A, T> {
-        Line {
-            send: self.send.downgrade(),
-            feed: self.feed.clone(),
-        }
+    pub(crate) fn line(&self) -> Line<A> {
+        Line(self.send.downgrade())
     }
     pub(crate) fn new(
         initial: T,

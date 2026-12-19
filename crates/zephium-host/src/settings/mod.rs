@@ -21,22 +21,14 @@ pub struct Settings {
     pub keymap: Arc<[KeymapEntry]>,
 }
 impl Settings {
+    pub fn value(&self, key: Preference) -> PreferenceValue {
+        self.values
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| key.spec().default_value())
+    }
     pub fn enabled(&self, key: Preference) -> bool {
-        matches!(self.values.get(&key), Some(PreferenceValue::Switch(true)))
-            || (!self.values.contains_key(&key)
-                && matches!(
-                    key,
-                    Preference::Agents
-                        | Preference::Work
-                        | Preference::Time
-                        | Preference::Notes
-                        | Preference::Tasks
-                        | Preference::Sleep
-                        | Preference::History
-                        | Preference::Suggestions
-                        | Preference::Protection
-                        | Preference::Updates
-                ))
+        matches!(self.value(key), PreferenceValue::Switch(true))
     }
     pub fn proxy(&self) -> Option<zephium_core::proxy::ProxyServer> {
         let text = |key| match self.values.get(&key) {
@@ -46,10 +38,7 @@ impl Settings {
         zephium_core::proxy::from_settings(text(Preference::Proxy), text(Preference::ProxyAddress))
     }
     pub(crate) fn may_sleep(&self, url: &str) -> bool {
-        if matches!(
-            self.values.get(&Preference::Sleep),
-            Some(PreferenceValue::Switch(false))
-        ) {
+        if !self.enabled(Preference::Sleep) {
             return false;
         }
         let Some(PreferenceValue::Text(sites)) = self.values.get(&Preference::Exceptions) else {
@@ -75,12 +64,13 @@ impl Settings {
         std::time::Duration::from_secs(u64::from(minutes) * 60)
     }
     pub fn zoom(&self) -> u16 {
-        match self.values.get(&Preference::Zoom) {
-            Some(PreferenceValue::Number(n)) => *n,
-            _ => 100,
+        match self.value(Preference::Zoom) {
+            PreferenceValue::Number(n) => n,
+            _ => unreachable!(),
         }
     }
 }
+#[derive(Clone)]
 pub enum SettingChange {
     Refresh,
     Set(Preference, PreferenceValue),
@@ -98,6 +88,9 @@ const WRITE: &str = "Couldn’t save settings. Try again.";
 fn read_values(store: &SqliteStore) -> Result<BTreeMap<Preference, PreferenceValue>> {
     let mut values = BTreeMap::new();
     for spec in SETTINGS {
+        if !spec.available {
+            continue;
+        }
         match store.app_setting_readback(spec.name) {
             AppSettingReadback::Value(text) => {
                 if let Some(value) = spec.key.decode(&text) {
@@ -134,6 +127,7 @@ pub(crate) fn load(
         Owner::new(initial, move |change, old| {
             let mut values = old.values.clone();
             let mut proxy = false;
+            let mut keys_changed = true;
             match change {
                 SettingChange::Refresh => {
                     values = read_values(&store)?;
@@ -141,6 +135,9 @@ pub(crate) fn load(
                     proxy = true;
                 }
                 SettingChange::Set(key, value) => {
+                    if !key.spec().available {
+                        return Err("This setting isn’t available on this system.");
+                    }
                     let text = key
                         .encode(&value)
                         .ok_or("Check the value for this setting.")?;
@@ -152,7 +149,7 @@ pub(crate) fn load(
                     {
                         return Err(WRITE);
                     }
-                    map.follow_preference(name, &text);
+                    keys_changed = map.follow_preference(name, &text);
                     values.insert(key, value);
                     proxy = matches!(key, Preference::Proxy | Preference::ProxyAddress);
                 }
@@ -187,7 +184,11 @@ pub(crate) fn load(
             }
             let next = Settings {
                 values,
-                keymap: keymap_entries(&map, || true).into(),
+                keymap: if keys_changed {
+                    keymap_entries(&map, || true).into()
+                } else {
+                    old.keymap.clone()
+                },
             };
             if let Some(engine) = engine.get().and_then(Weak::upgrade) {
                 if proxy {

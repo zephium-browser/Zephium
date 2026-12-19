@@ -8,7 +8,7 @@ use gpui::{
     SharedString, Styled, Window,
 };
 use zephium_core::tasks::Date;
-use zephium_host::contract::BrowserAsk;
+use zephium_host::contract::Ask as Wish;
 use zephium_host::history::HistoryAsk;
 use zephium_ui::parts::place::{Empty, GroupHead, PlaceHead, PlaceRow};
 use zephium_ui::parts::{
@@ -189,7 +189,7 @@ impl Shell {
 
     fn forget_visits(&mut self, ask: HistoryAsk, words: String, cx: &mut Context<Self>) {
         self.browse_then(
-            BrowserAsk::History(ask),
+            Wish::History(ask),
             move |this, done, cx| {
                 if let Err(words) = done {
                     return this.notice(words, cx);
@@ -200,7 +200,7 @@ impl Shell {
                     (page.kept > 0).then(|| {
                         let run: super::everyday::Run = Rc::new(|this: &mut Shell, _, cx| {
                             this.unsay(cx);
-                            this.browse(BrowserAsk::History(HistoryAsk::Restore), cx);
+                            this.browse(Wish::History(HistoryAsk::Restore), cx);
                         });
                         ("Undo", run)
                     });
@@ -321,11 +321,11 @@ impl Shell {
         if self.everyday.asked.as_deref() != Some(&words) {
             self.everyday.asked = Some(words.clone());
             self.everyday.at = None;
-            self.browse(BrowserAsk::History(HistoryAsk::Search(words.clone())), cx);
+            self.browse(Wish::History(HistoryAsk::Search(words.clone())), cx);
         }
         let page = self.everyday.view.as_ref().map(|v| v.history.clone());
         let loaded = page.as_ref().is_some_and(|p| p.value.loaded);
-        let none = if self.store.link.browser.private {
+        let none = if self.store.link.private {
             Some(Empty::new(
                 "Nothing is kept here",
                 "This window is private. The pages you open in it are forgotten when it closes.",
@@ -388,7 +388,7 @@ impl Shell {
             .as_ref()
             .is_some_and(|v| v.history.value.more);
         if more && !std::mem::replace(&mut self.everyday.more, true) {
-            self.browse(BrowserAsk::History(HistoryAsk::More), cx);
+            self.browse(Wish::History(HistoryAsk::More), cx);
         }
     }
 

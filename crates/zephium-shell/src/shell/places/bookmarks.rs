@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::bookmarks::BookmarkNode;
 use zephium_host::bookmarks::BookmarkAsk;
-use zephium_host::contract::BrowserAsk;
+use zephium_host::contract::Ask;
 use zephium_ui::material::Lit as _;
 use zephium_ui::parts::place::{Empty, PlaceHead, PlaceRow};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Tone, Typed as _};
@@ -64,7 +64,7 @@ impl Shell {
     }
 
     fn keep(&mut self, ask: BookmarkAsk, cx: &mut Context<Self>) {
-        self.browse(BrowserAsk::Bookmarks(ask), cx);
+        self.browse(Ask::Bookmarks(ask), cx);
     }
 
     fn open_folder(&mut self, id: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
@@ -102,7 +102,7 @@ impl Shell {
             node.title.clone()
         };
         self.browse_then(
-            BrowserAsk::Bookmarks(BookmarkAsk::Remove(node.id)),
+            Ask::Bookmarks(BookmarkAsk::Remove(node.id)),
             move |this, done, cx| match done {
                 Ok(()) => {
                     let undo: Run = Rc::new(|this: &mut Shell, _, cx| {
@@ -228,7 +228,7 @@ impl Shell {
             .and_then(|v| v.bookmarks.value.parent);
         let window = window.window_handle();
         self.browse_then(
-            BrowserAsk::Bookmarks(BookmarkAsk::NewFolder {
+            Ask::Bookmarks(BookmarkAsk::NewFolder {
                 parent,
                 title: "New folder".into(),
             }),
@@ -279,7 +279,7 @@ impl Shell {
             return self.notice("Open a page first, then bookmark it.", cx);
         };
         self.browse_then(
-            BrowserAsk::Bookmarks(BookmarkAsk::Add {
+            Ask::Bookmarks(BookmarkAsk::Add {
                 parent: None,
                 title,
                 url,

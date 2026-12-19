@@ -164,18 +164,11 @@ impl Admission {
     }
 }
 /// What a window holds of it, see [`owner::Line`].
-pub struct MigrationLine {
+pub(crate) struct MigrationLine {
     send: mpsc::WeakSender<Job>,
-    feed: watch::Receiver<Arc<MigrationState>>,
     admission: Arc<Admission>,
 }
 impl MigrationLine {
-    pub fn feed(&self) -> watch::Receiver<Arc<MigrationState>> {
-        self.feed.clone()
-    }
-    pub fn latest(&self) -> Arc<MigrationState> {
-        self.feed.borrow().clone()
-    }
     pub fn ask(&self, ask: MigrationAsk) -> Result<owner::Receipt> {
         let send = self.send.upgrade().ok_or(owner::CLOSED)?;
         self.admission.ask(&send, ask)
@@ -203,7 +196,6 @@ impl MigrationOwner {
     pub(crate) fn line(&self) -> MigrationLine {
         MigrationLine {
             send: self.send.downgrade(),
-            feed: self.feed.clone(),
             admission: self.admission.clone(),
         }
     }
@@ -256,9 +248,11 @@ fn new(
         store,
         admission: admission.clone(),
         publish,
-        register: Box::new(move |ready| match register(ProfileAsk::Publish(ready)) {
-            Err(REGISTERED) => Ok(register(ProfileAsk::Refresh).is_ok()),
-            result => result.map(|_| true),
+        register: Box::new(move |ready| {
+            match register(ProfileAsk::Publish(Arc::new(Mutex::new(Some(ready))))) {
+                Err(REGISTERED) => Ok(register(ProfileAsk::Refresh).is_ok()),
+                result => result.map(|_| true),
+            }
         }),
         refresh: Box::new(move || refresh(SettingChange::Refresh)),
     });

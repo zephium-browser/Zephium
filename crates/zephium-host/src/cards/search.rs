@@ -123,10 +123,9 @@ impl ResultsSource for Search {
     }
 }
 
-type Index = ((i64, u64, u64), Arc<Field>, SearchEngine, bool);
+type Index = ((Scope, i64, u64, u64), Arc<Field>, SearchEngine, bool);
 
-/// A subject is a durable card. Its live results use the search layout,
-/// translated by the card's centre. Drop a running future to cancel its read.
+/// A subject is a durable card. Drop a running future to cancel its read.
 #[derive(Clone)]
 pub struct Search {
     store: Arc<SqliteStore>,
@@ -166,12 +165,18 @@ impl Search {
         self.partition = partition;
         self
     }
+    fn engine_choice(&self) -> SearchEngine {
+        use zephium_core::preferences::{Preference, PreferenceValue};
+        match self.settings.borrow().value.value(Preference::Engine) {
+            PreferenceValue::Text(name) => SearchEngine::from_id(&name).unwrap_or_default(),
+            _ => SearchEngine::default(),
+        }
+    }
     pub(super) async fn results(
         &self,
         request: Request,
         mut update: impl FnMut(&Subject) + Send,
     ) -> zephium_search::Result<Subject> {
-        use zephium_search::Error;
         request.check()?;
         let server = std::env::var("ZEPHIUM_SEARCH_ORIGIN")
             .ok()
@@ -180,16 +185,7 @@ impl Search {
         if let Some(server) = server {
             return server.search(request, Access::Ordinary, &mut update).await;
         }
-        let store = self.store.clone();
-        let engine = tokio::task::spawn_blocking(move || {
-            store
-                .app_setting("search.engine")
-                .as_deref()
-                .and_then(SearchEngine::from_id)
-                .unwrap_or_default()
-        })
-        .await
-        .map_err(|_| Error::Unavailable)?;
+        let engine = self.engine_choice();
         HiddenPage {
             reader: self,
             engine,
@@ -232,32 +228,33 @@ impl Search {
         let mut cache = self.index.lock().await;
         let current = || {
             (
+                scope,
                 revision,
                 self.history.borrow().revision,
                 self.settings.borrow().revision,
             )
         };
         let generation = current();
-        if !matches!(&*cache,Some((v,..)) if *v==generation) {
-            let product::View::Field(mut rows) = self
-                .product
-                .read(scope, product::Query::Field)
-                .await
-                .map_err(|_| Error::Unavailable)?
-            else {
-                return Err(Error::Unavailable);
-            };
-            let store = self.store.clone();
-            *cache = Some(
-                tokio::task::spawn_blocking(move || {
-                    let engine = store
-                        .app_setting("search.engine")
-                        .as_deref()
-                        .and_then(SearchEngine::from_id)
-                        .unwrap_or_default();
-                    let enabled =
-                        store.app_setting("search.suggestions").as_deref() != Some("false");
-                    if store.app_setting("search.history").as_deref() == Some("false") {
+        let (_, index, engine, enabled) =
+            if let Some(entry) = cache.as_ref().filter(|v| v.0 == generation) {
+                entry.clone()
+            } else {
+                *cache = None;
+                let product::View::Field(mut rows) = self
+                    .product
+                    .read(scope, product::Query::Field)
+                    .await
+                    .map_err(|_| Error::Unavailable)?
+                else {
+                    return Err(Error::Unavailable);
+                };
+                let store = self.store.clone();
+                use zephium_core::preferences::Preference;
+                let engine = self.engine_choice();
+                let settings = self.settings.borrow().value.clone();
+                let enabled = settings.enabled(Preference::Suggestions);
+                let (entry, bytes) = tokio::task::spawn_blocking(move || {
+                    if !settings.enabled(Preference::History) {
                         rows.retain(|row| row.target != FieldTarget::History);
                     } else {
                         rows.extend(
@@ -271,18 +268,29 @@ impl Search {
                                 }),
                         );
                     }
+                    let bytes = rows
+                        .iter()
+                        .take(12_000)
+                        .map(|r| size_of_val(r) + r.title.capacity() + r.address.capacity())
+                        .sum::<usize>();
                     (
-                        generation,
-                        Arc::new(Field::new(profile, rows)),
-                        engine,
-                        enabled,
+                        (
+                            generation,
+                            Arc::new(Field::new(profile, rows)),
+                            engine,
+                            enabled,
+                        ),
+                        bytes,
                     )
                 })
                 .await
-                .map_err(|_| Error::Unavailable)?,
-            );
-        }
-        let (_, index, engine, enabled) = cache.clone().ok_or(Error::Unavailable)?;
+                .map_err(|_| Error::Unavailable)?;
+                // Keep the full result for this query, but never pin a large index between queries.
+                if bytes <= 4 << 20 {
+                    *cache = Some(entry.clone());
+                }
+                entry
+            };
         drop(cache);
         if generation != current() {
             return Ok(());
@@ -389,6 +397,8 @@ pub struct WorkspaceSearch {
     revision: i64,
 }
 
+/// What a search has found so far, and the card that stands for it. Where it
+/// is drawn is for whoever draws it.
 pub struct SearchView<'a> {
     pub card: product::CardId,
     pub subject: &'a Subject,
@@ -416,4 +426,16 @@ impl WorkspaceSearch {
             .run(self.scope, self.revision, request, publish)
             .await
     }
+}
+
+/// Reads public pages and pictures with no profile behind it, for a map that
+/// is shown without its window.
+pub async fn public_pictures() -> zephium_search::Pictures {
+    use zephium_public_fetch::{PublicReader, RouteSource};
+    let routes = RouteSource::new(&tokio::runtime::Handle::current());
+    routes.set_app_proxy(None);
+    let mut ready = routes.changed();
+    // Without a route yet, the first reads say so themselves.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ready.changed()).await;
+    zephium_search::Pictures::new(&PublicReader::new(Default::default(), routes))
 }

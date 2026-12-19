@@ -1,4 +1,5 @@
 //! One profile's native pages. Only the GPUI attachment stays in the window.
+mod events;
 mod position;
 use super::{Ask, CanvasView, Intent, Queue, Window};
 use crate::cards::{CardPages, Search};
@@ -15,6 +16,46 @@ use zephium_engine::WebviewEngine;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Child(pub u64);
 
+/// A shared allocation. Native captures keep their reservation through
+/// delivery and decoding, including when a newer capture overtakes them.
+#[derive(Clone)]
+pub struct PictureBytes(Arc<Capture>);
+struct Capture {
+    bytes: Vec<u8>,
+    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+impl PictureBytes {
+    fn reserve(bytes: Vec<u8>, budget: Arc<tokio::sync::Semaphore>) -> Option<Self> {
+        let permit = budget
+            .try_acquire_many_owned(bytes.capacity().try_into().ok()?)
+            .ok()?;
+        Some(Self(Arc::new(Capture {
+            bytes,
+            _permit: Some(permit),
+        })))
+    }
+}
+impl std::fmt::Debug for PictureBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PictureBytes")
+            .field("len", &self.0.bytes.len())
+            .finish()
+    }
+}
+impl AsRef<[u8]> for PictureBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0.bytes
+    }
+}
+impl From<Vec<u8>> for PictureBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(Capture {
+            bytes,
+            _permit: None,
+        }))
+    }
+}
+
 /// What pages report.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
@@ -29,7 +70,7 @@ pub enum PageEvent {
         stage: WindowId,
         navigation: NavigationPresentationId,
         id: CardId,
-        bytes: Arc<[u8]>,
+        bytes: PictureBytes,
     },
     /// A link opened a new page from `opener`.
     Opened {
@@ -121,17 +162,18 @@ pub struct MainThread {
     thread: std::marker::PhantomData<*const ()>,
     canvas: Arc<CanvasView>,
     current: super::Feed<CanvasView>,
-    queue: Queue,
+    pub(super) queue: Queue,
     pages: HashMap<CardId, Page>,
     items: HashMap<ItemId, CardId>,
     children: HashMap<u64, PendingChild>,
-    icons: Vec<tokio::task::JoinHandle<()>>,
+    icons: Vec<(Option<CardId>, tokio::task::JoinHandle<()>)>,
 
     frame: HashSet<CardId>,
     next: u64,
     request: u64,
     refresh: bool,
     pictures: async_channel::Sender<PageEvent>,
+    picture_bytes: Arc<tokio::sync::Semaphore>,
 }
 
 impl MainThread {
@@ -163,6 +205,7 @@ impl MainThread {
             request: 0,
             refresh: false,
             pictures,
+            picture_bytes: Arc::new(tokio::sync::Semaphore::new(12 << 20)),
         }
     }
 
@@ -316,318 +359,38 @@ impl MainThread {
         }
     }
 
-    /// Translates one engine event into what the shell understands.
-    pub fn event(&mut self, event: EngineEvent) -> Vec<PageEvent> {
-        use EngineEvent::*;
-        let mut out = Vec::new();
-        let item = match &event {
-            UrlChanged { id, .. }
-            | TitleChanged { id, .. }
-            | PresentationPending { id, .. }
-            | PresentationReady { id, .. }
-            | NavState { id, .. }
-            | LoadingChanged { id, .. }
-            | PermissionRequested { id, .. }
-            | HttpAuthRequested { id, .. }
-            | HttpAuthEnded { id, .. }
-            | DownloadPermissionEnded { id, .. }
-            | DownloadPermissionRequested { id, .. }
-            | NativeTabCloseRequested { id }
-            | NavigationFailureReported { id, .. }
-            | Crashed { id }
-            | ViewCreationFailed { id } => Some(*id),
-            _ => None,
-        };
-        if let Some(item) = item
-            && let Some(child) = self.children.values_mut().find(|c| c.item == item)
-        {
-            if child.early.len() < 32 {
-                child.early.push(event)
-            } else {
-                self.children.retain(|_, c| c.item != item)
-            }
-            return out;
+    fn spawn_icon(
+        &mut self,
+        owner: Option<CardId>,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) {
+        if let Some(id) = owner {
+            self.cancel_icon(id);
         }
-        if let Some(id) = self.core.observe(&event) {
-            self.forget(id);
-            self.publish();
-            self.refresh = true;
-            return out;
-        }
-        match event {
-            UrlChanged { id, url } => {
-                if let Some(page) = self.page_of(id) {
-                    if let Some(p) = self.pages.get_mut(&page) {
-                        if (p.url == url || url == "about:blank") && self.core.anonymous(page) {
-                            return out;
-                        }
-                        if p.url != url {
-                            p.pending = None;
-                        }
-                        p.url = url.clone();
-                    }
-                    if let Some(p) = self.pages.get_mut(&page)
-                        && p.state.url != url
-                    {
-                        p.presented = None;
-                        let state = Arc::make_mut(&mut p.state);
-                        state.url = url;
-                        state.failed = false;
-                        state.failure = None;
-                        state.refused = None;
-                        state.navigation = None;
-                        self.save(page);
-                    }
-                }
-            }
-            TitleChanged { id, title } => {
-                if let Some(page) = self.page_of(id) {
-                    if !self.core.anonymous(page) {
-                        self.title(page, title);
-                    } else if !title.trim().is_empty()
-                        // What the engine says for a page with no title.
-                        && title != "Untitled"
-                        && let Some(p) = self.pages.get_mut(&page)
-                        && !p.titled
-                    {
-                        p.titled = true;
-                        self.title(page, title);
-                    }
-                }
-            }
-            PresentationPending {
-                id,
-                navigation,
-                url,
-            }
-            | PresentationReady {
-                id,
-                navigation,
-                url,
-            } => {
-                if let Some(page) = self.page_of(id)
-                    && let Some(p) = self.pages.get_mut(&page)
-                    && p.url == url
-                    && !url.is_empty()
-                    && p.presented != Some(navigation)
-                    && p.pending != Some(navigation)
-                {
-                    self.refresh = true;
-                    p.pending = Some(navigation);
-                    Arc::make_mut(&mut p.state).navigation = Some(navigation);
-                }
-            }
-            LoadingChanged { id, loading } => {
-                if let Some(page) = self.page_of(id)
-                    && let Some(p) = self.pages.get_mut(&page)
-                {
-                    let state = Arc::make_mut(&mut p.state);
-                    state.loading = loading;
-                    if loading {
-                        // The address is tried again.
-                        state.failed = false;
-                        state.failure = None;
-                        state.refused = None;
-                    }
-                }
-                if !loading && self.items.contains_key(&id) {
-                    let _ = self.engine.discover_favicon(id);
-                }
-            }
-            NavState {
-                id,
-                can_go_back,
-                can_go_forward,
-            } => {
-                if let Some(page) = self.page_of(id)
-                    && let Some(p) = self.pages.get_mut(&page)
-                {
-                    let state = Arc::make_mut(&mut p.state);
-                    state.back = can_go_back;
-                    state.forward = can_go_forward;
-                }
-            }
-            AudioChanged { id, audible, .. } => {
-                if let Some(p) = self.page_of(id).and_then(|id| self.pages.get_mut(&id)) {
-                    Arc::make_mut(&mut p.state).audible = audible;
-                }
-            }
-            FaviconCandidates {
-                id,
-                page_url,
-                candidates,
-                ..
-            } => {
-                if !self.matches(id, &page_url) {
-                    return out;
-                }
-                let best = url::Url::parse(&page_url)
-                    .ok()
-                    .map(|u| zephium_core::icon::rank(&u, &candidates))
-                    .and_then(|ranked| ranked.into_iter().next());
-                if let Some(best) = best {
-                    let _ = self.engine.rasterize_favicon(id, &best.url);
-                }
-            }
-            FaviconPixels { id, page_url, rgba } if self.matches(id, &page_url) => {
-                if let Some(icon) = icon(rgba.clone())
-                    && let Some(page) = self.page_of(id)
-                {
-                    self.core.icons.save(&page_url, &rgba);
-                    out.push(PageEvent::Icon {
-                        id: page,
-                        url: page_url,
-                        icon,
-                    })
-                }
-            }
-            FaviconImage { id, page_url, png } if self.matches(id, &page_url) => {
-                if let Some(page) = self.page_of(id) {
-                    let icons = self.core.icons.clone();
-                    let tx = self.pictures.clone();
-                    self.spawn_icon(async move {
-                        if let Some(rgba) = icons.decode(&page_url, png).await
-                            && let Some(icon) = icon(rgba)
-                        {
-                            let _ = tx.try_send(PageEvent::Icon {
-                                id: page,
-                                url: page_url,
-                                icon,
-                            });
-                        }
-                    })
-                }
-            }
-            NativeTabOpened {
-                id,
-                child,
-                adoption,
-                foreground,
-            } => {
-                if let Some(opener) = self
-                    .page_of(id)
-                    .filter(|card| self.resident(*card).is_some_and(|p| p.shown))
-                    && self.children.len() < 12
-                {
-                    self.next += 1;
-                    let token = self.next;
-                    self.children.insert(
-                        token,
-                        PendingChild {
-                            item: child,
-                            opener: id,
-                            lease: adoption,
-                            foreground,
-                            early: vec![],
-                        },
-                    );
-                    out.push(PageEvent::Opened {
-                        opener,
-                        child: Child(token),
-                        url: String::new(),
-                    });
-                } else {
-                    adoption.finish(false);
-                }
-            }
-            NewWindowRequested { id, url } => {
-                if let Some(opener) = self
-                    .page_of(id)
-                    .filter(|card| self.resident(*card).is_some_and(|p| p.shown))
-                {
-                    out.push(PageEvent::Opened {
-                        opener,
-                        child: Child(0),
-                        url,
-                    });
-                }
-            }
-            NativeTabCloseRequested { id } => {
-                if let Some(page) = self.page_of(id)
-                    && self.resident(page).is_some_and(|p| p.adopted)
-                {
-                    out.push(PageEvent::Closed { id: page })
-                }
-            }
-            NavigationBlocked { id, .. }
-            | NativeNavigationRefused {
-                id,
-                embedded: false,
-            }
-            | NavigationFailed { id, .. }
-            | NavigationFailureReported { id, .. } => {
-                let (why, at) = match event {
-                    NavigationFailureReported { reason, url, .. } => (Some(reason), url),
-                    NavigationBlocked { url, reason, .. } => {
-                        (Some(NavigationFailureReason::Blocked(reason)), Some(url))
-                    }
-                    _ => (None, None),
-                };
-                if let Some(page) = self.page_of(id)
-                    && let Some(p) = self.pages.get_mut(&page)
-                {
-                    let state = Arc::make_mut(&mut p.state);
-                    state.failed = true;
-                    state.failure = why.or(state.failure);
-                    state.refused = at.or(state.refused.take());
-                    state.loading = false;
-                }
-            }
-            ViewCreationFailed { id } | Crashed { id } => {
-                if let Some(page) = self.page_of(id) {
-                    self.forget(page);
-                    self.crashed.insert(page);
-                    self.refresh = true;
-                }
-            }
-            ProfileProcessExited { ids, .. } => {
-                for id in ids {
-                    if let Some(page) = self.page_of(id) {
-                        self.forget(page);
-                        self.crashed.insert(page);
-                        self.refresh = true;
-                    }
-                }
-            }
-            _ => {}
-        }
-        self.publish();
-        out
-    }
-    fn title(&mut self, id: CardId, title: String) {
-        let title: String = title
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(200)
-            .collect();
-        // A page that opens again has no title at first. It keeps the one it had.
-        if !title.trim().is_empty()
-            && let Some(p) = self.pages.get_mut(&id)
-            && title != p.state.title
-            && (title != "Untitled" || p.state.title.is_empty())
-        {
-            Arc::make_mut(&mut p.state).title = title;
-            self.save(id);
-        }
-    }
-
-    fn matches(&self, id: ItemId, url: &str) -> bool {
-        self.page_of(id)
-            .and_then(|card| self.pages.get(&card))
-            .is_some_and(|p| p.url == url)
-    }
-    fn spawn_icon(&mut self, task: impl Future<Output = ()> + Send + 'static) {
-        self.icons.retain(|h| !h.is_finished());
+        self.icons.retain(|(_, h)| !h.is_finished());
         if self.icons.len() < 12 {
-            self.icons.push(tokio::spawn(task));
+            self.icons.push((owner, tokio::spawn(task)));
         }
     }
 
+    fn cancel_icon(&mut self, id: CardId) {
+        self.icons.retain(|(card, task)| {
+            if *card == Some(id) {
+                task.abort();
+                false
+            } else {
+                true
+            }
+        });
+    }
     /// Forgets a page whose process went away; it opens again when next shown.
     fn forget(&mut self, page: CardId) {
+        self.cancel_icon(page);
+        self.positions.forget(page);
         self.core.forget(page);
         if let Some(p) = self.pages.remove(&page) {
             self.items.remove(&p.item);
+            self.children.retain(|_, c| c.opener != p.item);
             let _ = self.engine.release_window(p.stage);
         }
     }
@@ -672,7 +435,7 @@ impl MainThread {
             self.close(id);
         }
         self.children.clear();
-        for task in self.icons.drain(..) {
+        for (_, task) in self.icons.drain(..) {
             task.abort()
         }
     }
@@ -716,9 +479,6 @@ impl MainThread {
         done: zephium_core::downloads::DownloadCompletion,
     ) -> bool {
         self.core.downloads(call, done)
-    }
-    pub fn questions(&self) -> Vec<crate::cards::Prompt> {
-        self.core.questions()
     }
     pub fn reject(&mut self, child: Child) {
         self.children.remove(&child.0);
@@ -902,6 +662,8 @@ impl MainThread {
     }
 
     fn close(&mut self, id: CardId) {
+        self.cancel_icon(id);
+        self.positions.forget(id);
         self.crashed.remove(&id);
         if let Some(p) = self.pages.remove(&id) {
             self.items.remove(&p.item);
@@ -924,6 +686,7 @@ impl MainThread {
             return false;
         }
         let tx = self.pictures.clone();
+        let available = self.picture_bytes.clone();
         let stage = p.stage;
         self.engine.capture_tab_preview(
             TabPreviewTarget {
@@ -935,12 +698,14 @@ impl MainThread {
                 timing: TabPreviewTiming::BeforeLayout,
             },
             Box::new(move |bytes| {
-                if let Some(bytes) = bytes {
+                // Charge queued and decoding snapshots together, until the
+                // consumer finishes or drops a superseded capture.
+                if let Some(bytes) = bytes.and_then(|v| PictureBytes::reserve(v, available)) {
                     let _ = tx.try_send(PageEvent::Picture {
                         stage,
                         navigation,
                         id,
-                        bytes: bytes.into(),
+                        bytes,
                     });
                 }
             }),
@@ -987,7 +752,7 @@ impl MainThread {
         let icons = self.core.icons.clone();
         let tx = self.pictures.clone();
         let url = url.to_owned();
-        self.spawn_icon(async move {
+        self.spawn_icon(None, async move {
             let found = if ask {
                 icons.load(&url).await
             } else {
@@ -1014,11 +779,69 @@ impl Window {
             "Page profile mismatch"
         );
         let mut main = MainThread::new(self, core, search, pictures);
+        let queue = self.queue.clone();
+        let current = self.feeds.canvas.clone();
+        main.core.prompts = Some(Box::new(move |entries| {
+            queue.publish_prompts(&current, entries)
+        }));
         main.bind(self);
         if let Some(runs) = main.core.profile_runs(main.search.clone()) {
             self.runs.install(runs, main.core.ready.clone());
         }
         Ok(main)
+    }
+    /// Only the focused native field receives suggestions. Recheck the
+    /// document shown when the person asked, even if the card is unchanged.
+    pub fn password_suggestions(
+        &self,
+        main: &mut MainThread,
+        card: CardId,
+    ) -> crate::owner::Result<()> {
+        if !self.owns(main, card) || !self.issued.credentials.manual_fill {
+            return Err(crate::owner::STALE);
+        }
+        let navigation = self
+            .issued
+            .pages
+            .cards
+            .get(&card)
+            .and_then(|page| page.navigation)
+            .ok_or(crate::owner::STALE)?;
+        main.core.page_ask(
+            card,
+            navigation,
+            crate::page_tools::PageAsk::PasswordSuggestions,
+        )
+    }
+    /// Replies can carry credentials. Consume them on the foreground thread,
+    /// without copying them into a queued edit, retry or feed.
+    pub fn answer(
+        &self,
+        main: &mut MainThread,
+        ticket: crate::cards::Ticket,
+        answer: crate::cards::Answer,
+    ) -> bool {
+        let Some(prompt) = self
+            .issued
+            .prompts
+            .entries
+            .iter()
+            .find(|p| p.ticket == ticket)
+        else {
+            return false;
+        };
+        if !self.owns(main, prompt.card)
+            || !self
+                .queue
+                .prompts
+                .borrow()
+                .entries
+                .iter()
+                .any(|p| p.ticket == ticket)
+        {
+            return false;
+        }
+        main.core.answer(ticket, answer)
     }
     fn owns(&self, main: &MainThread, id: CardId) -> bool {
         self.queue.changed.same_channel(&main.queue.changed)
@@ -1085,4 +908,17 @@ impl MainThread {
         }
         refresh
     }
+}
+
+#[test]
+fn superseded_captures_release_their_budget_only_after_the_last_reader() {
+    let budget = Arc::new(tokio::sync::Semaphore::new(1024));
+    let reserve = || PictureBytes::reserve(Vec::with_capacity(640), budget.clone());
+    let image = reserve().unwrap();
+    let queued = image.clone();
+    drop(image);
+    assert!(reserve().is_none());
+    drop(queued);
+    assert_eq!(budget.available_permits(), 1024);
+    assert!(reserve().is_some());
 }

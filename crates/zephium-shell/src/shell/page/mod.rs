@@ -235,7 +235,7 @@ impl Shell {
                 .size(ButtonSize::Small)
                 .on_press(self.on_shell(cx, |this, _, cx| this.zoom_page(None, cx)))
         });
-        let open = url.starts_with("http:").then(|| {
+        let open = (!site::unread_by_others(&url)).then(|| {
             gpui::div()
                 .flex_none()
                 .px(space::s4())

@@ -60,24 +60,30 @@ The owner is the only writer. The interface reads a feed and asks through `Windo
 | Search maps | Host `search` owns each running search and its laid-out geometry; the finished archive is in the product store | `searches` | `Ask::Search` | No search service: opens as a page and says so | The archive restores the map without the network. A search in flight is dropped |
 | Settings | Browser store, typed by `core::preferences`; host `settings` | `settings` | `Ask::Set` | Invalid: `Refused(Invalid)`. No setting lives in memory only | Committed or absent |
 | Downloads | Engine owns transfers, browser store their records; host `downloads` joins them | `downloads` | `Ask::Download` | Dangerous or insecure files are held until the person keeps or discards | Engine recovery resumes or marks interrupted; nothing opens by itself |
-| Prompts: site access, sign-in, certificate, file panel, page dialog, download, other app, agent action, outside-agent access | Host `prompts`: one queue; each has an id, origin, authority class and expiry | `prompts` | `Ask::Answer(id, answer)` | Dropped, expired or orphaned means denied | Never stored; all pending are denied |
-| Shortcuts and commands | `core::commands` plus overrides in settings, resolved once by the host | `settings.keymap` becomes GPUI bindings, menus and field commands; the host gives the engine its page-focus table | `Ask::Set(Keymap)` | Reserved or clashing key: `Refused(Invalid)` | As settings |
+| Page permissions, sign-in, dialogs and file panels | Host page owner and window queue | `prompts` | `Window::answer` on the issuing foreground link | Hidden, expired or orphaned requests are denied | Never stored |
+| Shortcuts and commands | `core::commands` plus overrides in settings, resolved once by the host | `settings.value.keymap` becomes GPUI bindings, menus and field commands; the host gives the engine its page-focus table | `Ask::Set(Bind / ResetKeys)` | Reserved or clashing key: `Refused(Invalid)` | As settings |
 | Window state: frame, sidebar, shown workspace, open card | Host `Window`, stored per window id | Returned by `Profile::window` | `Ask::Show` | A scope the window may not enter: `Refused(Scope)` | Restored per window. Hover, menus, selection, focus, springs and drag previews are the interface's and are never stored |
 
 ## 3. The contract
 
 **Today** `zephium_host::contract::Window::connect(&cards::Profile)` returns a link and its `Writer`. The host chooses the initial workspace, restores field drafts, checks reads and edits against the issued frame and follows product changes. A missed revision causes a fresh snapshot. External opens go to Today. At quit the host signals the drivers to pause before final position sampling. Driver checkpoints, `Writer::finish` and profile close share the quit deadline. On interrupted startup the host pauses unfinished agent tasks before issuing a frame. Continue checks both the journal generation and the in-flight action marker.
 
-The six live feeds are immutable latest values.
+The live feeds are immutable latest values.
 
 - `places` holds the sidebar space, spaces, ordered workspace rows, last removal and apps.
 - `canvas` holds the current scope and workspace, shared cards, groups, connections, page addresses and positions, and file sizes. Card locations, workflow boards, pieces and search subjects remain here. A live or restored `SearchView` carries a shared `SearchPlaces`. The view measures text and pictures and passes a `SearchPlan` to `place`. The host keeps the latest plan and shares its `SearchMap` until the measurements change. `CanvasView::kept` joins saved pages and pictures by their parent search and result key, even after navigation. Earlier cards with only a search origin have no recorded key.
 - `pages` maps resident cards in this workspace to shared address, title, loading, history arrows, sound, failure, crash and navigation state. The host sends pictures separately with the stage and navigation that produced them. Only GPUI surfaces and decoded display images live in the shell.
-- `runs` holds shared run rows with state, plan, activity, page readings, requests for permission and the answer with its calculated outputs. The profile keeps live drivers and up to sixteen recent rows. Opening an older answer loads its checkpoint. Workflow playback carries the workspace, step and single-use question id.
+- `runs` holds shared run rows with state, plan, activity, page readings, requests for permission and the answer with its calculated outputs. The profile keeps live drivers and up to sixteen recent rows. Completed checkpoints share a 16 MiB payload budget. The most recently opened document stays visible even if it alone exceeds the budget. Opening an older answer loads its checkpoint. Workflow playback carries the workspace, step and single-use question id.
 - `attention` holds tasks with workspace labels, knowledge in scope and workflows.
+- `settings.value` holds typed preferences and a shared `keymap`. The catalog in `core::preferences` defines each type, default, platform and validation rule. `Ask::Set` goes to one serial profile owner. All windows see the confirmed value or the previous value with an error.
+- `sites.value` holds the saved blocking switch, exceptions and grants. `SiteAsk::List` loads grants and `Revoke` checks the exact row again before changing it. The saved switch can precede native policy installation.
+- `downloads.value.preferences` is read by asking for `Preferences`. Only `ChooseDirectory` may select a folder. `SetAskDestination` changes the per-download question. `extensions.value` carries the installed list and review state.
+- `credentials` reports native capabilities and passkey approval. The foreground link offers saved-password suggestions through `Window::password_suggestions` only in the same native field and document. `updates` reports signed staging for an installed session. `Ask::CheckUpdates` settles when checking starts. Installation requires clean shutdown.
+- `prompts.entries` contains current site questions for this window. `Window::answer` consumes the response directly on the foreground thread. Neither the queue nor a feed holds a password. `Window::credential` also requires this window’s foreground handle.
+- `history`, `bookmarks`, `profiles`, `bringing` (what another browser or 1.0 has) and `memory` (what the field knows of pages) are asked with `Ask::History`, `Bookmarks`, `Profiles`, `Bring` and `Memory`. The door refuses a memory of another scope and profiles that did not come from the import. `Refusal::Said` carries an owner's own words to the window.
 - `pending` holds each outstanding ticket, target and write state, failed words and the save warning. The words themselves stay with the editor and queue.
 
-`Window::changes` wakes the shell. Once per frame `advance` takes the six pointers and the latest product revision. Individual feeds keep the revision at which their content changed. The shell applies the frame before resuming the asking view. `Window::content` reads visible note and picture resources on demand. The shell keeps display helpers and ticketed gestures in `model.rs`.
+`Window::changes` wakes the shell. Once per frame `advance` takes the shared pointers and the latest product revision. Individual feeds keep the revision at which their content changed. The shell applies the frame before resuming the asking view. `Window::content` reads visible note and picture resources on demand. The shell keeps display helpers and ticketed gestures in `model.rs`.
 
 The clock follows scheduled workflows in all spaces. A scheduled run uses the last run’s workspace if it is still active and undated, otherwise Today in that space. The clock reads the local date again on wake. It keeps only one missed occurrence and admits a run only after checking the stored workflow again.
 
@@ -114,16 +120,20 @@ pub struct Feeds {
     pub runs: Feed<RunsView>,        // per run: state, plan, activity, answer document with outputs
     pub searches: Feed<SearchesView>,// per search card: subject and its geometry
     pub attention: Feed<Attention>,  // tasks, what needs you, learned lines, workflows
-    pub downloads: Feed<Downloads>,
+    pub downloads: Feed<State<Downloads>>,
     pub prompts: Feed<Prompts>,
-    pub settings: Feed<Settings>,    // preferences and the resolved keymap
+    pub sites: Feed<State<SiteState>>,
+    pub extensions: Feed<State<Extensions>>,
+    pub credentials: Feed<Credentials>,
+    pub updates: Feed<Status>,
+    pub settings: Feed<State<Settings>>,    // preferences and the resolved keymap
     pub pending: Feed<PendingView>,  // asks not yet settled, and those that failed
 }
 
 pub enum Ask {
     Edit(Intent), Undo,
     Page(CardId, PageAsk), Run(RunAsk), Search(SearchAsk), Workflow(WorkflowAsk), Download(DownloadAsk),
-    Answer(PromptId, Answer), Set(SettingChange), Show(WindowChange),
+    Site(SiteAsk), Extension(ExtensionAsk), CheckUpdates, Set(SettingChange), Show(WindowChange),
 }
 pub struct Asked { pub ticket: Ticket, pub settled: oneshot::Receiver<Outcome> }
 pub enum Outcome { Done(Done), Refused(Refusal), Failed(Error) }
@@ -168,7 +178,7 @@ A card kind: (1) the variant in `core::product::CardKind` and its record in `sto
 - **One redraw per frame per feed**, and none at rest: zero frames and zero processor time when nothing changes, held by `scripts/perf-report.sh` in the gate.
 - **Nothing is made in paint.** The canvas places existing surfaces. Missing ones are requested on the next frame through `Window::visible` and attached with `Window::page`. After drawing, `Window::shown` checks the card, issued address and pending navigation against the resident document before revealing it.
 - **Pages off screen are pictures.** Two live pages on a canvas besides the open one; thirty-two resident per profile; above ten, hidden pages are probed and discarded oldest first, never one that is playing, capturing, holding unsaved input or being used by a run. Memory pressure discards sooner. These are today's numbers; they change only by measurement.
-- **Bounded memory.** Every queue has a length, every cache a byte budget and an owner whose end frees it: 96 MB of decoded pictures per window, pictures decoded off the main thread at no more than 1,600 pixels. No intent carries file bytes: media enters the media store as a stream and is named by digest (**today** `Ask::Media` still takes owned bytes on import. The feeds carry no image buffers).
+- **Bounded memory.** Every queue has a length, every cache a byte budget and an owner whose end frees it: 12 MiB for queued and decoding page snapshots, 64 MiB of decoded card pictures per window, 18 MiB for search previews and 2, 1, 4 and 1 MiB for card, site, tuned and app icons respectively. Page snapshots are reduced to 960 pixels and other pictures to at most 1,600 pixels off the main thread. Workspace previews keep up to five sets of card faces at 2 MiB each. The field caches one scoped generation with at most 4 MiB of input. The resting page index keeps 64 KiB of identities. Page positions allocate working state only while resident. Eviction removes the oldest eligible payload first. These limits exclude live view state, temporary decoder allocations, allocator overhead and native surfaces. No intent carries file bytes: media enters the media store as a stream and is named by digest (**today** `Ask::Media` still takes owned bytes on import. The feeds carry no image buffers).
 - **The window first.** It opens from its stored state at once; the profile connects behind it; no page loads before protection is ready.
 
 ## 7. The path
@@ -189,7 +199,7 @@ Each move lands alone with the application running. Moves on one line of the lis
 | 6d | Downloads | The join in `connect.rs` |
 | 6e (host done) | Search geometry and stored result keys. The map view still needs to pass its measurements and use the keys. | Duplicate host layout. The map integration removes address matching. |
 | 7 (done) | The door: `Caller`, `admit`, control server mounted per profile, writer private to the host | Three separate scope checks |
-| 8 | Shared parts on the contract: settings and keymap from `core::commands`, one prompt queue, the collection view. Then features, one by one, as in section 4 | Both hard-coded key tables, `pull_questions` polling |
+| 8 (settings and site prompts done) | Shared settings, keys and profile services. The collection view and other features follow separately. | Duplicate browser shortcut tables and `pull_questions` polling |
 | 9 | Split the shell by screen and by card kind; the kit leaves its manifest. After the look lane | The `#[path]` includes, 2,000-line files |
 | 10 | Window records, second window, private window, profile switch. After the engine trial in section 8 | The single fixed window |
 | 11 | Delete what 1.0 left, in the order below | See below |
@@ -200,7 +210,7 @@ The old code is available at `before-1.0-removal`. Use that tag when porting a f
 |---|---|
 | 1.0 controller, runtime, catalog, decision layer, connection brokers, composition, IPC and dedicated probe | Removed in move 4. The 1.0 reader still needs session records. `zephium-session-records` holds the shared types and the project reply size contract. The store uses a dependency alias to preserve its reader unchanged. |
 | `import`, `updater`, `voice`, `notes`, `cli` | Kept outside the shell graph until reconnected. `update-transport` remains in use by blocker updates. |
-| Former application | Removed in move 4. History, bookmarks and settings return as host owners over the store port in move 8. |
+| Former application | Removed in move 4. History, bookmarks and settings have host owners over the store port. |
 | Former host adapters | Removed in move 4. `keymap`, `default_browser`, `login_item`, `diagnostics` and `data_export` stay for move 8. |
 | `zephium-agentic` | After 6b: keep the model client, secret recognition and semantic page types (the last move into `engine`); delete controller policies and probes. Removes `engine → agentic` |
 | `zephium-engine` | After the expired engine review is redone, not mixed with it: qualification harnesses and probes move to a crate outside the product; unused Work ports and the `agentic-browser` paths go |

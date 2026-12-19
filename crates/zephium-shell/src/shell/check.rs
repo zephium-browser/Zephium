@@ -4,6 +4,7 @@ use super::*;
 mod a11y;
 mod front;
 mod look;
+mod searches;
 mod work;
 use anyhow::{ensure, Context as _, Result};
 use ask::{Access, Answer, Question};
@@ -806,6 +807,12 @@ pub async fn run<H: Capture>(
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
     check.picture("01-start", None).await?;
+    // Only these searches, read from the service the window is set to.
+    if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
+        check.searches(&asked).await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     // Only the real questions, for work on the agent itself.
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
         && std::env::var_os("ZEPHIUM_CHECK_LIVE_ONLY").is_some()
@@ -814,6 +821,8 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
+    let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
+    ensure!(zephium_page_surface::check_fixture(profile, port));
     // Only the page in front, for work on it.
     if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "front") {
         if check.front().await.is_err() {
@@ -835,8 +844,6 @@ pub async fn run<H: Capture>(
         record("notes interrupted", false);
     }
     check.workspaces(today).await?;
-    let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
-    ensure!(zephium_page_surface::check_fixture(profile, port));
     let search = std::env::var("ZEPHIUM_SEARCH_ORIGIN")?;
     ensure!(
         search == check.url.trim_end_matches('/')

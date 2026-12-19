@@ -40,6 +40,13 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
     let has = |id: &CardId| c.bindings.cards.contains_key(id);
     let active = |id: &WorkspaceId| frame.places.active.iter().any(|w| w.id == *id);
     let in_scope = match ask {
+        Ask::Set(_) | Ask::Site(_) | Ask::Extension(_) | Ask::Download(_) | Ask::CheckUpdates => {
+            true
+        }
+        Ask::History(_) | Ask::Bookmarks(_) | Ask::Bring(_) => true,
+        // Only the import itself hands over profiles.
+        Ask::Profiles(ask) => !matches!(ask, crate::profiles::ProfileAsk::Publish(_)),
+        Ask::Memory(ask) => ask.0 == c.scope,
         Ask::Run(RunAsk::Workflow(crate::cards::schedules::WorkflowAsk::Start(w))) => {
             frame.attention.workflows.get(&w.id) == Some(w.as_ref())
         }

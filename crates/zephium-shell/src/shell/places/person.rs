@@ -2,7 +2,7 @@
 //! browser, a private window, and what is about Zephium itself.
 
 use gpui::Context;
-use zephium_host::contract::BrowserAsk;
+use zephium_host::contract::Ask;
 use zephium_host::profiles::ProfileAsk;
 use zephium_ui::parts::{Menu, MenuItem};
 use zephium_ui::sign::Sign;
@@ -15,7 +15,7 @@ impl Shell {
     /// What comes out of the person's row.
     pub(in crate::shell) fn person_menu(&self, cx: &Context<Self>) -> Menu {
         let state = &self.store.state;
-        let private = self.store.link.browser.private;
+        let private = self.store.link.private;
         let item = |id: &'static str, name: &'static str, sign: Sign, command: &str| {
             let item = MenuItem::new(id, name).sign(sign);
             match self.keys_of(command) {
@@ -87,7 +87,7 @@ impl Shell {
         )
         .on_press(place(Panel::Settings))];
         // Only what can be done about updates is worth a line here.
-        if let (_, Some(action)) = self.update_words(cx) {
+        if let (_, Some(action)) = self.update_words() {
             let name = match action {
                 "Check again" => "Check for updates",
                 "Try again" => "Check for updates again",
@@ -160,7 +160,7 @@ impl Shell {
                 move |this, _, cx| {
                     let name = name.clone();
                     this.browse_then(
-                        BrowserAsk::Profiles(ProfileAsk::Select(id)),
+                        Ask::Profiles(ProfileAsk::Select(id)),
                         move |this, done, cx| match done {
                             Ok(()) => this.say(
                                 Sign::Person,

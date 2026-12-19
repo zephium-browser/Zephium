@@ -369,22 +369,16 @@ impl Subject {
     }
 
     /// Keep a link to the original raster without persisting session pixels.
-    pub fn image_link(&self, search: CardId, id: &str, bounds: Bounds) -> Result<Intent> {
+    pub fn image_link(&self, id: &str) -> Result<Open> {
         let hit = self.find(id).ok_or(Error::Invalid)?;
         let item = &hit.first.item;
         if item.kind != Kind::Image || item.id != id {
             return Err(Error::Invalid);
         }
         let picture = item.picture.as_ref().ok_or(Error::Invalid)?;
-        Ok(Intent::Open {
-            content: Open::Batch(vec![(
-                Open::Page {
-                    url: picture.url.to_string(),
-                    title: item.title.clone(),
-                },
-                Some(bounds),
-            )]),
-            origin: Origin::Search(search),
+        Ok(Open::Page {
+            url: picture.url.to_string(),
+            title: item.title.clone(),
         })
     }
 

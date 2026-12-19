@@ -1,6 +1,6 @@
 //! Pictures and icons, decoded once and kept while their card lives.
 
-use std::collections::{HashMap, VecDeque};
+use indexmap::IndexMap;
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -9,51 +9,72 @@ use image::{Frame, ImageReader, Limits, RgbaImage};
 
 use crate::model::CardId;
 
+/// Retained payload budget. Replacement goes to the back, reads don't change order.
+pub(crate) struct Cache<K, V, const LIMIT: usize> {
+    entries: IndexMap<K, (V, usize)>,
+    bytes: usize,
+}
+impl<K, V, const LIMIT: usize> Default for Cache<K, V, LIMIT> {
+    fn default() -> Self {
+        Self {
+            entries: IndexMap::new(),
+            bytes: 0,
+        }
+    }
+}
+impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
+    pub fn get<Q: std::hash::Hash + indexmap::Equivalent<K> + ?Sized>(&self, id: &Q) -> Option<&V> {
+        self.entries.get(id).map(|v| &v.0)
+    }
+    pub fn remove(&mut self, id: &K) -> Option<V> {
+        let (old, size) = self.entries.shift_remove(id)?;
+        self.bytes -= size;
+        Some(old)
+    }
+    pub fn insert(&mut self, id: K, value: V, bytes: usize, mut release: impl FnMut(V)) {
+        let size = bytes.saturating_add(size_of::<(K, V, usize)>());
+        if let Some(old) = self.remove(&id) {
+            release(old);
+        }
+        if size > LIMIT {
+            release(value);
+            return;
+        }
+        while self.bytes > LIMIT - size {
+            let Some((_, (old, used))) = self.entries.shift_remove_index(0) else {
+                break;
+            };
+            self.bytes -= used;
+            release(old);
+        }
+        self.entries.insert(id, (value, size));
+        self.bytes += size;
+    }
+}
+pub(crate) fn bytes(image: &RenderImage) -> usize {
+    image.as_bytes(0).map_or(0, <[u8]>::len)
+}
 #[derive(Default)]
 pub struct Media {
-    pictures: indexmap::IndexMap<CardId, Arc<RenderImage>>,
-    picture_bytes: usize,
-    icons: HashMap<CardId, Arc<RenderImage>>,
-    /// The last icon seen for each site, so a new page there has one at once.
-    sites: HashMap<String, Arc<RenderImage>>,
-    recent: VecDeque<String>,
+    pictures: Cache<CardId, Arc<RenderImage>, { 64 << 20 }>,
+    icons: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
+    sites: Cache<String, Arc<RenderImage>, { 1 << 20 }>,
 }
-
 impl Media {
     pub fn picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
         self.pictures.get(&id).cloned()
     }
-
     pub fn icon(&self, id: CardId, site: Option<&str>) -> Option<Arc<RenderImage>> {
         self.icons
             .get(&id)
             .or_else(|| site.and_then(|s| self.sites.get(s)))
             .cloned()
     }
-
     pub fn set_picture(&mut self, id: CardId, picture: Arc<RenderImage>, cx: &mut App) {
-        const PICTURE_BYTES: usize = 96 * 1024 * 1024;
-        let size = picture.as_bytes(0).map_or(0, <[u8]>::len);
-        if size > PICTURE_BYTES {
-            return;
-        }
-        self.forget_picture(id, cx);
-        while self.picture_bytes + size > PICTURE_BYTES {
-            let Some((&old, _)) = self.pictures.first() else {
-                break;
-            };
-            self.forget_picture(old, cx);
-        }
-        self.picture_bytes += size;
-        self.pictures.insert(id, picture);
+        let size = bytes(&picture);
+        self.pictures
+            .insert(id, picture, size, |old| cx.drop_image(old, None));
     }
-    fn forget_picture(&mut self, id: CardId, cx: &mut App) {
-        if let Some(old) = self.pictures.shift_remove(&id) {
-            self.picture_bytes -= old.as_bytes(0).map_or(0, <[u8]>::len);
-            cx.drop_image(old, None);
-        }
-    }
-
     pub fn set_icon(
         &mut self,
         id: CardId,
@@ -64,32 +85,22 @@ impl Media {
         if let Some(site) = site {
             self.set_site_icon(site, icon.clone(), cx);
         }
-        if let Some(old) = self.icons.insert(id, icon) {
-            cx.drop_image(old, None);
-        }
+        let size = bytes(&icon);
+        self.icons
+            .insert(id, icon, size, |old| cx.drop_image(old, None));
     }
-
-    /// A site's icon, from any page seen there.
     pub fn site_icon(&self, site: &str) -> Option<Arc<RenderImage>> {
         self.sites.get(site).cloned()
     }
-
     pub fn set_site_icon(&mut self, site: String, icon: Arc<RenderImage>, cx: &mut App) {
-        self.recent.retain(|s| s != &site);
-        self.recent.push_back(site.clone());
-        if let Some(old) = self.sites.insert(site, icon) {
-            cx.drop_image(old, None);
-        }
-        if self.recent.len() > 256
-            && let Some(site) = self.recent.pop_front()
-            && let Some(old) = self.sites.remove(&site)
-        {
-            cx.drop_image(old, None);
-        }
+        let size = bytes(&icon) + site.capacity();
+        self.sites
+            .insert(site, icon, size, |old| cx.drop_image(old, None));
     }
-
     pub fn forget(&mut self, id: CardId, cx: &mut App) {
-        self.forget_picture(id, cx);
+        if let Some(old) = self.pictures.remove(&id) {
+            cx.drop_image(old, None);
+        }
         if let Some(old) = self.icons.remove(&id) {
             cx.drop_image(old, None);
         }
@@ -141,6 +152,7 @@ pub fn site_name(url: &str) -> Option<String> {
 
 /// Decodes a picture, at most `side` pixels on its longer edge.
 pub fn decode(bytes: &[u8], side: u32) -> Option<RenderImage> {
+    let side = side.min(1600);
     if bytes.len() > 48 * 1024 * 1024 {
         return None;
     }
@@ -177,4 +189,29 @@ pub fn aspect(image: &RenderImage) -> f32 {
     } else {
         1.
     }
+}
+
+#[test]
+fn closing_and_reopening_cards_releases_images_and_evicts_oldest_first() {
+    const LIMIT: usize = 64 * 1024;
+    let mut cache = Cache::<CardId, Arc<RenderImage>, LIMIT>::default();
+    let cards: Vec<_> = (0..1000).map(|_| CardId::generate()).collect();
+    let mut peak = 0;
+    for _ in 0..3 {
+        for &id in &cards {
+            let image = Arc::new(render(RgbaImage::new(32, 32)));
+            let size = bytes(&image);
+            cache.insert(id, image, size, drop);
+            assert!(cache.bytes <= LIMIT);
+            peak = peak.max(cache.bytes);
+        }
+        assert!(cache.get(&cards[0]).is_none());
+        let last = Arc::downgrade(cache.get(cards.last().unwrap()).unwrap());
+        for id in &cards {
+            cache.remove(id);
+        }
+        assert!(last.upgrade().is_none());
+        assert_eq!(cache.bytes, 0);
+    }
+    eprintln!("3000 card opens, peak {peak} of {LIMIT} bytes, 0 after close");
 }

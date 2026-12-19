@@ -20,7 +20,7 @@ use super::{card_sign, Pick, Row};
 use crate::model::CardKind;
 use crate::shell::search::Mode;
 use crate::shell::status::RunLine;
-use crate::shell::{side, view, Place, Shell};
+use crate::shell::{view, Place, Shell};
 
 const HINT: &str = "Search, open or ask";
 
@@ -236,7 +236,7 @@ impl Shell {
                 detail: None,
                 aside: false,
                 hint: true,
-                keys: Some(side::keys("L")),
+                keys: Some(self.shortcut("url.focus")),
             };
             return (rest, None);
         }

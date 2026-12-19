@@ -11,7 +11,8 @@ use gpui::{
     Window,
 };
 use gpui_component::input::{Input, InputState};
-use zephium_host::contract::{BrowserAsk, BrowserView};
+use zephium_host::contract::{Ask, Frame, Outcome, Refusal};
+use zephium_host::owner;
 use zephium_host::{bookmarks::BookmarkAsk, history::HistoryAsk, settings::SettingChange};
 use zephium_ui::parts::place::{Compose, Empty};
 use zephium_ui::parts::{Button, ButtonSize, KeyHint, Lead, Notice, Typed as _};
@@ -19,7 +20,7 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::{act, Panel};
-use crate::model::{Ask, Intent, Open, Origin};
+use crate::model::{Intent, Open, Origin};
 use crate::shell::Shell;
 
 /// Long enough to read and to reach.
@@ -37,7 +38,7 @@ struct Said {
 
 #[derive(Default)]
 pub(in crate::shell) struct Everyday {
-    pub view: Option<BrowserView>,
+    pub view: Option<std::sync::Arc<Frame>>,
     /// What the open list was last asked for.
     pub(super) asked: Option<String>,
     /// The next part of a long list is on its way.
@@ -69,17 +70,27 @@ pub(super) struct ListPlace {
     pub none: Option<Empty>,
 }
 
+/// What became of something asked, in the words of who was asked.
+fn told(outcome: Option<Outcome>) -> Result<(), &'static str> {
+    match outcome {
+        Some(Outcome::Done(_)) => Ok(()),
+        Some(Outcome::Refused(Refusal::Said(words))) => Err(words),
+        Some(Outcome::Refused(Refusal::Busy)) => Err(owner::BUSY),
+        Some(Outcome::Refused(_)) => Err(owner::STALE),
+        Some(Outcome::Failed(_)) | None => Err("Zephium is closing. Nothing was changed."),
+    }
+}
+
 impl Shell {
     /// Takes the owners' news at a frame boundary.
     pub(in crate::shell) fn browser_changed(
         &mut self,
+        view: &std::sync::Arc<Frame>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = self.store.link.browser.view();
         let old = self.everyday.view.replace(view.clone());
-        let same =
-            |f: fn(&BrowserView) -> *const ()| old.as_ref().is_some_and(|o| f(o) == f(&view));
+        let same = |f: fn(&Frame) -> *const ()| old.as_ref().is_some_and(|o| f(o) == f(view));
         if !same(|v| std::sync::Arc::as_ptr(&v.settings).cast()) {
             self.settings_changed(cx);
             cx.notify();
@@ -91,8 +102,10 @@ impl Shell {
         if !same(|v| std::sync::Arc::as_ptr(&v.bookmarks).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.profiles).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.bringing).cast())
-            || !same(|v| std::sync::Arc::as_ptr(&v.site).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.sites).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.extensions).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.downloads).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.updates).cast())
         {
             cx.notify();
         }
@@ -105,7 +118,7 @@ impl Shell {
     }
 
     /// Asks an owner. What it refuses is said in its own words.
-    pub(in crate::shell) fn browse(&mut self, ask: BrowserAsk, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn browse(&mut self, ask: Ask, cx: &mut Context<Self>) {
         self.browse_then(
             ask,
             |this, done, cx| {
@@ -119,28 +132,22 @@ impl Shell {
 
     pub(in crate::shell) fn browse_then(
         &mut self,
-        ask: BrowserAsk,
+        ask: Ask,
         then: impl FnOnce(&mut Self, Result<(), &'static str>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        match self.store.link.browser.ask(ask) {
-            Ok(receipt) => cx
-                .spawn(async move |this, cx| {
-                    let done = match receipt.await {
-                        Ok(done) => done.map(drop),
-                        Err(_) => Err("Zephium is closing. Nothing was changed."),
-                    };
-                    let _ = this.update(cx, |this, cx| {
-                        // Its news may be a frame away; what is said next
-                        // should know it.
-                        this.everyday.view = Some(this.store.link.browser.view());
-                        then(this, done, cx);
-                        cx.notify();
-                    });
-                })
-                .detach(),
-            Err(words) => then(self, Err(words), cx),
-        }
+        let asked = self.store.link.ask(ask);
+        cx.spawn(async move |this, cx| {
+            let done = told(asked.settled.await.ok());
+            let _ = this.update(cx, |this, cx| {
+                // Its news may be a frame away; what is said next should
+                // know it.
+                this.everyday.view = Some(this.store.link.latest());
+                then(this, done, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Says what was done, with a way back while there is one.
@@ -186,10 +193,10 @@ impl Shell {
             self.read_settings(cx);
         }
         if panel == Some(Panel::Bookmarks) {
-            self.browse(BrowserAsk::Bookmarks(BookmarkAsk::Discover), cx);
+            self.browse(Ask::Bookmarks(BookmarkAsk::Discover), cx);
         } else if panel != Some(Panel::History) && self.holds_history() {
             // The visits read so far need not stay in memory.
-            self.browse(BrowserAsk::History(HistoryAsk::Close), cx);
+            self.browse(Ask::History(HistoryAsk::Close), cx);
         }
     }
 
@@ -534,7 +541,7 @@ impl Shell {
         to: zephium_core::preferences::PreferenceValue,
         cx: &mut Context<Self>,
     ) {
-        self.browse(BrowserAsk::Settings(SettingChange::Set(what, to)), cx);
+        self.browse(Ask::Set(SettingChange::Set(what, to)), cx);
     }
 }
 

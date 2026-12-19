@@ -1,5 +1,5 @@
 use crate::door::Product;
-use crate::owner::{Feed, Line, Owner, Receipt, Result, State};
+use crate::owner::{Feed, Line, Owner, Receipt, Result};
 use std::sync::{
     atomic::{AtomicI64, Ordering},
     Arc,
@@ -25,6 +25,7 @@ pub struct HistoryPage {
     pub imported: Option<u32>,
     pub loaded: bool,
 }
+#[derive(Clone)]
 pub enum HistoryAsk {
     Search(String),
     /// The next visits after those read so far.
@@ -60,14 +61,8 @@ pub(crate) enum Work {
     Title(Visit, String),
 }
 pub struct History(Owner<Work, HistoryPage>);
-pub(crate) struct HistoryLine(Line<Work, HistoryPage>);
+pub(crate) struct HistoryLine(Line<Work>);
 impl HistoryLine {
-    pub fn feed(&self) -> Feed<HistoryPage> {
-        self.0.feed()
-    }
-    pub fn latest(&self) -> Arc<State<HistoryPage>> {
-        self.0.latest()
-    }
     pub fn ask(&self, ask: HistoryAsk) -> Result<Receipt> {
         self.0.ask(Work::Ask(ask))
     }
@@ -326,7 +321,7 @@ mod tests {
             .await
             .unwrap();
         let history = profile.history.clone();
-        let store = profile.store();
+        let store = profile.fixture_store();
         let id = profile.id();
         let visit = |url: &str, visited_at| ImportedVisit {
             url: url.into(),

@@ -512,10 +512,10 @@ impl Shell {
     /// Reads again what the field knows of the person's pages. What it knew
     /// serves until then.
     pub(super) fn recall(&mut self) {
-        use zephium_host::{contract::BrowserAsk, memory::MemoryAsk};
-        let ask = BrowserAsk::Memory(MemoryAsk(self.store.scope().0));
+        use zephium_host::{contract::Ask, memory::MemoryAsk};
+        let ask = Ask::Memory(MemoryAsk(self.store.scope().0));
         // A busy owner is already reading; the next opening asks again.
-        let _ = self.store.link.browser.ask(ask);
+        let _ = self.store.link.ask(ask);
     }
 
     /// The memory has news: the rows follow, and the chosen one stays chosen.
@@ -601,7 +601,6 @@ impl Shell {
                 super::search::Search {
                     query: query.clone().into(),
                     mode,
-                    about: None,
                 },
                 cx,
             );

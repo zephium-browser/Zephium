@@ -2,12 +2,16 @@
 pub mod outside;
 mod pages;
 mod pressure;
+mod protection;
 pub mod runs;
 pub mod schedules;
 mod search;
+mod seed;
 pub mod workflows;
 pub use pages::*;
 pub use search::*;
+use seed::compile_elsewhere;
+pub use seed::{compile_blocker_catalog, prepare_blocker_cache, COMPILE_BLOCKER, PREPARE_BLOCKER};
 
 use crate::door::Product;
 use crate::{blocker_service, profile, webext, ProfileDirectory, ShutdownOutcome};
@@ -45,9 +49,11 @@ impl SessionMarker {
 }
 
 pub struct Profile {
+    pub downloads: Arc<crate::downloads::Library>,
+    pub(crate) updates: crate::updates::Control,
     pub migration: crate::migration::MigrationOwner,
     pub extensions: crate::extensions::ExtensionOwner,
-    pub credentials: crate::credentials::CredentialOwner,
+    pub credentials: Arc<crate::credentials::CredentialOwner>,
     pub profiles: crate::profiles::ProfileOwner,
     retirement: crate::profiles::Native,
     pub bookmarks: crate::bookmarks::Bookmarks,
@@ -65,10 +71,9 @@ pub struct Profile {
     seed: Option<tokio::process::Child>,
     /// The binary dispatches the blocker helpers, see [`Profile::prepare_for_shell`].
     helper: bool,
+    policy: tokio::sync::watch::Receiver<zephium_core::blocker::ProfileBlockerConfig>,
     sites: Arc<BlockerSitePreferences>,
     pub controls: crate::sites::Sites,
-    /// Whether ads and trackers are blocked.
-    blocks: tokio::sync::watch::Receiver<bool>,
     permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
     product: Product,
     jobs: Arc<workflows::Jobs>,
@@ -190,108 +195,6 @@ fn registry(store: &SqliteStore) -> Result<PersistedProfile> {
     crate::profiles::selected(store, &state).context("profile unavailable")
 }
 
-pub const PREPARE_BLOCKER: &str = "--prepare-blocker-cache";
-
-/// Early entry point, before platform initialization or opening any database.
-pub fn prepare_blocker_cache() -> Result<()> {
-    let path = std::env::var_os("ZEPHIUM_SEED_ROOT").context("missing blocker destination")?;
-    let dir = ProfileDirectory::open(path.into())?;
-    let worker = blocker_service::start_seed_only(&dir.path)?;
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    let scheduled = worker.compile(
-        ProfileId::generate(),
-        ContentPolicyGeneration::new(1).context("generation")?,
-        zephium_core::blocker::BlockerConfig { enabled: true },
-        Box::new(move |v| {
-            let _ = send.send(v);
-        }),
-    );
-    let ready = scheduled == BlockerDispatch::Scheduled
-        && receive
-            .recv_timeout(Duration::from_secs(60))
-            .is_ok_and(|outcome| {
-                let BlockerCompileOutcome::Compiled(rules) = outcome else {
-                    return false;
-                };
-                let ready = rules.enabled() && rules.coverage().has_blocking_entries();
-                #[cfg(all(target_os = "macos", not(test)))]
-                let ready = ready
-                    && zephium_engine::prepare_rule_list(&dir.path.join("web-content"), &rules);
-                ready
-            });
-    ensure!(
-        worker.shutdown_until(Instant::now() + Duration::from_secs(8))
-            == BlockerShutdownOutcome::Clean
-            && ready,
-        "blocker preparation failed"
-    );
-    Ok(())
-}
-
-pub const COMPILE_BLOCKER: &str = "--compile-blocker-catalog";
-
-/// Early entry point: compiles a list update read from standard input into the
-/// profile's blocker cache, so the browser never holds the compiler's memory.
-pub fn compile_blocker_catalog() -> Result<()> {
-    use std::io::Read;
-    let path = std::env::var_os("ZEPHIUM_SEED_ROOT").context("missing blocker destination")?;
-    let dir = ProfileDirectory::open(path.into())?;
-    let mut input = Vec::new();
-    std::io::stdin().take(64 << 20).read_to_end(&mut input)?;
-    let cache = zephium_blocker::CompiledArtifactCacheConfig::new(
-        dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY),
-    )?;
-    let rules = zephium_blocker::compile_into_cache(&input, cache).context("blocker compile")?;
-    drop(input);
-    ensure!(rules.enabled() && rules.coverage().has_blocking_entries());
-    #[cfg(target_os = "macos")]
-    ensure!(zephium_engine::prepare_rule_list(
-        &dir.path.join("web-content"),
-        &rules
-    ));
-    Ok(())
-}
-
-/// Runs [`compile_blocker_catalog`] in a child process of this binary.
-fn compile_elsewhere(root: PathBuf) -> zephium_blocker::CompileElsewhere {
-    Arc::new(move |input: &[u8]| {
-        use std::io::Write;
-        let Ok(exe) = std::env::current_exe() else {
-            return false;
-        };
-        let mut cmd = std::process::Command::new(exe);
-        cmd.arg(COMPILE_BLOCKER)
-            .env("ZEPHIUM_SEED_ROOT", &root)
-            .stdin(std::process::Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
-        let Ok(mut child) = cmd.spawn() else {
-            return false;
-        };
-        let written = child
-            .stdin
-            .take()
-            .is_some_and(|mut stdin| stdin.write_all(input).is_ok());
-        let deadline = Instant::now() + Duration::from_secs(120);
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return written && status.success(),
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(50))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return false;
-                }
-            }
-        }
-    })
-}
-
 #[cfg(test)]
 #[test]
 #[ignore = "entry point for the windowless cold-start measurement"]
@@ -376,7 +279,7 @@ impl Profile {
     }
 
     pub async fn prepare(dir: ProfileDirectory) -> Result<Self> {
-        let (store, profile, permissions, sites, blocks) = tokio::task::spawn_blocking({
+        let (store, profile, permissions, sites, config) = tokio::task::spawn_blocking({
             let root = dir.path.clone();
             move || -> Result<_> {
                 // Each store reconciles its own media tree against its own records.
@@ -396,19 +299,9 @@ impl Profile {
                 else {
                     anyhow::bail!("blocker sites")
                 };
-                let (send, recv) = std::sync::mpsc::channel();
-                ensure!(store.load_profile_blocker_config(
-                    profile.id,
-                    Box::new(move |v| {
-                        let _ = send.send(v);
-                    })
-                ));
-                // Anything but a clear answer keeps blocking on.
-                let blocks = !matches!(
-                    recv.recv_timeout(Duration::from_secs(8))?,
-                    BlockerConfigLoadOutcome::Loaded(now) if !now.config.enabled
-                );
-                Ok((store, profile, Arc::new(permissions), sites, blocks))
+                let config =
+                    crate::sites::config(&store, profile.id).map_err(anyhow::Error::msg)?;
+                Ok((store, profile, Arc::new(permissions), sites, config))
             }
         })
         .await??;
@@ -442,10 +335,15 @@ impl Profile {
         .await?
         .map_err(anyhow::Error::msg)?;
         let blocker = Arc::new(OnceLock::new());
+        let (policy_tx, policy) = tokio::sync::watch::channel(config);
         let (grant, permissions) = tokio::sync::watch::channel(Some(permissions));
-        let (block, blocks) = tokio::sync::watch::channel(blocks);
         Ok(Self {
             migration: crate::migration::installed(&dir, store.clone(), &profiles, &settings),
+            downloads: Arc::new(crate::downloads::Library::new(
+                retirement.clone(),
+                partition,
+            )),
+            updates: Default::default(),
             retirement,
             extensions: crate::extensions::new(
                 &dir.path,
@@ -453,15 +351,16 @@ impl Profile {
                 validator.clone(),
                 dir.temporary,
             ),
+            policy,
             controls: crate::sites::new(
+                policy_tx,
+                &sites,
                 store.clone(),
                 partition,
                 grant,
                 blocker.clone(),
                 validator.clone(),
-                block,
             ),
-            blocks,
             bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
             memory: crate::memory::new(store.clone(), product.clone()),
             jobs: Arc::new(workflows::Jobs::new(settings.feed())),
@@ -469,7 +368,7 @@ impl Profile {
             keys,
             zoom: zoom.clone(),
             profiles,
-            credentials: crate::credentials::CredentialOwner::new(),
+            credentials: Arc::new(crate::credentials::CredentialOwner::new()),
             history: Arc::new(crate::history::History::new(
                 store.clone(),
                 partition,
@@ -518,10 +417,10 @@ impl Profile {
     }
 
     pub async fn close(self) -> bool {
-        self.close_until(Instant::now() + Duration::from_secs(8))
+        self.close_until(Instant::now() + Duration::from_secs(8), None)
             .await
     }
-    async fn close_until(self, deadline: Instant) -> bool {
+    async fn close_until(self, deadline: Instant, engine: Option<Arc<WebviewEngine>>) -> bool {
         let migration = tokio::time::timeout_at(deadline.into(), self.migration.drain())
             .await
             .unwrap_or(false);
@@ -533,7 +432,14 @@ impl Profile {
             false
         };
         let drained = tokio::time::timeout_at(deadline.into(), async {
-            let (a, b, c, d, e) = tokio::join!(
+            let (a, b, c, d, e, f) = tokio::join!(
+                async {
+                    if let Some(d) = Arc::into_inner(self.downloads) {
+                        d.drain().await
+                    } else {
+                        false
+                    }
+                },
                 self.bookmarks.drain(),
                 self.settings.drain(),
                 self.controls.drain(),
@@ -545,11 +451,25 @@ impl Profile {
             } else {
                 false
             };
-            a && b && c && d && e && z
+            a && b && c && d && e && f && z
         })
         .await
         .unwrap_or(false)
             && drained;
+        // Native settings and the download picker need the engine until their
+        // final receipts settle. Its callbacks still need the store on shutdown.
+        let engine_stopped = if let Some(engine) = engine {
+            let (send, recv) = oneshot::channel();
+            engine.shutdown(Box::new(move |ok| {
+                let _ = send.send(ok);
+            }));
+            matches!(
+                tokio::time::timeout_at(deadline.into(), recv).await,
+                Ok(Ok(true))
+            )
+        } else {
+            true
+        };
         let product = self.product.close().await.is_ok();
         let stopped = tokio::task::spawn_blocking(move || {
             let blocker = self
@@ -563,14 +483,10 @@ impl Profile {
         })
         .await
         .unwrap_or(false);
-        migration && drained && product && stopped
+        migration && drained && engine_stopped && product && stopped
     }
     #[cfg(test)]
     pub(crate) fn fixture_store(&self) -> Arc<SqliteStore> {
-        self.store.clone()
-    }
-    #[cfg(test)]
-    pub(crate) fn store(&self) -> Arc<SqliteStore> {
         self.store.clone()
     }
     /// It is thrown away with its window.
@@ -669,18 +585,13 @@ impl CardHost {
             .set((Arc::downgrade(&engine), tx.clone()))
             .is_ok());
         let weak = Arc::downgrade(&engine);
-        profile.keys.attach_engine(Box::new(move |mut keys| {
-            keys.retain(|key| crate::keymap::IN_USE.contains(&key.id.as_str()));
+        profile.keys.attach_engine(Box::new(move |keys| {
             if let Some(engine) = weak.upgrade() {
                 engine.set_shortcuts(keys)
             }
         }));
         let id = profile.id();
-        let downloads = Arc::new(crate::downloads::Library::new(
-            Arc::downgrade(&engine),
-            profile.partition,
-            tx.clone(),
-        ));
+        let downloads = profile.downloads.clone();
         let library = Arc::downgrade(&downloads);
         ensure!(
             engine.initialize_downloads(profile.store.clone(), move |p| {
@@ -743,16 +654,18 @@ impl CardHost {
             let store = profile.store.clone();
             let dir = profile.dir.path.clone();
             let engine = engine.clone();
-            let blocker = (profile.seed.take(), profile.blocker_start());
-            let blocks = profile.blocks.clone();
+            let blocker = (
+                profile.seed.take(),
+                profile.blocker_start(),
+                profile.policy.clone(),
+            );
             async move {
-                if protect(
+                if protection::protect(
                     [id, public.profile()],
                     store,
                     dir,
                     engine,
                     blocker,
-                    blocks,
                     shutdown,
                 )
                 .await
@@ -799,143 +712,17 @@ impl CardHost {
             Some(owner) => owner.join().await,
             None => true,
         };
-        let downloads = if let Some(downloads) = Arc::into_inner(self.downloads) {
-            tokio::time::timeout_at(deadline.into(), downloads.drain())
-                .await
-                .unwrap_or(false)
-        } else {
-            false
-        };
+        drop(self.downloads);
         self.engine.set_page_reader(None);
         let started = self.startup.await.is_ok();
 
-        let (send, recv) = oneshot::channel();
-        self.engine.shutdown(Box::new(move |ok| {
-            let _ = send.send(ok);
-        }));
-        let engine = matches!(
-            tokio::time::timeout_at(deadline.into(), recv).await,
-            Ok(Ok(true))
-        );
-        let stopped = self.profile.close_until(deadline).await;
-        if jobs && outside && started && engine && stopped && downloads {
+        let stopped = self.profile.close_until(deadline, Some(self.engine)).await;
+        if jobs && outside && started && stopped {
             ShutdownOutcome::Clean
         } else {
             ShutdownOutcome::Unclean
         }
     }
-}
-
-async fn protect(
-    profiles: [ProfileId; 2],
-    store: Arc<SqliteStore>,
-    dir: PathBuf,
-    engine: Arc<WebviewEngine>,
-    (seed, start): (
-        Option<tokio::process::Child>,
-        impl FnOnce() -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)> + Send + 'static,
-    ),
-    mut blocks: tokio::sync::watch::Receiver<bool>,
-    mut shutdown: oneshot::Receiver<()>,
-) -> Result<()> {
-    let id = profiles[0];
-    tokio::task::spawn_blocking({
-        let engine = engine.clone();
-        let dir = dir.clone();
-        move || {
-            engine.set_popup_sites(id, store.popup_sites(id).unwrap_or_default());
-            engine.set_download_sites(id, store.download_sites(id).unwrap_or_default());
-            webext::WebExtensions::new(&dir).restore_cards(id, &engine);
-        }
-    })
-    .await?;
-    // A quit while the helper still compiles drops it, which ends it.
-    tokio::select! {
-        _ = &mut shutdown => return Ok(()),
-        _ = Profile::seeded(seed) => {}
-    }
-    let (blocker, sites) = tokio::task::spawn_blocking({
-        let engine = engine.clone();
-        move || {
-            engine.retain_content_rule_cache_digests(blocker_service::cached_webkit_digests(&dir));
-            start()
-        }
-    })
-    .await??;
-    let (send, recv) = oneshot::channel();
-    engine.set_blocker_site_preferences(
-        id,
-        sites,
-        BlockerSiteCompletion::new(move |ok| {
-            let _ = send.send(ok);
-        }),
-    );
-    ensure!(tokio::time::timeout(Duration::from_secs(8), recv).await??);
-    let mut revision = 0;
-    let mut installed = None;
-    let mut on = *blocks.borrow_and_update();
-    let mut turned = false;
-    loop {
-        let catalog = blocker.maintain();
-        ensure!(
-            !on || !catalog.enabled_policy_terminal,
-            "policy unavailable"
-        );
-        if revision == 0
-            || std::mem::take(&mut turned)
-            || installed != catalog.installed_manifest_sha256
-        {
-            revision += 1;
-            let generation = ContentPolicyGeneration::new(revision).context("generation")?;
-            tokio::select! {
-                _ = &mut shutdown => return Ok(()),
-                result = compile(profiles, generation, on, &engine, &blocker) => result?,
-            }
-            installed = catalog.installed_manifest_sha256;
-        }
-        tokio::select! {
-            _ = &mut shutdown => return Ok(()),
-            Ok(()) = blocks.changed() => {
-                on = *blocks.borrow_and_update();
-                turned = true;
-            }
-            _ = tokio::time::sleep(Duration::from_secs(10)) => {}
-        }
-    }
-}
-
-async fn compile(
-    profiles: [ProfileId; 2],
-    generation: ContentPolicyGeneration,
-    on: bool,
-    engine: &WebviewEngine,
-    blocker: &ManagedBlocker,
-) -> Result<()> {
-    let (send, recv) = oneshot::channel();
-    ensure!(
-        blocker.compile(
-            profiles[0],
-            generation,
-            zephium_core::blocker::BlockerConfig { enabled: on },
-            Box::new(move |v| {
-                let _ = send.send(v);
-            })
-        ) == BlockerDispatch::Scheduled
-    );
-    let BlockerCompileOutcome::Compiled(rules) =
-        tokio::time::timeout(Duration::from_secs(60), recv).await??
-    else {
-        anyhow::bail!("policy failed")
-    };
-    // Off is a policy of its own, so pages never wait for rules.
-    ensure!(rules.enabled() == on && (!on || rules.coverage().has_blocking_entries()));
-    for id in profiles {
-        ensure!(
-            engine.install_content_rules(id, generation, rules.clone())
-                == NativeDispatch::Scheduled
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -141,7 +141,7 @@ impl Keymap {
         let map_page = !pane && self.map_page_shown.load(Ordering::Acquire);
         self.resolved()
             .iter()
-            .filter(|command| command.group != Group::Global)
+            .filter(|command| IN_USE.contains(&commands::runs_as(command.id)))
             .filter(|command| {
                 command.group != Group::Work
                     || if MAP_PAGE_KEYS.contains(&command.id) {
@@ -295,6 +295,9 @@ impl Keymap {
         let mut overrides = write(&self.overrides);
         let mut next = overrides.clone();
         change(&mut next);
+        if next.len() > commands::MAX_OVERRIDES {
+            return false;
+        }
         let snapshot: BTreeMap<_, _> = next.iter().collect();
         if !serde_json::to_string(&snapshot).is_ok_and(enqueue) {
             return false;
