@@ -34,7 +34,7 @@ macro_rules! signs {
         }
         fn drawing(name: &str) -> Option<&'static str> {
             match name {
-                $($file => Some(include_str!(concat!("../../assets/icons/", $file, ".svg"))),)*
+                $($file => Some(include_str!(concat!("../../assets/solar/", $file, ".svg"))),)*
                 _ => None,
             }
         }
@@ -42,41 +42,53 @@ macro_rules! signs {
 }
 
 signs! {
-    Add => "plus-sign",
-    Agent => "cards-01",
-    Answer => "task-done-01",
-    Canvas => "dashboard-square-01",
-    Close => "cancel-01",
-    Comment => "comment-01",
-    Delete => "delete-02",
-    Down => "arrow-down-01",
-    Film => "film-01",
-    Folder => "folder-01",
-    Headphones => "headphones",
-    Minus => "minus-sign",
-    More => "more-horizontal",
-    NeedsYou => "notification-01",
-    Next => "arrow-right-01",
-    Note => "note-01",
-    Open => "maximize-01",
-    Pdf => "pdf-01",
-    Search => "search-01",
-    Send => "arrow-up-02",
-    Settings => "settings-01",
-    Share => "share-08",
-    Shopping => "shopping-bag-01",
-    Sidebar => "sidebar-left",
-    Speak => "mic-01",
-    Split => "split",
-    Task => "task-01",
-    Tick => "tick-02",
-    Today => "sun-03",
-    Trip => "airplane-01",
-    Unfold => "unfold-more",
-    Wrong => "alert-circle",
+    Add => "add",
+    Agent => "cursor",
+    Answer => "document-text",
+    Backspace => "backspace",
+    Canvas => "widget-5",
+    Close => "close",
+    Comment => "chat-round-line",
+    Delete => "trash-bin-minimalistic-2",
+    Down => "alt-arrow-down",
+    Film => "clapperboard-play",
+    Folder => "folder-2",
+    Headphones => "headphones-round",
+    Minus => "minus",
+    More => "more",
+    NeedsYou => "bell",
+    Next => "alt-arrow-right",
+    Note => "sticker-square",
+    Open => "maximize",
+    Pdf => "file-text",
+    Return => "return",
+    Search => "search",
+    Send => "arrow-up",
+    Settings => "settings",
+    Share => "share",
+    Shopping => "bag-4",
+    Sidebar => "panel-left",
+    Speak => "speak",
+    Split => "columns-2",
+    Task => "checklist-minimalistic",
+    Tick => "check",
+    Today => "sun-2",
+    Trip => "airplane",
+    Unfold => "chevrons-up-down",
+    Wrong => "danger-circle",
 }
 
 impl Sign {
+    /// The drawing of a key whose own letter is too small or missing in most
+    /// typefaces.
+    pub fn of_key(key: &str) -> Option<Self> {
+        match key {
+            "↩" => Some(Self::Return),
+            "⌫" => Some(Self::Backspace),
+            _ => None,
+        }
+    }
+
     /// Signs that leave most of their square empty are drawn larger, so they
     /// stand as tall as their neighbours.
     fn optical(self) -> f32 {

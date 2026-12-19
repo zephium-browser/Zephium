@@ -215,20 +215,19 @@ overlay = [{ y = 2, blur = 6, spread = 0, dark = 0.05 }, { y = 20, blur = 44, sp
 # Counts, times, key hints.
 caption = { size = 11, line = 14, weight = 500 }
 # Supporting lines and small controls.
-small = { size = 12, line = 16, weight = 450 }
+small = { size = 12, line = 16, weight = 400 }
 # All interface text.
-body = { size = 13, line = 18, weight = 450 }
+body = { size = 13, line = 18, weight = 400 }
 # Names of things: buttons, rows that are chosen, table heads.
-label = { size = 13, line = 18, weight = 530 }
+label = { size = 13, line = 18, weight = 500 }
 # What you type in the field, and prose in an answer.
-reading = { size = 15, line = 22, weight = 430 }
+reading = { size = 15, line = 22, weight = 400 }
 # Card titles.
 title = { size = 15, line = 20, weight = 600 }
 # The heading of an answer or a workspace.
-heading = { size = 22, line = 28, weight = 620 }
-# The one name of the typeface. The system's face stands in here until
-# the bundled one is chosen, so the look is the same on every platform.
-family = ".SystemUIFont"
+heading = { size = 22, line = 28, weight = 600 }
+# The typeface, which comes with the app. It has the weights 400, 500 and 600.
+family = "Geist"
 
 # Distances. 2 and 6 live inside controls; 24 and 32 between regions.
 [space]
@@ -290,6 +289,8 @@ gap_s = 5
 badge = 20
 badge_pad = 7
 key = 18
+# A key that is drawn.
+key_sign = 12
 switch_w = 40
 switch_slab = 22
 switch_h = 22

@@ -496,6 +496,7 @@ numbers! {
         badge: Pixels,
         badge_pad: Pixels,
         key: Pixels,
+        key_sign: Pixels,
         switch_w: Pixels,
         switch_slab: Pixels,
         switch_h: Pixels,

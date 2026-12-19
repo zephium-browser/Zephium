@@ -41,6 +41,7 @@ impl Studio {
             gpui_platform::current_headless_renderer,
         );
         cx.update(gpui_component::init);
+        cx.update(|cx| crate::typeface::load(cx))?;
         let apps = kept_sites()?;
         Ok(Self { cx, dir, apps })
     }

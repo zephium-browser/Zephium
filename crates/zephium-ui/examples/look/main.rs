@@ -18,6 +18,7 @@ mod sheet;
 mod strips;
 mod studio;
 mod tokens;
+mod typeface;
 mod walk;
 mod window;
 
@@ -58,7 +59,7 @@ fn main() -> anyhow::Result<()> {
             let apps = studio.apps();
             studio.picture(
                 &format!("controls-{name}"),
-                size(px(1440.), px(1596.)),
+                size(px(1440.), px(1540.)),
                 move |window, cx| cx.new(|cx| sheet::Sheet::new(apps, window, cx)),
             )?;
         }

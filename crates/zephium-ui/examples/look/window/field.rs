@@ -283,6 +283,7 @@ impl Field {
                 Some(end) => row.end(
                     div()
                         .step(text::body())
+                        .figures()
                         .text_color(look.ink.secondary)
                         .child(end),
                 ),

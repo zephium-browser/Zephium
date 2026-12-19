@@ -360,7 +360,14 @@ impl RenderOnce for Button {
                         .ml(space::s2())
                         .step(text::caption())
                         .text_color(paint.words.opacity(0.6))
-                        .child(keys),
+                        .map(|el| match Sign::of_key(&keys) {
+                            Some(sign) => el.child(
+                                Glyph::new(sign)
+                                    .size(size::key_sign())
+                                    .color(paint.words.opacity(0.6)),
+                            ),
+                            None => el.child(keys),
+                        }),
                 )
             })
             .when(touch.shows_focus(window), |el| {

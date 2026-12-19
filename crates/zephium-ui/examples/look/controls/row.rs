@@ -216,6 +216,7 @@ impl RenderOnce for TabRow {
                     div()
                         .flex_none()
                         .step(text::caption())
+                        .figures()
                         .text_color(look.ink.tertiary)
                         .child(end),
                 )

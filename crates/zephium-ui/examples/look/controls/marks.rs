@@ -130,7 +130,10 @@ impl RenderOnce for KeyHint {
                     .bg(look.fill.quiet)
                     .step(text::caption())
                     .text_color(look.ink.secondary)
-                    .child(cap)
+                    .map(|el| match Sign::of_key(&cap) {
+                        Some(sign) => el.child(Glyph::new(sign).size(size::key_sign())),
+                        None => el.child(cap),
+                    })
             }))
     }
 }

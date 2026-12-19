@@ -24,10 +24,11 @@ pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
 
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use gpui::{
-    App, ElementId, Entity, FocusHandle, Font, FontWeight, Hsla, InteractiveElement, KeyDownEvent,
-    MouseButton, StatefulInteractiveElement, Styled, Window,
+    App, ElementId, Entity, FocusHandle, Font, FontFeatureTag, FontFeatures, FontWeight, Hsla,
+    InteractiveElement, KeyDownEvent, MouseButton, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::material::{mix, Edge};
@@ -269,6 +270,14 @@ pub trait Typed: Styled + Sized {
             .text_size(step.size)
             .line_height(step.line)
             .font_weight(FontWeight(step.weight))
+    }
+
+    /// Figures that are all equally wide, so they stand under each other and
+    /// a clock does not wobble.
+    fn figures(self) -> Self {
+        static TABULAR: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures::new(FontFeatureTag::new(*b"tnum").map(|tag| (tag, 1))));
+        self.font_features(TABULAR.clone())
     }
 
     /// One line that ends in an ellipsis.

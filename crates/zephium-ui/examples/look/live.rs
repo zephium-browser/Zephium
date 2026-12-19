@@ -45,6 +45,7 @@ fn open(
     cx: &mut App,
 ) -> anyhow::Result<()> {
     gpui_component::init(cx);
+    crate::typeface::load(cx)?;
     let reduce_motion = cx.reduce_motion();
     studio::wear(
         Look {

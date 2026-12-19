@@ -481,7 +481,8 @@ impl RenderOnce for AnswerCard {
         let look = cx.look();
         let pad = space::s24();
         let cell = |words: &'static str, width: Pixels, ink| {
-            div().flex_none().w(width).text_color(ink).child(words)
+            let cell = div().flex_none().w(width).figures();
+            cell.text_color(ink).child(words)
         };
         let head = div()
             .flex()
