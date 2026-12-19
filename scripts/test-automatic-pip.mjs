@@ -158,6 +158,73 @@ test('the first report skips listeners and a follow-up reuses the same roots', a
   assert.equal(listening.size, 0);
 });
 
+function trackListeners(target) {
+  const listeners = new Map();
+  target.addEventListener = (name, fn) => listeners.set(name, fn);
+  target.removeEventListener = name => listeners.delete(name);
+  return listeners;
+}
+
+for (const kind of ['shadow', 'frame']) {
+  test(`an unchanged report follows a replacement ${kind} player and releases the old one`, async () => {
+    const { doc, root } = insideShadow();
+    const { doc: frame, video: player } = fixture();
+    const next = kind === 'shadow' ? shadow(doc, [player]) : frame;
+    player.ownerDocument = next.ownerDocument || next;
+    player.root = next;
+    const original = trackListeners(root), replacement = trackListeners(next);
+    let subscriptions = 0, flush;
+    doc.addEventListener = () => subscriptions++;
+    const context = mediaContext(doc);
+    context.window.setTimeout = fn => { flush = fn; return 1; };
+    const initial = JSON.parse(await runInNewContext(watch, context));
+    const waiting = runInNewContext(watchFrom(initial.k), context);
+    const count = subscriptions;
+    assert.ok(original.has('pause'));
+    original.get('pause')({ type: 'pause' });
+    doc.nodes = [kind === 'shadow'
+      ? { localName: 'div', shadowRoot: next }
+      : { localName: 'iframe', contentDocument: next }];
+    flush();
+
+    // Same URL, title and playback state. No reply until the new player seeks.
+    assert.equal(original.size, 0);
+    assert.equal(subscriptions, count);
+    assert.ok(replacement.has('seeked'));
+    player.currentTime = 42;
+    replacement.get('seeked')({ type: 'seeked' });
+    flush();
+    assert.equal(JSON.parse(await waiting).m.p, 42);
+    assert.equal(replacement.size, 0);
+    assert.equal(context.window.__zephium_media_stop__, undefined);
+  });
+}
+
+for (const failure of ['read', 'subscribe']) {
+  test(`a failed ${failure} during an event releases the media watch`, async () => {
+    const { doc } = fixture();
+    const context = mediaContext(doc);
+    const listeners = trackListeners(doc);
+    let flush;
+    context.window.setTimeout = fn => { flush = fn; return 1; };
+    const initial = JSON.parse(await runInNewContext(watch, context));
+    const waiting = runInNewContext(watchFrom(initial.k), context);
+    listeners.get('emptied')({ type: 'emptied' });
+    const extra = shadow(doc), partial = trackListeners(extra);
+    const lost = () => { throw new Error('document gone'); };
+    if (failure === 'read') doc.createTreeWalker = lost;
+    else {
+      doc.nodes.push({ localName: 'div', shadowRoot: extra });
+      extra.addEventListener = (name, fn) => partial.size ? lost() : partial.set(name, fn);
+    }
+    flush();
+    assert.equal(listeners.size, 0);
+    assert.equal(partial.size, 0);
+    assert.equal(await waiting, null);
+    assert.equal(context.window.__zephium_media_stop__, undefined);
+  });
+}
+
 for (const type of ['pause', 'seeked']) {
   test(`a follow-up watch catches ${type} while reading the report`, async () => {
     const { doc, video } = fixture();
