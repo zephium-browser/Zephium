@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { searchSections } from "../lib/settings-model";
+import { searchSections, searchSettings } from "../lib/settings-model";
 
 describe("settings discovery", () => {
   it("finds nested preferences by their localized vocabulary", () => {
@@ -7,6 +7,15 @@ describe("settings discovery", () => {
     expect(searchSections("motion").map((section) => section.id)).toContain("appearance");
     expect(searchSections("download").map((section) => section.id)).toContain("general");
   });
+  it.each([
+    ["Site settings", "privacy", "privacy.site-settings"],
+    ["Let Work look at pages", "work", "work.screenshots"],
+    ["Sites Work may look at", "work", "work.screenshot-sites"],
+    ["Work's website data", "work", "work.website-data"],
+  ])("opens the matching row for %s", (query, section, target) => {
+    expect(searchSettings(query)).toContainEqual(expect.objectContaining({ section, target }));
+  });
+
   it("matches every search word and distinguishes no results", () => {
     expect(searchSections("  WINDOW tint  ").map((section) => section.id)).toEqual(["appearance"]);
     expect(searchSections("accent downloads")).toEqual([]);
