@@ -355,7 +355,7 @@ impl Shell {
             } else if let Some(id) = row.needs_page {
                 Now::NeedsPage(id)
             } else if row.live {
-                Now::Working(row.status.clone().into())
+                Now::Working(doing(row))
             } else if row.state == p::TaskState::Done {
                 Now::Done(match self.pages_read() {
                     0 => "The answer is on the canvas".into(),
@@ -386,11 +386,19 @@ impl Shell {
             && let Some(id) = row.show
             && let Some(card) = self.card(id)
         {
-            let at = card.bounds.rect();
+            let page = card.bounds.rect();
+            let asked = cards
+                .values()
+                .find(|c| c.kind == p::CardKind::AgentSession(key.run))
+                .map(|c| Rect::new(c.bounds.x as f32, c.bounds.y as f32, 360., 300.));
             self.connected.agent.shown = Some(id);
-            // Once there is something to read, the view stays with it.
+            // What was asked stays in sight beside the page. Once there is
+            // something to read, the view stays with it.
             if self.place == Place::Canvas && !self.answer_in_sight(cx) {
-                self.follow_card(at, cx)
+                match asked {
+                    Some(asked) => self.follow(crate::model::union(asked, page), 0.55, cx),
+                    None => self.follow_card(page, cx),
+                }
             }
         }
         let Some(parent) = cards
@@ -460,6 +468,7 @@ impl Shell {
                 });
                 let working = row.live
                     && (row.reading == Some(c.id)
+                        || subject.is_none()
                         || fates.is_some_and(|l| l.iter().any(|r| r.1 == answer::Fate::Reading)));
                 Some(answer::Findings {
                     card: id,
@@ -474,8 +483,10 @@ impl Shell {
             .collect();
         // Each stands under the one before it, as close as it is drawn.
         searches.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
-        for (i, line) in searches.iter_mut().enumerate() {
-            line.at.y = bounds.y as f32 + i as f32 * answer::FINDINGS_H;
+        let mut y = bounds.y as f32;
+        for line in &mut searches {
+            line.at.y = y;
+            y += line.high();
         }
         let missing: Vec<String> = searches
             .iter()
@@ -622,16 +633,16 @@ impl Shell {
                 Some(block)
             })
             .collect();
-        let row_status = match agent.projected.as_ref() {
-            Some(row) if !row.status.is_empty() => row.status.clone(),
-            _ => "Working on it".to_owned(),
+        let next = match &agent.projected {
+            Some(row) => doing(row),
+            None => "Working on it".into(),
         };
         let view = answer::AnswerView {
             card,
             asked: doc.request().to_owned().into(),
             blocks,
             sources,
-            next: agent.live.then(|| row_status.into()),
+            next: agent.live.then_some(next),
         };
         let written = doc
             .answer
@@ -843,5 +854,31 @@ fn failure(error: runs::Error) -> Now {
     Now::Failed {
         what: what.into(),
         remedies: vec![answer::Remedy::TryAgain],
+    }
+}
+
+/// What a run is at, in a few words: what goes on, not what was logged last.
+fn doing(row: &runs::RunView) -> gpui::SharedString {
+    let results = row.results.values().flatten();
+    match results.filter(|r| r.1 == answer::Fate::Reading).count() {
+        0 => {}
+        1 => return "Reading a page".into(),
+        n => return format!("Reading {n} pages").into(),
+    }
+    let written = row.answer.is_some();
+    match row.activity.last() {
+        None | Some(Activity::Started(_)) => "Making a plan".into(),
+        Some(Activity::Search(_)) => "Looking for pages".into(),
+        Some(Activity::Opened(_) | Activity::Read(..) | Activity::Reading) => {
+            "Reading what it found".into()
+        }
+        Some(Activity::Answer(_) | Activity::Part(_) | Activity::Writing) => {
+            "Writing the answer".into()
+        }
+        Some(Activity::Model(_)) if written => "Writing the answer".into(),
+        Some(Activity::Model(_)) if row.pages.is_empty() => "Making a plan".into(),
+        Some(Activity::Model(_)) => "Comparing what the pages say".into(),
+        _ if row.status.is_empty() => "Working on it".into(),
+        _ => row.status.clone().into(),
     }
 }

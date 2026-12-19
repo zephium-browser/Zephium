@@ -26,7 +26,7 @@ impl QuestionCard {
         let asked = Rect::new(self.at.x, self.at.y, ASKED, 320.);
         self.searches
             .iter()
-            .map(|f| Rect::new(f.at.x, f.at.y, FINDINGS_W, FINDINGS_H))
+            .map(|f| Rect::new(f.at.x, f.at.y, FINDINGS_W, f.high()))
             .fold(asked, crate::model::union)
     }
 }
@@ -94,7 +94,7 @@ impl AnswerLayer {
         // A page two searches found stands with the first.
         let mut shown = std::collections::HashSet::new();
         for f in &q.searches {
-            let place = Rect::new(f.at.x, f.at.y, FINDINGS_W, FINDINGS_H);
+            let place = Rect::new(f.at.x, f.at.y, FINDINGS_W, f.high());
             let hits = f.hits.iter().filter(|h| !shown.contains(&h.url));
             let hits: Vec<&Hit> = hits.take(TILES).collect();
             shown.extend(hits.iter().map(|h| h.url.clone()));

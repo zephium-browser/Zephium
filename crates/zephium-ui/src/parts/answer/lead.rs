@@ -16,8 +16,6 @@ use crate::tokens::{radius, space, text, ActiveLook, Depth};
 /// The room inside the sheet.
 pub const PAD: f32 = 24.;
 const PICTURE: f32 = 232.;
-/// What is left for words on the sheet at its usual width.
-const ROOM: f32 = 464.;
 
 /// What an answer says first.
 #[derive(Clone, Default)]
@@ -172,6 +170,8 @@ pub struct Figure {
 pub struct Figures {
     pub id: u16,
     pub items: Vec<Figure>,
+    /// How wide they can stand together.
+    pub room: f32,
     pub trace: Trace,
     pub scale: Scale,
 }
@@ -196,7 +196,7 @@ impl RenderOnce for Figures {
             super::wide(&f.value, step, cx).max(name)
         });
         let gaps = (self.items.len().max(1) - 1) as f32 * f32::from(space::s24());
-        let one = self.items.len() <= 4 && each.sum::<f32>() + gaps <= ROOM;
+        let one = self.items.len() <= 4 && each.sum::<f32>() + gaps <= self.room;
         let across = match self.items.len() {
             n if one || n < 4 => n,
             4 => 2,

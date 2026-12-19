@@ -17,7 +17,7 @@ mod work;
 pub use chart::{Bar, Bars};
 pub use control::{Dial, Setting};
 pub use diagram::{Diagram, Joint};
-pub use lead::{Figure, Figures, Lead, Told};
+pub use lead::{Figure, Figures, Lead, Told, PAD};
 pub use options::{Choice, Options};
 pub use page::{PageFace, PageTile};
 pub use plan::{Plan, Step as PlanStep};

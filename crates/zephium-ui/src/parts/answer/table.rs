@@ -104,7 +104,7 @@ fn with_figure(
         ..Default::default()
     };
     if !reads(step, s) || said.get(at.clone()).is_none() {
-        return words(said, step, 4, ink, s);
+        return words(said, step, 5, ink, s);
     }
     div()
         .min_w_0()
@@ -114,7 +114,7 @@ fn with_figure(
             weight: step.weight,
         })
         .text_color(ink)
-        .line_clamp(4)
+        .line_clamp(5)
         .text_ellipsis()
         .child(StyledText::new(said).with_highlights([(at, strong)]))
 }
@@ -171,7 +171,7 @@ impl RenderOnce for Grid {
                     .when(self.pick == Some(i), |el| {
                         el.child(words("Best fit", text::caption(), 1, look.ink.tertiary, s))
                     })
-                    .child(words(name.clone(), text::label(), 2, ink, s))
+                    .child(words(name.clone(), text::label(), 3, ink, s))
             }));
         let trace = &self.trace;
         let hair = rule(&look);
@@ -228,7 +228,7 @@ impl RenderOnce for Grid {
                         let step = text::small();
                         match cell.figure {
                             Some(at) => with_figure(cell.words, at, step, ink, &look, s),
-                            None => words(cell.words, step, 4, ink, s),
+                            None => words(cell.words, step, 5, ink, s),
                         }
                     };
                     let el = div()

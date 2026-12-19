@@ -297,8 +297,10 @@ fn main() -> anyhow::Result<()> {
         Some("dark") => vec![Appearance::Dark],
         _ => vec![Appearance::Light, Appearance::Dark],
     };
-    if args.get(4).map(String::as_str) == Some("narrow") {
-        WIDTH.with(|w| w.set(1000.));
+    match args.get(4).map(String::as_str) {
+        Some("narrow") => WIDTH.with(|w| w.set(1000.)),
+        Some("small") => WIDTH.with(|w| w.set(1280.)),
+        _ => {}
     }
     std::fs::create_dir_all(&dir)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1413,10 +1415,10 @@ fn render(
     } else {
         "light"
     };
-    let narrow = if WIDTH.with(|w| w.get()) < 1440. {
-        "-narrow"
-    } else {
-        ""
+    let narrow = match WIDTH.with(|w| w.get()) {
+        w if w < 1200. => "-narrow",
+        w if w < 1440. => "-small",
+        _ => "",
     };
     let path = dir.join(format!("{}-{}{narrow}.png", shot.name(), suffix));
     image.save(&path)?;

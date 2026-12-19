@@ -11,6 +11,7 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         look::Figures {
+            room: super::super::sheet::split(sight.wide()).0 - look::PAD * 2.,
             id,
             items: items
                 .iter()

@@ -282,6 +282,17 @@ pub struct Findings {
     pub read: usize,
 }
 
+impl Findings {
+    /// From this line to the next: one that found nothing is only its name.
+    pub fn high(&self) -> f32 {
+        if self.hits.is_empty() && !self.working {
+            44.
+        } else {
+            FINDINGS_H
+        }
+    }
+}
+
 pub use zephium_host::cards::runs::Fate;
 
 pub struct Hit {

@@ -22,6 +22,9 @@ use super::*;
 pub(super) const LEAD: f32 = 512.;
 const GUTTER: f32 = 52.;
 const SIDE: f32 = 552.;
+/// The least both can be read in.
+const LEAD_LEAST: f32 = 472.;
+const SIDE_LEAST: f32 = 420.;
 /// How far parts under the sheet stand in from its edge.
 const INDENT: f32 = 28.;
 /// Where lines leave the sheet, and where the first part's name stands.
@@ -29,8 +32,19 @@ pub(super) const LEVEL: f32 = 38.;
 /// Between two parts, and between a line's end and what it leads to.
 const APART: f32 = 44.;
 const OFF: f32 = 11.;
-/// A window narrower than this has room for one column.
-const NARROW: f32 = 1020.;
+/// What the frame keeps free beside the answer.
+const AIR: f32 = 64.;
+
+/// How wide the sheet is in a window this wide, and what stands beside it,
+/// so that both are whole at full size. None: one goes under the other.
+pub(super) fn split(window: f32) -> (f32, Option<f32>) {
+    let room = window - AIR - GUTTER;
+    if room < LEAD_LEAST + SIDE_LEAST {
+        return (LEAD, None);
+    }
+    let lead = (room - SIDE_LEAST).clamp(LEAD_LEAST, LEAD);
+    (lead, Some((room - lead).min(SIDE)))
+}
 
 type Probe = Rc<Spot<Option<Bounds<Pixels>>>>;
 
@@ -185,14 +199,19 @@ impl AnswerLayer {
             return;
         }
         let s = sight.scale;
-        let narrow = f32::from(window.viewport_size().width) < NARROW;
+        let (front, aside) = split(sight.wide());
+        let (narrow, aside) = (aside.is_none(), aside.unwrap_or(SIDE));
         let (under, beside, pages_far) = self.columns(&doc, narrow);
         let lead: Probe = Default::default();
         let sheet = self.sheet(&doc, sight, window, cx);
-        let pages = self.pages(&doc, if pages_far { 4 } else { 3 }, sight, cx);
+        let pages = match pages_far {
+            true if aside < 500. => self.pages(&doc, 3, aside, sight, cx),
+            true => self.pages(&doc, 4, aside, sight, cx),
+            false => self.pages(&doc, 3, front - INDENT, sight, cx),
+        };
         let mut ends: [Vec<Probe>; 2] = Default::default();
         let mut column = |this: &mut Self, ids: Vec<u16>, far: bool, cx: &mut Context<Self>| {
-            let width = if far { SIDE } else { LEAD - INDENT };
+            let width = if far { aside } else { front - INDENT };
             let blocks = doc.blocks.iter().filter(|b| ids.contains(&b.id));
             let mut out: Vec<AnyElement> = Vec::new();
             for block in blocks {
@@ -277,7 +296,7 @@ impl AnswerLayer {
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .w(s.at(LEAD))
+                    .w(s.at(front))
                     .child(div().relative().child(sheet).child(probe(&lead)))
                     .when(!below.is_empty(), |el| {
                         el.child(
@@ -297,7 +316,7 @@ impl AnswerLayer {
                         .flex()
                         .flex_col()
                         .flex_none()
-                        .w(s.at(SIDE))
+                        .w(s.at(aside))
                         .pt(s.at(LEVEL - 13.))
                         .gap(s.at(APART))
                         .children(side),
@@ -527,13 +546,13 @@ impl AnswerLayer {
         &mut self,
         doc: &AnswerView,
         across: usize,
+        width: f32,
         sight: &Sight,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Probe)> {
         /// Between two pages.
         const BETWEEN: f32 = 16.;
         let (s, look) = (sight.scale, sight.look);
-        let width = if across > 3 { SIDE } else { LEAD - INDENT };
         let wide = (width - BETWEEN * (across as f32 - 1.)) / across as f32;
         let mut counts: HashMap<Cite, usize> = HashMap::new();
         for n in doc.blocks.iter().flat_map(|b| cited(&b.part)) {
@@ -557,7 +576,7 @@ impl AnswerLayer {
         let more = total.saturating_sub(shown);
         let end: Probe = Default::default();
         let trace = self.trace(cx);
-        let tiles: Vec<AnyElement> = pages
+        let mut tiles: Vec<AnyElement> = pages
             .into_iter()
             .take(shown)
             .map(|(n, source)| {
@@ -575,7 +594,7 @@ impl AnswerLayer {
                 };
                 let el = div()
                     .id(("source", n as usize))
-                    .w(s.at(wide - 0.1))
+                    .w(s.at(wide))
                     .flex_none()
                     .child(tile);
                 let name = format!("{}, {}", source.title, source.site).into();
@@ -584,6 +603,13 @@ impl AnswerLayer {
                     .into_any_element()
             })
             .collect();
+        // Rows of their own: a row that wraps does so elsewhere when zoomed.
+        let mut rows = Vec::new();
+        while !tiles.is_empty() {
+            let rest = tiles.split_off(across.min(tiles.len()));
+            let row = std::mem::replace(&mut tiles, rest);
+            rows.push(div().flex().items_start().gap(s.at(BETWEEN)).children(row));
+        }
         let count = if total == 1 {
             "Read from one page".to_owned()
         } else {
@@ -603,14 +629,7 @@ impl AnswerLayer {
                     .child(words(count, text::label(), 1, look.ink.secondary, s))
                     .child(probe(&end)),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_x(s.at(BETWEEN))
-                    .gap_y(s.at(20.))
-                    .children(tiles),
-            )
+            .child(div().flex().flex_col().gap(s.at(20.)).children(rows))
             .when(more > 0, |el| {
                 el.child(
                     div()
@@ -640,7 +659,7 @@ impl AnswerView {
     /// What each source gave the answer, in one line: the first value taken
     /// from it, with its name.
     pub(super) fn found(&self) -> HashMap<Cite, SharedString> {
-        const SHORT: usize = 24;
+        const SHORT: usize = 20;
         let mut out: HashMap<Cite, SharedString> = HashMap::new();
         let mut take = |n: Cite, name: &str, value: &str| {
             // What would be cut off says nothing.

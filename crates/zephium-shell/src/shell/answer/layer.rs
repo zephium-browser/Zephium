@@ -81,6 +81,10 @@ impl Sight {
         let p = self.camera.screen(Point::new(x, y), self.view) - self.view.origin;
         gpui::point(px(p.x), px(p.y))
     }
+    /// How wide the canvas is in the window.
+    pub fn wide(&self) -> f32 {
+        self.view.size.x
+    }
     pub fn sees(&self, world: Rect) -> bool {
         self.at(world)
             .overlaps(Rect::new(0., 0., self.view.size.x, self.view.size.y))
