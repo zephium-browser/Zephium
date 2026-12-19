@@ -23,6 +23,13 @@ fn rect(b: Bounds<Pixels>) -> Rect {
 struct Prepared {
     frame: CardFrame,
     view: Option<AnyElement>,
+    over: Option<AnyElement>,
+}
+
+fn join(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.origin.x.min(b.origin.x), a.origin.y.min(b.origin.y));
+    let (right, bottom) = (a.end().x.max(b.end().x), a.end().y.max(b.end().y));
+    Rect::new(x, y, right - x, bottom - y)
 }
 
 fn line(a: Point, b: Point, color: Hsla, window: &mut Window) {
@@ -62,7 +69,9 @@ impl Canvas {
     ) -> Vec<Prepared> {
         self.viewport = rect(area);
         self.tick(window, cx);
-        if self.settle_moves() {
+        // Both are asked, so both forget what has come to rest.
+        let (slides, lifts) = (self.settle_moves(), self.settle_lifts());
+        if slides || lifts {
             window.request_animation_frame();
         }
         let clip = area.intersect(&window.content_mask().bounds);
@@ -135,7 +144,11 @@ impl Canvas {
                 detail,
                 scale,
                 text_size: text,
+                pixel: 1. / window.scale_factor(),
                 selected: self.selection.ids.contains(&id),
+                focused: self.selection.focus == Some(id),
+                over: self.over.is_some_and(|(over, _)| over == id),
+                lift: self.lift(id),
                 entered: Some(id) == opened && self.progress == 1.,
                 opening: if Some(id) == opened {
                     self.progress
@@ -197,7 +210,11 @@ impl Canvas {
             } else {
                 None
             };
-            prepared.push(Prepared { frame, view });
+            let over = self.cards.over(&frame, cx).map(|mut over| {
+                over.prepaint_as_root(b.origin, b.size.into(), window, cx);
+                over
+            });
+            prepared.push(Prepared { frame, view, over });
         }
         self.cards.pages(&pages, window, cx);
         prepared
@@ -210,86 +227,40 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.paint_quad(fill(area, self.style.ground));
+        let origin = self.camera.screen(Point::new(0., 0.), self.viewport);
+        let zoom = self.camera.zoom();
+        let own = !self.cards.ground(area, origin, zoom, window, cx);
+        if own {
+            window.paint_quad(fill(area, self.style.ground));
+        }
         let project = |r| self.camera.project(r, self.viewport);
-        if let Some(color) = self.style.grid {
+        if let Some(color) = self.style.grid.filter(|_| own) {
             self.paint_grid(area, color, window);
         }
         if self.progress < 1. {
             for shape in &self.scene.shapes {
-                let r = project(self.shown_shape(shape));
-                if r.overlaps(self.viewport) {
-                    window.paint_quad(quad(
-                        bounds(r),
-                        px(shape.radius * self.camera.zoom()),
-                        shape.color,
-                        0.,
-                        shape.color,
-                        Default::default(),
-                    ));
-                    if let Some((text, color)) = &shape.label
-                        && r.size.x > 120.
-                    {
-                        label(text, color, r, self.camera.zoom(), window, cx);
-                    }
-                }
+                let at = project(self.shown_shape(shape));
+                self.cards.group(shape, at, zoom, window, cx);
             }
             for &(a, b) in &self.scene.connections {
-                if let (Some(a), Some(b)) = (self.scene.cards.rect(a), self.scene.cards.rect(b)) {
-                    let (a, b) = (project(a).center(), project(b).center());
-                    if Rect::between(a, b)
-                        .expand(Point::new(1., 1.))
-                        .overlaps(self.viewport)
-                    {
-                        line(a, b, self.style.connection, window);
+                if let (Some(a), Some(b)) = (self.shown(a), self.shown(b)) {
+                    let (a, b) = (project(a), project(b));
+                    if join(a, b).overlaps(self.viewport) {
+                        self.cards.link(a, b, window, cx);
                     }
                 }
             }
         }
-        for Prepared { frame, view } in prepared {
+        for Prepared { frame, view, over } in prepared {
             let b = bounds(frame.bounds);
-            window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
-                self.cards.paint(&frame, window, cx);
-                if let Some(mut view) = view {
+            self.cards.paint(&frame, window, cx);
+            if let Some(mut view) = view {
+                window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
                     view.paint(window, cx);
-                }
-            });
-            if frame.opening == 0. && (frame.selected || self.selection.focus == Some(frame.id)) {
-                let r = self.style.radius * frame.scale;
-                let ring = if frame.selected { 1.5 } else { 1. };
-                if frame.selected {
-                    // A soft halo of the selection colour around the ring.
-                    window.paint_quad(quad(
-                        bounds(frame.bounds.expand(Point::new(ring + 4., ring + 4.))),
-                        px(r + ring + 4.),
-                        gpui::transparent_black(),
-                        px(3.5),
-                        self.style.selection.opacity(0.16),
-                        Default::default(),
-                    ));
-                }
-                window.paint_quad(quad(
-                    bounds(frame.bounds.expand(Point::new(ring + 1., ring + 1.))),
-                    px(r + ring + 1.),
-                    gpui::transparent_black(),
-                    px(ring),
-                    self.style
-                        .selection
-                        .opacity(if frame.selected { 0.9 } else { 0.45 }),
-                    Default::default(),
-                ));
-                if frame.selected && self.selection.ids.len() == 1 {
-                    let end = frame.bounds.end();
-                    let knob = Rect::new(end.x - 4., end.y - 4., 8., 8.);
-                    window.paint_quad(quad(
-                        bounds(knob),
-                        px(4.),
-                        gpui::white(),
-                        px(1.5),
-                        self.style.selection,
-                        Default::default(),
-                    ));
-                }
+                });
+            }
+            if let Some(mut over) = over {
+                over.paint(window, cx);
             }
         }
         if let Some(gesture) = &self.gesture {
@@ -373,6 +344,11 @@ impl Render for Canvas {
             .aria_value(label)
             .on_scroll(cx.listener(Self::scroll))
             .on_pinch(cx.listener(Self::pinch))
+            .on_mouse_move(cx.listener(Self::point))
+            .on_hover(cx.listener(Self::leave))
+            .when(self.over.is_some_and(|(_, corner)| corner), |el| {
+                el.cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
+            })
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(gpui::MouseButton::Middle, cx.listener(Self::down))
             .on_key_down(cx.listener(Self::key))
@@ -398,36 +374,4 @@ impl Render for Canvas {
                 .size_full(),
             )
     }
-}
-
-/// A group's name above its tray, the same size at every zoom, cut to the
-/// tray's width.
-fn label(
-    text: &gpui::SharedString,
-    color: &Hsla,
-    r: Rect,
-    zoom: f32,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
-    let mut f = window.text_style().font();
-    f.weight = gpui::FontWeight::SEMIBOLD;
-    // The name keeps to the room between groups as the view draws back.
-    let k = zoom.clamp(0.55, 1.);
-    let size = px(13.5 * k.sqrt());
-    let runs = [gpui::TextRun {
-        len: text.len(),
-        font: f.clone(),
-        color: *color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    }];
-    let room = px((r.size.x - 16.).max(0.));
-    let mut wrapper = cx.text_system().line_wrapper(f, size);
-    let (cut, runs) =
-        wrapper.truncate_line(text.clone(), room, "…", &runs, gpui::TruncateFrom::End);
-    let shaped = window.text_system().shape_line(cut, size, &runs, None);
-    let at = gpui::point(px(r.origin.x + 10.), px(r.origin.y - 8. - 19. * k));
-    let _ = shaped.paint(at, px(16.), gpui::TextAlign::Left, None, window, cx);
 }

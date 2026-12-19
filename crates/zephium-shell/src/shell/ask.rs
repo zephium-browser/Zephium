@@ -773,7 +773,7 @@ impl Shell {
             sheet = sheet.answer(button("allow-once", "Allow once", true, false));
         }
         sheet = sheet.answer(button("refuse-agent", "Don’t allow", false, false));
-        Some(self.hang(sheet, width, cw, super::board::TOP))
+        Some(self.hang(sheet, width, cw, f32::from(super::head::bar())))
     }
 }
 

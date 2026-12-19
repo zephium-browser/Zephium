@@ -443,6 +443,31 @@ impl Sheet {
             )
         };
         out.push(line(
+            "Notice",
+            WIDE,
+            px(60.),
+            vec![
+                Notice::new("notice-words", Sign::Download, "Saved to Downloads")
+                    .detail("itinerary.pdf, 2.4 MB")
+                    .into_any_element(),
+                Notice::new("notice-wait", Sign::Warning, "Changes are not saved yet")
+                    .tone(Tone::Wait)
+                    .into_any_element(),
+                Notice::new("notice-act", Sign::Wrong, "This page stopped")
+                    .tone(Tone::Bad)
+                    .action(Button::new("notice-reload", "Reload").size(ButtonSize::Small))
+                    .into_any_element(),
+                Notice::new("notice-close", Sign::Comment, "Could not read it")
+                    .action(
+                        Button::icon("notice-gone", Sign::Close, "Close")
+                            .kind(ButtonKind::Bare)
+                            .size(ButtonSize::Small),
+                    )
+                    .into_any_element(),
+            ],
+            cx,
+        ));
+        out.push(line(
             "Choice",
             WIDE,
             px(50.),

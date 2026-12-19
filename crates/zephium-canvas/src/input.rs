@@ -11,6 +11,8 @@ pub(super) struct Gesture {
     pub start: Point,
     pub at: Point,
     button: MouseButton,
+    /// The pointer has gone far enough for a drag.
+    moved: bool,
     pub kind: Kind,
 }
 
@@ -28,12 +30,45 @@ fn resize(mut rect: Rect, delta: Point) -> Rect {
     rect
 }
 
+/// How near its end a press changes a card's size.
+const CORNER: f32 = 12.;
+
 impl Canvas {
+    /// What lies under the pointer, for the card that answers to it.
+    pub(super) fn point(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.gesture.is_some() || self.opened.is_some() {
+            return;
+        }
+        let at = logical(e.position);
+        let card = self.scene.cards.hit(self.camera.world(at, self.viewport));
+        let over = card.map(|id| (id, self.on_corner(id, at)));
+        if self.over != over {
+            self.over = over;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn leave(&mut self, over: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if !over && self.over.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether a press at `at` would change the size of the chosen card `id`.
+    fn on_corner(&self, id: Id, at: Point) -> bool {
+        let Some(rect) = self.scene.cards.rect(id) else {
+            return false;
+        };
+        let left = self.camera.screen(rect.end(), self.viewport) - at;
+        self.selection.ids.contains(&id) && left.x <= CORNER && left.y <= CORNER
+    }
+
     pub fn zoom_at(&mut self, at: Point, factor: f32, end: bool, cx: &mut Context<Self>) {
         if self.opened.is_some() || self.gesture.is_some() {
             return;
         }
         self.travel = None;
+        self.touched = true;
         self.camera.zoom_at(at, self.viewport, factor);
         self.settle = (!end).then(|| {
             let timer = cx.background_executor().timer(Duration::from_millis(120));
@@ -62,6 +97,7 @@ impl Canvas {
         } else {
             // Precise wheel deltas already include OS momentum.
             self.travel = None;
+            self.touched = true;
             self.camera.pan(delta);
             cx.notify();
         }
@@ -88,6 +124,7 @@ impl Canvas {
         self.cancel();
         self.focus.focus(window, cx);
         self.travel = None;
+        self.touched = true;
         let start = logical(e.position);
         let point = self.camera.world(start, self.viewport);
         let kind = if e.button == MouseButton::Middle || self.space {
@@ -96,13 +133,12 @@ impl Canvas {
             let Some(rect) = self.scene.cards.rect(id) else {
                 return;
             };
-            let corner = self.camera.screen(rect.end(), self.viewport) - start;
-            if e.modifiers.alt {
+            if e.modifiers.alt && self.style.connects {
                 Kind::Connect(id)
             } else if e.click_count >= 2 {
                 cx.emit(Intent::Open(id));
                 return;
-            } else if self.selection.ids.contains(&id) && corner.x <= 12. && corner.y <= 12. {
+            } else if self.on_corner(id, start) {
                 Kind::Resize(id, rect)
             } else {
                 if e.modifiers.shift || !self.selection.ids.contains(&id) {
@@ -121,6 +157,7 @@ impl Canvas {
         self.gesture = Some(Gesture {
             start,
             at: start,
+            moved: false,
             kind,
             button: e.button,
         });
@@ -157,6 +194,22 @@ impl Canvas {
             return;
         };
         g.at = at;
+        let away = at - g.start;
+        let cards = matches!(g.kind, Kind::Move(_) | Kind::Resize(..));
+        if !g.moved && cards && away.x.hypot(away.y) < self.style.drag {
+            return;
+        }
+        let begins = !std::mem::replace(&mut g.moved, true);
+        let held: Vec<Id> = match &g.kind {
+            Kind::Move(cards) if begins => cards.iter().map(|(id, _)| *id).collect(),
+            _ => Vec::new(),
+        };
+        // What was still on its way is where the hand has it now.
+        self.moves.retain(|id, _| !held.contains(id));
+        self.hold(&held, true);
+        let Some(g) = &self.gesture else {
+            return;
+        };
         let delta = (at - g.start).scaled(self.camera.zoom().recip());
         match &g.kind {
             Kind::Pan(start) => {
@@ -206,6 +259,10 @@ impl Canvas {
                 _ => Vec::new(),
             };
             if !edits.is_empty() {
+                // They stay where they were let go. A place that is refused
+                // comes back with the next scene.
+                self.let_go();
+                self.gesture = None;
                 cx.emit(Intent::Place(edits));
             }
         }
@@ -213,8 +270,16 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Puts the cards in the hand back on the canvas.
+    fn let_go(&mut self) {
+        let lifts = self.lifts.iter().filter(|(_, lift)| lift.held);
+        let held: Vec<Id> = lifts.map(|(id, _)| *id).collect();
+        self.hold(&held, false);
+    }
+
     pub(super) fn cancel(&mut self) {
         self.connecting = None;
+        self.let_go();
         if let Some(g) = self.gesture.take() {
             match g.kind {
                 Kind::Move(original) => {
@@ -253,7 +318,9 @@ impl Canvas {
                         }
                     }
                 }
-                "c" if !mods.platform && !mods.control => self.connecting = focus,
+                "c" if self.style.connects && !mods.platform && !mods.control => {
+                    self.connecting = focus
+                }
                 "+" | "=" | "-" => self.zoom_at(
                     self.viewport.center(),
                     if key == "-" { 0.8 } else { 1.25 },
@@ -306,6 +373,7 @@ impl Canvas {
     }
 
     fn go(&mut self, id: Id, extend: bool, cx: &mut Context<Self>) {
+        self.touched = true;
         self.selection.select(id, extend);
         let Some(r) = self.scene.cards.rect(id) else {
             return;

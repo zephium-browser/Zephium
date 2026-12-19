@@ -61,6 +61,7 @@ impl Browser {
                 bounds: Rect::new(left, 84., w, h),
                 clip,
                 radius: 16.,
+                round: Default::default(),
                 scale,
                 order: i as i32,
             };

@@ -441,24 +441,15 @@ impl Shell {
         let entered = self.place.card();
         self.sync(Some(old), window, cx);
         if let Some(id) = reveal
-            && let Some((card, _)) = self.surroundings(id)
+            && let Some(card) = self.card(id)
         {
-            if let Some(open) = entered {
-                self.pages.borrow_mut().blur(open, &self.focus, window, cx);
+            let (rect, of_run) = (card.bounds.rect(), self.is_run_card(card));
+            if of_run {
+                self.follow_card(rect, cx);
+            } else {
+                let to = camera::fit(rect.expand(Point::new(24., 24.)), self.area(), 0.3, 1.);
+                self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
             }
-            self.waiting = None;
-            self.place = Place::Canvas;
-            self.board.borrow_mut().open = None;
-            self.top.set(0., true);
-            let area = self.area();
-            self.canvas.update(cx, |canvas, cx| {
-                let to = camera::fit(card.expand(Point::new(24., 24.)), area, 1., 2.5);
-                if canvas.entered().is_some() {
-                    canvas.back_to(to, cx)
-                } else {
-                    canvas.glide(to, cx)
-                }
-            });
         }
         if entered.is_some_and(|id| self.card(id).is_none()) {
             self.waiting = None;

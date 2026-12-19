@@ -39,7 +39,7 @@ impl Shell {
                 holds: match l.applies {
                     p::AppliesTo::Profile => "for everything you do".into(),
                     p::AppliesTo::Space(_) => "for this space".into(),
-                    p::AppliesTo::Workspace(w) => self.workspace_name(w).map_or_else(
+                    p::AppliesTo::Workspace(w) => self.name_of_workspace(w).map_or_else(
                         || "for one workspace".into(),
                         |name| format!("for “{name}” only").into(),
                     ),
@@ -61,10 +61,11 @@ impl Shell {
         }
     }
 
-    fn workspace_name(&self, id: WorkspaceId) -> Option<String> {
+    /// The name of any workspace, as the sidebar says it.
+    fn name_of_workspace(&self, id: WorkspaceId) -> Option<String> {
         let state = &self.store.state;
-        if state.canvas.workspace.id == id {
-            return Some(state.canvas.workspace.title().to_owned());
+        if let Some(row) = state.places.active.iter().find(|row| row.id == id) {
+            return Some(self.name_of(row).to_string());
         }
         state
             .attention
@@ -206,7 +207,7 @@ impl Shell {
             ),
         ];
         if let Some(workspace) = state.canvas.scope.workspace {
-            let name = self.workspace_name(workspace);
+            let name = self.name_of_workspace(workspace);
             areas.push((
                 p::AppliesTo::Workspace(workspace),
                 name.map_or_else(|| "In this workspace".into(), |name| format!("In “{name}”")),

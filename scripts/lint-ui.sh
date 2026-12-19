@@ -22,7 +22,7 @@ calls = re.compile(r"""
 skip_dirs = {"motion", "movement", "platform", "macos", "windows"}
 files = [f for root in ("crates/zephium-shell/src/shell", "crates/zephium-ui/src")
          for f in Path(root).rglob("*.rs")
-         if f.name not in ("look.rs", "tokens.rs", "gallery.rs") and f.stem not in skip_dirs
+         if f.name not in ("look.rs", "tokens.rs") and f.stem not in skip_dirs
          and not skip_dirs.intersection(f.relative_to(root).parts[:-1])]
 found = defaultdict(list)
 for path in sorted(files):

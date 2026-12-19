@@ -1,258 +1,81 @@
-//! The shell's menus: one open at a time, drawn in the interface's own
-//! panel, walked with the arrow keys and closed by Escape or a click outside.
-
-use std::rc::Rc;
+//! The menu that opens where the pointer was pressed. It is built anew on
+//! every frame from what it is about, so it never offers what is gone.
 
 use gpui::{
-    anchored, deferred, div, point, px, size, Anchor, AnyElement, Bounds, Context,
-    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Window,
+    AnyElement, AppContext as _, Context, ElementId, Entity, Pixels, Point, SharedString, Window,
 };
-use zephium_ui::look::size;
-use zephium_ui::overlay::{Menu, MenuItem};
-use zephium_ui::IconName;
+use zephium_ui::parts::sidebar::RowKey;
+use zephium_ui::parts::{menu_at, Flyout, Menu, MenuItem};
 
 use super::Shell;
 
-type Run = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
-
-pub(super) enum Entry {
-    Action {
-        label: SharedString,
-        icon: Option<IconName>,
-        keys: Option<SharedString>,
-        checked: Option<bool>,
-        danger: bool,
-        run: Run,
-    },
-    Header(SharedString),
-    Separator,
+/// What the menu is about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Subject {
+    /// The canvas, or what is chosen on it.
+    Canvas,
+    /// A row of the sidebar.
+    Row(RowKey),
 }
 
-impl Entry {
-    pub fn action(
-        label: impl Into<SharedString>,
-        run: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
-    ) -> Self {
-        Self::Action {
-            label: label.into(),
-            icon: None,
-            keys: None,
-            checked: None,
-            danger: false,
-            run: Rc::new(run),
-        }
-    }
-    pub fn icon(mut self, name: IconName) -> Self {
-        if let Self::Action { icon, .. } = &mut self {
-            *icon = Some(name);
-        }
-        self
-    }
-    pub fn keys(mut self, k: impl Into<SharedString>) -> Self {
-        if let Self::Action { keys, .. } = &mut self {
-            *keys = Some(k.into());
-        }
-        self
-    }
-    pub fn checked(mut self, on: bool) -> Self {
-        if let Self::Action { checked, .. } = &mut self {
-            *checked = Some(on);
-        }
-        self
-    }
-    pub fn danger(mut self) -> Self {
-        if let Self::Action { danger, .. } = &mut self {
-            *danger = true;
-        }
-        self
-    }
-    fn height(&self) -> f32 {
-        match self {
-            Self::Action { .. } | Self::Header(_) => f32::from(size::MENU_ROW),
-            Self::Separator => f32::from(size::MENU_SEPARATOR),
-        }
-    }
-}
-
-/// Where a menu hangs from.
-#[derive(Clone, Copy)]
-pub(super) enum Place {
-    /// At the pointer, as a context menu.
-    At(gpui::Point<Pixels>),
-    /// Under a control, or above it when there is no room below.
-    Below(Bounds<Pixels>),
-    /// Above a control at the foot of the window.
-    Above(Bounds<Pixels>),
-}
-
-pub(super) struct OpenMenu {
-    label: SharedString,
-    place: Place,
-    entries: Vec<Entry>,
-    highlight: Option<usize>,
-    width: f32,
+/// The menu and what it was opened for last.
+pub(super) struct Pointed {
+    subject: Subject,
+    pub(super) flyout: Entity<Flyout>,
 }
 
 impl Shell {
     pub(super) fn open_menu(
         &mut self,
-        label: impl Into<SharedString>,
-        place: Place,
-        entries: Vec<Entry>,
+        subject: Subject,
+        at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if entries.is_empty() {
-            return;
-        }
-        self.menu = Some(OpenMenu {
-            label: label.into(),
-            place,
-            entries,
-            highlight: None,
-            width: 232.,
-        });
-        // The menu takes the keys while it is open.
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    /// The arrow keys, Return and Escape while a menu is open.
-    pub(super) fn menu_key(
-        &mut self,
-        key: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(menu) = &mut self.menu else {
-            return false;
+        let flyout = match self.menu.take() {
+            Some(menu) => menu.flyout,
+            None => {
+                let flyout = cx.new(|cx| Flyout::new(cx));
+                cx.observe(&flyout, |_, _, cx| cx.notify()).detach();
+                flyout
+            }
         };
-        let actions: Vec<usize> = menu
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| matches!(e, Entry::Action { .. }))
-            .map(|(i, _)| i)
-            .collect();
-        let at = menu
-            .highlight
-            .and_then(|h| actions.iter().position(|&i| i == h));
-        match key {
-            "down" => {
-                let next = at.map_or(0, |a| (a + 1) % actions.len());
-                menu.highlight = actions.get(next).copied();
-            }
-            "up" => {
-                let next = at.map_or(actions.len().saturating_sub(1), |a| {
-                    (a + actions.len() - 1) % actions.len()
-                });
-                menu.highlight = actions.get(next).copied();
-            }
-            "enter" | "space" => {
-                if let Some(Entry::Action { run, .. }) =
-                    menu.highlight.and_then(|h| menu.entries.get(h))
-                {
-                    let run = run.clone();
-                    self.menu = None;
-                    run(self, window, cx);
-                } else {
-                    return true;
-                }
-            }
-            "escape" => self.menu = None,
-            _ => return true,
-        }
+        flyout.update(cx, |flyout, cx| flyout.open_at(at, window, cx));
+        self.menu = Some(Pointed { subject, flyout });
         cx.notify();
-        true
     }
 
-    /// The open menu, if any, and the window area it covers.
+    /// What the open menu is about.
+    pub(super) fn menu_subject(&self, cx: &gpui::App) -> Option<Subject> {
+        let menu = self.menu.as_ref()?;
+        menu.flyout.read(cx).is_open().then_some(menu.subject)
+    }
+
+    /// A line of a menu that does something to the shell.
+    pub(super) fn item(
+        &self,
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> MenuItem {
+        let shell = cx.weak_entity();
+        MenuItem::new(id, name).on_press(move |window, cx| {
+            let _ = shell.update(cx, |this, cx| act(this, window, cx));
+        })
+    }
+
     pub(super) fn render_menu(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Bounds<Pixels>)> {
+    ) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
-        let shell = cx.entity().downgrade();
-        let items = menu
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| match e {
-                Entry::Separator => MenuItem::Separator,
-                Entry::Header(h) => MenuItem::header(h.clone()),
-                Entry::Action {
-                    label,
-                    icon,
-                    keys,
-                    checked,
-                    danger,
-                    run,
-                } => {
-                    let mut item = MenuItem::action(label.clone());
-                    if let Some(icon) = icon {
-                        item = item.icon(*icon);
-                    }
-                    if let Some(k) = keys {
-                        item = item.shortcut(k.clone());
-                    }
-                    if let Some(c) = checked {
-                        item = item.checked(*c);
-                    }
-                    if *danger {
-                        item = item.danger();
-                    }
-                    if menu.highlight == Some(i) {
-                        item = item.highlighted();
-                    }
-                    let run = run.clone();
-                    let shell = shell.clone();
-                    item.on_select(move |window, cx| {
-                        let _ = shell.update(cx, |this, cx| {
-                            this.menu = None;
-                            run(this, window, cx);
-                            cx.notify();
-                        });
-                    })
-                }
-            })
-            .collect();
-        let height = menu.entries.iter().map(Entry::height).sum::<f32>()
-            + f32::from(size::MENU_CHROME) * 2.
-            + 2.;
-        let w = menu.width;
-        let (x, y) = match menu.place {
-            Place::At(p) => (f32::from(p.x), f32::from(p.y)),
-            Place::Below(b) => (f32::from(b.origin.x), f32::from(b.bottom()) + 4.),
-            Place::Above(b) => (f32::from(b.origin.x), f32::from(b.origin.y) - 4. - height),
-        };
-        let (vw, vh) = self.size;
-        let x = x.min(vw - w - 8.).max(8.);
-        let y = y.min(vh - height - 8.).max(8.);
-        let shell = cx.entity().downgrade();
-        let panel = div()
-            .occlude()
-            .on_mouse_down_out(move |_, _, cx| {
-                let _ = shell.update(cx, |this, cx| this.close_menu(cx));
-            })
-            .child(Menu::new("menu", menu.label.clone(), items).width(px(w)));
-        let el = deferred(
-            anchored()
-                .anchor(Anchor::TopLeft)
-                .position(point(px(x), px(y)))
-                .snap_to_window_with_margin(px(8.))
-                .child(panel),
-        )
-        .with_priority(2)
-        .into_any_element();
-        Some((
-            el,
-            Bounds::new(point(px(x), px(y)), size(px(w), px(height))),
-        ))
+        let (subject, flyout) = (menu.subject, menu.flyout.clone());
+        let menu: Menu = match subject {
+            Subject::Canvas => self.canvas_menu(cx),
+            Subject::Row(key) => self.row_menu(key, cx),
+        }?;
+        menu_at(&flyout, menu, window, cx)
     }
 }
