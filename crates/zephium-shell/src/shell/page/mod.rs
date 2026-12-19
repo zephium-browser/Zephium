@@ -35,6 +35,7 @@ pub(super) struct Front {
     site: site::Site,
     read: reading::Read,
     pub beside: Option<beside::Beside>,
+    sides: beside::Sides,
     /// The field's way to the side it belongs to.
     field: beside::Way,
 }
@@ -88,10 +89,13 @@ impl Shell {
     pub(super) fn follow_page(&mut self, cx: &mut Context<Self>) {
         let id = self.open_page_id();
         if self.front.card != id {
-            let beside = self.front.beside.take();
+            // What moves goes on moving, whichever page the person is in.
+            let was = std::mem::take(&mut self.front);
             self.front = Front {
                 card: id,
-                beside,
+                beside: was.beside,
+                sides: was.sides,
+                field: was.field,
                 ..Default::default()
             };
         }

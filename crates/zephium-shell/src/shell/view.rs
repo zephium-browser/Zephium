@@ -68,6 +68,9 @@ impl Render for Shell {
         self.keep_day(resized, cx);
         let bar = f32::from(head::bar());
         self.follow_sides(window, cx);
+        if self.move_sides(cx.background_executor().now()) {
+            window.request_animation_frame();
+        }
         self.follow_page(cx);
         let sidebar = self.render_sidebar(well, window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
@@ -108,14 +111,22 @@ impl Render for Shell {
             el
         });
         let settled = self.top.value() > 0.99 && !placed;
-        let sides = if settled {
-            self.sides(cw, ch)
-        } else {
+        let sides = if placed {
             Vec::new()
+        } else {
+            self.sides(cw, ch)
         };
-        self.board.borrow_mut().beside = sides.get(1).map(|(id, at)| (*id, *at + well.origin));
+        {
+            let mut board = self.board.borrow_mut();
+            board.beside = sides.get(1).map(|(id, at)| super::board::Beside {
+                id: *id,
+                at: *at + well.origin,
+                seen: (*at + well.origin).intersect(&well),
+            });
+            board.first_laid = self.first_laid(well.size.width);
+        }
         let mut stopped: Vec<_> = Vec::new();
-        for (id, room) in sides {
+        for (id, room) in sides.into_iter().filter(|_| settled) {
             stopped.extend(self.render_stopped(id, room, cx));
         }
         if settled {
@@ -191,6 +202,7 @@ impl Render for Shell {
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
         let private = today && self.store.link.private;
+        let beside = self.beside_card(cx);
         let offers = (empty > 0.01
             && (!today || private)
             && self.place == Place::Canvas
@@ -270,21 +282,22 @@ impl Render for Shell {
                             .child(super::board::unseen(self.board.clone()))
                             .child(super::board::second(self.board.clone()))
                     })
-                    .when(self.place == Place::Canvas && self.shows_day(), |el| {
-                        el.child(self.day_layer.clone())
+                    .when(beside > 0., |el| {
+                        let mut layers = div().absolute().inset_0().opacity(beside);
+                        if self.shows_day() {
+                            layers = layers.child(self.day_layer.clone());
+                        }
+                        if self.search.read(cx).is_shown() {
+                            layers = layers.child(self.search.clone());
+                        }
+                        if !self.flow_layer.read(cx).is_empty() {
+                            layers = layers.child(self.flow_layer.clone());
+                        }
+                        if !self.answer_layer.read(cx).is_empty() {
+                            layers = layers.child(self.answer_layer.clone());
+                        }
+                        el.child(layers)
                     })
-                    .when(
-                        self.place == Place::Canvas && self.search.read(cx).is_shown(),
-                        |el| el.child(self.search.clone()),
-                    )
-                    .when(
-                        self.place == Place::Canvas && !self.flow_layer.read(cx).is_empty(),
-                        |el| el.child(self.flow_layer.clone()),
-                    )
-                    .when(
-                        self.place == Place::Canvas && !self.answer_layer.read(cx).is_empty(),
-                        |el| el.child(self.answer_layer.clone()),
-                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
@@ -295,7 +308,7 @@ impl Render for Shell {
             .children(offers)
             .children(panel)
             .children(stopped)
-            .children(head)
+            .child(head)
             .children(zoom);
         let over = place()
             .children(stop)

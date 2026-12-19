@@ -561,7 +561,9 @@ impl Shell {
                     || !state.bindings.pages.contains(id)
                     || old.bindings.anonymous.contains(id) != state.bindings.anonymous.contains(id)
                 {
-                    self.board.borrow_mut().media.forget(*id, cx);
+                    if !switched {
+                        self.board.borrow_mut().media.forget(*id, cx);
+                    }
                     self.captures.remove(id);
                     self.decoding.remove(id);
                     self.reads.remove(id);
