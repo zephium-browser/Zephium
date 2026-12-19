@@ -520,6 +520,8 @@ numbers! {
         window_button: Pixels,
         window_buttons: Pixels,
         rim: Pixels,
+        place: Pixels,
+        ask: Pixels,
         field_closed: Pixels,
         field_open: Pixels,
         field_bar: Pixels,
