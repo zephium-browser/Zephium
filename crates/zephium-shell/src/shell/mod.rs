@@ -136,15 +136,25 @@ fn bind_profile(keys: &[zephium_host::keymap::KeymapEntry], cx: &mut gpui::App) 
         .filter(|b| b.meta() != Some(PROFILE))
         .cloned()
         .collect();
-    let Ok(shell) = gpui::KeyBindingContextPredicate::parse("Shell") else {
+    let (Ok(shell), Ok(page)) = (
+        gpui::KeyBindingContextPredicate::parse("Shell"),
+        gpui::KeyBindingContextPredicate::parse("Shell && !Canvas"),
+    ) else {
         return;
     };
-    let shell = Rc::new(shell);
+    let (shell, page) = (Rc::new(shell), Rc::new(page));
     for entry in keys.iter().rev() {
         let Some(key) = &entry.accelerator else {
             continue;
         };
-        let action: Box<dyn gpui::Action> = match Command::from_id(&entry.id) {
+        let command = Command::from_id(&entry.id);
+        // Only an open page goes back and forward. On the canvas Alt and an
+        // arrow, which do that outside the Mac, move what is selected.
+        let at = match command {
+            Some(Command::Back | Command::Forward) => &page,
+            _ => &shell,
+        };
+        let action: Box<dyn gpui::Action> = match command {
             Some(Command::Field) => Box::new(FocusField),
             Some(Command::New) => Box::new(NewPage),
             Some(Command::Close) => Box::new(CloseCard),
@@ -167,7 +177,7 @@ fn bind_profile(keys: &[zephium_host::keymap::KeymapEntry], cx: &mut gpui::App) 
             .to_ascii_lowercase()
             .replace("option+", "alt+")
             .replace('+', "-");
-        if let Ok(binding) = KeyBinding::load(&key, action, Some(shell.clone()), false, None, cx) {
+        if let Ok(binding) = KeyBinding::load(&key, action, Some(at.clone()), false, None, cx) {
             bindings.push(binding.with_meta(PROFILE));
         }
     }
