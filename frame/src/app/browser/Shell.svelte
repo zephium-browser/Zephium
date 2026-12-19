@@ -20,6 +20,7 @@
   import { SidebarPagePermission } from "$features/permissions";
   import { Dock } from "$features/dock";
   import { DownloadPulse, DownloadStatus } from "$features/downloads";
+  import { loadBookmarkBar } from "$features/bookmarks";
   import { loadMediaPlayer } from "$features/media";
   import { mediaPlayer } from "$domain/media-player";
   import { UpdateNotice } from "$features/updates";
@@ -48,6 +49,7 @@
   import { surface as browserPage } from "$domain/surface";
   import { loadToolSlot } from "$features/tools";
   import * as toolHost from "$session/tools.svelte";
+  import { editTool, toolSession } from "$session/tool-drafts.svelte";
   import * as notices from "$session/notice.svelte";
   import { SettingsNavigation } from "$features/settings";
   import { loadLibraryPage } from "$features/library";
@@ -244,6 +246,33 @@
   let toolPage = $derived(browserPage.toolPage());
   let besideRail = $derived(paneled || toolPage);
   let incognito = $derived(tabs.profile()?.kind === "incognito");
+  let bookmarkProfile = $derived(
+    !incognito &&
+      browserPage.currentPage() === null &&
+      !paneled &&
+      preferences.value("sidebar.bookmarks") === "true"
+      ? tabs.profile()?.id
+      : null,
+  );
+
+  let cancelFolder: (() => void) | undefined;
+  function showBookmarks(profile: string, folder: string | null) {
+    if (profile !== bookmarkProfile) return;
+    editTool(toolSession(profile, "bookmarks"), { query: "", scrollTop: 0 });
+    cancelFolder = bookmarkReveal.requestFolder(profile, folder);
+    toolHost.open("bookmarks");
+  }
+
+  // The tool can close before the lazy panel takes its folder.
+  function dismissFolder() {
+    cancelFolder?.();
+    cancelFolder = undefined;
+  }
+  onDestroy(dismissFolder);
+  $effect(() => {
+    if (toolHost.activeTool() !== "bookmarks") untrack(dismissFolder);
+  });
+
   // The column's body settles in only when the environment changes, never on launch.
   let modeSwitched = $state(false);
   let shownMode: boolean | null = null;
@@ -533,6 +562,21 @@
                 </UtilityTray>
               {/snippet}
             </AddressField>
+            {#if bookmarkProfile && sidebarVisible}
+              {@const profile = bookmarkProfile}
+              {#key profile}
+                <LazyView
+                  loader={loadBookmarkBar}
+                  loadingLabel={m.surface_loading()}
+                  failureLabel={m.bookmarks_unavailable()}
+                  retryLabel={m.surface_retry()}
+                >
+                  {#snippet children(Bar)}
+                    <Bar {profile} onOpen={(folder) => showBookmarks(profile, folder)} />
+                  {/snippet}
+                </LazyView>
+              {/key}
+            {/if}
             <!-- Work floats its page over the whole window, sidebar included. -->
             {#if !inWork}<SidebarPagePermission />{/if}
 

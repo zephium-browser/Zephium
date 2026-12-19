@@ -107,6 +107,102 @@ fn a_store_request_is_answered_from_the_reader() {
     assert_eq!(entries[0].url, "https://read.example/");
 }
 
+fn ui_commands(shell: &mut Shell) -> std::sync::mpsc::Receiver<String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    shell.emit = Box::new(move |projection| {
+        if let Projection::UiCommand(command) = projection {
+            send.send(command).unwrap();
+        }
+    });
+    receive
+}
+
+#[test]
+fn the_bar_refreshes_only_for_confirmed_bookmark_edits_without_an_extension_listener() {
+    use zephium_core::bookmarks::{BookmarkFailure, BookmarkReply, BookmarkRequest};
+
+    let (mut shell, engine, _, _, _) = browsed();
+    let profile = shell.windows.focused().unwrap().profile;
+    let commands = ui_commands(&mut shell);
+    let edit = || BookmarkRequest::Update {
+        id: 1,
+        title: Some("Edited".into()),
+        url: None,
+    };
+    let delete = BookmarkRequest::Delete {
+        id: 1,
+        recursive: false,
+    };
+    let reply = |token, result| {
+        Command::StoreRead(StoreReadResult::ExtensionData {
+            token,
+            reply: ExtensionDataReply::Bookmarks(result),
+        })
+    };
+
+    for (number, request) in [
+        BookmarkRequest::Entries { ids: vec![1] },
+        edit(),
+        edit(),
+        delete,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ask(
+            &mut shell,
+            profile,
+            number as u64 + 40,
+            ExtensionDataCall::Bookmarks(request),
+        );
+    }
+    shell.handle(reply(1, BookmarkReply::Entries(Vec::new())));
+    shell.handle(reply(2, BookmarkReply::Failed(BookmarkFailure::Missing)));
+    assert!(commands.try_recv().is_err());
+
+    shell.handle(reply(3, BookmarkReply::Entries(Vec::new())));
+    assert_eq!(commands.try_recv().unwrap(), "bookmark.changed");
+    shell.handle(reply(3, BookmarkReply::Entries(Vec::new())));
+    assert!(commands.try_recv().is_err());
+    shell.handle(reply(4, BookmarkReply::Done));
+    assert_eq!(commands.try_recv().unwrap(), "bookmark.changed");
+    assert_eq!(engine.extension_data_answers.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn only_successful_bookmark_imports_for_the_displayed_profile_refresh_the_bar() {
+    let (mut shell, _, _, _, _) = browsed();
+    let commands = ui_commands(&mut shell);
+    let destination = shell.import_destination().unwrap();
+    let bookmarks = || crate::ImportWork::Bookmarks {
+        folder: "Imported".into(),
+        nodes: vec![zephium_core::bookmarks::ImportNode::Folder {
+            title: "Empty".into(),
+            children: Vec::new(),
+        }],
+    };
+    for work in [
+        crate::ImportWork::History(vec![]),
+        bookmarks(),
+        bookmarks(),
+        bookmarks(),
+    ] {
+        shell.handle(Command::Import {
+            destination,
+            work: Box::new(work),
+            done: crate::ImportCompletion::new(|_| {}),
+        });
+    }
+    shell.on_import_read(1, Some((1, false)));
+    shell.on_import_read(2, None);
+    assert!(commands.try_recv().is_err());
+    shell.on_import_read(3, Some((0, false)));
+    assert_eq!(commands.try_recv().unwrap(), "bookmark.changed");
+    shell.windows.focused_mut().unwrap().profile = ProfileId::from(9_999);
+    shell.on_import_read(4, Some((1, false)));
+    assert!(commands.try_recv().is_err());
+}
+
 #[test]
 fn visits_are_described_only_while_an_extension_listens() {
     let (mut shell, engine, screen, store, queue) = browsed();

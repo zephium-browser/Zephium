@@ -22,13 +22,17 @@ enum Pending {
     AddPage,
 }
 
+enum ImportRefresh {
+    None,
+    Icons(ProfileId),
+    Bookmarks(ProfileId),
+}
+
 #[derive(Default)]
 pub(super) struct BookmarkState {
     pending: std::collections::HashMap<u64, Pending>,
-    imports: std::collections::HashMap<u64, ImportCompletion>,
+    imports: std::collections::HashMap<u64, (ImportCompletion, ImportRefresh)>,
     exports: std::collections::HashMap<u64, ExportCompletion>,
-    /// Icon imports by token, with the profile whose sidebar reads them back.
-    icon_imports: std::collections::HashMap<u64, ProfileId>,
     next_token: u64,
 }
 
@@ -146,6 +150,16 @@ impl Shell {
         }
     }
 
+    pub(super) fn bookmarks_changed(&self, profile: ProfileId) {
+        if self
+            .windows
+            .focused()
+            .is_some_and(|window| window.profile == profile)
+        {
+            (self.emit)(Projection::UiCommand("bookmark.changed".into()));
+        }
+    }
+
     pub(super) fn on_bookmarks_read(
         &mut self,
         token: u64,
@@ -185,9 +199,12 @@ impl Shell {
             BookmarkSurfaceReply::Results(nodes) => BookmarkResponse::Results {
                 items: self.bookmark_views(profile, nodes),
             },
-            BookmarkSurfaceReply::Saved(id) => BookmarkResponse::Saved {
-                id: id.map(|id| id.to_string()),
-            },
+            BookmarkSurfaceReply::Saved(id) => {
+                self.bookmarks_changed(profile);
+                BookmarkResponse::Saved {
+                    id: id.map(|id| id.to_string()),
+                }
+            }
             BookmarkSurfaceReply::Failed(failure) => BookmarkResponse::Error {
                 error: error(failure),
             },
@@ -261,10 +278,15 @@ impl Shell {
             done.finish(None);
             return;
         }
-        if let ImportWork::Essentials(sites) = work {
-            done.finish(Some((self.keep_imported_sites(space, sites), false)));
-            return;
-        }
+        let refresh = match work {
+            ImportWork::Essentials(sites) => {
+                done.finish(Some((self.keep_imported_sites(space, sites), false)));
+                return;
+            }
+            ImportWork::Icons(_) => ImportRefresh::Icons(profile),
+            ImportWork::Bookmarks { .. } => ImportRefresh::Bookmarks(profile),
+            ImportWork::History(_) => ImportRefresh::None,
+        };
         if self.bookmarks.imports.len() >= MAX_PENDING_BOOKMARK_CALLS {
             done.finish(None);
             return;
@@ -275,12 +297,8 @@ impl Shell {
         };
         self.bookmarks.next_token = self.bookmarks.next_token.wrapping_add(1);
         let token = self.bookmarks.next_token;
-        let icons = matches!(work, ImportWork::Icons(_));
         if reads.request_import(token, profile, work) {
-            self.bookmarks.imports.insert(token, done);
-            if icons {
-                self.bookmarks.icon_imports.insert(token, profile);
-            }
+            self.bookmarks.imports.insert(token, (done, refresh));
         } else {
             done.finish(None);
         }
@@ -331,13 +349,18 @@ impl Shell {
     }
 
     pub(super) fn on_import_read(&mut self, token: u64, added: Option<(u32, bool)>) {
-        if let Some(done) = self.bookmarks.imports.remove(&token) {
-            done.finish(added);
+        let Some((done, refresh)) = self.bookmarks.imports.remove(&token) else {
+            return;
+        };
+        // A folder-only import can change the root without adding a link.
+        if let (ImportRefresh::Bookmarks(profile), Some(_)) = (&refresh, added) {
+            self.bookmarks_changed(*profile);
         }
+        done.finish(added);
         // Imported Essentials are unloaded tabs that read their icons from the
         // cache; the icons just stored reach them through the same read the
         // sidebar makes at startup.
-        if let Some(profile) = self.bookmarks.icon_imports.remove(&token) {
+        if let ImportRefresh::Icons(profile) = refresh {
             if let Some(space) = self
                 .windows
                 .focused()
@@ -352,8 +375,7 @@ impl Shell {
     /// Every completion is answered, including when the shell is shutting down
     /// and the read queue will never deliver.
     pub(super) fn fail_pending_bookmark_calls(&mut self) {
-        self.bookmarks.icon_imports.clear();
-        for (_, done) in std::mem::take(&mut self.bookmarks.imports) {
+        for (_, (done, _)) in std::mem::take(&mut self.bookmarks.imports) {
             done.finish(None);
         }
         for (_, done) in std::mem::take(&mut self.bookmarks.exports) {

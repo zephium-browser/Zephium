@@ -4,8 +4,10 @@ type UiCommandState = { id: string; seq: number };
 
 let command = $state.raw<UiCommandState>({ id: "", seq: 0 });
 let seq = 0;
+let bookmarkRevision = $state(0);
 
 export const uiCommand = () => command;
+export const bookmarkChanges = () => bookmarkRevision;
 
 let lifecycle = 0;
 let initialized = false;
@@ -15,6 +17,12 @@ let unlisten: (() => void) | null = null;
 async function initialize(generation: number) {
   const stop = await events.uiCommand.listen((event) => {
     if (generation !== lifecycle) return;
+    // A store change and a user command can land before the same render.
+    // Neither should replace the other.
+    if (event.payload === "bookmark.changed") {
+      bookmarkRevision += 1;
+      return;
+    }
     seq += 1;
     command = { id: event.payload, seq };
   });

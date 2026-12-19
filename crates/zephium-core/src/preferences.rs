@@ -7,6 +7,7 @@ pub const KEYS: &[&str] = &[
     "search.suggestions",
     "sidebar.mode",
     "sidebar.width",
+    "sidebar.bookmarks",
     "ui.accent",
     "ui.material",
     "ui.reduce-motion",
@@ -338,6 +339,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         | "time.enabled"
         | "work.screenshots"
         | "ui.contrast"
+        | "sidebar.bookmarks"
         | "search.history"
         | "tabs.switch-to-open"
         | "tabs.automatic-pip"
@@ -490,6 +492,12 @@ mod tests {
     #[test]
     fn settings_are_closed_and_values_are_bounded() {
         assert!(value_allowed("sidebar.mode", "compact"));
+        let bookmarks = "sidebar.bookmarks";
+        assert!(KEYS.contains(&bookmarks));
+        assert!(value_allowed(bookmarks, "true"));
+        assert!(value_allowed(bookmarks, "false"));
+        assert!(!value_allowed(bookmarks, "1"));
+        assert!(!value_allowed(bookmarks, " true"));
         assert!(KEYS.contains(&"sidebar.width"));
         for width in ["180", "240", "360", "460"] {
             assert!(value_allowed("sidebar.width", width));

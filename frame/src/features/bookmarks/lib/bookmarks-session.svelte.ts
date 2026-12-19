@@ -153,6 +153,14 @@ export class BookmarksSession {
       : this.read({ kind: "list", folder: this.folder });
   }
 
+  /** Re-read after a confirmed edit, including one made outside this view.
+   *  A pending navigation still owns the next view. Refresh its destination. */
+  storeChanged() {
+    this.settled += 1;
+    if (this.loading) this.refreshPending = true;
+    else return this.refresh();
+  }
+
   /** A write either applies and the view is read again, or reports why not. */
   private async write(call: BookmarkCall): Promise<string | null | false> {
     const response = await this.call(call);
@@ -160,10 +168,7 @@ export class BookmarksSession {
       this.error = response.error;
       return false;
     }
-    this.settled += 1;
-    // A pending navigation still owns the next view; refresh its destination.
-    if (this.loading) this.refreshPending = true;
-    else await this.refresh();
+    await this.storeChanged();
     return response.kind === "saved" ? response.id : null;
   }
 

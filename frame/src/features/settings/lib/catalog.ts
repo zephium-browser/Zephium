@@ -104,6 +104,12 @@ export const fields = {
     description: m.look_tint_desc,
     initial: "0",
   },
+  "appearance.bookmarks-bar": {
+    section: "appearance",
+    label: m.settings_bookmarks_bar,
+    description: m.settings_bookmarks_bar_desc,
+    initial: false,
+  },
   "appearance.font": {
     section: "appearance",
     label: m.look_font,
