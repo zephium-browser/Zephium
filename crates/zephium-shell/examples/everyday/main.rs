@@ -1,0 +1,643 @@
+//! Pictures of settings, history, bookmarks, downloads, the profile menu, the
+//! first start and stopped pages, from a made-up browser and a profile that is
+//! thrown away. Every list is read through the real owners.
+//! `cargo run -p zephium-shell --example everyday -- <dir> [name] [light|dark|both] [narrow]`
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{ensure, Context as _};
+use gpui::*;
+use zephium_core::ports::engine::{NavigationBlockReason, NavigationFailureReason as Why};
+use zephium_core::preferences::{Preference, PreferenceValue};
+use zephium_host::bookmarks::{BookmarkAsk, Browser};
+use zephium_host::cards::Profile;
+use zephium_host::history::HistoryAsk;
+use zephium_host::product::{CanvasEdit, CardId, Change, Intent, Open, Origin};
+use zephium_host::settings::SettingChange;
+use zephium_shell::ask::Question;
+use zephium_shell::downloads::{Downloading, Got};
+use zephium_shell::model::Product;
+use zephium_shell::pages::{PageEvent, StandIn};
+use zephium_shell::places::{Panel, SettingsGroup as Group, StartStep as Step};
+use zephium_shell::{Chrome, Shell};
+use zephium_ui::Appearance;
+
+const MADE_UP: &str = "ZEPHIUM_MADE_UP_BROWSERS";
+
+const SITES: [(&str, &str, u32); 12] = [
+    ("https://news.example/", "The morning briefing", 0xC8553D),
+    (
+        "https://maps.example/lisbon",
+        "Lisbon to Sintra by train",
+        0x3C7A57,
+    ),
+    (
+        "https://shop.example/desk/walnut",
+        "Walnut desk, 160 cm",
+        0x8A5A2B,
+    ),
+    (
+        "https://docs.example/gpui/layout",
+        "Elements and layout",
+        0x2F5D8C,
+    ),
+    ("https://mail.example/inbox", "Inbox (3)", 0x4A6FA5),
+    (
+        "https://recipes.example/caldo-verde",
+        "Caldo verde, the way my aunt makes it",
+        0x5C7F3A,
+    ),
+    (
+        "https://video.example/watch?v=12",
+        "Building fast native apps",
+        0xB23A48,
+    ),
+    ("https://code.example/pulls", "Pull requests", 0x24292F),
+    ("https://calendar.example/week", "This week", 0x2B6CB0),
+    ("https://bank.example/accounts", "Accounts", 0x27474E),
+    (
+        "https://music.example/album/fado",
+        "Fado em Si Bemol",
+        0x6B4E71,
+    ),
+    (
+        "https://travel.example/hotels?city=lisbon",
+        "Quiet hotels in Alfama with a view of the river and breakfast included",
+        0xD08C2E,
+    ),
+];
+
+/// A Chrome folder with two profiles, written as Chrome writes it.
+fn make_up(home: &Path) -> anyhow::Result<()> {
+    let root = home.join("Library/Application Support/Google/Chrome");
+    let default = root.join("Default");
+    std::fs::create_dir_all(&default)?;
+    std::fs::create_dir_all(root.join("Profile 1"))?;
+    std::fs::write(
+        root.join("Local State"),
+        r#"{"profile":{"info_cache":{"Default":{"name":"Anna"},"Profile 1":{"name":"Work"}}}}"#,
+    )?;
+    let link = |n: usize| {
+        let (url, name, _) = SITES[n % SITES.len()];
+        format!(r#"{{"type":"url","name":"{name}","url":"{url}"}}"#)
+    };
+    let folder = |name: &str, inside: &[usize]| {
+        let inside: Vec<_> = inside.iter().map(|n| link(*n)).collect();
+        format!(
+            r#"{{"type":"folder","name":"{name}","children":[{}]}}"#,
+            inside.join(",")
+        )
+    };
+    let bar = [
+        folder("Lisbon in May", &[1, 11, 5]),
+        folder("The new flat", &[2, 9]),
+        link(0),
+        link(3),
+        link(8),
+        link(10),
+    ];
+    let bookmarks = format!(
+        r#"{{"roots":{{"bookmark_bar":{{"type":"folder","name":"Bar","children":[{}]}}}},"version":1}}"#,
+        bar.join(",")
+    );
+    std::fs::write(default.join("Bookmarks"), &bookmarks)?;
+    std::fs::write(root.join("Profile 1/Bookmarks"), &bookmarks)?;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs() as i64;
+    let mut sql = String::from(
+        "CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT);\
+         CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER);",
+    );
+    for (n, (url, name, _)) in SITES.iter().enumerate() {
+        sql += &format!("INSERT INTO urls VALUES({}, '{url}', '{name}');", n + 1);
+    }
+    for n in 0..260i64 {
+        // A morning, an afternoon and an evening, for about three weeks.
+        let at = now - n * 6_300 - (n * n % 17) * 160;
+        let chrome = (at + 11_644_473_600) * 1_000_000;
+        let url = (n * 7 + n / 4) % SITES.len() as i64 + 1;
+        sql += &format!("INSERT INTO visits(url, visit_time) VALUES({url}, {chrome});");
+    }
+    let made = std::process::Command::new("sqlite3")
+        .arg(default.join("History"))
+        .arg(sql)
+        .status()
+        .context("sqlite3 is needed to make up a history")?;
+    ensure!(made.success(), "the made-up history was refused");
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shot {
+    Settings(Group),
+    SettingsFind(&'static str),
+    KeysListen,
+    KeysClash,
+    History,
+    HistoryFind(&'static str),
+    HistoryForgot,
+    HistoryClear,
+    HistoryNone,
+    Bookmarks,
+    BookmarksFolder,
+    BookmarksRename,
+    BookmarksNone,
+    Downloads,
+    DownloadsNone,
+    Person,
+    PersonSpaces,
+    Start(Step),
+    StartBrought,
+    StartApps,
+    Stopped(&'static str),
+}
+
+impl Shot {
+    fn name(self) -> String {
+        match self {
+            Self::Settings(g) => format!("settings-{g:?}").to_lowercase(),
+            Self::SettingsFind(w) => format!("settings-find-{w}"),
+            Self::KeysListen => "settings-keys-listening".into(),
+            Self::KeysClash => "settings-keys-clash".into(),
+            Self::History => "history".into(),
+            Self::HistoryFind(w) => format!("history-find-{w}"),
+            Self::HistoryForgot => "history-forgot".into(),
+            Self::HistoryClear => "history-clear".into(),
+            Self::HistoryNone => "history-none".into(),
+            Self::Bookmarks => "bookmarks".into(),
+            Self::BookmarksFolder => "bookmarks-folder".into(),
+            Self::BookmarksRename => "bookmarks-rename".into(),
+            Self::BookmarksNone => "bookmarks-none".into(),
+            Self::Downloads => "downloads-place".into(),
+            Self::DownloadsNone => "downloads-none".into(),
+            Self::Person => "person".into(),
+            Self::PersonSpaces => "person-spaces".into(),
+            Self::Start(s) => format!("start-{s:?}").to_lowercase(),
+            Self::StartBrought => "start-brought".into(),
+            Self::StartApps => "start-apps-brought".into(),
+            Self::Stopped(w) => format!("stopped-{w}"),
+        }
+    }
+    /// Shown as on the first day, with nothing brought over yet.
+    fn bare(self) -> bool {
+        matches!(
+            self,
+            Self::HistoryNone
+                | Self::BookmarksNone
+                | Self::DownloadsNone
+                | Self::Start(_)
+                | Self::StartBrought
+                | Self::StartApps
+        )
+    }
+}
+
+const ALL: &[Shot] = &[
+    Shot::Settings(Group::General),
+    Shot::Settings(Group::Look),
+    Shot::Settings(Group::Search),
+    Shot::Settings(Group::Privacy),
+    Shot::Settings(Group::Keys),
+    Shot::Settings(Group::About),
+    Shot::SettingsFind("memory"),
+    Shot::SettingsFind("zzz"),
+    Shot::KeysListen,
+    Shot::KeysClash,
+    Shot::History,
+    Shot::HistoryFind("lisbon"),
+    Shot::HistoryFind("zzz"),
+    Shot::HistoryForgot,
+    Shot::HistoryClear,
+    Shot::HistoryNone,
+    Shot::Bookmarks,
+    Shot::BookmarksFolder,
+    Shot::BookmarksRename,
+    Shot::BookmarksNone,
+    Shot::Downloads,
+    Shot::DownloadsNone,
+    Shot::Person,
+    Shot::PersonSpaces,
+    Shot::Start(Step::Bring),
+    Shot::Start(Step::Apps),
+    Shot::Start(Step::Try),
+    Shot::StartBrought,
+    Shot::StartApps,
+    Shot::Stopped("offline"),
+    Shot::Stopped("no-site"),
+    Shot::Stopped("silent"),
+    Shot::Stopped("slow"),
+    Shot::Stopped("insecure"),
+    Shot::Stopped("harmful"),
+    Shot::Stopped("tracker"),
+    Shot::Stopped("other"),
+    Shot::Stopped("crashed"),
+    Shot::Stopped("certificate"),
+];
+
+fn main() -> anyhow::Result<()> {
+    if std::env::var_os(MADE_UP).is_none() {
+        // The folder is named before anything reads it.
+        let home = tempfile::tempdir()?;
+        make_up(home.path())?;
+        let run = std::process::Command::new(std::env::current_exe()?)
+            .args(std::env::args_os().skip(1))
+            .env(MADE_UP, home.path())
+            .status()?;
+        ensure!(run.success(), "the pictures were not made");
+        return Ok(());
+    }
+    let args: Vec<String> = std::env::args().collect();
+    let dir = PathBuf::from(args.get(1).context("say where the pictures go")?);
+    let only = args.get(2).cloned().unwrap_or_else(|| "all".into());
+    let looks = match args.get(3).map(String::as_str) {
+        Some("light") => vec![Appearance::Light],
+        Some("dark") => vec![Appearance::Dark],
+        _ => vec![Appearance::Light, Appearance::Dark],
+    };
+    let narrow = args.get(4).is_some_and(|a| a == "narrow");
+    std::fs::create_dir_all(&dir)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let _guard = runtime.enter();
+    for &shot in ALL {
+        if only != "all" && !shot.name().starts_with(&only) {
+            continue;
+        }
+        for &look in &looks {
+            // An ordinary profile in a folder that is thrown away: a private
+            // one would keep no history to look at.
+            let (private, temp) = zephium_host::ProfileDirectory::throwaway()?;
+            drop(private);
+            let home = zephium_host::ProfileDirectory::open(temp.path().to_owned())?;
+            let profile = runtime.block_on(Profile::prepare(home))?;
+            let made = runtime.block_on(prepare(&profile, shot, look));
+            let drawn = made.and_then(|(product, writer, page)| {
+                let drawn = render(&dir, shot, look, narrow, product, page);
+                ensure!(runtime.block_on(writer.finish()), "could not save");
+                drawn
+            });
+            let closed = runtime.block_on(profile.close());
+            drawn.with_context(|| shot.name())?;
+            ensure!(closed, "could not close the profile");
+        }
+    }
+    Ok(())
+}
+
+async fn settle<T>(
+    receipt: Result<tokio::sync::oneshot::Receiver<Result<T, &'static str>>, &'static str>,
+) -> anyhow::Result<T> {
+    receipt
+        .map_err(anyhow::Error::msg)?
+        .await?
+        .map_err(anyhow::Error::msg)
+}
+
+async fn prepare(
+    profile: &Profile,
+    shot: Shot,
+    look: Appearance,
+) -> anyhow::Result<(Product, zephium_shell::model::Writer, CardId)> {
+    let connect = async || {
+        let made = Product::connect(profile).await;
+        made.map_err(|e| anyhow::anyhow!("no workspace: {e:?}"))
+    };
+    let (product, writer) = connect().await?;
+    let (scope, revision) = product.scope();
+    drop(product);
+    ensure!(writer.finish().await, "could not finish setup");
+    let set = async |what, to| settle(profile.settings.ask(SettingChange::Set(what, to))).await;
+    if !matches!(shot, Shot::Start(_) | Shot::StartBrought | Shot::StartApps) {
+        set(Preference::FirstStart, PreferenceValue::Text("done".into())).await?;
+    }
+    let word = match look {
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
+    };
+    set(Preference::Appearance, PreferenceValue::Text(word.into())).await?;
+    set(
+        Preference::Exceptions,
+        PreferenceValue::Text("music.example\ncalls.example".into()),
+    )
+    .await?;
+    if !shot.bare() {
+        let chrome = || (Browser::Chrome, "Default".to_owned());
+        let (browser, id) = chrome();
+        settle(profile.bookmarks.ask(BookmarkAsk::Browser {
+            browser,
+            profile: id,
+        }))
+        .await?;
+        let (browser, id) = chrome();
+        settle(profile.history.ask(HistoryAsk::Browser {
+            browser,
+            profile: id,
+        }))
+        .await?;
+    }
+    let edit = CanvasEdit::Intent(Intent::Open {
+        content: Open::Page {
+            url: "https://travel.example/hotels".into(),
+            title: "Quiet hotels in Alfama".into(),
+        },
+        origin: Origin::Field,
+    });
+    let op = profile
+        .product()
+        .edit(scope, revision, edit)
+        .await
+        .map_err(|e| anyhow::anyhow!("no page: {e:?}"))?;
+    let page = op.changes.into_iter().find_map(|c| match c {
+        Change::Card(_, id) => Some(id),
+        _ => None,
+    });
+    let (product, writer) = connect().await?;
+    Ok((product, writer, page.context("no page was made")?))
+}
+
+fn icon(colour: u32) -> image::RgbaImage {
+    let [_, r, g, b] = colour.to_be_bytes();
+    let side = 64u32;
+    image::RgbaImage::from_fn(side, side, |x, y| {
+        let centre = side as f32 / 2.;
+        let (dx, dy) = (x as f32 - centre, y as f32 - centre);
+        let away = (dx * dx + dy * dy).sqrt();
+        // A disc with a ring in it: enough to tell sites apart.
+        let ring = (away - 15.).abs() < 4.;
+        let seen = ((31. - away).clamp(0., 1.) * 255.) as u8;
+        if ring {
+            image::Rgba([255, 255, 255, seen])
+        } else {
+            image::Rgba([r, g, b, seen])
+        }
+    })
+}
+
+fn downloads() -> Vec<Downloading> {
+    let one = |id: &'static str, name: &'static str, site: &'static str, got, total| Downloading {
+        id: id.into(),
+        name: name.into(),
+        site: site.into(),
+        received: total * 2 / 5,
+        total: Some(total),
+        got,
+        insecure: false,
+    };
+    vec![
+        one(
+            "1",
+            "floor-plan-v3.pdf",
+            "flat.example",
+            Got::Coming,
+            18_400_000,
+        ),
+        one(
+            "2",
+            "driver-setup.dmg",
+            "tools.example",
+            Got::Held,
+            4_200_000,
+        ),
+        one(
+            "3",
+            "Lisbon photos.zip",
+            "photos.example",
+            Got::Done,
+            1_240_000_000,
+        ),
+        one(
+            "4",
+            "invoice-2026-12.pdf",
+            "shop.example",
+            Got::Done,
+            212_000,
+        ),
+        one(
+            "5",
+            "talk.mp4",
+            "video.example",
+            Got::Failed("The connection broke. Nothing is lost, it can go on.".into()),
+            720_000_000,
+        ),
+        one("6", "contract.docx", "mail.example", Got::Done, 88_000),
+    ]
+}
+
+type Act<'a> = dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'a;
+
+fn render(
+    dir: &Path,
+    shot: Shot,
+    look: Appearance,
+    narrow: bool,
+    product: Product,
+    page: CardId,
+) -> anyhow::Result<()> {
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_platform::current_text_system(),
+        Arc::new(zephium_ui::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        zephium_ui::theme::install(look, cx);
+        zephium_shell::bind_keys(cx);
+        if shot == Shot::Settings(Group::About) {
+            cx.set_global(zephium_shell::UpdateStatus(
+                zephium_host::updater::State::Ready,
+            ));
+        }
+    });
+    let pages = Rc::new(RefCell::new(StandIn::new()));
+    let mut made = None;
+    let width = if narrow { 760. } else { 1440. };
+    let handle = cx.open_window(size(px(width), px(900.)), |window, cx| {
+        let shell = cx.new(|cx| Shell::new(product, pages, Chrome::Mac, window, cx));
+        made = Some(shell.clone());
+        cx.new(|cx| gpui_component::Root::new(shell, window, cx))
+    })?;
+    let shell = made.context("no shell")?;
+    let any: AnyWindowHandle = handle.into();
+    let draw = |cx: &mut HeadlessAppContext| -> anyhow::Result<()> {
+        cx.run_until_parked();
+        cx.update_window(any, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx)
+        })?;
+        Ok(())
+    };
+    // The owners answer on threads of their own, so time really passes.
+    let pass = |cx: &mut HeadlessAppContext, frames: usize| -> anyhow::Result<()> {
+        for _ in 0..frames {
+            std::thread::sleep(Duration::from_millis(25));
+            cx.advance_clock(Duration::from_millis(60));
+            draw(cx)?;
+        }
+        Ok(())
+    };
+    let act = |cx: &mut HeadlessAppContext, f: &Act| -> anyhow::Result<()> {
+        cx.update_window(any, |_, window, cx| {
+            shell.update(cx, |s, cx| f(s, window, cx))
+        })
+    };
+    let press = |cx: &mut HeadlessAppContext, keys: &'static str| -> anyhow::Result<()> {
+        let keystroke = Keystroke::parse(keys)?;
+        cx.update_window(any, |_, window, cx| {
+            window.dispatch_keystroke(keystroke, cx);
+        })?;
+        Ok(())
+    };
+    act(&mut cx, &|s, w, cx| {
+        for (url, _, colour) in SITES {
+            s.page_event(
+                PageEvent::SiteIcon {
+                    url: url.into(),
+                    icon: icon(colour),
+                },
+                w,
+                cx,
+            );
+        }
+        if matches!(shot, Shot::Downloads) {
+            s.set_downloads(downloads(), cx);
+        }
+    })?;
+    pass(&mut cx, 8)?;
+    match shot {
+        Shot::Settings(group) => act(&mut cx, &|s, _, cx| s.show_settings(group, cx))?,
+        Shot::SettingsFind(words) => {
+            act(&mut cx, &|s, _, cx| s.show_settings(Group::General, cx))?;
+            pass(&mut cx, 3)?;
+            act(&mut cx, &|s, w, cx| s.find_setting(words, w, cx))?;
+        }
+        Shot::KeysListen | Shot::KeysClash => {
+            act(&mut cx, &|s, _, cx| s.show_settings(Group::Keys, cx))?;
+            pass(&mut cx, 3)?;
+            act(&mut cx, &|s, w, cx| s.change_keys("nav.reload", w, cx))?;
+            pass(&mut cx, 2)?;
+            if shot == Shot::KeysClash {
+                press(
+                    &mut cx,
+                    if cfg!(target_os = "macos") {
+                        "cmd-t"
+                    } else {
+                        "ctrl-t"
+                    },
+                )?;
+            }
+        }
+        Shot::History | Shot::HistoryNone => {
+            act(&mut cx, &|s, _, cx| s.show_panel(Some(Panel::History), cx))?
+        }
+        Shot::HistoryFind(words) => {
+            act(&mut cx, &|s, _, cx| s.show_panel(Some(Panel::History), cx))?;
+            pass(&mut cx, 6)?;
+            act(&mut cx, &|s, w, cx| s.write_in_place(words, w, cx))?;
+        }
+        Shot::HistoryForgot | Shot::HistoryClear => {
+            act(&mut cx, &|s, _, cx| s.show_panel(Some(Panel::History), cx))?;
+            pass(&mut cx, 10)?;
+            act(&mut cx, &|s, _, cx| {
+                s.forget_in_history(shot == Shot::HistoryClear, cx)
+            })?;
+        }
+        Shot::Bookmarks | Shot::BookmarksNone => act(&mut cx, &|s, _, cx| {
+            s.show_panel(Some(Panel::Bookmarks), cx)
+        })?,
+        Shot::BookmarksFolder | Shot::BookmarksRename => {
+            act(&mut cx, &|s, _, cx| {
+                s.show_panel(Some(Panel::Bookmarks), cx)
+            })?;
+            for _ in 0..2 {
+                pass(&mut cx, 8)?;
+                press(&mut cx, "down")?;
+                press(&mut cx, "enter")?;
+            }
+            pass(&mut cx, 8)?;
+            if shot == Shot::BookmarksRename {
+                act(&mut cx, &|s, w, cx| s.rename_bookmark_at(1, w, cx))?;
+            }
+        }
+        Shot::Downloads | Shot::DownloadsNone => act(&mut cx, &|s, _, cx| {
+            s.show_panel(Some(Panel::Downloads), cx)
+        })?,
+        Shot::Person | Shot::PersonSpaces => {
+            act(&mut cx, &|s, w, cx| {
+                let at = Bounds::new(point(px(10.), px(856.)), size(px(220.), px(34.)));
+                s.person_menu(at, w, cx)
+            })?;
+            if shot == Shot::PersonSpaces {
+                pass(&mut cx, 6)?;
+                press(&mut cx, "down")?;
+                press(&mut cx, "right")?;
+            }
+        }
+        Shot::Start(step) => act(&mut cx, &|s, w, cx| s.show_start(step, w, cx))?,
+        Shot::StartBrought | Shot::StartApps => {
+            act(&mut cx, &|s, w, cx| s.show_start(Step::Bring, w, cx))?;
+            pass(&mut cx, 8)?;
+            act(&mut cx, &|s, _, cx| {
+                s.bring_from(Browser::Chrome, "Default".into(), cx)
+            })?;
+            pass(&mut cx, 40)?;
+            if shot == Shot::StartApps {
+                act(&mut cx, &|s, w, cx| s.turn_start(Step::Apps, w, cx))?;
+            }
+        }
+        Shot::Stopped(which) => {
+            act(&mut cx, &|s, w, cx| s.open(page, w, cx))?;
+            pass(&mut cx, 16)?;
+            let at = |url: &str| Some(url.to_owned());
+            let (why, refused) = match which {
+                "offline" => (Some(Why::Offline), at("https://travel.example/hotels")),
+                "no-site" => (Some(Why::HostNotFound), at("https://travle.example/hotels")),
+                "silent" => (Some(Why::Unreachable), at("https://travel.example/hotels")),
+                "slow" => (Some(Why::TimedOut), at("https://travel.example/hotels")),
+                "insecure" => (Some(Why::Insecure), at("http://travel.example/hotels")),
+                "harmful" => (
+                    Some(Why::Blocked(NavigationBlockReason::Badware)),
+                    at("https://free-prizes.example/claim"),
+                ),
+                "tracker" => (
+                    Some(Why::Blocked(NavigationBlockReason::FilterLists)),
+                    at("https://click.ads.example/r?to=travel"),
+                ),
+                _ => (None, at("https://travel.example/hotels")),
+            };
+            act(&mut cx, &|s, w, cx| match which {
+                "crashed" => s.crash_page(page, cx),
+                "certificate" => s.ask(
+                    page,
+                    1,
+                    "travel.example".into(),
+                    Question::Certificate {
+                        problem: "Its certificate has expired.".into(),
+                        can_continue: true,
+                    },
+                    w,
+                    cx,
+                ),
+                _ => s.stop_page(page, why, refused.clone(), cx),
+            })?;
+        }
+    }
+    pass(&mut cx, 14)?;
+    let image = cx.capture_screenshot(any)?;
+    let mode = match look {
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
+    };
+    let width = if narrow { "-narrow" } else { "" };
+    let path = dir.join(format!("{}{width}-{mode}.png", shot.name()));
+    image.save(&path)?;
+    println!("{}", path.display());
+    Ok(())
+}
