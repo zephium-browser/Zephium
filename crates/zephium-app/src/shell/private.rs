@@ -249,10 +249,17 @@ impl Shell {
         if let Some(active) = leaving.active {
             self.items.set_lifecycle(active, Lifecycle::Inactive);
         }
-        match entering.active {
-            Some(active) => self.focus_tab(active),
+        match self.restored_front_tab(&entering) {
+            Some(front) => self.focus_tab(front),
             None => Vec::new(),
         }
+    }
+
+    fn restored_front_tab(&self, scope: &Scope) -> Option<ItemId> {
+        scope
+            .active
+            .filter(|id| self.item_in_scope(*id, scope.profile, scope.space))
+            .or_else(|| self.keyboard_tabs(scope.space).first().copied())
     }
 
     /// The last private tab closed: end the session once its space is empty.
@@ -279,8 +286,8 @@ impl Shell {
                 win.active = None;
                 win.splits = session.other.splits.clone();
             }
-            if let Some(active) = session.other.active {
-                effects.extend(self.focus_tab(active));
+            if let Some(front) = self.restored_front_tab(&session.other) {
+                effects.extend(self.focus_tab(front));
             }
         }
         self.cancel_page_permission_for_profile(session.profile);

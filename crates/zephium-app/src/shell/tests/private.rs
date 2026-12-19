@@ -353,3 +353,33 @@ fn going_back_from_a_page_in_front_returns_to_browse_first() {
     assert!(!shell.private_shown());
     assert_eq!(active_id(&screen), regular);
 }
+
+#[test]
+fn returning_to_a_side_whose_front_tab_closed_meanwhile_shows_another() {
+    let (mut shell, _engine, screen, _store) = browsed();
+    shell.handle(Command::Open);
+    let kept = active_id(&screen);
+    shell.handle(Command::Open);
+    let closed = active_id(&screen);
+    shell.handle(Command::Run("window.newPrivate".into()));
+
+    shell.close_in_any_space(closed);
+
+    shell.handle(Command::Run("window.showRegular".into()));
+    assert_eq!(active_id(&screen), kept);
+}
+
+#[test]
+fn closing_the_private_window_returns_to_a_front_tab_of_the_regular_side() {
+    let (mut shell, _engine, screen, _store) = browsed();
+    shell.handle(Command::Open);
+    let kept = active_id(&screen);
+    shell.handle(Command::Open);
+    let closed = active_id(&screen);
+    shell.handle(Command::Run("window.newPrivate".into()));
+
+    shell.close_in_any_space(closed);
+    shell.handle(Command::Run("window.closePrivate".into()));
+
+    assert_eq!(active_id(&screen), kept);
+}
