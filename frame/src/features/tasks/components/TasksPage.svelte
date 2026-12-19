@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
-  import { commands } from "$shared/ipc/bindings";
+  import { createPageOpener } from "$session/page-opener.svelte";
   import { taskSession } from "$domain/resources";
   import { surface as browser } from "$domain/surface";
   import { tabs } from "$domain/tabs";
@@ -22,6 +22,7 @@
 
   let profile = $derived(tabs.profile()?.id ?? "unbound");
   let session = $state.raw(untrack(() => taskSession(profile, "page")));
+  const openPage = createPageOpener(() => session);
   let query = $state(untrack(() => session.query));
   let composing = $state(false);
   let root = $state<HTMLElement>();
@@ -239,7 +240,7 @@
                 selectedId={session.selectedId}
                 onmove={(id, status, key) => session.move(id, status, key)}
                 onselect={(id) => void session.load(id)}
-                onopenpage={(url) => void commands.browserOpenUrl(url, false)}
+                onopenpage={openPage}
               />{/snippet}</LazyView
           >
         {:else}<Tasks
@@ -287,7 +288,7 @@
                   session.selectedId = null;
                   void session.setTrashed(id, !view.trashed);
                 }}
-                onopenpage={(url) => void commands.browserOpenUrl(url, false)}
+                onopenpage={openPage}
               />{/key}{/snippet}</LazyView
         >
       </div>{/if}

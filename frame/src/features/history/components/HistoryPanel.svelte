@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { Clock01Icon } from "@hugeicons/core-free-icons";
-  import { commands } from "$shared/ipc/bindings";
+  import { createPageOpener } from "$session/page-opener.svelte";
   import Button from "$shared/ui/Button";
   import EmptyState from "$shared/ui/EmptyState";
   import Icon from "$shared/ui/Icon";
@@ -41,7 +41,7 @@
     });
   });
 
-  const open = (url: string, newTab: boolean) => commands.browserOpenUrl(url, newTab);
+  const open = createPageOpener(() => session);
 </script>
 
 {#if !query.trim()}
@@ -62,5 +62,5 @@
     {#snippet icon()}<Icon icon={Clock01Icon} size={22} />{/snippet}
   </EmptyState>
 {:else}
-  <HistoryList {session} density="panel" onopen={(url, newTab) => void open(url, newTab)} />
+  <HistoryList {session} density="panel" onopen={open} />
 {/if}

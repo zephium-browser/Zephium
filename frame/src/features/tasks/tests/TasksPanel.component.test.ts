@@ -8,6 +8,7 @@ import { resourceTestServer } from "$shared/testing/resources/server";
 import { taskSession } from "$domain/resources";
 import { dayKey } from "../lib/task-sections";
 import { addDays } from "../lib/task-calendar";
+import * as notices from "$session/notice.svelte";
 import TaskHost from "./TaskHost.svelte";
 
 const native = vi.hoisted(() => ({ call: vi.fn(), open: vi.fn() }));
@@ -19,6 +20,7 @@ const style = document.createElement("style");
 style.textContent = primitives + tokens.replace("@theme static", ":root");
 document.head.append(style);
 afterEach(() => {
+  notices.dismiss(notices.notice()?.id ?? 0);
   delete document.documentElement.dataset.theme;
 });
 
@@ -43,6 +45,24 @@ async function seed(profile: string) {
   await session.create({ title: "Renew the domain", deadline: today, priority: "medium" });
   return server;
 }
+
+test("a task link with a lost reply times out without opening a second time", async () => {
+  const profile = "00000000000000000000000645";
+  await seed(profile);
+  const screen = await render(TaskHost, { profile, scope: "today" });
+  const link = screen.getByText("docs.example.com");
+  await expect.element(link).toBeVisible();
+  native.open.mockReturnValueOnce(new Promise(() => {}));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    (link.element() as HTMLElement).click();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(native.open).toHaveBeenCalledExactlyOnceWith("https://docs.example.com/update", false);
+    expect(notices.notice()?.text).toBe("Could not open this page. Try again.");
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("a narrow row keeps every property on one quiet line under its title", async () => {
   await page.viewport(900, 800);

@@ -17,7 +17,7 @@
   } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { reducedMotion } from "$shared/lib/motion";
-  import { commands } from "$shared/ipc/bindings";
+  import { createPageOpener } from "$session/page-opener.svelte";
   import { favicons } from "$domain/favicons";
   import { preferences } from "$domain/preferences";
   import { surface as browser } from "$domain/surface";
@@ -72,6 +72,7 @@
   let overview = $derived(session.overview);
   let report = $derived(session.report);
   let site = $derived(session.site);
+  const open = createPageOpener(() => [profile, site]);
   let whole = $derived(totals(overview?.buckets ?? []));
   let sum = $derived(totals(report?.buckets ?? []));
   let values = $derived(columns(report?.buckets ?? []));
@@ -271,7 +272,7 @@
                   <Button
                     size="compact"
                     shape="capsule"
-                    onclick={() => void commands.browserOpenUrl(`https://${site}/`, true)}
+                    onclick={() => open(`https://${site}/`, true)}
                     ><Icon icon={LinkSquare02Icon} size={14} />{m.time_open_site()}</Button
                   >
                   <Button
