@@ -250,6 +250,8 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, w, cx| {
             s.connected.agent.script = None;
             s.new_field(w, cx);
+            // Asked, whatever the field would guess.
+            s.field.agent = Some(true);
             s.type_in_field(words, w, cx);
             s.field.highlight = s
                 .field
