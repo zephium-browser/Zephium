@@ -480,7 +480,7 @@ fn purge_profile_file(dir: &Path, profile: ProfileId) -> rusqlite::Result<()> {
     // physical secure erasure on copy-on-write filesystems or SSD media.
     // Notes go first: if erasing them fails, the database and its journal
     // authorization remain and the whole cleanup is retried.
-    for owner in ["notes", "media", "work-frames"] {
+    for owner in ["notes", "media", "work-frames", "skills"] {
         remove_profile_directory(dir, profile, owner)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     }
@@ -688,7 +688,7 @@ mod tests {
     fn profile_erasure_inventory_and_purge_include_external_file_owners() {
         let temp = tempfile::tempdir().unwrap();
         let profile = ProfileId::from(71);
-        for owner in ["media", "work-frames"] {
+        for owner in ["media", "work-frames", "skills"] {
             let dir = temp.path().join(owner).join(profile.to_string());
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("private-content"), b"private").unwrap();
