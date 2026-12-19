@@ -149,7 +149,7 @@ impl Window {
             service: service.clone(),
             sidebar: scope.space,
         };
-        let state = worker.enter(scope, menu.revision).await?;
+        let state = worker.enter(scope, menu.revision, None).await?;
         let queue = Queue::new(state.revision);
         let (mut publisher, feeds) = Publisher::new(&state, &queue, profile);
         publisher.runs = profile.runs.views.subscribe();
@@ -207,7 +207,9 @@ impl Worker {
         *committed |= creates;
         scope.workspace = op.workspace;
         self.sidebar = space;
-        *state = self.enter(scope, op.revision).await?;
+        *state = self
+            .enter(scope, op.revision, state.canvas.scope.workspace)
+            .await?;
         Ok(())
     }
 
@@ -359,7 +361,9 @@ impl Worker {
             }
             Ask::Enter(w) => {
                 scope.workspace = Some(w);
-                *state = self.enter(scope, state.revision).await?;
+                *state = self
+                    .enter(scope, state.revision, state.canvas.scope.workspace)
+                    .await?;
                 done.workspace = Some(w);
             }
             Ask::NewSpace(name) => {
@@ -778,7 +782,11 @@ impl Worker {
             }
             tx.publish(&state, &queue);
         }
-        queue.clean()
+        let saved = self
+            .service
+            .edit(state.canvas.scope, state.revision, CanvasEdit::Leave)
+            .await;
+        saved.is_ok() && queue.clean()
     }
 }
 pub(crate) const DEFAULT_APPS: [(&str, &str); 4] = [

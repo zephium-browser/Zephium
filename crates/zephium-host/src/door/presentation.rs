@@ -28,6 +28,8 @@ pub(crate) struct State {
     held: HashSet<CardId>,
     pub(crate) running: HashSet<ResourceId>,
     readers: HashMap<ItemId, usize>,
+    /// Pages whose view died and were not loaded again.
+    stopped: HashSet<CardId>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Page {
@@ -72,6 +74,7 @@ impl Presentation {
                 s.shown.clear()
             }
             s.held.retain(|card| window.cards.contains_key(card));
+            s.stopped.retain(|card| window.cards.contains_key(card));
             s.shown.retain(|card, p| {
                 window.cards.contains_key(card) && window.anonymous.contains(card) == p.anonymous
             });
@@ -135,6 +138,21 @@ impl Presentation {
         }
         self.1.send_replace(());
     }
+    pub fn stopped(&self, card: CardId) {
+        if let Ok(mut s) = self.0.lock() {
+            s.stopped.insert(card);
+        }
+        self.1.send_replace(());
+    }
+    /// Ends when the page's view has died: nothing more comes from it.
+    pub(crate) async fn until_stopped(&self, card: CardId) {
+        let mut shown = self.1.subscribe();
+        while self.0.lock().is_ok_and(|s| !s.stopped.contains(&card)) {
+            if shown.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
+    }
     pub fn touched(&self, item: ItemId) {
         if let Ok(mut s) = self.0.lock() {
             s.serial += 1;
@@ -156,6 +174,7 @@ impl Presentation {
                 serial: s.serial,
                 anonymous,
             };
+            s.stopped.remove(&card);
             s.shown.insert(card, page);
         }
         self.1.send_replace(());

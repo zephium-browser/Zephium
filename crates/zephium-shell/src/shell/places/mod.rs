@@ -2,9 +2,12 @@
 //! tasks, and what Zephium knows. Each takes the canvas's room. They draw
 //! plain values the host sets; choices go back as [`PlaceIntent`].
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use gpui::{
     div, px, AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, SharedString, Styled, UniformListScrollHandle, Window,
+    IntoElement, ParentElement, RenderImage, SharedString, Styled, UniformListScrollHandle, Window,
 };
 use gpui_component::input::InputState;
 pub(in crate::shell) use settings_owned::what;
@@ -82,6 +85,20 @@ pub struct TaskRow {
     pub run: bool,
     /// Done, and nobody has looked at it yet.
     pub fresh: bool,
+    /// What came of it.
+    pub outcome: Option<Outcome>,
+    /// The space it is in, where that is not the one shown.
+    pub space: Option<SharedString>,
+}
+
+/// What came of work that ended.
+#[derive(Clone, Default)]
+pub struct Outcome {
+    /// The result in one line.
+    pub line: SharedString,
+    pub picture: Option<Arc<RenderImage>>,
+    /// When it ended, in words: "07:40", "Yesterday".
+    pub when: Option<SharedString>,
 }
 
 impl TaskRow {
@@ -99,6 +116,8 @@ impl TaskRow {
             agent: false,
             run: false,
             fresh: false,
+            outcome: None,
+            space: None,
         }
     }
 }
@@ -146,9 +165,11 @@ pub enum PlaceIntent {
 pub struct PlacesState {
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
-    tasks: TasksView,
+    pub(super) tasks: TasksView,
     known: Vec<Known>,
     pub(super) suggestions: Vec<Suggestion>,
+    /// When each workspace was last open, in words.
+    pub(super) visits: HashMap<WorkspaceId, SharedString>,
     /// It was just opened and has not taken the keyboard yet.
     arriving: bool,
     focus: Option<FocusHandle>,
@@ -180,6 +201,16 @@ impl Shell {
 
     pub fn set_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
         self.places.suggestions = suggestions;
+        cx.notify();
+    }
+
+    /// When each workspace was last open, in words: "Yesterday".
+    pub fn set_visits(
+        &mut self,
+        visits: HashMap<WorkspaceId, SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.places.visits = visits;
         cx.notify();
     }
 

@@ -365,6 +365,9 @@ pub struct Piece {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultBoard {
+    /// An image cited in an answer. Workflow pictures belong to their pieces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ResourceId>,
     pub summary: String,
     pub pieces: Vec<Piece>,
 }
@@ -531,7 +534,24 @@ pub struct FieldEntry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunOutcome {
+    pub line: String,
+    pub picture: Option<ResourceId>,
+    pub finished_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowTask {
+    pub task: Task,
+    pub workspace: Option<(WorkspaceId, String)>,
+    pub space: Option<(SpaceId, String)>,
+    pub outcome: Option<RunOutcome>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Query {
+    WindowTasks,
+    Visits,
     Snapshot,
     Field,
     FindWorkspaces(String),
@@ -552,6 +572,8 @@ pub enum Query {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
+    WindowTasks(Vec<WindowTask>),
+    Visits(Vec<(WorkspaceId, i64)>),
     Snapshot(Snapshot),
     Field(Vec<FieldEntry>),
     Workspaces(Vec<Workspace>),
@@ -580,6 +602,7 @@ pub enum View {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
+    Visit(WorkspaceId, i64),
     Space(SpaceId),
     Workspace(WorkspaceId),
     Card(WorkspaceId, CardId),

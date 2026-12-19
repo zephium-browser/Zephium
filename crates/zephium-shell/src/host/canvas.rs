@@ -119,14 +119,8 @@ impl Shell {
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
         }
-        self.dock.set(
-            if view.cards.is_empty() && self.place == Place::Canvas && self.run_cards().is_empty() {
-                0.
-            } else {
-                1.
-            },
-            self.reduce(),
-        );
+        let empty = view.cards.is_empty();
+        self.settle_dock(empty, cx);
         if shapes || !changed.is_empty() || !removed.is_empty() {
             self.update_shapes(&changed, &removed, cx)
         } else {

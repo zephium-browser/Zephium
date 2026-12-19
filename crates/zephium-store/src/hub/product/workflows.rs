@@ -137,6 +137,17 @@ impl Edit<'_> {
                 || matches!(t.context.owner, Owner::Workflow(_)),
         )?;
         if let Some(board) = &result {
+            if let Some(picture) = board.picture {
+                require(t.context.owner == Owner::Agent)?;
+                check_picture(db, self.scope.space, picture)?;
+                found(
+                    db.prepare_cached(
+                        "SELECT 1 FROM placements p JOIN cards c ON c.id=p.card
+                    WHERE p.workspace=?1 AND p.removed=0 AND c.kind ->> '$.Image'=?2",
+                    )?
+                    .exists(params![w.to_string(), picture.to_string()])?,
+                )?;
+            }
             require(text(&board.summary, 8192) && board.pieces.len() <= 64)?;
         }
         if let Owner::Workflow(workflow) = t.context.owner {

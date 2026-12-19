@@ -48,11 +48,31 @@ pub(super) fn task(db: &Connection, id: ResourceId) -> Result<Task> {
                 ))
             },
         )?;
+    let draft = if run {
+        None
+    } else {
+        Some(
+            resources::get(db, &key)?
+                .ok_or(DbError::QueryReturnedNoRows)?
+                .draft,
+        )
+    };
+    make_task(id, title, state, context, review, draft)
+}
+
+fn make_task(
+    id: ResourceId,
+    title: String,
+    state: TaskState,
+    context: Option<TaskContext>,
+    review: bool,
+    draft: Option<ResourceDraft>,
+) -> Result<Task> {
     let mut t = Task {
         id,
         title,
         state,
-        run,
+        run: draft.is_none(),
         review,
         notes: String::new(),
         due: None,
@@ -68,8 +88,7 @@ pub(super) fn task(db: &Connection, id: ResourceId) -> Result<Task> {
             watch: None,
         }),
     };
-    if !run {
-        let rec = resources::get(db, &key)?.ok_or(DbError::QueryReturnedNoRows)?;
+    if let Some(draft) = draft {
         let ResourceContent::Task {
             description,
             due_date,
@@ -80,7 +99,7 @@ pub(super) fn task(db: &Connection, id: ResourceId) -> Result<Task> {
             owner,
             context,
             ..
-        } = rec.draft.content
+        } = draft.content
         else {
             return Err(DbError::InvalidQuery);
         };
@@ -292,4 +311,90 @@ impl Edit<'_> {
         self.changes.push(Change::Task(id));
         Ok(())
     }
+}
+
+pub(super) const VISITS: &str = "SELECT id,last_visit_ms FROM workspaces
+    WHERE removed=0 AND archived=0 AND last_visit_ms IS NOT NULL ORDER BY last_visit_ms DESC,id";
+
+pub(super) fn visits(db: &Connection) -> Result<Vec<(WorkspaceId, i64)>> {
+    db.prepare_cached(VISITS)?
+        .query_map([], |r| Ok((parse(r.get(0)?)?, r.get(1)?)))?
+        .collect()
+}
+
+pub(super) const WINDOW_TASKS: &str = include_str!("window_tasks.sql");
+
+pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>> {
+    let mut rows = db
+        .prepare_cached(WINDOW_TASKS)?
+        .query_map(
+            params![space.to_string(), resources::MAX_RESOURCE_BODY_BYTES],
+            |r| {
+                let draft = if r.get::<_, bool>(4)? {
+                    None
+                } else {
+                    let draft: ResourceDraft = decode(r.get_ref(6)?.as_str()?)?;
+                    require(draft.validate())?;
+                    Some(draft)
+                };
+                let task = make_task(
+                    parse(r.get(0)?)?,
+                    r.get(1)?,
+                    parse(r.get(2)?)?,
+                    r.get::<_, Option<String>>(3)?
+                        .as_deref()
+                        .map(decode)
+                        .transpose()?,
+                    r.get(5)?,
+                    draft,
+                )?;
+                let outcome = if task.review && task.state == TaskState::Done {
+                    let line = r.get::<_, Option<String>>(12)?.unwrap_or_default();
+                    let line = if line.trim().is_empty() {
+                        &task.title
+                    } else {
+                        &line
+                    };
+                    Some(RunOutcome {
+                        line: line.split_whitespace().collect::<Vec<_>>().join(" "),
+                        finished_ms: r.get(11)?,
+                        picture: r.get::<_, Option<String>>(13)?.map(parse).transpose()?,
+                    })
+                } else {
+                    None
+                };
+                Ok((
+                    r.get::<_, i64>(14)?,
+                    WindowTask {
+                        task,
+                        outcome,
+                        workspace: match r.get::<_, Option<String>>(7)? {
+                            Some(id) => Some((parse(id)?, r.get(8)?)),
+                            None => None,
+                        },
+                        space: match r.get::<_, Option<String>>(9)? {
+                            Some(id) => Some((parse(id)?, r.get(10)?)),
+                            None => None,
+                        },
+                    },
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>>>()?;
+    // Sort handles here so SQLite never buffers task bodies in its sorter.
+    // Imported executions predate product revisions and share the same caps.
+    rows.sort_unstable_by_key(|(revision, row)| std::cmp::Reverse((*revision, row.task.id)));
+    let (mut finished, mut waiting) = (0, 0);
+    rows.retain(|(_, row)| {
+        if row.outcome.is_some() {
+            finished += 1;
+            finished <= 20
+        } else if row.task.run && row.task.state == TaskState::NeedsYou {
+            waiting += 1;
+            waiting <= 20
+        } else {
+            true
+        }
+    });
+    Ok(rows.into_iter().rev().map(|(_, row)| row).collect())
 }

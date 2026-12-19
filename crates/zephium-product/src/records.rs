@@ -155,6 +155,11 @@ impl Records {
                 items.splice(0..0, decisions);
             }
             View::Task(t) => owner(t.id, &mut t.context.owner),
+            View::WindowTasks(rows) => {
+                for row in rows {
+                    owner(row.task.id, &mut row.task.context.owner)
+                }
+            }
             View::Tasks(tasks) => {
                 for t in tasks {
                     owner(t.id, &mut t.context.owner)

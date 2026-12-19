@@ -50,13 +50,15 @@ pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 const MAX_PAGE_EVIDENCE: usize = 20 * 1024;
 
 impl State {
-    /// Searches the run has left.
-    pub(super) fn searches_left(&self) -> usize {
-        let made = self
-            .record
+    pub(super) fn searches(&self) -> usize {
+        self.record
             .iter()
             .filter(|a| matches!(a, Activity::Search(_)))
-            .count();
+            .count()
+    }
+    /// Searches the run has left.
+    pub(super) fn searches_left(&self) -> usize {
+        let made = self.searches();
         (MAX_SEARCHES + MORE_SEARCHES * self.corrections.len()).saturating_sub(made)
     }
     /// Whether the run already asked for this address.
@@ -387,6 +389,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             failed: false,
             dropped: None,
             noted: std::collections::HashSet::new(),
+            asked: std::collections::HashSet::new(),
             stalls: 0,
             repairs: 0,
             looked: false,
@@ -580,6 +583,8 @@ pub struct Run<H> {
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,
+    /// Tables sent back once for what they lack.
+    asked: std::collections::HashSet<u16>,
     /// Turns in a row whose calls were all refused.
     stalls: u8,
     /// Turns spent correcting refused parts.
@@ -660,10 +665,48 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(op)
     }
     async fn status(&mut self, state: TaskState) -> Result<()> {
+        let result = (state == TaskState::Done).then(|| {
+            let blocks = self.answer().blocks();
+            let heading = blocks.iter().find_map(|block| match &block.part {
+                Part::Text { title, .. }
+                | Part::Plan { title, .. }
+                | Part::Table { title, .. }
+                | Part::Chart { title, .. }
+                | Part::Diagram { title, .. }
+                    if !title.trim().is_empty() =>
+                {
+                    Some(title.as_str())
+                }
+                _ => None,
+            });
+            let picture = blocks.iter().find_map(|block| {
+                let Part::Image { source, .. } = block.part else {
+                    return None;
+                };
+                let CardKind::Image(id) = self.source(source).ok()?.kind else {
+                    return None;
+                };
+                Some(id)
+            });
+            let line = heading
+                .or_else(|| {
+                    blocks.iter().find_map(|block| match &block.part {
+                        Part::Text { text, .. } => Some(text.as_str()),
+                        Part::Image { alt, .. } => Some(alt.as_str()),
+                        _ => None,
+                    })
+                })
+                .unwrap_or(&self.state.request.words);
+            ResultBoard {
+                summary: line.chars().take(240).collect(),
+                picture,
+                pieces: vec![],
+            }
+        });
         self.submit(Intent::SetRun {
             run: self.key().run,
             state,
-            result: None,
+            result,
         })
         .await?;
         self.state.status = state;

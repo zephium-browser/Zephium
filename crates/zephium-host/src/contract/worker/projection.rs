@@ -1,6 +1,11 @@
 use super::*;
 impl Worker {
-    pub(super) async fn enter(&mut self, mut scope: p::Scope, rev: i64) -> Result<State> {
+    pub(super) async fn enter(
+        &mut self,
+        mut scope: p::Scope,
+        rev: i64,
+        leaving: Option<WorkspaceId>,
+    ) -> Result<State> {
         let Some(w) = scope.workspace else {
             return Err(Error::Missing);
         };
@@ -17,12 +22,16 @@ impl Worker {
         else {
             return Err(Error::Missing);
         };
+        if ws.day.is_none() {
+            self.sidebar = ws.space;
+        }
         scope.space = ws.space;
         self.service
             .edit(
                 scope,
                 rev,
                 CanvasEdit::Enter {
+                    leaving,
                     sidebar: self.sidebar,
                 },
             )
@@ -59,7 +68,21 @@ impl Worker {
 
         let raw = snap.canvas.take().ok_or(Error::Missing)?;
         let revision = snap.revision;
+        let View::Visits(visits) = self
+            .service
+            .read(
+                Scope {
+                    workspace: None,
+                    ..scope
+                },
+                Query::Visits,
+            )
+            .await?
+        else {
+            return Err(Error::Unavailable);
+        };
         let places = Places {
+            visits: Arc::new(visits.into_iter().collect()),
             revision,
             space: self.sidebar,
             spaces: snap.spaces,
@@ -109,49 +132,28 @@ impl Worker {
             revision,
             ..Default::default()
         };
-        let mut after = None;
-        let mut workspaces = BTreeMap::new();
-        loop {
-            let View::Tasks(tasks) = self.service.read(scope, Query::Tasks { after }).await? else {
-                return Err(Error::Unavailable);
-            };
-            let more = tasks.len() == 100;
-            for t in tasks {
-                after = Some(t.id);
-                let workspace = if let Some(id) = t.context.workspace {
-                    if !workspaces.contains_key(&id)
-                        && let Ok(View::Workspace(w)) = self
-                            .service
-                            .read(
-                                p::Scope {
-                                    workspace: None,
-                                    ..scope
-                                },
-                                Query::Workspace(id),
-                            )
-                            .await
-                    {
-                        workspaces.insert(
-                            id,
-                            (
-                                id,
-                                if w.day.is_some() && w.name.is_empty() {
-                                    "Today".into()
-                                } else {
-                                    w.name
-                                },
-                            ),
-                        );
-                    }
-                    workspaces.get(&id).cloned()
-                } else {
-                    None
-                };
-                state.tasks.insert(t.id, (t, workspace));
+        let View::WindowTasks(rows) = self
+            .service
+            .read(
+                Scope {
+                    workspace: None,
+                    ..scope
+                },
+                Query::WindowTasks,
+            )
+            .await?
+        else {
+            return Err(Error::Unavailable);
+        };
+        for row in rows {
+            let id = row.task.id;
+            if let Some(space) = row.space {
+                state.spaces.insert(id, space);
             }
-            if !more || state.tasks.len() >= 1000 {
-                break;
+            if let Some(outcome) = row.outcome {
+                state.outcomes.insert(id, outcome);
             }
+            state.tasks.insert(id, (row.task, row.workspace));
         }
         let View::Knowledge(facts) = self.service.read(scope, Query::Knowledge).await? else {
             return Err(Error::Unavailable);
@@ -318,6 +320,7 @@ impl Worker {
                     refresh.push(Change::Card(v.workspace.id, card.id));
                 }
                 if !v.pieces.is_empty()
+                    && state.attention.workflows.contains_key(id)
                     && let View::Workflow(detail) =
                         self.service.read(scope, Query::Workflow(*id)).await?
                 {
@@ -337,7 +340,16 @@ impl Worker {
                 | Change::Learned(_)
                 | Change::Workflow(_) => attention = true,
                 Change::Resource(_) => {}
-                Change::Space(_) | Change::App(_) => menu = true,
+                Change::Space(_) => {
+                    menu = true;
+                    attention = true;
+                }
+                Change::App(_) => menu = true,
+                Change::Visit(w, ms) => {
+                    let places = Arc::make_mut(&mut state.places);
+                    Arc::make_mut(&mut places.visits).insert(w, ms);
+                    places.revision = op.revision;
+                }
                 Change::Groups(w) => {
                     if Some(w) == scope.workspace {
                         let raw = self
@@ -447,6 +459,7 @@ impl Worker {
                         else {
                             return Err(Error::Missing);
                         };
+                        attention |= state.canvas.workspace.name != ws.name;
                         if let Some(i) = state.places.active.iter().position(|w| w.id == id)
                             && state.places.active[i].name != ws.name
                         {
@@ -460,6 +473,11 @@ impl Worker {
                             v.revision = op.revision;
                         }
                     } else {
+                        attention |= state
+                            .attention
+                            .tasks
+                            .values()
+                            .any(|(_, ws)| ws.as_ref().is_some_and(|(w, _)| *w == id));
                         menu = true
                     }
                 }
@@ -489,6 +507,7 @@ impl Worker {
             })
             .await?;
         let mut next = Places {
+            visits: state.places.visits.clone(),
             revision: state.places.revision,
             space: self.sidebar,
             spaces: snap.spaces,

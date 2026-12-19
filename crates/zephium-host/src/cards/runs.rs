@@ -462,6 +462,26 @@ impl w::Checkpoints for Host {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn a_page_that_died_is_let_go_at_once() {
+        let visible = Presentation::default();
+        let (card, other) = (CardId::generate(), CardId::generate());
+        visible.bind(Arc::new(Window {
+            cards: [(card, 1), (other, 1)].into(),
+            ..Default::default()
+        }));
+        let soon = std::time::Duration::from_millis(20);
+        visible.stopped(other);
+        assert!(tokio::time::timeout(soon, visible.until_stopped(card))
+            .await
+            .is_err());
+        let (_, gone) = tokio::join!(
+            async { visible.stopped(card) },
+            tokio::time::timeout(soon * 50, visible.until_stopped(card))
+        );
+        gone.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_hidden_read_waits_for_its_own_scope_and_blocks_discard() {
         let visible = Presentation::default();
         let card = CardId::generate();

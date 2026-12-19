@@ -261,6 +261,7 @@ impl MainThread {
                 if let Some(page) = self.page_of(id) {
                     self.forget(page);
                     self.crashed.insert(page);
+                    self.core.stopped(page);
                     self.refresh = true;
                 }
             }
@@ -269,6 +270,7 @@ impl MainThread {
                     if let Some(page) = self.page_of(id) {
                         self.forget(page);
                         self.crashed.insert(page);
+                        self.core.stopped(page);
                         self.refresh = true;
                     }
                 }

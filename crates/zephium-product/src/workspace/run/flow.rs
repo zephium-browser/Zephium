@@ -11,7 +11,7 @@ use zephium_core::work::model::WorkModelToolCall;
 /// Pages an answer is normally written from.
 const MAX_PAGES: usize = 10;
 /// Pages opened where the person watches; the rest are read without it.
-const MAX_WATCHED: usize = 2;
+const MAX_WATCHED: usize = 3;
 /// Addresses one run tries before it writes from what it has.
 const MAX_TRIED: usize = 24;
 
@@ -67,6 +67,18 @@ pub(super) struct Turn {
     reasons: Vec<String>,
     started: Instant,
     first: Option<Instant>,
+}
+
+/// How long the slowest pages are worth waiting for.
+pub(super) fn patience(pages: usize, searching: bool) -> Duration {
+    let seconds = match pages {
+        6.. => 3,
+        4.. => 5,
+        1.. => 10,
+        // A page that has to be watched to be read needs longer.
+        _ => 40,
+    };
+    Duration::from_secs(if searching { seconds.max(10) } else { seconds })
 }
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
@@ -145,7 +157,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             // from, and asking again at once would not change it.
             if !look
                 && self.host.reads_results()
-                && self.searches() > 0
+                && self.state.searches() > 0
                 && self.state.sources.is_empty()
             {
                 return Err(Error::Unavailable);
@@ -262,16 +274,25 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if self.closing {
             return Some(since + Duration::from_secs(5));
         }
-        Some(
-            since
-                + Duration::from_secs(match self.pages() {
-                    6.. => 3,
-                    4.. => 5,
-                    1.. => 10,
-                    // A page that has to be watched to be read needs longer.
-                    _ => 40,
-                }),
-        )
+        // A search still out was asked for because something is missing, and
+        // so was one that no page was read from yet.
+        let served = |search: CardId| {
+            self.state.record.iter().any(|a| {
+                matches!(a, Activity::Read(id, n) if *id == search
+                    && self.state.source(*n).is_ok_and(|s| s.page.is_some()))
+            })
+        };
+        let searching = self
+            .state
+            .queue
+            .iter()
+            .any(|q| self.state.record.contains(&Activity::Search(q.card)))
+            || self
+                .state
+                .fetches
+                .iter()
+                .any(|(search, _)| !served(*search));
+        Some(since + patience(self.pages(), searching))
     }
 
     async fn give_up_waiting(&mut self) -> Result<()> {
@@ -615,7 +636,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut watched = opened.len();
         for url in next {
             let url = String::from(url);
-            if watched < MAX_WATCHED && most > 1 && watched < self.searches() {
+            if watched < MAX_WATCHED && most > 1 && watched < self.state.searches() {
                 let tool = Tool::WebFetch {
                     url: url.clone(),
                     parent: Some(search),
@@ -631,14 +652,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         take_why();
         Ok(())
-    }
-
-    pub(super) fn searches(&self) -> usize {
-        self.state
-            .record
-            .iter()
-            .filter(|a| matches!(a, Activity::Search(_)))
-            .count()
     }
 
     async fn start_turn(&mut self, model: &LeadModel, canvas: &Canvas, look: bool) -> Result<()> {

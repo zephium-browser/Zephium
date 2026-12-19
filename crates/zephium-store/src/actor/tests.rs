@@ -700,8 +700,8 @@ fn oversized_userscript_source_is_refused_without_callback_transfer() {
         }),
     ));
     assert!(matches!(
-        outcome.recv_timeout(Duration::from_millis(20)),
-        Err(mpsc::RecvTimeoutError::Disconnected)
+        outcome.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
     ));
 }
 
@@ -1225,18 +1225,19 @@ fn blocker_preference_update_rejects_unknown_profiles_and_terminal_admission() {
     );
 
     store.lifecycle.write().unwrap().terminal_admitted = true;
-    let completions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let callback_completions = completions.clone();
+    let (reply, result) = mpsc::channel();
     assert!(!store.update_profile_blocker_config(
         ProfileId::from(1),
         BlockerConfigRevision::INITIAL,
         BlockerConfig { enabled: true },
         Box::new(move |_| {
-            callback_completions.fetch_add(1, Ordering::Relaxed);
+            let _ = reply.send(());
         }),
     ));
-    thread::sleep(Duration::from_millis(10));
-    assert_eq!(completions.load(Ordering::Relaxed), 0);
+    assert!(matches!(
+        result.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
     store.lifecycle.write().unwrap().terminal_admitted = false;
 }
 
@@ -1485,29 +1486,41 @@ fn terminal_shutdown_flushes_drops_sqlite_and_joins_the_actor() {
     assert_eq!(observer.load().unwrap(), Some(latest));
 }
 
+thread_local! {
+    pub(super) static ADMISSION_TIME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+// Advance only by the retries requested, never by scheduler latency.
+fn admission_budget(budget: Duration, attempt: impl FnOnce(Instant)) {
+    let start = Instant::now();
+    ADMISSION_TIME.set(Some(start));
+    attempt(start + budget);
+    assert_eq!(ADMISSION_TIME.take(), Some(start + budget));
+}
+
 #[test]
 fn flush_deadline_bounds_actor_queue_admission() {
-    let (tx, _rx) = mpsc::sync_channel(0);
+    let (tx, rx) = mpsc::sync_channel(0);
     let store = std::mem::ManuallyDrop::new(test_store_with_sender(tx));
-    let started = Instant::now();
-
-    assert!(!store.flush_until(started + Duration::from_millis(20)));
-    assert!(started.elapsed() < Duration::from_millis(250));
+    admission_budget(Duration::from_millis(20), |deadline| {
+        assert!(!store.flush_until(deadline));
+    });
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 }
 
 #[test]
 fn shutdown_deadline_bounds_actor_queue_admission_without_claiming_terminal_state() {
-    let (tx, _rx) = mpsc::sync_channel(0);
+    let (tx, rx) = mpsc::sync_channel(0);
     let store = std::mem::ManuallyDrop::new(test_store_with_sender(tx));
-    let started = Instant::now();
-
-    assert_eq!(
-        store.shutdown_until(started + Duration::from_millis(20)),
-        StoreShutdownOutcome::RetryableFailure
-    );
+    admission_budget(Duration::from_millis(20), |deadline| {
+        assert_eq!(
+            store.shutdown_until(deadline),
+            StoreShutdownOutcome::RetryableFailure
+        );
+    });
     assert!(!store.lifecycle.write().unwrap().terminal_admitted);
     assert!(!store.shutdown_clean.load(Ordering::Acquire));
-    assert!(started.elapsed() < Duration::from_millis(250));
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 }
 
 #[test]
@@ -1526,16 +1539,11 @@ fn save_rejects_noncanonical_state_instead_of_reducing_it() {
 fn non_save_traffic_cannot_starve_pending_session() {
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(dir.path()).unwrap();
-    store.save_session(sample());
-
-    let start = Instant::now();
-    while start.elapsed() < MAX_PENDING_AGE + Duration::from_millis(250) {
-        assert!(store.set_app_setting("pulse".into(), "1".into()));
-        // The synchronous read proves the actor consumed the non-save
-        // command, continuously exercising its receive loop.
-        assert_eq!(store.app_setting("pulse").as_deref(), Some("1"));
-        thread::sleep(Duration::from_millis(100));
-    }
+    // Make the first save due while its latest replacement is still inside
+    // debounce. The next ordinary read is a barrier, never a forced flush.
+    store.tx.send(Cmd::AgeSession(sample())).unwrap();
+    assert!(store.set_app_setting("pulse".into(), "1".into()));
+    assert_eq!(store.app_setting("pulse").as_deref(), Some("1"));
 
     let meta = Connection::open(dir.path().join("meta.sqlite")).unwrap();
     let count: i64 = meta
@@ -1659,34 +1667,36 @@ fn failed_setting_write_is_requeued_and_makes_flush_fail() {
 
 #[test]
 fn best_effort_actor_calls_remain_bounded_at_a_full_queue() {
-    let (tx, _rx) = mpsc::sync_channel(0);
+    let (tx, rx) = mpsc::sync_channel(1);
+    tx.send(Cmd::SaveWake).unwrap();
     let store = std::mem::ManuallyDrop::new(test_store_with_sender(tx));
-    let start = Instant::now();
-
-    assert_eq!(store.app_setting("key"), None);
-    assert!(store.set_app_setting("key".into(), "value".into()));
-    assert!(store
-        .search_history(ProfileId::from(1), "example", 10)
-        .is_empty());
-    assert_eq!(
-        store.favicon_age(ProfileId::from(1), "https://example.com"),
-        None
-    );
-    store.save_favicon(
-        ProfileId::from(1),
-        "https://example.com".into(),
-        Some(zephium_core::icon::RGBA32_MIME.into()),
-        rgba(),
-    );
-    assert_eq!(
-        store.favicon_bytes(ProfileId::from(1), "https://example.com"),
-        None
-    );
-    assert_eq!(
-        store.favicon_raster_with_age(ProfileId::from(1), "https://example.com"),
-        None
-    );
-    assert!(start.elapsed() < Duration::from_secs(1));
+    admission_budget(Duration::ZERO, |_| {
+        assert_eq!(store.app_setting("key"), None);
+        assert!(store.set_app_setting("key".into(), "value".into()));
+        assert!(store
+            .search_history(ProfileId::from(1), "example", 10)
+            .is_empty());
+        assert_eq!(
+            store.favicon_age(ProfileId::from(1), "https://example.com"),
+            None
+        );
+        store.save_favicon(
+            ProfileId::from(1),
+            "https://example.com".into(),
+            Some(zephium_core::icon::RGBA32_MIME.into()),
+            rgba(),
+        );
+        assert_eq!(
+            store.favicon_bytes(ProfileId::from(1), "https://example.com"),
+            None
+        );
+        assert_eq!(
+            store.favicon_raster_with_age(ProfileId::from(1), "https://example.com"),
+            None
+        );
+    });
+    assert!(matches!(rx.try_recv(), Ok(Cmd::SaveWake)));
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 }
 
 #[test]
@@ -2934,15 +2944,11 @@ fn registered_future_profile_schema_is_preserved_and_explicitly_degraded() {
     filtered.profiles.retain(|profile| profile.id != degraded);
     filtered.spaces.retain(|space| space.profile != degraded);
     assert_eq!(
-        store.authorize_profile_deletion(
-            degraded,
-            filtered,
-            Instant::now() + Duration::from_secs(1),
-        ),
+        store.authorize_profile_deletion(degraded, filtered, Instant::now() + REPLY_TIMEOUT,),
         ProfileDeletionAuthorizeOutcome::Authorized
     );
     assert_eq!(
-        store.finalize_profile_deletion(degraded, Instant::now() + Duration::from_secs(1),),
+        store.finalize_profile_deletion(degraded, Instant::now() + REPLY_TIMEOUT,),
         ProfileDeletionFinalizeOutcome::Completed
     );
     assert!(!degraded_path.exists());
@@ -3410,7 +3416,7 @@ fn ambiguous_committed_deletion_reloads_durable_truth_before_pending_snapshot_re
         store.authorize_profile_deletion(
             profile,
             SessionState::default(),
-            Instant::now() + Duration::from_secs(1),
+            Instant::now() + REPLY_TIMEOUT,
         ),
         ProfileDeletionAuthorizeOutcome::Authorized
     );
@@ -3806,7 +3812,7 @@ fn actor_exposes_exact_profile_deletion_phases() {
         store.authorize_profile_deletion(
             ProfileId::from(1),
             SessionState::default(),
-            Instant::now() + Duration::from_secs(1),
+            Instant::now() + REPLY_TIMEOUT,
         ),
         ProfileDeletionAuthorizeOutcome::Authorized
     );
@@ -3818,10 +3824,7 @@ fn actor_exposes_exact_profile_deletion_phases() {
         }])
     );
     assert_eq!(
-        store.finalize_profile_deletion(
-            ProfileId::from(1),
-            Instant::now() + Duration::from_secs(1),
-        ),
+        store.finalize_profile_deletion(ProfileId::from(1), Instant::now() + REPLY_TIMEOUT,),
         ProfileDeletionFinalizeOutcome::Completed
     );
     assert_eq!(
@@ -3840,7 +3843,7 @@ fn unauthorized_profile_finalization_never_deletes_an_orphan() {
     let orphan = dir.path().join(format!("profile-{profile}.sqlite"));
     std::fs::write(&orphan, b"unclaimed").unwrap();
     assert_eq!(
-        store.finalize_profile_deletion(profile, Instant::now() + Duration::from_secs(1),),
+        store.finalize_profile_deletion(profile, Instant::now() + REPLY_TIMEOUT,),
         ProfileDeletionFinalizeOutcome::NotAuthorized
     );
     assert_eq!(std::fs::read(orphan).unwrap(), b"unclaimed");
@@ -4871,30 +4874,27 @@ fn an_idle_store_expires_its_backup_without_a_command_or_session_save() {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_secs() as i64
-                - 30 * 24 * 3600
-                + 2,
+                .as_secs() as i64,
             serde_json::to_vec(&state).unwrap()
         ],
     )
     .unwrap();
-    let store = SqliteStore::open(dir.path()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let remaining: i64 = meta
-            .query_row("SELECT count(*) FROM session_snapshot_backup", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        if remaining == 0 {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "idle expiry requires no mailbox command"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    let mut hub = Hub::open(dir.path().to_path_buf()).unwrap();
+    let (done, committed) = mpsc::channel();
+    hub.watch_backup_expiry(done);
+    let store = SqliteStore::spawn(hub).unwrap();
+    committed.recv_timeout(REPLY_TIMEOUT).unwrap();
+    // The commit hook fires before the transaction returns.
+    assert_eq!(
+        store.shutdown_until(Instant::now() + REPLY_TIMEOUT),
+        StoreShutdownOutcome::Clean
+    );
+    let remaining: i64 = meta
+        .query_row("SELECT count(*) FROM session_snapshot_backup", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(remaining, 0);
     drop(store);
 }
 

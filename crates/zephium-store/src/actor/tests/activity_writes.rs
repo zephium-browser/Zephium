@@ -272,6 +272,16 @@ fn activity_admission_bounds_retained_vector_capacity_and_does_not_wait_for_life
     assert!(!store.record_focus(focus(1_000, 3_000), 1));
 }
 
+fn wait_for_idle(store: &SqliteStore) {
+    let (done, idle) = mpsc::channel();
+    let mut admission = store.activity_admission.lock().unwrap();
+    if admission.commands != 0 {
+        admission.idle = Some(done);
+        drop(admission);
+        idle.recv_timeout(REPLY_TIMEOUT).unwrap();
+    }
+}
+
 #[test]
 fn activity_idle_retry_commits_without_another_actor_command() {
     let (_dir, store, observer) = fixture();
@@ -279,10 +289,7 @@ fn activity_idle_retry_commits_without_another_actor_command() {
     assert!(store.record_time(ProfileId::from(1), tally(100, 1_000), 0));
     assert!(!durable(&store));
     recover(&observer);
-    let deadline = Instant::now() + REPLY_TIMEOUT;
-    while total(&observer) != 1_000 && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_idle(&store);
     assert_eq!(total(&observer), 1_000);
     assert_eq!(store.activity_admission.lock().unwrap().commands, 0);
 }
@@ -319,10 +326,7 @@ fn activity_deletion_unblocks_survivor_fifo_without_unrelated_traffic() {
         ),
         ProfileDeletionAuthorizeOutcome::Authorized
     );
-    let deadline = Instant::now() + REPLY_TIMEOUT;
-    while store.activity_admission.lock().unwrap().commands != 0 && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_idle(&store);
     assert_eq!(store.activity_admission.lock().unwrap().commands, 0);
     let (done, result) = mpsc::channel();
     assert!(store.time_report(
@@ -568,11 +572,14 @@ fn activity_admission_waits_for_brief_counter_contention() {
     let guard = store.activity_admission.lock().unwrap();
     let producer = store.clone();
     let (done, result) = mpsc::channel();
+    let (starting, started) = mpsc::sync_channel(0);
     let worker = thread::spawn(move || {
+        starting.send(()).unwrap();
         done.send(producer.record_focus(focus(1_000, 3_000), 1))
             .unwrap();
     });
-    assert!(result.recv_timeout(Duration::from_millis(20)).is_err());
+    started.recv().unwrap();
+    assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
     drop(guard);
     assert!(result.recv_timeout(REPLY_TIMEOUT).unwrap());
     worker.join().unwrap();

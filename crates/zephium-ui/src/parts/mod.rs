@@ -1,6 +1,7 @@
 //! Zephium's controls. Values come in and choices go out; nothing here knows
 //! the product.
 
+pub mod answer;
 mod ask;
 mod button;
 pub mod card;

@@ -29,7 +29,9 @@ pub enum CanvasEdit {
     Remove(Vec<CardId>),
     Place(Vec<(CardId, Bounds)>),
     Undo,
+    Leave,
     Enter {
+        leaving: Option<WorkspaceId>,
         sidebar: SpaceId,
     },
     Note {
@@ -60,7 +62,7 @@ impl CanvasEdit {
     pub(super) fn conflicts(&self, db: &Connection, scope: Scope, base: Revision) -> Result<bool> {
         if matches!(
             self,
-            Self::LoadRun { .. } | Self::SaveRun { .. } | Self::AnonymousPages(_)
+            Self::Leave | Self::LoadRun { .. } | Self::SaveRun { .. } | Self::AnonymousPages(_)
         ) {
             return Ok(false);
         }
@@ -194,6 +196,17 @@ impl Edit<'_> {
         Ok(())
     }
 
+    fn leave(&mut self, id: WorkspaceId) -> Result<()> {
+        if self.db.execute(
+            "UPDATE workspaces SET last_visit_ms=?2 WHERE id=?1 AND removed=0",
+            params![id.to_string(), self.now],
+        )? != 0
+        {
+            self.changes.push(Change::Visit(id, self.now));
+        }
+        Ok(())
+    }
+
     fn window(&mut self, edit: CanvasEdit) -> Result<()> {
         if let CanvasEdit::Intent(intent) = edit {
             return self.apply(intent);
@@ -292,7 +305,11 @@ impl Edit<'_> {
                 self.remember(w, Step::Moved(before))
             }
             CanvasEdit::Undo => self.undo(w),
-            CanvasEdit::Enter { sidebar } => {
+            CanvasEdit::Leave => self.leave(w),
+            CanvasEdit::Enter { sidebar, leaving } => {
+                if let Some(previous) = leaving.filter(|id| *id != w) {
+                    self.leave(previous)?;
+                }
                 require(sidebar == space || current.day.is_some())?;
                 found(contains(
                     db,
