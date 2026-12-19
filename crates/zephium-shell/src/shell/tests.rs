@@ -207,3 +207,27 @@ fn the_view_settling_leaves_the_keyboard_to_who_is_typing() -> anyhow::Result<()
         Ok(())
     })
 }
+
+#[test]
+fn a_workspace_keeps_its_pictures_while_another_is_shown() -> anyhow::Result<()> {
+    run(|b| {
+        let id = notes(b, 1)?[0].0;
+        let first = b.read(|s| s.workspace());
+        let pictured = move |s: &Shell| s.board.borrow().media.picture(id).is_some();
+        b.update(|s, w, cx| {
+            let picture = media::render(image::RgbaImage::new(2, 2));
+            let mut board = s.board.borrow_mut();
+            board.media.set_picture(id, picture.into(), cx);
+            drop(board);
+            s.create_workspace(w, cx);
+        })?;
+        b.settle(pictured, |s| s.workspace() != first)?;
+        b.update(|s, w, cx| s.switch_workspace(first.unwrap(), w, cx))?;
+        b.settle(pictured, |s| s.workspace() == first && s.card(id).is_some())?;
+        // One that is taken away takes its picture with it.
+        b.update(|s, w, cx| s.remove(vec![id], w, cx))?;
+        b.settle(|_| true, |s| s.card(id).is_none())?;
+        assert!(!b.read(pictured));
+        Ok(())
+    })
+}
