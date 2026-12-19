@@ -460,14 +460,20 @@ impl Shell {
         self.password(PasswordAsk::Fill(id, to), cx);
         cx.spawn(async move |this, cx| {
             let Ok(filling) = filling.await else { return };
-            let _ = this.update(cx, |this, cx| {
+            let asked = this.update(cx, |this, _| {
                 let pages = this.pages.borrow();
-                let filled = pages.fill_password(&this.store.link, card, filling);
-                drop(pages);
-                if let Err(words) = filled {
-                    this.notice(words, cx);
-                }
+                pages.fill_password(&this.store.link, card, filling)
             });
+            let words = match asked {
+                // Not heard of again when the page went away meanwhile.
+                Ok(Ok(filled)) => match filled.await {
+                    Ok(false) => "This page has no field for a password right now.",
+                    _ => return,
+                },
+                Ok(Err(words)) => words,
+                Err(_) => return,
+            };
+            let _ = this.update(cx, |this, cx| this.notice(words, cx));
         })
         .detach();
     }

@@ -225,10 +225,10 @@ impl Surfaces {
         link: &Link,
         id: CardId,
         filling: zephium_host::passwords::Filling,
-    ) -> Result<(), &'static str> {
+    ) -> Result<tokio::sync::oneshot::Receiver<bool>, &'static str> {
         match &self.main {
             Some(m) => link.fill_password(&mut m.borrow_mut(), id, filling),
-            None => Ok(()),
+            None => Err("This page can’t be filled in."),
         }
     }
     /// The keyboard is in this page.

@@ -220,7 +220,12 @@ impl CardPages {
     }
 
     /// Fills in the page that is shown, and only where it was kept for.
-    pub(crate) fn fill(&mut self, card: CardId, filling: Filling) -> crate::owner::Result<()> {
+    /// Answers whether the page had fields to fill in.
+    pub(crate) fn fill(
+        &mut self,
+        card: CardId,
+        filling: Filling,
+    ) -> crate::owner::Result<tokio::sync::oneshot::Receiver<bool>> {
         let page = self
             .live
             .get(&card)
@@ -235,8 +240,15 @@ impl CardPages {
         if here.as_ref() != Some(&filling.sign_in.site) {
             return Err(crate::owner::STALE);
         }
-        match self.engine.fill_sign_in(page.item, filling.sign_in, |_| {}) {
-            NativeDispatch::Scheduled => Ok(()),
+        let (to, filled) = tokio::sync::oneshot::channel();
+        let to = std::sync::Mutex::new(Some(to));
+        let done = move |had| {
+            if let Some(to) = to.lock().ok().and_then(|mut to| to.take()) {
+                let _ = to.send(had);
+            }
+        };
+        match self.engine.fill_sign_in(page.item, filling.sign_in, done) {
+            NativeDispatch::Scheduled => Ok(filled),
             _ => Err("This page can’t be filled in."),
         }
     }

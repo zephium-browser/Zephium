@@ -886,7 +886,7 @@ impl Window {
         main: &mut MainThread,
         card: CardId,
         filling: crate::passwords::Filling,
-    ) -> crate::owner::Result<()> {
+    ) -> crate::owner::Result<tokio::sync::oneshot::Receiver<bool>> {
         if self.private || !self.owns(main, card) {
             return Err(crate::owner::STALE);
         }
