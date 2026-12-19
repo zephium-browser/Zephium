@@ -25,6 +25,7 @@ mod halt;
 mod history;
 pub(super) mod keys;
 mod needs;
+pub(super) mod people;
 mod person;
 mod settings;
 mod settings_owned;
@@ -423,6 +424,9 @@ impl Shell {
             self.arrive(panel, window, cx);
         }
         let body = match panel {
+            _ if self.store.link.private && panel != Panel::Downloads => {
+                self.render_not_here(panel, wide, cx)
+            }
             Panel::Needs => self.render_needs(wide, cx),
             Panel::Tasks => self.render_tasks(wide, window, cx),
             Panel::Knows => self.render_system(wide, window, cx),

@@ -327,12 +327,19 @@ impl Shell {
             .find(|space| space.id == self.store.state.places.space);
         let current = self.workspace();
         let keyboard = self.side.focus.is_focused(window) && window.last_input_was_keyboard();
+        let (person, face) = self.whose();
         let mut model = SidebarModel {
-            apps: self.side_apps(),
-            space: space
-                .map(|space| space.name.clone())
-                .unwrap_or_default()
-                .into(),
+            // The person's apps stay with the person.
+            apps: if self.store.link.private {
+                Vec::new()
+            } else {
+                self.side_apps()
+            },
+            space: match space {
+                _ if self.store.link.private => "Private".into(),
+                Some(space) => space.name.clone().into(),
+                None => "".into(),
+            },
             rows,
             current: current.map(|w| u128::from_be_bytes(w.bytes())),
             foot: Foot {
@@ -345,11 +352,9 @@ impl Shell {
                     // From the person's menu, and nowhere else in the sidebar.
                     Panel::Settings | Panel::History | Panel::Bookmarks | Panel::Downloads => None,
                 }),
-                person: if self.store.link.private {
-                    "Private window".into()
-                } else {
-                    person_name().into()
-                },
+                person,
+                face,
+                alone: self.store.link.private,
             },
             cursor: self.side.cursor.filter(|_| keyboard),
             menu: match self.menu_subject(cx) {
@@ -423,7 +428,7 @@ impl Shell {
             .over_foot(download)
             .editor(editor)
             .space_editor(space_editor)
-            .space_menu(self.space_menu(cx))
+            .space_menu((!self.store.link.private).then(|| self.space_menu(cx)))
             .person_menu(self.person_menu(cx))
             .person_asked(self.side.person_asked)
             .list(&self.side.list)

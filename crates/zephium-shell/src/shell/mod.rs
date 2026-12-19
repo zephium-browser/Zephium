@@ -22,6 +22,7 @@ mod notices;
 mod page;
 mod paint;
 pub mod places;
+mod private;
 pub mod search;
 mod side;
 mod sight;
@@ -108,8 +109,24 @@ pub mod actions {
             PrintPage,
             PageSource,
             About,
+            NewProfile,
+            Profiles,
         ]
     );
+
+    /// The window of one profile.
+    #[derive(Clone, Debug, PartialEq, gpui::Action)]
+    #[action(namespace = shell, no_json)]
+    pub struct OpenProfile(pub zephium_core::ids::ProfileId);
+
+    /// Closes what one profile has open, so it can be removed. The window
+    /// that asks hears how it went.
+    #[derive(Clone, Debug, PartialEq, gpui::Action)]
+    #[action(namespace = shell, no_json)]
+    pub struct CloseProfile {
+        pub profile: zephium_core::ids::ProfileId,
+        pub asks: u64,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -171,6 +188,17 @@ fn refresh_menus(cx: &mut gpui::App) {
     use actions::*;
     use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
     use gpui_base::input;
+    let people = cx.try_global::<places::people::People>();
+    let mut profiles: Vec<_> = people
+        .iter()
+        .flat_map(|p| &p.0)
+        .map(|(id, name)| MenuItem::action(name.clone(), OpenProfile(*id)))
+        .collect();
+    if !profiles.is_empty() {
+        profiles.push(MenuItem::separator());
+    }
+    profiles.push(MenuItem::action("New Profile…", NewProfile));
+    profiles.push(MenuItem::action("Edit Profiles…", Profiles));
     cx.set_menus([
         Menu::new("Zephium").items([
             MenuItem::action("About Zephium", About),
@@ -188,7 +216,6 @@ fn refresh_menus(cx: &mut gpui::App) {
         Menu::new("File").items([
             MenuItem::action("New Window", NewWindow),
             MenuItem::action("New Private Window", PrivateWindow),
-            MenuItem::action("New Window in Another Profile", ProfileWindow),
             MenuItem::separator(),
             MenuItem::action("New Card", NewPage),
             MenuItem::action("Open Address…", FocusField),
@@ -237,6 +264,7 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Next Recent Card", NextRecent),
             MenuItem::action("Previous Recent Card", PreviousRecent),
         ]),
+        Menu::new("Profiles").items(profiles),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize)]),
     ]);
 }
@@ -398,6 +426,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        check::opened(window, cx);
         let settings = &store.state.settings.value;
         zephium_ui::theme::set_reduce_motion(settings.enabled(Preference::Motion), cx);
         let hidden = matches!(settings.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode == "hidden");

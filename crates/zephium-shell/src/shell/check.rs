@@ -5,6 +5,7 @@ mod a11y;
 mod front;
 mod look;
 mod searches;
+mod windows;
 mod work;
 use anyhow::{ensure, Context as _, Result};
 use ask::{Access, Answer, Question};
@@ -69,6 +70,22 @@ struct Held {
     pixels: Arc<gpui::RenderImage>,
 }
 
+type Opened = (gpui::AnyWindowHandle, WeakEntity<Shell>);
+thread_local! {
+    /// Every window of this run, in the order they came.
+    static WINDOWS: RefCell<Vec<Opened>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn opened(window: &Window, cx: &mut Context<Shell>) {
+    let here = (window.window_handle(), cx.weak_entity());
+    WINDOWS.with_borrow_mut(|all| all.push(here));
+}
+
+pub fn is_first(window: &Window) -> bool {
+    let here = window.window_handle();
+    WINDOWS.with_borrow(|all| all.first().is_some_and(|(first, _)| *first == here))
+}
+
 struct Check<'a, H> {
     cx: &'a mut AsyncWindowContext,
     shell: WeakEntity<Shell>,
@@ -126,9 +143,17 @@ impl<H: Capture> Check<'_, H> {
             .await;
     }
     async fn wait(&self, label: &str, condition: impl Fn(&Shell) -> bool) -> Result<bool> {
+        self.within_seconds(label, 8, condition).await
+    }
+    async fn within_seconds(
+        &self,
+        label: &str,
+        seconds: u64,
+        condition: impl Fn(&Shell) -> bool,
+    ) -> Result<bool> {
         let start = Instant::now();
         while !self.shell.read_with(self.cx, |s, _| condition(s))? {
-            if start.elapsed() > Duration::from_secs(8) {
+            if start.elapsed() > Duration::from_secs(seconds) {
                 println!("SEEN {}", self.shell.read_with(self.cx, seen)?);
                 return Ok(record(label, false));
             }
@@ -457,7 +482,7 @@ impl<H: Capture> Check<'_, H> {
                 if accept == 0 {
                     // That one stands in the page's place, so none of it shows.
                     let covered = matches!(q, Question::Certificate { .. });
-                    self.picture(name, Some(page).filter(|_| !covered)).await?;
+                    self.picture(name, (!covered).then_some(page)).await?;
                 }
                 let reverse = matches!(q, Question::Certificate { .. } | Question::Stuck);
                 let button = if matches!(expected, Answer::Account(0)) {
@@ -835,6 +860,13 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "windows") {
+        if check.windows().await.is_err() {
+            record("windows interrupted", false);
+        }
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if check.needs_you().await.is_err() {
         record("needs you interrupted", false);
     }
@@ -843,6 +875,9 @@ pub async fn run<H: Capture>(
     }
     if check.front().await.is_err() {
         record("front interrupted", false);
+    }
+    if check.windows().await.is_err() {
+        record("windows interrupted", false);
     }
     if check.notes().await.is_err() {
         record("notes interrupted", false);

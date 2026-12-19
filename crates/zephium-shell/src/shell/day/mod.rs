@@ -69,9 +69,11 @@ impl Shell {
     }
 
     /// The canvas of today shows its sheet, the examples of a first day only
-    /// until the first card has come.
+    /// until the first card has come. A private window has no day to show.
     pub(super) fn shows_day(&self) -> bool {
-        self.is_today() && (self.cards().is_empty() || !self.day().is_first())
+        !self.store.link.private
+            && self.is_today()
+            && (self.cards().is_empty() || !self.day().is_first())
     }
 
     /// Whether the open canvas has nothing on it but the day.

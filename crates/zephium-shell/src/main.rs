@@ -293,7 +293,6 @@ struct App {
     #[cfg(windows)]
     hide: Box<dyn Fn()>,
     live: bool,
-    private: bool,
     _bounds: Subscription,
     #[cfg(debug_assertions)]
     replay: Option<Task<()>>,
@@ -321,7 +320,6 @@ impl App {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> Result<Entity<Self>> {
-        let private = core.private();
         let (pictures_tx, pictures_rx) = async_channel::bounded(64);
         #[cfg(windows)]
         let hide = Box::new(host::platform::hide_on_close(window)?);
@@ -431,7 +429,6 @@ impl App {
                 #[cfg(windows)]
                 hide,
                 live: true,
-                private,
                 _bounds: bounds,
                 #[cfg(debug_assertions)]
                 replay: None,
@@ -458,6 +455,10 @@ impl App {
         }
         #[cfg(feature = "check-app")]
         if flags().any(|a| a == "--check-app") {
+            // The journey is walked from the first window only.
+            if !zephium_shell::check::is_first(_window) {
+                return;
+            }
             // The check acts in its own window whether or not the system
             // brought it to the front; waiting for focus can wait forever.
             self.host.borrow_mut().hold_active();
@@ -605,27 +606,8 @@ impl App {
 }
 
 impl Render for App {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.private {
-            let p = cx.look().palette;
-            gpui::div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .bg(p.surface.canvas)
-                .child(gpui::div().flex_1().min_h_0().child(self.shell.clone()))
-                .child(
-                    gpui::div()
-                        .flex()
-                        .justify_center()
-                        .text_step(text::BODY)
-                        .text_color(p.text.secondary)
-                        .child("Private window · Downloads stay on this device"),
-                )
-                .into_any_element()
-        } else {
-            self.shell.clone().into_any_element()
-        }
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.shell.clone()
     }
 }
 
@@ -633,7 +615,9 @@ gpui::actions!(application, [ShowWindow, MakeDefault, ShowLogs]);
 
 fn install_actions(cx: &mut gpui::App, send: async_channel::Sender<Request>, temporary: bool) {
     use gpui::MenuItem;
-    use zephium_shell::actions::{NewWindow, PrivateWindow, ProfileWindow};
+    use zephium_shell::actions::{
+        CloseProfile, NewWindow, OpenProfile, PrivateWindow, ProfileWindow,
+    };
     let new = send.clone();
     cx.on_action(move |_: &NewWindow, cx| {
         let _ = new.try_send(cx.active_window().map_or(Request::NewWindow, |w| {
@@ -651,6 +635,16 @@ fn install_actions(cx: &mut gpui::App, send: async_channel::Sender<Request>, tem
         let _ = profile.try_send(Request::OtherProfile(
             cx.active_window().map(|w| w.window_id().as_u64()),
         ));
+    });
+
+    let front = |cx: &gpui::App| cx.active_window().map(|w| w.window_id().as_u64());
+    let open = send.clone();
+    cx.on_action(move |a: &OpenProfile, cx| {
+        let _ = open.try_send(Request::Profile(front(cx), a.0));
+    });
+    let close = send.clone();
+    cx.on_action(move |a: &CloseProfile, _| {
+        let _ = close.try_send(Request::CloseProfile(Some(a.asks), a.profile));
     });
 
     cx.bind_keys([

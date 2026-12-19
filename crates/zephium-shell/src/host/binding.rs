@@ -215,6 +215,7 @@ impl Shell {
     /// The look and the keys are the app's: they follow the window in front.
     pub fn activated(&mut self, cx: &mut Context<Self>) {
         self.settings_changed(cx);
+        self.read_people(cx);
     }
     pub fn window_state(&self) -> (u8, zephium_core::product::Scope, m::Camera, Option<CardId>) {
         let canvas = &self.store.state.canvas;

@@ -310,7 +310,10 @@ impl Desktop {
     async fn request(&self, request: Request, saved: Option<SavedWindow>, cx: &mut AsyncApp) {
         let source = match request {
             Request::NewWindowFrom(id) => Some(id),
-            Request::Private(id) | Request::OtherProfile(id) => id,
+            Request::Private(id)
+            | Request::OtherProfile(id)
+            | Request::Profile(id, _)
+            | Request::CloseProfile(id, _) => id,
             _ => None,
         };
         let origin = {
@@ -329,6 +332,16 @@ impl Desktop {
             }
             link.cloned()
         };
+        if let Request::CloseProfile(_, id) = request {
+            let done = self.close_profile(id, origin.as_ref(), cx).await;
+            if let Some(origin) = origin {
+                let _ = origin.app.update(cx, |app, cx| {
+                    app.shell
+                        .update(cx, |shell, cx| shell.profile_closed(id, done, cx))
+                });
+            }
+            return;
+        }
         if let Err(error) = self.open(request, saved, origin.as_ref(), cx).await {
             let message = if error.to_string() == zephium_host::settings::PROXY_ERROR {
                 zephium_host::settings::PROXY_ERROR
@@ -373,6 +386,10 @@ impl Desktop {
         };
         let private = matches!(request, Request::Private(_));
         let other = matches!(request, Request::OtherProfile(_));
+        let named = match request {
+            Request::Profile(_, id) => Some(id),
+            _ => None,
+        };
         if let Request::Show(targets) = request {
             if let Some(link) = last {
                 link.handle.update(cx, |_, window, cx| {
@@ -429,6 +446,20 @@ impl Desktop {
             }
             let index = list.iter().position(|p| p.id == id).unwrap_or_default();
             id = list[(index + 1) % list.len()].id;
+        }
+        if let Some(named) = named {
+            let there = {
+                let state = self.0.borrow();
+                let windows = state.session.as_ref().map(|s| &s.windows);
+                windows.and_then(|w| w.iter().rev().find(|w| w.profile == named).cloned())
+            };
+            if let Some(link) = there {
+                return link.handle.update(cx, |_, window, cx| {
+                    cx.activate(true);
+                    window.activate_window();
+                });
+            }
+            id = named;
         }
         anyhow::ensure!(count < 32);
         let existing = self
@@ -509,6 +540,54 @@ impl Desktop {
             }
         }
         result
+    }
+
+    /// Closes all a profile has open before it is removed: its windows, the
+    /// private ones that came from them, and the profile itself.
+    async fn close_profile(
+        &self,
+        id: ProfileId,
+        origin: Option<&Link>,
+        cx: &mut AsyncApp,
+    ) -> Result<(), &'static str> {
+        const LATER: &str =
+            "Zephium was opened with this profile. Quit, open Zephium again, then remove it.";
+        let handles = {
+            let state = self.0.borrow();
+            let Some(s) = &state.session else {
+                return Err("Zephium is closing. Nothing was changed.");
+            };
+            if s.profiles[0].core.profile().id() == id || origin.is_none_or(|o| o.owner == id) {
+                return Err(LATER);
+            }
+            let its = s.windows.iter().filter(|w| w.owner == id);
+            its.map(|w| w.handle).collect::<Vec<_>>()
+        };
+        for handle in handles {
+            cx.update(|cx| self.close(handle, cx));
+        }
+        let (closing, profile) = {
+            let mut state = self.0.borrow_mut();
+            let Some(s) = &mut state.session else {
+                return Err("Zephium is closing. Nothing was changed.");
+            };
+            let at = s.profiles.iter().position(|p| p.core.profile().id() == id);
+            (s.retiring.clone(), at.map(|at| s.profiles.remove(at)))
+        };
+        let mut clean = true;
+        for closing in closing {
+            clean &= closing.wait().await;
+        }
+        if let Some(profile) = profile {
+            clean &= profile
+                .finish(Instant::now() + Duration::from_secs(8))
+                .await;
+        }
+        if clean {
+            Ok(())
+        } else {
+            Err("The profile didn’t close properly. Quit, open Zephium again, then remove it.")
+        }
     }
 
     async fn open_window(

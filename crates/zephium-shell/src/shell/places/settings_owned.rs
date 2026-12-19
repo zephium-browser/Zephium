@@ -93,9 +93,6 @@ impl Shell {
     pub(super) fn read_settings(&mut self, cx: &mut Context<Self>) {
         self.everyday.settings.owned.all_sites = false;
         self.download_setting(DownloadCall::Preferences, cx);
-        if self.store.link.private {
-            return;
-        }
         self.browse(Ask::Site(SiteAsk::List), cx);
         // A library that can't be read says so where extensions are shown.
         self.browse_then(
@@ -182,7 +179,6 @@ impl Shell {
         };
         let site = &view.sites.value;
         let (on, allowed) = (site.enabled, site.exceptions.clone());
-        let private = self.store.link.private;
         let name = "Block ads and trackers";
         let shell = cx.weak_entity();
         let mut rows = vec![(
@@ -190,16 +186,14 @@ impl Shell {
             SettingRow::new("blocking", name)
                 .about("Pages load without most ads and without what follows you around.")
                 .control(
-                    Switch::new("blocking-switch", name, on)
-                        .disabled(private)
-                        .on_change(move |on, _, cx| {
-                            let ask = Ask::Site(SiteAsk::Blocking(on));
-                            let _ = shell.update(cx, |this, cx| this.browse(ask, cx));
-                        }),
+                    Switch::new("blocking-switch", name, on).on_change(move |on, _, cx| {
+                        let ask = Ask::Site(SiteAsk::Blocking(on));
+                        let _ = shell.update(cx, |this, cx| this.browse(ask, cx));
+                    }),
                 )
                 .into_any_element(),
         )];
-        if !on || private {
+        if !on {
             return rows;
         }
         let input = self.typed(
@@ -247,9 +241,6 @@ impl Shell {
 
     /// What was decided for each site, with a press to take each back.
     pub(super) fn given_row(&self, cx: &Context<Self>) -> Option<Row> {
-        if self.store.link.private {
-            return None;
-        }
         let view = self.everyday.view.as_ref()?;
         let given = &view.sites.value.grants;
         let look = cx.look();
@@ -530,11 +521,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<Row> {
         let words = "add an extension plugin addon".to_owned();
-        if self.store.link.private {
-            let row = SettingRow::new("extensions-none", "Extensions")
-                .about("They don’t run in a private window.");
-            return vec![(words, row.into_any_element())];
-        }
         if let Some(why) = self.everyday.settings.owned.unread {
             let row = SettingRow::new("extensions-none", "Extensions").error(Some(why));
             return vec![(words, row.into_any_element())];

@@ -23,6 +23,7 @@ use crate::shell::status::RunLine;
 use crate::shell::{view, Place, Shell};
 
 const HINT: &str = "Search, open or ask";
+const PRIVATE_HINT: &str = "Search or open";
 
 /// What the field opens into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,11 +147,23 @@ impl Shell {
         let writing = Writing {
             input: self.field.input.clone(),
             typed,
-            hint: HINT.into(),
+            hint: self.hint().into(),
         };
         let runs = matches!(self.field.shows, Shows::Run | Shows::Stop)
             || self.field.shows == Shows::Line && line.is_some();
         let (rest, end) = self.rest(line.as_ref().filter(|_| runs), over_page, cx);
+        let end = match (self.private_mark(cx).filter(|_| !runs), end) {
+            (Some(mark), end) => Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .child(mark)
+                    .children(end)
+                    .into_any_element(),
+            ),
+            (None, end) => end,
+        };
         let mut field = Field::new(hang, rest, writing)
             .children(parts)
             .on_open(self.on_shell(cx, |this, window, cx| this.press_field(window, cx)));
@@ -235,7 +248,7 @@ impl Shell {
         if typed.is_empty() {
             let rest = Rest {
                 lead: Lead::Sign(Sign::Search),
-                words: HINT.into(),
+                words: self.hint().into(),
                 detail: None,
                 aside: false,
                 hint: true,
@@ -294,6 +307,14 @@ impl Shell {
         })
     }
 
+    fn hint(&self) -> &'static str {
+        if self.store.link.private {
+            PRIVATE_HINT
+        } else {
+            HINT
+        }
+    }
+
     /// The switch and what was found, and how high the field is over them.
     fn words_parts(
         &self,
@@ -306,7 +327,8 @@ impl Shell {
             return size::field_bar();
         }
         let mut high = px(0.);
-        if anew {
+        // There is no agent to turn to, and nothing to record.
+        if anew && !self.store.link.private {
             parts.push(self.controls(cx).into_any_element());
             high += controls_height();
         }

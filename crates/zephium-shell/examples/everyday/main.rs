@@ -16,12 +16,14 @@ use zephium_core::permissions::{
 };
 use zephium_core::ports::engine::{NavigationBlockReason, NavigationFailureReason as Why};
 use zephium_core::preferences::{Preference, PreferenceValue};
+use zephium_core::profiles::{ProfileAvatar, ProfileAvatarStyle};
 use zephium_host::bookmarks::{BookmarkAsk, Browser};
 use zephium_host::cards::Profile;
 use zephium_host::contract::{Ask, Outcome, PageState};
 use zephium_host::history::HistoryAsk;
 use zephium_host::page_tools::{PagePassage, PageRole, PageState as Tools, Reading};
 use zephium_host::product::{App, CardId, Intent, Open, Origin, ResourceId};
+use zephium_host::profiles::ProfileAsk;
 use zephium_host::settings::SettingChange;
 use zephium_shell::ask::Question;
 use zephium_shell::downloads::{Downloading, Got};
@@ -203,6 +205,10 @@ enum Shot {
     Page(&'static str),
     /// Words in the field, over the canvas.
     Field(&'static str),
+    /// Several profiles, and what is done with them.
+    Profiles(&'static str),
+    /// A window that keeps nothing.
+    Private(&'static str),
 }
 
 impl Shot {
@@ -236,6 +242,8 @@ impl Shot {
             Self::Stopped(w) => format!("stopped-{w}"),
             Self::Page(w) => format!("page-{w}"),
             Self::Field(w) => format!("field-{}", w.replace(['.', ' '], "-")),
+            Self::Profiles(w) => format!("profiles-{w}"),
+            Self::Private(w) => format!("private-{w}"),
         }
     }
     /// Shown as on the first day, with nothing brought over yet.
@@ -251,7 +259,12 @@ impl Shot {
                 | Self::StartTyped
                 | Self::StartBetween
                 | Self::StartOpens
+                | Self::Profiles(_)
+                | Self::Private(_)
         )
+    }
+    fn private(self) -> bool {
+        matches!(self, Self::Private(_))
     }
 }
 
@@ -319,6 +332,17 @@ const ALL: &[Shot] = &[
     Shot::Field("mu"),
     Shot::Field("lisbon"),
     Shot::Field("travel.example"),
+    Shot::Profiles("one"),
+    Shot::Profiles("list"),
+    Shot::Profiles("new"),
+    Shot::Profiles("change"),
+    Shot::Profiles("remove"),
+    Shot::Profiles("menu"),
+    Shot::Private("canvas"),
+    Shot::Private("page"),
+    Shot::Private("menu"),
+    Shot::Private("field"),
+    Shot::Private("settings"),
 ];
 
 fn main() -> anyhow::Result<()> {
@@ -359,13 +383,25 @@ fn main() -> anyhow::Result<()> {
             drop(private);
             let home = zephium_host::ProfileDirectory::open(temp.path().to_owned())?;
             let profile = runtime.block_on(Profile::prepare(home))?;
-            let made = runtime.block_on(prepare(&profile, shot, look));
+            let (inside, _gone) = zephium_host::ProfileDirectory::throwaway()?;
+            let private = match shot.private() {
+                true => Some(runtime.block_on(profile.private(inside))?),
+                false => None,
+            };
+            let shown = private.as_ref().unwrap_or(&profile);
+            let made = runtime.block_on(prepare(shown, &profile, shot, look));
             let drawn = made.and_then(|(product, writer, page)| {
                 let drawn = render(&dir, shot, look, narrow, product, page);
                 ensure!(runtime.block_on(writer.finish()), "could not save");
                 drawn
             });
-            let closed = runtime.block_on(profile.close());
+            let closed = runtime.block_on(async {
+                let inside = match private {
+                    Some(private) => private.close().await,
+                    None => true,
+                };
+                profile.close().await && inside
+            });
             drawn.with_context(|| shot.name())?;
             ensure!(closed, "could not close the profile");
         }
@@ -382,8 +418,31 @@ async fn settle<T>(
         .map_err(anyhow::Error::msg)
 }
 
+/// Two more profiles, one of them with a face of its own.
+async fn others(profile: &Profile) -> anyhow::Result<()> {
+    for name in ["Studio Norte", "Teaching"] {
+        settle(profile.profiles.ask(ProfileAsk::Create(name.into()))).await?;
+    }
+    let rows = profile.profiles.latest().value.profiles.clone();
+    for (n, p) in rows.iter().enumerate().skip(1) {
+        let face = ProfileAvatar {
+            style: if n == 1 {
+                ProfileAvatarStyle::Initials
+            } else {
+                ProfileAvatarStyle::Symbol
+            },
+            color: if n == 1 { 6 } else { 9 },
+            symbol: 9,
+            revision: 0,
+        };
+        settle(profile.profiles.ask(ProfileAsk::Avatar(p.id, face, None))).await?;
+    }
+    Ok(())
+}
+
 async fn prepare(
     profile: &Profile,
+    owner: &Profile,
     shot: Shot,
     look: Appearance,
 ) -> anyhow::Result<(Product, zephium_shell::model::Writer, CardId)> {
@@ -426,7 +485,14 @@ async fn prepare(
     }
     drop(product);
     ensure!(writer.finish().await, "could not finish setup");
-    let set = async |what, to| settle(profile.settings.ask(SettingChange::Set(what, to))).await;
+    if let (Shot::Private("canvas" | "field"), Some(page)) = (shot, page) {
+        let (product, writer) = connect().await?;
+        let gone = product.link.ask(Ask::Remove(vec![page]));
+        ensure!(matches!(gone.settled.await?, Outcome::Done(_)));
+        drop(product);
+        ensure!(writer.finish().await, "could not finish setup");
+    }
+    let set = async |what, to| settle(owner.settings.ask(SettingChange::Set(what, to))).await;
     if !matches!(
         shot,
         Shot::Start(_)
@@ -448,6 +514,9 @@ async fn prepare(
         PreferenceValue::Text("music.example\ncalls.example".into()),
     )
     .await?;
+    if matches!(shot, Shot::Profiles(which) if which != "one") {
+        others(profile).await?;
+    }
     if !shot.bare() {
         let chrome = || (Browser::Chrome, "Default".to_owned());
         let (browser, id) = chrome();
@@ -975,7 +1044,41 @@ fn render(
         Shot::Downloads | Shot::DownloadsNone => act(&mut cx, &|s, _, cx| {
             s.show_panel(Some(Panel::Downloads), cx)
         })?,
-        Shot::Person | Shot::PersonSpaces => {
+        Shot::Profiles(which @ ("new" | "change" | "remove" | "list" | "one")) => {
+            act(&mut cx, &|s, _, cx| s.show_settings(Group::Profiles, cx))?;
+            pass(&mut cx, 6)?;
+            act(&mut cx, &|s, w, cx| match which {
+                "new" => s.new_profile(w, cx),
+                "change" => s.ask_about_profile(1, false, w, cx),
+                "remove" => s.ask_about_profile(2, true, w, cx),
+                _ => {}
+            })?;
+        }
+        Shot::Private("canvas") => {}
+        Shot::Private("settings") => {
+            act(&mut cx, &|s, _, cx| s.show_panel(Some(Panel::Settings), cx))?
+        }
+        Shot::Private("field") => {
+            act(&mut cx, &|s, w, cx| s.type_in_field("", w, cx))?;
+            pass(&mut cx, 8)?;
+            act(&mut cx, &|s, w, cx| {
+                s.type_in_field("quiet hotels in lisbon", w, cx)
+            })?;
+        }
+        Shot::Private("page") => {
+            act(&mut cx, &|s, w, cx| s.open(page, w, cx))?;
+            pass(&mut cx, 14)?;
+            let state = PageState {
+                url: "https://travel.example/hotels/alfama?guests=2".into(),
+                title: "Quiet hotels in Alfama".into(),
+                back: true,
+                ..Default::default()
+            };
+            act(&mut cx, &|s, _, cx| {
+                s.pretend_page(page, state.clone(), Tools::default(), cx)
+            })?;
+        }
+        Shot::Person | Shot::PersonSpaces | Shot::Profiles(_) | Shot::Private(_) => {
             // The person's row, at the foot of the sidebar.
             let (position, button) = (point(px(70.), px(874.)), MouseButton::Left);
             for down in [true, false] {
@@ -1003,6 +1106,12 @@ fn render(
                 pass(&mut cx, 6)?;
                 press(&mut cx, "down")?;
                 press(&mut cx, "right")?;
+            }
+            if shot == Shot::Profiles("menu") {
+                pass(&mut cx, 6)?;
+                for key in ["down", "down", "right"] {
+                    press(&mut cx, key)?;
+                }
             }
         }
         Shot::Start(step) => act(&mut cx, &|s, w, cx| s.show_start(step, w, cx))?,

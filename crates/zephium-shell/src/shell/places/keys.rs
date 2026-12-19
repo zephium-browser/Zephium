@@ -254,6 +254,10 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
         .on_action(cx.listener(|this, _: &About, _, cx| this.show_about(cx)))
         .on_action(cx.listener(|this, _: &KeepPage, _, cx| this.keep_page(cx)))
         .on_action(cx.listener(|this, _: &ShowPersonMenu, _, cx| this.ask_person(cx)))
+        .on_action(cx.listener(|this, _: &NewProfile, window, cx| this.new_profile(window, cx)))
+        .on_action(cx.listener(|this, _: &Profiles, _, cx| {
+            this.show_settings(super::SettingsGroup::Profiles, cx)
+        }))
         .on_action(cx.listener(|this, _: &FindWords, window, cx| this.find_words(window, cx)))
         .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
         .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_next(false, cx)))

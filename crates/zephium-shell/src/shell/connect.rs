@@ -55,9 +55,11 @@ impl Shell {
                 s.handle_download(i, cx)
             }),
         ]);
+        // A private window asks the person's search engine and nobody else.
         self.draw_searches(
-            std::env::var("ZEPHIUM_SEARCH_ORIGIN")
-                .is_ok_and(|s| zephium_search::ConfiguredServer::new(&s).is_ok()),
+            !self.store.link.private
+                && std::env::var("ZEPHIUM_SEARCH_ORIGIN")
+                    .is_ok_and(|s| zephium_search::ConfiguredServer::new(&s).is_ok()),
         );
         self.download_call(
             String::new(),

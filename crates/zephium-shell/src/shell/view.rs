@@ -190,14 +190,19 @@ impl Render for Shell {
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
+        let private = today && self.store.link.private;
         let offers = (empty > 0.01
-            && !today
+            && (!today || private)
             && self.place == Place::Canvas
             && !self.search.read(cx).is_shown())
         .then(|| {
             // It steps back while the field is open over it.
             let strong = empty * (1. - 0.75 * self.field_part());
-            self.render_offers(well, strong, cx)
+            if private {
+                self.render_private(strong)
+            } else {
+                self.render_offers(well, strong, cx)
+            }
         });
         let content = place()
             .id("content")
@@ -231,7 +236,7 @@ impl Render for Shell {
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
                             && if this.is_today() {
-                                this.walk_day(&e.keystroke.key, window, cx)
+                                this.shows_day() && this.walk_day(&e.keystroke.key, window, cx)
                             } else {
                                 this.walk_offers(&e.keystroke.key, window, cx)
                             }

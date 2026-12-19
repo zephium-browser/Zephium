@@ -325,12 +325,7 @@ impl Shell {
         }
         let page = self.everyday.view.as_ref().map(|v| v.history.clone());
         let loaded = page.as_ref().is_some_and(|p| p.value.loaded);
-        let none = if self.store.link.private {
-            Some(Empty::new(
-                "Nothing is kept here",
-                "This window is private. The pages you open in it are forgotten when it closes.",
-            ))
-        } else if !lines.is_empty() || !loaded {
+        let none = if !lines.is_empty() || !loaded {
             None
         } else if words.is_empty() {
             Some(Empty::new(

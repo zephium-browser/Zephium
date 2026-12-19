@@ -31,6 +31,7 @@ pub enum Group {
     #[default]
     General,
     Look,
+    Profiles,
     Search,
     Privacy,
     Agent,
@@ -40,9 +41,10 @@ pub enum Group {
 }
 
 impl Group {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::General,
         Self::Look,
+        Self::Profiles,
         Self::Search,
         Self::Privacy,
         Self::Agent,
@@ -54,6 +56,7 @@ impl Group {
         match self {
             Self::General => "General",
             Self::Look => "Look",
+            Self::Profiles => "Profiles",
             Self::Search => "Search",
             Self::Privacy => "Privacy",
             Self::Agent => "Agent",
@@ -66,6 +69,7 @@ impl Group {
         match self {
             Self::General => Sign::Tune,
             Self::Look => Sign::Moon,
+            Self::Profiles => Sign::Person,
             Self::Search => Sign::Search,
             Self::Privacy => Sign::Shield,
             Self::Agent => Sign::Agent,
@@ -344,7 +348,6 @@ impl Shell {
     ) -> Vec<(String, AnyElement)> {
         let mut rows = Vec::new();
         let system = &self.everyday.settings.system;
-        let private = self.store.link.private;
         let default = system.default;
         let mine = default.is_some_and(|d| d.is_default);
         let can = default.is_some_and(|d| d.can_request);
@@ -352,8 +355,6 @@ impl Shell {
             "Links in your other apps open in Zephium."
         } else if can {
             "Links in your other apps open in another browser."
-        } else if private {
-            "A private window can’t be your default browser."
         } else {
             "Zephium can be your default browser once it is installed."
         });
@@ -675,18 +676,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<(String, AnyElement)> {
-        let private = self.store.link.private;
         let mut rows = self.blocking_rows(window, cx);
         rows.extend(self.given_row(cx));
-        let history = SettingRow::new("history-kept", "Pages you were on").about(if private {
-            "This window is private. Nothing is kept when it closes."
-        } else {
-            "They are kept on this computer only, so you can find them again."
-        });
-        let history = if private {
-            history
-        } else {
-            history.control(
+        let history = SettingRow::new("history-kept", "Pages you were on")
+            .about("They are kept on this computer only, so you can find them again.")
+            .control(
                 div()
                     .flex()
                     .gap(space::s8())
@@ -699,8 +693,7 @@ impl Shell {
                             })),
                     )
                     .child(self.clear_menu(cx)),
-            )
-        };
+            );
         rows.push((
             "pages you were on clear history delete".into(),
             history.into_any_element(),
@@ -1098,6 +1091,7 @@ impl Shell {
             let rows = match group {
                 Group::General => self.general(window, cx),
                 Group::Look => self.look_rows(cx),
+                Group::Profiles => self.profile_rows(cx),
                 Group::Search => self.search_rows(cx),
                 Group::Privacy => self.privacy_rows(window, cx),
                 Group::Agent => self.agent_rows(cx),
@@ -1167,9 +1161,8 @@ impl Shell {
         ));
         let groups = if narrow {
             let items = Group::ALL
-                .iter()
+                .into_iter()
                 .map(|g| {
-                    let g = *g;
                     let item = MenuItem::new(("group-item", g as usize), g.name())
                         .sign(g.sign())
                         .on_press(act(cx, move |this, window, cx| {
@@ -1202,7 +1195,9 @@ impl Shell {
                 .w(size::kept() * 1.35)
                 .children(rail)
         };
-        let sure = self.render_sure(cx);
+        let sure = self
+            .render_sure(cx)
+            .or_else(|| self.render_profile_sheet(cx));
         let said = self.render_said(cx);
         let content = div()
             .id("settings-page")

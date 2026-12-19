@@ -500,7 +500,9 @@ impl Shell {
             // The open page's own address, as the field was given it.
             words if !here && Some(words) == self.field.address.as_deref() => Vec::new(),
             words if words.len() > 4096 => Vec::new(),
-            words if here && words.starts_with('/') => self.commands(words),
+            words if here && words.starts_with('/') && !self.store.link.private => {
+                self.commands(words)
+            }
             words => self.offer(words, here),
         };
         self.field.rows = rows;

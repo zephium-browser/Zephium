@@ -68,7 +68,7 @@ impl Shell {
         let begins = begins.map(|at| found.remove(at).row);
         let go = whole.map(|m| m.row).or(go);
         let mut rows: Vec<Row> = begins.into_iter().collect();
-        if here {
+        if here && !self.store.link.private {
             let ask = Row {
                 pick: Pick::Agent(words.to_owned()),
                 lead: Lead::Sign(Sign::Agent),

@@ -4,7 +4,7 @@ use zephium_host::page_tools::{PageAsk, Reading};
 
 impl<H: Capture> Check<'_, H> {
     /// A page opened as an address typed in the field opens, and in front.
-    async fn enter(&mut self, url: &str) -> Result<CardId> {
+    pub(super) async fn enter(&mut self, url: &str) -> Result<CardId> {
         let before: Vec<CardId> = self
             .shell
             .read_with(self.cx, |s, _| s.cards().iter().map(|c| c.id).collect())?;
@@ -97,8 +97,7 @@ impl<H: Capture> Check<'_, H> {
 
         self.beside(first, second).await?;
 
-        // The reader stays out of private windows, like this one, except for
-        // the page the check made for it.
+        // The check's throwaway profile keeps the reader to the page made for it.
         let walks = self.enter(&format!("{}workflow", self.url)).await?;
         self.update(|s, _, cx| s.ask_page(PageAsk::Reader, cx))?;
         self.wait("reader", |s| {

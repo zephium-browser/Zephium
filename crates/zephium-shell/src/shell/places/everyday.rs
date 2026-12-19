@@ -58,6 +58,7 @@ pub(in crate::shell) struct Everyday {
     icons: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Taken off the list, and forgotten once it can't be taken back.
     pub(super) cleared: Vec<SharedString>,
+    pub(super) people: super::people::State,
 }
 
 /// What a place with a list is made of.
@@ -112,6 +113,9 @@ impl Shell {
             || !same(|v| std::sync::Arc::as_ptr(&v.updates).cast())
         {
             cx.notify();
+        }
+        if !same(|v| std::sync::Arc::as_ptr(&v.profiles).cast()) {
+            self.people_changed(cx);
         }
         if old.is_none() {
             self.recall();
@@ -191,8 +195,13 @@ impl Shell {
         day.sole = None;
         day.editing = None;
         day.sure = false;
+        day.people.leave();
         day.settings.turn();
         self.unsay(cx);
+        // It keeps nothing, and its settings are its owner's.
+        if self.store.link.private {
+            return;
+        }
         if panel == Some(Panel::Settings) {
             self.read_settings(cx);
         }
@@ -217,7 +226,10 @@ impl Shell {
             self.focus_place(window, cx);
             return true;
         }
-        if std::mem::take(&mut self.everyday.sure) || self.everyday.editing.take().is_some() {
+        if self.everyday.people.leave()
+            || std::mem::take(&mut self.everyday.sure)
+            || self.everyday.editing.take().is_some()
+        {
             self.focus_place(window, cx);
             return true;
         }
@@ -466,7 +478,7 @@ impl Shell {
     }
 
     /// The whole room of a place, holding the keyboard.
-    pub(super) fn place_frame(
+    pub(in crate::shell) fn place_frame(
         &mut self,
         id: &'static str,
         cx: &mut Context<Self>,

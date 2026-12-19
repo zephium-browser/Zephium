@@ -262,6 +262,9 @@ impl Shell {
 
     /// Keeps the page in front, or says that it is kept already.
     pub(in crate::shell) fn keep_page(&mut self, cx: &mut Context<Self>) {
+        if self.store.link.private {
+            return self.notice("A private window keeps no bookmarks.", cx);
+        }
         let open = self.front_card().and_then(|id| {
             let card = self.card(id)?;
             let url = self
