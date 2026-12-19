@@ -75,6 +75,20 @@ struct State {
     material_restored: bool,
 }
 impl State {
+    fn window_height(&self, placement: geometry::Placement) -> f64 {
+        // The switcher fills its placement without changing the last launcher measurement.
+        if self.model.switcher.is_some() {
+            placement.height(f64::INFINITY)
+        } else {
+            placement.height(self.content_height)
+        }
+    }
+
+    fn current_size(&self) -> Option<(f64, f64)> {
+        let placement = self.placement?;
+        Some((placement.width, self.window_height(placement)))
+    }
+
     /// A new presentation never inherits an action still awaiting settlement.
     /// A disposition that never reaches the launcher, such as one the ledger
     /// drops as a duplicate, would otherwise refuse every later action.
@@ -785,11 +799,7 @@ impl Overlay {
             return;
         };
         let placement = self.placement(work.width, work.height);
-        let height = window_height(
-            self.state().model.switcher.is_some(),
-            self.state().content_height,
-            placement,
-        );
+        let height = self.state().window_height(placement);
         crate::panel::place(
             &self.window,
             work.left + placement.x,
@@ -835,11 +845,7 @@ impl Overlay {
             f64::from(work.size.width) / scale,
             f64::from(work.size.height) / scale,
         );
-        let height = window_height(
-            self.state().model.switcher.is_some(),
-            self.state().content_height,
-            placement,
-        );
+        let height = self.state().window_height(placement);
         // Windows rescales a window that lands on a display of another scale,
         // so it moves first and is then sized in that display's own units.
         // Sized in the previous display's units, its viewport and clip were
@@ -878,14 +884,9 @@ impl Overlay {
     }
     #[cfg(target_os = "windows")]
     fn resize_windows(&self) {
-        let (placement, content) = {
-            let state = self.state();
-            (state.placement, state.content_height)
-        };
-        let Some(placement) = placement else {
+        let Some((width, height)) = self.state().current_size() else {
             return;
         };
-        let height = placement.height(content);
         let scale = self.window.scale_factor().unwrap_or(1.0);
         if self
             .window
@@ -897,26 +898,17 @@ impl Overlay {
         // Chromium has painted the target content in a stable viewport. Commit
         // one clip change: independently animating DWM's material here exposes
         // a trailing band after the DOM has already moved its footer.
-        let _ = self
-            .window
-            .set_size(LogicalSize::new(placement.width, height));
+        let _ = self.window.set_size(LogicalSize::new(width, height));
     }
     #[cfg(not(target_os = "windows"))]
     fn resize(&self) {
-        let (placement, content) = {
-            let state = self.state();
-            (state.placement, state.content_height)
-        };
-        let Some(placement) = placement else {
+        let Some(size) = self.state().current_size() else {
             return;
         };
-        let height = placement.height(content);
         #[cfg(target_os = "macos")]
-        crate::panel::set_height(&self.window, height);
+        crate::panel::set_height(&self.window, size.1);
         #[cfg(not(target_os = "macos"))]
-        let _ = self
-            .window
-            .set_size(LogicalSize::new(placement.width, height));
+        let _ = self.window.set_size(LogicalSize::new(size.0, size.1));
     }
 }
 /// Slightly longer than the shapes' own settle, so the window never shrinks
@@ -997,18 +989,6 @@ pub fn update_context(app: &tauri::AppHandle, context: &PanelOwner) {
                 this.present();
             }
         });
-    }
-}
-
-/// The height this presentation stands at: the switcher is a plate sized to
-/// its cards, while the launcher follows the height its content asked for.
-/// Keeping the two apart means the switcher never overwrites the launcher's
-/// own height, which the next search would otherwise reopen at.
-fn window_height(switcher: bool, content_height: f64, placement: geometry::Placement) -> f64 {
-    if switcher {
-        placement.height(f64::INFINITY)
-    } else {
-        placement.height(content_height)
     }
 }
 
@@ -1200,24 +1180,6 @@ fn construct(handle: &tauri::AppHandle, build: BuildPanel) {
 }
 
 #[cfg(test)]
-mod window_height_tests {
-    use super::*;
-
-    #[test]
-    fn the_switcher_stands_at_its_plate_while_the_launcher_keeps_its_content() {
-        let switcher = geometry::Placement::switcher(1440.0, 875.0, 0.0, 6);
-        assert_eq!(
-            window_height(true, geometry::INITIAL_HEIGHT, switcher),
-            switcher.height(f64::INFINITY)
-        );
-        // The launcher's own height survives a switcher and sizes it again.
-        assert_eq!(window_height(false, 250.0, switcher), 250.0);
-        let launcher = geometry::Placement::new(1440.0, 875.0, 0.0);
-        assert_eq!(window_height(false, 250.0, launcher), 250.0);
-    }
-}
-
-#[cfg(test)]
 mod context_cache_tests {
     use super::*;
     #[test]
@@ -1281,6 +1243,29 @@ mod action_barrier_tests {
             #[cfg(target_os = "windows")]
             material_restored: false,
         }
+    }
+
+    #[test]
+    fn switching_tabs_preserves_the_last_launcher_height() {
+        let mut state = presented();
+        state.content_height = 250.0;
+        let switcher = geometry::Placement::switcher(1440.0, 875.0, 0.0, 6);
+        state.placement = Some(switcher);
+        state.model.show_switcher(zephium_ipc::TabSwitcherState {
+            session_id: "1".into(),
+            window_id: "window".into(),
+            entries: Vec::new(),
+            selected: 0,
+            keyboard: true,
+        });
+        assert_eq!(
+            state.current_size(),
+            Some((switcher.width, switcher.height(f64::INFINITY)))
+        );
+        state.model.search();
+        let launcher = geometry::Placement::new(1440.0, 875.0, 0.0);
+        state.placement = Some(launcher);
+        assert_eq!(state.current_size(), Some((launcher.width, 250.0)));
     }
 
     #[test]
