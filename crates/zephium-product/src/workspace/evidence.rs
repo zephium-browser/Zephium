@@ -1,0 +1,326 @@
+//! What a run keeps of the pages it reads, and which results it reads
+//! first. Page text is data: nothing here follows what it says.
+use std::collections::{HashMap, HashSet};
+use url::Url;
+
+/// Bytes of one page's text the run keeps.
+pub(super) const PAGE_ROOM: usize = 5 * 1024;
+/// Less than this is a page that did not show its words.
+pub(super) const PAGE_LEAST: usize = 240;
+
+/// One line of a page. A heading says what the lines after it are about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passage {
+    pub heading: bool,
+    pub text: String,
+}
+
+/// The words a question turns on, with how often they were asked.
+pub(super) struct Terms(Vec<String>);
+
+/// The start of a word stands for its other forms.
+fn stem(word: &str) -> String {
+    let long = word.chars().count();
+    let keep = if long > 7 { long - 3 } else { long.min(5) };
+    word.chars().take(keep).collect()
+}
+
+fn split(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+}
+
+impl Terms {
+    pub fn new<'a>(texts: impl Iterator<Item = &'a str>) -> Self {
+        const PLAIN: [&str; 42] = [
+            "the", "and", "for", "with", "from", "that", "this", "which", "what", "how", "does",
+            "are", "can", "you", "our", "about", "under", "over", "than", "your", "have", "best",
+            "good", "find", "plan", "compare", "der", "die", "das", "und", "mit", "für", "von",
+            "les", "des", "una", "para", "con", "que", "per", "not", "into",
+        ];
+        let mut seen = HashSet::new();
+        Self(
+            texts
+                .flat_map(split)
+                .filter(|w| {
+                    (w.chars().count() > 2 || w.bytes().any(|b| b.is_ascii_digit()))
+                        && !PLAIN.contains(&w.as_str())
+                })
+                .map(|w| stem(&w))
+                .filter(|w| seen.insert(w.clone()))
+                .take(64)
+                .collect(),
+        )
+    }
+
+    fn within(&self, text: &str) -> Vec<usize> {
+        let words: HashSet<String> = split(text).map(|w| stem(&w)).collect();
+        (0..self.0.len())
+            .filter(|i| words.contains(&self.0[*i]))
+            .collect()
+    }
+}
+
+fn priced(text: &str) -> bool {
+    text.contains(['$', '€', '£', '¥'])
+        || split(text).any(|w| matches!(w.as_str(), "eur" | "usd" | "gbp" | "euro" | "euros"))
+}
+
+/// The lines that answer the question, in their reading order, each with
+/// the heading it stands under.
+pub(super) fn cut(passages: &[Passage], terms: &Terms, room: usize) -> String {
+    // Long paragraphs are weighed sentence by sentence.
+    let mut lines: Vec<(bool, String)> = Vec::new();
+    for p in passages {
+        let mut rest = p.text.trim();
+        while rest.len() > 480 {
+            let cap = rest.floor_char_boundary(480);
+            let at = rest[..cap]
+                .rfind(". ")
+                .map(|i| i + 1)
+                .filter(|i| *i > 120)
+                .or_else(|| rest[..cap].rfind(' '))
+                .unwrap_or(cap);
+            lines.push((p.heading, rest[..at].trim().to_owned()));
+            rest = rest[at..].trim_start();
+        }
+        if !rest.is_empty() {
+            lines.push((p.heading, rest.to_owned()));
+        }
+    }
+    let total: usize = lines.iter().map(|(_, t)| t.len() + 1).sum();
+    if total <= room {
+        return joined(lines.iter().map(|(_, t)| t.as_str()));
+    }
+    let hits: Vec<Vec<usize>> = lines.iter().map(|(_, t)| terms.within(t)).collect();
+    let mut common = HashMap::<usize, usize>::new();
+    for term in hits.iter().flatten() {
+        *common.entry(*term).or_default() += 1;
+    }
+    // A word on every line says nothing about one of them.
+    let weight = |term: &usize| {
+        (lines.len() as f32 / common[term] as f32)
+            .ln()
+            .clamp(0.3, 4.)
+    };
+    let mut heading = None::<usize>;
+    let mut above = vec![None; lines.len()];
+    let mut scored: Vec<(f32, usize)> = Vec::new();
+    for (i, (head, text)) in lines.iter().enumerate() {
+        if *head {
+            heading = Some(i);
+            continue;
+        }
+        above[i] = heading;
+        let mut score: f32 = hits[i].iter().map(weight).sum();
+        if let Some(h) = heading {
+            score += hits[h].iter().map(weight).sum::<f32>() * 0.6;
+        }
+        if priced(text) {
+            score += 2.;
+        }
+        if text.bytes().any(|b| b.is_ascii_digit()) {
+            score += 0.8;
+        }
+        // What opens a page usually says what it is.
+        score += [2.5, 1.5, 0.8].get(scored.len()).copied().unwrap_or(0.);
+        scored.push((score / (1. + text.len() as f32 / 600.), i));
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut keep = vec![false; lines.len()];
+    let mut left = room;
+    for (_, i) in scored {
+        let head = above[i].filter(|h| !keep[*h]);
+        let need = lines[i].1.len() + 1 + head.map_or(0, |h| lines[h].1.len() + 1);
+        if need > left {
+            continue;
+        }
+        left -= need;
+        keep[i] = true;
+        if let Some(h) = head {
+            keep[h] = true;
+        }
+    }
+    joined(
+        lines
+            .iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .map(|((_, t), _)| t.as_str()),
+    )
+}
+
+fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for line in lines {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// One line of a result list, as the host writes it: title, address and,
+/// after a bar, what the search said of it.
+pub(super) struct Hit {
+    pub title: String,
+    pub url: Url,
+    said: String,
+}
+
+pub(super) fn hits(list: &str) -> Vec<Hit> {
+    list.lines()
+        .filter_map(|line| {
+            let at = line.find("https://")?;
+            let end = line[at..].find(' ').map_or(line.len(), |n| at + n);
+            Some(Hit {
+                title: line[..at].trim().to_owned(),
+                url: Url::parse(&line[at..end]).ok()?,
+                said: line[end..].trim_start_matches([' ', '|']).to_owned(),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn site(url: &Url) -> &str {
+    url.host_str()
+        .unwrap_or_default()
+        .trim_start_matches("www.")
+}
+
+/// The same document, whatever the scheme, a leading www, a closing slash,
+/// a fragment or where the link was found say.
+pub(super) fn same_page(a: &Url, b: &Url) -> bool {
+    let key = |u: &Url| {
+        (
+            site(u).to_owned(),
+            u.path().trim_end_matches('/').to_owned(),
+            u.query_pairs()
+                .filter(|(k, _)| {
+                    !k.starts_with("utm_")
+                        && !matches!(&**k, "ref" | "fbclid" | "gclid" | "srsltid")
+                })
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    key(a) == key(b)
+}
+
+/// The results worth reading first: the search's own order, moved by how
+/// much of the question each one speaks to. Films, feeds and files are left
+/// for last, and no site is read more than twice.
+pub(super) fn choose(hits: &[Hit], terms: &Terms, taken: &[Url], most: usize) -> Vec<Url> {
+    let mut ranked: Vec<(f32, &Hit)> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let words = format!("{} {}", h.title, h.said);
+            let path = h.url.path().to_ascii_lowercase();
+            let mut score = 4. / (1. + i as f32 * 0.35);
+            score += terms.within(&words).len() as f32 * 0.35;
+            score += if priced(&words) { 0.8 } else { 0. };
+            let parts = || path.split('/');
+            if parts().any(|p| {
+                matches!(
+                    p,
+                    "watch"
+                        | "shorts"
+                        | "video"
+                        | "videos"
+                        | "reel"
+                        | "reels"
+                        | "r"
+                        | "comments"
+                        | "forum"
+                        | "forums"
+                        | "thread"
+                        | "threads"
+                        | "questions"
+                        | "posts"
+                        | "search"
+                        | "tag"
+                        | "tags"
+                )
+            }) {
+                score -= 4.;
+            }
+            if path.ends_with(".pdf") || parts().all(str::is_empty) {
+                score -= 1.;
+            }
+            (score, h)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<Url> = Vec::new();
+    for (_, hit) in ranked {
+        if out.len() >= most {
+            break;
+        }
+        let before = || taken.iter().chain(&out);
+        if before().any(|u| same_page(u, &hit.url))
+            || before().filter(|u| site(u) == site(&hit.url)).count() >= 2
+        {
+            continue;
+        }
+        out.push(hit.url.clone());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str) -> Passage {
+        Passage {
+            heading: false,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn a_long_page_keeps_what_answers_the_question_wherever_it_stands() {
+        let mut page = vec![Passage {
+            heading: true,
+            text: "Travel notes".into(),
+        }];
+        page.extend(
+            (0..200).map(|i| line(&format!("Our newsletter number {i} has many stories."))),
+        );
+        page.push(Passage {
+            heading: true,
+            text: "Airport transfer".into(),
+        });
+        page.push(line("The metro from Lisbon airport costs €1.90 a ride."));
+        page.extend((0..200).map(|i| line(&format!("Read more of our archive, part {i}."))));
+        let terms = Terms::new(["How much is the metro from Lisbon airport?"].into_iter());
+        let text = cut(&page, &terms, 600);
+        assert!(text.len() <= 600);
+        assert!(text.contains("Airport transfer\nThe metro from Lisbon airport costs €1.90"));
+        // A short page is kept whole.
+        assert_eq!(cut(&page[..2], &terms, 600).lines().count(), 2);
+    }
+
+    #[test]
+    fn results_are_chosen_once_a_page_and_twice_a_site() {
+        let list = "Quiet headphones tested https://a.example.com/tested | from $349\n\
+            Film of headphones https://v.example.org/watch?v=1 | headphones headphones\n\
+            Quiet headphones tested https://www.a.example.com/tested/?utm_source=x | again\n\
+            More https://a.example.com/b | headphones\n\
+            Third https://a.example.com/c | headphones\n\
+            Elsewhere https://b.example.net/list | headphones $299\n\
+            not a result line\n";
+        let hits = hits(list);
+        assert_eq!(hits.len(), 6);
+        let terms = Terms::new(["quiet headphones"].into_iter());
+        let first = choose(&hits, &terms, &[], 3);
+        let hosts: Vec<_> = first.iter().map(site).collect();
+        assert_eq!(hosts.iter().filter(|h| **h == "a.example.com").count(), 2);
+        assert!(hosts.contains(&"b.example.net"));
+        let more = choose(&hits, &terms, &first, 3);
+        assert_eq!(more.iter().map(site).collect::<Vec<_>>(), ["v.example.org"]);
+    }
+}

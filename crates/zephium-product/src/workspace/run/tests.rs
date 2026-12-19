@@ -63,6 +63,14 @@ impl Host for Fixture {
     }
 }
 
+impl Run<Fixture> {
+    /// One card read from start to end, as the run does it.
+    async fn read(&mut self, s: Selection) -> Result<()> {
+        let landed = self.begin(s).await?.await;
+        self.land(landed).await
+    }
+}
+
 async fn setup() -> (tempfile::TempDir, RunService<Fixture>, Scope, Request) {
     let directory = tempfile::tempdir().unwrap();
     let product = ProductService::open(

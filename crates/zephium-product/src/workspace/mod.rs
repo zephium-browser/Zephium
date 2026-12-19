@@ -3,11 +3,14 @@
 mod answer;
 mod call;
 mod comparison;
+mod evidence;
+mod formula;
 mod model;
 mod run;
 use crate::*;
 pub use answer::*;
 pub use call::LeadModel;
+pub use evidence::Passage;
 pub use run::{Control, Document, Run, RunService};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -34,6 +37,8 @@ pub enum Error {
     Stale,
     Missing,
     Unavailable,
+    /// The page opens only to those who accept its cookies.
+    Consent,
     Unknown,
     Model(WorkModelError),
 }
@@ -192,6 +197,16 @@ pub enum ReadMode {
     Workspace,
 }
 
+/// A public page read for its words, whole and in reading order.
+pub struct Found {
+    pub title: String,
+    /// The day the page says it is from, as YYYY-MM-DD.
+    pub dated: Option<String>,
+    /// The picture the page names for itself.
+    pub picture: Option<String>,
+    pub passages: Vec<Passage>,
+}
+
 /// Implement on the existing retained page and workflow owners. Read only
 /// redacted, policy-admitted data. On cancellation revoke and drain leases.
 /// Dispatch consumes one live token after revalidation. Workflows check their
@@ -216,16 +231,23 @@ pub trait Host: Send + Sync {
     fn reads_results(&self) -> bool {
         false
     }
-    /// Read one result of the search on `search`, as public text, with the
-    /// title it was found under.
+    /// Read one public page for its words: a result of the search on
+    /// `search`, or a page the run opened.
     fn read_result(
         &self,
         _key: Key,
-        _search: CardId,
+        _search: Option<CardId>,
         _url: String,
-    ) -> impl Future<Output = Result<(String, String)>> + Send {
+    ) -> impl Future<Output = Result<Found>> + Send {
         async { Err(Error::Unavailable) }
     }
+    /// The bytes of a picture a page that was read names for itself.
+    fn picture(&self, _key: Key, _url: String) -> impl Future<Output = Result<Vec<u8>>> + Send {
+        async { Err(Error::Unavailable) }
+    }
+    /// A page the run opened for the person to see: bring it into view and
+    /// refuse its cookie banner. The run does not wait for it.
+    fn present(&self, _key: Key, _card: CardId) {}
 }
 
 /// Private profile storage. Replace atomically only if the previous generation
@@ -280,9 +302,20 @@ pub struct Source {
     pub detail: Option<Detail>,
     pub text: String,
     pub page: Option<(String, String)>,
+    /// The day the page says it is from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dated: Option<String>,
+    /// The picture the page names for itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picture: Option<String>,
     extraction: WorkArtifactId,
 }
 impl Source {
+    /// Whether the page names a picture of its own.
+    fn pictured(&self) -> bool {
+        self.picture.is_some()
+    }
+
     pub fn summary(&self) -> String {
         match &self.detail {
             Some(Detail::Product(name)) => format!("Read the {name} product page"),
@@ -296,6 +329,7 @@ impl Source {
                 CardKind::Page(_) => "Read a page",
                 CardKind::Note(_) => "Read a note",
                 CardKind::Search(_) => "Read the search results",
+                CardKind::Image(_) => "A picture from a page",
                 CardKind::WorkflowBoard(_) => "Checked the workflow results",
                 _ => "Read a card",
             }
@@ -362,6 +396,34 @@ pub enum Activity {
     Refused,
     Uncertain,
     Model(WorkUsage),
+    /// Pages being read side by side.
+    Reading(u8),
+    /// The answer being written, from this many pages.
+    Writing(u8),
+    /// A page that opens only to those who accept its cookies was left.
+    Declining,
+}
+
+/// "Reading 1 page" to "Reading 12 pages", as the log's closed vocabulary.
+macro_rules! counted {
+    ($n:expr, $one:literal, $before:literal, $after:literal) => {{
+        const WORDS: [&str; 13] = [
+            $one,
+            $one,
+            concat!($before, "2", $after),
+            concat!($before, "3", $after),
+            concat!($before, "4", $after),
+            concat!($before, "5", $after),
+            concat!($before, "6", $after),
+            concat!($before, "7", $after),
+            concat!($before, "8", $after),
+            concat!($before, "9", $after),
+            concat!($before, "10", $after),
+            concat!($before, "11", $after),
+            concat!($before, "12 or more", $after),
+        ];
+        WORDS[usize::from($n).min(12)]
+    }};
 }
 impl Activity {
     /// Closed vocabulary for the log. Names and page text stay in the document.
@@ -370,11 +432,11 @@ impl Activity {
             Self::Started(_) => "Started work",
             Self::Opened(_) => "Opened a page",
             Self::Search(_) => "Started a search",
-            Self::Read(..) => "Read a source",
+            Self::Read(..) => "Read a page",
             Self::Arranged(_) => "Arranged a card",
             Self::Note(_) => "Took a note",
-            Self::Answer(_) => "Opened the answer",
-            Self::Part(_) => "Updated the answer",
+            Self::Answer(_) => "Started the answer",
+            Self::Part(_) => "Added to the answer",
             Self::Adjusted(_) => "Recalculated the answer",
             Self::Learned(_) => "Learned something new",
             Self::Asked(..) => "Asked for permission",
@@ -391,9 +453,18 @@ impl Activity {
             Self::Stopped => "Stopped work",
             Self::Continued => "Continued work",
             Self::Finished => "Finished work",
-            Self::Refused => "Could not use that request",
+            Self::Refused => "Skipped a step that did not work",
             Self::Uncertain => "Could not confirm the outcome",
             Self::Model(_) => "Considered the evidence",
+            Self::Reading(n) => counted!(n, "Reading a page", "Reading ", " pages at once"),
+            Self::Declining => "Left a page that asks to accept cookies first",
+            Self::Writing(0) => "Writing the answer",
+            Self::Writing(n) => counted!(
+                n,
+                "Writing the answer from 1 page",
+                "Writing the answer from ",
+                " pages"
+            ),
         }
     }
 }

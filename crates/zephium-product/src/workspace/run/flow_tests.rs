@@ -1,0 +1,396 @@
+//! A whole question with a scripted model and a scripted web: what overlaps,
+//! what is kept, and what a word from the person changes.
+use super::*;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Mutex,
+};
+use std::time::Instant;
+use zephium_core::{profiles::ProfileKind, session::PersistedProfile, work::model::*};
+
+/// Serves a search with six results; each page takes a moment.
+struct Web {
+    product: ProductService,
+    reading: AtomicUsize,
+    most: AtomicUsize,
+    read: Mutex<Vec<String>>,
+}
+
+impl Checkpoints for Web {
+    async fn load(&self, key: Key) -> Result<Vec<u8>> {
+        self.product.load(key).await
+    }
+    async fn replace(&self, key: Key, previous: u64, bytes: Vec<u8>) -> Result<()> {
+        self.product.replace(key, previous, bytes).await
+    }
+}
+
+impl Host for Web {
+    async fn read(&self, _: Key, _: ReadMode, _: Selection) -> Result<Reading> {
+        let text = (0..6)
+            .map(|i| format!("Kettle test {i} https://site{i}.example.com/kettle | from ${i}9\n"))
+            .collect();
+        Ok(Reading {
+            detail: None,
+            text,
+            actions: vec![],
+        })
+    }
+    async fn perform(&self, _: Key, _: Job, _: watch::Receiver<bool>) -> Result<String> {
+        Err(Error::Invalid)
+    }
+    fn reads_results(&self) -> bool {
+        true
+    }
+    async fn read_result(&self, _: Key, _: Option<CardId>, url: String) -> Result<Found> {
+        self.read.lock().unwrap().push(url.clone());
+        let now = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.reading.fetch_sub(1, Ordering::SeqCst);
+        let n = url.as_bytes()[12] - b'0';
+        if n == 1 {
+            return Err(Error::Unavailable);
+        }
+        Ok(Found {
+            title: format!("Kettle {n} tested"),
+            dated: Some("2026-11-02".into()),
+            picture: None,
+            passages: vec![Passage {
+                heading: false,
+                text: format!(
+                    "Kettle {n} costs ${n}9.50 and boils in {n} minutes. {}",
+                    "It was tested for a month in a small kitchen. ".repeat(6)
+                ),
+            }],
+        })
+    }
+}
+
+type Reply = (u64, Vec<(&'static str, Value)>);
+
+/// Replies turn by turn; each call leaves after its own pause.
+struct Script(Mutex<Vec<Reply>>, Mutex<Vec<WorkModelRequest>>);
+
+impl WorkModelClient for Script {
+    fn call<'a>(
+        &'a self,
+        request: WorkModelRequest,
+        events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
+    ) -> WorkModelFuture<'a> {
+        Box::pin(async move {
+            self.1.lock().unwrap().push(request);
+            let next = {
+                let mut left = self.0.lock().unwrap();
+                (!left.is_empty()).then(|| left.remove(0))
+            };
+            let Some((pause, calls)) = next else {
+                return std::future::pending().await;
+            };
+            let mut assistant = vec![];
+            for (i, (name, arguments)) in calls.into_iter().enumerate() {
+                tokio::time::sleep(Duration::from_millis(pause)).await;
+                let call = WorkModelToolCall {
+                    id: i.to_string(),
+                    name: name.into(),
+                    arguments,
+                };
+                events(WorkModelEvent::ToolCall(call.clone()));
+                assistant.push(WorkModelPart::ToolCall(call));
+            }
+            Ok(WorkModelOutcome {
+                stop: WorkModelStop::ToolUse,
+                usage: WorkModelUsage::default(),
+                assistant,
+            })
+        })
+    }
+}
+
+fn model(script: Arc<Script>) -> LeadModel {
+    LeadModel {
+        client: script,
+        entry: WorkModelEntry {
+            id: "script".into(),
+            display_name: "Script".into(),
+            model: WorkModelRef {
+                provider: WorkModelProvider::Cloud,
+                wire: WorkModelWire::ChatCompletions,
+                model: "script".into(),
+            },
+            roles: vec![WorkModelRole::Lead],
+            recommended: false,
+            context_window: 128_000,
+            max_output: 4096,
+            price: None,
+            supports: WorkModelSupports {
+                tools: true,
+                vision: false,
+                prompt_cache: false,
+                reasoning: false,
+                native_search: false,
+            },
+        },
+    }
+}
+
+async fn run(
+    replies: Vec<Reply>,
+) -> (
+    tempfile::TempDir,
+    RunService<Web>,
+    Run<Web>,
+    LeadModel,
+    Arc<Script>,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let product = ProductService::open(
+        directory.path().into(),
+        PersistedProfile {
+            id: 1.into(),
+            kind: ProfileKind::Named,
+            name: "Offline".into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let mut scope = Scope {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: None,
+    };
+    let space = Intent::SaveSpace(Space {
+        id: scope.space,
+        name: "Studio".into(),
+        order: 0,
+        look: Default::default(),
+        context: String::new(),
+    });
+    let op = product.submit(scope, 0, space).await.unwrap();
+    let op = product
+        .submit(scope, op.revision, Intent::Today)
+        .await
+        .unwrap();
+    scope.workspace = op.workspace;
+    let service = RunService::new(
+        product.clone(),
+        Arc::new(Web {
+            product,
+            reading: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+            read: Mutex::default(),
+        }),
+    );
+    let request = Request {
+        words: "Best kettle under $60".into(),
+        selected: vec![],
+        workspace: false,
+        workflows: vec![],
+    };
+    let run = service.start(scope, request).await.unwrap();
+    let script = Arc::new(Script(Mutex::new(replies), Mutex::default()));
+    let lead = model(script.clone());
+    (directory, service, run, lead, script)
+}
+
+fn publish(id: u16, part: Value) -> (&'static str, Value) {
+    ("publish", json!({"block":{"id":id,"part":part}}))
+}
+
+fn look() -> Reply {
+    (
+        40,
+        vec![
+            (
+                "plan",
+                json!({"steps":["Find tested kettles","Compare prices"]}),
+            ),
+            ("web_search", json!({"query":"kettle test"})),
+        ],
+    )
+}
+
+fn source_of(run: &Run<Web>, words: &str) -> usize {
+    run.state
+        .sources
+        .iter()
+        .position(|s| s.page.is_some() && s.text.contains(words))
+        .unwrap()
+        + 1
+}
+
+#[tokio::test]
+async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
+    let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
+    let mut steps = vec![];
+    // Reading needs no turn of its own.
+    while script.1.lock().unwrap().len() < 2 {
+        steps.extend(run.advance(&lead).await.unwrap());
+        if run.turn.is_none() && run.pages() >= 3 && run.state.fetches.is_empty() {
+            break;
+        }
+    }
+    assert!(matches!(
+        steps.iter().find(|e| matches!(
+            e,
+            Event::Plan(_) | Event::Result(..) | Event::Step(Activity::Search(_))
+        )),
+        Some(Event::Plan(_))
+    ));
+    assert!(run.host.most.load(Ordering::SeqCst) >= 3);
+    let read = run.host.read.lock().unwrap().clone();
+    let mut once = read.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), read.len(), "no page is read twice");
+    assert!(read.len() > 3, "a page that fails is replaced by another");
+    assert!(run.state.sources.iter().all(|s| !s.text.is_empty()));
+
+    let (a, b) = (source_of(&run, "Kettle 2"), source_of(&run, "Kettle 3"));
+    let fact = |source: usize, text: &str| json!({"observed":{"text":text,"source":source}});
+    let row = |label: &str, x: Value, y: Value| json!([{"label":label}, x, y]);
+    let cost = |n: usize, text: &str| format!("s{n}(\"{text}\")");
+    let pick = format!(
+        "if({} <= c1, 2, if({} <= c1, 1, 0))",
+        cost(b, "$39.50"),
+        cost(a, "$29.50")
+    );
+    script.0.lock().unwrap().push((
+        120,
+        vec![
+            // The table reads a control that comes after it.
+            publish(
+                3,
+                json!({"kind":"table","title":"Two kettles","columns":["","Kettle 2","Kettle 3"],"rows":[
+                    row("Price", fact(a, "$29.50"), fact(b, "$39.50")),
+                    row("Boils in", fact(a, "2 Minutes"), fact(b, "3 minutes")),
+                    row("Weight", json!({"label":"unknown"}), fact(b, "900 g")),
+                ],"pick":pick}),
+            ),
+            publish(
+                1,
+                json!({"kind":"control","label":"Budget (USD)","input":{"range":{"min":20,"max":60,"step":5}},"value":60}),
+            ),
+            publish(
+                2,
+                json!({"kind":"text","title":"Kettle 3 is worth $39.50","text":"It costs $39.50 and boils in 3 minutes.","sources":[a, b]}),
+            ),
+            ("finish", json!({})),
+        ],
+    ));
+    let started = Instant::now();
+    let mut shown = vec![];
+    while !run.state.status.closed() {
+        for event in run.advance(&lead).await.unwrap() {
+            if let Event::Part(block, _) = event {
+                shown.push((block.id, started.elapsed()));
+            }
+        }
+    }
+    let first = shown.first().unwrap();
+    let last = shown.last().unwrap();
+    assert!(last.1 - first.1 >= Duration::from_millis(80), "{shown:?}");
+    assert_eq!(script.1.lock().unwrap().len(), 2, "two turns in all");
+    assert_eq!(run.status_now(), TaskState::Done);
+    let outputs = run.outputs().unwrap();
+    let Output::Table(rows, pick) = &outputs[&3] else {
+        panic!("no table")
+    };
+    // The row nobody could fill is gone, and words read as the page has them.
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1][1], "2 minutes");
+    assert_eq!(*pick, Some(2));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn unsupported_claims_cost_one_more_turn_and_never_reach_the_answer() {
+    let text = |text: &str| {
+        publish(
+            1,
+            json!({"kind":"text","title":"Kettle 2","text":text,"sources":[2]}),
+        )
+    };
+    let plan = publish(
+        2,
+        json!({"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":2},{"text":"Visit Atlantis and Camelot","source":2}]}),
+    );
+    let (_dir, service, mut run, lead, script) = run(vec![
+        look(),
+        (
+            5,
+            vec![
+                text("It is a bargain at $12 this week."),
+                plan,
+                ("finish", json!({})),
+            ],
+        ),
+        (5, vec![text("It costs about $30."), ("finish", json!({}))]),
+    ])
+    .await;
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    assert_eq!(script.1.lock().unwrap().len(), 3);
+    assert_eq!(run.status_now(), TaskState::Done);
+    let parts: Vec<_> = run.answer().blocks().iter().map(|b| &b.part).collect();
+    assert!(parts
+        .iter()
+        .any(|p| matches!(p, Part::Text { text, .. } if text.contains("$30"))));
+    assert!(parts
+        .iter()
+        .any(|p| matches!(p, Part::Plan { items, .. } if items.len() == 1)));
+    let typed = Part::Figures {
+        items: vec![serde_json::from_value(
+            json!({"label":"A year","amount":{"value":"c1 * 0.398","unit":"EUR"}}),
+        )
+        .unwrap()],
+    };
+    assert!(answer::unsupported(&typed, &run.state.sources, "a year").is_err());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_new_direction_and_a_stop_take_effect_at_once_and_keep_what_was_read() {
+    let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
+    while run.pages() < 3 || run.turn.is_none() {
+        run.advance(&lead).await.unwrap();
+    }
+    let pages = run.pages();
+    // The model is thinking and would never answer.
+    let control = run.control();
+    control.correct("Only electric ones".into()).unwrap();
+    run.advance(&lead).await.unwrap();
+    assert!(run.turn.is_none() && run.pages() == pages);
+    script.0.lock().unwrap().push((
+        5,
+        vec![publish(
+            1,
+            json!({"kind":"text","title":"Electric only","text":"Kettle 2 boils in 2 minutes.","sources":[2]}),
+        )],
+    ));
+    while run.answer().blocks().is_empty() {
+        run.advance(&lead).await.unwrap();
+    }
+    let asked = script.1.lock().unwrap().last().cloned().unwrap();
+    let WorkModelMessage::User(parts) = &asked.messages[0] else {
+        panic!("no message")
+    };
+    assert!(matches!(&parts[0], WorkModelPart::Text(t) if t.contains("Only electric ones")));
+    control.stop().unwrap();
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    assert_eq!(run.status_now(), TaskState::Cancelled);
+    assert_eq!(run.pages(), pages);
+    assert!(matches!(
+        &run.answer().blocks().last().unwrap().part,
+        Part::Text { text, sources, .. }
+            if text.contains(&format!("{pages} pages")) && sources.len() == pages
+    ));
+    // It opens again as it was left.
+    let restored = service.resume(run.key()).await.unwrap();
+    assert_eq!(restored.status_now(), TaskState::Cancelled);
+    service.product.close().await.unwrap();
+}

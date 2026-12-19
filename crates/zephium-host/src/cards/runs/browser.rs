@@ -76,21 +76,19 @@ impl Host {
         }
         Ok(item)
     }
-    async fn untouched(&self, page: Page) -> bool {
+}
+impl Runs {
+    pub(super) async fn untouched(&self, page: Page) -> bool {
         let (send, recv) = oneshot::channel();
-        self.runs
-            .engine
-            .page_input(page.item, page.epoch, move |input| {
-                let _ = send.send(input);
-            });
+        self.engine.page_input(page.item, page.epoch, move |input| {
+            let _ = send.send(input);
+        });
         matches!(
             tokio::time::timeout(Duration::from_secs(3), recv).await,
             Ok(Ok(Some(false)))
         )
     }
-}
-impl Runs {
-    async fn observe(&self, page: Page) -> Result<PageReadout> {
+    pub(super) async fn observe(&self, page: Page) -> Result<PageReadout> {
         let (send, recv) = oneshot::channel();
         self.engine.page_read(page.item, page.epoch, move |r| {
             let _ = send.send(r);
@@ -109,6 +107,11 @@ impl Runs {
 impl Host {
     async fn page(&self, key: Key, mode: ReadMode, s: Selection, url: String) -> Result<Reading> {
         let url = page_url(&url);
+        // Pages the run opened are brought into view one after another.
+        let _turn = match mode {
+            ReadMode::Public => Some(self.web.watched.lock().await),
+            ReadMode::Workspace => None,
+        };
         let visible = &self.runs.visible;
         let revision = (mode == ReadMode::Workspace).then_some(s.changed);
         let current = || visible.page(key.scope(), s.card, revision);
@@ -158,7 +161,10 @@ impl Host {
             }
             return reading(quote);
         }
-        let armed = self.untouched(page).await;
+        if mode == ReadMode::Public {
+            self.runs.refuse_cookies(page, &url).await?;
+        }
+        let armed = self.runs.untouched(page).await;
         let read = self.runs.observe(page).await?;
         if !valid() {
             return Err(Error::Stale);
@@ -277,7 +283,7 @@ impl Host {
                 && visible.page(key.scope(), card, Some(changed)) == Some(page)
                 && page_reader::matches_document(page.item, page.epoch, &o.url)
         };
-        if !valid() || !self.untouched(page).await || !valid() || !read.guard_action(valid) {
+        if !valid() || !self.runs.untouched(page).await || !valid() || !read.guard_action(valid) {
             return Err(Error::Stale);
         }
         let (send, recv) = oneshot::channel();
@@ -396,57 +402,6 @@ fn chosen(passages: &[page_reader::PagePassage]) -> Vec<bool> {
     keep
 }
 
-/// Page text from the service's reading, without markup: pictures go,
-/// links keep their words, headings and emphasis lose their marks.
-fn plain(markdown: &str) -> String {
-    let mut out = String::with_capacity(markdown.len());
-    for line in markdown.lines() {
-        let mut words = String::new();
-        let mut rest = line.trim().trim_start_matches(['#', '>', ' ']);
-        while let Some(c) = rest.chars().next() {
-            if let Some(after) = rest.strip_prefix("![") {
-                // A picture: drop its words and its address.
-                rest = after
-                    .find("](")
-                    .and_then(|at| after[at..].find(')').map(|end| &after[at + end + 1..]))
-                    .unwrap_or("");
-                continue;
-            }
-            if c == '['
-                && let Some(close) = rest.find("](")
-                && let Some(end) = rest[close..].find(')')
-            {
-                words.push_str(&rest[1..close]);
-                rest = &rest[close + end + 1..];
-                continue;
-            }
-            if let Some(after) = rest.strip_prefix("**").or_else(|| rest.strip_prefix("__")) {
-                rest = after;
-                continue;
-            }
-            // "\-" and "\*" are escapes, not words.
-            if c == '\\'
-                && let Some(next) = rest[1..].chars().next()
-                && next.is_ascii_punctuation()
-            {
-                words.push(next);
-                rest = &rest[1 + next.len_utf8()..];
-                continue;
-            }
-            if c != '`' {
-                words.push(c);
-            }
-            rest = &rest[c.len_utf8()..];
-        }
-        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-        if words.chars().any(char::is_alphanumeric) && !words.contains("://") {
-            out.push_str(&words);
-            out.push('\n');
-        }
-    }
-    out
-}
-
 fn board(b: &p::ResultBoard) -> String {
     let mut text = b.summary.clone();
     for piece in b.pieces.iter().filter(|p| !p.stale && safe(&p.value)) {
@@ -464,34 +419,39 @@ impl w::Host for Host {
         let _ = self.events.try_send(Update::Responding);
     }
     fn reads_results(&self) -> bool {
-        model::development(self.runs.partition).is_some()
+        true
     }
-    async fn read_result(&self, key: Key, search: CardId, url: String) -> Result<(String, String)> {
+    async fn read_result(&self, key: Key, search: Option<CardId>, url: String) -> Result<w::Found> {
         self.runs.check(key)?;
-        let reader = self
-            .readers
-            .lock()
-            .map_err(|_| Error::Unavailable)?
-            .get(&search)
-            .cloned()
-            .ok_or(Error::Missing)?;
-        let address = url::Url::parse(&url).map_err(|_| Error::Invalid)?;
+        let address = url::Url::parse(&page_url(&url)).map_err(|_| Error::Invalid)?;
         if !page_reader::public_target(address.as_str()) {
             return Err(Error::Invalid);
         }
-        let item = reader
-            .read(zephium_search::Kind::Web, &address)
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let reader = match search {
+            Some(search) => self
+                .readers
+                .lock()
+                .map_err(|_| Error::Unavailable)?
+                .get(&search)
+                .cloned(),
+            None => None,
+        };
+        let found = self.web.words(address, reader).await?;
         self.runs.check(key)?;
-        let text = plain(item.text.as_deref().unwrap_or_default());
-        if !safe(&item.title) || !safe(&text) {
-            return Err(Error::Invalid);
-        }
-        Ok((
-            truncate(&item.title, 256).0,
-            truncate(&text, MAX_CONTEXT_ITEM_BYTES).0,
-        ))
+        Ok(found)
+    }
+    async fn picture(&self, key: Key, url: String) -> Result<Vec<u8>> {
+        self.runs.check(key)?;
+        let address = url::Url::parse(&url).map_err(|_| Error::Invalid)?;
+        self.web.picture(address).await
+    }
+    fn present(&self, key: Key, card: CardId) {
+        let (runs, events) = (self.runs.clone(), self.events.clone());
+        let watched = self.web.watched.clone();
+        tokio::spawn(async move {
+            let _turn = watched.lock().await;
+            runs.show(key, card, &events).await;
+        });
     }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
         self.offers.lock().map_err(|_| Error::Unavailable)?.clear();

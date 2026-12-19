@@ -1,0 +1,326 @@
+//! The public pages a run reads: their words, their pictures, and the
+//! banners in front of them.
+use super::*;
+use serde_json::Value;
+use w::{Found, Passage};
+use zephium_page_assist::{
+    actions::Verb,
+    consent,
+    steps::{self, StepEffect, StepRequest},
+};
+use zephium_public_fetch::{self as fetch, PageRefusal, PublicReader, RouteSource};
+
+/// Words enough that nobody else has to be asked for the page.
+const ENOUGH: usize = 1200;
+/// Smaller pictures are marks and buttons, not pictures of a thing.
+const LEAST: (u32, u32) = (440, 260);
+
+/// One anonymous reader for a run's pages, so their connections are shared.
+#[derive(Default)]
+pub(super) struct Web {
+    reader: tokio::sync::OnceCell<PublicReader>,
+    /// Held while one opened page is brought into view and read.
+    pub watched: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Web {
+    async fn reader(&self) -> &PublicReader {
+        self.reader
+            .get_or_init(|| async {
+                let routes = RouteSource::new(&tokio::runtime::Handle::current());
+                routes.set_app_proxy(None);
+                routes.settled().await;
+                PublicReader::new(Default::default(), routes)
+            })
+            .await
+    }
+
+    /// A page's words, read here; when the page shows too few without being
+    /// run, the search's own reading of it is asked for.
+    pub async fn words(
+        &self,
+        url: url::Url,
+        other: Option<zephium_search::ResultReader>,
+    ) -> Result<Found> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let own = match fetch::read_page(self.reader().await, url.clone(), deadline).await {
+            Ok((at, page)) => match zephium_agentic::wall_address_reason(&at) {
+                None => Some(found(page)),
+                Some(zephium_agentic::WorkReadFailure::Consent) => None,
+                Some(_) => return Err(Error::Unavailable),
+            },
+            // The site asks not to be read this way.
+            Err(PageRefusal::Robots) => return Err(Error::Unavailable),
+            Err(PageRefusal::Read(_) | PageRefusal::Empty) => None,
+        };
+        let length = |f: &Found| f.passages.iter().map(|p| p.text.len()).sum::<usize>();
+        if own.as_ref().is_some_and(|f| length(f) >= ENOUGH) {
+            return own.ok_or(Error::Unavailable);
+        }
+        let Some(other) = other else {
+            return own.ok_or(Error::Unavailable);
+        };
+        let read = other.read(zephium_search::Kind::Web, &url);
+        let Ok(Ok(item)) = tokio::time::timeout(Duration::from_secs(8), read).await else {
+            return own.ok_or(Error::Unavailable);
+        };
+        let mut page = found(fetch::from_markdown(
+            item.text.as_deref().unwrap_or_default(),
+        ));
+        page.title = item.title;
+        page.dated = item
+            .published
+            .and_then(|d| d.get(..10).map(str::to_owned))
+            .filter(|d| d.bytes().all(|b| b.is_ascii_digit() || b == b'-'));
+        page.picture = item.picture.map(|p| p.url.into());
+        Ok(match own {
+            Some(own) if length(&own) >= length(&page) => own,
+            Some(own) => Found {
+                dated: page.dated.or(own.dated),
+                picture: page.picture.or(own.picture),
+                ..page
+            },
+            None => page,
+        })
+    }
+
+    /// The picture a page names, if it is large enough to show a thing.
+    pub async fn picture(&self, url: url::Url) -> Result<Vec<u8>> {
+        let pictures = zephium_search::Pictures::new(self.reader().await);
+        let picture = zephium_search::Picture {
+            url,
+            width: None,
+            height: None,
+            shape: None,
+        };
+        let bytes = pictures
+            .fetch(&picture)
+            .await
+            .map_err(|_| Error::Unavailable)?
+            .image()
+            .bytes;
+        tokio::task::spawn_blocking(move || {
+            let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))
+                .with_guessed_format()
+                .ok()?
+                .into_dimensions()
+                .ok()?;
+            let shaped = width * 10 >= height * 7 && width <= height * 3;
+            (width >= LEAST.0 && height >= LEAST.1 && shaped).then(|| bytes.to_vec())
+        })
+        .await
+        .ok()
+        .flatten()
+        .ok_or(Error::Unavailable)
+    }
+}
+
+fn found(page: fetch::PageWords) -> Found {
+    let line = |text: String| Passage {
+        heading: false,
+        text,
+    };
+    let mut passages: Vec<Passage> = offers(&page.records).into_iter().map(line).collect();
+    passages.extend(page.blocks.into_iter().map(|b| Passage {
+        heading: b.heading,
+        text: b.text,
+    }));
+    Found {
+        title: page.title,
+        dated: page.dated,
+        picture: page.picture.map(Into::into),
+        passages,
+    }
+}
+
+/// What a shop's own record says it sells and for how much, written the way
+/// its page shows it.
+fn offers(records: &[String]) -> Vec<String> {
+    fn walk<'a>(value: &'a Value, out: &mut Vec<&'a Value>, depth: u8) {
+        if depth > 6 || out.len() >= 12 {
+            return;
+        }
+        match value {
+            Value::Array(list) => list.iter().for_each(|v| walk(v, out, depth + 1)),
+            Value::Object(map) => {
+                if map.contains_key("offers") && map.contains_key("name") {
+                    out.push(value);
+                }
+                map.values().for_each(|v| walk(v, out, depth + 1));
+            }
+            _ => {}
+        }
+    }
+    let text = |v: &Value| match v {
+        Value::String(s) => Some(s.trim().to_owned()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let mut lines = Vec::new();
+    for record in records {
+        let Ok(record) = serde_json::from_str::<Value>(record) else {
+            continue;
+        };
+        let mut products = Vec::new();
+        walk(&record, &mut products, 0);
+        for product in products {
+            let Some(name) = text(&product["name"]).filter(|n| n.len() <= 160) else {
+                continue;
+            };
+            let offer = match &product["offers"] {
+                Value::Array(list) => list.first().unwrap_or(&Value::Null),
+                one => one,
+            };
+            let price = ["price", "lowPrice"]
+                .iter()
+                .find_map(|k| text(&offer[*k]))
+                .or_else(|| text(&offer["priceSpecification"]["price"]))
+                .filter(|p| {
+                    p.len() <= 12
+                        && p.bytes()
+                            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b','))
+                });
+            let (Some(price), Some(currency)) = (price, text(&offer["priceCurrency"])) else {
+                continue;
+            };
+            let price = match currency.as_str() {
+                "USD" => format!("${price}"),
+                "EUR" => format!("€{price}"),
+                "GBP" => format!("£{price}"),
+                other if other.len() == 3 => format!("{price} {other}"),
+                _ => continue,
+            };
+            let mut line = format!("{name}: {price}");
+            if let (Some(score), Some(count)) = (
+                text(&product["aggregateRating"]["ratingValue"]),
+                text(&product["aggregateRating"]["reviewCount"])
+                    .or_else(|| text(&product["aggregateRating"]["ratingCount"])),
+            ) && score.len() <= 6
+                && count.len() <= 9
+            {
+                line.push_str(&format!(" | rated {score} in {count} reviews"));
+            }
+            if !lines.contains(&line) && lines.len() < 8 {
+                lines.push(line);
+            }
+        }
+    }
+    lines
+}
+
+impl Runs {
+    /// Brings a page the run opened into view and clears its cookie banner,
+    /// so the person sees the page and not the banner.
+    pub(super) async fn show(&self, key: Key, card: CardId, events: &mpsc::Sender<Update>) {
+        let started = Instant::now();
+        let mut asked = false;
+        while started.elapsed() < Duration::from_secs(8) {
+            if self.check(key).is_err() || events.is_closed() {
+                return;
+            }
+            match self.visible.page(key.scope(), card, None) {
+                Some(page) if page.anonymous && page_reader::readable(page.item) => {
+                    // The banner often comes a moment after the page.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    if let Ok(View::Page { url, .. }) = self.shown(key, card).await {
+                        let _ = self.refuse_cookies(page, &page_url(&url)).await;
+                    }
+                    return;
+                }
+                Some(_) => {}
+                None if !asked => {
+                    asked = true;
+                    let _ = events.try_send(Update::Show(card));
+                }
+                None => {}
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+    }
+
+    async fn shown(&self, key: Key, card: CardId) -> Result<View> {
+        let View::Card(Some(item)) = self.product.read(key.scope(), Query::Card(card)).await?
+        else {
+            return Err(Error::Missing);
+        };
+        let p::CardKind::Page(page) = item.kind else {
+            return Err(Error::Invalid);
+        };
+        Ok(self.product.read(key.scope(), Query::Page(page)).await?)
+    }
+
+    /// Refuses optional cookies on an anonymous page the run opened. Never
+    /// accepts: a page that opens only to those who do is `Consent`.
+    pub(super) async fn refuse_cookies(&self, page: Page, url: &str) -> Result<()> {
+        let mut walled = false;
+        for _ in 0..3 {
+            let read = self.observe(page).await?;
+            let kept = page_reader::planned_read(page.item, read.read)
+                .filter(|r| r.epoch() == page.epoch)
+                .ok_or(Error::Stale)?;
+            let Some(target) = consent::dismissal(kept.observation()) else {
+                walled = consent::walled(kept.observation());
+                break;
+            };
+            let step = StepRequest {
+                verb: Verb::Click,
+                read: read.read,
+                target: None,
+                direction: None,
+                value: None,
+            };
+            let Ok(plan) = steps::plan(kept.observation(), kept.frame(), Some(target), &step)
+            else {
+                break;
+            };
+            // The same policy that judges every click has to call this one
+            // harmless too.
+            if !matches!(plan.resolved.effect, StepEffect::Read) {
+                break;
+            }
+            let url = url.to_owned();
+            let same = move || page_reader::matches_document(page.item, page.epoch, &url);
+            if !self.untouched(page).await || !same() || !kept.guard_action(same) {
+                break;
+            }
+            let (send, recv) = oneshot::channel();
+            self.engine
+                .page_act(page.item, page.epoch, read.read, plan.proposal, move |r| {
+                    let _ = send.send(r);
+                });
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(6), recv).await,
+                Ok(Ok(Ok(())))
+            ) {
+                break;
+            }
+            #[cfg(debug_assertions)]
+            if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
+                eprintln!("COOKIES refused");
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if walled {
+            return Err(Error::Consent);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shops_record_gives_its_price_as_the_page_writes_it() {
+        let record = r#"{"@graph":[{"@type":"Product","name":"Quiet One",
+            "offers":{"@type":"Offer","price":349.99,"priceCurrency":"USD"},
+            "aggregateRating":{"ratingValue":"4.6","reviewCount":1234}},
+            {"@type":"Product","name":"No price","offers":{"priceCurrency":"USD"}},
+            {"@type":"Product","name":"Odd","offers":{"price":"call us","priceCurrency":"USD"}}]}"#;
+        assert_eq!(
+            offers(&[record.into(), "not json".into()]),
+            ["Quiet One: $349.99 | rated 4.6 in 1234 reviews"]
+        );
+    }
+}

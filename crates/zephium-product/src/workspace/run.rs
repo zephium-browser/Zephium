@@ -26,6 +26,9 @@ pub(super) struct State {
     /// Search results to read without opening them: search card, address.
     #[serde(default)]
     fetches: Vec<(CardId, String)>,
+    /// Results already asked for, read or not.
+    #[serde(default)]
+    tried: Vec<String>,
     status: TaskState,
     dispatching: bool,
     revision: Revision,
@@ -35,21 +38,36 @@ pub(super) struct State {
 }
 
 pub(super) const MAX_SOURCES: usize = 32;
-pub(super) const MAX_FETCHES: usize = 8;
-/// Searches one run may make.
-pub(super) const MAX_SEARCHES: usize = 3;
+pub(super) const MAX_FETCHES: usize = 12;
+/// Searches a question may take, and each change of direction after it.
+const MAX_SEARCHES: usize = 4;
+const MORE_SEARCHES: usize = 2;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 /// What one page may keep, so the run can read several.
 const MAX_PAGE_EVIDENCE: usize = 20 * 1024;
 
 impl State {
-    /// Sources and bytes of evidence the run can still take in.
-    pub(super) fn room(&self) -> (usize, usize) {
-        let bytes = self.sources.iter().map(|s| s.text.len()).sum::<usize>();
-        (
-            MAX_SOURCES.saturating_sub(self.sources.len()),
-            MAX_EVIDENCE.saturating_sub(bytes),
-        )
+    /// Searches the run has left.
+    pub(super) fn searches_left(&self) -> usize {
+        let made = self
+            .record
+            .iter()
+            .filter(|a| matches!(a, Activity::Search(_)))
+            .count();
+        (MAX_SEARCHES + MORE_SEARCHES * self.corrections.len()).saturating_sub(made)
+    }
+    /// Whether the run already asked for this address.
+    pub(super) fn seen(&self, url: &url::Url) -> bool {
+        let same = |u: &str| url::Url::parse(u).is_ok_and(|u| evidence::same_page(&u, url));
+        self.tried.iter().any(|u| same(u))
+            || self
+                .sources
+                .iter()
+                .any(|s| s.page.as_ref().is_some_and(|(u, _)| same(u)))
+    }
+    /// Whether the person changed direction after asking.
+    pub(super) fn steered(&self) -> bool {
+        !self.corrections.is_empty()
     }
     pub fn words(&self) -> String {
         let mut words = self.request.words.clone();
@@ -85,6 +103,7 @@ impl State {
                 && self.sources.len() <= MAX_SOURCES
                 && self.queue.len() <= MAX_CONTEXT_ITEMS
                 && self.fetches.len() <= MAX_FETCHES
+                && self.tried.len() <= 64
                 && self.learned.len() <= 16
                 && self.corrections.iter().all(|c| safe(c, 2048)),
         )?;
@@ -96,9 +115,11 @@ impl State {
                     && s.detail
                         .as_ref()
                         .is_none_or(|d| d.valid(&self.request.words))
-                    // A result read through the service keeps its search card.
+                    // A result read without opening it keeps its search
+                    // card, and a picture the page it is from.
                     && (s.page.is_some() == matches!(s.kind, CardKind::Page(_))
-                        || (s.page.is_some() && matches!(s.kind, CardKind::Search(_)))),
+                        || (s.page.is_some()
+                            && matches!(s.kind, CardKind::Search(_) | CardKind::Image(_)))),
             )?;
         }
         for item in &self.learned {
@@ -195,7 +216,7 @@ fn opened(op: &Operation) -> Result<CardId> {
 }
 
 #[async_trait::async_trait]
-impl<H: Host + Checkpoints> connected::CardReader for RunService<H> {
+impl<H: Host + Checkpoints + 'static> connected::CardReader for RunService<H> {
     async fn read(
         &self,
         scope: Scope,
@@ -217,7 +238,7 @@ impl<H: Host + Checkpoints> connected::CardReader for RunService<H> {
     }
 }
 
-impl<H: Host + Checkpoints> RunService<H> {
+impl<H: Host + Checkpoints + 'static> RunService<H> {
     pub fn new(product: ProductService, host: Arc<H>) -> Self {
         Self { product, host }
     }
@@ -303,6 +324,7 @@ impl<H: Host + Checkpoints> RunService<H> {
                 dispatching: false,
                 revision: op.revision,
                 refusal: None,
+                tried: vec![],
             };
             let mut active = self.attach(state);
             active.save().await?;
@@ -343,6 +365,12 @@ impl<H: Host + Checkpoints> RunService<H> {
             dropped: None,
             noted: std::collections::HashSet::new(),
             stalls: 0,
+            repairs: 0,
+            closing: false,
+            turn: None,
+            work: flow::Work::default(),
+            queries: vec![],
+            began: std::time::Instant::now(),
         }
     }
 
@@ -511,9 +539,18 @@ pub struct Run<H> {
     noted: std::collections::HashSet<u16>,
     /// Turns in a row whose calls were all refused.
     stalls: u8,
+    /// Turns spent correcting refused parts.
+    repairs: u8,
+    /// The answer is written; only a picture is still on its way.
+    closing: bool,
+    turn: Option<flow::Turn>,
+    work: flow::Work,
+    /// What was searched for, which also says what matters on a page.
+    queries: Vec<String>,
+    began: std::time::Instant,
 }
 
-impl<H: Host + Checkpoints> Run<H> {
+impl<H: Host + Checkpoints + 'static> Run<H> {
     pub fn key(&self) -> Key {
         self.state.key
     }
@@ -683,63 +720,9 @@ impl<H: Host + Checkpoints> Run<H> {
         Ok(std::mem::take(&mut self.events))
     }
 
-    async fn advance_inner(&mut self, model: &LeadModel) -> Result<()> {
-        if let Ok(command) = self.recv.try_recv() {
-            self.save().await?;
-            return self.command(command).await;
-        }
-        if self.pending.is_some() {
-            let command = tokio::time::timeout(
-                zephium_core::work::runtime::WORK_HUMAN_WAIT,
-                self.recv.recv(),
-            )
-            .await
-            .map_err(|_| Error::Unavailable)?
-            .ok_or(Error::Stale)?;
-            self.save().await?;
-            return self.command(command).await;
-        }
-        let snapshot = self.product.snapshot(self.key().scope()).await?;
-        let canvas = snapshot.canvas.ok_or(Error::Missing)?;
-        require(canvas.cards.iter().any(|c| {
-            c.id == self.state.agent && c.kind == CardKind::AgentSession(self.key().run)
-        }))?;
-        if let Some((id, resource)) = self.state.card {
-            require(
-                canvas
-                    .cards
-                    .iter()
-                    .any(|c| c.id == id && c.kind == CardKind::Answer(resource)),
-            )?;
-        }
-        if self
-            .state
-            .request
-            .selected
-            .iter()
-            .any(|s| !canvas.cards.iter().any(|c| c.id == s.card))
-        {
-            return Err(Error::Stale);
-        }
-        self.state.revision = snapshot.revision;
-        if !self.state.fetches.is_empty() {
-            self.save().await?;
-            return self.fetch().await;
-        }
-        if let Some(s) = self.state.queue.first().cloned() {
-            self.save().await?;
-            return self.read(s).await;
-        }
-        self.budget()?;
-        // Three turns in a row that changed nothing: a page that would not
-        // load is not the lead's stall, a refused call is.
-        if self.stalls >= 3 {
-            // What was already checked and published stands as the answer.
-            if self.execute(Tool::Finish {}).await.is_ok() {
-                return Ok(());
-            }
-            return Err(Error::Capacity);
-        }
+    /// What the model may know of the canvas: the run's own cards, and the
+    /// rest only when the person gave the whole workspace.
+    async fn outline(&self, canvas: &Canvas) -> Result<Value> {
         let outline = canvas
             .cards
             .iter()
@@ -763,20 +746,6 @@ impl<H: Host + Checkpoints> Run<H> {
                     "bounds": c.bounds,
                     "placed": c.placed_by,
                     "title": title,
-                })
-            })
-            .collect::<Vec<_>>();
-        let actions = self
-            .actions
-            .iter()
-            .enumerate()
-            .map(|(index, offer)| {
-                let action = &offer.action;
-                json!({
-                    "source": offer.source,
-                    "index": index,
-                    "effect": action.effect,
-                    "preview": action.preview,
                 })
             })
             .collect::<Vec<_>>();
@@ -809,80 +778,7 @@ impl<H: Host + Checkpoints> Run<H> {
                 .retain(|w| self.state.request.workflows.contains(&w.id));
             outline["library"] = library.context();
         }
-        let request = model::request(
-            &self.state,
-            model,
-            outline,
-            Value::Array(actions),
-            self.host.reads_results(),
-        )?;
-        self.save().await?;
-        let responding = || self.host.responding();
-        let (usage, tools) = tokio::select! {
-            biased;
-            cmd=self.recv.recv()=>return self.command(cmd.ok_or(Error::Stale)?).await,
-            reply=model::turn(model,request, &responding)=>reply?,
-        };
-        self.log(Activity::Model(usage));
-        self.save().await?;
-        if let Ok(cmd) = self.recv.try_recv() {
-            return self.command(cmd).await;
-        }
-        self.budget()?;
-        // Each call stands on its own: a refused part does not cost the
-        // pages opened beside it, and the model learns why next turn.
-        let mut reasons = Vec::new();
-        let mut done = false;
-        let result = match tools {
-            Ok(mut tools) => {
-                // Controls first, so parts that read them in the same turn
-                // find them.
-                tools.sort_by_key(|t| {
-                    !matches!(t, Tool::Publish { block } if matches!(block.part, Part::Control { .. }))
-                });
-                let mut result = Ok(());
-                for tool in tools {
-                    if self.state.status.closed() || self.pending.is_some() {
-                        break;
-                    }
-                    let name = tool.name();
-                    take_why();
-                    match self.execute(tool).await {
-                        Err(Error::Invalid) if !self.state.dispatching => reasons.push(format!(
-                            "{name}: {}",
-                            take_why().unwrap_or_else(|| "the shape or its evidence".into())
-                        )),
-                        Err(e) => {
-                            result = Err(e);
-                            break;
-                        }
-                        Ok(()) => done = true,
-                    }
-                }
-                result
-            }
-            Err(Error::Invalid) => {
-                reasons
-                    .push(take_why().unwrap_or_else(|| "the calls did not match the tools".into()));
-                Ok(())
-            }
-            Err(e) => Err(e),
-        };
-        reasons.extend(self.dropped.take());
-        self.state.refusal = (!reasons.is_empty()).then(|| truncate(&reasons.join("; "), 1024).0);
-        #[cfg(debug_assertions)]
-        if let Some(r) = &self.state.refusal
-            && std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some()
-        {
-            eprintln!("REFUSED {r}");
-        }
-        if !reasons.is_empty() && !done {
-            self.log(Activity::Refused);
-            self.stalls += 1;
-        } else if done {
-            self.stalls = 0;
-        }
-        result
+        Ok(outline)
     }
 
     fn budget(&self) -> Result<()> {
@@ -907,7 +803,10 @@ impl<H: Host + Checkpoints> Run<H> {
     }
 }
 
+mod flow;
 mod tools;
 
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod tests;

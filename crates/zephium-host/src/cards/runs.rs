@@ -1,5 +1,6 @@
 //! Window-scoped runs. Only the product worker writes checkpoints.
 mod browser;
+mod pages;
 pub(super) use browser::Reader;
 mod model;
 #[cfg(debug_assertions)]
@@ -220,6 +221,7 @@ struct Host {
     readers: Mutex<HashMap<CardId, zephium_search::ResultReader>>,
     selected: HashMap<CardId, Page>,
     events: mpsc::Sender<Update>,
+    web: pages::Web,
 }
 struct Owner {
     visible: Visible,
@@ -317,6 +319,7 @@ impl Runs {
                 selected,
                 offers: Mutex::default(),
                 readers: Mutex::default(),
+                web: pages::Web::default(),
             }),
         )
     }
