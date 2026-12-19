@@ -396,10 +396,10 @@ impl Service {
     pub async fn load_config(&self) -> Result<ClientConfig, AccountError> {
         let (client, epoch, etag) = {
             let inner = self.lock();
-            if let (Some(config), Some(until)) = (&inner.config, inner.config_until) {
-                if Instant::now() < until {
-                    return Ok(config.clone());
-                }
+            if let (Some(config), Some(until)) = (&inner.config, inner.config_until)
+                && Instant::now() < until
+            {
+                return Ok(config.clone());
             }
             let etag = inner.config.as_ref().and(inner.config_etag.clone());
             (inner.client.clone(), inner.epoch, etag)
@@ -724,10 +724,10 @@ impl Service {
             };
             match reply {
                 AvatarReply::Unchanged => {
-                    if inner.held_avatar().is_some() {
-                        if let Some(held) = inner.avatar.as_mut() {
-                            held.checked = Instant::now();
-                        }
+                    if inner.held_avatar().is_some()
+                        && let Some(held) = inner.avatar.as_mut()
+                    {
+                        held.checked = Instant::now();
                     }
                     return;
                 }
@@ -1249,10 +1249,10 @@ impl Service {
         let (client, epoch) = self.client();
         let origin = self.origin();
         // A vault that just refused is not asked again to tell the server.
-        if self.lock().vault_fault.is_none() {
-            if let Ok(token) = self.bearer() {
-                let _ = client.sign_out(&token).await;
-            }
+        if self.lock().vault_fault.is_none()
+            && let Ok(token) = self.bearer()
+        {
+            let _ = client.sign_out(&token).await;
         }
         self.forget(epoch);
         self.forget_local_history();
@@ -1380,10 +1380,10 @@ impl Service {
             billing: inner.billing.clone(),
             usage: inner.usage.clone(),
         };
-        if let Ok(text) = serde_json::to_string(&cache) {
-            if text.len() <= MAX_CACHE_BYTES {
-                self.settings.set(CACHE_KEY.to_owned(), text);
-            }
+        if let Ok(text) = serde_json::to_string(&cache)
+            && text.len() <= MAX_CACHE_BYTES
+        {
+            self.settings.set(CACHE_KEY.to_owned(), text);
         }
     }
 }

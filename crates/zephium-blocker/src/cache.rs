@@ -1748,7 +1748,7 @@ impl std::io::Write for CanonicalComparison<'_> {
 fn valid_cached_webkit_rule(rule: &CachedWebKitRule) -> bool {
     const MAX_URL_FILTER_BYTES: usize = 8 * 1024;
     const MAX_PREDICATES_PER_FIELD: usize = 8 * 1024;
-    if rule.action.selector.is_some()
+    !(rule.action.selector.is_some()
         || rule.trigger.url_filter.is_empty()
         || rule.trigger.url_filter.len() > MAX_URL_FILTER_BYTES
         || !rule.trigger.url_filter.is_ascii()
@@ -1778,11 +1778,8 @@ fn valid_cached_webkit_rule(rule: &CachedWebKitRule) -> bool {
             rule.trigger.resource_type.as_deref(),
             WebKitResourceType::COUNT,
         )
-        || (!rule.trigger.load_type.is_empty() && !unique_bounded(Some(&rule.trigger.load_type), 2))
-    {
-        return false;
-    }
-    true
+        || (!rule.trigger.load_type.is_empty()
+            && !unique_bounded(Some(&rule.trigger.load_type), 2)))
 }
 
 #[cfg(feature = "webkit")]

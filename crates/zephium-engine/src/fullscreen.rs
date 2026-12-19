@@ -168,10 +168,11 @@ impl FullscreenLedger {
         shown: &[ItemId],
     ) -> Vec<FullscreenEffect> {
         let mut effects = Vec::new();
-        if let Some(owner) = self.owner {
-            if hosts(owner) && !shown.contains(&owner) {
-                self.request_exit(owner, &mut effects);
-            }
+        if let Some(owner) = self.owner
+            && hosts(owner)
+            && !shown.contains(&owner)
+        {
+            self.request_exit(owner, &mut effects);
         }
         effects
     }

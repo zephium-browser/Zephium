@@ -198,7 +198,8 @@ pub(super) fn create(
         "SELECT 1 FROM spaces WHERE id=?1 AND removed=0",
         space,
     )?)?;
-    require(day.is_some() || bounded(name, 1024))?;
+    // A workspace may start without a name and take one from its first card.
+    require(day.is_some() || name.is_empty() || bounded(name, 1024))?;
     let id = WorkspaceId::generate();
     db.execute(
         "INSERT INTO workspaces(id,space_id,name,day,created_ms) VALUES(?1,?2,?3,?4,?5)",
@@ -586,14 +587,8 @@ impl Edit<'_> {
                 card: id,
                 url,
                 title,
-                scroll,
-                zoom_percent,
             } => {
-                require(
-                    valid_url(&url)
-                        && text(&title, 4096)
-                        && zephium_core::zoom::valid_percent(zoom_percent),
-                )?;
+                require(valid_url(&url) && text(&title, 4096))?;
                 let Some(Card {
                     kind: CardKind::Page(page),
                     ..
@@ -603,14 +598,8 @@ impl Edit<'_> {
                 };
                 found(
                     db.execute(
-                        "UPDATE pages SET url=?2,title=?3,scroll=?4,zoom=?5 WHERE id=?1",
-                        params![
-                            page.to_string(),
-                            url,
-                            title,
-                            scroll,
-                            f64::from(zoom_percent) / 100.
-                        ],
+                        "UPDATE pages SET url=?2,title=?3 WHERE id=?1",
+                        params![page.to_string(), url, title,],
                     )? == 1,
                 )?;
                 db.execute(

@@ -327,11 +327,11 @@ fn final_child_drop_releases_lock_while_spawn_waits_before_exec() {
             // Shutdown also affects the socket copy inherited by the child,
             // so assertion failure cannot leave pre_exec waiting for EOF.
             let _ = self.gate.shutdown(Shutdown::Both);
-            if let Some(spawning) = self.spawning.take() {
-                if let Ok(Ok(mut child)) = spawning.join() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
+            if let Some(spawning) = self.spawning.take()
+                && let Ok(Ok(mut child)) = spawning.join()
+            {
+                let _ = child.kill();
+                let _ = child.wait();
             }
         }
     }

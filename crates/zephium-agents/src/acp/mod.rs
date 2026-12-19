@@ -119,10 +119,10 @@ pub(crate) async fn receive(
 ) -> Result<Vec<SessionEvent>, Failure> {
     let p = &v["params"];
     let method = s(v, "method");
-    if let Some(sid) = p["sessionId"].as_str() {
-        if sid != d.native.0 {
-            return Err(Failure::Protocol);
-        }
+    if let Some(sid) = p["sessionId"].as_str()
+        && sid != d.native.0
+    {
+        return Err(Failure::Protocol);
     }
     if method == "session/request_permission" {
         let tool = &p["toolCall"];

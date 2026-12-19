@@ -160,25 +160,18 @@ impl Hub {
         }
         let ownership = self.work.as_ref().cloned().ok_or(Error::Fenced)?;
         if let Request::CompareAndSet(mutation) = request {
-            if mutation
-                .result_profile()
-                .is_some_and(|profile| !self.registry.contains(&profile))
+            if let Some(profile) = mutation.result_profile()
+                && (!self.registry.contains(&profile) || self.work_profile_retired(profile)?)
             {
                 return Err(Error::Fenced);
             }
-            if let Some(profile) = mutation.result_profile() {
-                if self.work_profile_retired(profile)? {
-                    return Err(Error::Fenced);
-                }
-            }
-            if mutation.next().disposition() == AgentWorkDisposition::Running {
-                if let Some(profile) = self.with_work_connection(|connection| {
+            if mutation.next().disposition() == AgentWorkDisposition::Running
+                && let Some(profile) = self.with_work_connection(|connection| {
                     result_profile(connection, mutation.next().key())
-                })? {
-                    if !self.registry.contains(&profile) || self.work_profile_retired(profile)? {
-                        return Err(Error::Fenced);
-                    }
-                }
+                })?
+                && (!self.registry.contains(&profile) || self.work_profile_retired(profile)?)
+            {
+                return Err(Error::Fenced);
             }
         }
         let owner = match request {
@@ -295,10 +288,10 @@ impl Hub {
             if !(by_count || by_bytes) {
                 continue;
             }
-            if let Some((profile, id)) = run.result {
-                if self.work_result_cited(profile, id) {
-                    continue;
-                }
+            if let Some((profile, id)) = run.result
+                && self.work_result_cited(profile, id)
+            {
+                continue;
             }
             over = over.saturating_sub(run.bytes);
             prunable.push(run.key);

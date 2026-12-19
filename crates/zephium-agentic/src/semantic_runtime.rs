@@ -553,12 +553,12 @@ impl SemanticRuntimeInvocation {
         if bytes.len() > self.budget.max_wire_bytes as usize {
             return Err(SemanticRuntimeResultError::OutputLimit);
         }
-        if let Ok(value) = std::str::from_utf8(bytes) {
-            if let Some(code) = value.strip_prefix("E1:") {
-                let fault = SemanticRuntimeFault::parse(code)
-                    .ok_or(SemanticRuntimeResultError::InvalidFault)?;
-                return Err(SemanticRuntimeResultError::Runtime(fault));
-            }
+        if let Ok(value) = std::str::from_utf8(bytes)
+            && let Some(code) = value.strip_prefix("E1:")
+        {
+            let fault = SemanticRuntimeFault::parse(code)
+                .ok_or(SemanticRuntimeResultError::InvalidFault)?;
+            return Err(SemanticRuntimeResultError::Runtime(fault));
         }
         decode_semantic_snapshot(
             SemanticDecodeContext::new(
@@ -1250,13 +1250,12 @@ impl SemanticRuntimeSettlement {
         correlation: SemanticRuntimeCorrelation,
         outcome: Result<SemanticSnapshot, SemanticRuntimePortFailure>,
     ) -> Result<Self, SemanticRuntimeSettlementError> {
-        if let Ok(snapshot) = &outcome {
-            if snapshot.invocation() != correlation.invocation
+        if let Ok(snapshot) = &outcome
+            && (snapshot.invocation() != correlation.invocation
                 || snapshot.frame() != &correlation.frame
-                || snapshot.generation() != correlation.snapshot_generation
-            {
-                return Err(SemanticRuntimeSettlementError::Correlation);
-            }
+                || snapshot.generation() != correlation.snapshot_generation)
+        {
+            return Err(SemanticRuntimeSettlementError::Correlation);
         }
         Ok(Self {
             correlation,

@@ -144,14 +144,12 @@ pub const CODE_FONTS: &[&str] = &[
 /// carried, so a second run finds nothing to do.
 pub fn migrations(stored: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
     let mut writes = Vec::new();
-    if let Some(value) = stored("search.shortcuts").filter(|value| !value.is_empty()) {
-        if let Some(registry) = crate::search::ShortcutRegistry::from_setting(&value) {
-            if let Some(filtered) = registry.to_setting() {
-                if filtered != value {
-                    writes.push(("search.shortcuts", filtered));
-                }
-            }
-        }
+    if let Some(value) = stored("search.shortcuts").filter(|value| !value.is_empty())
+        && let Some(registry) = crate::search::ShortcutRegistry::from_setting(&value)
+        && let Some(filtered) = registry.to_setting()
+        && filtered != value
+    {
+        writes.push(("search.shortcuts", filtered));
     }
     match stored("ui.text-size").as_deref() {
         Some("large") => {

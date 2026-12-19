@@ -56,9 +56,9 @@ reviews:
     - path: "crates/zephium-core/**"
       instructions: |
         The domain stays pure: no I/O, no platform or Tauri types, no `unsafe`. Every mutation of a persistable aggregate goes through its reducer.
-    - path: "{desktop,crates/zephium-ipc}/**"
+    - path: "{crates/zephium-host,crates/zephium-shell}/**"
       instructions: |
-        Privileged boundary. Only `desktop` knows Tauri. Every new or changed command needs an explicit caller policy, Rust-side validation and bounds on all input, and the smallest Tauri capability set. No content page may gain IPC, a privileged initialization object or a content-reachable custom protocol. A changed IPC type must come with regenerated bindings. Mutating IPC keeps the result-ledger semantics: admission is not success.
+        Privileged boundary. Every new or changed command needs an explicit caller policy, Rust-side validation and bounds on all input. No content page may gain IPC, a privileged initialization object or a content-reachable custom protocol. Mutating IPC keeps the result-ledger semantics: admission is not success.
     - path: "crates/zephium-engine/**"
       instructions: |
         Native engine adapters for WKWebView and WebView2. Check main-thread work and blocking calls, the view lifecycle watermarks and native resource ceilings, hidden and sleeping view behavior, and that page-derived strings and bytes stay tainted and bounded. Platform differences between macOS and Windows must both be handled, not only the platform the author tested.
@@ -68,7 +68,7 @@ reviews:
     - path: "vendor/**"
       instructions: |
         Vendored security forks. Every change must be a minimal, explained patch with the fork's FORK.toml or provenance record updated to match; flag unrelated upstream drift, version bumps without a review record, and any weakening of the hardening the fork exists for.
-    - path: "{crates/zephium-agent*,crates/zephium-work*,crates/zephium-mcp,crates/zephium-app/src/work*}/**"
+    - path: "{crates/zephium-agent*,crates/zephium-work*,crates/zephium-control,crates/zephium-product}/**"
       instructions: |
         Work and agent code acts on the user's behalf. Page and tool output is untrusted input (prompt injection): it must not widen what the agent may do. Side effects need the documented approval path. User data must stay within its scope, and secrets and full URLs must not reach logs. Resource use stays bounded per run.
     - path: "frame/**/*.{svelte,ts}"
@@ -248,7 +248,7 @@ knowledge_base:
       - CONTRIBUTING.md
       - docs/architecture.md
       - docs/security-model.md
-      - docs/frontend.md
+      - docs/design.md
       - docs/product-system.md
 
 issue_enrichment:

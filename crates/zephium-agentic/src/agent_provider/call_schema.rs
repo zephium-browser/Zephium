@@ -105,11 +105,11 @@ fn check(root: &Value, schema: &Value, value: &Value, path: &str, depth: usize) 
             ));
         }
     }
-    if let Some(allowed) = schema.get("enum").and_then(Value::as_array) {
-        if !allowed.contains(value) {
-            let listed: Vec<String> = allowed.iter().map(Value::to_string).collect();
-            return Some(format!("{path}: must be one of {}", listed.join(", ")));
-        }
+    if let Some(allowed) = schema.get("enum").and_then(Value::as_array)
+        && !allowed.contains(value)
+    {
+        let listed: Vec<String> = allowed.iter().map(Value::to_string).collect();
+        return Some(format!("{path}: must be one of {}", listed.join(", ")));
     }
     match value {
         Value::Object(fields) => {
@@ -125,36 +125,34 @@ fn check(root: &Value, schema: &Value, value: &Value, path: &str, depth: usize) 
                     return Some(format!("{path}.{required}: is required but missing"));
                 }
             }
-            if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
-                if let Some(unknown) = fields
+            if schema.get("additionalProperties") == Some(&Value::Bool(false))
+                && let Some(unknown) = fields
                     .keys()
                     .find(|key| properties.is_none_or(|properties| !properties.contains_key(*key)))
-                {
-                    return Some(format!("{path}.{unknown}: is not a field of this object"));
-                }
+            {
+                return Some(format!("{path}.{unknown}: is not a field of this object"));
             }
             for (key, field) in fields {
-                if let Some(property) = properties.and_then(|properties| properties.get(key)) {
-                    if let Some(problem) =
+                if let Some(property) = properties.and_then(|properties| properties.get(key))
+                    && let Some(problem) =
                         check(root, property, field, &format!("{path}.{key}"), depth + 1)
-                    {
-                        return Some(problem);
-                    }
+                {
+                    return Some(problem);
                 }
             }
             None
         }
         Value::Array(items) => {
             let count = items.len() as u64;
-            if let Some(min) = schema.get("minItems").and_then(Value::as_u64) {
-                if count < min {
-                    return Some(format!("{path}: needs at least {min} items"));
-                }
+            if let Some(min) = schema.get("minItems").and_then(Value::as_u64)
+                && count < min
+            {
+                return Some(format!("{path}: needs at least {min} items"));
             }
-            if let Some(max) = schema.get("maxItems").and_then(Value::as_u64) {
-                if count > max {
-                    return Some(format!("{path}: takes at most {max} items"));
-                }
+            if let Some(max) = schema.get("maxItems").and_then(Value::as_u64)
+                && count > max
+            {
+                return Some(format!("{path}: takes at most {max} items"));
             }
             let item = schema.get("items")?;
             items.iter().enumerate().find_map(|(index, element)| {
@@ -163,29 +161,29 @@ fn check(root: &Value, schema: &Value, value: &Value, path: &str, depth: usize) 
         }
         Value::String(text) => {
             let length = text.chars().count() as u64;
-            if let Some(min) = schema.get("minLength").and_then(Value::as_u64) {
-                if length < min {
-                    return Some(format!("{path}: needs at least {min} characters"));
-                }
+            if let Some(min) = schema.get("minLength").and_then(Value::as_u64)
+                && length < min
+            {
+                return Some(format!("{path}: needs at least {min} characters"));
             }
-            if let Some(max) = schema.get("maxLength").and_then(Value::as_u64) {
-                if length > max {
-                    return Some(format!("{path}: takes at most {max} characters"));
-                }
+            if let Some(max) = schema.get("maxLength").and_then(Value::as_u64)
+                && length > max
+            {
+                return Some(format!("{path}: takes at most {max} characters"));
             }
             None
         }
         Value::Number(number) => {
             let number = number.as_f64()?;
-            if let Some(min) = schema.get("minimum").and_then(Value::as_f64) {
-                if number < min {
-                    return Some(format!("{path}: must be at least {min}"));
-                }
+            if let Some(min) = schema.get("minimum").and_then(Value::as_f64)
+                && number < min
+            {
+                return Some(format!("{path}: must be at least {min}"));
             }
-            if let Some(max) = schema.get("maximum").and_then(Value::as_f64) {
-                if number > max {
-                    return Some(format!("{path}: must be at most {max}"));
-                }
+            if let Some(max) = schema.get("maximum").and_then(Value::as_f64)
+                && number > max
+            {
+                return Some(format!("{path}: must be at most {max}"));
             }
             None
         }

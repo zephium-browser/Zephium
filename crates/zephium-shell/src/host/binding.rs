@@ -18,7 +18,7 @@ impl Shell {
         zephium_host::cards::SearchView::at(
             card,
             subject?,
-            zephium_app::product::Bounds {
+            zephium_host::product::Bounds {
                 x,
                 y,
                 width,
@@ -141,12 +141,14 @@ impl Shell {
     }
 
     pub(super) fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(product) = self.store.product() else {
+        let Some(product) = self.store.product_mut() else {
             return;
         };
+        self.field.restore(std::mem::take(&mut product.drafts));
         self.pages
             .borrow()
             .bind_cards(product.state.bindings.clone());
+        self.pages.borrow_mut().bind_positions(product);
         let changes = product.updates.clone();
         self.updates = Some(cx.spawn_in(window, async move |this, cx| {
             while let Ok(update) = changes.recv().await {
@@ -154,9 +156,15 @@ impl Shell {
                     .update_in(cx, |this, window, cx| this.committed(update, window, cx))
                     .is_err()
                 {
-                    break;
+                    return;
                 }
             }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(product) = this.store.product() {
+                    product.saves().disconnected();
+                    cx.notify();
+                }
+            });
         }));
         self.restore_open(window, cx);
     }
@@ -193,6 +201,10 @@ impl Shell {
             return;
         };
         let (after, card, reveal) = match update {
+            Update::Saving => {
+                cx.notify();
+                return;
+            }
             Update::Peek(snap) => {
                 product.peek(Some(snap));
                 cx.notify();
@@ -254,6 +266,7 @@ impl Shell {
                 };
                 self.pages.borrow().bind_cards(state.bindings.clone());
                 product.state = *state;
+                self.pages.borrow_mut().bind_positions(product);
                 if switched {
                     self.disconnect_workspace(window, cx);
                 }
@@ -291,17 +304,21 @@ impl Shell {
             self.frame_cards(window, cx);
             self.focus_canvas(window, cx);
         }
+        let after = if let After::Sent(place, text, inner) = after {
+            self.accepted_creation(place, &text, window, cx);
+            *inner
+        } else {
+            after
+        };
         match after {
+            After::Sent(..) => (),
             After::Switch | After::Space | After::Workspace => {
                 self.frame_cards(window, cx);
                 self.restore_open(window, cx);
+                // A new space is named at once; a new workspace takes its
+                // name from what is put in it.
                 if matches!(after, After::Space) {
                     self.rename_space(window, cx)
-                }
-                if matches!(after, After::Workspace)
-                    && let Some(id) = self.workspace()
-                {
-                    self.rename_workspace(id, window, cx)
                 }
             }
             After::Result(search, found, keep) => {

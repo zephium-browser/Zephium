@@ -6,8 +6,6 @@ license.workspace = true
 
 [dependencies]
 gpui = { workspace = true, features = ["profiler"] }
-zephium-host.workspace = true
-zephium-ipc.workspace = true
 zephium-engine.workspace = true
 zephium-core.workspace = true
 raw-window-handle.workspace = true

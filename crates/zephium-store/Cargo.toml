@@ -13,7 +13,8 @@ windows-namespace-validation = ["work-execution", "zephium-private-fs/windows-na
 [dependencies]
 zephium-agents.workspace = true
 zephium-agentic.workspace = true
-zephium-ipc.workspace = true
+# Keep the 1.0 reader's imports intact until its retirement.
+zephium-ipc = { package = "zephium-session-records", path = "../zephium-session-records", version = "=0.1.0" }
 zephium-core.workspace = true
 zephium-private-fs.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }

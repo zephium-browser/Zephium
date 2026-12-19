@@ -389,27 +389,25 @@ impl FormBinding {
         {
             return Ok(None);
         }
-        if !exact {
-            if let Ok(reference) = self.field_reference(index, Action::Fill, observation) {
-                return make(
-                    Intent::Fill {
-                        target: reference,
-                        value: field.value.clone(),
-                    },
-                    Verify::TargetValueMatchesInput,
-                );
-            }
+        if !exact && let Ok(reference) = self.field_reference(index, Action::Fill, observation) {
+            return make(
+                Intent::Fill {
+                    target: reference,
+                    value: field.value.clone(),
+                },
+                Verify::TargetValueMatchesInput,
+            );
         }
-        if !target.states().contains(State::Expanded) {
-            if let Ok(reference) = self.field_reference(index, Action::Click, observation) {
-                return make(
-                    Intent::Click { target: reference },
-                    Verify::TargetState {
-                        state: State::Expanded,
-                        present: true,
-                    },
-                );
-            }
+        if !target.states().contains(State::Expanded)
+            && let Ok(reference) = self.field_reference(index, Action::Click, observation)
+        {
+            return make(
+                Intent::Click { target: reference },
+                Verify::TargetState {
+                    state: State::Expanded,
+                    present: true,
+                },
+            );
         }
         // Typing an autocomplete label is not evidence that its option was committed.
         Err(fail(FormFault::OptionPending))

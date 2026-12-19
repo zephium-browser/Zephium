@@ -204,14 +204,13 @@ impl FinalDiscard {
         // Only physical close promotes this state. Cancellation can win in
         // the outer engine gate after these checks and before retirement.
         host.prepared_discard_states.remove(&self.id);
-        if let Some(view) = host.views.get_mut(&self.id) {
-            if view
+        if let Some(view) = host.views.get_mut(&self.id)
+            && view
                 .final_discard
                 .as_ref()
                 .is_some_and(|current| std::rc::Rc::ptr_eq(current, self))
-            {
-                view.final_discard = None;
-            }
+        {
+            view.final_discard = None;
         }
     }
 }
@@ -436,10 +435,10 @@ impl EngineHost {
             let Some(timer) = crate::platform::imp::schedule_content_policy_timeout(
                 std::time::Duration::from_secs(2),
                 move || {
-                    if let Some(mtm) = objc2_foundation::MainThreadMarker::new() {
-                        if let Some(state) = weak.get(mtm).upgrade() {
-                            queue_final_discard(state, false, failure);
-                        }
+                    if let Some(mtm) = objc2_foundation::MainThreadMarker::new()
+                        && let Some(state) = weak.get(mtm).upgrade()
+                    {
+                        queue_final_discard(state, false, failure);
                     }
                 },
             ) else {
@@ -486,23 +485,23 @@ impl EngineHost {
         let failure = self.native_terminal_failure.clone();
         let started = self.views.get(&state.id).is_some_and(|view| {
             view.evaluate_script_with_callback(DISCARD_SAFETY_QUERY_JS, move |result| {
-                if let Some(mtm) = objc2_foundation::MainThreadMarker::new() {
-                    if let Some(state) = weak.get(mtm).upgrade() {
-                        let allowed = renderer_report_allows_discard(&result)
-                            && (!state.native_playback.get()
-                                || renderer_report_explains_playback(&result));
-                        if !allowed {
-                            queue_final_discard(state, false, failure.clone());
-                            return;
-                        }
-                        let id = state.id;
-                        let capture_failure = failure.clone();
-                        if !super::dispatch::with_discard_terminal(id, move |host| {
-                            host.capture_final_snapshot(state, capture_failure)
-                        }) {
-                            super::dispatch::seal_ingress();
-                            failure("final discard snapshot was not admitted");
-                        }
+                if let Some(mtm) = objc2_foundation::MainThreadMarker::new()
+                    && let Some(state) = weak.get(mtm).upgrade()
+                {
+                    let allowed = renderer_report_allows_discard(&result)
+                        && (!state.native_playback.get()
+                            || renderer_report_explains_playback(&result));
+                    if !allowed {
+                        queue_final_discard(state, false, failure.clone());
+                        return;
+                    }
+                    let id = state.id;
+                    let capture_failure = failure.clone();
+                    if !super::dispatch::with_discard_terminal(id, move |host| {
+                        host.capture_final_snapshot(state, capture_failure)
+                    }) {
+                        super::dispatch::seal_ingress();
+                        failure("final discard snapshot was not admitted");
                     }
                 }
             })
@@ -532,11 +531,11 @@ impl EngineHost {
         let mtm = objc2_foundation::MainThreadMarker::new().unwrap();
         let weak = dispatch2::MainThreadBound::new(std::rc::Rc::downgrade(&state), mtm);
         let started = crate::platform::imp::PageSnapshot::capture(&view.view, move |snapshot| {
-            if let Some(mtm) = objc2_foundation::MainThreadMarker::new() {
-                if let Some(state) = weak.get(mtm).upgrade() {
-                    *state.snapshot.borrow_mut() = snapshot;
-                    queue_final_discard(state, true, failure);
-                }
+            if let Some(mtm) = objc2_foundation::MainThreadMarker::new()
+                && let Some(state) = weak.get(mtm).upgrade()
+            {
+                *state.snapshot.borrow_mut() = snapshot;
+                queue_final_discard(state, true, failure);
             }
         });
         if !started {
@@ -640,12 +639,11 @@ impl EngineHost {
         let revision = self.discarded_state_revision;
         self.close(id);
         #[cfg(target_os = "macos")]
-        if let Some(state) = prepared {
-            if self.discarded_state_revision == revision
-                && !self.erasure_tombstones.contains(&state.partition.profile())
-            {
-                self.discarded_states.insert(id, state);
-            }
+        if let Some(state) = prepared
+            && self.discarded_state_revision == revision
+            && !self.erasure_tombstones.contains(&state.partition.profile())
+        {
+            self.discarded_states.insert(id, state);
         }
     }
 
@@ -712,13 +710,12 @@ impl EngineHost {
         // loads the committed URL instead of failing the tab repeatedly. The
         // last frame is worth showing only over the same restored position.
         let saved = self.discarded_states.remove(&id);
-        if restored {
-            if let Some(saved) = saved {
-                if let Some(snapshot) = saved.snapshot {
-                    self.restore_snapshots
-                        .insert(id, (partition, saved.url, snapshot));
-                }
-            }
+        if restored
+            && let Some(saved) = saved
+            && let Some(snapshot) = saved.snapshot
+        {
+            self.restore_snapshots
+                .insert(id, (partition, saved.url, snapshot));
         }
         restored.then_some(true)
     }

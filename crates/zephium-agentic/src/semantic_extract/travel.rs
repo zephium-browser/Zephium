@@ -72,15 +72,15 @@ struct Offers<'a> {
 
 fn amount_key(value: &str) -> String {
     let digits = |c: char| c.is_ascii_digit();
-    if let (Some(first), Some(last)) = (value.find(digits), value.rfind(digits)) {
-        if let Some(number) = crate::semantic_money::canonical_amount(&value[first..=last]) {
-            let marker = format!("{}{}", value[..first].trim(), value[last + 1..].trim());
-            let code = match crate::semantic_money::sign_currencies(&marker) {
-                [only] => *only,
-                _ => &marker,
-            };
-            return format!("{code} {number}");
-        }
+    if let (Some(first), Some(last)) = (value.find(digits), value.rfind(digits))
+        && let Some(number) = crate::semantic_money::canonical_amount(&value[first..=last])
+    {
+        let marker = format!("{}{}", value[..first].trim(), value[last + 1..].trim());
+        let code = match crate::semantic_money::sign_currencies(&marker) {
+            [only] => *only,
+            _ => &marker,
+        };
+        return format!("{code} {number}");
     }
     value.split_whitespace().collect()
 }
@@ -249,13 +249,11 @@ pub fn booking_property_name(name: &str) -> &str {
             .len()
             .checked_sub(suffix.len())
             .and_then(|at| bare.split_at_checked(at))
+            && label.eq_ignore_ascii_case(suffix)
+            && (prefix.is_empty() || prefix.ends_with([' ', ',', '(']))
         {
-            if label.eq_ignore_ascii_case(suffix)
-                && (prefix.is_empty() || prefix.ends_with([' ', ',', '(']))
-            {
-                cleaned = prefix.trim_end_matches([' ', ',', '(', '·', '–']);
-                break;
-            }
+            cleaned = prefix.trim_end_matches([' ', ',', '(', '·', '–']);
+            break;
         }
     }
     cleaned
@@ -413,17 +411,17 @@ pub(super) fn complete_booking_rows(
                         .map(booking_property_name),
                 )
             });
-            if let Some(link) = links.next() {
-                if links.all(|other| other.content() == link.content()) {
-                    item.fields.retain(|f| f.name != url_field.name());
-                    item.fields.push(RawField {
-                        name: url_field.name().into(),
-                        value: RawValue::Url {
-                            value: None,
-                            sources: vec![link.id().model_token()],
-                        },
-                    });
-                }
+            if let Some(link) = links.next()
+                && links.all(|other| other.content() == link.content())
+            {
+                item.fields.retain(|f| f.name != url_field.name());
+                item.fields.push(RawField {
+                    name: url_field.name().into(),
+                    value: RawValue::Url {
+                        value: None,
+                        sources: vec![link.id().model_token()],
+                    },
+                });
             }
         }
         let candidate = if !item.fields.iter().any(|f| f.name == "name") {
@@ -618,15 +616,14 @@ pub(super) fn facts<'a>(
     if (host == "amazon.com" || host.ends_with(".amazon.com"))
         && source.frame().frame() == crate::FrameId::MAIN
         && identity.record_root().is_none()
+        && let Some(name) = identity.verbatim_text()
     {
-        if let Some(name) = identity.verbatim_text() {
-            facts.extend(product_facts(
-                &public()
-                    .filter(|f| f.record_root().is_none())
-                    .collect::<Vec<_>>(),
-                name,
-            ));
-        }
+        facts.extend(product_facts(
+            &public()
+                .filter(|f| f.record_root().is_none())
+                .collect::<Vec<_>>(),
+            name,
+        ));
     }
     let legs = outbound(&row, identity, public());
     if legs.is_some() || host == "google.com" || host.ends_with(".google.com") {
@@ -704,17 +701,16 @@ pub(super) fn facts<'a>(
         adjacent.next().is_none().then_some(single)
     });
     let mut basis = basis(offer, duration);
-    if let Some(fact) = &mut basis {
-        if !fact.value.contains("taxes and fees included") {
-            if let Some(tax) = visible.iter().find(|f| {
-                f.verbatim_text()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("Includes taxes and fees"))
-            }) {
-                fact.value.push_str(", taxes and fees included");
-                fact.sources.push(tax.id().model_token());
-                fact.verbatim = None;
-            }
-        }
+    if let Some(fact) = &mut basis
+        && !fact.value.contains("taxes and fees included")
+        && let Some(tax) = visible.iter().find(|f| {
+            f.verbatim_text()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Includes taxes and fees"))
+        })
+    {
+        fact.value.push_str(", taxes and fees included");
+        fact.sources.push(tax.id().model_token());
+        fact.verbatim = None;
     }
     facts.insert(
         "nightly_rate",
@@ -849,10 +845,11 @@ fn basis(price: Option<Quote<'_>>, duration: Option<SemanticReadFragment<'_>>) -
             .filter(|s| !s.is_empty())
             .collect();
         for group in occupancy.windows(4) {
-            if let [count, "night" | "nights", people, "adult" | "adults"] = group {
-                if count.parse::<u16>().is_ok() && people.parse::<u16>().is_ok() {
-                    words.push_str(&format!(" {count} nights"));
-                }
+            if let [count, "night" | "nights", people, "adult" | "adults"] = group
+                && count.parse::<u16>().is_ok()
+                && people.parse::<u16>().is_ok()
+            {
+                words.push_str(&format!(" {count} nights"));
             }
         }
     }
@@ -885,12 +882,10 @@ fn basis(price: Option<Quote<'_>>, duration: Option<SemanticReadFragment<'_>>) -
             if matches!(
                 word.trim_matches(|c: char| !c.is_alphabetic()),
                 "night" | "nights"
-            ) {
-                if let Ok(n) = previous.parse::<u16>() {
-                    if n == 0 || nights.replace(n).is_some_and(|prior| prior != n) {
-                        return None;
-                    }
-                }
+            ) && let Ok(n) = previous.parse::<u16>()
+                && (n == 0 || nights.replace(n).is_some_and(|prior| prior != n))
+            {
+                return None;
             }
             previous = word;
         }

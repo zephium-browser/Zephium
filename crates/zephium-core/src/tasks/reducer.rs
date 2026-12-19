@@ -507,16 +507,16 @@ pub fn apply(
             vec![TaskField::Steps { value: steps }]
         }
         TaskChange::Link(mut link) => {
-            if link.kind != LinkKind::File {
-                if let Some(item) = crate::github::parse(&link.target) {
-                    if task.github.contains(&item) {
-                        return Err(TaskRefusal::Conflict);
-                    }
-                    if task.github.len() >= crate::github::MAX_GITHUB_LINKS_PER_TASK {
-                        return Err(TaskRefusal::Capacity);
-                    }
-                    link.kind = LinkKind::Github;
+            if link.kind != LinkKind::File
+                && let Some(item) = crate::github::parse(&link.target)
+            {
+                if task.github.contains(&item) {
+                    return Err(TaskRefusal::Conflict);
                 }
+                if task.github.len() >= crate::github::MAX_GITHUB_LINKS_PER_TASK {
+                    return Err(TaskRefusal::Capacity);
+                }
+                link.kind = LinkKind::Github;
             }
             if !link.validate() {
                 return Err(TaskRefusal::Invalid);
@@ -555,41 +555,41 @@ pub fn apply(
             activity,
         });
     }
-    if let Actor::GitHub { login } = &actor {
-        if let Some(value) = fields.iter().find_map(|f| match f {
+    if let Actor::GitHub { login } = &actor
+        && let Some(value) = fields.iter().find_map(|f| match f {
             TaskField::Status { value }
                 if matches!(old, TaskState::NeedsYou | TaskState::Running) =>
             {
                 Some(*value)
             }
             _ => None,
-        }) {
-            if !next.draft.validate() {
-                return Err(TaskRefusal::Invalid);
-            }
-            let item = cx.github_source.ok_or(TaskRefusal::NotYourTask)?.clone();
-            let event = match (value, item.kind) {
-                (TaskState::Ready, _) => GithubEventKind::Reopened,
-                (TaskState::Done, GithubKind::Pull) => GithubEventKind::Merged,
-                _ => GithubEventKind::Closed,
-            };
-            effects.push(decision(
-                task,
-                cx,
-                InboxReason::GithubState {
-                    item,
-                    status: value,
-                },
-                Some(login.clone()),
-            ));
-            log(ActivityKind::GithubEvent { event });
-            return Ok(Outcome {
-                settlement: Settlement::Immediate,
-                next: task.clone(),
-                effects,
-                activity,
-            });
+        })
+    {
+        if !next.draft.validate() {
+            return Err(TaskRefusal::Invalid);
         }
+        let item = cx.github_source.ok_or(TaskRefusal::NotYourTask)?.clone();
+        let event = match (value, item.kind) {
+            (TaskState::Ready, _) => GithubEventKind::Reopened,
+            (TaskState::Done, GithubKind::Pull) => GithubEventKind::Merged,
+            _ => GithubEventKind::Closed,
+        };
+        effects.push(decision(
+            task,
+            cx,
+            InboxReason::GithubState {
+                item,
+                status: value,
+            },
+            Some(login.clone()),
+        ));
+        log(ActivityKind::GithubEvent { event });
+        return Ok(Outcome {
+            settlement: Settlement::Immediate,
+            next: task.clone(),
+            effects,
+            activity,
+        });
     }
     for field in fields
         .iter()

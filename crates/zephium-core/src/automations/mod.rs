@@ -445,11 +445,11 @@ pub fn difference(old: &str, new: &str, threshold: u8) -> Option<AutomationDiff>
         }
         let mut common = 0;
         for word in added {
-            if let Some(n) = counts.get_mut(word) {
-                if *n > 0 {
-                    *n -= 1;
-                    common += 1;
-                }
+            if let Some(n) = counts.get_mut(word)
+                && *n > 0
+            {
+                *n -= 1;
+                common += 1;
             }
         }
         let changed = (removed.len().max(added.len()) - common).max(1);

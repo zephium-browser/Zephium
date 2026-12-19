@@ -12,13 +12,13 @@ impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = self.1.palette;
         div()
-            .bg(p.raised)
-            .text_color(p.ink)
-            .rounded(radius::MD)
-            .p(space::S5)
+            .bg(p.surface.overlay)
+            .text_color(p.text.primary)
+            .rounded(radius::BUTTON)
+            .p(space::S12)
             .max_w(px(280.))
             .truncate()
-            .shadow(self.1.depth(Elevation::Lifted))
+            .shadow(self.1.depth(Elevation::Popover))
             .child(self.0.clone())
     }
 }
@@ -302,7 +302,7 @@ impl SearchLayer {
                 let weak = weak.clone();
                 zephium_ui::Button::new((key, id), name)
                     .kind(zephium_ui::ButtonKind::Secondary)
-                    .size(zephium_ui::ButtonSize::Small)
+                    .size(zephium_ui::ButtonSize::Regular)
                     .on_click(move |_, cx| {
                         // The result under the button keeps its own click.
                         cx.stop_propagation();
@@ -312,10 +312,10 @@ impl SearchLayer {
         Some(
             div()
                 .absolute()
-                .top(space::S3)
-                .right(space::S3)
+                .top(space::S6)
+                .right(space::S6)
                 .flex()
-                .gap(space::S2)
+                .gap(space::S4)
                 .when(keep, |el| {
                     el.child(button("keep", label, |this, id, cx| {
                         this.choose(id, true, cx)
@@ -350,16 +350,16 @@ impl SearchLayer {
             .left(px((view.size.x - width) / 2.))
             .w(px(width))
             .rounded(px(16.))
-            .shadow(self.look.depth(Elevation::Lifted))
-            .bg(p.raised)
+            .shadow(self.look.depth(Elevation::Popover))
+            .bg(p.surface.overlay)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.separator)
             .p(px(14.))
             .flex()
             .flex_col()
             .gap(px(10.))
             .text_size(px(13.))
-            .text_color(p.ink)
+            .text_color(p.text.primary)
             .child(
                 div()
                     .flex()
@@ -376,7 +376,7 @@ impl SearchLayer {
                                 .id("table-toggle")
                                 .tab_index(0)
                                 .role(gpui::Role::Button)
-                                .text_color(p.accent_ink)
+                                .text_color(p.link)
                                 .cursor_pointer()
                                 .child(if self.expanded {
                                     "Collapse"
@@ -409,13 +409,13 @@ impl SearchLayer {
                 .flex()
                 .gap(px(12.))
                 .border_t_1()
-                .border_color(p.line)
+                .border_color(p.separator)
                 .pt(px(8.))
                 .when(self.expanded, |el| {
                     el.child(
                         div()
                             .w(px((width * 0.17).min(122.)))
-                            .text_color(p.ink_soft)
+                            .text_color(p.text.secondary)
                             .truncate()
                             .child(name),
                     )
@@ -428,7 +428,7 @@ impl SearchLayer {
                     .tab_index(0)
                     .role(gpui::Role::Link)
                     .cursor_pointer()
-                    .text_color(p.accent_ink)
+                    .text_color(p.link)
                     .child(item.title.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(id, false, cx)))
             })),

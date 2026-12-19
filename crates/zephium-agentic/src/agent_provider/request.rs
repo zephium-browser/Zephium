@@ -801,7 +801,7 @@ pub struct AgentProviderDecisionInputStats {
 }
 
 impl AgentProviderDecisionInputStats {
-    #[cfg(any(test, feature = "provider-transport"))]
+    #[cfg(test)]
     pub(crate) const fn new(bytes: u32, nodes: u16, questions: u8) -> Self {
         Self {
             bytes,
@@ -978,29 +978,6 @@ pub struct AgentProviderInputMetricReceipt {
 }
 
 impl AgentProviderInputMetricReceipt {
-    #[cfg(feature = "provider-transport")]
-    pub(crate) fn from_decision(
-        active: &AgentActiveModelCall,
-        stats: AgentProviderDecisionInputStats,
-        request_bytes: u32,
-        tokens: u32,
-        quality: SemanticTokenCountQuality,
-    ) -> Self {
-        Self {
-            manifest: active.manifest(),
-            manifest_guard: active.manifest_guard_for_metrics(),
-            call: active.id(),
-            lease: active.lease(),
-            node: active.node(),
-            metrics: AgentProviderInputMetrics {
-                serialized_request_bytes: request_bytes,
-                semantic: AgentProviderSemanticInputStats::Decision(stats),
-                semantic_payload_tokens: None,
-                structured_input_tokens: Some(AgentProviderInputTokenCount { tokens, quality }),
-            },
-        }
-    }
-
     fn from_committed(input: &AgentCommittedProviderInput) -> Self {
         Self {
             manifest: input.active.manifest(),
@@ -1237,14 +1214,14 @@ impl AgentCommittedProviderInput {
         if u64::from(measurement.tokens()) > self.input_token_limit {
             return Err(AgentProviderRequestError::ProviderInputBudget);
         }
-        if let Some(existing) = self.metrics.structured_input_tokens {
-            if matches!(
+        if let Some(existing) = self.metrics.structured_input_tokens
+            && matches!(
                 existing.quality(),
                 SemanticTokenCountQuality::ExactLocal | SemanticTokenCountQuality::ProviderExact
-            ) && existing.tokens() != measurement.tokens()
-            {
-                return Err(AgentProviderRequestError::ProviderInputCountMismatch);
-            }
+            )
+            && existing.tokens() != measurement.tokens()
+        {
+            return Err(AgentProviderRequestError::ProviderInputCountMismatch);
         }
         self.metrics.structured_input_tokens =
             Some(AgentProviderInputTokenCount::from_measurement(measurement));
@@ -3195,61 +3172,6 @@ impl AgentProviderExtractionRequestDraft {
                 body,
             },
             baseline: baseline.clone(),
-            delivery,
-            semantic_stats,
-            continuation_transcript,
-            schema: schema.id(),
-            subtree_target: None,
-        })
-    }
-
-    /// A typed read starts a focused mapping call without inventing a browser-tool continuation.
-    #[cfg(feature = "provider-transport")]
-    pub fn try_located(
-        located: &crate::DecisionLocatedRead<'_>,
-        prior: AgentProviderInputMetricReceipt,
-        call: AgentModelCallRequest,
-        config: &AgentProviderCallConfig,
-        objective: &AgentProviderObjective,
-        payload: crate::SemanticExtractionModelPayload,
-    ) -> Result<Self, AgentProviderRequestError> {
-        let (schema, read) = located
-            .generation()
-            .ok_or(AgentProviderRequestError::Encoding)?;
-        if located.account() != call.account()
-            || prior.lease != call.lease()
-            || prior.call >= call.id()
-            || !payload.matches(schema, read)
-            || !read.matches_acknowledgement(located.baseline())
-            || !config.permits_tool(AgentBrowserToolKind::Extract)
-        {
-            return Err(AgentPolicyError::Authority.into());
-        }
-        let (text, semantic_stats, delivery) = payload.into_provider_parts();
-        let body = encode_openai_extraction_payload(
-            config,
-            objective.as_str(),
-            &text,
-            &bound_extraction_output_schema(schema, Some(read)),
-        )?;
-        let continuation_transcript =
-            AgentProviderTranscript::try_initial_extraction(Arc::from(objective.as_str()), text)
-                .ok_or(AgentProviderRequestError::Encoding)?;
-        Ok(Self {
-            viewport_image_guard: None,
-            request: AgentProviderRequest {
-                call: AgentProviderCallIdentity {
-                    manifest: prior.manifest,
-                    manifest_guard: prior.manifest_guard,
-                    call: call.id(),
-                    lease: call.lease(),
-                    node: prior.node,
-                },
-                config: config.clone(),
-                endpoint: AgentProviderEndpoint::OpenAiResponses,
-                body,
-            },
-            baseline: located.baseline().clone(),
             delivery,
             semantic_stats,
             continuation_transcript,
@@ -7484,15 +7406,14 @@ fn model_reported_reservation(body: &[u8]) -> Result<u32, AgentProviderRequestEr
     fn image_bytes(value: &Value, images: &mut u32, bytes: &mut usize) {
         match value {
             Value::Object(object) => {
-                if object.get("type").and_then(Value::as_str) == Some("input_image") {
-                    if let Some(url) = object
+                if object.get("type").and_then(Value::as_str) == Some("input_image")
+                    && let Some(url) = object
                         .get("image_url")
                         .and_then(Value::as_str)
                         .filter(|url| url.starts_with("data:"))
-                    {
-                        *images = images.saturating_add(1);
-                        *bytes = bytes.saturating_add(url.len());
-                    }
+                {
+                    *images = images.saturating_add(1);
+                    *bytes = bytes.saturating_add(url.len());
                 }
                 object
                     .values()

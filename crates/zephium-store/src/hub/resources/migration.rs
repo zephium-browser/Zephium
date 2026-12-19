@@ -109,10 +109,10 @@ fn rewrite(
     if let ResourceContent::Task {
         area: home, status, ..
     } = &mut draft.content
+        && home.is_none()
+        && *status != TaskState::Inbox
     {
-        if home.is_none() && *status != TaskState::Inbox {
-            *home = Some(0.into());
-        }
+        *home = Some(0.into());
     }
     draft
         .validate()

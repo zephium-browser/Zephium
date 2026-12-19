@@ -521,10 +521,10 @@ impl Hub {
         let Some(conn) = self.profiles.get_mut(&id) else {
             return;
         };
-        if let Some(media) = &self.media {
-            if media.reconcile_orphans(id, conn).is_err() {
-                eprintln!("store: media orphan reconciliation deferred");
-            }
+        if let Some(media) = &self.media
+            && media.reconcile_orphans(id, conn).is_err()
+        {
+            eprintln!("store: media orphan reconciliation deferred");
         }
         if let (Some(pictures), Some(dir)) = (&self.desk_pictures, &self.dir) {
             work_document::desk_store::maintain(pictures, &dir.join("work-frames"), id, conn);

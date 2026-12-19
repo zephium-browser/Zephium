@@ -1535,17 +1535,16 @@ pub(super) fn check_sheet(
             }
             budget.add(cell)?;
         }
-        if let Some(entity) = &row.entity {
-            if !host(&entity.logo_host)
+        if let Some(entity) = &row.entity
+            && (!host(&entity.logo_host)
                 || entity.image.as_deref().is_some_and(|u| !https(u))
                 || entity
                     .record_media
                     .as_ref()
-                    .is_some_and(|media| media.validate().is_err())
-            {
-                return Err(place("rows[].entity", Some(index))
-                    .dropping(F::SheetEntity, Remove("rows[].entity")));
-            }
+                    .is_some_and(|media| media.validate().is_err()))
+        {
+            return Err(place("rows[].entity", Some(index))
+                .dropping(F::SheetEntity, Remove("rows[].entity")));
         }
         source(row.source, evidence, place("rows[].source", Some(index)))?;
     }

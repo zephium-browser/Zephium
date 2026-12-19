@@ -331,10 +331,12 @@ impl EngineHost {
                 },
             );
         }
-        if expired && action.dispatched && action.terminal.is_none() {
-            if let Some(semantic) = resource.view.as_ref().and_then(|view| view.semantic()) {
-                semantic.timeout_action(action.attempt);
-            }
+        if expired
+            && action.dispatched
+            && action.terminal.is_none()
+            && let Some(semantic) = resource.view.as_ref().and_then(|view| view.semantic())
+        {
+            semantic.timeout_action(action.attempt);
         }
         if expired || (!current && !drain && !posting) {
             #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
@@ -563,10 +565,8 @@ impl EngineHost {
                 && terminal_ready
                 && resource.revocation.is_none()
                 && resource.destruction.is_none();
-            if preserve {
-                if let Some(wake) = &mut action.wake {
-                    wake.cancel();
-                }
+            if preserve && let Some(wake) = &mut action.wake {
+                wake.cancel();
             }
             let retired = preserve || action.retirement_ready();
             if action

@@ -182,17 +182,18 @@ pub(super) fn body(
     }
     // Go takes every effort the catalog advertises, named as in the core
     // enum. Other compatible endpoints keep their own effort conventions.
-    if upstream == WorkModelProvider::Compatible && target.is_go() {
-        if let Some(reasoning) = request.reasoning {
-            let effort = match reasoning {
-                WorkModelReasoning::Low => "low",
-                WorkModelReasoning::Medium => "medium",
-                WorkModelReasoning::High => "high",
-                WorkModelReasoning::XHigh => "xhigh",
-                WorkModelReasoning::Max => "max",
-            };
-            body.insert("reasoning_effort".into(), json!(effort));
-        }
+    if upstream == WorkModelProvider::Compatible
+        && target.is_go()
+        && let Some(reasoning) = request.reasoning
+    {
+        let effort = match reasoning {
+            WorkModelReasoning::Low => "low",
+            WorkModelReasoning::Medium => "medium",
+            WorkModelReasoning::High => "high",
+            WorkModelReasoning::XHigh => "xhigh",
+            WorkModelReasoning::Max => "max",
+        };
+        body.insert("reasoning_effort".into(), json!(effort));
     }
     // DeepSeek's thinking mode does not take a forced tool.
     let forced = !request.tools.is_empty() && request.tool_choice != WorkModelToolChoice::Auto;

@@ -369,13 +369,11 @@ impl Batch {
                             if final_owner.crop_current(&plan)
                                 && plan.local_crop_permitted(Instant::now())
                                 && current == crop
-                            {
-                                if let Some(image) =
+                                && let Some(image) =
                                     record_media::raster(&plan, frame.png, Some(frame.geometry))
-                                {
-                                    plan.record_native_outcome(SemanticRecordMediaOutcome::Fetched);
-                                    final_owner.images.borrow_mut().push(image);
-                                }
+                            {
+                                plan.record_native_outcome(SemanticRecordMediaOutcome::Fetched);
+                                final_owner.images.borrow_mut().push(image);
                             }
                             final_owner.next();
                         } else if let Some(NativeMediaResult::Unavailable(reason, stage)) = outcome

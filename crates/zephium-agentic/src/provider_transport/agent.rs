@@ -1,6 +1,5 @@
 //! One agent turn through the same counted, fixed-endpoint, bounded transport
 //! as planning and synthesis. The model proposes; nothing here executes.
-use super::decision::{DecisionCallDiagnostic, JevDecisionClient, OpenAiDecisionCall};
 use super::{planning::*, synthesis::*, *};
 use serde_json::{json, Value};
 
@@ -14,7 +13,6 @@ const INSTRUCTIONS: &str = "You are Zephium's Work agent. You work on a spatial 
 /// One configured turn model. Construction is dormant; each turn is capped by
 /// the remaining limits of the original admitted attempt.
 pub struct OpenAiWorkAgent {
-    link_decisions: Option<super::decision::SearchDecisionRanking>,
     planner: OpenAiWorkPlanner,
     #[cfg(feature = "probe-harness")]
     retain_public_responses: bool,
@@ -29,7 +27,6 @@ impl OpenAiWorkAgent {
         config: WorkPlanningConfig,
     ) -> Result<Self, WorkPlanningError> {
         Ok(Self {
-            link_decisions: None,
             planner: OpenAiWorkPlanner::try_new(transport, credential, config)?,
             #[cfg(feature = "probe-harness")]
             retain_public_responses: false,
@@ -37,21 +34,6 @@ impl OpenAiWorkAgent {
             wire_diagnostic: None,
         })
     }
-    /// Recommends only links already admitted from public browser evidence.
-    pub fn with_link_decisions(
-        mut self,
-        primary: Option<JevDecisionClient>,
-        emulation: WorkPlanningConfig,
-        diagnostic: Option<fn(DecisionCallDiagnostic)>,
-    ) -> Result<Self, WorkPlanningError> {
-        let call = self.planner.borrowed();
-        OpenAiDecisionCall::try_new(call.transport, call.credential, &emulation)?;
-        self.link_decisions = Some(super::decision::SearchDecisionRanking::new(
-            primary, emulation, diagnostic,
-        ));
-        Ok(self)
-    }
-
     /// Observe only closed admission facts; the callback receives no text.
     pub fn with_diagnostic(mut self, diagnostic: fn(WorkSynthesisDiagnostic)) -> Self {
         self.planner.diagnostic = Some(diagnostic);
@@ -105,65 +87,10 @@ impl OpenAiWorkAgent {
             ],
         )
         .map_err(map_error)?;
-        let mut decision_usage = zephium_core::work::runtime::WorkUsage::default();
-        if let Some(decisions) = &self.link_decisions {
-            let call = self.planner.borrowed();
-            let reserved = call
-                .config
-                .decision_budget()
-                .map_err(|_| WorkSynthesisError::NotDispatched(WorkError::Invalid))?;
-            let decision_limits = zephium_core::work::runtime::WorkExecutionLimits {
-                model_tokens: limits.model_tokens.saturating_sub(
-                    call.config
-                        .max_input()
-                        .saturating_add(reserved.output_tokens()),
-                ),
-                cost_micro_usd: limits
-                    .cost_micro_usd
-                    .saturating_sub(u32::try_from(reserved.cost_micro_usd()).unwrap_or(u32::MAX)),
-                operations: limits.operations.saturating_sub(1),
-                ..limits
-            };
-            if decision_limits.validate().is_ok() {
-                let deadline =
-                    Instant::now() + Duration::from_secs(u64::from(limits.timeout_seconds.min(30)));
-                match decisions
-                    .recommend_link(
-                        call.transport,
-                        call.credential,
-                        input,
-                        &boundary,
-                        decision_limits,
-                        deadline,
-                    )
-                    .await
-                {
-                    Ok((key, charged)) => {
-                        decision_usage = charged;
-                        if let Some(key) = key {
-                            context["next_page_candidate"] = json!({"source_key":key});
-                        }
-                    }
-                    Err(zephium_core::work::search::WorkPublicSearchError::NotDispatched(_)) => {}
-                    Err(zephium_core::work::search::WorkPublicSearchError::Rejected(charged)) => {
-                        decision_usage = charged
-                    }
-                    Err(zephium_core::work::search::WorkPublicSearchError::OutcomeUnknown) => {
-                        return Err(WorkSynthesisError::OutcomeUnknown)
-                    }
-                }
-            }
-        }
-        let remaining = zephium_core::work::runtime::WorkExecutionLimits {
-            model_tokens: limits.model_tokens - decision_usage.model_tokens,
-            cost_micro_usd: limits.cost_micro_usd - decision_usage.cost_micro_usd,
-            operations: limits.operations - decision_usage.operations,
-            ..limits
-        };
         let body = self
             .planner
             .structured_request(context, INSTRUCTIONS, "work_agent_turn", schema())
-            .map_err(|error| charge_decision_error(map_error(error), decision_usage, limits))?;
+            .map_err(map_error)?;
         #[cfg(feature = "probe-harness")]
         let body = {
             let mut body = body;
@@ -190,19 +117,19 @@ impl OpenAiWorkAgent {
         };
         let (text, charged) = self
             .planner
-            .run_bounded(body, Some(remaining), decode_first_message)
+            .run_bounded(body, Some(limits), decode_first_message)
             .await
             .map_err(|error| {
                 if matches!(error, WorkPlanningError::ProviderRefused(_)) {
                     reject(WorkAgentTurnRejection::Refused);
                 }
-                charge_decision_error(map_error(error), decision_usage, limits)
+                map_error(error)
             })?;
         #[cfg(feature = "probe-harness")]
         if self.retain_public_responses {
             let _ = std::fs::write("target/work-runtime-proof/agent-turn-response.json", &text);
         }
-        let usage = add_decision_usage(usage(charged)?, decision_usage, limits)?;
+        let usage = usage(charged)?;
         let mut faults = Vec::new();
         let wire = wire::decode_turn(&text, &mut faults);
         #[cfg(feature = "probe-harness")]
@@ -263,59 +190,7 @@ impl WorkAgentTurnProvider for OpenAiWorkAgent {
     }
 }
 
-fn add_decision_usage(
-    main: zephium_core::work::runtime::WorkUsage,
-    extra: zephium_core::work::runtime::WorkUsage,
-    limits: zephium_core::work::runtime::WorkExecutionLimits,
-) -> Result<zephium_core::work::runtime::WorkUsage, WorkSynthesisError> {
-    use zephium_core::work::runtime::{WorkUsage, WorkUsageAccounting};
-    let total = WorkUsage {
-        model_tokens: main
-            .model_tokens
-            .checked_add(extra.model_tokens)
-            .ok_or(WorkSynthesisError::OutcomeUnknown)?,
-        cost_micro_usd: main
-            .cost_micro_usd
-            .checked_add(extra.cost_micro_usd)
-            .ok_or(WorkSynthesisError::OutcomeUnknown)?,
-        operations: main
-            .operations
-            .checked_add(extra.operations)
-            .ok_or(WorkSynthesisError::OutcomeUnknown)?,
-        accounting: if main.accounting == WorkUsageAccounting::Exact
-            && extra.accounting == WorkUsageAccounting::Exact
-        {
-            WorkUsageAccounting::Exact
-        } else {
-            WorkUsageAccounting::ConservativeReservation
-        },
-    };
-    if !total.within(limits) {
-        return Err(WorkSynthesisError::OutcomeUnknown);
-    }
-    Ok(total)
-}
-
-fn charge_decision_error(
-    error: WorkSynthesisError,
-    extra: zephium_core::work::runtime::WorkUsage,
-    limits: zephium_core::work::runtime::WorkExecutionLimits,
-) -> WorkSynthesisError {
-    use zephium_core::work::runtime::WorkUsage;
-    match error {
-        WorkSynthesisError::NotDispatched(_) if extra != WorkUsage::default() => {
-            WorkSynthesisError::Rejected(extra)
-        }
-        WorkSynthesisError::Rejected(usage) => add_decision_usage(usage, extra, limits)
-            .map_or_else(|error| error, WorkSynthesisError::Rejected),
-        WorkSynthesisError::Stalled(usage) => add_decision_usage(usage, extra, limits)
-            .map_or_else(|error| error, WorkSynthesisError::Stalled),
-        _ => error,
-    }
-}
-
-/// Explicit public-data qualification only: whether a turn text is admitted,
-/// and where it left its schema.
+/// Reports schema admission and faults for a public qualification turn.
 #[cfg(feature = "probe-harness")]
 pub fn agent_turn_wire_faults(text: &str) -> (bool, Vec<WorkAgentWireFault>) {
     let mut faults = Vec::new();
@@ -426,45 +301,6 @@ mod tests {
             assert!(INSTRUCTIONS.contains(sentence));
         }
     }
-    #[test]
-    fn link_decision_usage_survives_main_call_failure_and_never_refunds_unknown_usage() {
-        use zephium_core::work::runtime::{WorkExecutionLimits, WorkUsage, WorkUsageAccounting};
-        let limits = WorkExecutionLimits {
-            model_tokens: 1000,
-            cost_micro_usd: 1000,
-            operations: 4,
-            timeout_seconds: 30,
-            max_workers: 1,
-        };
-        let extra = WorkUsage {
-            model_tokens: 100,
-            cost_micro_usd: 10,
-            operations: 1,
-            accounting: WorkUsageAccounting::Exact,
-        };
-        assert!(
-            matches!(charge_decision_error(WorkSynthesisError::NotDispatched(WorkError::Invalid), extra, limits), WorkSynthesisError::Rejected(usage) if usage == extra)
-        );
-        assert!(
-            matches!(charge_decision_error(WorkSynthesisError::Rejected(extra), extra, limits), WorkSynthesisError::Rejected(usage) if usage.model_tokens == 200 && usage.operations == 2)
-        );
-        assert!(matches!(
-            charge_decision_error(WorkSynthesisError::OutcomeUnknown, extra, limits),
-            WorkSynthesisError::OutcomeUnknown
-        ));
-        assert!(matches!(
-            add_decision_usage(
-                WorkUsage {
-                    model_tokens: 999,
-                    ..extra
-                },
-                extra,
-                limits
-            ),
-            Err(WorkSynthesisError::OutcomeUnknown)
-        ));
-    }
-
     #[test]
     fn a_short_follow_up_is_read_against_the_thread() {
         assert!(INSTRUCTIONS.contains("A short follow-up is read against the thread and is never a truncated request: never say a request was cut off or incomplete."));

@@ -293,23 +293,20 @@ impl WebextHost {
             let result = result.map(|loaded| {
                 let extension_id = loaded.id.clone();
                 super::dispatch::best_effort_with(move |host| {
-                    if let Some(entry) = host.webext.profiles.get_mut(&profile) {
-                        if let Some(install) = entry
+                    if let Some(entry) = host.webext.profiles.get_mut(&profile)
+                        && let Some(install) = entry
                             .installs
                             .get_mut(&install)
                             .filter(|install| Rc::ptr_eq(&install.auth_load, &auth_load))
-                        {
-                            install.loaded = true;
-                            entry
-                                .bridge
-                                .auth_extensions
-                                .borrow_mut()
-                                .insert(extension_id.clone());
-                            if start_background {
-                                if let Some(runtime) = &entry.runtime {
-                                    runtime.start_background(&extension_id, |_| {});
-                                }
-                            }
+                    {
+                        install.loaded = true;
+                        entry
+                            .bridge
+                            .auth_extensions
+                            .borrow_mut()
+                            .insert(extension_id.clone());
+                        if start_background && let Some(runtime) = &entry.runtime {
+                            runtime.start_background(&extension_id, |_| {});
                         }
                     }
                 });
@@ -331,20 +328,20 @@ impl WebextHost {
     }
 
     pub(crate) fn unload(&mut self, profile: ProfileId, install: ExtensionInstallId, sink: &Sink) {
-        if let Some(entry) = self.profiles.get_mut(&profile) {
-            if let Some(install) = entry.installs.remove(&install) {
-                entry
-                    .bridge
-                    .auth_extensions
-                    .borrow_mut()
-                    .remove(&install.extension_id);
-                cancel_extension_auth_flows(profile, &install.extension_id);
-                entry.close_pages(&install.extension_id);
-                if let Some(runtime) = &entry.runtime {
-                    runtime.unload(&install.extension_id);
-                }
-                sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
+        if let Some(entry) = self.profiles.get_mut(&profile)
+            && let Some(install) = entry.installs.remove(&install)
+        {
+            entry
+                .bridge
+                .auth_extensions
+                .borrow_mut()
+                .remove(&install.extension_id);
+            cancel_extension_auth_flows(profile, &install.extension_id);
+            entry.close_pages(&install.extension_id);
+            if let Some(runtime) = &entry.runtime {
+                runtime.unload(&install.extension_id);
             }
+            sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
         }
     }
 
@@ -385,10 +382,10 @@ impl WebextHost {
         };
         runtime.load(spec, move |_| {
             super::dispatch::best_effort_with(move |host| {
-                if let Some(entry) = host.webext.profiles.get(&profile) {
-                    if let Some(runtime) = &entry.runtime {
-                        runtime.erase(&id, || {});
-                    }
+                if let Some(entry) = host.webext.profiles.get(&profile)
+                    && let Some(runtime) = &entry.runtime
+                {
+                    runtime.erase(&id, || {});
                 }
             });
         });
@@ -503,11 +500,11 @@ impl WebextHost {
                 false,
             );
         }
-        if let Some(entry) = self.profiles.get_mut(&profile) {
-            if let Some(runtime) = &entry.runtime {
-                let id = entry.bridge.ids.borrow_mut().tab(tab);
-                runtime.bind_view(id, view);
-            }
+        if let Some(entry) = self.profiles.get_mut(&profile)
+            && let Some(runtime) = &entry.runtime
+        {
+            let id = entry.bridge.ids.borrow_mut().tab(tab);
+            runtime.bind_view(id, view);
         }
     }
 
@@ -902,11 +899,11 @@ impl WebextHost {
             page.view.setUIDelegate(None);
         }
         page.stage.remove_view(tab);
-        if let Some(entry) = self.profiles.get(&page.profile) {
-            if let Some(runtime) = &entry.runtime {
-                let id = entry.bridge.ids.borrow_mut().tab(tab);
-                runtime.bind_view(id, None);
-            }
+        if let Some(entry) = self.profiles.get(&page.profile)
+            && let Some(runtime) = &entry.runtime
+        {
+            let id = entry.bridge.ids.borrow_mut().tab(tab);
+            runtime.bind_view(id, None);
         }
         true
     }
@@ -1731,10 +1728,8 @@ impl Host for Bridge {
                     host.extension_downloads(profile, request, done);
                 }
             });
-            if !admitted {
-                if let Some(done) = slot.borrow_mut().take() {
-                    done(Err("Downloads are not available right now.".into()));
-                }
+            if !admitted && let Some(done) = slot.borrow_mut().take() {
+                done(Err("Downloads are not available right now.".into()));
             }
         });
     }

@@ -1,30 +1,37 @@
 //! Installs the look and maps it onto the kit's theme, so kit parts used
 //! underneath (text editing, scrollbars, overlays) wear the same colours.
 
-use gpui::{App, SharedString};
+use gpui::{App, Global, SharedString};
 use gpui_component::{Theme, ThemeMode};
 
-use crate::look::{radius, text, Appearance, Look};
+use crate::look::{radius, text, Appearance, Look, Platform};
+
+/// What the platform said last, and what the person chose in Zephium.
+#[derive(Clone, Copy, Default)]
+struct Settings {
+    platform: Platform,
+    /// Reduced motion asked for in Zephium itself, on top of the system's.
+    prefer_reduced_motion: bool,
+}
+
+impl Global for Settings {}
 
 /// Sets the active look. Call after `gpui_component::init` and on every
 /// appearance change.
 pub fn install(appearance: Appearance, cx: &mut App) {
-    let look = Look::new(appearance);
-    let (reduce_motion, material) = cx
-        .try_global::<Look>()
-        .map(|current| (current.reduce_motion, current.material))
-        .unwrap_or((false, false));
+    let settings = *cx.default_global::<Settings>();
+    let material = cx.try_global::<Look>().is_some_and(|l| l.material);
     if cfg!(windows) {
         let names = cx.text_system().all_font_names();
         text::choose(|family| names.iter().any(|n| n == family));
     } else {
         text::choose(|_| true);
     }
-    cx.set_global(Look {
-        reduce_motion,
-        material,
-        ..look
-    });
+    let mut look = Look::with(appearance, &settings.platform);
+    look.reduce_motion |= settings.prefer_reduced_motion;
+    look.material = material;
+    cx.set_global(look);
+    cx.set_reduce_motion(look.reduce_motion);
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
@@ -34,10 +41,10 @@ pub fn install(appearance: Appearance, cx: &mut App) {
     let p = look.palette;
     Theme::update(cx, |theme| {
         theme.font_family = SharedString::new_static(text::family());
-        theme.font_size = text::UI.size;
+        theme.font_size = text::BODY.size;
         theme.mono_font_family = SharedString::new_static(text::mono());
-        theme.radius = radius::MD;
-        theme.radius_lg = radius::LG;
+        theme.radius = radius::CONTROL;
+        theme.radius_lg = radius::PANEL;
         theme.shadow = true;
         let c = &mut theme.colors;
         // Over the system material the window surface stays clear; every
@@ -45,57 +52,71 @@ pub fn install(appearance: Appearance, cx: &mut App) {
         c.background = if material {
             gpui::transparent_black()
         } else {
-            p.ground
+            p.surface.canvas
         };
-        c.foreground = p.ink;
-        c.border = p.line;
-        c.input = p.line_strong;
-        c.ring = p.accent;
+        c.foreground = p.text.primary;
+        c.border = p.separator;
+        c.input = p.control.border;
+        c.ring = p.focus;
         c.caret = p.accent;
-        c.selection = p.accent.opacity(0.22);
-        c.primary = p.solid;
-        c.primary_hover = p.solid.opacity(0.9);
-        c.primary_active = p.solid.opacity(0.82);
-        c.primary_foreground = p.on_solid;
-        c.secondary = p.surface;
-        c.secondary_hover = p.hover;
-        c.secondary_active = p.press;
-        c.secondary_foreground = p.ink;
-        c.muted = p.sunken;
-        c.muted_foreground = p.ink_soft;
-        c.accent = p.hover;
-        c.accent_foreground = p.ink;
-        c.popover = p.raised;
-        c.popover_foreground = p.ink;
-        c.list = p.surface;
-        c.list_hover = p.hover;
-        c.list_active = p.selected;
-        c.list_active_border = p.accent;
-        c.sidebar = p.chrome;
-        c.sidebar_foreground = p.ink;
-        c.sidebar_border = p.line;
-        c.sidebar_accent = p.selected;
-        c.sidebar_accent_foreground = p.ink;
-        c.switch = p.line_strong;
-        c.switch_thumb = p.surface;
-        c.slider_bar = p.solid;
-        c.slider_thumb = p.surface;
+        c.selection = p.accent.opacity(0.25);
+        c.primary = p.accent;
+        c.primary_hover = p.accent.opacity(0.9);
+        c.primary_active = p.accent.opacity(0.82);
+        c.primary_foreground = p.text.on_accent;
+        c.secondary = p.control.fill;
+        c.secondary_hover = p.control.hover;
+        c.secondary_active = p.control.pressed;
+        c.secondary_foreground = p.text.primary;
+        c.muted = p.control.fill;
+        c.muted_foreground = p.text.secondary;
+        c.accent = p.control.fill;
+        c.accent_foreground = p.text.primary;
+        c.popover = p.surface.overlay;
+        c.popover_foreground = p.text.primary;
+        c.list = p.surface.content;
+        c.list_hover = p.control.fill;
+        c.list_active = p.selection.inactive;
+        c.list_active_border = p.focus;
+        c.sidebar = p.surface.chrome;
+        c.sidebar_foreground = p.text.primary;
+        c.sidebar_border = p.separator;
+        c.sidebar_accent = p.selection.inactive;
+        c.sidebar_accent_foreground = p.text.primary;
+        c.switch = p.control.pressed;
+        c.switch_thumb = gpui::white();
+        c.slider_bar = p.accent;
+        c.slider_thumb = gpui::white();
         c.progress_bar = p.accent;
-        c.danger = p.danger;
-        c.warning = p.warning;
-        c.success = p.positive;
+        c.danger = p.status.danger;
+        c.warning = p.status.warning;
+        c.success = p.status.positive;
         c.info = p.accent;
-        c.link = p.accent_ink;
+        c.link = p.link;
         c.scrollbar = gpui::transparent_black();
-        c.scrollbar_thumb = p.ink.opacity(0.22);
-        c.scrollbar_thumb_hover = p.ink.opacity(0.35);
+        c.scrollbar_thumb = p.text.primary.opacity(0.25);
+        c.scrollbar_thumb_hover = p.text.primary.opacity(0.4);
         c.overlay = p.scrim;
-        c.skeleton = p.sunken;
-        c.title_bar = p.chrome;
-        c.title_bar_border = p.line;
-        c.window_border = p.line_strong;
+        c.skeleton = p.control.fill;
+        c.title_bar = p.surface.chrome;
+        c.title_bar_border = p.separator;
+        c.window_border = p.separator;
         theme.cursor_blink = caret;
     });
+}
+
+/// Takes what the platform says (system colours, reduced motion, reduced
+/// transparency) and redraws the look with it.
+pub fn set_platform(platform: Platform, cx: &mut App) {
+    let settings = cx.default_global::<Settings>();
+    if settings.platform == platform {
+        return;
+    }
+    settings.platform = platform;
+    let appearance = cx
+        .try_global::<Look>()
+        .map_or(Appearance::Light, |l| l.appearance);
+    install(appearance, cx);
 }
 
 /// The caret blinks only while the window is in front, and rests, shown,
@@ -113,15 +134,23 @@ pub fn set_caret_live(live: bool, cx: &mut App) {
     }
 }
 
-/// Turns reduced motion on or off. Live indicators hold still and transitions
-/// become cuts.
+/// Asks for reduced motion in Zephium itself, whatever the system says.
+/// Loaders hold still and transitions become cuts.
 pub fn set_reduce_motion(reduce: bool, cx: &mut App) {
+    cx.default_global::<Settings>().prefer_reduced_motion = reduce;
     let mut look = cx
         .try_global::<Look>()
         .copied()
         .unwrap_or_else(|| Look::new(Appearance::Light));
-    look.reduce_motion = reduce;
+    let platform = cx.default_global::<Settings>().platform;
+    look.reduce_motion = reduce || platform.reduce_motion;
     cx.set_global(look);
+    cx.set_reduce_motion(look.reduce_motion);
+}
+
+/// Whether reduced motion was asked for in Zephium itself.
+pub fn prefers_reduced_motion(cx: &mut App) -> bool {
+    cx.default_global::<Settings>().prefer_reduced_motion
 }
 
 /// Says whether the sidebar stands on the system's material.
@@ -132,7 +161,7 @@ pub fn set_material(material: bool, cx: &mut App) {
         .unwrap_or_else(|| Look::new(Appearance::Light));
     look.material = material;
     cx.set_global(look);
-    let ground = look.palette.ground;
+    let ground = look.palette.surface.canvas;
     Theme::update(cx, |theme| {
         theme.colors.background = if material {
             gpui::transparent_black()

@@ -1,14 +1,13 @@
 # Browser execution substrate
 
-Zephium is a native Rust browser with a Tauri + Svelte interface.
+Zephium is a native Rust browser with a GPUI interface.
 Windows and macOS have equal support priority; Linux is unsupported.
 This guide covers the Rust and native boundaries beneath
 [Work](work.md), independently of workspace presentation.
 
 The tree contains functional protocols, product integrations and qualification
 adapters. Their existence does not establish equivalent live-site behavior on
-both hosts. Native evidence remains in [eval/agentic-browsing](../eval/agentic-browsing/README.md)
-and [Windows handoff qualification](agent-handoff-windows.md).
+both hosts. Native evidence remains in [eval/agentic-browsing](../eval/agentic-browsing/README.md).
 Do not infer production qualification from a protocol type or fixture result.
 
 ## Ownership and where to change
@@ -20,9 +19,6 @@ Do not infer production qualification from a protocol type or fixture result.
 | Observation, references and compact wire data | [semantic_observation.rs](../crates/zephium-agentic/src/semantic_observation.rs), [semantic_runtime.rs](../crates/zephium-agentic/src/semantic_runtime.rs), [semantic_wire.rs](../crates/zephium-agentic/src/semantic_wire.rs) |
 | Admission and source-to-sink policy | [agent_policy](../crates/zephium-agentic/src/agent_policy/) |
 | Native dispatch, settlement and verification | [semantic_execute.rs](../crates/zephium-agentic/src/semantic_execute.rs), [semantic_settle.rs](../crates/zephium-agentic/src/semantic_settle.rs), [semantic_verify.rs](../crates/zephium-agentic/src/semantic_verify.rs) |
-| Controller orchestration | [zephium-agent-controller](../crates/zephium-agent-controller/src/) |
-| Execution ownership and native event delivery | [zephium-agent-runtime](../crates/zephium-agent-runtime/src/) |
-| Product retained-page composition | [app work_resources.rs](../crates/zephium-app/src/work_resources.rs) |
 | Native adapters | [engine platform](../crates/zephium-engine/src/platform/) |
 
 Change a domain invariant in the functional core and its tests before adapting
@@ -46,8 +42,6 @@ A run receives a revocable lease to operate a resource.
 Lease drain and page destruction are distinct lifecycle operations.
 Keep native cleanup proof separate from durable record settlement.
 An uncertain resource must not reenter the reusable pool as if it were clean.
-[work_resources_shutdown.rs](../crates/zephium-app/src/work_resources_shutdown.rs)
-contains the retained application join for shutdown.
 
 Borrowed tabs and human handoff contexts retain their presentation owner's
 identity and viewport rules. Owned-context construction uses a closed viewport
@@ -113,7 +107,7 @@ See [security-model](security-model.md) for the broader browser policy.
 
 macOS and Windows storage mechanisms differ.
 Read the selected-profile construction and transfer code before changing
-session behavior: [work_profile.rs](../crates/zephium-app/src/work_profile.rs),
+session behavior. See
 [cookie_transfer.rs](../crates/zephium-agentic/src/cookie_transfer.rs) and
 [sign_in_handoff.rs](../crates/zephium-agentic/src/sign_in_handoff.rs).
 A cookie transfer is not proof of complete origin-storage equivalence.
@@ -134,9 +128,7 @@ Do not infer liveness of background pages from successful construction.
 Human takeover invalidates prior action authority and references.
 Return to automation through current observations and an admitted successor,
 not by replaying the interrupted batch.
-[work_browser_human.rs](../crates/zephium-agentic/src/work_browser_human.rs) and
-[work_resources_human.rs](../crates/zephium-app/src/work_resources_human.rs)
-separate native handoff facts from continuation state.
+Keep the native facts in [work_browser_human.rs](../crates/zephium-agentic/src/work_browser_human.rs) separate from continuation state.
 Manual Continue alone does not attest that a sign-in or verification wall cleared.
 
 Inspecting a page and adopting it into Browse are different operations.
@@ -158,8 +150,7 @@ activation, storage transfer and teardown on each supported host.
 Compilation and cross-compilation do not replace either host's native evidence.
 
 The [evaluation README](../eval/agentic-browsing/README.md) owns qualification
-entry points and evidence interpretation. Preserve its evidence files and the
-Windows handoff guide when changing the implementation.
+entry points and evidence interpretation. Preserve the native evidence files.
 Fixture adapters may supply trusted workflow facts; success through those
 adapters does not establish autonomous discovery of unfamiliar routes.
 

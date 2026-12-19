@@ -23,16 +23,17 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot, watch};
-pub use zephium_app::work_lead::workspace::{
-    Activity, Block, Control, Document, Effect, Error, Event, Key, Output, Part, Permission,
-    Request, Result, Selection, Source,
-};
-use zephium_app::{
-    product::{self as p, CardId, ProductService, Query, ResourceId, Scope, View},
-    work_lead::{workspace as w, LeadModel},
-};
 use zephium_core::{ids::ItemId, ports::engine::Partition};
 use zephium_engine::{page_reader, WebviewEngine};
+pub use zephium_product::workspace::{
+    Activity, Block, Cell, Control, Document, Effect, Error, Event, Fetch, Input, Key, Op, Output,
+    Part, Permission, Request, Result, Selection, Source,
+};
+use zephium_product::{
+    self as p,
+    workspace::{self as w, LeadModel},
+    CardId, ProductService, Query, ResourceId, Scope, View,
+};
 use zephium_store::SqliteStore;
 
 #[derive(Clone, Default)]
@@ -216,6 +217,7 @@ pub struct Runs {
 struct Host {
     runs: Runs,
     offers: Mutex<Vec<browser::Offer>>,
+    readers: Mutex<HashMap<CardId, zephium_search::ResultReader>>,
     selected: HashMap<CardId, Page>,
     events: mpsc::Sender<Update>,
 }
@@ -257,7 +259,9 @@ impl Runs {
     }
     fn current(&self) -> Result<()> {
         let s = self.visible.0.lock().map_err(|_| Error::Unavailable)?;
-        if !s.active || s.window.scope != Some(self.scope) || *self.jobs.stopping.borrow() {
+        // A run keeps working while the person is in another app; only a
+        // closed or changed canvas ends it.
+        if s.window.scope != Some(self.scope) || *self.jobs.stopping.borrow() {
             return Err(Error::Stale);
         }
         Ok(())
@@ -312,6 +316,7 @@ impl Runs {
                 events,
                 selected,
                 offers: Mutex::default(),
+                readers: Mutex::default(),
             }),
         )
     }

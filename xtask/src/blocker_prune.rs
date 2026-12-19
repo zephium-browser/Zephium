@@ -554,10 +554,10 @@ fn applies_on_a_loaded_site(rule: &Value, loaded: &BTreeSet<String>) -> bool {
     if let Some(domains) = trigger["if-domain"].as_array() {
         return domains.iter().filter_map(Value::as_str).any(on);
     }
-    if trigger["load-type"] == json!(["first-party"]) {
-        if let Some(host) = rule_host(rule) {
-            return on(&format!("*{host}"));
-        }
+    if trigger["load-type"] == json!(["first-party"])
+        && let Some(host) = rule_host(rule)
+    {
+        return on(&format!("*{host}"));
     }
     true
 }

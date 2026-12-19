@@ -68,14 +68,14 @@ fn name(e: &Effect) -> String {
             MapEvent::Destinations { .. } => "destinations",
             MapEvent::Glance { .. } => "glance",
             MapEvent::GlanceFailed { .. } => "glance_failed",
-            MapEvent::Kind { kind: _, .. } => "kind",
-            MapEvent::FirstLayer { layer: _, .. } => "layer",
+            MapEvent::Kind { .. } => "kind",
+            MapEvent::FirstLayer { .. } => "layer",
             MapEvent::Place { complete: true, .. } => "complete",
             MapEvent::Place { stale: true, .. } => "stale",
             MapEvent::Place { .. } => "place",
-            MapEvent::Passages { passages: _, .. } => "passages",
-            MapEvent::Compare { rows: _, .. } => "compare",
-            MapEvent::End { stats: _, .. } => "done",
+            MapEvent::Passages { .. } => "passages",
+            MapEvent::Compare { .. } => "compare",
+            MapEvent::End { .. } => "done",
             MapEvent::PlaceFailed { .. } => "place_failed",
         }
         .into(),
@@ -114,10 +114,10 @@ fn run(
         let id = effect.id();
         assert!(ids.insert(id));
         run.trace.push(name(&effect));
-        if let Effect::Fetch { id, url, .. } = &effect {
-            if session.section_fetch(*id).is_some() {
-                run.identified_sections.insert(url.path().to_owned());
-            }
+        if let Effect::Fetch { id, url, .. } = &effect
+            && session.section_fetch(*id).is_some()
+        {
+            run.identified_sections.insert(url.path().to_owned());
         }
         let input = reply(&effect).or_else(|| {
             Some(match &effect {
@@ -1023,15 +1023,15 @@ fn passage_first_citation_then_ranked_pages() {
         "how to reset timer",
         include_str!("fixtures/engine-groups.html"),
         |e| {
-            if let Effect::Fetch { id, url, .. } = e {
-                if url.path() == "/guide" {
-                    return Some(response(
-                        *id,
-                        url,
-                        "text/html",
-                        "<main><p>Reset the timer using the side button.</p></main>",
-                    ));
-                }
+            if let Effect::Fetch { id, url, .. } = e
+                && url.path() == "/guide"
+            {
+                return Some(response(
+                    *id,
+                    url,
+                    "text/html",
+                    "<main><p>Reset the timer using the side button.</p></main>",
+                ));
             }
             None
         },
@@ -1442,7 +1442,7 @@ proptest! {
                     prop_assert!(url.path()=="/robots.txt" || robots_read);
                     prop_assert_ne!(url.path(),"/pricing");
                 }
-                match e{Effect::Emit{event:MapEvent::End{stats:_,..},..}=>done+=1,Effect::Emit{..}|Effect::RememberSite{..}=>{},_=>pending.push(e)}
+                match e{Effect::Emit{event:MapEvent::End{..},..}=>done+=1,Effect::Emit{..}|Effect::RememberSite{..}=>{},_=>pending.push(e)}
             }
             prop_assert!(done<=1);
             prop_assert!(pending.iter().filter(|e|matches!(e,Effect::Fetch{..})).count()<=slots,"too many simultaneous fetches");
@@ -1543,7 +1543,7 @@ fn late_time_limits_allow_only_completions_and_one_terminal_event() {
             .handle(Input::Elapsed { time: MAX_ELAPSED })
             .as_slice(),
         [Effect::Emit {
-            event: MapEvent::End { stats: _, .. },
+            event: MapEvent::End { .. },
             ..
         }]
     ));
@@ -2010,9 +2010,7 @@ fn duplicate_ids_and_session_evidence_are_invalid_in_a_memo() {
 
 #[test]
 fn stats_keep_engine_repeat_and_engine_owned_drop_counts() {
-    let markup = include_str!(
-        "../../zephium-agentic/src/provider_transport/decision/fixtures/search/google.html"
-    );
+    let markup = include_str!("fixtures/search/google.html");
     let r = run(
         Config {
             engine: zephium_core::search::SearchEngine::Google,
@@ -2243,10 +2241,10 @@ fn explicit_focus_precedes_earlier_role_sections_even_for_a_nonfresh_search() {
         "acme pricing",
         RESULT,
         |effect| {
-            if let Effect::Fetch { id, url, .. } = effect {
-                if url.path() == "/" {
-                    return Some(response(*id,url,"text/html", "<title>Acme</title><nav><a href='/docs'>Documentation</a><a href='/pricing'>Pricing</a></nav>"));
-                }
+            if let Effect::Fetch { id, url, .. } = effect
+                && url.path() == "/"
+            {
+                return Some(response(*id,url,"text/html", "<title>Acme</title><nav><a href='/docs'>Documentation</a><a href='/pricing'>Pricing</a></nav>"));
             }
             None
         },
@@ -2265,10 +2263,10 @@ fn a_passage_read_observes_the_decoded_size_of_robots() {
         "how to reset timer",
         include_str!("fixtures/engine-groups.html"),
         |effect| {
-            if let Effect::Fetch { id, url, .. } = effect {
-                if url.path() == "/robots.txt" {
-                    return Some(response(*id, url, "text/plain", "\n"));
-                }
+            if let Effect::Fetch { id, url, .. } = effect
+                && url.path() == "/robots.txt"
+            {
+                return Some(response(*id, url, "text/plain", "\n"));
             }
             None
         },
@@ -2285,17 +2283,17 @@ fn unusable_bodies_still_spend_the_byte_budget() {
     };
     let mut remaining = config.total_bytes as usize - NAV.len();
     let result = run(config, "acme news", RESULT, |effect| {
-        if let Effect::Fetch { id, url, .. } = effect {
-            if matches!(url.path(), "/news" | "/pricing") {
-                let bytes = remaining.min(MAX_HTML_BYTES);
-                remaining -= bytes;
-                return Some(response(
-                    *id,
-                    url,
-                    "application/octet-stream",
-                    &" ".repeat(bytes),
-                ));
-            }
+        if let Effect::Fetch { id, url, .. } = effect
+            && matches!(url.path(), "/news" | "/pricing")
+        {
+            let bytes = remaining.min(MAX_HTML_BYTES);
+            remaining -= bytes;
+            return Some(response(
+                *id,
+                url,
+                "application/octet-stream",
+                &" ".repeat(bytes),
+            ));
         }
         None
     });

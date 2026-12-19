@@ -73,10 +73,10 @@ impl Driver {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                if let Some(message) = parse_line(&line) {
-                    if sender.send(Some(message)).is_err() {
-                        return;
-                    }
+                if let Some(message) = parse_line(&line)
+                    && sender.send(Some(message)).is_err()
+                {
+                    return;
                 }
             }
             let _ = sender.send(None);

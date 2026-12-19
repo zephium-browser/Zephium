@@ -596,10 +596,7 @@ async fn scheduling_hint_matches_the_unchanged_search_admission_ceiling() {
 }
 #[test]
 fn a_recorded_answer_cites_its_pages_without_provider_tracking() {
-    let recorded: Value = serde_json::from_str(include_str!(
-        "../../../../zephium-decision/evals/search_flow_source_01.json"
-    ))
-    .unwrap();
+    let recorded: Value = serde_json::from_str(include_str!("search_flow_source_01.json")).unwrap();
     let evidence = &recorded["evidence"];
     let answer = evidence["answer"].as_str().unwrap();
     let mut annotations: Vec<Value> = evidence["citations"].as_array().unwrap().clone();

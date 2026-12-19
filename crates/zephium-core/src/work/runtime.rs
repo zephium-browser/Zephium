@@ -387,15 +387,14 @@ impl WorkAgentGrantV1 {
         {
             return Err(WorkError::Invalid);
         }
-        if let Some(skill) = &self.skill {
-            if skill.is_empty()
+        if let Some(skill) = &self.skill
+            && (skill.is_empty()
                 || skill.len() > 64
                 || !skill
                     .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            {
-                return Err(WorkError::Invalid);
-            }
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
+        {
+            return Err(WorkError::Invalid);
         }
         if let Some(lead) = &self.lead {
             validate_text(&lead.model, 128)?;
@@ -2089,10 +2088,9 @@ impl WorkStepFact {
             purpose: Some(WorkAskPurposeV1::Folder),
             ..
         } = &self.kind
+            && self.local.is_none()
         {
-            if self.local.is_none() {
-                return Err(WorkError::Invalid);
-            }
+            return Err(WorkError::Invalid);
         }
         if let Some(note) = &self.note {
             validate_text(note, MAX_WORK_STEP_NOTE_BYTES)?;
@@ -2819,12 +2817,11 @@ impl WorkExecutionFact {
             if artifact.part.is_some_and(|part| !parts.contains(&part)) {
                 return Err(WorkError::Invalid);
             }
-            if let Some(earlier) = artifact.revises {
-                if !revised.insert(earlier)
-                    || self.artifacts[index..].iter().any(|a| a.id == earlier)
-                {
-                    return Err(WorkError::Invalid);
-                }
+            if let Some(earlier) = artifact.revises
+                && (!revised.insert(earlier)
+                    || self.artifacts[index..].iter().any(|a| a.id == earlier))
+            {
+                return Err(WorkError::Invalid);
             }
         }
         Ok(())
@@ -3036,11 +3033,12 @@ impl WorkExecutionFact {
         }
         let mut sources = BTreeSet::new();
         for step in &self.steps {
-            if let Some(source) = step.local.as_ref().and_then(|local| local.public_source) {
-                if step.account.is_some() || !sources.insert(source) || artifacts.contains(&source)
-                {
-                    return Err(WorkError::Invalid);
-                }
+            if let Some(source) = step.local.as_ref().and_then(|local| local.public_source)
+                && (step.account.is_some()
+                    || !sources.insert(source)
+                    || artifacts.contains(&source))
+            {
+                return Err(WorkError::Invalid);
             }
         }
         for source in &self.provider_evidence {

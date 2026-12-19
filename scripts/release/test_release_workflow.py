@@ -27,7 +27,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertTrue(check.startswith('name: Check macOS WebKit imports\n'))
         self.assertIn('cargo run --locked -p xtask -- check-macos-imports', check)
         self.assertIn('target/aarch64-apple-darwin/release/bundle/macos/'
-                      'Zephium.app/Contents/MacOS/zephium-native', check)
+                      'Zephium.app/Contents/MacOS/zephium-shell', check)
         self.assertNotRegex(check, r'(?m)^        if:')
         self.assertNotIn('continue-on-error:', check)
 

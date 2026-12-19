@@ -198,11 +198,12 @@ impl Conversation {
         if let Event::Inert = kind {
             let mut changed = false;
             for message in &mut self.view.messages {
-                if let Message::Reply { id, inert, .. } = message {
-                    if *id <= reply && !*inert {
-                        *inert = true;
-                        changed = true;
-                    }
+                if let Message::Reply { id, inert, .. } = message
+                    && *id <= reply
+                    && !*inert
+                {
+                    *inert = true;
+                    changed = true;
                 }
             }
             return changed.then(|| self.changed(reply, kind));

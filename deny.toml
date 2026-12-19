@@ -13,7 +13,7 @@ ignore = [
     # graph until the planned GTK4 / WebKitGTK 6 port.
     { id = "RUSTSEC-2024-0429", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unsound glib 0.18 VariantStrIter API is transitive through the Linux-only GTK3 stack and is not used directly; fixed only in glib 0.20, remove with GTK4 migration" },
     { id = "RUSTSEC-2024-0370", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unmaintained proc-macro-error is transitive through Linux-only GTK3 glib-macros; no patched release exists" },
-    { id = "RUSTSEC-2026-0543", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unmaintained chrono is required by rmcp and oauth2 with no maintained release; replace zephium-app's local-date and timestamp uses with time or jiff before expiry" },
+    { id = "RUSTSEC-2026-0543", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unmaintained chrono is used by zephium-agents and required by rmcp and schemars. Replace direct uses with jiff before expiry" },
 ]
 
 [licenses]
@@ -31,6 +31,23 @@ allow = [
     "Unicode-3.0",
     "CDLA-Permissive-2.0",
 ]
+
+# gpui-component enumerates highlighter languages with this required dependency.
+# 0BSD permits redistribution without conditions. Keep the text in the notices.
+[[licenses.exceptions]]
+crate = "enum-iterator@2.3.0"
+allow = ["0BSD"]
+
+[[licenses.exceptions]]
+crate = "enum-iterator-derive@1.5.0"
+allow = ["0BSD"]
+
+# gpui-component requires notify, whose polling backend hashes file content.
+# Boost permits object-code distribution. Retain copyright and licence in
+# source copies and include the crate's LICENSE in our binary notices too.
+[[licenses.exceptions]]
+crate = "xxhash-rust@0.8.21"
+allow = ["BSL-1.0"]
 
 [[licenses.clarify]]
 crate = "ring"

@@ -1031,10 +1031,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
  "serde",
- "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -1793,15 +1791,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
-name = "ecb"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26f2a8b3e564eba0877223dc343703ad0385794e882e6d13f3a4dd5c6b1f41ac"
-dependencies = [
- "cipher 0.5.2",
-]
-
-[[package]]
 name = "either"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2535,7 +2524,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
 dependencies = [
  "color_quant",
- "weezl 0.1.12",
+ "weezl",
 ]
 
 [[package]]
@@ -2800,7 +2789,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_repr",
- "similar 2.7.0",
+ "similar",
  "smallvec",
  "smol",
  "tracing",
@@ -2849,7 +2838,7 @@ dependencies = [
  "gpui_sum_tree",
  "gpui_util",
  "hdrhistogram",
- "heapless 0.9.4",
+ "heapless",
  "icu_properties",
  "icu_segmenter",
  "image",
@@ -3262,7 +3251,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5cdf681a11f7069d6824434fc2a8e58fb24b3f65e69a1ffdc74142536e70d986"
 dependencies = [
- "heapless 0.9.4",
+ "heapless",
  "rayon",
 ]
 
@@ -3286,43 +3275,6 @@ checksum = "e20f99e46474f56bd905c56e817ebddcf377a611f94c53ac4649e4d3fa3c0cd0"
 dependencies = [
  "arraydeque",
  "smallvec",
-]
-
-[[package]]
-name = "grep-matcher"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9417543f4870fc8f1c8e1af870afae2431007626d9e703fce6471c468d33847"
-dependencies = [
- "memchr",
-]
-
-[[package]]
-name = "grep-regex"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ce0c256c3ad82bcc07b812c15a45ec1d398122e8e15124f96695234db7112ef"
-dependencies = [
- "bstr",
- "grep-matcher",
- "log",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
-name = "grep-searcher"
-version = "0.1.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72348823a0eafc4bc2e9051064f28b5b42cc100b571b3a35d67918d711efcbc6"
-dependencies = [
- "bstr",
- "encoding_rs",
- "encoding_rs_io",
- "grep-matcher",
- "log",
- "memchr",
- "memmap2",
 ]
 
 [[package]]
@@ -3479,16 +3431,6 @@ checksum = "f49d1053f4708f0af3cf9fc5bffc7e68a914a3c45becb231c80068c9c3f78bea"
 dependencies = [
  "byteorder",
  "num-traits",
-]
-
-[[package]]
-name = "heapless"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
-dependencies = [
- "hash32",
- "stable_deref_trait",
 ]
 
 [[package]]
@@ -4445,33 +4387,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lopdf"
-version = "0.45.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bfffda0fe1ab0157e1a13c14bebd3f28671f2fccb7922f0722ec53926e6922d3"
-dependencies = [
- "aes",
- "bitflags 2.13.2",
- "brotli-decompressor",
- "cbc",
- "ecb",
- "encoding_rs",
- "flate2",
- "getrandom 0.4.3",
- "indexmap",
- "itoa",
- "log",
- "md-5",
- "nom 8.0.0",
- "rand 0.10.2",
- "rangemap",
- "sha2 0.11.0",
- "stringprep",
- "thiserror 2.0.18",
- "weezl 0.2.1",
-]
-
-[[package]]
 name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5091,25 +5006,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
-]
-
-[[package]]
-name = "oauth2"
-version = "5.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "getrandom 0.2.17",
- "http",
- "rand 0.8.7",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "sha2 0.10.9",
- "thiserror 1.0.69",
- "url",
 ]
 
 [[package]]
@@ -6365,8 +6261,6 @@ version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22f6172bdec972074665ed81ed53b71da00bfc44b65a753cfde883ec4c702a1a"
 dependencies = [
- "libc",
- "rand_chacha 0.3.1",
  "rand_core 0.6.4",
 ]
 
@@ -6376,7 +6270,7 @@ version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "44c5af06bb1b7d3216d91932aed5265164bf384dc89cd6ba05cf59a35f5f76ea"
 dependencies = [
- "rand_chacha 0.9.0",
+ "rand_chacha",
  "rand_core 0.9.5",
 ]
 
@@ -6389,16 +6283,6 @@ dependencies = [
  "chacha20",
  "getrandom 0.4.3",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "rand_chacha"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88"
-dependencies = [
- "ppv-lite86",
- "rand_core 0.6.4",
 ]
 
 [[package]]
@@ -6416,9 +6300,6 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
-dependencies = [
- "getrandom 0.2.17",
-]
 
 [[package]]
 name = "rand_core"
@@ -6493,7 +6374,7 @@ dependencies = [
  "paste",
  "profiling",
  "rand 0.9.4",
- "rand_chacha 0.9.0",
+ "rand_chacha",
  "simd_helpers",
  "thiserror 2.0.18",
  "v_frame",
@@ -6797,24 +6678,17 @@ version = "3.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "391f153431ab68664d946513ea0cb3edbca78eaf99c5a983036cacab6220d85b"
 dependencies = [
- "async-trait",
- "base64 0.23.1",
- "bytes",
  "chrono",
  "futures",
- "http",
  "indexmap",
  "libc",
- "oauth2",
  "pastey 0.2.3",
  "percent-encoding",
  "pin-project-lite",
- "reqwest",
  "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "sse-stream",
  "thiserror 2.0.18",
  "tokio",
  "tokio-stream",
@@ -6822,7 +6696,6 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
- "url",
  "uuid",
 ]
 
@@ -6857,12 +6730,13 @@ dependencies = [
 
 [[package]]
 name = "rstar"
-version = "0.12.2"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "421400d13ccfd26dfa5858199c30a5d76f9c54e0dba7575273025b43c5175dbb"
+checksum = "d95c33d01e9acee7be3363f99e9ef88b1a587186e81e03843fbe39d77d9a0c1f"
 dependencies = [
- "heapless 0.8.0",
+ "heapless",
  "num-traits",
+ "ordered-float",
  "smallvec",
 ]
 
@@ -7322,17 +7196,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_path_to_error"
-version = "0.1.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
-dependencies = [
- "itoa",
- "serde",
- "serde_core",
-]
-
-[[package]]
 name = "serde_plain"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7389,17 +7252,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "170fb83ab34de17dc69aa7c67482b22218ddb85da56546f9bd6b929e32a05930"
 dependencies = [
  "stable_deref_trait",
-]
-
-[[package]]
-name = "sha1"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
 ]
 
 [[package]]
@@ -7482,15 +7334,6 @@ checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 dependencies = [
  "bstr",
  "unicode-segmentation",
-]
-
-[[package]]
-name = "similar"
-version = "3.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f8bec09ae8fae0f4f265a4559a9334be3929d8504e9b536df0a41302bd1733"
-dependencies = [
- "bstr",
 ]
 
 [[package]]
@@ -7670,25 +7513,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "specta-serde"
-version = "0.0.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee8a72b755ddb8949fd8f17c5db43f0e8a806ea587d9bc602ee3f73240c00029"
-dependencies = [
- "specta",
- "specta-macros",
-]
-
-[[package]]
-name = "specta-typescript"
-version = "0.0.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "639404ee95557f2f8b7e4cb773ffefd45304c7ab8ba21ac83b69051595e083c0"
-dependencies = [
- "specta",
-]
-
-[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7713,19 +7537,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f"
 dependencies = [
  "bitflags 2.13.2",
-]
-
-[[package]]
-name = "sse-stream"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
-dependencies = [
- "bytes",
- "futures-util",
- "http-body",
- "http-body-util",
- "pin-project-lite",
 ]
 
 [[package]]
@@ -7802,17 +7613,6 @@ dependencies = [
  "phf_shared 0.13.1",
  "proc-macro2",
  "quote",
-]
-
-[[package]]
-name = "stringprep"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b4df3d392d81bd458a8a621b8bffbd2302a12ffe288a9d931670948749463b1"
-dependencies = [
- "unicode-bidi",
- "unicode-normalization",
- "unicode-properties",
 ]
 
 [[package]]
@@ -8114,7 +7914,7 @@ dependencies = [
  "flate2",
  "half",
  "quick-error 2.0.1",
- "weezl 0.1.12",
+ "weezl",
  "zune-jpeg",
 ]
 
@@ -9086,12 +8886,6 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
-
-[[package]]
-name = "weezl"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4ca08e5ef825b65b056d9efbd95c8750683f0a6d0466d02e96dc2e4e360f3d2"
 
 [[package]]
 name = "wgpu"
@@ -10183,44 +9977,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zephium-agent-controller"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "zephium-agent-model-catalog",
- "zephium-agent-provider-transport",
- "zephium-agent-runtime",
- "zephium-agentic",
- "zephium-decision",
-]
-
-[[package]]
-name = "zephium-agent-model-catalog"
-version = "0.1.0"
-dependencies = [
- "zephium-agentic",
-]
-
-[[package]]
-name = "zephium-agent-provider-transport"
-version = "0.1.0"
-dependencies = [
- "zephium-agentic",
-]
-
-[[package]]
-name = "zephium-agent-runtime"
-version = "0.1.0"
-dependencies = [
- "crossbeam-queue",
- "thiserror 2.0.18",
- "tokio",
- "zephium-agentic",
-]
-
-[[package]]
 name = "zephium-agentic"
 version = "0.1.0"
 dependencies = [
@@ -10245,7 +10001,6 @@ dependencies = [
  "url",
  "zephium-core",
  "zephium-credentials",
- "zephium-decision",
  "zephium-public-fetch",
  "zeroize",
 ]
@@ -10270,56 +10025,7 @@ dependencies = [
  "windows 0.61.3",
  "zephium-agentic",
  "zephium-control",
-]
-
-[[package]]
-name = "zephium-app"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "flate2",
- "globset",
- "grep-matcher",
- "grep-regex",
- "grep-searcher",
- "ignore",
- "jiff 0.2.39",
- "libc",
- "lopdf",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "psl",
- "regex",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.10.9",
- "similar 3.2.1",
- "socket2",
- "tempfile",
- "tokio",
- "url",
- "windows 0.61.3",
- "windows-core 0.61.2",
- "zephium-agent-controller",
- "zephium-agent-model-catalog",
- "zephium-agent-provider-transport",
- "zephium-agent-runtime",
- "zephium-agentic",
- "zephium-agents",
- "zephium-control",
- "zephium-core",
- "zephium-credentials",
- "zephium-github",
- "zephium-ipc",
- "zephium-mcp",
- "zephium-private-fs",
- "zephium-search",
- "zephium-store",
- "zeroize",
+ "zephium-session-records",
 ]
 
 [[package]]
@@ -10471,16 +10177,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zephium-decision"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.18",
-]
-
-[[package]]
 name = "zephium-engine"
 version = "0.1.0"
 dependencies = [
@@ -10524,29 +10220,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zephium-github"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "dirs 7.0.0",
- "httpdate",
- "jiff 0.2.39",
- "log",
- "reqwest",
- "security-framework",
- "security-framework-sys",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "url",
- "zephium-core",
- "zephium-credentials",
- "zephium-public-fetch",
- "zeroize",
-]
-
-[[package]]
 name = "zephium-host"
 version = "0.1.0"
 dependencies = [
@@ -10555,7 +10228,6 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "block2 0.6.2",
- "getrandom 0.4.3",
  "image",
  "libc",
  "objc2 0.6.5",
@@ -10566,40 +10238,26 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "specta",
  "tempfile",
  "tokio",
  "url",
  "windows 0.61.3",
  "zephium-account",
- "zephium-agent-controller",
- "zephium-agent-model-catalog",
- "zephium-agent-provider-transport",
- "zephium-agent-runtime",
  "zephium-agentic",
  "zephium-agents",
- "zephium-app",
  "zephium-blocker",
  "zephium-blocker-service",
  "zephium-control",
  "zephium-core",
- "zephium-credentials",
  "zephium-engine",
- "zephium-github",
- "zephium-import",
- "zephium-ipc",
- "zephium-map",
- "zephium-map-driver",
- "zephium-notes",
+ "zephium-page-assist",
+ "zephium-product",
  "zephium-public-fetch",
  "zephium-search",
  "zephium-store",
- "zephium-updater",
- "zephium-voice",
  "zephium-webext",
  "zephium-webext-macos",
- "zephium-work-composition",
  "zephium-workflows",
 ]
 
@@ -10612,20 +10270,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "url",
- "zephium-core",
-]
-
-[[package]]
-name = "zephium-ipc"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "specta",
- "specta-serde",
- "specta-typescript",
- "url",
- "zephium-agents",
  "zephium-core",
 ]
 
@@ -10660,28 +10304,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zephium-mcp"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "core-foundation 0.10.1",
- "http",
- "libc",
- "reqwest",
- "rmcp",
- "security-framework",
- "security-framework-sys",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "ulid",
- "url",
- "windows 0.61.3",
- "zephium-credentials",
- "zeroize",
-]
-
-[[package]]
 name = "zephium-native"
 version = "0.1.0"
 dependencies = [
@@ -10700,8 +10322,6 @@ dependencies = [
  "wry",
  "zephium-core",
  "zephium-engine",
- "zephium-host",
- "zephium-ipc",
  "zephium-page-surface",
 ]
 
@@ -10728,7 +10348,10 @@ version = "0.1.0"
 dependencies = [
  "cssparser 0.37.0",
  "proptest",
- "zephium-ipc",
+ "serde_json",
+ "unicode-normalization",
+ "zephium-agentic",
+ "zephium-core",
 ]
 
 [[package]]
@@ -10761,6 +10384,29 @@ dependencies = [
  "thiserror 2.0.18",
  "unicode-normalization",
  "windows 0.61.3",
+]
+
+[[package]]
+name = "zephium-product"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "futures-util",
+ "jiff 0.2.39",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+ "windows 0.61.3",
+ "zephium-agentic",
+ "zephium-agents",
+ "zephium-control",
+ "zephium-core",
+ "zephium-search",
+ "zephium-store",
 ]
 
 [[package]]
@@ -10804,6 +10450,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "zephium-session-records"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "specta",
+ "zephium-core",
+]
+
+[[package]]
 name = "zephium-shell"
 version = "0.1.0"
 dependencies = [
@@ -10818,12 +10473,14 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "raw-window-handle",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "url",
  "windows-version",
  "wry",
- "zephium-app",
  "zephium-canvas",
  "zephium-canvas-model",
  "zephium-core",
@@ -10850,35 +10507,8 @@ dependencies = [
  "zephium-agentic",
  "zephium-agents",
  "zephium-core",
- "zephium-ipc",
  "zephium-private-fs",
-]
-
-[[package]]
-name = "zephium-terra-macos-probe"
-version = "0.1.0"
-dependencies = [
- "image",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "zephium-agent-controller",
- "zephium-agent-model-catalog",
- "zephium-agent-provider-transport",
- "zephium-agent-runtime",
- "zephium-agentic",
- "zephium-app",
- "zephium-blocker",
- "zephium-blocker-service",
- "zephium-core",
- "zephium-credentials",
- "zephium-decision",
- "zephium-engine",
- "zephium-ipc",
- "zephium-private-fs",
- "zephium-store",
- "zephium-work-composition",
+ "zephium-session-records",
 ]
 
 [[package]]
@@ -10981,28 +10611,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zephium-work-composition"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "unicode-normalization",
- "zephium-agent-controller",
- "zephium-agent-provider-transport",
- "zephium-agent-runtime",
- "zephium-agentic",
- "zephium-app",
- "zephium-core",
- "zephium-engine",
- "zephium-ipc",
- "zephium-map-driver",
- "zephium-page-assist",
- "zephium-public-fetch",
- "zephium-store",
-]
-
-[[package]]
 name = "zephium-workflows"
 version = "0.1.0"
 dependencies = [
@@ -11019,9 +10627,9 @@ dependencies = [
  "tokio",
  "url",
  "zephium-agentic",
- "zephium-app",
  "zephium-core",
  "zephium-engine",
+ "zephium-product",
 ]
 
 [[package]]

@@ -1332,31 +1332,30 @@ impl AgentNavigationController {
             return Ok(AgentNavigationObservation::none());
         }
         let Some(armed) = state.armed.as_mut() else {
-            if let Some(committed) = state.last_committed.as_mut() {
-                if committed.native_id == event.id
-                    && matches!(
-                        event.phase,
-                        wry::NavigationEventPhase::Finished
-                            | wry::NavigationEventPhase::Failed
-                            | wry::NavigationEventPhase::Cancelled
-                    )
-                {
-                    if event.phase != wry::NavigationEventPhase::Finished || committed.finished {
-                        return Err(());
-                    }
-                    committed.finished = true;
-                    state.location_ready = committed.observes_web_location;
-                    if state.location_ready
-                        && state.location_dirty
-                        && !state.location_callback_pending
-                        && !state.location_replacement_pending
-                    {
-                        state.location_dirty = false;
-                        state.location_callback_pending = true;
-                        return Ok(AgentNavigationObservation::location_check_requested());
-                    }
-                    return Ok(AgentNavigationObservation::none());
+            if let Some(committed) = state.last_committed.as_mut()
+                && committed.native_id == event.id
+                && matches!(
+                    event.phase,
+                    wry::NavigationEventPhase::Finished
+                        | wry::NavigationEventPhase::Failed
+                        | wry::NavigationEventPhase::Cancelled
+                )
+            {
+                if event.phase != wry::NavigationEventPhase::Finished || committed.finished {
+                    return Err(());
                 }
+                committed.finished = true;
+                state.location_ready = committed.observes_web_location;
+                if state.location_ready
+                    && state.location_dirty
+                    && !state.location_callback_pending
+                    && !state.location_replacement_pending
+                {
+                    state.location_dirty = false;
+                    state.location_callback_pending = true;
+                    return Ok(AgentNavigationObservation::location_check_requested());
+                }
+                return Ok(AgentNavigationObservation::none());
             }
             if !state.bootstrap_pending {
                 return Ok(AgentNavigationObservation::none());

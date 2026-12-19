@@ -461,10 +461,10 @@ pub fn read_passages(q: &QueryRead, docs: &[&Doc]) -> Vec<Passage> {
         .filter(|(_, d)| !challenge(d))
         .flat_map(|(i, d)| blocks(i, d, &vocabulary))
         .collect();
-    if *kind == PassageKind::Question {
-        if let Some(sides) = question::comparison(q) {
-            return question::contrast(sides, docs, &blocks);
-        }
+    if *kind == PassageKind::Question
+        && let Some(sides) = question::comparison(q)
+    {
+        return question::contrast(sides, docs, &blocks);
     }
     let mut freq = [0usize; MAX_CONTENT_TERMS];
     for b in &blocks {
@@ -682,13 +682,12 @@ pub fn read_passages(q: &QueryRead, docs: &[&Doc]) -> Vec<Passage> {
             }
             make(b, doc)
         });
-        if let Some(p) = selected {
-            if !passages
+        if let Some(p) = selected
+            && !passages
                 .iter()
                 .any(|v: &Passage| v.source.page_match() == p.source.page_match())
-            {
-                passages.push(p);
-            }
+        {
+            passages.push(p);
         }
         if passages.len() >= MAX_PASSAGES {
             break;

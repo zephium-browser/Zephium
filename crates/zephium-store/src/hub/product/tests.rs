@@ -96,8 +96,6 @@ fn undo_survives_reopen_and_retains_origin_and_personal_geometry() {
             card: id,
             url: "https://example.org/later".into(),
             title: "Later".into(),
-            scroll: 500,
-            zoom_percent: 110,
         },
     );
     let View::Card(Some(updated)) = store.read(s, day(), Query::Card(id)).unwrap() else {
@@ -725,6 +723,52 @@ fn stale_drags_conflict_only_on_the_same_card_and_open_is_atomic() {
     let canvas = snapshot(&store, s, day()).canvas.unwrap();
     assert_eq!(canvas.cards.len(), 1);
     assert_eq!(canvas.cards[0].bounds, bounds);
+}
+
+#[test]
+fn a_workspace_starts_unnamed_and_is_named_once() {
+    let (_dir, mut store, s) = setup();
+    let unnamed = Scope {
+        workspace: apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace,
+        ..s
+    };
+    assert_eq!(
+        snapshot(&store, unnamed, day())
+            .canvas
+            .unwrap()
+            .workspace
+            .name,
+        ""
+    );
+    for blank in ["  ", "\0"] {
+        let rev = revision(&store.db, s.profile).unwrap();
+        assert!(store
+            .apply(s, rev, day(), 900, Intent::CreateWorkspace(blank.into()))
+            .is_err());
+        assert!(store
+            .apply(
+                unnamed,
+                rev,
+                day(),
+                900,
+                Intent::RenameWorkspace(blank.into())
+            )
+            .is_err());
+    }
+    apply(
+        &mut store,
+        unnamed,
+        day(),
+        Intent::RenameWorkspace("Lisbon".into()),
+    );
+    assert_eq!(
+        snapshot(&store, unnamed, day())
+            .canvas
+            .unwrap()
+            .workspace
+            .name,
+        "Lisbon"
+    );
 }
 
 #[test]

@@ -18,7 +18,6 @@ provider-transport = [
     "dep:security-framework",
     "dep:security-framework-sys",
     "dep:dirs",
-    "dep:zephium-decision",
     "dep:httpdate",
     "dep:zephium-credentials",
     "dep:zephium-public-fetch",
@@ -26,7 +25,7 @@ provider-transport = [
 # Fixed loopback fixtures and native-probe support are diagnostic code. The
 # crate-level optimized-build refusal makes this feature mechanically
 # unavailable to every release graph, even if a downstream manifest enables it.
-probe-harness = ["zephium-decision?/evals"]
+probe-harness = []
 
 [[bin]]
 name = "windows-agentic-input-evidence-review"
@@ -53,7 +52,6 @@ tokio = { workspace = true, features = ["sync", "time", "net"], optional = true 
 ulid.workspace = true
 url.workspace = true
 zeroize = { version = "=1.9.2", optional = true }
-zephium-decision = { workspace = true, optional = true }
 httpdate = { version = "=1.0.3", optional = true }
 zephium-core.workspace = true
 zephium-public-fetch = { path = "../zephium-public-fetch", version = "=0.1.0", optional = true }

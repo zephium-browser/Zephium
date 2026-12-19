@@ -78,6 +78,7 @@ class MutationObserver {
     if (target._relaySetupThrow) throw Error("native observe failure");
     this.target = target; this.filter = options.attributeFilter; this.subtree = options.subtree === true; terminalObservers.add(this);
   }
+  takeRecords() { return []; }
   disconnect() { terminalObservers.delete(this); }
 }
 function notifyAttribute(target, name) {
@@ -384,6 +385,10 @@ Object.assign(globalThis, {
   AbstractRange,
   Selection,
   MutationObserver,
+  PerformanceObserver: class extends MutationObserver {
+    static supportedEntryTypes = ["resource", "longtask"];
+    observe(options) { super.observe(performance, options); }
+  },
   CustomEvent,
   requestAnimationFrame(callback) { return globalThis.__holdScrollFrames ? 999999 : setImmediate(callback); },
   cancelAnimationFrame(handle) { clearImmediate(handle); },
@@ -1498,7 +1503,7 @@ async function finish() {
 
   textInput._rewriteAfterInput = true;
   assert(
-    await runtime.invoke(fillRequest(textNode, "synchronous rewrite", 16)) === "E2:applied_unverified_postcondition",
+    await runtime.invoke(fillRequest(textNode, "synchronous rewrite", 16)) === "E2:fill_value_mismatch",
     "synchronous page rewrite escaped the native getter check"
   );
   assert(textInput._value === "page rewrite", "rewrite fixture did not execute");
@@ -1525,11 +1530,12 @@ async function finish() {
     "unverifiable fill value exceeded the semantic projection ceiling"
   );
   assert(textInput._value === "fixture text", "oversized fill mutated target");
+  const beforeInvalidFill = fillEvents.get(textInput).length;
   assert(
-    runtime.invoke(fillRequest(textNode, "line one\nline two", 19)) === "E2:unsupported_interaction",
+    runtime.invoke(fillRequest(textNode, "line one\nline two", 19)) === "E2:target_changed",
     "single-line input accepted a line feed"
   );
-  assert(textInput._value === "fixture text", "line-feed refusal mutated input");
+  assert(textInput._value === "fixture text" && fillEvents.get(textInput).length === beforeInvalidFill, "line-feed refusal acted on input");
   const invalidFill = JSON.parse(fillRequest(textNode, "valid", 20));
   invalidFill.z = "forbidden\u0000control";
   assert(runtime.invoke(JSON.stringify(invalidFill)) === "E1:invalid_request", "forbidden fill text was accepted");
@@ -2517,7 +2523,9 @@ async function finish() {
         parsed.i = parsed.g = generation;
         return JSON.stringify(parsed);
       };
-      assert(await runtime.invoke(request(bad)) === "E2:unsupported_interaction" && field._value === "",
+      let dispatched = false;
+      field.addEventListener("beforeinput", () => { dispatched = true; });
+      assert(await runtime.invoke(request(bad)) === "E2:target_changed" && field._value === "" && !dispatched,
         `typed ${type} field accepted a value the browser would rewrite`);
       const result = JSON.parse(await runtime.invoke(request(good)));
       assert(result.r === "form" && field._value === good, `typed ${type} field fill failed`);
@@ -2823,6 +2831,11 @@ async function finish() {
     Object.assign(request, {i:1000,g:1000,t:target.k,r:target.r,k:"scroll",sc:["down","page"],
       e: mode === "nested" ? {x:10,y:10,w:160,h:32} : {x:0,y:0,w:1280,h:720},
       f:{r:mode === "nested" ? 1 : 2,o:16,q:1,s:0,n:null,vk:0,vt:null,vo:0,vb:false}});
+    if (mode === "document") {
+      assert(runtime.invoke(JSON.stringify({ ...request, q: 1501 })) === "E1:invalid_request",
+        "a scroll accepted a ceiling beyond the host limit");
+      request.q = 1500;
+    }
     const saved = Element.prototype.scrollBy;
     Element.prototype.scrollBy = () => {throw Error("late page override");};
     const pendingResult = runtime.invoke(JSON.stringify(request));
@@ -3019,7 +3032,7 @@ async function finish() {
 
   {
     // A settled action waits for a quiet page, and a page that never goes
-    // quiet is bounded by the host's ceiling; style-only animation is ignored.
+    // quiet must fail closed at the host's ceiling, even for style changes.
     const root = new Element("main");
     const loadMore = root.append(new Element("button", { "aria-label": "Load more" }));
     document._root = root; root._parent = document; setOwner(root, document); document._active = null; document._hit = loadMore;
@@ -3031,28 +3044,33 @@ async function finish() {
         f: { a: target.ak, r: 7, o: 9, q: 1, s: 0, n: "Load more", vk: 0, vt: null, vo: 0, vb: false } });
       return JSON.stringify(request);
     };
-    const settleObserver = () => [...terminalObservers].find(observer => observer.target === document && observer.subtree);
-    const settle = async (attempt, ceiling, poke, every) => {
+    const settle = async (attempt, ceiling, poke, continuous) => {
+      const started = Date.now();
       const pending = runtime.invoke(click(attempt, ceiling));
       assert(pending instanceof Promise, "a settled action returned before the page was quiet");
-      const started = Date.now();
-      const ticker = every === null ? setTimeout(() => settleObserver()?.callback([poke]), 100)
-        : setInterval(() => settleObserver()?.callback([poke]), every);
-      const result = await pending;
-      clearInterval(ticker); clearTimeout(ticker);
-      assert(!result.startsWith("E") && settleObserver() === undefined, `settled action failed or leaked its observer: ${result}`);
+      const observer = [...terminalObservers].find(o => o.target === document && o.subtree);
+      assert(observer && [...terminalObservers].some(o => o.target === performance), "missing settle observer");
+      const notify = () => observer.callback([poke]);
+      const ticker = continuous ? setInterval(notify, 50) : setTimeout(notify, 140);
+      let result;
+      try { result = await pending; }
+      finally { clearInterval(ticker); clearTimeout(ticker); }
+      assert(terminalObservers.size === 0, "settled action leaked an observer");
+      if (continuous) {
+        assert(result === "E2:applied_unverified_postcondition", "a busy page reported success");
+      } else {
+        assert(JSON.parse(result).a === attempt, "quiet action lost its receipt");
+      }
       return Date.now() - started;
     };
-    const extended = await settle(991, 2000, { type: "childList" }, null);
+    assert(runtime.invoke(click(991, 1501)) === "E1:invalid_request", "oversized settle ceiling accepted");
+    const extended = await settle(991, 1500, { type: "childList" }, false);
     assert(extended >= 280 && extended < 1000, `a late change did not extend the quiet window: ${extended}`);
-    const bounded = await settle(992, 600, { type: "characterData" }, 50);
+    const bounded = await settle(992, 600, { type: "characterData" }, true);
     assert(bounded >= 580 && bounded < 1000, `a never-idle page was not bounded by the ceiling: ${bounded}`);
-    const animated = await settle(993, 2000, { type: "attributes", attributeName: "style" }, 50);
-    assert(animated < 500, `style animation held the settle: ${animated}`);
+    const animated = await settle(993, 400, { type: "attributes", attributeName: "style" }, true);
+    assert(animated >= 380 && animated < 500, `style animation escaped the settle budget: ${animated}`);
     assert(loadMore._fixedClickCount === 3, "settled clicks did not each run once");
-    const scroll = JSON.parse(click(994, 500));
-    Object.assign(scroll, { k: "scroll", sc: ["down", "page"] });
-    assert(runtime.invoke(JSON.stringify(scroll)) === "E1:invalid_request", "a scroll accepted a settle ceiling");
   }
 
   {

@@ -59,7 +59,7 @@ impl Render for NoteView {
             .size_full()
             .px(px(16.))
             .py(px(14.))
-            .text_color(p.ink)
+            .text_color(p.text.primary)
             .line_height(gpui::relative(1.45))
             .when(editing, |el| {
                 el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

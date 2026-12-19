@@ -1,9 +1,7 @@
 //! Single deterministic entrypoint for the workspace gate: `cargo xtask ci`.
 
 mod adblock_provenance;
-mod agent_controller_boundary;
-mod agent_model_catalog_boundary;
-mod agent_runtime_boundary;
+mod agent_policy_boundary;
 mod agentic_evidence;
 mod agentic_probe_boundary;
 mod blocker_bench;
@@ -12,6 +10,7 @@ mod blocker_prune;
 mod blocker_seed;
 mod bundle_cli;
 mod foreground_rendering_boundary;
+mod layers;
 mod macos_imports;
 mod macos_process_family;
 mod map_bench;
@@ -23,7 +22,6 @@ mod page_reader_boundary;
 mod password_manager_qa;
 mod updater_sign;
 mod webext_suite;
-mod work_composition_boundary;
 mod work_persistence_boundary;
 mod work_resource_boundary;
 
@@ -84,12 +82,16 @@ fn main() {
             check_engine_floors(strict_flag(&arguments[1..], "check-engine-floors"))
         }
         Some("check-release-engine-security") => check_release_engine_security(),
+        Some("check-layers") => check_layers(),
+        Some("sizes") => {
+            if let Err(error) = layers::sizes() {
+                eprintln!("Cannot report crate sizes: {error}");
+                exit(1);
+            }
+        }
         Some("check-agentic-probe-boundary") => check_agentic_probe_boundary(),
-        Some("check-agent-model-catalog-boundary") => check_agent_model_catalog_boundary(),
         Some("check-page-assist-boundary") => check_page_assist_boundary(),
         Some("check-page-reader-boundary") => check_page_reader_boundary(),
-        Some("check-agent-controller-boundary") => check_agent_controller_boundary(),
-        Some("check-agent-runtime-boundary") => check_agent_runtime_boundary(),
         Some("check-advisory-exceptions") => {
             check_advisory_exceptions(strict_flag(&arguments[1..], "check-advisory-exceptions"))
         }
@@ -162,7 +164,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|bundle-cli [--target T] [--release]|check-cli-bundle PATH|webext-suite [--only NAME,...] [--soak]|blocker-bench --zephium PATH [--browsers LIST] [--runs N] [--only SITES] [--settle-ms N] [--youtube|--startup N] [--label NAME] [--compare RESULTS]|map-bench <record|replay|report> ...|map <query> --site HOST [--site HOST] [--private]|check-macos-imports <binary>|check-engine-floors [--strict]|check-release-engine-security|check-release-assets <directory> <tag> <owner/repo>|check-agentic-probe-boundary|check-advisory-exceptions [--strict]|check-security-fork-locks|check-native-adapter-locks|check-blocker-security-fork|measure-macos-process-family --bundle-id ID --duration-seconds N [--interval-millis N] [--label LABEL]|serve-password-manager-webauthn-qa [--port PORT]|check-blocker-seed|materialize-blocker-seed-webkit --output PATH|{UPDATE_BLOCKER_SEED_USAGE}|blocker-prune <materialize|notify|hosts|build> ...|check-webview2-floor [--strict]>"
+                "usage: cargo xtask <ci|bundle-cli [--target T] [--release]|check-cli-bundle PATH|webext-suite [--only NAME,...] [--soak]|blocker-bench --zephium PATH [--browsers LIST] [--runs N] [--only SITES] [--settle-ms N] [--youtube|--startup N] [--label NAME] [--compare RESULTS]|map-bench <record|replay|report> ...|map <query> --site HOST [--site HOST] [--private]|check-macos-imports <binary>|check-engine-floors [--strict]|check-release-engine-security|check-release-assets <directory> <tag> <owner/repo>|check-layers|sizes|check-page-assist-boundary|check-page-reader-boundary|check-agentic-probe-boundary|check-advisory-exceptions [--strict]|check-security-fork-locks|check-native-adapter-locks|check-blocker-security-fork|measure-macos-process-family --bundle-id ID --duration-seconds N [--interval-millis N] [--label LABEL]|serve-password-manager-webauthn-qa [--port PORT]|check-blocker-seed|materialize-blocker-seed-webkit --output PATH|{UPDATE_BLOCKER_SEED_USAGE}|blocker-prune <materialize|notify|hosts|build> ...|check-webview2-floor [--strict]>"
             );
             exit(2);
         }
@@ -176,7 +178,7 @@ fn update_blocker_seed(arguments: &[String]) {
     const FLAGS: [&str; 3] = ["--sources", "--license", "--gpl-license"];
     let mut paths = [None; FLAGS.len()];
     let complete = arguments.len() == 2 * FLAGS.len()
-        && arguments.chunks_exact(2).all(|pair| {
+        && arguments.as_chunks::<2>().0.iter().all(|pair| {
             FLAGS
                 .iter()
                 .position(|flag| *flag == pair[0])
@@ -282,7 +284,11 @@ fn check_advisory_exceptions(strict: bool) {
 }
 
 fn check_security_fork_locks() {
-    const ROOT_FORKS: &[(&str, &str)] = &[("adblock", "0.13.2"), ("wry", "0.55.1")];
+    const ROOT_FORKS: &[(&str, &str)] = &[
+        ("adblock", "0.13.2"),
+        ("wry", "0.55.1"),
+        ("gpui-fast-windows", "0.1.23"),
+    ];
     const ADBLOCK_FORK: &[(&str, &str)] = &[("adblock", "0.13.2")];
     const WRY_ADAPTERS: &[(&str, &str)] = &[("wry", "0.55.1")];
 
@@ -291,6 +297,10 @@ fn check_security_fork_locks() {
         ("Cargo.lock", ROOT_FORKS),
         ("vendor/adblock/Cargo.lock", ADBLOCK_FORK),
         ("vendor/wry/Cargo.lock", WRY_ADAPTERS),
+        (
+            "vendor/gpui-fast-windows/Cargo.lock",
+            &[("gpui-fast-windows", "0.1.23")],
+        ),
     ] {
         let path = repository.join(relative);
         let source = std::fs::read_to_string(&path).unwrap_or_else(|error| {
@@ -546,13 +556,18 @@ fn check_release_engine_security() {
     }
 }
 
+fn check_layers() {
+    if let Err(error) = layers::check() {
+        eprintln!("Layer check failed:\n{error}");
+        exit(1);
+    }
+}
+
 fn ci() {
+    check_layers();
     check_agentic_probe_boundary();
-    check_agent_model_catalog_boundary();
     check_page_assist_boundary();
     check_page_reader_boundary();
-    check_agent_controller_boundary();
-    check_agent_runtime_boundary();
     check_engine_floors(false);
     check_advisory_exceptions(false);
     check_blocker_security_fork();
@@ -574,50 +589,8 @@ fn ci() {
             "warnings",
         ],
     );
-    // Test the production transport directly. The probe harness here only
-    // permits deterministic localhost fixtures, never a live provider run.
-    for target in ["--all-targets", "--lib"] {
-        run(
-            "cargo",
-            &[
-                "clippy",
-                "--locked",
-                "-p",
-                "zephium-agent-controller",
-                "--features",
-                "provider-transport",
-                target,
-                "--",
-                "-D",
-                "warnings",
-            ],
-        );
-    }
-    run(
-        "cargo",
-        &[
-            "test",
-            "--locked",
-            "-p",
-            "zephium-agent-controller",
-            "--features",
-            "probe-harness",
-        ],
-    );
-    run(
-        "cargo",
-        &[
-            "check",
-            "--locked",
-            "--release",
-            "-p",
-            "zephium-agent-controller",
-            "--features",
-            "provider-transport",
-        ],
-    );
-    // Exercise Work admission and Store fencing with explicit feature sets.
-    for package in ["zephium-app", "zephium-store"] {
+    {
+        let package = "zephium-store";
         for target in ["--all-targets", "--lib"] {
             run(
                 "cargo",
@@ -659,38 +632,6 @@ fn ci() {
             ],
         );
     }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    for (package, features) in [("zephium-work-composition", "durable-runtime")] {
-        for target in ["--all-targets", "--lib"] {
-            run(
-                "cargo",
-                &[
-                    "clippy",
-                    "--locked",
-                    "-p",
-                    package,
-                    "--features",
-                    features,
-                    target,
-                    "--",
-                    "-D",
-                    "warnings",
-                ],
-            );
-        }
-        run(
-            "cargo",
-            &[
-                "check",
-                "--locked",
-                "--release",
-                "-p",
-                package,
-                "--features",
-                features,
-            ],
-        );
-    }
     // `--all-targets` enables test-only references while linting library
     // artifacts, which can hide dead production paths behind cfg(test).
     run(
@@ -728,10 +669,9 @@ fn ci() {
 fn check_agentic_probe_boundary() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     if let Err(error) = agentic_probe_boundary::check(&repository)
-        .and_then(|()| work_composition_boundary::check(&repository))
+        .and_then(|()| agent_policy_boundary::check(&repository))
         .and_then(|()| work_persistence_boundary::check(&repository))
         .and_then(|()| work_resource_boundary::check(&repository))
-        .and_then(|()| agent_runtime_boundary::check(&repository))
         .and_then(|()| blocker_bench_boundary::check(&repository))
     {
         eprintln!("agentic diagnostic release boundary failed: {error}");
@@ -752,14 +692,6 @@ fn check_agentic_probe_boundary() {
     run("node", &[smoke, runtime, "--without-document-parent-brand"]);
 }
 
-fn check_agent_model_catalog_boundary() {
-    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    if let Err(error) = agent_model_catalog_boundary::check(&repository) {
-        eprintln!("agent model catalog architecture boundary failed: {error}");
-        exit(1);
-    }
-}
-
 fn check_page_assist_boundary() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     if let Err(error) = page_assist_boundary::check(&repository) {
@@ -772,22 +704,6 @@ fn check_page_reader_boundary() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     if let Err(error) = page_reader_boundary::check(&repository) {
         eprintln!("page reader boundary failed: {error}");
-        exit(1);
-    }
-}
-
-fn check_agent_controller_boundary() {
-    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    if let Err(error) = agent_controller_boundary::check(&repository) {
-        eprintln!("agent controller architecture boundary failed: {error}");
-        exit(1);
-    }
-}
-
-fn check_agent_runtime_boundary() {
-    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    if let Err(error) = agent_runtime_boundary::check(&repository) {
-        eprintln!("agent runtime architecture boundary failed: {error}");
         exit(1);
     }
 }

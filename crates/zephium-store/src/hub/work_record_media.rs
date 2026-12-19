@@ -302,10 +302,10 @@ fn scan_objects(
                 if key != "record_media" {
                     return search(value, visit, result);
                 }
-                if let Ok(media) = serde_json::from_value::<WorkRecordMediaRefV1>(value.clone()) {
-                    if media.validate().is_ok() {
-                        return visit(media);
-                    }
+                if let Ok(media) = serde_json::from_value::<WorkRecordMediaRefV1>(value.clone())
+                    && media.validate().is_ok()
+                {
+                    return visit(media);
                 }
                 result.uncertain = true;
                 false

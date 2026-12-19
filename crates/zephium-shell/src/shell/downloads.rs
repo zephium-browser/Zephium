@@ -133,9 +133,9 @@ impl Shell {
         };
         let rows = shown.into_iter().enumerate().map(|(n, d)| {
             let (glyph, tint) = match &d.got {
-                Got::Done => (IconName::Tick, p.positive),
-                Got::Held | Got::Failed(_) => (IconName::Alert, p.warning),
-                Got::Stopped => (IconName::Download, p.ink_faint),
+                Got::Done => (IconName::Tick, p.status.positive),
+                Got::Held | Got::Failed(_) => (IconName::Alert, p.status.warning),
+                Got::Stopped => (IconName::Download, p.text.tertiary),
                 _ => (IconName::Download, p.accent),
             };
             let frac = match (&d.got, d.total) {
@@ -149,43 +149,43 @@ impl Shell {
             let actions = match &d.got {
                 Got::Starting | Got::Coming => actions.child(
                     Button::icon(("dl-cancel", n), IconName::Cancel, "Stop downloading")
-                        .size(ButtonSize::Small)
+                        .size(ButtonSize::Regular)
                         .on_click(intent(DownloadIntent::Cancel(id.clone()))),
                 ),
                 Got::Paused => actions.child(
                     Button::icon(("dl-resume", n), IconName::Play, "Go on")
-                        .size(ButtonSize::Small)
+                        .size(ButtonSize::Regular)
                         .on_click(intent(DownloadIntent::Resume(id.clone()))),
                 ),
                 Got::Held => actions
                     .w_full()
                     .justify_end()
-                    .gap(space::S2)
+                    .gap(space::S4)
                     .child(
                         Button::new(("dl-delete", n), "Delete")
                             .kind(ButtonKind::Ghost)
-                            .size(ButtonSize::Small)
+                            .size(ButtonSize::Regular)
                             .on_click(intent(DownloadIntent::Delete(id.clone()))),
                     )
                     .child(
                         Button::new(("dl-keep", n), "Keep")
-                            .size(ButtonSize::Small)
+                            .size(ButtonSize::Regular)
                             .on_click(intent(DownloadIntent::Keep(id.clone()))),
                     ),
                 Got::Done => actions
                     .child(
                         Button::icon(("dl-show", n), IconName::Folder, "Show in folder")
-                            .size(ButtonSize::Small)
+                            .size(ButtonSize::Regular)
                             .on_click(intent(DownloadIntent::Show(id.clone()))),
                     )
                     .child(
                         Button::icon(("dl-dismiss", n), IconName::Cancel, "Clear")
-                            .size(ButtonSize::Small)
+                            .size(ButtonSize::Regular)
                             .on_click(intent(DownloadIntent::Dismiss(id.clone()))),
                     ),
                 Got::Stopped | Got::Failed(_) => actions.child(
                     Button::icon(("dl-dismiss", n), IconName::Cancel, "Clear")
-                        .size(ButtonSize::Small)
+                        .size(ButtonSize::Regular)
                         .on_click(intent(DownloadIntent::Dismiss(id.clone()))),
                 ),
             };
@@ -198,7 +198,7 @@ impl Shell {
             let line = div()
                 .flex()
                 .items_center()
-                .gap(space::S4)
+                .gap(space::S8)
                 .child(
                     div()
                         .flex_none()
@@ -220,12 +220,12 @@ impl Shell {
                         .child(
                             div()
                                 .one_line()
-                                .text_step(text::SMALL)
+                                .text_step(text::CALLOUT)
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if d.got == Got::Stopped {
-                                    p.ink_soft
+                                    p.text.secondary
                                 } else {
-                                    p.ink
+                                    p.text.primary
                                 })
                                 .child(d.name.clone()),
                         )
@@ -233,34 +233,41 @@ impl Shell {
                             Some(f) => div()
                                 .flex()
                                 .items_center()
-                                .gap(space::S3)
-                                .child(div().flex_1().h(px(3.)).rounded(px(2.)).bg(p.line).child(
-                                    div().h_full().w(gpui::relative(f)).rounded(px(2.)).bg(
-                                        if d.got == Got::Paused {
-                                            p.ink_faint
-                                        } else {
-                                            p.accent
-                                        },
-                                    ),
-                                ))
+                                .gap(space::S6)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h(px(3.))
+                                        .rounded(px(2.))
+                                        .bg(p.separator)
+                                        .child(
+                                            div().h_full().w(gpui::relative(f)).rounded(px(2.)).bg(
+                                                if d.got == Got::Paused {
+                                                    p.text.tertiary
+                                                } else {
+                                                    p.accent
+                                                },
+                                            ),
+                                        ),
+                                )
                                 .child(
                                     div()
                                         .flex_none()
-                                        .text_step(text::MICRO)
-                                        .text_color(p.ink_faint)
+                                        .text_step(text::SUBHEAD)
+                                        .text_color(p.text.tertiary)
                                         .child(status(&d)),
                                 ),
                             // The sentence that matters wraps; it is never cut.
                             None if held => div()
-                                .text_step(text::MICRO)
-                                .text_color(p.ink_soft)
+                                .text_step(text::SUBHEAD)
+                                .text_color(p.text.secondary)
                                 .child(status(&d)),
                             None => div()
                                 .one_line()
-                                .text_step(text::MICRO)
+                                .text_step(text::SUBHEAD)
                                 .text_color(match d.got {
-                                    Got::Held | Got::Failed(_) => p.warning,
-                                    _ => p.ink_faint,
+                                    Got::Held | Got::Failed(_) => p.status.warning,
+                                    _ => p.text.tertiary,
                                 })
                                 .child(status(&d)),
                         }),
@@ -268,12 +275,12 @@ impl Shell {
                 .children(actions);
             div()
                 .h(px(row(&d)))
-                .px(space::S4)
+                .px(space::S8)
                 .flex()
                 .flex_col()
                 .justify_center()
-                .gap(space::S3)
-                .when(n > 0, |el| el.border_t_1().border_color(p.line))
+                .gap(space::S6)
+                .when(n > 0, |el| el.border_t_1().border_color(p.separator))
                 .child(line)
                 .children(below)
         });
@@ -285,14 +292,18 @@ impl Shell {
             .w(px(w))
             .py(px(4.))
             .rounded(px(14.))
-            .bg(if look.is_dark() { p.raised } else { p.surface })
+            .bg(if look.is_dark() {
+                p.surface.overlay
+            } else {
+                p.surface.content
+            })
             .border_1()
             .border_color(if look.is_dark() {
-                p.line
+                p.separator
             } else {
-                p.line_strong.opacity(0.6)
+                p.control.border.opacity(0.6)
             })
-            .shadow(look.depth(Elevation::Float))
+            .shadow(look.depth(Elevation::Popover))
             .occlude()
             .flex()
             .flex_col()
@@ -301,13 +312,13 @@ impl Shell {
                 el.child(
                     div()
                         .h(px(28.))
-                        .px(space::S4)
+                        .px(space::S8)
                         .flex()
                         .items_center()
                         .border_t_1()
-                        .border_color(p.line)
-                        .text_step(text::MICRO)
-                        .text_color(p.ink_faint)
+                        .border_color(p.separator)
+                        .text_step(text::SUBHEAD)
+                        .text_color(p.text.tertiary)
                         .child(format!("{more} more in Downloads")),
                 )
             })

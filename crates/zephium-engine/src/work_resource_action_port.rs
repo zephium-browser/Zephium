@@ -298,14 +298,12 @@ impl EngineAgentBrowserPort {
                             host.handle_work_action_task(task)
                         });
                     }
-                }) {
-                    if let Some(task) = slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take()
-                    {
-                        task.refuse(SemanticActionNativeFailure::Shutdown);
-                    }
+                }) && let Some(task) = slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
+                    task.refuse(SemanticActionNativeFailure::Shutdown);
                 }
             }))
         })

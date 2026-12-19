@@ -109,8 +109,8 @@ pub(super) fn body(
     }
     // Conversation caching: the newest cacheable block closes a breakpoint,
     // short of the volatile blocks that close the conversation.
-    if breakpoints < MAX_BREAKPOINTS {
-        if let Some(block) = messages
+    if breakpoints < MAX_BREAKPOINTS
+        && let Some(block) = messages
             .iter_mut()
             .rev()
             .filter_map(|message| message["content"].as_array_mut())
@@ -122,9 +122,8 @@ pub(super) fn body(
                     Some("text" | "tool_result" | "image" | "tool_use")
                 )
             })
-        {
-            block["cache_control"] = json!({"type": "ephemeral"});
-        }
+    {
+        block["cache_control"] = json!({"type": "ephemeral"});
     }
     let mut tools: Vec<Value> = request
         .tools
@@ -193,13 +192,12 @@ fn push(messages: &mut Vec<Value>, role: &str, content: Vec<Value>) {
     if content.is_empty() {
         return;
     }
-    if let Some(last) = messages.last_mut() {
-        if last["role"] == role {
-            if let Some(existing) = last["content"].as_array_mut() {
-                existing.extend(content);
-                return;
-            }
-        }
+    if let Some(last) = messages.last_mut()
+        && last["role"] == role
+        && let Some(existing) = last["content"].as_array_mut()
+    {
+        existing.extend(content);
+        return;
     }
     messages.push(json!({"role": role, "content": content}));
 }

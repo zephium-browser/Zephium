@@ -58,6 +58,7 @@ pub struct Board {
     /// Live pages fading in over their picture.
     pub reveals: HashMap<Id, Fade>,
     pub loading: HashSet<Id>,
+    pub crashed: HashSet<Id>,
     pub notes: HashMap<Id, AnyView>,
     /// Pages kept as pictures for now, such as one about to travel.
     pub hold: HashSet<Id>,
@@ -78,6 +79,7 @@ impl Board {
             open: None,
             reveals: HashMap::new(),
             loading: HashSet::new(),
+            crashed: HashSet::new(),
             notes: HashMap::new(),
             hold: HashSet::new(),
             reduce_motion: false,
@@ -252,14 +254,15 @@ impl Cards for Painter {
             let duration = if board.reduce_motion {
                 Duration::ZERO
             } else {
-                Duration::from_millis(170)
+                zephium_ui::motion::REVEAL
             };
+            let now = cx.background_executor().now();
             let alpha = if presented {
                 let fade = *board
                     .reveals
                     .entry(p.id)
-                    .or_insert_with(|| Fade::start(duration));
-                let (t, running) = fade.progress();
+                    .or_insert_with(|| Fade::start(now, duration));
+                let (t, running) = fade.progress(now);
                 if running {
                     window.request_animation_frame();
                 }
@@ -287,7 +290,7 @@ impl Cards for Painter {
                             .w(slot.size.width)
                             .h(slot.size.height)
                             .overflow_hidden()
-                            .bg(look.palette.surface)
+                            .bg(look.palette.surface.content)
                             .map(|el| match picture {
                                 Some(picture) => el.child(
                                     img(picture).w_full().h_full().object_fit(ObjectFit::Cover),
@@ -322,22 +325,22 @@ impl Cards for Painter {
         let r = px(RADIUS * z * (1. - o));
         let far = frame.detail == Detail::Far;
         let base = if face.kind == Kind::Page {
-            paint::mix(p.surface, p.ground, o)
+            paint::mix(p.surface.content, p.surface.canvas, o)
         } else {
-            p.surface
+            p.surface.content
         };
 
         if o < 1. {
-            let mut depth = look.depth(Elevation::Rest);
+            let mut depth = look.depth(Elevation::Flat);
             for s in &mut depth {
                 s.color = s.color.opacity(s.color.a * (1. - o));
             }
             paint::shadows(window, b, r, &depth);
         }
         let edge = if look.is_dark() {
-            p.line.opacity(p.line.a * 0.6)
+            p.separator.opacity(p.separator.a * 0.6)
         } else {
-            p.line
+            p.separator
         };
         window.paint_quad(quad(
             b,
@@ -406,7 +409,9 @@ impl Cards for Painter {
                     }
                     let room = f32::from(head.origin.x + head.size.width) - x - inset;
                     // A bare address says nothing a person can use.
-                    let site = if board.loading.contains(&frame.id) {
+                    let site = if board.crashed.contains(&frame.id) {
+                        Some("Page stopped".to_owned())
+                    } else if board.loading.contains(&frame.id) {
                         Some("Loading…".to_string())
                     } else {
                         face.site
@@ -425,7 +430,7 @@ impl Cards for Painter {
                         paint::Text {
                             size: ui,
                             weight: FontWeight::MEDIUM,
-                            color: p.ink.opacity(fade),
+                            color: p.text.primary.opacity(fade),
                             max: title_room,
                         },
                     );
@@ -442,7 +447,7 @@ impl Cards for Painter {
                             paint::Text {
                                 size: ui - 1.,
                                 weight: FontWeight::NORMAL,
-                                color: p.ink_faint.opacity(fade),
+                                color: p.text.tertiary.opacity(fade),
                                 max: site_w + 2.,
                             },
                         );
@@ -486,7 +491,7 @@ impl Cards for Painter {
                             paint::Text {
                                 size: size_px,
                                 weight: FontWeight::SEMIBOLD,
-                                color: p.ink,
+                                color: p.text.primary,
                                 max: w,
                             },
                         );
@@ -511,7 +516,7 @@ impl Cards for Painter {
                                         paint::Text {
                                             size: body_px,
                                             weight: FontWeight::NORMAL,
-                                            color: p.ink_soft,
+                                            color: p.text.secondary,
                                             max: w,
                                         },
                                     );
@@ -523,9 +528,9 @@ impl Cards for Painter {
                                             size(px(len), px(body_px * 0.6)),
                                         ),
                                         px(body_px * 0.3),
-                                        p.ink_faint.opacity(0.35),
+                                        p.text.tertiary.opacity(0.35),
                                         0.,
-                                        p.line,
+                                        p.separator,
                                         Default::default(),
                                     ));
                                 }
@@ -541,9 +546,9 @@ impl Cards for Painter {
                         window.paint_quad(quad(
                             b,
                             r,
-                            paint::mix(p.surface, p.ground, o),
+                            paint::mix(p.surface.content, p.surface.canvas, o),
                             0.,
-                            p.line,
+                            p.separator,
                             Default::default(),
                         ));
                         let inset = px(16. * o);
@@ -570,9 +575,9 @@ impl Cards for Painter {
                                 bottom_left: r,
                                 bottom_right: r,
                             },
-                            p.surface,
+                            p.surface.content,
                             0.,
-                            p.line,
+                            p.separator,
                             Default::default(),
                         ));
                         far_title(window, cx, strip, &look, &face.title, None);
@@ -595,9 +600,9 @@ impl Cards for Painter {
                     window.paint_quad(quad(
                         t,
                         px(10. * z),
-                        p.sunken,
+                        p.control.fill,
                         0.,
-                        p.line,
+                        p.separator,
                         Default::default(),
                     ));
                     let g = 20. * z;
@@ -612,7 +617,7 @@ impl Cards for Painter {
                         zephium_ui::IconName::File.path().into(),
                         None,
                         TransformationMatrix::unit(),
-                        p.ink_soft,
+                        p.text.secondary,
                         cx,
                     );
                     let x = t.origin.x + px(tile + 12. * z);
@@ -627,7 +632,7 @@ impl Cards for Painter {
                         paint::Text {
                             size: ui,
                             weight: FontWeight::MEDIUM,
-                            color: p.ink,
+                            color: p.text.primary,
                             max: room,
                         },
                     );
@@ -639,7 +644,7 @@ impl Cards for Painter {
                         paint::Text {
                             size: ui * 0.86,
                             weight: FontWeight::NORMAL,
-                            color: p.ink_faint,
+                            color: p.text.tertiary,
                             max: room,
                         },
                     );
@@ -689,11 +694,15 @@ fn run_mark(
     let x = f32::from(b.origin.x) + 12.;
     let y = f32::from(pic.origin.y + pic.size.height) - h - 10.;
     let pill = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-    paint::shadows(window, pill, px(h / 2.), &look.depth(Elevation::Rest));
+    paint::shadows(window, pill, px(h / 2.), &look.depth(Elevation::Flat));
     window.paint_quad(quad(
         pill,
         px(h / 2.),
-        if look.is_dark() { p.raised } else { p.surface },
+        if look.is_dark() {
+            p.surface.overlay
+        } else {
+            p.surface.content
+        },
         px(1.),
         tone.opacity(0.5 * alpha),
         Default::default(),
@@ -717,7 +726,7 @@ fn run_mark(
         paint::Text {
             size: ui,
             weight: FontWeight::MEDIUM,
-            color: p.ink.opacity(alpha),
+            color: p.text.primary.opacity(alpha),
             max: text_w + 4.,
         },
     );
@@ -736,8 +745,12 @@ fn paint_plate(
     // A page on its way: a quiet surface, the site's mark on a raised tile
     // and its name, never a dark box.
     let p = look.palette;
-    let ground = paint::mix(p.surface, p.sunken, if look.is_dark() { 0.35 } else { 0.5 });
-    window.paint_quad(quad(b, r, ground, 0., p.line, Default::default()));
+    let ground = paint::mix(
+        p.surface.content,
+        p.control.fill,
+        if look.is_dark() { 0.35 } else { 0.5 },
+    );
+    window.paint_quad(quad(b, r, ground, 0., p.separator, Default::default()));
     let g = (28. * z).clamp(12., 32.);
     let tile = g * 1.75;
     let c = b.center();
@@ -748,13 +761,17 @@ fn paint_plate(
         size(px(tile), px(tile)),
     );
     let tr = px(tile * 0.26);
-    paint::shadows(window, tb, tr, &look.depth(Elevation::Rest));
+    paint::shadows(window, tb, tr, &look.depth(Elevation::Flat));
     window.paint_quad(quad(
         tb,
         tr,
-        if look.is_dark() { p.raised } else { p.surface },
+        if look.is_dark() {
+            p.surface.overlay
+        } else {
+            p.surface.content
+        },
         px(1.),
-        p.line,
+        p.separator,
         Default::default(),
     ));
     let gb = Bounds::new(
@@ -771,7 +788,7 @@ fn paint_plate(
                 zephium_ui::IconName::Globe.path().into(),
                 None,
                 TransformationMatrix::unit(),
-                p.ink_faint,
+                p.text.tertiary,
                 cx,
             );
         }
@@ -787,7 +804,7 @@ fn paint_plate(
             paint::Text {
                 size: size_px,
                 weight: FontWeight::MEDIUM,
-                color: p.ink_faint,
+                color: p.text.tertiary,
                 max: f32::from(b.size.width) - 24.,
             },
         );
@@ -799,7 +816,7 @@ fn plate(look: &Look, icon: Option<std::sync::Arc<gpui::RenderImage>>, z: f32) -
     let g = (32. * z).clamp(14., 48.);
     div()
         .size_full()
-        .bg(p.sunken)
+        .bg(p.control.fill)
         .flex()
         .items_center()
         .justify_center()
@@ -810,7 +827,7 @@ fn plate(look: &Look, icon: Option<std::sync::Arc<gpui::RenderImage>>, z: f32) -
                 .into_any_element(),
             None => zephium_ui::Icon::new(zephium_ui::IconName::Globe)
                 .size(px(g))
-                .color(p.ink_faint)
+                .color(p.text.tertiary)
                 .into_any_element(),
         })
         .into_any_element()
@@ -862,7 +879,7 @@ fn far_title(
         paint::Text {
             size: size_px,
             weight: FontWeight::MEDIUM,
-            color: p.ink_soft,
+            color: p.text.secondary,
             max: f32::from(strip.origin.x) + w - x - 6.,
         },
     );

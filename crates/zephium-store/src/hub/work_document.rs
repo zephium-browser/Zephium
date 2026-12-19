@@ -627,14 +627,13 @@ impl Hub {
                 desk_store::record_media_cleanup(&tx, *id, protected).map_err(db)?;
             }
 
-            if creating {
-                if let WorkReply::Environment(environment::WorkEnvironmentReply::Applied {
+            if creating
+                && let WorkReply::Environment(environment::WorkEnvironmentReply::Applied {
                     snapshot,
                     ..
                 }) = &reply
-                {
-                    desk_store::stamp_created(&tx, snapshot.id, generation)?;
-                }
+            {
+                desk_store::stamp_created(&tx, snapshot.id, generation)?;
             }
             tx.commit().map_err(|_| {
                 if write {
@@ -926,8 +925,8 @@ fn timestamp() -> Result<i64, WorkError> {
         .ok_or(WorkError::Unavailable)
 }
 fn db(error: rusqlite::Error) -> WorkError {
-    if let rusqlite::Error::SqliteFailure(_, Some(message)) = &error {
-        if matches!(
+    if let rusqlite::Error::SqliteFailure(_, Some(message)) = &error
+        && matches!(
             message.as_str(),
             "CHECK constraint failed: work_payload_budget"
                 | "Active Work capacity exceeded"
@@ -945,9 +944,9 @@ fn db(error: rusqlite::Error) -> WorkError {
                 | "Desk page capacity"
                 | "Desk erasure capacity"
                 | "Desk confirmation capacity"
-        ) {
-            return WorkError::Capacity;
-        }
+        )
+    {
+        return WorkError::Capacity;
     }
     WorkError::Unavailable
 }

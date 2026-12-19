@@ -620,10 +620,10 @@ impl SqliteStore {
         // Fail before the shell/UI starts if even a compatibility snapshot
         // cannot be read. Startup must never turn storage failure into a new,
         // empty authoritative session.
-        if let Err(error) = hub.load_authoritative() {
-            if hub.recovery_reason().is_none() {
-                return Err(error.into());
-            }
+        if let Err(error) = hub.load_authoritative()
+            && hub.recovery_reason().is_none()
+        {
+            return Err(error.into());
         }
         Ok(Self::spawn(hub)?)
     }
@@ -1549,10 +1549,10 @@ impl Store for SqliteStore {
         call: DownloadStoreCall,
         done: Box<dyn FnOnce(DownloadStoreReply) + Send>,
     ) -> bool {
-        if let DownloadStoreCall::Save(record) = &call {
-            if !record.validate() {
-                return false;
-            }
+        if let DownloadStoreCall::Save(record) = &call
+            && !record.validate()
+        {
+            return false;
         }
         self.tx
             .try_send(Cmd::DownloadCall(profile, call, done))

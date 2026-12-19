@@ -264,13 +264,13 @@ fn log_brand_move(requested: Option<&ContextNavigationTarget>, current: &str) {
     ) else {
         return;
     };
-    if from != to {
-        if let Some(brand) = zephium_agentic::brand_family(from.as_bytes(), to.as_bytes()) {
-            #[cfg(all(target_os = "macos", feature = "native-agentic-work-resource-probe"))]
-            crate::diagnostic!("work: site_session moved within brand={brand}");
-            #[cfg(not(all(target_os = "macos", feature = "native-agentic-work-resource-probe")))]
-            let _ = brand;
-        }
+    if from != to
+        && let Some(brand) = zephium_agentic::brand_family(from.as_bytes(), to.as_bytes())
+    {
+        #[cfg(all(target_os = "macos", feature = "native-agentic-work-resource-probe"))]
+        crate::diagnostic!("work: site_session moved within brand={brand}");
+        #[cfg(not(all(target_os = "macos", feature = "native-agentic-work-resource-probe")))]
+        let _ = brand;
     }
 }
 
@@ -1647,12 +1647,10 @@ impl WorkDocumentNavigation {
             .follow
             .as_ref()
             .filter(|f| f.consent_host && state.handed_on)
-        {
-            if zephium_agentic::wall_address_reason(effective.as_url())
+            && zephium_agentic::wall_address_reason(effective.as_url())
                 != Some(zephium_agentic::WorkReadFailure::Consent)
-            {
-                follow.slot.record_consent_return(effective.clone());
-            }
+        {
+            follow.slot.record_consent_return(effective.clone());
         }
         state.effective = Some(effective.clone());
         state.construction = false;

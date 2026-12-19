@@ -1,8 +1,13 @@
 use super::*;
 use anyhow::{ensure, Context, Result};
+use zephium_core::{ports::engine::NativeDispatch, product::PagePosition};
 use zephium_shell::check::{Frame, PixelsReady};
 
 impl zephium_shell::check::Capture for Host {
+    fn hold_active(&mut self) {
+        Host::hold_active(self)
+    }
+
     fn click(&self, id: PageId, url: &str, y: f64) -> Result<()> {
         let p = self.pages.get(&id).context("missing card")?;
         ensure!(self.presented(id) && p.url == url && !self.covered);
@@ -12,9 +17,55 @@ impl zephium_shell::check::Capture for Host {
             .replay_click(100., y)
     }
 
-    fn previews(&self) -> Result<Vec<PixelsReady>> {
+    fn product(&self) -> zephium_host::product::ProductService {
+        self.core.product()
+    }
+
+    fn move_page(&self, id: PageId, to: PagePosition) -> Result<()> {
+        let p = self.pages.get(&id).context("missing card")?;
+        let navigation = p.presented.context("missing navigation")?;
+        let zoomed = self.engine.zoom(
+            p.item,
+            zephium_core::zoom::scale(to.zoom_percent),
+            zephium_core::ports::engine::ZoomRequestId(navigation.into_raw()),
+        );
+        ensure!(zoomed == NativeDispatch::Scheduled);
+        self.engine
+            .restore_map_scroll(p.item, p.url.clone(), navigation, to.scroll);
+        Ok(())
+    }
+
+    fn position(&self, id: PageId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>> {
+        let p = self.pages.get(&id).context("missing card")?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        self.engine.read_position(
+            TabPreviewTarget {
+                scroll_y: 0,
+                window: p.stage,
+                id: p.item,
+                url: p.url.clone(),
+                navigation: p.presented,
+                timing: TabPreviewTiming::Background,
+            },
+            Box::new(move |at| {
+                let _ = send.send(at);
+            }),
+        );
+        Ok(receive)
+    }
+
+    fn end_page(&self, id: PageId) -> Result<()> {
+        let p = self.pages.get(&id).context("missing card")?;
+        ensure!(self.engine.end_unresponsive_page(p.item) == NativeDispatch::Scheduled);
+        Ok(())
+    }
+
+    fn previews(&self, except: Option<PageId>) -> Result<Vec<PixelsReady>> {
         let mut captures = vec![];
         for (&id, p) in self.pages.iter().filter(|(_, p)| p.shown) {
+            if except == Some(id) {
+                continue;
+            }
             ensure!(self.presented(id) && !self.covered);
             let nav = p.presented.context("missing navigation")?;
             let (send, receive) = tokio::sync::oneshot::channel();

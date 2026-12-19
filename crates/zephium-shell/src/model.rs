@@ -2,8 +2,8 @@
 #[path = "host/product.rs"]
 mod product;
 pub(crate) use product::{After, Job, Update};
-pub use product::{Product, Writer};
-pub use zephium_app::product::Error;
+pub use product::{Product, Saves, Writer};
+pub use zephium_host::product::Error;
 
 use std::collections::BTreeMap;
 
@@ -291,6 +291,20 @@ pub enum Intent {
         workspace: WorkspaceId,
         to: usize,
     },
+    RemoveWorkspace(WorkspaceId),
+    UndoRemoveWorkspace(WorkspaceId),
+    /// Takes cards out of this workspace into another, or into a new one.
+    Move {
+        cards: Vec<CardId>,
+        to: MoveTo,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MoveTo {
+    Workspace(WorkspaceId),
+    /// A new workspace in this space, by this name.
+    New(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -662,7 +676,7 @@ impl Store for Memory {
                 changes.push(Change::Workspace(id));
             }
             Intent::CreateWorkspace(name) => {
-                if !bounded(&name, NAME_LIMIT) {
+                if !name.is_empty() && !bounded(&name, NAME_LIMIT) {
                     return Err(Error::Invalid);
                 }
                 let id = self.workspace(scope.space, name.trim().to_owned(), None);
@@ -806,6 +820,10 @@ impl Store for Memory {
                 let floor = usize::from(today.is_some());
                 list.insert(to.clamp(floor, list.len()), id);
                 changes.push(Change::Workspace(id));
+            }
+            // Previews keep every workspace and every card where it is.
+            Intent::RemoveWorkspace(_) | Intent::UndoRemoveWorkspace(_) | Intent::Move { .. } => {
+                return Err(Error::Invalid);
             }
         }
         self.revision = revision;

@@ -1,6 +1,7 @@
 //! A foreground journey through the real window. Only the local pages and
 //! questions with system side effects are supplied by the harness.
 use super::*;
+mod a11y;
 mod look;
 mod work;
 use anyhow::{ensure, Context as _, Result};
@@ -10,7 +11,7 @@ use gpui::{
     WeakEntity,
 };
 use std::{cell::Cell, path::PathBuf, rc::Weak, sync::Arc, time::Instant};
-use zephium_core::ports::engine::NavigationPresentationId;
+use zephium_core::{ports::engine::NavigationPresentationId, product::PagePosition};
 use zephium_ui::Appearance;
 
 pub(super) type Target = Rc<Cell<Option<gpui::Point<gpui::Pixels>>>>;
@@ -41,10 +42,27 @@ pub struct Frame {
 }
 
 pub trait Capture {
-    fn previews(&self) -> Result<Vec<PixelsReady>>;
+    /// A picture of each page on screen, but not of `except`.
+    fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>>;
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
+    fn product(&self) -> zephium_host::product::ProductService;
+    fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
+    fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
+    /// Ends the page as choosing to end an unresponsive one does.
+    fn end_page(&self, id: CardId) -> Result<()>;
+    /// Acts as if the person were looking at the window, which the check
+    /// cannot rely on while it runs beside other apps.
+    fn hold_active(&mut self);
+}
+
+/// A page as it was drawn at one moment.
+#[derive(Clone)]
+struct Held {
+    id: CardId,
+    navigation: NavigationPresentationId,
+    pixels: Arc<gpui::RenderImage>,
 }
 
 struct Check<'a, H> {
@@ -92,20 +110,52 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
     async fn picture(&mut self, name: &str, live: Option<CardId>) -> Result<()> {
+        self.picture_with(name, live, None).await
+    }
+    async fn picture_with(
+        &mut self,
+        name: &str,
+        live: Option<CardId>,
+        held: Option<Held>,
+    ) -> Result<()> {
         self.pause(400).await;
         for (theme, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
             let file = format!("{name}-{theme}");
-            if self.capture(&file, appearance, live).await.is_err() {
+            if self
+                .capture(&file, appearance, live, held.clone())
+                .await
+                .is_err()
+            {
                 record(&format!("picture {file}"), false);
             }
         }
         Ok(())
+    }
+    /// The pages on screen now. One still loading has no picture yet.
+    async fn held(&self, except: Option<CardId>) -> Result<Vec<Held>> {
+        let mut pages = vec![];
+        let previews = self.host()?.borrow().previews(except)?;
+        for p in previews {
+            if let Ok(Ok(Some(bytes))) =
+                tokio::time::timeout(Duration::from_secs(3), p.receive).await
+                && let Some(pixels) =
+                    tokio::task::spawn_blocking(move || media::decode(&bytes, 1800)).await?
+            {
+                pages.push(Held {
+                    id: p.id,
+                    navigation: p.navigation,
+                    pixels: Arc::new(pixels),
+                });
+            }
+        }
+        Ok(pages)
     }
     async fn capture(
         &mut self,
         file: &str,
         appearance: Appearance,
         live: Option<CardId>,
+        held: Option<Held>,
     ) -> Result<()> {
         self.update(|s, w, cx| {
             zephium_ui::theme::install(appearance, cx);
@@ -113,30 +163,25 @@ impl<H: Capture> Check<'_, H> {
             w.refresh();
         })?;
         self.pause(100).await;
-        let mut frames = vec![];
-        let previews = self.host()?.borrow().previews()?;
-        ensure!(live.is_none_or(|id| previews.iter().any(|p| p.id == id)));
-        for p in previews {
-            // A page still loading has no preview yet; draw the rest.
-            let Ok(Ok(Some(bytes))) = tokio::time::timeout(Duration::from_secs(3), p.receive).await
-            else {
-                ensure!(live != Some(p.id), "no preview");
-                continue;
-            };
-            let pixels = tokio::task::spawn_blocking(move || media::decode(&bytes, 1800))
-                .await?
-                .context("bad preview")?;
-            frames.push(Frame {
+        let mut pages = self.held(held.as_ref().map(|h| h.id)).await?;
+        pages.extend(held);
+        ensure!(
+            live.is_none_or(|id| pages.iter().any(|p| p.id == id)),
+            "no preview"
+        );
+        let frames = pages
+            .into_iter()
+            .map(|p| Frame {
                 id: p.id,
                 navigation: p.navigation,
-                pixels: Arc::new(pixels),
+                pixels: p.pixels,
                 painted: Cell::new(false),
-            });
-        }
+            })
+            .collect();
         // Native surfaces do not appear in the renderer's readback. Paint
         // their current previews in the same slots for just this draw.
         let host = self.host()?;
-        let image = self.cx.update(|w, cx| -> Result<_> {
+        let (image, tree) = self.cx.update(|w, cx| -> Result<_> {
             host.borrow_mut().freeze(frames)?;
             w.refresh();
             w.draw(cx).clear(cx);
@@ -144,13 +189,17 @@ impl<H: Capture> Check<'_, H> {
             let complete = host.borrow_mut().thaw(cx);
             w.refresh();
             ensure!(complete);
-            image
+            Ok((image?, w.debug_a11y_tree_json()))
         })??;
         let path = self.out.join(format!("{file}.png"));
         // Where the system material shows through, the readback is clear;
         // its stand-in is the sidebar colour used without the material.
-        let under: gpui::Rgba = self.cx.update(|_, cx| cx.look().palette.chrome)?.into();
+        let under: gpui::Rgba = self
+            .cx
+            .update(|_, cx| cx.look().palette.surface.chrome)?
+            .into();
         tokio::task::spawn_blocking(move || -> Result<()> {
+            a11y::record(&path, tree.as_deref());
             let mut image = image;
             let (width, height) = image.dimensions();
             ensure!(width > 0 && height > 0);
@@ -170,6 +219,8 @@ impl<H: Capture> Check<'_, H> {
                 height * 1500 / width,
                 image::imageops::FilterType::Triangle,
             );
+            // Kept even when a condition below fails, so it can be looked at.
+            frame.save(path)?;
             ensure!(frame.pixels().any(|p| p != frame.get_pixel(0, 0)));
             if live.is_some() {
                 ensure!(
@@ -183,7 +234,6 @@ impl<H: Capture> Check<'_, H> {
                         == 1000
                 );
             }
-            frame.save(path)?;
             Ok(())
         })
         .await??;
@@ -399,6 +449,10 @@ impl<H: Capture> Check<'_, H> {
         ] {
             for (refuse, title) in [(true, no), (false, yes)] {
                 self.pause(200).await;
+                // WebKit cannot picture a page while its script waits for a
+                // dialog. The page stands still until then, so its picture
+                // from just before the click is what is on screen.
+                let before = self.held(None).await?.into_iter().find(|p| p.id == page);
                 self.host()?.borrow().click(page, &self.url, y)?;
                 let matches = |a: &ask::Asking| {
                     a.card == page
@@ -424,7 +478,7 @@ impl<H: Capture> Check<'_, H> {
                     })?
                     .context("question lost")?;
                 if refuse {
-                    self.picture(name, Some(page)).await?;
+                    self.picture_with(name, Some(page), before).await?;
                 }
                 if !self.press(id, usize::from(refuse)).await? {
                     record("dialog button", false);
@@ -670,8 +724,15 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
             22,
         ),
         ("Find me noise-cancelling headphones under $300", 30),
+        ("Plan a weekend in Lisbon in March for two, under €800", 40),
     ] {
-        if check.live_agent(words, n).await.is_err() {
+        if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| !words.contains(only.as_str())) {
+            continue;
+        }
+        if let Err(e) = check.live_agent(words, n).await {
+            if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
+                eprintln!("CHECK {e:#}");
+            }
             record(&format!("live agent {n} interrupted"), false);
         }
     }
@@ -704,6 +765,8 @@ pub async fn run<H: Capture>(
         .shell
         .read_with(check.cx, |s, _| s.workspace())?
         .context("no workspace")?;
+    #[cfg(feature = "measure")]
+    println!("MEASURE scenes");
     check.picture("01-start", None).await?;
     // Only the real questions, for work on the agent itself.
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
@@ -738,6 +801,9 @@ pub async fn run<H: Capture>(
     }
     if check.workflow().await.is_err() {
         record("workflow interrupted", false);
+    }
+    if check.pages().await.is_err() {
+        record("pages interrupted", false);
     }
     if check.places().await.is_err() {
         record("places interrupted", false);

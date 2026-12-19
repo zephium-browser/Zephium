@@ -28,18 +28,50 @@ impl EngineHost {
         target: TabPreviewTarget,
         done: Box<dyn FnOnce(PageFrameRead) + Send>,
     ) {
+        self.read_scroll(target, PAGE_FRAME_SCRIPT, move |read, _| {
+            done(page_frame_read(read))
+        })
+    }
+
+    pub(crate) fn read_position(
+        &self,
+        target: TabPreviewTarget,
+        done: Box<dyn FnOnce(Option<zephium_core::product::PagePosition>) + Send>,
+    ) {
+        self.read_scroll(
+            target,
+            "Math.min(2147483647, Math.max(0, Math.round(window.scrollY)))",
+            move |read, zoom| {
+                done(
+                    read.filter(|y| *y >= 0)
+                        .map(|scroll| zephium_core::product::PagePosition {
+                            scroll,
+                            zoom_percent: zephium_core::zoom::percent(zoom),
+                        }),
+                )
+            },
+        )
+    }
+
+    fn read_scroll(
+        &self,
+        target: TabPreviewTarget,
+        script: &str,
+        done: impl FnOnce(Option<i32>, f64) + Send + 'static,
+    ) {
         let Some(view) = self.views.get(&target.id) else {
-            return done(PageFrameRead::default());
+            return done(None, 1.);
         };
+        let zoom = view.applied_zoom.get();
         let nav = view.navigation.clone();
         let Some((epoch, url)) = nav.committed_snapshot().filter(|(epoch, url)| {
             *url == target.url && Some(epoch.presentation_id()) == target.navigation
         }) else {
-            return done(PageFrameRead::default());
+            return done(None, 1.);
         };
         let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
         let reply = done.clone();
-        let result = view.evaluate_script_with_callback(PAGE_FRAME_SCRIPT, move |value| {
+        let result = view.evaluate_script_with_callback(script, move |value| {
             if let Some(done) = reply
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -50,17 +82,16 @@ impl EngineHost {
                     .parse::<i32>()
                     .ok()
                     .filter(|_| nav.matches_committed_snapshot(epoch, &url));
-                done(page_frame_read(read));
+                done(read, zoom);
             }
         });
-        if result.is_err() {
-            if let Some(done) = done
+        if result.is_err()
+            && let Some(done) = done
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
-            {
-                done(PageFrameRead::default());
-            }
+        {
+            done(None, 1.);
         }
     }
 
@@ -78,10 +109,18 @@ impl EngineHost {
             .navigation
             .committed_snapshot()
             .is_some_and(|(e, u)| e.presentation_id() == navigation && u == url)
+            && let Ok(expected) = serde_json::to_string(url)
         {
-            if let Ok(expected) = serde_json::to_string(url) {
-                let _=view.evaluate_script(&format!("if(location.href==={expected})window.scrollTo({{top:{scroll},behavior:'instant'}})"));
-            }
+            let _ = view.evaluate_script(&format!(
+                "(() => {{
+                    const restore = () => {{
+                        if (location.href === {expected}) window.scrollTo({{top:{scroll}, behavior:'instant'}});
+                    }};
+                    if (document.readyState === 'loading') {{
+                        document.addEventListener('DOMContentLoaded', restore, {{once:true}});
+                    }} else restore();
+                }})()"
+            ));
         }
     }
 

@@ -47,9 +47,6 @@ pub(crate) fn check(root: &Path) -> Result<(), String> {
             return Err(format!("Work persistence lost {required}"));
         }
     }
-    let application = fs::read_to_string(root.join("crates/zephium-app/src/work.rs"))
-        .map_err(|_| "missing Work application")?;
-    validate_application(&application)?;
     validate_terminal_records(
         &fs::read_to_string(root.join("crates/zephium-agentic/src/agent_work_journal.rs"))
             .map_err(|_| "missing Work journal")?,
@@ -64,18 +61,6 @@ pub(crate) fn check(root: &Path) -> Result<(), String> {
         &fs::read_to_string(root.join("crates/zephium-store/src/migrations.rs"))
             .map_err(|_| "missing Store migrations")?,
     )?;
-    let manifest = fs::read_to_string(root.join("crates/zephium-app/Cargo.toml"))
-        .map_err(|_| "missing application manifest")?;
-    for required in [
-        "work-execution = [\"agentic-browser\", \"dep:zephium-agent-controller\", \"dep:zephium-agent-runtime\", \"dep:zephium-agent-provider-transport\"]",
-        "zephium-agent-controller = { workspace = true, optional = true, features = [\"provider-transport\"] }",
-        "zephium-agent-runtime = { workspace = true, optional = true }",
-        "zephium-agent-provider-transport = { workspace = true, optional = true }",
-    ] {
-        if !manifest.contains(required) {
-            return Err(format!("Work application lost optional boundary: {required}"));
-        }
-    }
     Ok(())
 }
 
@@ -161,13 +146,18 @@ fn validate_retention(hub: &str, migrations: &str) -> Result<(), String> {
         "const CLEAN_TERMINAL: &str = \"terminal = 1 AND substr(record, 3, 1) = X'00'\";",
         "DELETE FROM agent_work_runs WHERE run_key = ?1 AND {CLEAN_TERMINAL}",
         "outstanding(&transaction)? >= MAX_DURABLE_AGENT_WORK_RUNS",
-        "if self.work_result_cited(profile, id) {",
     ] {
         if !hub.contains(required) {
             return Err(format!(
                 "Work retention lost its clean-history bound: {required}"
             ));
         }
+    }
+    let compact: String = hub.split_whitespace().collect();
+    if !compact.contains(
+        "ifletSome((profile,id))=run.result&&self.work_result_cited(profile,id){continue;}",
+    ) {
+        return Err("Work retention must skip cited results".into());
     }
     for required in [
         "WHEN OLD.terminal = 0 OR substr(OLD.record, 3, 1) != X'00'",
@@ -178,96 +168,6 @@ fn validate_retention(hub: &str, migrations: &str) -> Result<(), String> {
                 "Work schema lost its recovery-history guard: {required}"
             ));
         }
-    }
-    Ok(())
-}
-
-fn validate_application(source: &str) -> Result<(), String> {
-    for forbidden in [
-        "println!",
-        "eprintln!",
-        "dbg!",
-        "diagnostic!",
-        "tracing::",
-        "log::",
-        "serde_json",
-        "thread::spawn",
-        "tokio::spawn",
-        "try_new_for_probe",
-        "InspectablePublic",
-        "execute_semantic_action",
-        "evaluate_javascript",
-        "AgentRunPolicy::",
-        "AgentRunSupervisor::",
-        "AgentContextRegistry::",
-    ] {
-        if source.contains(forbidden) {
-            return Err(format!(
-                "Work application duplicates authority or exposes content: {forbidden}"
-            ));
-        }
-    }
-    for required in [
-        "AgentWorkController::try_new(",
-        "PendingAgentRuntime::spawn_suspended_with_controller(",
-        "pending.bind_browser_port(browser).into_parts()",
-        "std::ptr::addr_eq(Arc::as_ptr(&run.audit), Arc::as_ptr(&self.journal))",
-        "AgentWorkJournalMutation::completed(record, policy.policy_settlement(), native)",
-        "Some(AgentWorkOutcome::ClosedUnsuccessfully(closed))",
-        "AgentWorkJournalMutation::closed_unsuccessfully(",
-        "AgentWorkJournalMutation::needs_approval_closed(",
-        "closed.human_review().filter(|_| !self.stopping)",
-        "closed.human_review().is_some() => AgentWorkApplicationPhase::Reviewed",
-        "self.stopping && record.disposition() == AgentWorkDisposition::NeedsApproval",
-        "closed.policy_settlement()",
-        "self.unstarted = handle.take_outcome()",
-        "recovery.settle_audit_reconciliation(settlement)",
-        "flight.reconciliations < 4",
-        "self.audit_attempts >= 4",
-        "AgentWorkDisposition::FreshAdmissionRequired",
-        "active.runtime.stop_and_seal(reason)",
-        "projection.snapshot.phase != AgentWorkApplicationPhase::Succeeded",
-        "projection.extraction.take()",
-        "if record.disposition() == AgentWorkDisposition::Succeeded",
-        "lock(&self.projection).extraction = success.take_extraction()",
-        "AgentWorkArtifactPublication::prepare(mutation, profile, result)",
-        "self.artifact_preparation_failed = true",
-        "descriptor == publication.descriptor()",
-        "if matches!(flight.purpose, DurablePurpose::ArtifactRead)",
-        "projection.archived = result",
-        "lock(&self.projection).archived.is_some()",
-        "DurableRequest::Artifact(AgentWorkArtifactRequest::Publish(_)) => true",
-        "!Arc::ptr_eq(&expected.projection, &previous.projection)",
-        "previous.record != Some(expected.record)",
-        "expected.record.debt() != AgentWorkDebt::NONE",
-        "previous.flight.is_some()",
-        "previous.staged.is_some()",
-        "previous.unstarted.is_some()",
-        "previous.recovery_audit.is_some()",
-        "previous.artifact_preparation_failed",
-        "active.lifecycle_clean != Some(true)",
-        "active.native.is_none()",
-        "active.lifecycle.is_some()",
-        "!active.completion.is_stopped()",
-        "active.pending_event.is_some()",
-        "active.handle.has_pending_events()",
-        "projection.events.is_empty()",
-        "projection.extraction.is_none()",
-        "projection.archived.is_none()",
-        "self.predecessor.take()",
-        "lock(&self.projection).records = self.record.into_iter().collect()",
-    ] {
-        if !source.contains(required) {
-            return Err(format!(
-                "Work application lost original-owner boundary: {required}"
-            ));
-        }
-    }
-    let compact: String = source.split_whitespace().collect();
-    if !compact.contains(
-        "(Some(AgentWorkOutcome::ClosedUnsuccessfully(closed)),Some(native),Some(true),)=>",
-    ) {
-        return Err("unsuccessful terminal lost the exact clean native/lifecycle join".into());
     }
     Ok(())
 }
@@ -366,7 +266,8 @@ mod tests {
         validate_retention(hub, migrations).unwrap();
         for removed in [
             "AND {CLEAN_TERMINAL}",
-            "if self.work_result_cited(profile, id) {",
+            "self.work_result_cited(profile, id)",
+            "continue;",
         ] {
             assert!(validate_retention(&hub.replace(removed, "removed"), migrations).is_err());
         }
@@ -395,50 +296,6 @@ mod tests {
             ] {
                 assert!(validate_content_free(&format!("{source}\n{mutation}")).is_err());
             }
-        }
-    }
-
-    #[test]
-    fn work_application_preserves_original_authorities_and_stateless_execution() {
-        let source = include_str!("../../crates/zephium-app/src/work.rs");
-        validate_application(source).unwrap();
-        for mutation in [
-            "eprintln!(page)",
-            "AgentRunPolicy::new()",
-            "try_new_for_probe()",
-            "tokio::spawn(worker)",
-        ] {
-            assert!(validate_application(&format!("{source}\n{mutation}")).is_err());
-        }
-        assert!(
-            validate_application(&source.replace("flight.reconciliations < 4", "true")).is_err()
-        );
-        for boundary in [
-            "Some(AgentWorkOutcome::ClosedUnsuccessfully(closed))",
-            "AgentWorkJournalMutation::closed_unsuccessfully(",
-            "AgentWorkJournalMutation::needs_approval_closed(",
-            "closed.human_review().filter(|_| !self.stopping)",
-            "closed.human_review().is_some() => AgentWorkApplicationPhase::Reviewed",
-            "projection.snapshot.phase != AgentWorkApplicationPhase::Succeeded",
-            "if record.disposition() == AgentWorkDisposition::Succeeded",
-            "lock(&self.projection).extraction = success.take_extraction()",
-            "descriptor == publication.descriptor()",
-            "self.artifact_preparation_failed = true",
-            "lock(&self.projection).archived.is_some()",
-            "!Arc::ptr_eq(&expected.projection, &previous.projection)",
-            "previous.record != Some(expected.record)",
-            "expected.record.debt() != AgentWorkDebt::NONE",
-            "previous.flight.is_some()",
-            "active.lifecycle_clean != Some(true)",
-            "active.native.is_none()",
-            "!active.completion.is_stopped()",
-            "active.handle.has_pending_events()",
-            "projection.events.is_empty()",
-            "projection.extraction.is_none()",
-            "projection.archived.is_none()",
-            "self.predecessor.take()",
-        ] {
-            assert!(validate_application(&source.replace(boundary, "removed_boundary")).is_err());
         }
     }
 

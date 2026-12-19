@@ -175,10 +175,10 @@ const SOURCE_KEYS: [&str; 6] = ["sources", "source", "refs", "ref", "citations",
 fn take_sources(object: &mut Map<String, Value>) -> Vec<Value> {
     let mut found = Vec::new();
     for key in SOURCE_KEYS {
-        if let Some(value) = object.remove(key) {
-            if found.is_empty() {
-                found = canonical_sources(&value);
-            }
+        if let Some(value) = object.remove(key)
+            && found.is_empty()
+        {
+            found = canonical_sources(&value);
         }
     }
     found
@@ -375,13 +375,12 @@ fn normalize_value(
     };
     // A kind tag naming another kind is a different claim and is left out;
     // only a scalar written as text is re-read as its field's kind.
-    if let Some(tag) = object.get("k").and_then(Value::as_str) {
-        if tag != kind_tag(kind)
-            && !(tag == "text" && kind != SemanticExtractionValueKind::TextList)
-        {
-            *dropped += 1;
-            return None;
-        }
+    if let Some(tag) = object.get("k").and_then(Value::as_str)
+        && tag != kind_tag(kind)
+        && !(tag == "text" && kind != SemanticExtractionValueKind::TextList)
+    {
+        *dropped += 1;
+        return None;
     }
     let sources = take_sources(&mut object);
     let mut output = Map::new();

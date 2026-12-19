@@ -74,10 +74,8 @@ impl EngineHost {
                 host.agent_favicon_report(id, generation, run, queued, report);
             });
         });
-        if !started {
-            if let Some(binding) = self.agent_contexts.get_mut(&id) {
-                binding.favicon = None;
-            }
+        if !started && let Some(binding) = self.agent_contexts.get_mut(&id) {
+            binding.favicon = None;
         }
     }
 
@@ -134,10 +132,8 @@ impl EngineHost {
                 host.agent_favicon_decoded(id, generation, addresses, rgba);
             });
         });
-        if !started {
-            if let Some(binding) = self.agent_contexts.get_mut(&id) {
-                binding.favicon = None;
-            }
+        if !started && let Some(binding) = self.agent_contexts.get_mut(&id) {
+            binding.favicon = None;
         }
     }
 

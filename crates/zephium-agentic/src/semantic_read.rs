@@ -505,12 +505,6 @@ impl<'a> SemanticReadProvenance<'a> {
         self.snapshot
     }
 
-    /// Native node identity, stable across looks at the same document.
-    #[cfg(feature = "provider-transport")]
-    pub(crate) const fn node_key(self) -> crate::semantic::SemanticNodeKey {
-        self.node_key
-    }
-
     /// Opaque observation-local source reference.
     pub const fn reference(self) -> SemanticReferenceId {
         self.reference
@@ -976,44 +970,43 @@ impl<'a> SemanticReadResult<'a> {
                 })
             })
             .collect();
-        if let Some(name) = identity.first().and_then(|id| self.fragment(*id)) {
-            if name
+        if let Some(name) = identity.first().and_then(|id| self.fragment(*id))
+            && name
                 .record_root()
                 .is_some_and(|root| self.property_cards.contains(&root))
-                && name.provenance().frame().frame() == crate::FrameId::MAIN
-            {
-                let card_image = |fragment: &SemanticReadFragment<'_>| {
-                    fragment.record_root() == name.record_root()
-                        && fragment.provenance().frame() == name.provenance().frame()
-                        && fragment.provenance().snapshot() == name.provenance().snapshot()
-                        && fragment.provenance().observation() == name.provenance().observation()
-                        && fragment.field() == SemanticReadField::ImageSource
-                        && fragment.provenance().sensitivity() == SemanticSensitivity::Public
-                };
-                let primary = self
-                    .fragments
-                    .iter()
-                    .copied()
-                    .filter(card_image)
-                    .find(|image| {
-                        self.fragments.iter().any(|label| {
-                            label.provenance() == image.provenance()
-                                && label.field() == SemanticReadField::AccessibleName
-                                && label.verbatim_text() == Some("Property photo")
-                        })
-                    });
-                if let Some(primary) = primary {
-                    return vec![primary];
-                }
-                images.retain(card_image);
-                images.truncate(1);
-                if images.is_empty() {
-                    let mut structural = self.fragments.iter().copied().filter(card_image);
-                    if let Some(first) = structural.next() {
-                        if structural.all(|other| other.content() == first.content()) {
-                            images.push(first);
-                        }
-                    }
+            && name.provenance().frame().frame() == crate::FrameId::MAIN
+        {
+            let card_image = |fragment: &SemanticReadFragment<'_>| {
+                fragment.record_root() == name.record_root()
+                    && fragment.provenance().frame() == name.provenance().frame()
+                    && fragment.provenance().snapshot() == name.provenance().snapshot()
+                    && fragment.provenance().observation() == name.provenance().observation()
+                    && fragment.field() == SemanticReadField::ImageSource
+                    && fragment.provenance().sensitivity() == SemanticSensitivity::Public
+            };
+            let primary = self
+                .fragments
+                .iter()
+                .copied()
+                .filter(card_image)
+                .find(|image| {
+                    self.fragments.iter().any(|label| {
+                        label.provenance() == image.provenance()
+                            && label.field() == SemanticReadField::AccessibleName
+                            && label.verbatim_text() == Some("Property photo")
+                    })
+                });
+            if let Some(primary) = primary {
+                return vec![primary];
+            }
+            images.retain(card_image);
+            images.truncate(1);
+            if images.is_empty() {
+                let mut structural = self.fragments.iter().copied().filter(card_image);
+                if let Some(first) = structural.next()
+                    && structural.all(|other| other.content() == first.content())
+                {
+                    images.push(first);
                 }
             }
         }
@@ -1267,50 +1260,6 @@ pub fn read_semantic_observation_for_schema<'a>(
         schema.url_sources(),
         None,
         None,
-        schema.is_whole_page_findings(),
-    )
-}
-
-#[cfg(feature = "provider-transport")]
-pub(crate) fn read_located_semantic_observation<'a>(
-    observation: &'a SemanticObservation,
-    acknowledgement: &SemanticObservationAcknowledgement,
-    captured_at: SemanticCaptureInstant,
-    schema: &crate::SemanticExtractionSchema,
-    references: &std::collections::BTreeSet<SemanticReferenceId>,
-) -> Result<SemanticReadResult<'a>, SemanticReadError> {
-    read_located_semantic_observation_at(
-        observation,
-        acknowledgement,
-        captured_at,
-        schema,
-        references,
-        None,
-    )
-}
-
-/// The same located read, plus the read's own admitted document address as
-/// one fragment of the main frame's public document node. The address must
-/// be an exact model-safe public URL on that frame's origin, or it is omitted.
-#[cfg(feature = "provider-transport")]
-pub(crate) fn read_located_semantic_observation_at<'a>(
-    observation: &'a SemanticObservation,
-    acknowledgement: &SemanticObservationAcknowledgement,
-    captured_at: SemanticCaptureInstant,
-    schema: &crate::SemanticExtractionSchema,
-    references: &std::collections::BTreeSet<SemanticReferenceId>,
-    document: Option<&'a crate::ContextNavigationTarget>,
-) -> Result<SemanticReadResult<'a>, SemanticReadError> {
-    read_projection(
-        observation,
-        SemanticReadAuthority::Acknowledged(acknowledgement),
-        captured_at,
-        SemanticReadSensitivityLimit::PublicOnly,
-        schema.extraction_read_budget(),
-        schema.source_roles(),
-        schema.url_sources(),
-        Some(references),
-        document,
         schema.is_whole_page_findings(),
     )
 }
@@ -1697,35 +1646,35 @@ impl<'a> SemanticReadBuilder<'a> {
                 SemanticReadContent::Text(text),
             );
         }
-        if self.url_sources & 1 != 0 {
-            if let Some(target) = node.link_destination() {
-                let value = target.as_url().as_str();
-                self.admit(
-                    snapshot,
-                    node,
-                    SemanticReadField::LinkDestination,
-                    SemanticReadContent::ValuePreview(SemanticValuePreview::retained(
-                        value,
-                        value.len(),
-                        false,
-                    )),
-                );
-            }
+        if self.url_sources & 1 != 0
+            && let Some(target) = node.link_destination()
+        {
+            let value = target.as_url().as_str();
+            self.admit(
+                snapshot,
+                node,
+                SemanticReadField::LinkDestination,
+                SemanticReadContent::ValuePreview(SemanticValuePreview::retained(
+                    value,
+                    value.len(),
+                    false,
+                )),
+            );
         }
-        if self.url_sources & 2 != 0 {
-            if let Some(target) = node.image_source() {
-                let value = target.as_url().as_str();
-                self.admit(
-                    snapshot,
-                    node,
-                    SemanticReadField::ImageSource,
-                    SemanticReadContent::ValuePreview(SemanticValuePreview::retained(
-                        value,
-                        value.len(),
-                        false,
-                    )),
-                );
-            }
+        if self.url_sources & 2 != 0
+            && let Some(target) = node.image_source()
+        {
+            let value = target.as_url().as_str();
+            self.admit(
+                snapshot,
+                node,
+                SemanticReadField::ImageSource,
+                SemanticReadContent::ValuePreview(SemanticValuePreview::retained(
+                    value,
+                    value.len(),
+                    false,
+                )),
+            );
         }
         match node.value() {
             Some(SemanticValueSummary::Text(value)) if !value.is_empty() => {

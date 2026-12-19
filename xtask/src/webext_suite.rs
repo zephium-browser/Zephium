@@ -687,33 +687,33 @@ fn launch(
         }
         if soak_start.is_none() && output.contains("MARK soak-start\n") {
             soak_start = measure::sample(child.id(), &footprints);
-        } else if soak_mb.is_none() && output.contains("MARK soak-end\n") {
-            if let (Some(start), Some(end)) =
+        } else if soak_mb.is_none()
+            && output.contains("MARK soak-end\n")
+            && let (Some(start), Some(end)) =
                 (&soak_start, measure::sample(child.id(), &footprints))
-            {
-                soak_mb = start
-                    .footprint_bytes
-                    .zip(end.footprint_bytes)
-                    .map(|(start, end)| ((end as f64 - start as f64) / 1_048_576.0).round());
-            }
+        {
+            soak_mb = start
+                .footprint_bytes
+                .zip(end.footprint_bytes)
+                .map(|(start, end)| ((end as f64 - start as f64) / 1_048_576.0).round());
         }
         if idle_start.is_none() && output.contains("MARK idle-start\n") {
             idle_start = Some(measure::sample(child.id(), &footprints).unwrap_or_default());
-        } else if !sampled && output.contains("MARK idle-end\n") {
-            if let (Some(start), Some(end)) =
+        } else if !sampled
+            && output.contains("MARK idle-end\n")
+            && let (Some(start), Some(end)) =
                 (&idle_start, measure::sample(child.id(), &footprints))
-            {
-                sampled = true;
-                resources = Resources {
-                    rss_mb: Some((end.rss_kb as f64 / 1024.0).round()),
-                    footprint_mb: end
-                        .footprint_bytes
-                        .map(|bytes| (bytes as f64 / 1_048_576.0).round()),
-                    idle_cpu_s: Some((end.cpu_since(start) * 100.0).round() / 100.0),
-                    processes: end.processes(),
-                    ..Resources::default()
-                };
-            }
+        {
+            sampled = true;
+            resources = Resources {
+                rss_mb: Some((end.rss_kb as f64 / 1024.0).round()),
+                footprint_mb: end
+                    .footprint_bytes
+                    .map(|bytes| (bytes as f64 / 1_048_576.0).round()),
+                idle_cpu_s: Some((end.cpu_since(start) * 100.0).round() / 100.0),
+                processes: end.processes(),
+                ..Resources::default()
+            };
         }
         if output.ends_with("DONE\n")
             || Instant::now() >= deadline
@@ -725,18 +725,16 @@ fn launch(
         std::thread::sleep(Duration::from_millis(100));
     }
     let duration = started.elapsed();
-    if !sampled {
-        if let Some(last) = measure::sample(child.id(), &footprints) {
-            resources = Resources {
-                rss_mb: Some((last.rss_kb as f64 / 1024.0).round()),
-                footprint_mb: last
-                    .footprint_bytes
-                    .map(|bytes| (bytes as f64 / 1_048_576.0).round()),
-                idle_cpu_s: None,
-                processes: last.processes(),
-                ..Resources::default()
-            };
-        }
+    if !sampled && let Some(last) = measure::sample(child.id(), &footprints) {
+        resources = Resources {
+            rss_mb: Some((last.rss_kb as f64 / 1024.0).round()),
+            footprint_mb: last
+                .footprint_bytes
+                .map(|bytes| (bytes as f64 / 1_048_576.0).round()),
+            idle_cpu_s: None,
+            processes: last.processes(),
+            ..Resources::default()
+        };
     }
     resources.soak_mb = soak_mb;
     let _ = child.kill();
@@ -802,12 +800,11 @@ fn evaluate(entry: &Expectation, output: &str) -> Vec<String> {
             let number = |key: &str| size.get(key).and_then(serde_json::Value::as_f64);
             if let (Some(width), Some(height), Some(content)) =
                 (number("width"), number("height"), number("content"))
+                && content > width + 1.0
             {
-                if content > width + 1.0 {
-                    problems.push(format!(
-                        "popup squeezed: {content:.0} px of content in {width:.0}x{height:.0}"
-                    ));
-                }
+                problems.push(format!(
+                    "popup squeezed: {content:.0} px of content in {width:.0}x{height:.0}"
+                ));
             }
         }
         for word in &entry.popup_lacks {

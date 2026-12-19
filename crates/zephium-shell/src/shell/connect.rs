@@ -3,9 +3,9 @@ use crate::pages::{runs, workflows as wf, DownloadProgress};
 use answer::{AnswerIntent, Now, RunIntent, RunView};
 use flow::{FlowIntent, RunState};
 use gpui::SharedString;
-use zephium_app::product as p;
 use zephium_core::downloads::{DownloadCall, DownloadCompletion, DownloadResponse};
 use zephium_host::cards::outside;
+use zephium_host::product as p;
 
 mod agent;
 mod maps;
@@ -192,11 +192,11 @@ impl Shell {
             .map(|(&id, (t, ws))| {
                 use p::TaskState as T;
                 let (status, detail) = match t.state {
-                    T::Done => (TaskState::Done, "Finished"),
+                    T::Done => (TaskState::Done, "Done"),
                     T::Cancelled => (TaskState::Failed, "Stopped"),
                     T::Running => (TaskState::Running, "Working"),
                     T::Waiting => (TaskState::Waiting, "Paused"),
-                    T::NeedsYou => (TaskState::Waiting, "Needs you"),
+                    T::NeedsYou => (TaskState::Waiting, "Waiting for you"),
                     T::Ready => (TaskState::Waiting, "Ready"),
                     T::Inbox => (TaskState::Waiting, "Inbox"),
                 };
@@ -420,7 +420,12 @@ impl Shell {
                 self.downloads
                     .retain(|d| !removed.iter().any(|id| id == d.id.as_ref()));
                 for id in removed {
-                    self.connected.transfers.insert(id.clone(), u64::MAX);
+                    // Only the initial list can still contain a removed row.
+                    if self.connected.replies.contains_key("") {
+                        self.connected.transfers.insert(id.clone(), u64::MAX);
+                    } else {
+                        self.connected.transfers.remove(id);
+                    }
                 }
                 entries
             }
@@ -502,6 +507,9 @@ impl Shell {
                         }
                         Ok(value) => s.receive_downloads(&value, cx),
                         _ => {}
+                    }
+                    if id.is_empty() {
+                        s.connected.transfers.retain(|_, rev| *rev != u64::MAX);
                     }
                 });
             }),

@@ -79,10 +79,10 @@ pub(crate) fn after_document_fullscreen(view: &wry::WebView, done: impl FnOnce()
         // SAFETY: WebKit passes either null or a live object for the duration
         // of the completion.
         let (result, error) = unsafe { (result.as_ref(), error.as_ref()) };
-        if document_left(result, error) {
-            if let Some(done) = done.take() {
-                done();
-            }
+        if document_left(result, error)
+            && let Some(done) = done.take()
+        {
+            done();
         }
     });
     let world = world(mtm);

@@ -11,10 +11,14 @@ placeholders, no "polish later".
 
 ## The bar
 
-1. **Apple-level craft, literally.** The reference for feel is Apple's own
-   macOS apps and current SwiftUI: exact type, spacing, corner radii, hairlines,
-   depth, motion and keyboard behaviour. Linear and Raycast are references for
-   density and calm. Beat the references; never copy another product's assets.
+1. **Our own look, at the highest level of craft.** There is one goal: a
+   premium, polished product that is recognisably Zephium. Learn from anyone,
+   and take an idea whole when it is the best one, keeping to licences and
+   never using another product's name, mark or artwork. The feel: native material, where a
+   control has the tone of its panel and a thin edge lit from one corner,
+   together with the finish of the best tools. Every size, gap, corner,
+   weight and movement is chosen on purpose and looked at enlarged. Follow
+   `docs/design.md`, and use only the components and tokens of `zephium-ui`.
 2. **No generic AI look.** No purple, violet or indigo gradients, gradient
    avatars or icons, glowing or "living" gradients, sparkle icons for AI, neon,
    glassy glows or emoji as decoration. The agent is shown by what it does, not
@@ -53,7 +57,7 @@ placeholders, no "polish later".
 - `crates/zephium-engine`, `zephium-page-surface`: web views and how pages
   are composed with the interface on each platform.
 - `crates/zephium-host`: cards, agent runs, workflows, outside agents.
-- `crates/zephium-app`: product services and the agent's work.
+- `crates/zephium-product`: profile writer, workspace runs and answers.
 - `crates/zephium-store`: durable records and migrations.
 - `crates/zephium-search`: search client and the search map's data.
 - `crates/zephium-blocker*`: ad and tracker blocking.
@@ -73,9 +77,9 @@ cargo build -p zephium-shell
 cargo clippy --locked --no-deps -p <changed crates> --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo test -p <changed crates>
-scripts/check-app.sh          # builds with the check feature, runs the app in a
-                              # temporary profile, writes light and dark pictures
-                              # and memory samples
+scripts/lint-ui.sh            # reject new raw colours, sizes and durations
+scripts/check-app.sh          # temporary profile, light/dark pictures, memory and accessibility findings in result.md
+scripts/perf-report.sh        # release launch, footprint and idle report in .claude/plans/zephium-2/build/perf/
 ```
 
 - Run the app only with `--temporary` (a throwaway profile). Never open an

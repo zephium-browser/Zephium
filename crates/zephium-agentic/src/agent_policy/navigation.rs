@@ -723,8 +723,8 @@ impl AgentRunPolicy {
         {
             return Err(AgentPolicyError::Navigation);
         }
-        if let Some(scope) = discovery.filter(|_| kind == AgentNavigationKind::Load) {
-            if !scope.admits(target)
+        if let Some(scope) = discovery.filter(|_| kind == AgentNavigationKind::Load)
+            && (!scope.admits(target)
                 || self
                     .navigation_destinations
                     .iter()
@@ -742,10 +742,9 @@ impl AgentRunPolicy {
                             node.role() == crate::SemanticRole::Link
                                 && node.sensitivity() == SemanticSensitivity::Public
                                 && node.link_destination() == Some(target)
-                        })
-            {
-                return Err(AgentPolicyError::Navigation);
-            }
+                        }))
+        {
+            return Err(AgentPolicyError::Navigation);
         }
         if hop > 0
             && !self

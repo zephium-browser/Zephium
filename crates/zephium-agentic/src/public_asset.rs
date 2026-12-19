@@ -190,10 +190,10 @@ async fn fetch_image(
     parsed: url::Url,
 ) -> Result<Vec<u8>, PublicAssetError> {
     let client = public_client(resolver)?;
-    if let Some(variant) = display_variant(url).and_then(|v| url::Url::parse(&v).ok()) {
-        if let Ok(bytes) = fetch_with(&client, variant).await {
-            return Ok(bytes);
-        }
+    if let Some(variant) = display_variant(url).and_then(|v| url::Url::parse(&v).ok())
+        && let Ok(bytes) = fetch_with(&client, variant).await
+    {
+        return Ok(bytes);
     }
     fetch_with(&client, parsed).await
 }

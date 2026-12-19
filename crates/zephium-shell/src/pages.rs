@@ -72,7 +72,10 @@ pub enum PageEvent {
         id: PageId,
         reason: &'static str,
     },
-    /// The page's process went away; it shows again after a reload.
+    Crashed {
+        id: PageId,
+    },
+    /// A discarded page opens again when shown.
     Gone {
         id: PageId,
     },
@@ -88,6 +91,9 @@ impl gpui::EventEmitter<DownloadProgress> for crate::Shell {}
 
 pub trait Pages {
     fn bind_cards(&self, _: runs::Window) {}
+    fn bind_positions(&mut self, _: &crate::model::Product) {}
+    fn save_positions(&mut self) {}
+
     fn runs(&self) -> Option<runs::Runs> {
         None
     }

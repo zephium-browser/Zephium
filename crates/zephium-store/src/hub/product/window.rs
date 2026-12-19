@@ -505,3 +505,120 @@ pub(super) fn save_run(
     }
     Ok(())
 }
+
+impl ProductEdit<'_> {
+    // Session state does not advance the canvas revision or invalidate an edit.
+    pub fn field_drafts(
+        &self,
+        profile: ProfileId,
+    ) -> std::result::Result<Vec<(FieldPlace, String)>, Error> {
+        if profile != self.profile {
+            return Err(Error::Missing);
+        }
+        let mut stmt = self
+            .tx
+            .prepare("SELECT workspace,page,body FROM field_drafts ORDER BY rowid DESC LIMIT ?1")
+            .map_err(error)?;
+        stmt.query_map([MAX_FIELD_DRAFTS as i64], |r| {
+            let page: String = r.get(1)?;
+            let body: String = r.get(2)?;
+            require(text(&body, MAX_FIELD_BYTES))?;
+            Ok((
+                FieldPlace {
+                    workspace: parse(r.get(0)?)?,
+                    page: if page.is_empty() {
+                        None
+                    } else {
+                        Some(parse(page)?)
+                    },
+                },
+                body,
+            ))
+        })
+        .map_err(error)?
+        .collect::<Result<Vec<_>>>()
+        .map_err(error)
+    }
+
+    pub fn save_draft(
+        &self,
+        profile: ProfileId,
+        place: FieldPlace,
+        body: &str,
+    ) -> std::result::Result<(), Error> {
+        if profile != self.profile {
+            return Err(Error::Missing);
+        }
+        if !text(body, MAX_FIELD_BYTES) {
+            return Err(Error::Invalid);
+        }
+        let w = place.workspace.to_string();
+        let card = place.page.map(|id| id.to_string()).unwrap_or_default();
+        if body.is_empty() {
+            self.tx
+                .execute(
+                    "DELETE FROM field_drafts WHERE workspace=?1 AND page=?2",
+                    params![w, card],
+                )
+                .map_err(error)?;
+        } else {
+            if place.page.is_some()
+                && !self
+                    .tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM placements WHERE workspace=?1 AND card=?2)",
+                        params![w, card],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(error)?
+            {
+                return Err(Error::Missing);
+            }
+            self.tx
+                .execute(
+                    "INSERT OR REPLACE INTO field_drafts(workspace,page,body) VALUES(?1,?2,?3)",
+                    params![w, card, body],
+                )
+                .map_err(error)?;
+            self.tx
+                .execute(
+                    "DELETE FROM field_drafts WHERE rowid IN
+                     (SELECT rowid FROM field_drafts ORDER BY rowid DESC LIMIT -1 OFFSET ?1)",
+                    [MAX_FIELD_DRAFTS as i64],
+                )
+                .map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub fn save_position(
+        &self,
+        profile: ProfileId,
+        page: ItemId,
+        url: &str,
+        position: PagePosition,
+    ) -> std::result::Result<bool, Error> {
+        if profile != self.profile {
+            return Err(Error::Missing);
+        }
+        if position.scroll < 0
+            || !zephium_core::zoom::valid_percent(position.zoom_percent)
+            || !valid_url(url)
+        {
+            return Err(Error::Invalid);
+        }
+        // A late sample for an older document must never move its successor.
+        self.tx
+            .execute(
+                "UPDATE pages SET scroll=?3,zoom=?4 WHERE id=?1 AND url=?2",
+                params![
+                    page.to_string(),
+                    url,
+                    position.scroll,
+                    zephium_core::zoom::scale(position.zoom_percent)
+                ],
+            )
+            .map(|changed| changed != 0)
+            .map_err(error)
+    }
+}

@@ -545,62 +545,58 @@ impl Index {
         let safe = guards.is_some();
         #[cfg(not(windows))]
         let safe = plain(root, true) && plain(&projects, true);
-        if safe {
-            if let Ok(mut dirs) = projects.read_dir() {
-                'dirs: loop {
-                    if remaining == 0 {
-                        truncated = true;
-                        break;
-                    }
-                    let Some(dir) = dirs.next() else { break };
-                    remaining -= 1;
-                    let Ok(dir) = dir else { continue };
-                    let path = dir.path();
-                    #[cfg(windows)]
-                    let Some(_dir) = pin_directory(&path) else {
-                        continue;
-                    };
-                    if !plain(&path, true) {
-                        continue;
-                    }
-                    if let Ok(mut entries) = path.read_dir() {
-                        loop {
-                            if remaining == 0 {
-                                truncated = true;
-                                break 'dirs;
-                            }
-                            let Some(entry) = entries.next() else { break };
-                            remaining -= 1;
-                            let Ok(e) = entry else { continue };
-                            #[cfg(windows)]
-                            if !disk_component(&e.file_name()) {
-                                continue;
-                            }
-                            let path = e.path();
-                            if path.extension().is_none_or(|ext| ext != "jsonl") {
-                                continue;
-                            }
-                            let Ok(meta) = fs::symlink_metadata(&path) else {
-                                continue;
-                            };
-                            #[cfg(windows)]
-                            if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400
-                                != 0
-                            {
-                                continue;
-                            }
-                            if !meta.is_file() {
-                                continue;
-                            }
-                            let Some(id) = path.file_stem().and_then(|n| n.to_str()) else {
-                                continue;
-                            };
-                            let mtime = std::cmp::Reverse(meta.modified().unwrap_or(UNIX_EPOCH));
-                            newest.insert((mtime, id.to_owned(), path));
-                            if newest.len() > keep {
-                                newest.pop_last();
-                                truncated = true;
-                            }
+        if safe && let Ok(mut dirs) = projects.read_dir() {
+            'dirs: loop {
+                if remaining == 0 {
+                    truncated = true;
+                    break;
+                }
+                let Some(dir) = dirs.next() else { break };
+                remaining -= 1;
+                let Ok(dir) = dir else { continue };
+                let path = dir.path();
+                #[cfg(windows)]
+                let Some(_dir) = pin_directory(&path) else {
+                    continue;
+                };
+                if !plain(&path, true) {
+                    continue;
+                }
+                if let Ok(mut entries) = path.read_dir() {
+                    loop {
+                        if remaining == 0 {
+                            truncated = true;
+                            break 'dirs;
+                        }
+                        let Some(entry) = entries.next() else { break };
+                        remaining -= 1;
+                        let Ok(e) = entry else { continue };
+                        #[cfg(windows)]
+                        if !disk_component(&e.file_name()) {
+                            continue;
+                        }
+                        let path = e.path();
+                        if path.extension().is_none_or(|ext| ext != "jsonl") {
+                            continue;
+                        }
+                        let Ok(meta) = fs::symlink_metadata(&path) else {
+                            continue;
+                        };
+                        #[cfg(windows)]
+                        if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+                            continue;
+                        }
+                        if !meta.is_file() {
+                            continue;
+                        }
+                        let Some(id) = path.file_stem().and_then(|n| n.to_str()) else {
+                            continue;
+                        };
+                        let mtime = std::cmp::Reverse(meta.modified().unwrap_or(UNIX_EPOCH));
+                        newest.insert((mtime, id.to_owned(), path));
+                        if newest.len() > keep {
+                            newest.pop_last();
+                            truncated = true;
                         }
                     }
                 }

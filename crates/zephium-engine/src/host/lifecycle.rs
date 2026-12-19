@@ -248,13 +248,13 @@ impl EngineHost {
             .get(&id)
             .map(|partition| partition.profile());
         #[cfg(target_os = "macos")]
-        if let Some(profile) = profile {
-            if !self.unbind_extension_browser_surface_view(profile, id) {
-                self.native_resource_accounting_failed = true;
-                (self.native_terminal_failure)(
-                    "macOS extension browser surface could not unbind a retiring view",
-                );
-            }
+        if let Some(profile) = profile
+            && !self.unbind_extension_browser_surface_view(profile, id)
+        {
+            self.native_resource_accounting_failed = true;
+            (self.native_terminal_failure)(
+                "macOS extension browser surface could not unbind a retiring view",
+            );
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         self.forget_fullscreen(id);

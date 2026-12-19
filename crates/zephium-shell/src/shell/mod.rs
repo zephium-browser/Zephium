@@ -93,6 +93,8 @@ macro_rules! key {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub mod check;
+#[cfg(feature = "gallery")]
+pub mod gallery;
 #[cfg(feature = "measure")]
 pub mod measure;
 
@@ -273,10 +275,6 @@ pub struct Shell {
     side: SideState,
     sidebar: Spring,
     dock: Spring,
-    /// The field opening downward.
-    unfold: Spring,
-    /// The field's height as it opens into what it shows.
-    field_h: Spring,
     menu: Option<menu::OpenMenu>,
     /// The window is too narrow for the sidebar beside the canvas.
     narrow: bool,
@@ -288,7 +286,7 @@ pub struct Shell {
     waiting: Option<(Move, CardId, Task<()>)>,
     remove_after: Option<CardId>,
     info: HashMap<CardId, PageInfo>,
-    notes: HashMap<CardId, Entity<NoteView>>,
+    notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
     recent: Vec<CardId>,
     switcher: Option<usize>,
     undo: Vec<(WorkspaceId, Undo)>,
@@ -296,7 +294,6 @@ pub struct Shell {
     look: Look,
     /// The window's size at the last frame, in logical pixels.
     size: (f32, f32),
-    started: std::time::Instant,
     asking: Vec<ask::Asking>,
     outside: std::collections::VecDeque<(u64, zephium_host::cards::outside::Permission)>,
     /// Search results pulled out as cards: result to card.
@@ -433,7 +430,7 @@ impl Shell {
             },
         ));
         let field = FieldState::new(window, cx, &mut subs);
-        let side = SideState::new();
+        let side = SideState::new(cx.focus_handle());
         let empty = snap.canvas.as_ref().is_none_or(|c| c.cards.is_empty());
         let mut shell = Self {
             connected: Default::default(),
@@ -451,8 +448,6 @@ impl Shell {
             side,
             sidebar: Spring::new(1.),
             dock: Spring::new(if empty { 0. } else { 1. }),
-            unfold: Spring::new(0.),
-            field_h: Spring::new(field::FIELD_H),
             menu: None,
             narrow: false,
             side_aside: false,
@@ -472,7 +467,6 @@ impl Shell {
                 let s = window.viewport_size();
                 (f32::from(s.width), f32::from(s.height))
             },
-            started: std::time::Instant::now(),
             asking: Vec::new(),
             outside: Default::default(),
             pulled: HashMap::new(),
@@ -497,7 +491,7 @@ impl Shell {
                 && let Some(mark) = media::bundled_mark(&site)
             {
                 let mark = std::sync::Arc::new(mark);
-                shell.board.borrow_mut().media.set_site_icon(site, mark);
+                shell.board.borrow_mut().media.set_site_icon(site, mark, cx);
             }
             shell.pages.borrow_mut().fetch_icon(&app.url);
         }
@@ -514,6 +508,10 @@ impl Shell {
     }
 
     /// The look changed: light, dark or reduced motion.
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
     pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         self.look = look;
         {
@@ -531,6 +529,13 @@ impl Shell {
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |s, cx| s.set_look(look, cx));
         cx.notify();
+    }
+
+    pub fn interrupted(&mut self, cx: &mut Context<Self>) {
+        self.notice(
+            "Zephium closed before it could confirm that all changes were saved",
+            cx,
+        );
     }
 
     /// The search drawn on the canvas, to be filled as results arrive.
@@ -790,6 +795,7 @@ impl Shell {
     ) -> Option<Operation> {
         if self.store.product().is_some() {
             self.enqueue(self.scope, m::Job::Edit(intent), m::After::Sync);
+            cx.notify();
             return None;
         }
         let op = self
@@ -890,18 +896,18 @@ impl Shell {
                         );
                     },
                 );
-                self._subs.push(sub);
-                self.notes.insert(c.id, view);
+                self.notes.insert(c.id, (view, sub));
             }
         }
         self.notes.retain(|id, _| faces.contains_key(id));
         {
             let mut b = self.board.borrow_mut();
+            b.crashed.retain(|id| faces.contains_key(id));
             b.faces = faces;
             b.notes = self
                 .notes
                 .iter()
-                .map(|(id, v)| (*id, v.clone().into()))
+                .map(|(id, (v, _))| (*id, v.clone().into()))
                 .collect();
         }
         let shapes = self.shapes();
@@ -946,13 +952,20 @@ impl Shell {
         };
         let p = self.look.palette;
         let tray = paint::mix(
-            p.ground,
-            p.ink,
+            p.surface.canvas,
+            p.text.primary,
             if self.look.is_dark() { 0.035 } else { 0.055 },
         );
+        let runs = self.run_cards();
+        let run = |c: &&m::Card| {
+            runs.is_some_and(|r| {
+                r.contains_key(&c.id) || c.origin.parent().is_some_and(|p| r.contains_key(&p))
+            })
+        };
         let mut shapes = Vec::new();
         for (g, cards) in canvas.outline() {
-            if cards.len() < 2 {
+            // A run's cards are laid out by the run, beside its answer.
+            if cards.len() < 2 || cards.iter().any(run) {
                 continue;
             }
             // A group is named after what started it: the card that
@@ -970,7 +983,7 @@ impl Shell {
                     rect,
                     color: tray,
                     radius: 22.,
-                    label: (i == 0 && !name.is_empty()).then(|| (name.clone(), p.ink_soft)),
+                    label: (i == 0 && !name.is_empty()).then(|| (name.clone(), p.text.secondary)),
                 });
             }
         }
@@ -981,15 +994,47 @@ impl Shell {
     fn arrange_cards(&mut self) {
         let mut cards = self.cards().to_vec();
         cards.sort_by_key(|c| c.id);
-        let items: Vec<arrange::Item> = cards
+        // A run lays out its own cards; the rest of the canvas keeps clear of them.
+        let runs: Vec<(CardId, Rect)> = self
+            .run_cards()
+            .map(|r| {
+                r.iter()
+                    .map(|(id, c)| {
+                        let b = c.bounds;
+                        let rect = Rect::new(
+                            b.x as f32,
+                            b.y as f32,
+                            f32::from(b.width),
+                            f32::from(b.height),
+                        );
+                        (*id, rect)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let run = |c: &m::Card| {
+            runs.iter()
+                .any(|(id, _)| *id == c.id || c.origin.parent() == Some(*id))
+        };
+        let mut items: Vec<arrange::Item> = cards
             .iter()
             .map(|c| arrange::Item {
                 id: c.id,
                 group: c.group,
                 rect: c.bounds.rect(),
-                fixed: c.placed_by == PlacedBy::Person,
+                fixed: c.placed_by == PlacedBy::Person || run(c),
             })
             .collect();
+        items.extend(
+            runs.iter()
+                .filter(|(id, _)| cards.iter().all(|c| c.id != *id))
+                .map(|(id, rect)| arrange::Item {
+                    id: *id,
+                    group: u64::MAX - id,
+                    rect: *rect,
+                    fixed: true,
+                }),
+        );
         let mut moved = false;
         for (id, rect) in arrange::arrange(&items) {
             let bounds = Bounds::from_rect(rect);
@@ -1188,6 +1233,7 @@ impl Shell {
     // Workspaces --------------------------------------------------------------
 
     fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pages.borrow_mut().save_positions();
         if let Some(id) = self.place.card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
@@ -1247,23 +1293,9 @@ impl Shell {
         self.focus_canvas(window, cx);
     }
 
+    /// A new workspace, unnamed until the person names it or its first card does.
     fn create_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let names: Vec<String> = self
-            .snap
-            .active
-            .iter()
-            .map(|w| w.title().to_owned())
-            .collect();
-        let name = (1..)
-            .map(|n| {
-                if n == 1 {
-                    "New workspace".to_string()
-                } else {
-                    format!("New workspace {n}")
-                }
-            })
-            .find(|n| !names.contains(n))
-            .unwrap_or_default();
+        let name = String::new();
         self.leave_workspace(window, cx);
         if self.store.product().is_some() {
             self.enqueue(
@@ -1274,10 +1306,9 @@ impl Shell {
             return;
         }
         if let Some(op) = self.submit(Intent::CreateWorkspace(name), window, cx)
-            && let Some(w) = op.workspace
+            && op.workspace.is_some()
         {
             self.frame_cards(window, cx);
-            self.rename_workspace(w, window, cx);
         }
     }
 
@@ -1429,7 +1460,7 @@ impl Shell {
         if let Some(id) = Self::opened_card(&op) {
             self.push_undo(Undo::Opened(id));
             self.bring_into_view(id, cx);
-            if let Some(note) = self.notes.get(&id).cloned() {
+            if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
                 note.update(cx, |n, cx| n.focus(window, cx));
             }
         }
@@ -1456,7 +1487,7 @@ impl Shell {
         match card.kind {
             CardKind::Note(_) => {
                 self.go_to(id, cx);
-                if let Some(note) = self.notes.get(&id).cloned() {
+                if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
                     note.update(cx, |n, cx| n.focus(window, cx));
                 }
             }
@@ -1571,7 +1602,8 @@ impl Shell {
     fn remove(&mut self, ids: Vec<CardId>, window: &mut Window, cx: &mut Context<Self>) {
         if self.store.product().is_some() {
             if !ids.is_empty() {
-                self.enqueue(self.scope, m::Job::Remove(ids), m::After::Sync)
+                self.enqueue(self.scope, m::Job::Remove(ids), m::After::Sync);
+                cx.notify();
             }
             return;
         }
@@ -1620,6 +1652,9 @@ impl Shell {
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.undo_in_sidebar(window, cx) {
+            return;
+        }
         if self.pages.borrow_mut().undo(false) {
             return;
         }
@@ -1686,6 +1721,7 @@ impl Shell {
                         .map(|(id, rect)| (*id, Bounds::from_rect(*rect)))
                         .collect();
                     self.enqueue(self.scope, m::Job::Place(moves), m::After::Sync);
+                    cx.notify();
                     return;
                 }
                 let before: Vec<_> = edits
@@ -1786,7 +1822,7 @@ impl Shell {
             PageEvent::Icon { id, icon } => {
                 let mut b = self.board.borrow_mut();
                 let site = b.faces.get(&id).and_then(|f| f.site.clone());
-                b.media.set_icon(id, site, icon);
+                b.media.set_icon(id, site, icon, cx);
             }
             PageEvent::Picture { id, bytes } => {
                 let decode = cx
@@ -1838,8 +1874,17 @@ impl Shell {
             }
             PageEvent::SiteIcon { url, icon } => {
                 if let Some(site) = media::site(&url) {
-                    self.board.borrow_mut().media.set_site_icon(site, icon);
+                    self.board.borrow_mut().media.set_site_icon(site, icon, cx);
                 }
+            }
+            PageEvent::Crashed { id } => {
+                let mut board = self.board.borrow_mut();
+                board.crashed.insert(id);
+                board.loading.remove(&id);
+                board.reveals.remove(&id);
+                self.info.entry(id).or_default().loading = false;
+                drop(board);
+                self.canvas.update(cx, |_, cx| cx.notify());
             }
             PageEvent::Gone { id } => {
                 self.info.entry(id).or_default().loading = false;
@@ -1924,7 +1969,10 @@ impl Shell {
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {
                 if let Some(id) = self.open_page_id() {
+                    self.board.borrow_mut().crashed.remove(&id);
                     self.pages.borrow_mut().reload(id);
+                    self.canvas.update(cx, |_, cx| cx.notify());
+                    cx.notify();
                 }
             }
             Command::Back => {
@@ -1967,12 +2015,15 @@ impl Shell {
             return;
         }
         if self.field.focused(window, cx) {
-            self.field.close(window, cx);
-            self.return_focus(window, cx);
+            self.field_escape(window, cx);
             return;
         }
         if self.side.renaming.is_some() {
             self.side.renaming = None;
+            return;
+        }
+        if self.side.focus.is_focused(window) {
+            self.return_focus(window, cx);
             return;
         }
         if self.place != Place::Canvas {
@@ -2237,13 +2288,13 @@ fn canvas_style(look: &Look) -> Style {
     let p = look.palette;
     Style {
         label: "Canvas".into(),
-        ground: p.ground,
-        grid: Some(p.ground_mark),
-        connection: p.line_strong,
+        ground: p.surface.canvas,
+        grid: Some(p.text.quaternary),
+        connection: p.control.border,
         selection: p.accent,
         radius: board::RADIUS,
         text_size: 14.,
-        travel: look.duration(zephium_ui::motion::TRAVEL),
+        travel: look.duration(zephium_ui::motion::settle_time(zephium_ui::motion::PANE)),
     }
 }
 

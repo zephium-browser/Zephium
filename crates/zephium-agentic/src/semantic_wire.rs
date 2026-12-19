@@ -256,15 +256,14 @@ pub fn decode_semantic_snapshot(
                 })
             })
             .transpose()?;
-        if let Some(support) = fill_support {
-            if !matches!(
+        if let Some(support) = fill_support
+            && (!matches!(
                 role,
                 SemanticRole::Textbox | SemanticRole::Searchbox | SemanticRole::Combobox
             ) || (support == crate::SemanticFillSupport::Supported)
-                != operations.contains(SemanticOperationClass::Fill)
-            {
-                return Err(SemanticDecodeError::NodeContract);
-            }
+                != operations.contains(SemanticOperationClass::Fill))
+        {
+            return Err(SemanticDecodeError::NodeContract);
         }
 
         let mut raw_name =

@@ -1062,10 +1062,6 @@ fn delivery_notification_reenters_outside_native_lock_without_opening_acquire_or
 
 #[test]
 fn concurrent_delivery_registration_and_notification_loss_cannot_miss_each_other() {
-    struct Listener;
-    impl std::task::Wake for Listener {
-        fn wake(self: Arc<Self>) {}
-    }
     for _ in 0..64 {
         let (mut rows, admission, guard) = setup();
         let lease = leased(&mut rows, &guard);
@@ -1080,7 +1076,7 @@ fn concurrent_delivery_registration_and_notification_loss_cannot_miss_each_other
                 drop(notification);
             });
             barrier.wait();
-            let _ = ticket.register_waker(Arc::new(Listener).into());
+            let _ = ticket.register_waker(std::task::Waker::noop().clone());
         });
         drop(completion);
         assert!(matches!(

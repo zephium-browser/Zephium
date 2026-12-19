@@ -65,10 +65,11 @@ pub fn semantic_shows_value(
 /// split into its dates; any other value is itself.
 pub fn semantic_picker_values(value: &str) -> Vec<String> {
     for separator in [" - ", " to ", " – ", " — "] {
-        if let Some((from, to)) = value.split_once(separator) {
-            if typed_date(from).is_some() && typed_date(to).is_some() {
-                return vec![from.trim().to_owned(), to.trim().to_owned()];
-            }
+        if let Some((from, to)) = value.split_once(separator)
+            && typed_date(from).is_some()
+            && typed_date(to).is_some()
+        {
+            return vec![from.trim().to_owned(), to.trim().to_owned()];
         }
     }
     vec![value.to_owned()]

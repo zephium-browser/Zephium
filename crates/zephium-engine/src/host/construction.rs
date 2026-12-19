@@ -1362,20 +1362,15 @@ impl EngineHost {
                 // Title callbacks carry no navigation identifier. Do not let
                 // an inactive spare, transitional document, or callback
                 // queued by the prior document publish directly into chrome.
-                if let Some(epoch) = title_navigation.current_committed() {
-                    if title_navigation.is_current(epoch) {
-                        let id = title_id.get();
-                        let queued_permit = title_permit.clone();
-                        let queued_navigation = title_navigation.clone();
-                        with_title_observation(id, move |host| {
-                            host.emit_title_observation(
-                                id,
-                                &queued_permit,
-                                &queued_navigation,
-                                epoch,
-                            );
-                        });
-                    }
+                if let Some(epoch) = title_navigation.current_committed()
+                    && title_navigation.is_current(epoch)
+                {
+                    let id = title_id.get();
+                    let queued_permit = title_permit.clone();
+                    let queued_navigation = title_navigation.clone();
+                    with_title_observation(id, move |host| {
+                        host.emit_title_observation(id, &queued_permit, &queued_navigation, epoch);
+                    });
                 }
             });
 
@@ -2356,9 +2351,13 @@ impl EngineHost {
         if zephium_webext_macos::tracing() {
             unsafe { crate::platform::imp::native_webview(&view).setInspectable(true) };
         }
-        // Private windows never get the Ask panel's reader.
+        // Private windows never get the Ask panel's reader. The app check's
+        // own page is the one exception, and no shipping build has it.
         #[cfg(all(feature = "agentic-browser", target_os = "macos"))]
-        if public_card || !matches!(partition, Partition::Ephemeral(_)) {
+        if public_card
+            || super::workflow::check_page(partition, url)
+            || !matches!(partition, Partition::Ephemeral(_))
+        {
             let committed = navigation.clone();
             let settled = navigation.clone();
             *page_reader.borrow_mut() = crate::platform::macos::browse_reader::BrowseReader::new(
@@ -2652,9 +2651,13 @@ impl EngineHost {
             !report_failure && !native_popup,
         )
         .ok();
-        // Private windows never get the Ask panel's reader.
+        // Private windows never get the Ask panel's reader. The app check's
+        // own page is the one exception, and no shipping build has it.
         #[cfg(all(feature = "agentic-browser", target_os = "windows"))]
-        if public_card || !matches!(partition, Partition::Ephemeral(_)) {
+        if public_card
+            || super::workflow::check_page(partition, url)
+            || !matches!(partition, Partition::Ephemeral(_))
+        {
             let committed = navigation.clone();
             *page_reader.borrow_mut() = crate::platform::windows::browse_reader::BrowseReader::new(
                 wry::WebViewExtWindows::webview(&view),

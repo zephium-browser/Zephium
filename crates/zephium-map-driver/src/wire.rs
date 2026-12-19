@@ -435,10 +435,10 @@ pub(crate) use site::display_path as path;
 
 fn address(entry: &site::Entry) -> Url {
     let mut url = entry.key.as_url().clone();
-    if url.fragment().is_none() {
-        if let Some(fragment) = entry.locator.fragment() {
-            url.set_fragment(fragment.strip_prefix('#'));
-        }
+    if url.fragment().is_none()
+        && let Some(fragment) = entry.locator.fragment()
+    {
+        url.set_fragment(fragment.strip_prefix('#'));
     }
     url
 }

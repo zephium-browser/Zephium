@@ -495,10 +495,10 @@ fn html_insertion_point(html: &str) -> usize {
         return after;
     }
     let leading = bom + (html.len() - bom - html[bom..].trim_start().len());
-    if lower[leading..].starts_with("<!doctype") {
-        if let Some(end) = tag_end(&lower[leading..]) {
-            return leading + end + 1;
-        }
+    if lower[leading..].starts_with("<!doctype")
+        && let Some(end) = tag_end(&lower[leading..])
+    {
+        return leading + end + 1;
     }
     bom
 }

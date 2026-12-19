@@ -4,12 +4,12 @@ use tokio::{
     sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore},
     task::JoinHandle,
 };
-use zephium_app::product::{
-    ProductService, Query, ResourceId, Scope, Step, TaskState, View, Workflow, WorkflowDetail,
-};
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::WebviewEngine;
+use zephium_product::{
+    ProductService, Query, ResourceId, Scope, Step, TaskState, View, Workflow, WorkflowDetail,
+};
 pub use zephium_workflows::{
     Approval, Clock, Decision, Error, Follow, Outcome, Pause, PickChange, Picker, Preview, Reason,
     Value,
@@ -84,7 +84,7 @@ impl Jobs {
 
 #[derive(Clone)]
 pub(super) struct OpenPage {
-    pub source: zephium_app::product::CardId,
+    pub source: zephium_product::CardId,
     pub item: ItemId,
     pub visible: watch::Receiver<bool>,
     pub picker: Arc<Semaphore>,
@@ -417,7 +417,7 @@ impl Recorded {
     pub fn review(
         &mut self,
         edits: Vec<ReviewEdit>,
-        schedule: Option<zephium_app::product::Schedule>,
+        schedule: Option<zephium_product::Schedule>,
     ) -> Result<()> {
         let labels = self.sentences();
         let mut order: Vec<_> = (0..labels.len()).collect();

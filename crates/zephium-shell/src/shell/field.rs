@@ -1,5 +1,9 @@
 //! The field: type an address or words, or find a card, workspace or app.
 
+use std::collections::VecDeque;
+use std::ops::Range;
+use zephium_core::product::{FieldPlace, MAX_FIELD_DRAFTS};
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::StatefulInteractiveElement as _;
@@ -8,18 +12,18 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, ParentElement, SharedString, Styled, Subscription,
     Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
-use zephium_ui::activity::{AgentState, StateDot};
-use zephium_ui::look::{radius, size, space, text, Elevation};
+use gpui_component::input::{InputEvent, InputState};
+use zephium_ui::activity::{AgentState, StateMark};
+use zephium_ui::field::{self as ui, measure, FieldRow};
+use zephium_ui::look::{radius, space, text, Elevation};
 use zephium_ui::style::TextStyled;
 use zephium_ui::{Glyph, Icon, IconName, Keys};
 
 use super::search::Mode;
-use super::status::RunLine;
-use super::{Place, SearchAsked, Shell};
+use super::{Chrome, Place, SearchAsked, Shell};
 use crate::model::{CardId, CardKind, Origin, ResourceId, WorkspaceId};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     /// Opens a new card.
     New,
@@ -30,7 +34,10 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
     Go(String),
-    Search { url: String, words: String },
+    Search {
+        url: String,
+        words: String,
+    },
     Card(CardId),
     Workspace(WorkspaceId),
     App(ResourceId),
@@ -38,6 +45,8 @@ pub enum Pick {
     Workflow(u64),
     Record,
     Agent(String),
+    /// What the finished run made.
+    Result,
 }
 
 pub struct Row {
@@ -45,6 +54,21 @@ pub struct Row {
     pub glyph: Glyph,
     pub title: SharedString,
     pub detail: SharedString,
+}
+
+/// Where a draft was typed: the workspace, and a new card or an open page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place2 {
+    Stored(FieldPlace),
+    Preview(Option<WorkspaceId>, Target),
+}
+
+/// What was typed and not sent, with where the caret and selection were.
+#[derive(Clone, Debug, PartialEq)]
+struct Draft {
+    text: String,
+    selection: Range<usize>,
+    reversed: bool,
 }
 
 pub struct FieldState {
@@ -62,6 +86,21 @@ pub struct FieldState {
     pub agent: Option<bool>,
     /// The working agent's run, opened from the field.
     pub run_open: bool,
+    /// The suggestions put away with Escape, the words kept.
+    pub folded: bool,
+    /// The field opening and closing.
+    pub motion: ui::Motion,
+    /// Whether the field shows the decision a run waits for, so the sheet
+    /// under it stays away.
+    pub hosts_stop: bool,
+    /// Where the words in the input were typed.
+    at: Place2,
+    /// Words typed elsewhere and not sent, by where they were typed.
+    drafts: VecDeque<(Place2, Draft)>,
+    /// Words sent to the agent, cleared once the run is accepted.
+    pending: Option<(Place2, String)>,
+    /// The open page's address as the field was given it: not a draft.
+    address: Option<String>,
 }
 
 impl FieldState {
@@ -78,7 +117,33 @@ impl FieldState {
             mode: None,
             agent: None,
             run_open: false,
+            folded: false,
+            motion: ui::Motion::default(),
+            hosts_stop: false,
+            at: Place2::Preview(None, Target::New),
+            drafts: VecDeque::new(),
+            pending: None,
+            address: None,
         }
+    }
+
+    pub(super) fn restore(&mut self, drafts: Vec<(FieldPlace, String)>) {
+        for (place, text) in drafts {
+            let end = text.len();
+            self.drafts.push_back((
+                Place2::Stored(place),
+                Draft {
+                    text,
+                    selection: end..end,
+                    reversed: false,
+                },
+            ));
+        }
+    }
+
+    fn take(&mut self, at: Place2) -> Option<Draft> {
+        let i = self.drafts.iter().position(|v| v.0 == at)?;
+        self.drafts.remove(i).map(|v| v.1)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
@@ -93,17 +158,95 @@ impl FieldState {
         self.input.read(cx).value().to_string()
     }
 
-    pub fn close(&mut self, window: &mut Window, cx: &mut gpui::App) {
+    /// Puts the field away. What was typed stays, as the draft of where it
+    /// was typed; an open page's own address is not a draft.
+    pub fn close(&mut self, _: &mut Window, _: &mut gpui::App) {
         self.shown = false;
         self.rows.clear();
         self.highlight = 0;
         self.tile = None;
         self.mode = None;
         self.agent = None;
-        self.target = Target::New;
+        self.folded = false;
+    }
+
+    /// Empties the field: the words were sent, or the person cleared them.
+    pub fn clear(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        self.take(self.at);
         if !self.text(cx).is_empty() {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
         }
+    }
+
+    fn draft(&self, cx: &gpui::App) -> Option<Draft> {
+        let s = self.input.read(cx);
+        let text = s.value().to_string();
+        (!text.is_empty()).then(|| Draft {
+            text,
+            selection: s.selected_range(),
+            reversed: s.is_selection_reversed(),
+        })
+    }
+
+    /// Whether the words are the person's, not the page address put there.
+    fn typed(&self, cx: &gpui::App) -> bool {
+        let text = self.text(cx);
+        !text.is_empty() && Some(&text) != self.address.as_ref()
+    }
+
+    /// Moves the input to the draft of `at`, keeping the one it held.
+    fn move_to(&mut self, at: Place2, window: &mut Window, cx: &mut gpui::App) {
+        if at == self.at {
+            return;
+        }
+        let kept = self
+            .draft(cx)
+            .filter(|d| Some(&d.text) != self.address.as_ref());
+        self.address = None;
+        match kept {
+            Some(d) => {
+                self.drafts.push_front((self.at, d));
+                self.drafts.truncate(MAX_FIELD_DRAFTS);
+            }
+            None => {
+                self.take(self.at);
+            }
+        }
+        self.at = at;
+        let next = self.take(at);
+        self.rows.clear();
+        self.highlight = 0;
+        self.folded = false;
+        self.input.update(cx, |s, cx| match next {
+            Some(d) => {
+                s.set_value(d.text, window, cx);
+                s.set_selected_range_with_direction(d.selection, d.reversed, cx);
+            }
+            None => {
+                if !s.value().is_empty() {
+                    s.set_value("", window, cx)
+                }
+            }
+        });
+    }
+
+    /// The words were accepted where they were typed: they are no longer a
+    /// draft there.
+    fn forget(&mut self, at: Place2, words: &str, window: &mut Window, cx: &mut gpui::App) -> bool {
+        if self.at == at {
+            if self.text(cx) == words {
+                self.clear(window, cx);
+                return true;
+            }
+        } else if self
+            .drafts
+            .iter()
+            .any(|(place, d)| *place == at && d.text == words)
+        {
+            self.take(at);
+            return true;
+        }
+        false
     }
 }
 
@@ -128,7 +271,26 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Change => self.suggest(cx),
+            InputEvent::Change => {
+                self.save_field(cx);
+                self.field.folded = false;
+                self.suggest(cx)
+            }
+            // Cmd/Ctrl+Return gives the words to the agent.
+            InputEvent::PressEnter {
+                secondary: true, ..
+            } => {
+                let ask = self
+                    .field
+                    .rows
+                    .iter()
+                    .find(|r| matches!(r.pick, Pick::Agent(_)))
+                    .map(|r| r.pick.clone());
+                match ask {
+                    Some(pick) => self.pick(pick, window, cx),
+                    None => self.accept_field(window, cx),
+                }
+            }
             InputEvent::PressEnter { .. } => self.accept_field(window, cx),
             InputEvent::Blur => {
                 if self.place != Place::Canvas && self.field.shown {
@@ -139,9 +301,76 @@ impl Shell {
                 cx.notify();
             }
             InputEvent::Focus => {
+                self.field.folded = false;
                 self.suggest(cx);
             }
         }
+    }
+
+    fn save_field(&self, cx: &gpui::App) {
+        if let Place2::Stored(place) = self.field.at {
+            let text = self.field.text(cx);
+            let body = if Some(&text) == self.field.address.as_ref() {
+                String::new()
+            } else {
+                text
+            };
+            self.enqueue(
+                self.scope,
+                crate::model::Job::Draft(place, body),
+                crate::model::After::Sync,
+            );
+        }
+    }
+
+    pub(super) fn accepted_creation(
+        &mut self,
+        place: FieldPlace,
+        text: &str,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        self.field.forget(Place2::Stored(place), text, window, cx);
+    }
+
+    fn sent_field(&mut self, at: Place2, words: &str, window: &mut Window, cx: &mut gpui::App) {
+        if self.field.forget(at, words, window, cx)
+            && let Place2::Stored(place) = at
+        {
+            self.enqueue(
+                self.scope,
+                crate::model::Job::Draft(place, String::new()),
+                crate::model::After::Sync,
+            );
+        }
+    }
+
+    /// Where words typed in the field now belong.
+    fn field_place(&self) -> Place2 {
+        let target = match (self.place, self.field.target) {
+            (Place::Canvas, _) => Target::New,
+            (_, t) => t,
+        };
+        if let Some(product) = self.store.product()
+            && let Some(workspace) = product.state.native.workspace
+        {
+            let page = match target {
+                Target::New => None,
+                Target::Page(id) => match product.state.bindings.cards.get(&id) {
+                    Some((id, _)) => Some(*id),
+                    None => return Place2::Preview(self.workspace(), target),
+                },
+            };
+            return Place2::Stored(FieldPlace { workspace, page });
+        }
+        Place2::Preview(self.workspace(), target)
+    }
+
+    /// Keeps the field's words with the place they were typed in: leaving a
+    /// workspace or page keeps them there, coming back brings them back.
+    pub(super) fn sync_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.field_place();
+        self.field.move_to(at, window, cx);
     }
 
     /// Cmd/Ctrl+L: the field, for the open page's address or a new card.
@@ -155,10 +384,17 @@ impl Shell {
                 .unwrap_or_default();
             self.field.target = Target::Page(id);
             self.field.shown = true;
+            self.sync_field(window, cx);
+            let draft = self.field.typed(cx);
+            if !draft {
+                self.field.address = Some(url.clone());
+            }
             self.field.input.update(cx, |s, cx| {
-                s.set_value(url, window, cx);
+                if !draft {
+                    s.set_value(url, window, cx);
+                    s.select_all(window, cx);
+                }
                 s.focus(window, cx);
-                s.select_all(window, cx);
             });
         } else {
             self.new_field(window, cx);
@@ -166,19 +402,17 @@ impl Shell {
         self.suggest(cx);
     }
 
-    /// Cmd/Ctrl+T: the field, for a new card.
+    /// Cmd/Ctrl+T: the field, for a new card. Words typed for a new card and
+    /// not sent are still there.
     pub(super) fn new_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.place.card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
         self.field.target = Target::New;
         self.field.shown = self.place != Place::Canvas;
-        self.field.input.update(cx, |s, cx| {
-            s.set_value("", window, cx);
-            s.focus(window, cx);
-        });
-        self.field.rows.clear();
-        cx.notify();
+        self.sync_field(window, cx);
+        self.field.focus(window, cx);
+        self.suggest(cx);
     }
 
     /// Writing on the canvas writes in the chosen note, else in the field.
@@ -201,14 +435,19 @@ impl Shell {
             return false;
         }
         let chosen = self.canvas.read(cx).selection.focus;
-        if let Some(note) = chosen.and_then(|id| self.notes.get(&id)).cloned() {
+        if let Some(note) = chosen
+            .and_then(|id| self.notes.get(&id))
+            .map(|v| v.0.clone())
+        {
             note.update(cx, |n, cx| n.write(text, window, cx));
             return true;
         }
+        // Typing on the canvas starts afresh; a draft there is replaced.
         self.new_field(window, cx);
-        self.field
-            .input
-            .update(cx, |s, cx| s.insert(text, window, cx));
+        self.field.input.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+        });
+        self.save_field(cx);
         self.suggest(cx);
         true
     }
@@ -217,6 +456,15 @@ impl Shell {
         let typed = self.field.text(cx);
         let words = typed.trim();
         let mut rows = Vec::new();
+        let can_ask = self.field.target == Target::New && self.store.product().is_some();
+        if words.is_empty() && can_ask && self.result_ready() {
+            rows.push(Row {
+                pick: Pick::Result,
+                glyph: IconName::TaskDone.into(),
+                title: self.result_name().unwrap_or_default(),
+                detail: "Result".into(),
+            });
+        }
         if !words.is_empty() && words.len() <= 4096 {
             let lower = words.to_lowercase();
             // A workflow answers to its command, and to its name.
@@ -236,10 +484,7 @@ impl Shell {
                             pick: Pick::Workflow(w.id),
                             glyph: IconName::Play.into(),
                             title: w.name.clone(),
-                            detail: match &w.when {
-                                Some(when) => format!("{} · {when}", w.command).into(),
-                                None => w.command.clone(),
-                            },
+                            detail: w.command.clone(),
                         });
                     }
                 }
@@ -248,7 +493,7 @@ impl Shell {
                         pick: Pick::Record,
                         glyph: IconName::Stop.into(),
                         title: "Record a workflow".into(),
-                        detail: "Do it once, Zephium repeats it".into(),
+                        detail: "Workflow".into(),
                     });
                 }
                 if slash.is_some() {
@@ -258,6 +503,7 @@ impl Shell {
                     return;
                 }
             }
+            let mut agent_first = false;
             if let Some(url) = zephium_core::navigation::classify(words) {
                 let url = url.to_string();
                 if zephium_core::navigation::is_query(words) {
@@ -268,28 +514,15 @@ impl Shell {
                         },
                         glyph: IconName::Search.into(),
                         title: words.to_owned().into(),
-                        detail: "Search the web".into(),
+                        detail: "Search".into(),
                     });
-                    if self.field.target == Target::New
-                        && let Some(product) = self.store.product()
-                    {
+                    if can_ask && let Some(product) = self.store.product() {
                         let profile = product.scope().0.profile;
                         let field = zephium_search::Field::new(profile, []);
-                        let agent_first = matches!(
+                        agent_first = matches!(
                             field.understand(profile, words),
                             Ok(zephium_search::Action::Question(_))
                         );
-                        let agent = Row {
-                            pick: Pick::Agent(words.to_owned()),
-                            glyph: IconName::Bot.into(),
-                            title: words.to_owned().into(),
-                            detail: "Ask Zephium".into(),
-                        };
-                        if agent_first {
-                            rows.insert(0, agent)
-                        } else {
-                            rows.push(agent)
-                        }
                     }
                 } else {
                     rows.push(Row {
@@ -299,8 +532,21 @@ impl Shell {
                             .unwrap_or_else(|| url.clone())
                             .into(),
                         pick: Pick::Go(url),
-                        detail: "Open".into(),
+                        detail: "Site".into(),
                     });
+                }
+            }
+            if can_ask {
+                let agent = Row {
+                    pick: Pick::Agent(words.to_owned()),
+                    glyph: IconName::Task.into(),
+                    title: words.to_owned().into(),
+                    detail: "Agent".into(),
+                };
+                if agent_first {
+                    rows.insert(0, agent)
+                } else {
+                    rows.insert(rows.len().min(1), agent)
                 }
             }
             if self.field.target == Target::New {
@@ -323,7 +569,7 @@ impl Shell {
                             pick: Pick::Card(c.id),
                             glyph,
                             title: face.title.clone(),
-                            detail: "On this canvas".into(),
+                            detail: "Card".into(),
                         });
                     }
                 }
@@ -363,7 +609,7 @@ impl Shell {
                     pick: Pick::Note(words.to_owned()),
                     glyph: IconName::Note.into(),
                     title: words.to_owned().into(),
-                    detail: "New note".into(),
+                    detail: "Note".into(),
                 });
             }
         }
@@ -373,7 +619,7 @@ impl Shell {
                 if agent {
                     matches!(r.pick, Pick::Agent(_))
                 } else {
-                    matches!(r.pick, Pick::Search { .. })
+                    matches!(r.pick, Pick::Search { .. } | Pick::Go(_))
                 }
             })
         {
@@ -406,13 +652,26 @@ impl Shell {
             )
     }
 
+    /// Whether the agent is first: the switch stands on Agent.
+    fn agent_first(&self) -> bool {
+        matches!(
+            self.field.rows.first(),
+            Some(Row {
+                pick: Pick::Agent(_),
+                ..
+            })
+        )
+    }
+
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.field.target;
+        let at = self.field_place();
         if let (Pick::Search { words, .. }, Target::New, true) = (&pick, target, self.draw_searches)
         {
             let mode = self.field_mode(cx);
             let query = words.clone();
             self.field.close(window, cx);
+            self.sent_field(at, &self.field.text(cx), window, cx);
             if self.place != Place::Canvas {
                 self.go_back(window, cx);
             }
@@ -429,10 +688,50 @@ impl Shell {
             cx.notify();
             return;
         }
+        let typed = self.field.text(cx);
         self.field.close(window, cx);
+        if let Place2::Stored(place) = at
+            && let Some(product) = self.store.product()
+        {
+            use crate::model::{After, Draft, Intent, Job, Open};
+            let creation = match (&pick, target) {
+                (Pick::Go(url) | Pick::Search { url, .. }, Target::New) => Some((
+                    Intent::Open {
+                        content: Open::Page {
+                            url: url.clone(),
+                            title: String::new(),
+                        },
+                        origin: Origin::Field,
+                    },
+                    After::Page(Origin::Field, None),
+                )),
+                (Pick::Note(text), _) => Some((
+                    Intent::CreateObject(Draft::Note { text: text.clone() }),
+                    After::Note,
+                )),
+                _ => None,
+            };
+            if let Some((intent, after)) = creation {
+                if product
+                    .send(
+                        self.scope,
+                        Job::Edit(intent),
+                        After::Sent(place, typed, Box::new(after)),
+                    )
+                    .is_err()
+                {
+                    self.notice("Couldn’t save. Your words are still in the field", cx);
+                }
+                cx.notify();
+                return;
+            }
+        }
+        // Sent words stop being a draft once what they asked for is under way;
+        // the agent's only once its run is accepted.
+        let mut sent = true;
         match (pick, target) {
             (Pick::Go(url) | Pick::Search { url, .. }, Target::Page(id)) => {
-                self.pages.borrow_mut().navigate(id, &url);
+                sent = self.pages.borrow_mut().navigate(id, &url);
                 self.return_focus(window, cx);
             }
             (Pick::Go(url) | Pick::Search { url, .. }, Target::New) => {
@@ -444,9 +743,19 @@ impl Shell {
                     } else {
                         self.open_card(id, window, cx);
                     }
+                } else {
+                    sent = false;
                 }
             }
-            (Pick::Agent(words), _) => self.start_agent(words, None, window, cx),
+            (Pick::Agent(words), _) => {
+                sent = false;
+                self.field.pending = Some((at, typed.clone()));
+                self.start_agent(words, None, window, cx)
+            }
+            (Pick::Result, _) => {
+                sent = false;
+                self.run_intent(super::answer::RunIntent::Result, window, cx);
+            }
             (Pick::Card(id), _) => {
                 if self.place == Place::Canvas {
                     self.go_to(id, cx);
@@ -459,15 +768,32 @@ impl Shell {
             (Pick::App(app), _) => self.open_app(app, window, cx),
             (Pick::Note(text), _) => self.new_note(text, window, cx),
             (Pick::Workflow(id), _) => {
-                self.field.close(window, cx);
                 self.flow_intent(super::flow::FlowIntent::Run(id), cx);
             }
             (Pick::Record, _) => {
-                self.field.close(window, cx);
                 self.flow_intent(super::flow::FlowIntent::Record, cx);
             }
         }
+        if sent {
+            self.sent_field(at, &typed, window, cx);
+        }
         cx.notify();
+    }
+
+    /// The agent took the words sent from the field: they are no longer a
+    /// draft. Called with `false` when it did not take them.
+    pub(super) fn field_accepted(
+        &mut self,
+        accepted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((at, words)) = self.field.pending.take()
+            && accepted
+        {
+            self.sent_field(at, &words, window, cx);
+            cx.notify();
+        }
     }
 
     /// An app opens its page in this workspace, once.
@@ -499,6 +825,18 @@ impl Shell {
         }
     }
 
+    /// Escape in the field: first the suggestions go, the words and the focus
+    /// stay; then the field closes and the focus goes back where it was.
+    pub(super) fn field_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.field.folded && !self.field.rows.is_empty() && !self.field.text(cx).is_empty() {
+            self.field.folded = true;
+        } else {
+            self.field.close(window, cx);
+            self.return_focus(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn field_key(
         &mut self,
         e: &KeyDownEvent,
@@ -507,7 +845,7 @@ impl Shell {
     ) {
         let n = self.field.rows.len();
         let key = e.keystroke.key.as_str();
-        // With the run opened, keys belong to its line to add to it; Escape
+        // With the run opened, keys belong to its line to steer it; Escape
         // folds it away.
         if self.field.run_open && !self.field.focused(window, cx) {
             if key == "escape" {
@@ -554,53 +892,28 @@ impl Shell {
             .rows
             .iter()
             .any(|r| matches!(r.pick, Pick::Agent(_)));
-        if key == "tab" && (self.offers_modes() || agent_row) {
-            // Tab walks the search modes, then the agent, and around.
-            let back = e.keystroke.modifiers.shift;
-            let on_agent = matches!(
-                self.field.rows.first(),
-                Some(Row {
-                    pick: Pick::Agent(_),
-                    ..
-                })
-            );
-            let modes: &[Mode] = if self.offers_modes() || on_agent && self.draw_searches {
-                &Mode::ALL
-            } else {
-                &[]
-            };
-            let count = modes.len() + 1;
-            let at = if on_agent {
-                modes.len()
-            } else {
-                let now = self.field_mode(cx);
-                modes.iter().position(|m| *m == now).unwrap_or(0)
-            };
-            let next = (at + if back { count - 1 } else { 1 }) % count;
-            if next == modes.len() && agent_row {
-                self.field.agent = Some(true);
-            } else {
-                self.field.agent = Some(false);
-                if let Some(m) = modes.get(next) {
-                    self.field.mode = Some(*m);
-                }
-            }
+        if key == "tab" && agent_row && !self.field.folded {
+            // Tab switches between searching and the agent.
+            self.field.agent = Some(!self.agent_first());
             self.suggest(cx);
             cx.stop_propagation();
             return;
         }
         match key {
             "down" if n > 0 => {
-                self.field.highlight = (self.field.highlight + 1) % n;
+                if self.field.folded {
+                    self.field.folded = false;
+                } else {
+                    self.field.highlight = (self.field.highlight + 1) % n;
+                }
                 cx.stop_propagation();
             }
-            "up" if n > 0 => {
+            "up" if n > 0 && !self.field.folded => {
                 self.field.highlight = (self.field.highlight + n - 1) % n;
                 cx.stop_propagation();
             }
             "escape" => {
-                self.field.close(window, cx);
-                self.return_focus(window, cx);
+                self.field_escape(window, cx);
                 cx.stop_propagation();
             }
             _ => return,
@@ -608,9 +921,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// The room the field leaves on each side of it.
+    fn field_room(&self) -> f32 {
+        room(self.sidebar.target() < 0.5, self.chrome)
+    }
+
+    /// The field's width in a content area `w` wide.
+    pub(super) fn field_width(&self, w: f32) -> f32 {
+        ui::width(w, self.field_room())
+    }
+
     /// The field: a piece joined to the top edge of the content, the same in
-    /// every place. It opens downward into the switch, modes and suggestions
-    /// as one surface; while an agent works it says what it is doing.
+    /// every place and the same width whatever it shows. It opens downward
+    /// into the switch and suggestions, a run's detail, or a decision the
+    /// run waits for.
     pub(super) fn render_field(
         &mut self,
         w: f32,
@@ -618,530 +942,166 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
+        self.sync_field(window, cx);
         let look = self.look;
-        let p = look.palette;
-        let dark = look.is_dark();
         let over_page = self.place != Place::Canvas;
         let focused = self.field.focused(window, cx);
-        let empty = self.field.text(cx).is_empty();
-        let u = self.unfold.value().clamp(0., 1.);
+        let typed = self.field.text(cx);
+        let empty = typed.is_empty();
         let open_card = self.place.card();
-        // The run in this workspace speaks through the field: what it does,
-        // what it waits for, or why it stopped. A run that stopped to ask the
-        // person holds still and turns warm.
+        // The run in this workspace speaks through the field.
         let line = (!over_page && !focused).then(|| self.run_line()).flatten();
-        let working = line.as_ref().is_some_and(RunLine::live);
-        // One clock for everything that lives while an agent works.
-        let beat = if working && !look.reduce_motion && window.is_window_active() {
-            Some(self.started.elapsed().as_secs_f32())
-        } else {
-            None
-        };
-
-        // Width: compact at rest, wider open, never under the window's buttons.
-        // Room for the page tools, or for the corner that stands in for a
-        // hidden sidebar.
-        let corner = if self.sidebar.target() < 0.5 {
-            220.
-        } else {
-            112.
-        };
-        let tools = if over_page { 300. } else { corner };
-        let rest_w = (w - tools * 2.).clamp(280., if over_page { 560. } else { 520. });
-        let open_w = (w - 64.).clamp(280., 680.);
-        let width = lerp(rest_w, open_w, u).round();
+        let width = self.field_width(w);
         let x = ((w - width) / 2.).round();
-        let shortcut: SharedString = if cfg!(target_os = "macos") {
-            "⌘L"
-        } else {
-            "Ctrl L"
-        }
-        .into();
-        let agent_first = matches!(
-            self.field.rows.first(),
-            Some(Row {
-                pick: Pick::Agent(_),
-                ..
-            })
-        );
+        let shell = cx.entity().downgrade();
 
-        // What the piece says at rest: the open card's address, the agent's
-        // work, or the place to type.
+        // What the bar says: the open card's address, the run, or the words.
         let address = (over_page && !focused)
             .then(|| open_card.and_then(|id| self.address_of(id)))
             .flatten();
-        let bar = div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::S4)
-            .h(px(FIELD_H))
-            .pl(px(14.))
-            .pr(space::S4)
-            .map(|el| {
-                if let Some((glyph, host, rest)) = address {
-                    el.justify_center()
-                        .cursor_text()
-                        .child(glyph.render(px(15.), p.ink_soft))
-                        .child(
-                            div()
-                                .flex()
-                                .min_w_0()
-                                .text_step(text::UI)
-                                .child(div().flex_none().text_color(p.ink).medium().child(host))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .one_line()
-                                        .text_color(p.ink_faint)
-                                        .child(rest),
-                                ),
-                        )
-                } else if let Some(line) = &line {
-                    el.children(self.run_bar(line, beat, cx))
-                } else {
-                    el.child(
-                        Icon::new(if agent_first {
-                            IconName::Sparkles
-                        } else {
-                            IconName::Search
+        let bar = if let Some((glyph, host, rest)) = address {
+            ui::address_bar(glyph, host, rest)
+        } else if let Some(line) = &line {
+            self.run_bar(line, width, cx)
+        } else {
+            let end = if focused {
+                None
+            } else if empty {
+                Some(Keys(super::side::keys("L")).into_any_element())
+            } else {
+                let shell = shell.clone();
+                Some(
+                    zephium_ui::Button::icon("field-clear", IconName::Cancel, "Clear")
+                        .size(zephium_ui::ButtonSize::Regular)
+                        .on_click(move |window, cx| {
+                            let _ = shell.update(cx, |this, cx| {
+                                this.field.close(window, cx);
+                                this.field.clear(window, cx);
+                                this.save_field(cx);
+                                cx.notify();
+                            });
                         })
-                        .size(size::ICON)
-                        .color(if agent_first {
-                            p.alive
-                        } else if focused {
-                            p.ink_soft
-                        } else {
-                            p.ink_faint
-                        }),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().text_color(p.ink).child(
-                            Input::new(&self.field.input)
-                                .appearance(false)
-                                .px_0()
-                                .py_0()
-                                .h(px(22.))
-                                .text_size(text::LEAD.size),
-                        ),
-                    )
-                    .when(!focused && !empty, |el| {
-                        el.child(
-                            zephium_ui::Button::icon("field-clear", IconName::Cancel, "Clear")
-                                .size(zephium_ui::ButtonSize::Small)
-                                .on_click({
-                                    let shell = cx.entity().downgrade();
-                                    move |window, cx| {
-                                        let _ = shell.update(cx, |this, cx| {
-                                            this.field.close(window, cx);
-                                            cx.notify();
-                                        });
-                                    }
-                                }),
-                        )
-                    })
-                    .when(!focused && empty, |el| el.child(Keys(shortcut.clone())))
-                }
-            });
+                        .into_any_element(),
+                )
+            };
+            ui::input_bar(ui::field_input(&self.field.input), focused, end)
+        };
 
-        // Open: the switch between searching and the agent, the modes, and
-        // what the words could mean. The switch shows only when the words
-        // can go either way.
-        let can_ask = self.field.target == Target::New
-            && self
+        // What it opens into.
+        let mut parts: Vec<AnyElement> = Vec::new();
+        let mut tall = 0.;
+        self.field.hosts_stop = false;
+        if focused && !self.field.folded {
+            let agent_row = self
                 .field
                 .rows
                 .iter()
                 .any(|r| matches!(r.pick, Pick::Agent(_)));
-        let switch = (focused && can_ask && !empty).then(|| {
-            let modes = self.offers_modes().then(|| {
-                let now = self.field_mode(cx);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S1)
-                    .children(Mode::ALL.iter().map(|m| {
-                        let on = *m == now;
-                        let m = *m;
-                        div()
-                            .id(SharedString::from(format!("mode-{}", m.name())))
-                            .role(gpui::Role::RadioButton)
-                            .aria_label(SharedString::from(m.name()))
-                            .aria_selected(on)
-                            .h(size::CONTROL_SM)
-                            .px(space::S4)
-                            .flex()
-                            .items_center()
-                            .rounded(radius::SM)
-                            .text_step(text::SMALL)
-                            .cursor_pointer()
-                            .when(on, |el| el.bg(p.selected).text_color(p.ink).medium())
-                            .when(!on, |el| {
-                                el.text_color(p.ink_faint)
-                                    .hover(move |s| s.bg(p.hover).text_color(p.ink_soft))
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.field.mode = Some(m);
-                                    this.field.agent = Some(false);
-                                    this.suggest(cx);
-                                }),
-                            )
-                            .child(m.name())
-                    }))
-            });
-            let side = |id: &'static str, icon: IconName, name: &'static str, on: bool, agent| {
-                div()
-                    .id(id)
-                    .role(gpui::Role::RadioButton)
-                    .aria_label(name)
-                    .aria_selected(on)
-                    .h(size::CONTROL_SM)
-                    .px(space::S4)
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .rounded(radius::SM)
-                    .text_step(text::SMALL)
-                    .medium()
-                    .cursor_pointer()
-                    .map(|el| {
-                        if on {
-                            el.bg(if dark {
-                                p.surface.blend(p.hover)
-                            } else {
-                                p.surface
-                            })
-                            .shadow(look.depth(Elevation::Rest))
-                            .text_color(p.ink)
-                        } else {
-                            el.text_color(p.ink_soft)
-                                .hover(move |s| s.text_color(p.ink))
-                        }
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
+            let agent_first = self.agent_first();
+            if agent_row && !empty {
+                let modes: Vec<(SharedString, bool)> = if self.offers_modes() {
+                    let now = self.field_mode(cx);
+                    Mode::ALL
+                        .iter()
+                        .map(|m| (SharedString::from(m.name()), *m == now))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let on_agent = {
+                    let shell = shell.clone();
+                    ui::value_handler(move |agent: bool, _, cx| {
+                        let _ = shell.update(cx, |this, cx| {
                             this.field.agent = Some(agent);
                             this.suggest(cx);
-                        }),
-                    )
-                    .child(Icon::new(icon).size(size::ICON_SM).color(if on {
-                        if agent {
-                            p.alive
-                        } else {
-                            p.accent
-                        }
-                    } else {
-                        p.ink_faint
-                    }))
-                    .child(name)
-            };
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::S5)
-                .h(px(SWITCH_H))
-                .px(space::S4)
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .p(space::S1)
-                        .gap(space::S1)
-                        .rounded(radius::MD)
-                        .bg(if dark {
-                            p.sunken
-                        } else {
-                            p.press.opacity(0.75)
-                        })
-                        .child(side(
-                            "as-search",
-                            IconName::Search,
-                            "Search",
-                            !agent_first,
-                            false,
-                        ))
-                        .child(side(
-                            "as-agent",
-                            IconName::Sparkles,
-                            "Agent",
-                            agent_first,
-                            true,
-                        )),
-                )
-                .when(!agent_first, |el| el.children(modes))
-                .when(agent_first, |el| {
-                    el.child(
-                        div()
-                            .min_w_0()
-                            .one_line()
-                            .text_step(text::SMALL)
-                            .text_color(p.ink_faint)
-                            .child("Works in this workspace. Asks before anything it cannot undo."),
-                    )
-                })
-        });
-        let search_detail: Option<SharedString> = self
-            .offers_modes()
-            .then(|| format!("Search {}", self.field_mode(cx).name().to_lowercase()).into());
-        let rows = (focused && !self.field.rows.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .flex_col()
-                .gap(px(ROW_GAP))
-                .px(space::S3)
-                .py(px(ROWS_PAD))
-                .children(self.field.rows.iter().enumerate().map(|(i, row)| {
-                    let lit = i == self.field.highlight;
-                    let pick = row.pick.clone();
-                    let kind = match row.pick {
-                        Pick::Agent(_) => Tile::Agent,
-                        Pick::Search { .. } => Tile::Search,
-                        _ => Tile::Plain,
-                    };
-                    div()
-                        .id(("pick", i))
-                        .role(gpui::Role::ListBoxOption)
-                        .aria_label(row.title.clone())
-                        .aria_selected(lit)
-                        .flex()
-                        .items_center()
-                        .gap(space::S4)
-                        .h(px(ROW_H))
-                        .px(space::S3)
-                        .rounded(px(10.))
-                        .when(lit, |el| el.bg(p.selected))
-                        .when(!lit, |el| el.hover(move |s| s.bg(p.hover)))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.pick(pick.clone(), window, cx);
-                            }),
-                        )
-                        .child(row_tile(row.glyph.clone(), kind, &look))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .one_line()
-                                .text_step(text::UI)
-                                .text_color(p.ink)
-                                .when(lit, |el| el.medium())
-                                .child(row.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_step(text::SMALL)
-                                .text_color(if lit { p.ink_soft } else { p.ink_faint })
-                                .child(match (&search_detail, i) {
-                                    (Some(d), 0) => d.clone(),
-                                    _ => row.detail.clone(),
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(22.))
-                                .flex()
-                                .justify_end()
-                                .when(lit, |el| el.child(Keys("↵".into()))),
-                        )
-                }))
-        });
-
-        // The run, opened from its line in the field.
-        let run = line
-            .as_ref()
-            .filter(|l| self.field.run_open && l.opens())
-            .and_then(|l| self.run_panel(l, width, cx));
-        let run_h = run.as_ref().map_or(0., |r| r.1);
-        let run = run.map(|r| r.0);
-
-        // The keys that work here, at the foot of the opened field.
-        let hint = |k: &'static str, what: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(Keys(k.into()))
-                .child(what)
-        };
-        let footer = rows.is_some().then(|| {
-            let open_word = match self.field.rows.get(self.field.highlight).map(|r| &r.pick) {
-                Some(Pick::Agent(_)) => "Ask",
-                Some(Pick::Search { .. }) => "Search",
-                Some(Pick::Note(_)) => "Write",
-                Some(Pick::Workflow(_) | Pick::Record) => "Run",
-                _ => "Open",
-            };
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .h(px(FOOT_H))
-                .px(px(16.))
-                .border_t_1()
-                .border_color(p.line)
-                .text_step(text::MICRO)
-                .text_color(p.ink_faint)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S5)
-                        .child(hint("↵", open_word))
-                        .child(hint("↑↓", "Move")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S5)
-                        .when(can_ask, |el| el.child(hint("Tab", "Search or agent")))
-                        .child(hint("Esc", "Close")),
-                )
-        });
-
-        let n = if rows.is_some() {
-            self.field.rows.len()
-        } else {
-            0
-        };
-        let opened = rows.is_some() || run.is_some() || switch.is_some();
-        let total = FIELD_H
-            + if opened { 1. } else { 0. }
-            + if switch.is_some() { SWITCH_H } else { 0. }
-            + if n > 0 {
-                n as f32 * ROW_H + (n as f32 - 1.) * ROW_GAP + ROWS_PAD * 2.
-            } else {
-                0.
+                        });
+                    })
+                };
+                let on_mode = {
+                    let shell = shell.clone();
+                    ui::value_handler(move |i: usize, _, cx| {
+                        let _ = shell.update(cx, |this, cx| {
+                            if let Some(m) = Mode::ALL.get(i) {
+                                this.field.mode = Some(*m);
+                                this.field.agent = Some(false);
+                                this.suggest(cx);
+                            }
+                        });
+                    })
+                };
+                parts.push(ui::switch_row(agent_first, Some(on_agent)));
+                tall += measure::SWITCH;
+                if !agent_first && !modes.is_empty() {
+                    parts.push(ui::modes_row(modes, Some(on_mode)));
+                    tall += measure::MODES;
+                }
             }
-            + run_h
-            + if footer.is_some() { FOOT_H } else { 0. };
-        self.field_h.set(total, look.reduce_motion);
-        if self.field_h.step() || beat.is_some() {
+            if !empty && self.search.read(cx).offline() {
+                parts.push(ui::note_row(
+                    IconName::WifiOff,
+                    "The last search couldn’t connect. Check your connection.",
+                ));
+                tall += measure::NOTE;
+            }
+            if !self.field.rows.is_empty() {
+                let rows = self.field_rows(&typed, cx);
+                let n = rows.len();
+                let on_pick = {
+                    let shell = shell.clone();
+                    ui::value_handler(move |i: usize, window, cx| {
+                        let _ = shell.update(cx, |this, cx| {
+                            if let Some(pick) = this.field.rows.get(i).map(|r| r.pick.clone()) {
+                                this.pick(pick, window, cx)
+                            }
+                        });
+                    })
+                };
+                parts.push(ui::rows(rows, self.field.highlight, Some(on_pick)));
+                tall += ui::rows_height(n);
+            }
+        } else if let Some(line) = &line {
+            if line.decides()
+                && let Some((panel, h)) = self.stop_panel(width, cx)
+            {
+                self.field.hosts_stop = true;
+                parts.push(panel);
+                tall += h;
+            } else if self.field.run_open
+                && let Some((panel, h)) = self.run_panel(line, width, cx)
+            {
+                parts.push(panel);
+                tall += h;
+            }
+        }
+        let reduce = look.reduce_motion;
+        self.field.motion.aim(ui::open_height(tall), reduce);
+        if self.field.motion.step(cx.background_executor().now()) {
             window.request_animation_frame();
         }
-        let height = self.field_h.value().max(FIELD_H);
-        // The panel's contents arrive with the surface that carries them.
-        let shown = if total > FIELD_H + 0.5 {
-            ((height - FIELD_H) / (total - FIELD_H)).clamp(0., 1.)
+        let motion = self.field.motion;
+        let height = motion.height();
+        let lifted = focused || !parts.is_empty() || motion.moving();
+        let raise = if lifted {
+            ui::Raise::Lifted
+        } else if over_page {
+            ui::Raise::Quiet
         } else {
-            0.
+            ui::Raise::Rest
         };
-
-        let fill = if dark { p.raised } else { p.surface };
-        let edge = if dark {
-            p.line_strong
-        } else {
-            p.ink.opacity(0.09)
-        };
-        let lifted = focused || opened || self.field_h.moving();
-        let quiet = over_page && !lifted;
-        let sweep = beat.map(|t| (t / 1.6).fract());
-        let (accent, alive) = (p.accent, p.alive);
-        let shape = gpui::canvas(
-            |_, _, _| {},
-            move |b, _, window, _| {
-                let radius = lerp(RADIUS, RADIUS_OPEN, shown);
-                let body = gpui::Bounds::new(
-                    gpui::point(b.origin.x, b.origin.y - px(radius)),
-                    gpui::size(b.size.width, b.size.height + px(radius)),
-                );
-                let depth = if lifted {
-                    look.depth(Elevation::Float)
-                } else if quiet {
-                    look.depth(Elevation::Rest)
-                } else {
-                    rest_depth(&look)
-                };
-                super::paint::shadows(window, body, px(radius), &depth);
-                if let Some(path) = notch(b, radius, false) {
-                    window.paint_path(path, fill);
-                }
-                if let Some(path) = notch(b, radius, true) {
-                    window.paint_path(path, edge);
-                }
-                // While an agent works, light runs along the foot of the field.
-                if let Some(phase) = sweep {
-                    let bottom = b.origin.y + b.size.height - px(1.5);
-                    let left = b.origin.x + px(radius);
-                    let span = b.size.width - px(radius * 2.);
-                    let seg = span * 0.42;
-                    let at = left - seg + (span + seg) * phase;
-                    let line =
-                        gpui::Bounds::new(gpui::point(left, bottom), gpui::size(span, px(1.5)));
-                    window.with_content_mask(Some(gpui::ContentMask { bounds: line }), |window| {
-                        window.paint_quad(gpui::quad(
-                            gpui::Bounds::new(gpui::point(at, bottom), gpui::size(seg, px(1.5))),
-                            px(0.75),
-                            gpui::linear_gradient(
-                                90.,
-                                gpui::linear_color_stop(accent.opacity(0.), 0.),
-                                gpui::linear_color_stop(alive, 1.),
-                            ),
-                            px(0.),
-                            gpui::transparent_black(),
-                            Default::default(),
-                        ));
-                    });
-                }
-            },
-        )
-        .absolute()
-        .top_0()
-        .left(px(SHOULDER))
-        .w(px(width))
-        .h(px(height));
-
-        let panel = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .opacity(shown)
-            .when(opened, |el| {
-                el.child(div().mx(px(14.)).h(px(1.)).bg(p.line))
-            })
-            .children(switch)
-            .children(rows)
-            .children(run)
-            .children(footer);
+        let field = ui::Field::new(width, bar)
+            .motion(&motion)
+            .raise(raise)
+            .panel(parts);
 
         let has_line = line.is_some();
         let piece = div()
             .id("field")
             .key_context("Field")
             .absolute()
-            .left(px(x - SHOULDER))
+            .left(px(x - measure::SHOULDER))
             .top_0()
-            .w(px(width + SHOULDER * 2.))
-            .h(px(height))
             .occlude()
-            .child(shape)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(SHOULDER))
-                    .w(px(width))
-                    .h(px(height))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(bar)
-                    .child(panel),
-            )
+            .child(field)
             .capture_key_down(cx.listener(Self::field_key))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1160,17 +1120,62 @@ impl Shell {
         // An empty workspace says where you are and offers a start, in the
         // middle of the canvas; it fades when the first card arrives, and
         // steps back while the field is open over it.
-        let open = ((self.field_h.value() - FIELD_H) / 80.).clamp(0., 1.);
+        let open = ((height - measure::BAR) / 80.).clamp(0., 1.);
         let leaving = (1. - self.dock.value().clamp(0., 1.)) * (1. - 0.75 * open);
         if leaving > 0.01 && !over_page {
             layer = layer.child(self.welcome(w, h, leaving, empty, cx));
         }
         let layer = layer.child(piece);
         let bounds = gpui::Bounds::new(
-            gpui::point(px(x - SHOULDER), px(0.)),
-            gpui::size(px(width + SHOULDER * 2.), px(height + 24.)),
+            gpui::point(px(x - measure::SHOULDER), px(0.)),
+            gpui::size(px(width + measure::SHOULDER * 2.), px(height + 24.)),
         );
         Some((layer.into_any_element(), bounds))
+    }
+
+    /// The suggestions as the field draws them: the part that matches what
+    /// was typed in bold, and what Return does on each.
+    fn field_rows(&self, typed: &str, cx: &gpui::App) -> Vec<FieldRow> {
+        let modes = self.offers_modes();
+        let mode = self.field_mode(cx);
+        let key = if cfg!(target_os = "macos") {
+            "⌘↩"
+        } else {
+            "Ctrl ↩"
+        };
+        let agent_first = self.agent_first();
+        self.field
+            .rows
+            .iter()
+            .map(|row| {
+                let echo = row.title.trim() == typed.trim();
+                let mut r = FieldRow::new(row.glyph.clone(), row.title.clone())
+                    .kind(row.detail.clone())
+                    .verb(match &row.pick {
+                        Pick::Agent(_) => "Ask the agent".to_string(),
+                        Pick::Search { .. } if modes && mode != Mode::Everything => {
+                            format!("Search {}", mode.name().to_lowercase())
+                        }
+                        Pick::Search { .. } => "Search".into(),
+                        Pick::Note(_) => "Write a note".into(),
+                        Pick::Workflow(_) => "Run".into(),
+                        Pick::Record => "Record".into(),
+                        Pick::Workspace(_) => "Switch".into(),
+                        Pick::Card(_) if self.place == Place::Canvas => "Show".into(),
+                        _ => "Open".into(),
+                    });
+                if !echo {
+                    r = r.matching(typed);
+                }
+                if matches!(row.pick, Pick::Go(_)) {
+                    r = r.address();
+                }
+                if matches!(row.pick, Pick::Agent(_)) && !agent_first {
+                    r = r.key(key);
+                }
+                r
+            })
+            .collect()
     }
 
     /// What an empty workspace shows in the middle of its canvas: where you
@@ -1206,19 +1211,19 @@ impl Shell {
             div()
                 .flex()
                 .items_baseline()
-                .gap(space::S3)
-                .mb(space::S4)
+                .gap(space::S6)
+                .mb(space::S8)
                 .child(
                     div()
-                        .text_step(text::SMALL)
+                        .text_step(text::CALLOUT)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.ink_soft)
+                        .text_color(p.text.secondary)
                         .child(label),
                 )
                 .children(count.map(|n| {
                     div()
-                        .text_step(text::SMALL)
-                        .text_color(p.ink_faint)
+                        .text_step(text::CALLOUT)
+                        .text_color(p.text.tertiary)
                         .child(n.to_string())
                 }))
         };
@@ -1229,18 +1234,18 @@ impl Shell {
             .w(px(col))
             .child(
                 div()
-                    .text_size(text::DISPLAY.size)
-                    .line_height(text::DISPLAY.line)
+                    .text_size(text::LARGE_TITLE.size)
+                    .line_height(text::LARGE_TITLE.line)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.ink)
+                    .text_color(p.text.primary)
                     .one_line()
                     .child(title),
             )
             .child(
                 div()
-                    .mt(space::S3)
-                    .text_step(text::BODY)
-                    .text_color(p.ink_soft)
+                    .mt(space::S6)
+                    .text_step(text::READING)
+                    .text_color(p.text.secondary)
                     .child(subtitle),
             );
 
@@ -1264,11 +1269,15 @@ impl Shell {
                             div()
                                 .flex()
                                 .flex_col()
-                                .rounded(radius::LG)
-                                .bg(if look.is_dark() { p.surface } else { p.raised })
+                                .rounded(radius::PANEL)
+                                .bg(if look.is_dark() {
+                                    p.surface.content
+                                } else {
+                                    p.surface.overlay
+                                })
                                 .border_1()
-                                .border_color(p.line)
-                                .shadow(look.depth(Elevation::Rest))
+                                .border_color(p.separator)
+                                .shadow(look.depth(Elevation::Flat))
                                 .overflow_hidden()
                                 .children(waiting.into_iter().take(4).enumerate().map(
                                     |(k, (i, t))| {
@@ -1280,13 +1289,15 @@ impl Shell {
                                             .aria_label(t.title.clone())
                                             .flex()
                                             .items_center()
-                                            .gap(space::S5)
+                                            .gap(space::S12)
                                             .h(px(52.))
-                                            .px(space::S6)
-                                            .when(k > 0, |el| el.border_t_1().border_color(p.line))
+                                            .px(space::S16)
+                                            .when(k > 0, |el| {
+                                                el.border_t_1().border_color(p.separator)
+                                            })
                                             .cursor_pointer()
-                                            .when(lit(i), |el| el.bg(p.selected))
-                                            .hover(move |s| s.bg(p.hover))
+                                            .when(lit(i), |el| el.bg(p.selection.inactive))
+                                            .hover(move |s| s.bg(p.control.fill))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.field.tile = None;
                                                 this.place_intent(
@@ -1295,10 +1306,10 @@ impl Shell {
                                                     cx,
                                                 );
                                             }))
-                                            .child(StateDot::new(if failed {
+                                            .child(StateMark::new(if failed {
                                                 AgentState::Failed
                                             } else {
-                                                AgentState::NeedsYou
+                                                AgentState::Waiting
                                             }))
                                             .child(
                                                 div()
@@ -1309,16 +1320,16 @@ impl Shell {
                                                     .child(
                                                         div()
                                                             .one_line()
-                                                            .text_step(text::UI)
+                                                            .text_step(text::BODY)
                                                             .medium()
-                                                            .text_color(p.ink)
+                                                            .text_color(p.text.primary)
                                                             .child(t.title.clone()),
                                                     )
                                                     .child(
                                                         div()
                                                             .one_line()
-                                                            .text_step(text::SMALL)
-                                                            .text_color(p.ink_soft)
+                                                            .text_step(text::CALLOUT)
+                                                            .text_color(p.text.secondary)
                                                             .child(t.detail.clone()),
                                                     ),
                                             )
@@ -1327,14 +1338,14 @@ impl Shell {
                                                     .flex_none()
                                                     .max_w(px(180.))
                                                     .one_line()
-                                                    .text_step(text::SMALL)
-                                                    .text_color(p.ink_faint)
+                                                    .text_step(text::CALLOUT)
+                                                    .text_color(p.text.tertiary)
                                                     .child(name)
                                             }))
                                             .child(
                                                 Icon::new(IconName::ArrowRight)
                                                     .size(px(14.))
-                                                    .color(p.ink_faint),
+                                                    .color(p.text.tertiary),
                                             )
                                     },
                                 )),
@@ -1378,15 +1389,11 @@ impl Shell {
                         .flex()
                         .gap(px(gap))
                         .children(starts.into_iter().map(|(i, start)| {
-                            let (icon, tone, kind) = match start.kind {
-                                StartKind::Ask => {
-                                    (IconName::Sparkles, Tile::Agent, "Ask the agent")
-                                }
-                                StartKind::Search => {
-                                    (IconName::Search, Tile::Search, "Search the web")
-                                }
-                                StartKind::Open => (IconName::Globe, Tile::Plain, "Open the site"),
-                                StartKind::Note => (IconName::Note, Tile::Plain, "Write a note"),
+                            let (icon, kind) = match start.kind {
+                                StartKind::Ask => (IconName::Task, "Agent"),
+                                StartKind::Search => (IconName::Search, "Search the web"),
+                                StartKind::Open => (IconName::Globe, "Open the site"),
+                                StartKind::Note => (IconName::Note, "Write a note"),
                             };
                             let on = lit(i);
                             let text = start.text.clone();
@@ -1400,18 +1407,22 @@ impl Shell {
                                 .flex()
                                 .flex_col()
                                 .justify_between()
-                                .rounded(radius::XL)
-                                .bg(if look.is_dark() { p.surface } else { p.raised })
-                                .border_1()
-                                .border_color(p.line)
-                                .shadow(look.depth(if on {
-                                    Elevation::Lifted
+                                .rounded(radius::WINDOW)
+                                .bg(if look.is_dark() {
+                                    p.surface.content
                                 } else {
-                                    Elevation::Rest
+                                    p.surface.overlay
+                                })
+                                .border_1()
+                                .border_color(p.separator)
+                                .shadow(look.depth(if on {
+                                    Elevation::Popover
+                                } else {
+                                    Elevation::Flat
                                 }))
                                 .when(on, |el| el.shadow(look.focus_ring()))
                                 .cursor_pointer()
-                                .hover(move |s| s.border_color(p.line_strong))
+                                .hover(move |s| s.border_color(p.control.border))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.field.tile = None;
                                     this.take_start(&start, window, cx);
@@ -1420,21 +1431,21 @@ impl Shell {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(space::S3)
-                                        .child(row_tile(icon.into(), tone, &look))
+                                        .gap(space::S6)
+                                        .child(row_tile(icon.into(), &look))
                                         .child(
                                             div()
-                                                .text_step(text::SMALL)
-                                                .text_color(p.ink_faint)
+                                                .text_step(text::CALLOUT)
+                                                .text_color(p.text.tertiary)
                                                 .child(kind),
                                         ),
                                 )
                                 .child(
                                     div().h(px(38.)).flex().items_end().child(
                                         div()
-                                            .text_step(text::UI)
+                                            .text_step(text::BODY)
                                             .medium()
-                                            .text_color(p.ink)
+                                            .text_color(p.text.primary)
                                             .line_clamp(2)
                                             .child(text),
                                     ),
@@ -1448,7 +1459,7 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::S3)
+                    .gap(space::S6)
                     .child(Keys(k))
                     .child(what)
             };
@@ -1457,9 +1468,9 @@ impl Shell {
                     .mt(px(32.))
                     .flex()
                     .flex_wrap()
-                    .gap(space::S7)
-                    .text_step(text::SMALL)
-                    .text_color(p.ink_faint)
+                    .gap(space::S20)
+                    .text_step(text::CALLOUT)
+                    .text_color(p.text.tertiary)
                     .child(keys_line(super::side::keys("L"), "Search, open or ask"))
                     .child(keys_line(
                         super::side::keys("\\"),
@@ -1596,171 +1607,50 @@ impl Shell {
 }
 
 /// Height of the field at rest.
-pub(super) const FIELD_H: f32 = 40.;
-/// Height of one suggestion.
-const ROW_H: f32 = 38.;
-const ROW_GAP: f32 = 2.;
-const ROWS_PAD: f32 = 6.;
-const SWITCH_H: f32 = 42.;
-const FOOT_H: f32 = 32.;
-/// The curve where the field meets the top edge.
-const SHOULDER: f32 = 16.;
-const RADIUS: f32 = 14.;
-const RADIUS_OPEN: f32 = 18.;
+pub(super) const FIELD_H: f32 = measure::BAR;
 
-/// The field's outline: joined to the top edge by two inward curves, round
-/// at its foot. With `stroke`, only its visible edge as a hairline. The
-/// curves are a little flatter than a circle's, so they meet the straight
-/// edges without a visible break.
-fn notch(b: gpui::Bounds<gpui::Pixels>, radius: f32, stroke: bool) -> Option<gpui::Path> {
-    let (x, y) = (f32::from(b.origin.x), f32::from(b.origin.y));
-    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-    let r = radius.min(h / 2.).min(w / 2.);
-    let s = SHOULDER;
-    let k = 0.62;
-    let pt = |a: f32, b: f32| gpui::point(px(a), px(b));
-    let mut path = if stroke {
-        gpui::PathBuilder::stroke(px(1.))
-    } else {
-        gpui::PathBuilder::fill()
-    };
-    path.move_to(pt(x - s, y));
-    path.cubic_bezier_to(pt(x, y + s), pt(x - s + s * k, y), pt(x, y + s - s * k));
-    path.line_to(pt(x, y + h - r));
-    path.cubic_bezier_to(
-        pt(x + r, y + h),
-        pt(x, y + h - r + r * k),
-        pt(x + r - r * k, y + h),
-    );
-    path.line_to(pt(x + w - r, y + h));
-    path.cubic_bezier_to(
-        pt(x + w, y + h - r),
-        pt(x + w - r + r * k, y + h),
-        pt(x + w, y + h - r + r * k),
-    );
-    path.line_to(pt(x + w, y + s));
-    path.cubic_bezier_to(
-        pt(x + w + s, y),
-        pt(x + w, y + s - s * k),
-        pt(x + w + s - s * k, y),
-    );
-    if !stroke {
-        path.close();
-    }
-    path.build().ok()
+/// The room the field leaves on each side of it for the buttons beside it,
+/// the same in every place so it never changes width between them.
+pub(super) fn room(sidebar_hidden: bool, chrome: Chrome) -> f32 {
+    let mac = chrome == Chrome::Mac;
+    // An open page's buttons: show sidebar, canvas, back, forward, reload.
+    let lead = if sidebar_hidden && mac { 78. } else { 8. };
+    let left: f32 = lead + if sidebar_hidden { 26. } else { 0. } + 114.;
+    // Record and Grab at the right, and the window's own buttons.
+    let caption = if mac { 8. } else { 138. };
+    let right = caption + 132.;
+    // The corner standing in for a hidden sidebar on the canvas.
+    let corner = if sidebar_hidden { 80. + 120. } else { 0. };
+    left.max(right).max(corner) + space::S12.as_f32()
 }
 
-/// The field at rest: a close contact shadow and a wide soft one, so it
-/// hangs from the edge instead of floating over the canvas.
-fn rest_depth(look: &zephium_ui::Look) -> Vec<gpui::BoxShadow> {
-    let k = if look.is_dark() { 2.6 } else { 1. };
-    let s = |y: f32, blur: f32, spread: f32, a: f32| gpui::BoxShadow {
-        color: look.palette.shadow.opacity((a * k).min(0.5)),
-        offset: gpui::point(px(0.), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(spread),
-        inset: false,
-    };
-    vec![
-        s(1., 2., 0., 0.04),
-        s(6., 18., -4., 0.07),
-        s(14., 40., -12., 0.06),
-    ]
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Tile {
-    Agent,
-    Search,
-    Plain,
-}
-
-/// A suggestion's mark on a small tile that says what kind of thing it is.
-fn row_tile(glyph: Glyph, kind: Tile, look: &zephium_ui::Look) -> AnyElement {
+/// A suggestion's mark on a small quiet tile: the site's picture, or a
+/// glyph in the secondary tone.
+pub(super) fn row_tile(glyph: Glyph, look: &zephium_ui::Look) -> AnyElement {
     let p = look.palette;
-    let dark = look.is_dark();
     let tile = div()
         .flex_none()
         .size(px(26.))
-        .rounded(px(7.))
+        .rounded(radius::CONTROL)
         .flex()
         .items_center()
         .justify_center();
-    match (kind, glyph) {
-        (_, Glyph::Image(image)) => tile
-            .bg(if dark { p.ink.opacity(0.08) } else { p.surface })
+    match glyph {
+        Glyph::Image(image) => tile
+            .bg(if look.is_dark() {
+                p.control.fill
+            } else {
+                p.surface.content
+            })
             .border_1()
-            .border_color(p.line)
-            .child(Glyph::Image(image).render(px(16.), p.ink))
+            .border_color(p.separator)
+            .child(Glyph::Image(image).render(px(16.), p.text.primary))
             .into_any_element(),
-        (Tile::Agent, glyph) => tile
-            .bg(gpui::linear_gradient(
-                135.,
-                gpui::linear_color_stop(p.accent, 0.),
-                gpui::linear_color_stop(p.alive, 1.),
-            ))
-            .child(glyph.render(px(14.), gpui::white()))
-            .into_any_element(),
-        (Tile::Search, glyph) => tile
-            .bg(p.accent_soft)
-            .child(glyph.render(px(14.), p.accent_ink))
-            .into_any_element(),
-        (Tile::Plain, glyph) => tile
-            .bg(if dark { p.ink.opacity(0.07) } else { p.sunken })
-            .child(glyph.render(px(14.), p.ink_soft))
+        glyph => tile
+            .bg(p.control.fill)
+            .child(glyph.render(px(14.), p.text.secondary))
             .into_any_element(),
     }
-}
-
-/// An agent at work, as one mark: a point of the living colour inside a
-/// ring that breathes. Still under reduced motion.
-pub(super) fn working_mark(
-    look: &zephium_ui::Look,
-    beat: Option<f32>,
-    waiting: bool,
-) -> AnyElement {
-    let p = look.palette;
-    if waiting {
-        return div()
-            .flex_none()
-            .size(px(18.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .size(px(16.))
-                    .rounded_full()
-                    .bg(p.warning_soft)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().size(px(8.)).rounded_full().bg(p.warning)),
-            )
-            .into_any_element();
-    }
-    let t = beat.map_or(0.5, |t| (t * std::f32::consts::TAU / 1.8).sin() * 0.5 + 0.5);
-    div()
-        .flex_none()
-        .size(px(18.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .size(px(12. + 6. * t))
-                .rounded_full()
-                .bg(p.alive.opacity(0.10 + 0.12 * (1. - t)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().size(px(8.)).rounded_full().bg(gpui::linear_gradient(
-                    135.,
-                    gpui::linear_color_stop(p.accent, 0.),
-                    gpui::linear_color_stop(p.alive, 1.),
-                ))),
-        )
-        .into_any_element()
 }
 
 impl Shell {
@@ -1806,19 +1696,23 @@ impl Shell {
                 .w(px(tile_w))
                 .flex()
                 .flex_col()
-                .rounded(radius::XL)
-                .bg(if look.is_dark() { p.surface } else { p.raised })
+                .rounded(radius::WINDOW)
+                .bg(if look.is_dark() {
+                    p.surface.content
+                } else {
+                    p.surface.overlay
+                })
                 .border_1()
-                .border_color(p.line)
+                .border_color(p.separator)
                 .overflow_hidden()
                 .shadow(look.depth(if lit {
-                    Elevation::Lifted
+                    Elevation::Popover
                 } else {
-                    Elevation::Rest
+                    Elevation::Flat
                 }))
                 .when(lit, |el| el.shadow(look.focus_ring()))
                 .cursor_pointer()
-                .hover(move |s| s.border_color(p.line_strong))
+                .hover(move |s| s.border_color(p.control.border))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.field.tile = None;
                     this.switch_workspace(w, window, cx);
@@ -1826,9 +1720,13 @@ impl Shell {
                 .child(
                     div()
                         .h(px((tile_w * 0.56).round()))
-                        .bg(if look.is_dark() { p.sunken } else { p.ground })
+                        .bg(if look.is_dark() {
+                            p.control.fill
+                        } else {
+                            p.surface.canvas
+                        })
                         .border_b_1()
-                        .border_color(p.line)
+                        .border_color(p.separator)
                         .child(
                             gpui::canvas(
                                 |_, _, _| {},
@@ -1846,21 +1744,21 @@ impl Shell {
                         .flex()
                         .items_baseline()
                         .justify_between()
-                        .gap(space::S3)
+                        .gap(space::S6)
                         .child(
                             div()
                                 .min_w_0()
                                 .one_line()
-                                .text_step(text::UI)
+                                .text_step(text::BODY)
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.ink)
+                                .text_color(p.text.primary)
                                 .child(peek.name.clone()),
                         )
                         .child(
                             div()
                                 .flex_none()
-                                .text_step(text::SMALL)
-                                .text_color(p.ink_faint)
+                                .text_step(text::CALLOUT)
+                                .text_color(p.text.tertiary)
                                 .child(count),
                         ),
                 )
@@ -1889,10 +1787,6 @@ enum StartKind {
     Search,
     Open,
     Note,
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 fn path_of(url: &str) -> String {

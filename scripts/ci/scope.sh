@@ -8,7 +8,7 @@ workflows=false
 while IFS= read -r path; do
   [[ -z "${path}" ]] && continue
   case "${path}" in
-    docs/* | *.md | .coderabbit.yaml | .github/ISSUE_TEMPLATE/* | CODEOWNERS | LICENSE*) ;;
+    docs/* | .github/*.md | .coderabbit.yaml | .github/ISSUE_TEMPLATE/* | CODEOWNERS | LICENSE*) ;;
     package.json | pnpm-lock.yaml | .node-version | scripts/test-semantic-cdp-action.mjs | scripts/compact-semantic-runtime.mjs)
       frontend=true
       ;;
@@ -20,11 +20,16 @@ while IFS= read -r path; do
       Cargo.toml | Cargo.lock | rust-toolchain.toml | deny.toml | .cargo/* | .config/*)
       rust=true
       ;;
+    scripts/perf-report.* | scripts/check-app.* | scripts/lint-ui.*)
+      rust=true
+      workflows=true
+      ;;
     .github/* | scripts/ci/* | scripts/release/* | packaging/*)
       rust=true
       frontend=true
       workflows=true
       ;;
+    *.md) ;;
     *)
       rust=true
       frontend=true

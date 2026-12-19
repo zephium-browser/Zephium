@@ -138,10 +138,10 @@ impl Fetcher for PublicIo {
             let work_policy_file = policy_file && refused_redirect.is_some();
             session
                 .read_with_redirect_policy(read, &|url| {
-                    if let Some(slot) = &refused_redirect {
-                        if !work_hop(&requested, url, policy_file, slot) {
-                            return false;
-                        }
+                    if let Some(slot) = &refused_redirect
+                        && !work_hop(&requested, url, policy_file, slot)
+                    {
+                        return false;
                     }
                     admits(origin.as_ref(), only, url)
                         && icon_host.is_none_or(|host| url.host_str() == Some(host))

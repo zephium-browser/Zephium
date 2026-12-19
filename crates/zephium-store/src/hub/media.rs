@@ -296,10 +296,10 @@ impl MediaStore {
             {
                 continue;
             }
-            if let Err(error) = remove(&entry.path()) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    scan.retry = true;
-                }
+            if let Err(error) = remove(&entry.path())
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                scan.retry = true;
             }
         }
         Ok(())
@@ -509,10 +509,9 @@ impl Hub {
             // trashed record references this digest, including an older import.
             let referenced = referenced_digests(conn);
             if matches!(referenced, Ok(references) if !references.contains(&digest.to_ascii_lowercase()))
+                && let Some(path) = media.blob_path(profile, &digest)
             {
-                if let Some(path) = media.blob_path(profile, &digest) {
-                    let _ = std::fs::remove_file(path);
-                }
+                let _ = std::fs::remove_file(path);
             }
         }
         response

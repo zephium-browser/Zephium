@@ -590,10 +590,10 @@ impl SemanticSettleTracker {
         else {
             return Ok(self.fail(SemanticActionFailure::StaleReference, observed_at));
         };
-        if let SemanticWaitCondition::TargetState { state, present } = self.wait {
-            if target.states().contains(state) == present {
-                return Ok(self.ready(observed_at));
-            }
+        if let SemanticWaitCondition::TargetState { state, present } = self.wait
+            && target.states().contains(state) == present
+        {
+            return Ok(self.ready(observed_at));
         }
         if self.quiet_period_elapsed(observed_at) {
             return Ok(self.ready(observed_at));
