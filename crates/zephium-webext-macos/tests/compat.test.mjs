@@ -159,7 +159,12 @@ function context(kind, declared = [], globals = {}) {
         return Promise.resolve(true);
       },
       request: () => Promise.resolve(true),
-      remove: () => Promise.resolve(true),
+      removals: [],
+      removeResult: true,
+      remove(request) {
+        this.removals.push(request);
+        return Promise.resolve(this.removeResult);
+      },
     },
     storage: {
       local: {
@@ -293,6 +298,26 @@ test("pages and workers get every API fix", async () => {
     assert.equal(JSON.stringify(self.permissions), JSON.stringify(["tabs", "privacy", "notifications", "offscreen"]), kind);
     assert.equal(self.optionsUrl, "chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html", kind);
   }
+});
+
+test("a removed match pattern is reported so the next start does not grant it again", async () => {
+  for (const kind of ["page", "worker"]) {
+    const { chrome } = context(kind);
+    assert.equal(await chrome.permissions.remove({ origins: ["https://a.test:8443/*"] }), true, kind);
+    const asked = chrome.permissions.removals.at(-1);
+    assert.equal(JSON.stringify(asked.origins), JSON.stringify(["https://a.test/*"]), kind);
+    assert.equal(asked.permissions.length, 0, kind);
+    const removal = chrome.runtime.messages.filter((message) => message.api === "permissions.remove").at(-1);
+    assert.equal(JSON.stringify(removal.origins), JSON.stringify(["https://a.test/*"]), kind);
+    assert.equal(removal.permissions.length, 0, kind);
+  }
+});
+
+test("a refused removal reports no origins to the browser", async () => {
+  const { chrome } = context("page");
+  chrome.permissions.removeResult = false;
+  assert.equal(await chrome.permissions.remove({ origins: ["https://a.test/*"] }), false);
+  assert.equal(chrome.runtime.messages.filter((message) => message.api === "permissions.remove").length, 0);
 });
 
 test("silent authentication fails without a native call in promise and callback forms", async () => {
