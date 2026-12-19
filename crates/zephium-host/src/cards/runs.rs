@@ -58,6 +58,29 @@ impl From<Error> for StartError {
     }
 }
 
+/// The run says that it waits for a page, until this is dropped.
+pub(crate) struct NeedsPage(CardId, Option<mpsc::OwnedPermit<Update>>);
+impl NeedsPage {
+    // Reserves its closing event too, so cancellation cannot leave a prompt.
+    pub(crate) fn say(card: CardId, events: &mpsc::Sender<Update>) -> Result<Self> {
+        let permit = events
+            .clone()
+            .try_reserve_owned()
+            .map_err(|_| Error::Capacity)?;
+        events
+            .try_send(Update::NeedsPage(card, true))
+            .map_err(|_| Error::Capacity)?;
+        Ok(Self(card, Some(permit)))
+    }
+}
+impl Drop for NeedsPage {
+    fn drop(&mut self) {
+        if let Some(permit) = self.1.take() {
+            permit.send(Update::NeedsPage(self.0, false));
+        }
+    }
+}
+
 pub enum Update {
     NeedsPage(CardId, bool),
     Found(CardId, usize),
@@ -469,6 +492,25 @@ mod tests {
             visible.wait_for_page(scope, card, 4, &tx).await,
             Err(Error::Stale)
         );
+    }
+    #[test]
+    fn a_page_is_held_only_while_its_window_is_shown() {
+        let visible = Presentation::default();
+        let card = CardId::generate();
+        let window = |cards| Window {
+            cards,
+            ..Window::default()
+        };
+        visible.bind(Arc::new(window([(card, 1)].into())));
+        visible.hold(card, true);
+        assert!(!visible.holds(card));
+        visible.active(true);
+        assert!(visible.holds(card));
+        visible.hold(card, false);
+        assert!(!visible.holds(card));
+        visible.hold(card, true);
+        visible.bind(Arc::new(window(Default::default())));
+        assert!(!visible.holds(card));
     }
     #[test]
     fn only_a_presented_matching_partition_can_hold_an_action() {

@@ -488,6 +488,7 @@ impl Queue {
                 _ => false,
             };
             if same
+                && old.waiting == entries.waiting
                 && old.entries.len() == entries.entries.len()
                 && old
                     .entries

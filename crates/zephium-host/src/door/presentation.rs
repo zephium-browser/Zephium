@@ -1,4 +1,4 @@
-use crate::cards::runs::Update;
+use crate::cards::runs::{NeedsPage, Update};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -24,6 +24,8 @@ pub(crate) struct State {
     pub(crate) active: bool,
     pub(crate) serial: u64,
     pub(crate) shown: HashMap<CardId, Page>,
+    /// Cards whose page the window holds, also while it still loads.
+    held: HashSet<CardId>,
     pub(crate) running: HashSet<ResourceId>,
     readers: HashMap<ItemId, usize>,
 }
@@ -69,6 +71,7 @@ impl Presentation {
             if s.window.scope != window.scope {
                 s.shown.clear()
             }
+            s.held.retain(|card| window.cards.contains_key(card));
             s.shown.retain(|card, p| {
                 window.cards.contains_key(card) && window.anonymous.contains(card) == p.anonymous
             });
@@ -112,6 +115,20 @@ impl Presentation {
         self.bind(Arc::default());
         self.active(false)
     }
+    pub fn hold(&self, card: CardId, held: bool) {
+        if let Ok(mut s) = self.0.lock() {
+            if held {
+                s.held.insert(card);
+            } else {
+                s.held.remove(&card);
+            }
+        }
+    }
+    pub(crate) fn holds(&self, card: CardId) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|s| s.active && s.held.contains(&card))
+    }
     pub fn revoke(&self, item: ItemId) {
         if let Ok(mut s) = self.0.lock() {
             s.shown.retain(|_, p| p.item != item)
@@ -144,7 +161,6 @@ impl Presentation {
         self.1.send_replace(());
     }
     // A signed-in read needs the exact card a person can currently see.
-    // Reserve its closing event too, so cancellation cannot leave a prompt.
     pub(crate) async fn wait_for_page(
         &self,
         scope: Scope,
@@ -152,16 +168,8 @@ impl Presentation {
         revision: p::Revision,
         events: &mpsc::Sender<Update>,
     ) -> Result<()> {
-        struct Waiting(CardId, Option<mpsc::OwnedPermit<Update>>);
-        impl Drop for Waiting {
-            fn drop(&mut self) {
-                if let Some(permit) = self.1.take() {
-                    permit.send(Update::NeedsPage(self.0, false));
-                }
-            }
-        }
         let mut shown = self.1.subscribe();
-        let mut waiting = Waiting(card, None);
+        let mut waiting = None;
         loop {
             if self.page(scope, card, Some(revision)).is_some() {
                 return Ok(());
@@ -174,15 +182,8 @@ impl Presentation {
                     return Err(Error::Stale);
                 }
             }
-            if waiting.1.is_none() {
-                let permit = events
-                    .clone()
-                    .try_reserve_owned()
-                    .map_err(|_| Error::Capacity)?;
-                events
-                    .try_send(Update::NeedsPage(card, true))
-                    .map_err(|_| Error::Capacity)?;
-                waiting.1 = Some(permit);
+            if waiting.is_none() {
+                waiting = Some(NeedsPage::say(card, events)?);
             }
             shown.changed().await.map_err(|_| Error::Stale)?;
         }

@@ -235,12 +235,18 @@ pub(crate) struct AgentOwnedView {
     next_document_runtime: u64,
     viewport: ContextOwnedViewport,
     _navigation_observer: super::InstalledNavigationObserver,
+    silence: Option<referrer::Silence>,
     view: WebView,
 }
 
 impl AgentOwnedView {
     pub(crate) const fn view(&self) -> &WebView {
         &self.view
+    }
+
+    /// False while a page that hides its referrer still waits for the rule.
+    pub(crate) fn referrer_settled(&self) -> bool {
+        self.silence.as_ref().is_none_or(referrer::Silence::ready)
     }
 
     pub(crate) const fn navigation(&self) -> &AgentNavigationController {
@@ -622,7 +628,8 @@ const fn map_semantic_runtime_failure(
 pub(crate) struct AgentOwnedViewCallbacks<Navigation, Location, RendererLost, Invariant, Panic> {
     #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
     failure_diagnostic: Option<Rc<dyn Fn(crate::WorkResourceFailureCause)>>,
-    no_referrer: bool,
+    /// Where the rule that hides the referrer is compiled, for a page that must.
+    no_referrer: Option<std::path::PathBuf>,
     redirect: Option<Rc<dyn Fn(zephium_agentic::ContextNavigationTarget)>>,
     unreachable: Option<Rc<dyn Fn()>>,
     credential_denied: Option<Rc<dyn Fn()>>,
@@ -646,7 +653,7 @@ impl<Navigation, Location, RendererLost, Invariant, Panic>
         Self {
             #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
             failure_diagnostic: None,
-            no_referrer: false,
+            no_referrer: None,
             redirect: None,
             unreachable: None,
             credential_denied: None,
@@ -657,8 +664,10 @@ impl<Navigation, Location, RendererLost, Invariant, Panic>
             panic,
         }
     }
-    pub(crate) fn with_no_referrer(mut self, enabled: bool) -> Self {
-        self.no_referrer = enabled;
+    /// Never tell a site where the page came from. The view may load nothing
+    /// before [`AgentOwnedView::referrer_settled`].
+    pub(crate) fn with_no_referrer(mut self, rules: Option<std::path::PathBuf>) -> Self {
+        self.no_referrer = rules;
         self
     }
     /// Removal-only native signal, bound to this exact owned view cohort.
@@ -823,8 +832,23 @@ where
     let credential_callback_panicked = on_callback_panic.clone();
     let unreachable_callback_panicked = on_callback_panic.clone();
     let configuration = new_owned_agent_configuration(profile, storage_class, ephemeral_store)?;
-    let configuration = referrer::configure(configuration, no_referrer)
-        .ok_or(AgentOwnedViewConstructionError::Native)?;
+    let silence = match no_referrer {
+        Some(rules) => {
+            let installed = location_callback.clone();
+            let refused = invariant_failure_callback.clone();
+            let panicked = on_callback_panic.clone();
+            let silence = referrer::silence(&configuration, &rules, move |settled| {
+                let notify: &dyn Fn() = if settled {
+                    installed.as_ref()
+                } else {
+                    refused.as_ref()
+                };
+                invoke_owned_unit_callback(notify, panicked.as_ref());
+            });
+            Some(silence.ok_or(AgentOwnedViewConstructionError::Native)?)
+        }
+        None => None,
+    };
     let semantic = AgentSemanticRuntimeRegistration::install(
         &configuration,
         invariant_failure_callback.clone(),
@@ -1113,6 +1137,7 @@ where
         next_document_runtime: 1,
         viewport,
         _navigation_observer: navigation_observer,
+        silence,
         view,
     })
 }

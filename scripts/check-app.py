@@ -140,7 +140,8 @@ def report(out, log, status, samples):
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
                      "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
-                     "page place kept", "page stopped", "page reloaded"):
+                     "page place kept", "page stopped", "page reloaded",
+                     "page place restored"):
         if required not in passes and required not in failures:
             failures.append(f"missing {required}")
     if not {5, 60} <= set(samples) or elapsed == "missing":
