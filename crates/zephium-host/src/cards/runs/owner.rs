@@ -615,11 +615,7 @@ impl RunView {
             }
             row.activity.push(a);
         }
-        if runs
-            .service(mpsc::channel(1).0, HashMap::new(), false)
-            .uncertain(key)
-            .await?
-        {
+        if runs.at_rest().uncertain(key).await? {
             row.error = Some(Error::Unknown)
         }
         Ok(row)

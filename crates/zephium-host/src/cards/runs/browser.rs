@@ -112,6 +112,8 @@ impl Host {
             ReadMode::Public => Some(self.web.turn().await),
             ReadMode::Workspace => None,
         };
+        self.web.held.until_answered(s.card).await;
+        self.web.held.read(s.card);
         let visible = &self.runs.visible;
         let revision = (mode == ReadMode::Workspace).then_some(s.changed);
         let current = || visible.page(key.scope(), s.card, revision);
@@ -498,7 +500,11 @@ impl w::Host for Host {
     fn present(&self, key: Key, card: CardId) -> impl Future<Output = w::Shown> + Send + 'static {
         let (runs, events) = (self.runs.clone(), self.events.clone());
         let (watched, wanted) = (self.web.watched.clone(), self.web.wanted.clone());
-        async move { runs.show_in_turn(key, card, events, watched, wanted).await }
+        let held = self.web.held.clone();
+        async move {
+            runs.show_in_turn(key, card, events, watched, wanted, held)
+                .await
+        }
     }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
         self.offers.lock().map_err(|_| Error::Unavailable)?.clear();
@@ -512,12 +518,16 @@ impl w::Host for Host {
                 let card = s.card;
                 let read = self.page(key, mode, s, url);
                 // A page the run opened is not waited for once it has died.
-                tokio::select! {
+                let read = tokio::select! {
                     read = read => read,
                     _ = self.runs.visible.until_stopped(card), if mode == ReadMode::Public => {
                         Err(Error::Unavailable)
                     }
+                };
+                if read.as_ref().map_or(true, |r| r.actions.is_empty()) {
+                    self.web.held.let_go();
                 }
+                read
             }
             p::CardKind::Search(id) => {
                 let View::Search { query, results } = get(Query::Search(id)).await? else {
