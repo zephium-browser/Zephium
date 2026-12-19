@@ -4,6 +4,7 @@
 use crate::{
     bookmarks::{BookmarkAsk, BookmarkList},
     cards::Profile,
+    extensions::{ExtensionAsk, Extensions},
     history::{HistoryAsk, HistoryLine, HistoryPage},
     migration::{MigrationAsk, MigrationLine, MigrationState},
     owner::{Line, Receipt, Result, State},
@@ -22,6 +23,7 @@ pub enum BrowserAsk {
     Profiles(ProfileAsk),
     Site(SiteAsk),
     Bring(MigrationAsk),
+    Extensions(ExtensionAsk),
 }
 
 /// The owners' latest values, taken together at a frame boundary.
@@ -33,6 +35,7 @@ pub struct BrowserView {
     pub profiles: Arc<State<ProfilesView>>,
     pub site: Arc<State<SiteState>>,
     pub bringing: Arc<MigrationState>,
+    pub extensions: Arc<State<Extensions>>,
 }
 
 pub struct Browser {
@@ -42,6 +45,7 @@ pub struct Browser {
     profiles: Line<ProfileAsk, ProfilesView>,
     site: Line<SiteAsk, SiteState>,
     bringing: MigrationLine,
+    extensions: Line<ExtensionAsk, Extensions>,
     /// Nothing of this window outlives it.
     pub private: bool,
 }
@@ -55,6 +59,7 @@ impl Browser {
             profiles: profile.profiles.line(),
             site: profile.controls.line(),
             bringing: profile.migration.line(),
+            extensions: profile.extensions.line(),
             private: profile.temporary(),
         };
         follow(browser.history.feed(), changed);
@@ -63,6 +68,7 @@ impl Browser {
         follow(browser.profiles.feed(), changed);
         follow(browser.site.feed(), changed);
         follow(browser.bringing.feed(), changed);
+        follow(browser.extensions.feed(), changed);
         browser
     }
 
@@ -74,6 +80,7 @@ impl Browser {
             profiles: self.profiles.latest(),
             site: self.site.latest(),
             bringing: self.bringing.latest(),
+            extensions: self.extensions.latest(),
         }
     }
 
@@ -85,6 +92,7 @@ impl Browser {
             BrowserAsk::Profiles(ask) => self.profiles.ask(ask),
             BrowserAsk::Site(ask) => self.site.ask(ask),
             BrowserAsk::Bring(ask) => self.bringing.ask(ask),
+            BrowserAsk::Extensions(ask) => self.extensions.ask(ask),
         }
     }
 

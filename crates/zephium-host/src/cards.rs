@@ -66,6 +66,8 @@ pub struct Profile {
     helper: bool,
     sites: Arc<BlockerSitePreferences>,
     pub controls: crate::sites::Sites,
+    /// Whether ads and trackers are blocked.
+    blocks: tokio::sync::watch::Receiver<bool>,
     permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
     product: ProductService,
     jobs: Arc<workflows::Jobs>,
@@ -373,7 +375,7 @@ impl Profile {
     }
 
     pub async fn prepare(dir: ProfileDirectory) -> Result<Self> {
-        let (store, profile, permissions, sites) = tokio::task::spawn_blocking({
+        let (store, profile, permissions, sites, blocks) = tokio::task::spawn_blocking({
             let root = dir.path.clone();
             move || -> Result<_> {
                 // Each store reconciles its own media tree against its own records.
@@ -393,7 +395,19 @@ impl Profile {
                 else {
                     anyhow::bail!("blocker sites")
                 };
-                Ok((store, profile, Arc::new(permissions), sites))
+                let (send, recv) = std::sync::mpsc::channel();
+                ensure!(store.load_profile_blocker_config(
+                    profile.id,
+                    Box::new(move |v| {
+                        let _ = send.send(v);
+                    })
+                ));
+                // Anything but a clear answer keeps blocking on.
+                let blocks = !matches!(
+                    recv.recv_timeout(Duration::from_secs(8))?,
+                    BlockerConfigLoadOutcome::Loaded(now) if !now.config.enabled
+                );
+                Ok((store, profile, Arc::new(permissions), sites, blocks))
             }
         })
         .await??;
@@ -428,6 +442,7 @@ impl Profile {
         .map_err(anyhow::Error::msg)?;
         let blocker = Arc::new(OnceLock::new());
         let (grant, permissions) = tokio::sync::watch::channel(Some(permissions));
+        let (block, blocks) = tokio::sync::watch::channel(blocks);
         Ok(Self {
             migration: crate::migration::installed(&dir, store.clone(), &profiles, &settings),
             retirement,
@@ -443,7 +458,9 @@ impl Profile {
                 grant,
                 blocker.clone(),
                 validator.clone(),
+                block,
             ),
+            blocks,
             bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
             jobs: Arc::new(workflows::Jobs::new(settings.feed())),
             settings,
@@ -707,6 +724,7 @@ impl CardHost {
             let dir = profile.dir.path.clone();
             let engine = engine.clone();
             let blocker = (profile.seed.take(), profile.blocker_start());
+            let blocks = profile.blocks.clone();
             async move {
                 if protect(
                     [id, public.profile()],
@@ -714,6 +732,7 @@ impl CardHost {
                     dir,
                     engine,
                     blocker,
+                    blocks,
                     shutdown,
                 )
                 .await
@@ -796,6 +815,7 @@ async fn protect(
         Option<tokio::process::Child>,
         impl FnOnce() -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)> + Send + 'static,
     ),
+    mut blocks: tokio::sync::watch::Receiver<bool>,
     mut shutdown: oneshot::Receiver<()>,
 ) -> Result<()> {
     let id = profiles[0];
@@ -833,20 +853,32 @@ async fn protect(
     ensure!(tokio::time::timeout(Duration::from_secs(8), recv).await??);
     let mut revision = 0;
     let mut installed = None;
+    let mut on = *blocks.borrow_and_update();
+    let mut turned = false;
     loop {
         let catalog = blocker.maintain();
-        ensure!(!catalog.enabled_policy_terminal, "policy unavailable");
-        if revision == 0 || installed != catalog.installed_manifest_sha256 {
+        ensure!(
+            !on || !catalog.enabled_policy_terminal,
+            "policy unavailable"
+        );
+        if revision == 0
+            || std::mem::take(&mut turned)
+            || installed != catalog.installed_manifest_sha256
+        {
             revision += 1;
             let generation = ContentPolicyGeneration::new(revision).context("generation")?;
             tokio::select! {
                 _ = &mut shutdown => return Ok(()),
-                result = compile(profiles, generation, &engine, &blocker) => result?,
+                result = compile(profiles, generation, on, &engine, &blocker) => result?,
             }
             installed = catalog.installed_manifest_sha256;
         }
         tokio::select! {
             _ = &mut shutdown => return Ok(()),
+            Ok(()) = blocks.changed() => {
+                on = *blocks.borrow_and_update();
+                turned = true;
+            }
             _ = tokio::time::sleep(Duration::from_secs(10)) => {}
         }
     }
@@ -855,6 +887,7 @@ async fn protect(
 async fn compile(
     profiles: [ProfileId; 2],
     generation: ContentPolicyGeneration,
+    on: bool,
     engine: &WebviewEngine,
     blocker: &ManagedBlocker,
 ) -> Result<()> {
@@ -863,7 +896,7 @@ async fn compile(
         blocker.compile(
             profiles[0],
             generation,
-            zephium_core::blocker::BlockerConfig { enabled: true },
+            zephium_core::blocker::BlockerConfig { enabled: on },
             Box::new(move |v| {
                 let _ = send.send(v);
             })
@@ -874,7 +907,8 @@ async fn compile(
     else {
         anyhow::bail!("policy failed")
     };
-    ensure!(rules.enabled() && rules.coverage().has_blocking_entries());
+    // Off is a policy of its own, so pages never wait for rules.
+    ensure!(rules.enabled() == on && (!on || rules.coverage().has_blocking_entries()));
     for id in profiles {
         ensure!(
             engine.install_content_rules(id, generation, rules.clone())

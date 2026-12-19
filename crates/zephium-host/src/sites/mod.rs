@@ -1,4 +1,4 @@
-use crate::owner::{Owner, Result, STALE};
+use crate::owner::{Owner, Result, CLOSED, STALE};
 use std::sync::{mpsc, Arc, OnceLock, Weak};
 use tokio::sync::watch;
 use zephium_blocker_service::ManagedBlocker;
@@ -28,9 +28,30 @@ pub enum SiteAsk {
         origin: PageOrigin,
         enabled: bool,
     },
+    /// Reads what was decided for every site.
+    Everywhere,
+    /// Takes one of those decisions back.
+    TakeBack(SitePermission),
+    /// Ads and trackers on a site, by its name.
+    AllowAds {
+        site: String,
+        allow: bool,
+    },
+    /// Ads and trackers on every site.
+    Blocking(bool),
+}
+/// What was decided for all sites of the profile.
+#[derive(Default)]
+pub struct Everywhere {
+    pub given: Vec<SitePermission>,
+    /// Sites that may show ads.
+    pub allowed_ads: Vec<String>,
 }
 #[derive(Default)]
 pub struct SiteState {
+    pub everywhere: Arc<Everywhere>,
+    /// Ads and trackers are blocked.
+    pub blocks: bool,
     pub origin: Option<PageOrigin>,
     pub permissions: Vec<SitePermission>,
     pub blocking: Option<bool>,
@@ -58,6 +79,7 @@ struct Service {
     permissions: watch::Sender<Catalog>,
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
     engine: Arc<OnceLock<Weak<WebviewEngine>>>,
+    blocks: watch::Sender<bool>,
 }
 pub(crate) fn new(
     store: Arc<SqliteStore>,
@@ -65,32 +87,85 @@ pub(crate) fn new(
     permissions: watch::Sender<Catalog>,
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
     engine: Arc<OnceLock<Weak<WebviewEngine>>>,
+    blocks: watch::Sender<bool>,
 ) -> Sites {
+    let initial = SiteState {
+        blocks: *blocks.borrow(),
+        ..Default::default()
+    };
     let service = Service {
         store,
         partition,
         permissions,
         blocker,
         engine,
+        blocks,
     };
-    Owner::new(SiteState::default(), move |ask, old| {
-        service.apply(ask, old)
-    })
+    Owner::new(initial, move |ask, old| service.apply(ask, old))
 }
 impl Service {
     fn apply(&self, ask: SiteAsk, old: &SiteState) -> Result<SiteState> {
         let id = self.partition.profile();
-        let engine = self
-            .engine
-            .get()
-            .and_then(Weak::upgrade)
-            .ok_or("Open a page first.")?;
+        let engine = self.engine.get().and_then(Weak::upgrade);
+        // A private window decides for itself and leaves nothing behind.
+        if matches!(self.partition, Partition::Ephemeral(_)) {
+            match ask {
+                SiteAsk::Everywhere => return Ok(copy(old)),
+                SiteAsk::Blocking(on) => {
+                    self.blocks.send_replace(on);
+                    return Ok(SiteState {
+                        blocks: on,
+                        ..copy(old)
+                    });
+                }
+                SiteAsk::TakeBack(_) | SiteAsk::AllowAds { .. } => {
+                    return Err("Private pages don’t keep site settings.")
+                }
+                _ => {}
+            }
+        }
+        match ask {
+            SiteAsk::Everywhere => return self.everywhere(engine.as_deref(), id, old),
+            SiteAsk::TakeBack(given) => {
+                if !old.everywhere.given.contains(&given) {
+                    return Err(STALE);
+                }
+                let engine = engine.ok_or(CLOSED)?;
+                if given.kind == SitePermissionKind::AppLinks {
+                    let scheme = given.scheme.ok_or(STALE)?;
+                    if !self
+                        .store
+                        .set_app_link_site(id, given.origin, scheme, false)
+                    {
+                        return Err(WRITE);
+                    }
+                } else {
+                    self.permission(&engine, id, &given.origin, given.kind, None)?;
+                }
+                return self.everywhere(Some(&engine), id, old);
+            }
+            SiteAsk::AllowAds { site, allow } => {
+                let engine = engine.ok_or(CLOSED)?;
+                let site = BlockerSite::from_url(&format!("https://{site}/"))
+                    .ok_or("Write a site like example.com.")?;
+                self.block(&engine, id, site, !allow)?;
+                return self.everywhere(Some(&engine), id, old);
+            }
+            SiteAsk::Blocking(on) => {
+                self.set_blocking(id, on)?;
+                self.blocks.send_replace(on);
+                return self.everywhere(engine.as_deref(), id, old);
+            }
+            _ => {}
+        }
+        let engine = engine.ok_or("Open a page first.")?;
         let origin = match &ask {
             SiteAsk::Inspect(o)
             | SiteAsk::ClearData(o)
             | SiteAsk::Permission { origin: o, .. }
             | SiteAsk::Block { origin: o, .. }
             | SiteAsk::ForgetAppLink { origin: o, .. } => o.clone(),
+            _ => return Err(STALE),
         };
         if !matches!(ask, SiteAsk::Inspect(_)) && old.origin.as_ref() != Some(&origin) {
             return Err(STALE);
@@ -151,10 +226,13 @@ impl Service {
                 }
             }
             SiteAsk::Block { enabled, .. } => self.block(&engine, id, site.clone(), enabled)?,
+            _ => return Err(STALE),
         }
-        let permissions = self.list(&engine, id, &origin)?;
+        let permissions = self.list(Some(&engine), id, Some(&origin))?;
         let blocking = Some(!self.sites(id)?.paused(&site));
         Ok(SiteState {
+            everywhere: old.everywhere.clone(),
+            blocks: old.blocks,
             origin: Some(origin),
             permissions,
             blocking,
@@ -164,6 +242,48 @@ impl Service {
             })?,
             partially_cleared: partial,
         })
+    }
+    /// The list for all sites. What one site shows stays as it is, read again
+    /// only where it is looked at.
+    fn everywhere(
+        &self,
+        engine: Option<&WebviewEngine>,
+        id: ProfileId,
+        old: &SiteState,
+    ) -> Result<SiteState> {
+        let mut given = self.list(engine, id, None)?;
+        given.sort_by(|a, b| a.origin.as_str().cmp(b.origin.as_str()));
+        let sites = self.sites(id)?;
+        Ok(SiteState {
+            everywhere: Arc::new(Everywhere {
+                given,
+                allowed_ads: sites
+                    .paused_sites()
+                    .map(|site| site.as_str().to_owned())
+                    .collect(),
+            }),
+            blocks: *self.blocks.borrow(),
+            ..copy(old)
+        })
+    }
+    fn set_blocking(&self, id: ProfileId, on: bool) -> Result<()> {
+        const READ: &str = "Couldn’t read blocking preferences.";
+        let BlockerConfigLoadOutcome::Loaded(now) =
+            wait(|done| self.store.load_profile_blocker_config(id, done))?
+        else {
+            return Err(READ);
+        };
+        if now.config.enabled == on {
+            return Ok(());
+        }
+        let next = BlockerConfig { enabled: on };
+        match wait(|done| {
+            self.store
+                .update_profile_blocker_config(id, now.revision, next, done)
+        })? {
+            BlockerConfigUpdateOutcome::Updated(_) => Ok(()),
+            _ => Err("Couldn’t save the blocking change."),
+        }
     }
     fn sites(&self, id: ProfileId) -> Result<Arc<BlockerSitePreferences>> {
         match wait(|done| self.store.load_profile_blocker_sites(id, done))? {
@@ -213,13 +333,15 @@ impl Service {
     }
     fn list(
         &self,
-        engine: &WebviewEngine,
+        engine: Option<&WebviewEngine>,
         id: ProfileId,
-        origin: &PageOrigin,
+        only: Option<&PageOrigin>,
     ) -> Result<Vec<SitePermission>> {
         use RememberedPagePermission::*;
         use SitePermissionKind::*;
+        let wanted = |origin: &PageOrigin| only.is_none_or(|only| only == origin);
         let mut rows = if cfg!(windows) {
+            let engine = engine.ok_or(CLOSED)?;
             wait(|done| {
                 engine.site_permission_snapshot(id, done);
                 true
@@ -228,8 +350,8 @@ impl Service {
         } else {
             Vec::new()
         };
-        rows.retain(|p| &p.origin == origin);
-        let mut add = |kind, decision, scheme| {
+        rows.retain(|p| wanted(&p.origin));
+        let mut add = |origin: &PageOrigin, kind, decision, scheme| {
             rows.push(SitePermission {
                 origin: origin.clone(),
                 kind,
@@ -239,23 +361,25 @@ impl Service {
         };
         if !cfg!(windows) {
             let catalog = self.catalog(id)?;
-            for g in catalog.grants().iter().filter(|g| &g.origin == origin) {
+            for g in catalog.grants().iter().filter(|g| wanted(&g.origin)) {
                 if let Some(kind) = SitePermissionKind::from_page(g.kind) {
-                    add(kind, g.decision, None)
+                    add(&g.origin, kind, g.decision, None)
                 }
             }
         }
-        if self.store.popup_sites(id).ok_or(READ)?.contains(origin) {
-            add(Popups, Allow, None)
+        for o in self.store.popup_sites(id).ok_or(READ)? {
+            if wanted(&o) {
+                add(&o, Popups, Allow, None)
+            }
         }
         for (o, allow) in self.store.download_sites(id).ok_or(READ)? {
-            if &o == origin {
-                add(Downloads, if allow { Allow } else { Deny }, None)
+            if wanted(&o) {
+                add(&o, Downloads, if allow { Allow } else { Deny }, None)
             }
         }
         for (o, scheme) in self.store.app_link_sites(id).ok_or(READ)? {
-            if &o == origin {
-                add(AppLinks, Allow, Some(scheme))
+            if wanted(&o) {
+                add(&o, AppLinks, Allow, Some(scheme))
             }
         }
         Ok(rows)
@@ -333,6 +457,18 @@ impl Service {
             }
         }
         Ok(())
+    }
+}
+/// The rest of a state whose list was read again.
+fn copy(old: &SiteState) -> SiteState {
+    SiteState {
+        everywhere: old.everywhere.clone(),
+        blocks: old.blocks,
+        origin: old.origin.clone(),
+        permissions: old.permissions.clone(),
+        blocking: old.blocking,
+        blocked: old.blocked,
+        partially_cleared: old.partially_cleared,
     }
 }
 fn patch(

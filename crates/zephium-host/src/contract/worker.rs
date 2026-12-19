@@ -90,7 +90,13 @@ impl Window {
                 )
                 .await?;
             let mut rev = op.revision;
-            for (order, (title, url)) in DEFAULT_APPS.iter().enumerate() {
+            // Where a first start comes, the person chooses them there.
+            let given = if profile.temporary() {
+                &DEFAULT_APPS[..]
+            } else {
+                &[]
+            };
+            for (order, (title, url)) in given.iter().enumerate() {
                 rev = service
                     .submit(
                         scope,

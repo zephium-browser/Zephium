@@ -35,6 +35,7 @@ impl Settings {
                         | Preference::History
                         | Preference::Suggestions
                         | Preference::Protection
+                        | Preference::Updates
                 ))
     }
     pub fn proxy(&self) -> Option<zephium_core::proxy::ProxyServer> {
