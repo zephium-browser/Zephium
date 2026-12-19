@@ -171,6 +171,9 @@ impl Bridge {
     pub fn place(&self, visible: Option<Rect>, dpi: f64) -> Result<()> {
         ensure!(self.owned());
         if let Some(r) = visible {
+            // It paints nothing and lies over nothing that has to be painted
+            // again. Without this, each move had the whole window drawn anew,
+            // out of step with the screen.
             unsafe {
                 SetWindowPos(
                     self.hwnd,
@@ -179,7 +182,7 @@ impl Bridge {
                     (r.y * dpi).round() as i32,
                     (r.width * dpi).round() as i32,
                     (r.height * dpi).round() as i32,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW,
                 )?;
             }
         }
