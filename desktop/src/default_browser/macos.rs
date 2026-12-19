@@ -52,16 +52,17 @@ pub(crate) fn request(done: Box<dyn FnOnce() + Send>) {
         return;
     };
     let workspace = NSWorkspace::sharedWorkspace();
-    let done = std::sync::Mutex::new(Some(done));
+    let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
+    let https_done = std::sync::Arc::clone(&done);
     let https_own = own.clone();
-    let https = RcBlock::new(move |_error: *mut NSError| {
-        if let Some(done) = done.lock().ok().and_then(|mut slot| slot.take()) {
-            done();
-        }
-    });
+    let https = RcBlock::new(move |_error: *mut NSError| finish(&https_done));
     // http carries the consent prompt and makes Zephium the default web
     // browser; https is set after it so both schemes agree.
-    let http = RcBlock::new(move |_error: *mut NSError| {
+    let http = RcBlock::new(move |error: *mut NSError| {
+        if !succeeded(error) {
+            finish(&done);
+            return;
+        }
         NSWorkspace::sharedWorkspace()
             .setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
                 &https_own,
@@ -74,4 +75,31 @@ pub(crate) fn request(done: Box<dyn FnOnce() + Send>) {
         ns_string!("http"),
         Some(&http),
     );
+}
+
+/// Whether macOS's answer to a scheme request lets the next one follow. A
+/// person who keeps the current browser answers with an error, and https must
+/// not be taken silently after http was refused.
+fn succeeded(error: *mut NSError) -> bool {
+    error.is_null()
+}
+
+/// Runs the request's answer once, whichever completion arrives first.
+fn finish(done: &std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>) {
+    if let Some(done) = done.lock().ok().and_then(|mut slot| slot.take()) {
+        done();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_http_request_does_not_take_https() {
+        assert!(succeeded(std::ptr::null_mut()));
+        // Only the pointer's nullness is read, so a dangling one is never
+        // dereferenced.
+        assert!(!succeeded(std::ptr::NonNull::<NSError>::dangling().as_ptr()));
+    }
 }
