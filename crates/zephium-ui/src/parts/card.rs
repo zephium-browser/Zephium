@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, px, AnyElement, App, Div, IntoElement, ParentElement, Pixels, RenderImage,
-    RenderOnce, SharedString, Size, Styled, Window,
+    canvas, div, img, point, px, AnyElement, App, Bounds, Corners, Div, IntoElement, ObjectFit,
+    ParentElement, Pixels, RenderImage, RenderOnce, SharedString, Size, Styled, StyledImage as _,
+    Window,
 };
 
 use super::{Button, ButtonSize, Handler, Lead, RunMark, RunState, Typed};
@@ -78,7 +79,11 @@ pub fn pane_corner() -> Pixels {
 
 /// A picture as large as it is shown.
 fn picture(picture: Arc<RenderImage>, size: Size<Pixels>, corner: Pixels, look: &Look) -> Div {
-    let shown = img(picture).w(size.width).h(size.height).rounded(corner);
+    let shown = img(picture)
+        .w(size.width)
+        .h(size.height)
+        .object_fit(ObjectFit::Cover)
+        .rounded(corner);
     pane(shown, corner, look)
 }
 
@@ -149,10 +154,25 @@ impl PageCard {
     pub fn height(page: Pixels) -> Pixels {
         head() + page + frame()
     }
-    /// A picture of a page, ready for [`PageCard::page`].
+    /// A picture of a page, ready for [`PageCard::page`]. It fills its room
+    /// from the page's top.
     pub fn picture(shown: Arc<RenderImage>, size: Size<Pixels>) -> AnyElement {
-        let shown = img(shown).w(size.width).h(size.height);
-        shown.rounded(pane_corner()).into_any_element()
+        let corners = Corners::all(pane_corner());
+        canvas(
+            |_, _, _| {},
+            move |at, (), window, _| {
+                let own = shown.size(0).map(|n| n.0 as f32);
+                let near = (f32::from(at.size.width) / own.width)
+                    .max(f32::from(at.size.height) / own.height);
+                let whole = own.map(|n| px(n * near));
+                let left = at.left() + (at.size.width - whole.width) / 2.;
+                let whole = Bounds::new(point(left, at.top()), whole);
+                let _ = window.paint_image(at, whole, corners, shown, 0, false);
+            },
+        )
+        .w(size.width)
+        .h(size.height)
+        .into_any_element()
     }
 }
 

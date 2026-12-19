@@ -329,7 +329,7 @@ impl Shell {
                     u128::from_be_bytes(w.bytes()),
                 ))
                 .role(gpui::Role::Button)
-                .aria_label(SharedString::from(peek.name))
+                .aria_label(peek.name)
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     if *over {
                         this.field.tile = Some(i);

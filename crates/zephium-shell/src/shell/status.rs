@@ -98,7 +98,7 @@ impl RunLine {
     }
 }
 
-const NOT_SET_UP: &str = "Choose a model to use the agent";
+const NOT_SET_UP: &str = "The agent needs a model";
 const NOT_SET_UP_LONG: &str = "Connect a model in Settings to use the agent. Nothing went wrong.";
 
 impl Shell {
@@ -222,7 +222,15 @@ impl Shell {
                 actions.push(close("run-dismiss", "Close", RunIntent::Dismiss(*id), cx));
             }
             RunLine::Failed { id, remedies, .. } => {
+                let only = remedies.len() == 1;
                 for (n, remedy) in remedies.iter().enumerate() {
+                    if matches!(remedy, Remedy::TryAgain) && !only {
+                        let on = self.run_click(RunIntent::TryAgain(*id), cx);
+                        let again = Button::icon("run-again", Sign::Reload, "Try again")
+                            .size(ButtonSize::Small);
+                        actions.push(again.on_press(on));
+                        continue;
+                    }
                     let (label, i): (SharedString, RunIntent) = match remedy {
                         Remedy::TryAgain => ("Try again".into(), RunIntent::TryAgain(*id)),
                         Remedy::Continue => ("Continue".into(), RunIntent::Continue(*id)),

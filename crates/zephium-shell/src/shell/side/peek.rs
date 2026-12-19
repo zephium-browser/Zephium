@@ -13,7 +13,6 @@ use zephium_ui::parts::Typed as _;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look};
 
-use super::names::chosen;
 use crate::model::{self as m, CanvasBounds as _, Title as _, WorkspaceId};
 use crate::shell::field::card_sign;
 use crate::shell::{paint, Shell};
@@ -29,19 +28,26 @@ pub(in crate::shell) struct PeekCard {
 
 #[derive(Clone)]
 pub(in crate::shell) struct Peek {
-    pub name: String,
+    pub name: SharedString,
     pub cards: Vec<PeekCard>,
+    /// Whether what is in it has been read yet.
+    known: bool,
 }
 
 impl Shell {
     /// What a quick look at another workspace shows.
     pub(in crate::shell) fn peek(&self, w: WorkspaceId) -> Peek {
         let board = self.board.borrow();
-        let (name, cards) = match self.preview(w) {
-            Some(c) => (
-                chosen(&c.workspace.name)
-                    .unwrap_or(c.workspace.title())
-                    .to_owned(),
+        // Asked for the first time, it is still on its way.
+        let shown = self.preview(w);
+        let known = self.store.previews.contains_key(&w);
+        let mut active = self.store.state.places.active.iter();
+        let name = active
+            .find(|row| row.id == w)
+            .map(|row| self.name_of(row))
+            .unwrap_or_default();
+        let cards = shown
+            .map(|c| {
                 c.cards
                     .iter()
                     .map(|card| {
@@ -59,11 +65,10 @@ impl Shell {
                             sign: card_sign(&card.kind),
                         }
                     })
-                    .collect(),
-            ),
-            None => (String::new(), vec![]),
-        };
-        Peek { name, cards }
+                    .collect()
+            })
+            .unwrap_or_default();
+        Peek { name, cards, known }
     }
 }
 
@@ -79,6 +84,7 @@ pub(in crate::shell) enum Glance {
 impl Peek {
     fn count(&self) -> SharedString {
         match self.cards.len() {
+            0 if !self.known => SharedString::default(),
             0 => "Empty".into(),
             1 => "1 card".into(),
             n => format!("{n} cards").into(),

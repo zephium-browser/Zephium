@@ -201,10 +201,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> (Rest, Option<AnyElement>) {
         if let Some(line) = line {
+            // The mark says how it stands; the line says why, in full.
+            let (words, detail) = match line {
+                RunLine::Failed { what, .. } if !what.is_empty() => (what.clone(), None),
+                RunLine::NotSetUp { .. } => (line.step(), None),
+                line => (line.word().into(), Some(line.step())),
+            };
             let rest = Rest {
                 lead: Lead::Run(line.mark()),
-                words: line.word().into(),
-                detail: Some(line.step()),
+                words,
+                detail,
                 hint: false,
                 keys: None,
             };
