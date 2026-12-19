@@ -20,6 +20,15 @@ it("validates custom shortcuts and derives their home and icon domain", () => {
   expect(shortcutKeywords("new alias", "custom:example", [entry!])).toEqual(["new", "alias"]);
 });
 
+it("refuses keywords core stores as ASCII only", () => {
+  // A case-insensitive match folds these onto "s" and "k", but core validates
+  // the stored bytes, so it refuses them and the save would be dropped.
+  expect(shortcutKeywords("\u017F", "custom:example", [])).toBeNull();
+  expect(shortcutKeywords("\u212A", "custom:example", [])).toBeNull();
+  // Ordinary ASCII keeps its case, which core accepts.
+  expect(shortcutKeywords("AB", "custom:example", [])).toEqual(["AB"]);
+});
+
 it.each([
   "http://example.com/?q={query}",
   "https://{query}.example.com/",

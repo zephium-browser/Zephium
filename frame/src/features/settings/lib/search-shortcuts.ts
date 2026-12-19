@@ -21,7 +21,12 @@ export function shortcutKeywords(value: string, id: string, entries: readonly Se
       .filter((entry) => entry.id !== id)
       .flatMap((entry) => entry.keywords.map((key) => key.toLowerCase())),
   );
-  if (keywords.length > 8 || keywords.some((key) => !/^[a-z0-9_-]{1,32}$/iu.test(key))) return null;
+  // ASCII only, as core stores it. A case-insensitive class would also admit
+  // characters that merely case-fold to one (U+017F for s, U+212A for k),
+  // which `valid_keyword` refuses by reading bytes, so the UI would accept a
+  // keyword the save then drops.
+  if (keywords.length > 8 || keywords.some((key) => !/^[A-Za-z0-9_-]{1,32}$/u.test(key)))
+    return null;
   for (const key of keywords) {
     if (used.has(key.toLowerCase())) return null;
     used.add(key.toLowerCase());
