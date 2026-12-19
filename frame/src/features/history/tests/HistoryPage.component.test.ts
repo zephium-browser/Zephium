@@ -328,6 +328,34 @@ test("the day heading stays over rows that leave the drawn window", async () => 
   });
 });
 
+test("a failed next page keeps the visible visits and retries from the same cursor", async () => {
+  await page.viewport(1100, 720);
+  const items = Array.from({ length: 100 }, (_, i) => visit(`Visit ${i}`, i * 60));
+  const tail = visit("Older visit", 6300);
+  native.history
+    .mockResolvedValueOnce({ kind: "page", visits: items, next: "42" })
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ kind: "page", visits: [tail], next: null });
+  await render(HistoryPage);
+  await expect.element(page.getByText("Visit 0", { exact: true })).toBeVisible();
+  const list = page.getByRole("listbox").element() as HTMLElement;
+  list.scrollTop = list.scrollHeight;
+  const retry = page.getByRole("button", { name: "Try again" });
+  await expect.element(retry).toBeVisible();
+  expect(list.isConnected).toBe(true);
+  expect(list.scrollTop).toBeGreaterThan(3000);
+  await expect.element(page.getByText("Visit 99")).toBeVisible();
+  list.dispatchEvent(new Event("scroll"));
+  expect(native.history).toHaveBeenCalledTimes(2);
+  retry.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByText("Older visit")).toBeVisible();
+  expect(native.history.mock.calls.map(([, call]) => call.before)).toEqual([null, "42", "42"]);
+  await expect.element(retry).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("listbox")).toHaveFocus();
+});
+
 test("the keyboard reaches rows the window has not drawn", async () => {
   await page.viewport(1100, 720);
   const many = Array.from({ length: 900 }, (_, index) => visit(`Page ${index}`, index * 900));

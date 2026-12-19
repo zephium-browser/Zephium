@@ -11,6 +11,87 @@ vi.mock("$shared/ipc/bindings", async () => {
 beforeEach(() => vi.resetAllMocks());
 afterEach(() => vi.useRealTimers());
 
+const recent: HistoryVisitView = {
+  id: "8",
+  url: "https://recent.example/",
+  title: "Recent",
+  visited_at: "8",
+  icon: null,
+};
+const older = { ...recent, id: "3", title: "Older" };
+const firstPage = { kind: "page", visits: [recent], next: "8" } satisfies HistoryResponse;
+
+test.each([
+  "refused",
+  "transport",
+  "unexpected",
+  "timeout",
+  "repeated cursor",
+  "empty continuation",
+])("only an explicit retry can resume pagination after a failure (%s)", async (reason) => {
+  vi.useFakeTimers();
+  native.call.mockResolvedValue(firstPage);
+  const session = new HistorySession("profile");
+  await session.start("sample");
+  let late!: (response: HistoryResponse) => void;
+  if (reason === "timeout") native.call.mockReturnValueOnce(new Promise((done) => (late = done)));
+  else if (reason === "transport") native.call.mockRejectedValueOnce(new Error("offline"));
+  else if (reason === "repeated cursor") native.call.mockResolvedValueOnce(firstPage);
+  else if (reason === "empty continuation")
+    native.call.mockResolvedValueOnce({ kind: "page", visits: [], next: "4" });
+  else
+    native.call.mockResolvedValueOnce(
+      reason === "refused"
+        ? { kind: "error", error: "capacity" }
+        : { kind: "closed_tabs", tabs: [] },
+    );
+  const pending = session.reload(true);
+  await vi.advanceTimersByTimeAsync(8000);
+  await pending;
+  await session.reload(true);
+  expect(native.call).toHaveBeenCalledTimes(2);
+  expect(session.visits).toEqual([recent]);
+  expect(session.error).toBeNull();
+
+  native.call.mockResolvedValueOnce({ kind: "page", visits: [older], next: null });
+  session.retry();
+  session.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  late?.(firstPage);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(native.call).toHaveBeenCalledTimes(3);
+  expect(native.call.mock.calls[2]).toEqual(native.call.mock.calls[1]);
+  expect(native.call.mock.calls[2]?.[1]).toMatchObject({ query: "sample", before: "8" });
+  expect(session.visits).toEqual([recent, older]);
+  expect(session.exhausted).toBe(true);
+  session.stop();
+});
+
+test("a failed continuation does not follow a new filter or a new visit", async () => {
+  vi.useFakeTimers();
+  const session = new HistorySession("profile");
+  native.call
+    .mockResolvedValue(firstPage)
+    .mockResolvedValueOnce(firstPage)
+    .mockRejectedValueOnce(new Error("offline"));
+  await session.start();
+  await session.reload(true);
+  session.search("edited");
+  session.retry();
+  expect(native.call).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(180);
+  expect(native.call.mock.calls[2]?.[1]).toMatchObject({ query: "edited", before: null });
+
+  native.call.mockRejectedValueOnce(new Error("offline"));
+  await session.reload(true);
+  session.stop();
+  await session.start();
+  native.call.mockResolvedValueOnce({ kind: "page", visits: [older], next: null });
+  await session.reload(true);
+  expect(session.visits).toEqual([recent, older]);
+  session.stop();
+});
+
 test("a new search cannot paginate with the previous query's cursor", async () => {
   vi.useFakeTimers();
   const visit: HistoryVisitView = {

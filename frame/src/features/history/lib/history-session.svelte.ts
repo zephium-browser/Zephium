@@ -44,9 +44,10 @@ export class HistorySession {
   loading = $state(false);
   busy = $state(false);
   error = $state<HistoryError | null>(null);
+  moreFailed = $state(false);
 
   /** Cursor for the next page, or null once the list is exhausted. */
-  private cursor: string | null = null;
+  private cursor = $state<string | null>(null);
   private listing = 0;
   private lifetime = new AbortController();
   private searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -87,6 +88,7 @@ export class HistorySession {
     // filtering by whatever was typed last time.
     this.visits = [];
     this.cursor = null;
+    this.moreFailed = false;
     this.query = "";
     this.range = "everything";
     this.error = null;
@@ -97,6 +99,7 @@ export class HistorySession {
   search(value: string) {
     this.listing += 1;
     this.cursor = null;
+    this.moreFailed = false;
     this.query = clampQuery(value);
     clearTimeout(this.searchTimer);
     this.searchTimer = setTimeout(() => void this.reload(), SEARCH_DEBOUNCE_MS);
@@ -111,28 +114,38 @@ export class HistorySession {
 
   /** Loads the first page, or appends the next one. */
   async reload(more = false) {
-    if (more && (this.exhausted || this.capped || this.loading)) return;
-    if (!more) clearTimeout(this.searchTimer);
+    // Scroll events must not keep retrying a failed page.
+    if (more && (this.exhausted || this.capped || this.loading || this.busy || this.moreFailed))
+      return;
+    if (!more) {
+      this.moreFailed = false;
+      clearTimeout(this.searchTimer);
+    }
+    const before = more ? this.cursor : null;
     const generation = ++this.listing;
     this.loading = true;
     const response = await this.call({
       kind: "page",
       query: this.query.trim(),
       range: this.range,
-      before: more ? this.cursor : null,
+      before,
       limit: PAGE_SIZE,
     });
     if (generation !== this.listing) return;
     this.loading = false;
-    if (!response) {
-      this.error = "unavailable";
+    if (
+      response?.kind !== "page" ||
+      !Array.isArray(response.visits) ||
+      (response.next !== null &&
+        (typeof response.next !== "string" ||
+          !response.next ||
+          response.next === before ||
+          !response.visits.length))
+    ) {
+      if (more) this.moreFailed = true;
+      else this.error = response?.kind === "error" ? response.error : "unavailable";
       return;
     }
-    if (response.kind === "error") {
-      this.error = response.error;
-      return;
-    }
-    if (response.kind !== "page") return;
     this.error = null;
     this.cursor = response.next;
     this.visits = more ? [...this.visits, ...response.visits] : response.visits;
@@ -173,8 +186,15 @@ export class HistorySession {
   }
 
   retry() {
-    this.error = null;
-    void this.reload();
+    if (this.busy || this.loading) return;
+    if (this.error) {
+      this.error = null;
+      return this.reload();
+    }
+    if (this.moreFailed) {
+      this.moreFailed = false;
+      return this.reload(true);
+    }
   }
 
   private async call(call: HistoryCall) {
