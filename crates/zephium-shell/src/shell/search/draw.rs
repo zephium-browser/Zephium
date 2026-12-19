@@ -532,11 +532,14 @@ impl SearchLayer {
             Past {
                 name: past.name.clone(),
                 detail: detail.into(),
-                picture: past.face.clone().map_or(Still::None, |image| Still::Ready {
-                    image,
-                    ground: None,
-                    seen: 1.,
-                }),
+                picture: past.face.and_then(|f| self.reads.face(f)).cloned().map_or(
+                    Still::None,
+                    |image| Still::Ready {
+                        image,
+                        ground: None,
+                        seen: 1.,
+                    },
+                ),
                 shelf,
                 scale: sight.scale,
             },

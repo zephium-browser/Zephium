@@ -209,7 +209,8 @@ pub(super) struct Folded {
     details: Details,
     name: SharedString,
     count: usize,
-    face: Option<Arc<RenderImage>>,
+    /// Its picture among the kept faces.
+    face: Option<u64>,
 }
 
 impl Folded {
@@ -405,6 +406,7 @@ impl SearchLayer {
             }
             return;
         };
+        let face = face.map(|face| self.reads.keep_face(face, cx));
         self.trail.push(Folded {
             name: now.story.about.name.clone().into(),
             count: subject.hits().len(),
@@ -423,13 +425,13 @@ impl SearchLayer {
         let over = self.trail.len().saturating_sub(PAST_KEPT);
         for old in self.trail.drain(..over) {
             if let Some(face) = old.face {
-                cx.drop_image(face, None);
+                self.reads.drop_face(face, cx);
             }
         }
         let hidden = self.trail.len().saturating_sub(PAST_SHOWN);
         for old in &mut self.trail[..hidden] {
             if let Some(face) = old.face.take() {
-                cx.drop_image(face, None);
+                self.reads.drop_face(face, cx);
             }
         }
     }
@@ -453,7 +455,7 @@ impl SearchLayer {
 
     fn open(&mut self, past: Folded, origin: Point, cx: &mut Context<Self>) {
         if let Some(face) = past.face {
-            cx.drop_image(face, None);
+            self.reads.drop_face(face, cx);
         }
         self.now = Some(Now {
             search: past.search,
@@ -555,7 +557,7 @@ impl SearchLayer {
         self.reads.clear(None, cx);
         for past in self.trail.drain(..) {
             if let Some(face) = past.face {
-                cx.drop_image(face, None);
+                self.reads.drop_face(face, cx);
             }
         }
         self.rest();

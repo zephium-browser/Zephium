@@ -31,7 +31,18 @@ impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
         self.bytes -= size;
         Some(old)
     }
-    pub fn insert(&mut self, id: K, value: V, bytes: usize, mut release: impl FnMut(V)) {
+    pub fn insert(&mut self, id: K, value: V, bytes: usize, release: impl FnMut(V)) {
+        self.insert_beside(id, value, bytes, |_| false, release);
+    }
+    /// Lets nothing go that is `held`, even when that takes more than the limit.
+    pub fn insert_beside(
+        &mut self,
+        id: K,
+        value: V,
+        bytes: usize,
+        held: impl Fn(&K) -> bool,
+        mut release: impl FnMut(V),
+    ) {
         let size = bytes.saturating_add(size_of::<(K, V, usize)>());
         if let Some(old) = self.remove(&id) {
             release(old);
@@ -41,7 +52,9 @@ impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
             return;
         }
         while self.bytes > LIMIT - size {
-            let Some((_, (old, used))) = self.entries.shift_remove_index(0) else {
+            let oldest = self.entries.keys().position(|k| !held(k));
+            let Some((_, (old, used))) = oldest.and_then(|i| self.entries.shift_remove_index(i))
+            else {
                 break;
             };
             self.bytes -= used;
@@ -49,6 +62,13 @@ impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
         }
         self.entries.insert(id, (value, size));
         self.bytes += size;
+    }
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.values().map(|v| &v.0)
+    }
+    pub fn drain(&mut self) -> impl Iterator<Item = V> + '_ {
+        self.bytes = 0;
+        self.entries.drain(..).map(|(_, (value, _))| value)
     }
 }
 pub(crate) fn bytes(image: &RenderImage) -> usize {
@@ -211,4 +231,18 @@ fn closing_and_reopening_cards_releases_images_and_evicts_oldest_first() {
         assert_eq!(cache.bytes, 0);
     }
     eprintln!("3000 card opens, peak {peak} of {LIMIT} bytes, 0 after close");
+}
+
+#[test]
+fn what_is_held_stays_while_the_oldest_beside_it_goes() {
+    let mut cache = Cache::<u8, (), 1000>::default();
+    for id in 0..2 {
+        cache.insert_beside(id, (), 400, |_| false, drop);
+    }
+    let mut gone = 0;
+    cache.insert_beside(2, (), 400, |id| *id == 0, |()| gone += 1);
+    assert!(cache.get(&0).is_some() && cache.get(&1).is_none() && gone == 1);
+    // With everything on screen it keeps more than the limit.
+    cache.insert_beside(3, (), 400, |_| true, |()| gone += 1);
+    assert!(cache.get(&0).is_some() && cache.get(&3).is_some() && gone == 1);
 }
