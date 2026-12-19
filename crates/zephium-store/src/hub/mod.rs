@@ -619,5 +619,7 @@ fn invalid_data(message: &str) -> rusqlite::Error {
 }
 
 mod carry;
-pub use carry::{import_browser, BrowserImport};
+mod publish;
+pub use carry::{import_browser, BrowserImport, ImportProgress, StagedProfiles};
+pub use publish::{ImportPlan, IMPORT_REPORT};
 pub use store_lock::{lock_import_destination, lock_legacy_store};

@@ -33,20 +33,32 @@ fn session_for(root: &Path, profile: ProfileId) -> Result<SessionState> {
     Ok(state)
 }
 
-pub(super) fn create(path: &Path, profile: ProfileId, source: Option<&Path>) -> Result<()> {
+pub(super) fn create(
+    path: &Path,
+    profile: ProfileId,
+    source: Option<&Path>,
+    progress: super::super::ImportProgress,
+) -> Result<()> {
     let stage = path.with_extension(format!("{}.tmp", ResourceId::generate()));
     let result = (|| {
         let mut db = filesystem::open_database(&stage)?;
+        let tick = progress.clone();
+        db.progress_handler(20_000, Some(move || !tick()))?;
         let state = if let Some(root) = source {
             let state = session_for(root, profile)?;
             if let Some(from) = filesystem::open_inventory_database(
                 &root.join(format!("profile-{profile}.sqlite")),
             )? {
                 // SQLite's backup includes committed WAL pages. Never copy a live main file alone.
-                require(matches!(
-                    Backup::new(&from, &mut db)?.step(-1)?,
-                    StepResult::Done
-                ))?;
+                let backup = Backup::new(&from, &mut db)?;
+                loop {
+                    require(progress())?;
+                    match backup.step(256)? {
+                        StepResult::Done => break,
+                        StepResult::More => continue,
+                        _ => return Err(DbError::InvalidQuery),
+                    }
+                }
             }
             state
         } else {
@@ -86,6 +98,7 @@ pub(super) fn create(path: &Path, profile: ProfileId, source: Option<&Path>) -> 
                 profile,
                 root,
                 path.parent().ok_or(DbError::InvalidQuery)?,
+                &progress,
             )?;
         }
         tx.commit()?;
@@ -102,11 +115,13 @@ fn copy_media(
     profile: ProfileId,
     source: &Path,
     destination: &Path,
+    progress: &super::super::ImportProgress,
 ) -> Result<()> {
     use sha2::{Digest, Sha256};
     let from = crate::MediaStore::new(source.join("media"));
     let to = crate::MediaStore::new(destination.join("media"));
     for digest in super::super::media::referenced_digests(db)? {
+        require(progress())?;
         let bytes = from
             .read(
                 profile,

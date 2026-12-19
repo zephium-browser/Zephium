@@ -650,3 +650,77 @@ async fn a_suggestion_is_kept_only_when_the_person_says_so() {
     assert!(writer.finish().await);
     assert!(profile.close().await);
 }
+
+#[tokio::test]
+async fn kept_results_survive_navigation_and_identical_addresses() {
+    let (temp, profile, mut window, writer) = open().await;
+    let scope = window.current().canvas.scope;
+    let op = profile
+        .product()
+        .submit(
+            scope,
+            window.current().revision,
+            Intent::Open {
+                origin: Origin::Field,
+                content: Open::Search("examples".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let search = op
+        .changes
+        .iter()
+        .find_map(|x| {
+            if let Change::Card(_, id) = x {
+                Some(*id)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let mut changes = window.changes();
+    while window.current().revision < op.revision {
+        window.advance();
+        if window.current().revision < op.revision {
+            changes.changed().await.unwrap();
+        }
+    }
+    let keep = |key| {
+        Ask::Edit(Intent::Open {
+            origin: Origin::Result(search, key),
+            content: Open::Batch(vec![(
+                Open::Page {
+                    title: "Example".into(),
+                    url: "https://example.org/".into(),
+                },
+                None,
+            )]),
+        })
+    };
+    let a = done(&mut window, keep(11)).await.card.unwrap();
+    let b = done(&mut window, keep(22)).await.card.unwrap();
+    done(
+        &mut window,
+        Ask::Edit(Intent::PageChanged {
+            card: a,
+            url: "https://example.org/other".into(),
+            title: "Elsewhere".into(),
+        }),
+    )
+    .await;
+    assert!(writer.finish().await);
+    drop(window);
+    assert!(profile.close().await);
+    let (profile, window, writer) = reopen(&temp).await;
+    assert_eq!(
+        window
+            .current()
+            .canvas
+            .kept(search)
+            .collect::<BTreeMap<_, _>>(),
+        [(11, a), (22, b)].into()
+    );
+    assert!(writer.finish().await);
+    drop(window);
+    assert!(profile.close().await);
+}

@@ -13,6 +13,9 @@ pub(super) struct State {
     generation: u64,
     pub key: Key,
     pub request: Request,
+    /// Never extend a workspace grant to later cards or edits on resume.
+    #[serde(default)]
+    issued: Option<Revision>,
     #[serde(default)]
     pub plan: Vec<String>,
     corrections: Vec<String>,
@@ -77,13 +80,23 @@ impl State {
         }
         words
     }
-    fn admits(&self, card: CardId) -> bool {
-        self.request.workspace
-            || self.request.selected.iter().any(|s| s.card == card)
-            || self.record.iter().any(|a| match a {
-                Activity::Opened(id) | Activity::Search(id) | Activity::Note(id) => *id == card,
-                _ => false,
-            })
+    fn admits(&self, card: &Card) -> bool {
+        use crate::authority::{self, Ask, Caller, Decision};
+        let revision_matches = if let Some(given) =
+            self.request.selected.iter().find(|s| s.card == card.id)
+        {
+            given.changed == card.changed
+        } else {
+            (self.request.workspace && self.issued.is_some_and(|r|card.changed<=r))
+                || self.record.iter().any(|a|matches!(a,Activity::Opened(id)|Activity::Search(id)|Activity::Note(id) if *id==card.id))
+        };
+        authority::admit(
+            Caller::Agent(self.key),
+            &Ask::Card {
+                scope: self.key.scope(),
+                revision_matches,
+            },
+        ) == Decision::Allowed
     }
     fn source(&self, id: Citation) -> Result<&Source> {
         self.sources
@@ -245,6 +258,14 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     }
 
     pub async fn start(&self, scope: Scope, request: Request) -> Result<Run<H>> {
+        self.start_at(scope, request, Revision::MAX).await
+    }
+    pub async fn start_at(
+        &self,
+        scope: Scope,
+        request: Request,
+        issued: Revision,
+    ) -> Result<Run<H>> {
         let workspace = scope.workspace.ok_or(Error::Invalid)?;
         request.validate()?;
         let snapshot = self.product.snapshot(scope).await?;
@@ -310,6 +331,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 version: 1,
                 key,
                 generation: 0,
+                issued: request.workspace.then_some(issued.min(snapshot.revision)),
                 queue: request.selected.clone(),
                 fetches: vec![],
                 request,
@@ -757,7 +779,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let outline = canvas
             .cards
             .iter()
-            .filter(|c| self.state.admits(c.id))
+            .filter(|c| self.state.admits(c))
             .take(128)
             .map(|c| {
                 let quote_only = self

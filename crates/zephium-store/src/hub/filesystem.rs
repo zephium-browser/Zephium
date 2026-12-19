@@ -185,14 +185,14 @@ pub(super) fn regular_file_exists(path: &Path) -> rusqlite::Result<bool> {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct FileIdentity {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct FileIdentity {
     device: u64,
     inode: u64,
 }
 
 #[cfg(target_os = "windows")]
-type FileIdentity = crate::windows_file_identity::WindowsFileIdentity;
+pub(super) type FileIdentity = crate::windows_file_identity::WindowsFileIdentity;
 
 #[cfg(not(any(unix, target_os = "windows")))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -227,6 +227,26 @@ fn verified_file_identity(path: &Path, metadata: &std::fs::Metadata) -> Option<F
 #[cfg(not(any(unix, target_os = "windows")))]
 fn verified_file_identity(_path: &Path, metadata: &std::fs::Metadata) -> Option<FileIdentity> {
     metadata.file_type().is_file().then_some(FileIdentity)
+}
+
+pub(super) fn import_identity(path: &Path, directory: bool) -> Option<FileIdentity> {
+    let metadata = path.symlink_metadata().ok()?;
+    if !directory {
+        return verified_file_identity(path, &metadata);
+    }
+    if !metadata.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(FileIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+    #[cfg(windows)]
+    crate::windows_file_identity::verified_identity(path, true)
 }
 
 fn same_file_identity(before: &FileIdentity, after: &FileIdentity) -> bool {

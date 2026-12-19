@@ -135,6 +135,40 @@ async fn setup() -> (tempfile::TempDir, RunService<Fixture>, Scope, Request) {
     (directory, service(product), scope, request)
 }
 
+#[tokio::test]
+async fn workspace_access_stops_at_the_revision_the_window_shared() {
+    let (_dir, service, scope, mut request) = setup().await;
+    let given = request.selected.remove(0);
+    request.workspace = true;
+    let later = service
+        .product
+        .submit(
+            scope,
+            given.changed,
+            Intent::Open {
+                origin: Origin::Field,
+                content: Open::Page {
+                    url: "https://example.org/".into(),
+                    title: "Later".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let mut run = service
+        .start_at(scope, request, given.changed)
+        .await
+        .unwrap();
+    run.execute(Tool::Read { card: given.card }).await.unwrap();
+    assert!(run
+        .execute(Tool::Read {
+            card: opened(&later).unwrap()
+        })
+        .await
+        .is_err());
+    service.product.close().await.unwrap();
+}
+
 async fn proposal(run: &mut Run<Fixture>) -> ResourceId {
     let selection = run.state.queue[0].clone();
     run.read(selection).await.unwrap();

@@ -99,19 +99,21 @@ pub enum Origin {
     App(ResourceId),
     Card(CardId),
     Search(CardId),
+    /// The stable entry key survives page navigation and changes in map order.
+    Result(CardId, u64),
     Agent(CardId),
 }
 
 impl Origin {
     pub fn parent(self) -> Option<CardId> {
         match self {
-            Self::Card(id) | Self::Search(id) | Self::Agent(id) => Some(id),
+            Self::Card(id) | Self::Search(id) | Self::Result(id, _) | Self::Agent(id) => Some(id),
             _ => None,
         }
     }
     pub fn accepts(self, parent: &CardKind) -> bool {
         match self {
-            Self::Search(_) => matches!(parent, CardKind::Search(_)),
+            Self::Search(_) | Self::Result(..) => matches!(parent, CardKind::Search(_)),
             Self::Agent(_) => matches!(parent, CardKind::AgentSession(_) | CardKind::Objective(_)),
             Self::Card(_) => true,
             _ => false,

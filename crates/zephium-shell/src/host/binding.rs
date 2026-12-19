@@ -61,7 +61,7 @@ impl Shell {
     }
 
     pub fn subject(&self, id: CardId) -> Option<zephium_host::cards::SearchView<'_>> {
-        zephium_host::cards::SearchView::at(id, self.store.subject(id)?, self.card(id)?.bounds)
+        self.store.state.canvas.search(id)
     }
 
     pub fn piece(&self, card: CardId) -> Option<&zephium_core::product::Piece> {

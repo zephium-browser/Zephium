@@ -90,11 +90,20 @@ impl ProductStore {
         profile: ProfileId,
         source: Option<&Path>,
     ) -> std::result::Result<Self, Error> {
+        Self::open_with_progress(root, profile, source, std::sync::Arc::new(|| true))
+    }
+
+    pub fn open_with_progress(
+        root: &Path,
+        profile: ProfileId,
+        source: Option<&Path>,
+        progress: super::ImportProgress,
+    ) -> std::result::Result<Self, Error> {
         let lock = super::store_lock::acquire_file(&root.join(format!(".product-{profile}.lock")))
             .map_err(|_| Error::Conflict)?;
         let path = root.join(format!("product-{profile}.sqlite"));
         if !filesystem::regular_file_exists(&path).map_err(error)? {
-            migrate::create(&path, profile, source).map_err(error)?;
+            migrate::create(&path, profile, source, progress).map_err(error)?;
         }
         let check = filesystem::read_only(&path).map_err(error)?;
         crate::migrations::verify_product(&check).map_err(error)?;
