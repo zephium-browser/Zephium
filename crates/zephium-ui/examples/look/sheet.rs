@@ -668,7 +668,7 @@ impl Sheet {
             .gap(space::s12())
             .w(px(220.))
             .child(Progress::new(0.62))
-            .child(Progress::new(0.3).tone(Tone::Accent))
+            .child(Progress::new(0.3).tone(Tone::Good))
             .child(Progress::unknown(0.9));
         let tips = div()
             .flex()

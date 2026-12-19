@@ -531,7 +531,7 @@ impl<T: ParentElement + Styled> Lit for T {
 /// The closed edge of keyboard focus, just outside a shape, sharing the
 /// centres of its corners. The parent must be `relative` and must not clip.
 pub fn focus_ring(radius: Pixels, look: &Look) -> Div {
-    let out = line::focus() + line::edge();
+    let out = line::focus() + line::focus_gap();
     gpui::div()
         .absolute()
         .top(-out)
@@ -540,6 +540,6 @@ pub fn focus_ring(radius: Pixels, look: &Look) -> Div {
         .bottom(-out)
         .child(edge_layer(
             radius + out,
-            Edge::closed(look.accent.solid, line::focus()),
+            Edge::closed(look.focus, line::focus()),
         ))
 }

@@ -129,7 +129,7 @@ pub fn wear(look: Look, cx: &mut App) {
         c.background = gpui::transparent_black();
         c.foreground = look.ink.primary;
         c.muted_foreground = look.ink.tertiary;
-        c.caret = look.accent.solid;
-        c.selection = look.accent.wash;
+        c.caret = look.ink.primary;
+        c.selection = look.marked;
     });
 }

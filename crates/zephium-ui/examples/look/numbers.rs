@@ -58,7 +58,7 @@ pub fn contrasts() {
         row("good", look.status.good.text);
         row("wait", look.status.wait.text);
         row("bad", look.status.bad.text);
-        row("focus ring", look.accent.solid);
+        row("focus ring", look.focus);
         row("main button", look.main.bottom);
         let e = &look.edge;
         row("button, near", e.near_ink.opacity(e.raised.near));
@@ -70,9 +70,8 @@ pub fn contrasts() {
         row("empty check", look.check_line());
         let groove = look.tone.raised.blend(look.fill.groove);
         println!(
-            "slab on groove {:.2}, index on slab {:.2}, accent on groove {:.2}, words on main {:.2}",
+            "slab on groove {:.2}, accent on groove {:.2}, words on main {:.2}",
             contrast(look.fill.slab, groove),
-            contrast(look.ink.primary, look.fill.slab),
             contrast(look.accent.solid, groove),
             contrast(look.ink.on_ink, look.main.bottom),
         );

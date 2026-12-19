@@ -21,7 +21,6 @@ use crate::tokens::{glint, line, radius, size, space, text, ActiveLook, Look, Pi
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Plain,
-    Accent,
     Good,
     Wait,
     Bad,
@@ -32,7 +31,6 @@ impl Tone {
     fn inks(self, look: &Look) -> (Hsla, Hsla, Hsla) {
         let t = match self {
             Self::Plain => return (look.fill.quiet, look.ink.secondary, look.ink.primary),
-            Self::Accent => look.accent,
             Self::Good => look.status.good,
             Self::Wait => look.status.wait,
             Self::Bad => look.status.bad,

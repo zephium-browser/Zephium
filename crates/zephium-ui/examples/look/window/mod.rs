@@ -183,7 +183,7 @@ fn grid(well: Bounds<Pixels>, pan: Point<Pixels>) -> impl IntoElement {
         |_, _, _| (),
         move |_, _, window, cx: &mut App| {
             let ink = cx.look().grid;
-            let dot = area(line::focus() * 0.75, line::focus() * 0.75);
+            let dot = area(line::dot(), line::dot());
             let first = |pan: Pixels| px(f32::from(pan).rem_euclid(f32::from(size::grid())));
             let mut y = well.top() + first(pan.y);
             while y < well.bottom() {

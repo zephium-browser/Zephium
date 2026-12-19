@@ -62,10 +62,7 @@ impl RenderOnce for TextField {
                 Edge::closed(look.status.bad.solid, line::edge()),
             )
         } else if typing {
-            (
-                look.fill.paper,
-                Edge::closed(look.accent.solid, line::edge() * 1.5),
-            )
+            (look.fill.paper, Edge::closed(look.focus, line::focus()))
         } else {
             let lit = level.gain(look.edge.hover_gain);
             let warm = touch.warm(window, cx);
