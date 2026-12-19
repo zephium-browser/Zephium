@@ -94,6 +94,12 @@
     untrack(() => {
       touched = new Set();
       failed = false;
+      // Nothing of the last site stays under the controls while this one is
+      // read: a stale row could be changed, or reset, on the wrong origin.
+      view = null;
+      loaded = false;
+      decided = {};
+      choosing = {};
       void load();
     });
   });
