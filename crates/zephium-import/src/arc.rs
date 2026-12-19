@@ -80,8 +80,9 @@ fn sidebar(locations: &Locations, profile: &str) -> Result<Sidebar, ImportError>
 pub(crate) fn bookmarks(
     locations: &Locations,
     profile: &str,
-) -> Result<Vec<ImportNode>, ImportError> {
-    Ok(sidebar(locations, profile)?.spaces)
+) -> Result<(Vec<ImportNode>, bool), ImportError> {
+    let sidebar = sidebar(locations, profile)?;
+    Ok((sidebar.spaces, sidebar.partial))
 }
 
 pub(crate) fn essentials(
@@ -95,11 +96,16 @@ pub(crate) fn essentials(
 /// holding the space's pinned tabs.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Sidebar {
+    partial: bool,
     favorites: Vec<Essential>,
     spaces: Vec<ImportNode>,
 }
 
 pub(crate) fn parse_sidebar(bytes: &[u8], profile: &str) -> Result<Sidebar, ImportError> {
+    parse_with_budget(bytes, profile, crate::MAX_NODES)
+}
+
+fn parse_with_budget(bytes: &[u8], profile: &str, budget: usize) -> Result<Sidebar, ImportError> {
     let file: Value = serde_json::from_slice(bytes).map_err(|_| ImportError::Unreadable)?;
     let container = file
         .get("sidebar")
@@ -114,7 +120,11 @@ pub(crate) fn parse_sidebar(bytes: &[u8], profile: &str) -> Result<Sidebar, Impo
     let items: HashMap<&str, &Value> = entries(container.get("items"))
         .filter_map(|item| Some((item.get("id")?.as_str()?, item)))
         .collect();
-    let tree = Tree { items: &items };
+    let mut tree = Tree {
+        items: &items,
+        remaining: budget,
+        partial: false,
+    };
     let mut nodes = Vec::new();
     let mut seen = HashSet::new();
     let mut favorites = Vec::new();
@@ -130,7 +140,7 @@ pub(crate) fn parse_sidebar(bytes: &[u8], profile: &str) -> Result<Sidebar, Impo
         .or(mirrored);
     let kept = favorite_containers(top_apps, profile)
         .into_iter()
-        .flat_map(|id| tree.children(id, &mut HashSet::new()));
+        .flat_map(|id| tree.children(id, &mut HashSet::new(), 0));
     flatten(kept, &mut |title, url| {
         if favorites.len() < crate::MAX_ESSENTIALS && seen.insert(url.clone()) {
             favorites.push(Essential { title, url });
@@ -143,11 +153,16 @@ pub(crate) fn parse_sidebar(bytes: &[u8], profile: &str) -> Result<Sidebar, Impo
         let ids = space
             .get("newContainerIDs")
             .or_else(|| space.get("containerIDs"));
+        // Reserve the space folder before expanding any of its roots.
+        if !tree.take_node() {
+            break;
+        }
         let pinned: Vec<ImportNode> = marked_ids(ids, "pinned")
             .into_iter()
-            .flat_map(|id| tree.children(id, &mut HashSet::new()))
+            .flat_map(|id| tree.children(id, &mut HashSet::new(), 0))
             .collect();
         if pinned.is_empty() {
+            tree.remaining += 1;
             continue;
         }
         let title = space
@@ -161,6 +176,7 @@ pub(crate) fn parse_sidebar(bytes: &[u8], profile: &str) -> Result<Sidebar, Impo
         });
     }
     Ok(Sidebar {
+        partial: tree.partial,
         favorites,
         spaces: nodes,
     })
@@ -228,33 +244,58 @@ fn favorite_containers<'a>(list: Option<&'a Value>, profile: &str) -> Vec<&'a st
 }
 
 struct Tree<'a> {
+    remaining: usize,
+    partial: bool,
     items: &'a HashMap<&'a str, &'a Value>,
 }
 
 impl Tree<'_> {
-    /// The children of `id` in sidebar order. `seen` breaks cycles a damaged
-    /// file could contain.
-    fn children(&self, id: &str, seen: &mut HashSet<String>) -> Vec<ImportNode> {
-        if !seen.insert(id.to_owned()) || seen.len() > crate::MAX_NODES {
+    // All roots share one budget. Charge repeated references and transparent
+    // containers too, before allocating a link or descending into a subtree.
+    fn take_node(&mut self) -> bool {
+        if self.remaining == 0 {
+            self.partial = true;
+            return false;
+        }
+        self.remaining -= 1;
+        true
+    }
+
+    /// The children of `id` in sidebar order. `seen` breaks cycles and `depth`
+    /// stops a chain a damaged file could nest past the stack.
+    fn children(&mut self, id: &str, seen: &mut HashSet<String>, depth: usize) -> Vec<ImportNode> {
+        if depth > crate::MAX_TREE_DEPTH {
+            self.partial = true;
             return Vec::new();
         }
-        let Some(item) = self.items.get(id) else {
+        if !seen.insert(id.to_owned()) {
+            return Vec::new();
+        }
+        let Some(&item) = self.items.get(id) else {
             return Vec::new();
         };
-        item.get("childrenIds")
+        let mut nodes = Vec::new();
+        for child in item
+            .get("childrenIds")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(Value::as_str)
-            .flat_map(|child| self.node(child, seen))
-            .collect()
+        {
+            if !self.take_node() {
+                break;
+            }
+            if let Some(child) = child.as_str() {
+                nodes.extend(self.node(child, seen, depth + 1));
+            }
+        }
+        nodes
     }
 
     /// What one item becomes: a link for a tab, a folder for a list. Anything
     /// else (a split view, say) holds tabs but is not a place of its own, so
     /// they stay where they are.
-    fn node(&self, id: &str, seen: &mut HashSet<String>) -> Vec<ImportNode> {
-        let Some(item) = self.items.get(id) else {
+    fn node(&mut self, id: &str, seen: &mut HashSet<String>, depth: usize) -> Vec<ImportNode> {
+        let Some(&item) = self.items.get(id) else {
             return Vec::new();
         };
         let title = item
@@ -279,10 +320,10 @@ impl Tree<'_> {
         if data.get("list").is_some() {
             return vec![ImportNode::Folder {
                 title: title.unwrap_or("Folder").to_owned(),
-                children: self.children(id, seen),
+                children: self.children(id, seen, depth),
             }];
         }
-        self.children(id, seen)
+        self.children(id, seen, depth)
     }
 }
 
@@ -525,5 +566,61 @@ mod tests {
         let sidebar = parse_sidebar(file, DEFAULT).unwrap();
         assert_eq!(sidebar.spaces.len(), 1);
         assert!(parse_sidebar(b"{\"sidebar\":{}}", DEFAULT).is_err());
+    }
+
+    fn tree_depth(nodes: &[ImportNode]) -> usize {
+        nodes
+            .iter()
+            .map(|node| match node {
+                ImportNode::Folder { children, .. } => 1 + tree_depth(children),
+                ImportNode::Link { .. } => 1,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn favorites_and_repeated_pinned_roots_share_one_budget() {
+        let file = br#"{"sidebar":{"containers":[{
+            "topAppsContainerIDs":[{"default":true},"top"],
+            "spaces":[{"containerIDs":["pinned","root","pinned","root"]}],
+            "items":[
+                {"id":"top","childrenIds":["tab"]},
+                {"id":"root","childrenIds":["tab","tab"]},
+                {"id":"tab","data":{"tab":{"savedURL":"https://example.org/"}}}
+            ]
+        }]}}"#;
+        // One favorite, one space and three links fit. The fourth link does not.
+        let sidebar = parse_with_budget(file, DEFAULT, 5).unwrap();
+        assert_eq!(sidebar.favorites.len(), 1);
+        assert!(sidebar.partial);
+        assert!(
+            matches!(&sidebar.spaces[..], [ImportNode::Folder { children, .. }] if children.len() == 3)
+        );
+        assert!(!parse_with_budget(file, DEFAULT, 6).unwrap().partial);
+    }
+
+    #[test]
+    fn a_deep_chain_in_a_damaged_file_is_bounded() {
+        let levels = crate::MAX_TREE_DEPTH * 4;
+        let items: Vec<String> = (0..levels)
+            .map(|i| {
+                format!(
+                    "{{\"id\":\"n{i}\",\"childrenIds\":[\"n{}\"],\"data\":{{\"list\":{{}}}}}}",
+                    i + 1
+                )
+            })
+            .collect();
+        let file = format!(
+            "{{\"sidebar\":{{\"containers\":[{{\"spaces\":[{{\"id\":\"s\",\"title\":\"Deep\",\"containerIDs\":[\"pinned\",\"n0\"]}}],\"items\":[{}]}}]}}}}",
+            items.join(",")
+        );
+        let sidebar = parse_sidebar(file.as_bytes(), DEFAULT).unwrap();
+        assert_eq!(sidebar.spaces.len(), 1);
+        // The space adds one folder above the walk, which stops one node past
+        // the limit, as the sibling importers do.
+        let depth = tree_depth(&sidebar.spaces);
+        assert!(depth <= crate::MAX_TREE_DEPTH + 2, "{depth}");
+        assert!(depth < levels);
     }
 }
