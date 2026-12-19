@@ -4519,6 +4519,7 @@ fn execute_tab_menu_action(
     };
     match action {
         "reload" => dispatch_operation(app, &shell, Command::Reload(id)),
+        "sleep" => dispatch_operation(app, &shell, tab_action(TabAction::Sleep)),
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
         "bookmark" => dispatch_operation(app, &shell, tab_action(TabAction::Bookmark)),
@@ -6748,6 +6749,7 @@ const TAB_MENU_ACTION_IDS: [&str; 14] = [
     "tabmenu.clearSiteData",
 ];
 const TAB_MENU_CLEAR_SITE_DATA: usize = 13;
+const TAB_MENU_SLEEP: &str = "tabmenu.sleep";
 
 /// What the tab menu can offer for the tab it opens on, as the sidebar sees
 /// it. Only availability: the shell checks every action again.
@@ -6942,6 +6944,9 @@ fn build_tab_menu(
             .build(handle)
     };
     let reload = item(0, "Refresh", true)?;
+    let sleep = MenuItemBuilder::with_id(TAB_MENU_SLEEP, menu_text::label("Sleep Tab"))
+        .enabled(context.page)
+        .build(handle)?;
     let duplicate = item(1, "Duplicate Tab", context.page)?;
     let copy_link = item(2, "Copy Link", context.page)?;
     let bookmark = item(3, "Bookmark Tab", context.page)?;
@@ -6990,6 +6995,7 @@ fn build_tab_menu(
         &first,
         &keep,
         &split,
+        &sleep,
     ];
     if let Some(move_to) = &move_to {
         items.push(move_to);
@@ -9723,9 +9729,13 @@ mod tests {
             super::TAB_MENU_ACTION_IDS[super::TAB_MENU_CLEAR_SITE_DATA],
             "tabmenu.clearSiteData"
         );
+        assert!(!super::TAB_MENU_ACTION_IDS.contains(&super::TAB_MENU_SLEEP));
         // Context-menu actions carry their own target and must never collide
         // with the registry ids the launcher and the keymap may run directly.
-        for id in super::TAB_MENU_ACTION_IDS {
+        for id in super::TAB_MENU_ACTION_IDS
+            .into_iter()
+            .chain([super::TAB_MENU_SLEEP])
+        {
             assert!(
                 zephium_core::commands::get(id).is_none(),
                 "tab-menu action shadows a registered command: {id}"
@@ -9777,6 +9787,7 @@ mod tests {
         // action against whichever tab main chrome last armed.
         for id in super::TAB_MENU_ACTION_IDS
             .into_iter()
+            .chain([super::TAB_MENU_SLEEP])
             .chain(super::BOOKMARK_MENU_ACTION_IDS)
         {
             assert!(!super::search_action_in_bounds(&SearchAction::RunCommand {
