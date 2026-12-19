@@ -29,7 +29,13 @@ pub enum HistoryAsk {
     Search(String),
     /// The next visits after those read so far.
     More,
-    Remove(i64),
+    /// Every visit of one page between two moments, Unix seconds, end
+    /// exclusive.
+    RemovePage {
+        url: String,
+        start: i64,
+        end: i64,
+    },
     ForgetSite(String),
     /// Unix seconds, end exclusive.
     Range {
@@ -68,6 +74,7 @@ impl HistoryLine {
 }
 const WRITE: &str = "Couldn’t save the change to history.";
 const READ: &str = "Couldn’t refresh history. Try again.";
+const CHOOSE: &str = "Choose a visit, a site or a valid time range.";
 const PAGE: usize = 100;
 /// A list no one scrolls past, and the most one removal keeps to bring back.
 const MOST: usize = 5000;
@@ -195,16 +202,28 @@ impl History {
                     .map_err(crate::bookmarks::unread)?;
                     page.imported = Some(store.import_history(id, visits).ok_or(WRITE)?);
                 }
+                Work::Ask(HistoryAsk::RemovePage { url, start, end }) => {
+                    if start < 0 || start >= end {
+                        return Err(CHOOSE);
+                    }
+                    let mut gone = read("", start, end, None, MOST + 1)?;
+                    if gone.len() > MOST {
+                        return Err("Too many visits on one day. Clear the day instead.");
+                    }
+                    gone.retain(|v| v.url == url);
+                    taken.clear();
+                    page.kept = 0;
+                    for visit in gone {
+                        let edit = VisitEdit::Remove(visit.id);
+                        if store.edit_visit(id, edit).ok_or(WRITE)? > 0 {
+                            page.removed += 1;
+                            page.kept += 1;
+                            taken.push(brought_back(visit));
+                        }
+                    }
+                }
                 Work::Ask(ask) => {
                     let (edit, gone) = match ask {
-                        HistoryAsk::Remove(row) if row > 0 => (
-                            VisitEdit::Remove(row),
-                            page.visits
-                                .iter()
-                                .filter(|v| v.id == row)
-                                .cloned()
-                                .collect(),
-                        ),
                         HistoryAsk::ForgetSite(site)
                             if zephium_core::browsing_data::is_site_name(&site) =>
                         {
@@ -222,7 +241,7 @@ impl History {
                             VisitEdit::Range { start, end },
                             read("", start, end, None, MOST + 1)?,
                         ),
-                        _ => return Err("Choose a visit, a site or a valid time range."),
+                        _ => return Err(CHOOSE),
                     };
                     taken.clear();
                     page.kept = 0;
@@ -230,14 +249,7 @@ impl History {
                     // Offer to bring back all of it or nothing.
                     if gone.len() == page.removed as usize && gone.len() <= MOST {
                         page.kept = page.removed;
-                        taken = gone
-                            .into_iter()
-                            .map(|v| ImportedVisit {
-                                url: v.url,
-                                title: v.title,
-                                visited_at: v.visited_at,
-                            })
-                            .collect();
+                        taken = gone.into_iter().map(brought_back).collect();
                     }
                 }
             }
@@ -252,6 +264,14 @@ impl History {
             }
             Ok(page)
         }))
+    }
+}
+
+fn brought_back(v: HistoryVisit) -> ImportedVisit {
+    ImportedVisit {
+        url: v.url,
+        title: v.title,
+        visited_at: v.visited_at,
     }
 }
 
@@ -332,6 +352,23 @@ mod tests {
         ask(HistoryAsk::ForgetSite("a.example".into())).await;
         assert_eq!(seen(), [300]);
         assert_eq!(history.feed().borrow().value.kept, 2);
+        ask(HistoryAsk::Restore).await;
+        assert_eq!(seen(), [300, 200, 100]);
+        // Only that page, and only between the two moments.
+        ask(HistoryAsk::RemovePage {
+            url: "https://b.example/".into(),
+            start: 150,
+            end: 300,
+        })
+        .await;
+        assert_eq!(seen(), [300, 200, 100]);
+        ask(HistoryAsk::RemovePage {
+            url: "https://b.example/".into(),
+            start: 150,
+            end: 301,
+        })
+        .await;
+        assert_eq!(seen(), [200, 100]);
         ask(HistoryAsk::Restore).await;
         assert_eq!(seen(), [300, 200, 100]);
         ask(HistoryAsk::Range {
