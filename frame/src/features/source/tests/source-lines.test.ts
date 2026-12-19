@@ -32,6 +32,14 @@ describe("sourceLines", () => {
     expect(cut).toBe(true);
   });
 
+  it("counts mixed endings and blank lines past the last visible line", () => {
+    const visible = "x\r\n".repeat(MAX_LINES - 1) + "last shown";
+    const { chunks, total, cut } = sourceLines(visible + "\r\n\r\nhidden\ralso hidden\n");
+    expect(chunks.at(-1)?.lines.at(-1)).toBe("last shown");
+    expect(total).toBe(MAX_LINES + 3);
+    expect(cut).toBe(true);
+  });
+
   it("counts a final line ending as the end of the last line, not an empty one", () => {
     expect(sourceLines("<p>hi</p>\n")).toEqual({
       chunks: [{ start: 0, lines: ["<p>hi</p>"] }],

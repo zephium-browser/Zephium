@@ -16,11 +16,19 @@ export type SourceLines = {
 /** Splits source text on any line ending and groups what is drawn. */
 export function sourceLines(text: string): SourceLines {
   // A final line ending closes the last line; it does not start an empty one.
-  const all = text.replace(/(?:\r\n|\r|\n)$/u, "").split(/\r\n|\r|\n/u);
-  const shown = all.length > MAX_LINES ? all.slice(0, MAX_LINES) : all;
+  const body = text.replace(/(?:\r\n|\r|\n)$/u, "");
+  const shown = body.split(/\r\n?|\n/u, MAX_LINES);
+  let total = shown.length;
+  if (total === MAX_LINES) {
+    // Count line breaks without allocating a string for every hidden line.
+    total = 1;
+    for (let i = 0; i < body.length; i++) {
+      if (body[i] === "\n" || (body[i] === "\r" && body[i + 1] !== "\n")) total++;
+    }
+  }
   const chunks: SourceLines["chunks"] = [];
   for (let start = 0; start < shown.length; start += CHUNK) {
     chunks.push({ start, lines: shown.slice(start, start + CHUNK) });
   }
-  return { chunks, total: all.length, cut: shown.length < all.length };
+  return { chunks, total, cut: shown.length < total };
 }
