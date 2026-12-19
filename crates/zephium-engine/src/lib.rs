@@ -2012,17 +2012,17 @@ impl WebviewEngine {
         owner: Option<ProfileId>,
         proxy: Option<zephium_core::proxy::ProxyServer>,
     ) -> bool {
-        if !network::register(id, public, owner, proxy) {
-            return false;
-        }
+        let registered = network::register(id, public, owner, proxy);
         #[cfg(target_os = "macos")]
-        if !network::for_profile(id).is_ok_and(|route| {
-            route.is_none_or(|proxy| platform::imp::proxy::configuration_for(&proxy).is_some())
-        }) {
+        if registered
+            && !network::for_profile(id).is_ok_and(|route| {
+                route.is_none_or(|proxy| platform::imp::proxy::configuration_for(&proxy).is_some())
+            })
+        {
             network::retire(id, public);
             return false;
         }
-        true
+        registered
     }
 
     pub fn profile_proxy(
