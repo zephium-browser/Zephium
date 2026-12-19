@@ -431,11 +431,7 @@ fn bound(
     kept
 }
 
-/// A child path that stays inside `root`: exactly one plain path component,
-/// with no separator of either platform and no parent steps. Joining alone is
-/// not enough on Windows: a drive-relative name such as `C:profile` has no
-/// separator, yet `PathBuf::push` replaces the base for a prefix without a
-/// root, so the component itself must be checked.
+/// A child path that stays inside `root`: no separators, no parent steps.
 fn child(root: &Path, name: &str) -> Option<PathBuf> {
     let mut parts = Path::new(name).components();
     let plain = matches!(
@@ -593,8 +589,6 @@ mod tests {
         for name in ["", ".", "..", "a/b", "a\\b", "../x", "Default/"] {
             assert_eq!(child(root, name), None, "{name}");
         }
-        // Drive-relative names carry no separator but replace the base when
-        // joined, so they must be refused on the platform that reads them.
         #[cfg(windows)]
         for name in ["C:", "C:profile"] {
             assert_eq!(child(root, name), None, "{name}");
