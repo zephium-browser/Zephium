@@ -8,6 +8,8 @@ mod example;
 mod gather;
 mod plan;
 
+use std::sync::Arc;
+
 use gpui::{Context, Entity, WeakEntity, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
@@ -31,6 +33,8 @@ pub(super) struct DayLayer {
     /// What the pointer is on or the arrow keys have reached.
     here: Option<Item>,
     by_keys: bool,
+    /// The pictures of a first day, while there is one.
+    album: Option<Arc<example::Album>>,
 }
 
 /// What the view of the day was last set to, to notice when it has to move.
@@ -44,6 +48,7 @@ impl DayLayer {
             canvas,
             here: None,
             by_keys: false,
+            album: None,
         }
     }
 

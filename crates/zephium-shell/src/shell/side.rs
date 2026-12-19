@@ -35,7 +35,7 @@ use zephium_host::contract::WorkspaceRow;
 
 pub(super) use names::{chosen, NO_TITLE};
 use peek::quick_look;
-pub(super) use peek::{Glance, Peek};
+pub(super) use peek::Peek;
 pub(super) use zephium_ui::parts::sidebar::keys;
 
 /// The outline's rows that are not cards: the agent at work, the search.

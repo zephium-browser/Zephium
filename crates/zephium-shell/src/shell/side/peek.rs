@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    canvas, div, fill, point, px, size as area, AnyElement, App, Bounds, ContentMask, Corners, Div,
-    FontWeight, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled, Window,
+    canvas, div, fill, point, px, size as area, AnyElement, App, Bounds, Corners, Div, FontWeight,
+    IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled, Window,
 };
 use zephium_canvas::model::Rect;
 use zephium_ui::material::Outline;
@@ -72,15 +72,6 @@ impl Shell {
     }
 }
 
-/// How much of a workspace its small board shows.
-#[derive(Clone, Copy, PartialEq)]
-pub(in crate::shell) enum Glance {
-    /// Everything where it lies.
-    Whole,
-    /// As much from its top as can be told apart.
-    Top,
-}
-
 /// The height of a board's picture, as a part of its width.
 const PICTURE: f32 = 0.58;
 
@@ -103,7 +94,6 @@ impl Peek {
     /// its name, and at the end how much is in it or what `about` says.
     pub(in crate::shell) fn tile(
         &self,
-        glance: Glance,
         width: Pixels,
         about: Option<SharedString>,
         hold: Hold,
@@ -116,11 +106,7 @@ impl Peek {
         let corner = near.of(pane_corner());
         let picture = canvas(
             |_, _, _| {},
-            move |at, _, window, cx| {
-                window.with_content_mask(Some(ContentMask { bounds: at }), |window| {
-                    paint_map(at, glance, &cards, near, &painted, window, cx)
-                })
-            },
+            move |at, _, window, cx| paint_map(at, &cards, near, &painted, window, cx),
         )
         .w(near.of(inside))
         .h(near.of((inside * PICTURE).round()));
@@ -166,14 +152,7 @@ pub(super) fn quick_look(peek: &Peek, cx: &App) -> AnyElement {
     div()
         .pl(space::s12())
         .pb(space::s16())
-        .child(peek.tile(
-            Glance::Whole,
-            size::peek(),
-            None,
-            Hold::default(),
-            Near::HERE,
-            &look,
-        ))
+        .child(peek.tile(size::peek(), None, Hold::default(), Near::HERE, &look))
         .into_any_element()
 }
 
@@ -195,7 +174,6 @@ fn paint_card(
 
 fn paint_map(
     within: Bounds<Pixels>,
-    glance: Glance,
     cards: &[PeekCard],
     near: Near,
     look: &Look,
@@ -204,8 +182,6 @@ fn paint_map(
 ) {
     /// Nothing is drawn larger than this, so one card does not fill it.
     const LARGEST: f32 = 0.4;
-    /// The least a page is drawn to be known again.
-    const KNOWN: f32 = 0.24;
     /// The least room a name needs in a card.
     const NAMED: (f32, f32) = (90., 40.);
     let Some(all) = cards.iter().map(|card| card.rect).reduce(m::union) else {
@@ -213,19 +189,10 @@ fn paint_map(
     };
     let pad = near.of(space::s12());
     let room = (within.size.width - pad * 2., within.size.height - pad * 2.);
-    let wide = (f32::from(room.0) / all.size.x).min(LARGEST * near.0);
-    let high = f32::from(room.1) / all.size.y;
-    let least = match glance {
-        Glance::Whole => 0.,
-        Glance::Top => KNOWN * near.0,
-    };
-    let small = wide.min(high.max(least));
-    // What is higher than the board runs out at its foot.
-    let above = (room.1 - px(all.size.y * small)).max(px(0.)) / 2.;
-    let from = point(
-        within.center().x - px(all.size.x * small / 2.),
-        within.top() + pad + above,
-    );
+    let small = (f32::from(room.0) / all.size.x)
+        .min(f32::from(room.1) / all.size.y)
+        .min(LARGEST * near.0);
+    let from = within.center() - point(px(all.size.x * small / 2.), px(all.size.y * small / 2.));
     for card in cards {
         let off = point(
             px((card.rect.origin.x - all.origin.x) * small),

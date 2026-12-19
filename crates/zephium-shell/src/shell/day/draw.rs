@@ -1,5 +1,7 @@
 //! How the day's sheet looks.
 
+use std::sync::Arc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, px, AnyElement, Context, Corners, Div, InteractiveElement as _, IntoElement,
@@ -13,12 +15,12 @@ use zephium_ui::parts::{Check, Checked, RunMark, RunState, Tone, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look, Near, Step};
 
+use super::example::{self, Album};
 use super::gather::{Day, Done, Left, Start};
 use super::plan::{listed, Item, RESULTS};
-use super::{example, DayLayer};
+use super::DayLayer;
 use crate::shell::places::words::say_day;
 use crate::shell::places::{DayNeed, TaskRow, TaskState};
-use crate::shell::side::Glance;
 use crate::shell::{paint, Shell};
 
 /// How wide a finished thing's picture is, as a part of its height.
@@ -218,26 +220,24 @@ impl Sheet {
     }
 
     fn left(&self, left: &Left, wide: Pixels, hold: Hold) -> Div {
-        left.peek.tile(
-            Glance::Top,
-            wide,
-            left.about.clone(),
-            hold,
-            self.near,
-            &self.look,
-        )
+        left.peek
+            .tile(wide, left.about.clone(), hold, self.near, &self.look)
     }
 
     /// An example of what Zephium does, with the words it starts from.
-    fn start(&self, start: Start, hold: Hold) -> Div {
+    fn start(&self, start: Start, album: Option<Arc<Album>>, hold: Hold) -> Div {
         let Self { look, near, .. } = *self;
         let (name, words) = start.words();
         let corner = near.of(pane_corner());
-        let picture = pane(example::picture(start, look).size_full(), corner, &look)
-            .flex_1()
-            .min_h_0()
-            .rounded(corner)
-            .bg(look.tone.well);
+        let picture = pane(
+            example::picture(start, album, look).size_full(),
+            corner,
+            &look,
+        )
+        .flex_1()
+        .min_h_0()
+        .rounded(corner)
+        .bg(look.tone.well);
         let tile = piece_at(hold, near, &look)
             .size_full()
             .p(near.of(frame()))
@@ -257,6 +257,18 @@ impl Sheet {
 }
 
 impl DayLayer {
+    /// Reads the pictures of the examples for a first day and lets them go
+    /// after it.
+    fn keep_album(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !shown {
+            if let Some(album) = self.album.take() {
+                album.forget(window, cx);
+            }
+        } else if self.album.is_none() {
+            self.album = Album::read(cx).map(Arc::new);
+        }
+    }
+
     /// Something that can be chosen, in its place.
     fn choice(&self, sheet: &Sheet, at: Rect, item: Item, cx: &mut Context<Self>) -> Stateful<Div> {
         let shell = self.shell.clone();
@@ -372,7 +384,10 @@ impl DayLayer {
             }
             Item::Start(i) => {
                 let start = *day.starts.get(i)?;
-                (start.words().0.into(), sheet.start(start, hold))
+                (
+                    start.words().0.into(),
+                    sheet.start(start, self.album.clone(), hold),
+                )
             }
         };
         let choice = self.choice(sheet, at, item, cx);
@@ -381,7 +396,7 @@ impl DayLayer {
 }
 
 impl Render for DayLayer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div().absolute().inset_0();
         let Some(shell) = self.shell.upgrade() else {
             return root;
@@ -395,6 +410,7 @@ impl Render for DayLayer {
                 shell.today(),
             )
         };
+        self.keep_album(!day.starts.is_empty(), window, cx);
         let canvas = self.canvas.read(cx);
         let (camera, view) = (canvas.camera(), canvas.viewport());
         if view.size.x < 1. {
