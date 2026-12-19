@@ -6431,7 +6431,10 @@ fn divider_release(
 }
 
 fn inner_logical(window: &tauri::WebviewWindow) -> Size {
-    let scale = window.scale_factor().unwrap_or(1.0);
+    // Chrome CSS pixels are scaled by the monitor DPI and the Windows text
+    // scale together (WebView2's rasterization scale), while the window's
+    // scale factor carries only the DPI part.
+    let scale = window.scale_factor().unwrap_or(1.0) * zephium_engine::chrome_text_scale();
     window
         .inner_size()
         .map(|s| Size::new(s.width as f64 / scale, s.height as f64 / scale))
@@ -8159,6 +8162,16 @@ fn finish_browser_setup(
 
     let resize_shell = shell.clone();
     let resize_window = window.clone();
+    #[cfg(target_os = "windows")]
+    platform::imp::watch_chrome_scale(&window, {
+        let shell = shell.clone();
+        let window = window.clone();
+        move || {
+            let size =
+                platform::imp::content_size(&window).unwrap_or_else(|| inner_logical(&window));
+            shell.dispatch(Command::SetWindowSize(size));
+        }
+    });
     #[cfg(target_os = "windows")]
     let focus_engine = engine.clone();
     let exit_handle = handle.clone();

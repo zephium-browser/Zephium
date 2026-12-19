@@ -151,7 +151,7 @@ impl Startup {
 #[derive(Default)]
 pub(super) struct WindowsExtensions {
     startups: HashMap<ProfileId, Rc<Startup>>,
-    installs: HashMap<(ProfileId, ExtensionInstallId), Install>,
+    pub(super) installs: HashMap<(ProfileId, ExtensionInstallId), Install>,
     generation: u64,
     popup: Option<Popup>,
     // A failed explicit child close must not destroy its native parent first.
@@ -160,6 +160,7 @@ pub(super) struct WindowsExtensions {
     // click's later toolbar IPC dismisses instead of reopening it.
     dismissed_action: Option<(ExtensionRuntimeInstance, ItemId, std::time::Instant)>,
     navigation: HashMap<ProfileId, super::permits::ExtensionNavigationGrants>,
+    pub(super) native_messaging: super::webext_windows_native::NativeMessaging,
 }
 
 impl WindowsExtensions {
@@ -196,12 +197,25 @@ struct Popup {
     escape: Option<popup::EscapeRegistration>,
 }
 
-struct Install {
-    runtime: ExtensionRuntimeInstance,
-    id: String,
+pub(super) struct Install {
+    pub(super) runtime: ExtensionRuntimeInstance,
+    pub(super) id: String,
     native: ICoreWebView2BrowserExtension,
     bridge: ExtensionView,
     action: Rc<RefCell<Action>>,
+    pub(super) external_native_messaging: bool,
+}
+
+impl Install {
+    pub(super) fn post_json(&self, payload: &Value) {
+        let Ok(text) = serde_json::to_string(payload) else {
+            return;
+        };
+        let message = windows::core::HSTRING::from(text);
+        // SAFETY: the retained controller lives on its owning UI apartment and
+        // the payload is serialized JSON.
+        let _ = unsafe { self.bridge.view.webview().PostWebMessageAsJson(&message) };
+    }
 }
 
 impl super::EngineHost {
@@ -262,22 +276,26 @@ impl super::EngineHost {
     }
 
     fn extension_host_crashed(&mut self, runtime: ExtensionRuntimeInstance) {
-        let Some(install) = self
+        let Some(action) = self
             .windows_extensions
             .installs
             .get(&(runtime.profile(), runtime.install_id()))
             .filter(|install| install.runtime == runtime)
+            .map(|install| install.action.clone())
         else {
             return;
         };
         let delay = {
-            let mut action = install.action.borrow_mut();
+            let mut action = action.borrow_mut();
             action.state = None;
             action.popup = None;
             action.native_tab = None;
             action.open_request = None;
             action.recovery.next(std::time::Instant::now())
         };
+        // The crashed host page was the only broker for this runtime's native
+        // ports; their child processes must not outlive it.
+        self.close_native_for_runtime(runtime);
         self.sink.emit(EngineEvent::ExtensionActionsInvalidated {
             profile: runtime.profile(),
         });
@@ -296,7 +314,7 @@ impl super::EngineHost {
                 }));
             })
         {
-            install.action.borrow_mut().recovery.pending = false;
+            action.borrow_mut().recovery.pending = false;
             eprintln!("extensions: could not schedule host recovery: {error}");
         }
     }
@@ -365,6 +383,7 @@ impl super::EngineHost {
     }
 
     pub(super) fn forget_windows_extensions(&mut self, profile: ProfileId) {
+        self.close_native_for_profile(profile);
         if let Some(grants) = self.windows_extensions.navigation.remove(&profile) {
             grants
                 .lock()
@@ -409,6 +428,7 @@ impl super::EngineHost {
         for profile in profiles {
             self.forget_windows_extensions(profile);
         }
+        self.windows_extensions.native_messaging.close_all();
         self.windows_extensions.startups.clear();
     }
 
@@ -588,6 +608,7 @@ impl super::EngineHost {
                 native: item,
                 bridge,
                 action,
+                external_native_messaging: load.external_native_messaging,
             },
         );
         Ok(loaded)
@@ -599,6 +620,9 @@ impl super::EngineHost {
         }) {
             self.close_windows_extension_popup();
         }
+        self.windows_extensions
+            .native_messaging
+            .close_install(profile, install);
         if let Some(install) = self.windows_extensions.installs.remove(&(profile, install)) {
             self.windows_extensions
                 .revoke_navigation(profile, &install.id);
@@ -616,6 +640,9 @@ impl super::EngineHost {
 
     pub(crate) fn remove_web_extension(&mut self, profile: ProfileId, load: WebExtensionLoad) {
         self.close_windows_extension_popup();
+        self.windows_extensions
+            .native_messaging
+            .close_install(profile, load.install);
         let mut native_change_started = false;
         let result = (|| -> Result<(), String> {
             if let Some(install) = self
@@ -732,6 +759,7 @@ impl super::EngineHost {
         let navigation_policy = Rc::new(RefCell::new(None));
         let installed_policy = navigation_policy.clone();
         let frame_extension = extension.to_owned();
+        let sender_extension = extension.to_owned();
         let builder = wry::WebViewBuilder::new()
             .with_environment(environment)
             .with_controller_initialization_hook(move |_, core| {
@@ -769,20 +797,34 @@ impl super::EngineHost {
                 size: wry::dpi::LogicalSize::new(1, 1).into(),
             })
             .with_ipc_handler(move |message| {
-                if !callback_alive.get()
-                    || message.uri().to_string() != expected
-                    || message.body().len() > 32768
+                if !callback_alive.get() || message.uri().to_string() != expected {
+                    return;
+                }
+                let body = message.body();
+                if body.len() > 32768
+                    && body.len() > super::webext_windows_native::MAX_BRIDGE_MESSAGE
                 {
                     return;
                 }
-                let Ok(value) = serde_json::from_str::<Value>(message.body()) else {
+                let Ok(value) = serde_json::from_str::<Value>(body) else {
                     return;
                 };
                 if value["kind"] == "ready" {
-                    sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
+                    if body.len() <= 32768 {
+                        sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
+                    }
                     return;
                 }
-                if value["kind"] != "action" {
+                if value["kind"] == "native" {
+                    // The extension identity comes from this install's binding,
+                    // never from the message payload.
+                    let sender = sender_extension.clone();
+                    super::dispatch::best_effort_with(move |host| {
+                        host.handle_native_bridge(runtime, &sender, value);
+                    });
+                    return;
+                }
+                if body.len() > 32768 || value["kind"] != "action" {
                     return;
                 }
                 let Ok(mut action) = action.try_borrow_mut() else {
@@ -1336,6 +1378,7 @@ impl super::EngineHost {
             .with_browser_extension_startup_gate(move |env, core| startup.authenticate(env, core))
             .with_initialization_script(&initialization)
             .with_initialization_script(zephium_webext::windows::POPUP_SIZE_SCRIPT)
+            .with_initialization_script(zephium_webext::windows::NATIVE_SHIM_SCRIPT)
             .with_url("about:blank")
             .with_background_color(popup::BACKGROUND)
             .with_visible(true)

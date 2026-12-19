@@ -53,6 +53,16 @@ pub enum Background {
     Page(String),
 }
 
+/// Chrome's `incognito` manifest key. Omitted or unknown values default to
+/// `spanning`, matching Chrome's lenient manifest handling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IncognitoMode {
+    #[default]
+    Spanning,
+    Split,
+    NotAllowed,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionInfo {
     pub default_popup: Option<String>,
@@ -187,6 +197,14 @@ impl Manifest {
 
     pub fn externally_connectable(&self) -> Option<&Value> {
         self.raw.get("externally_connectable")
+    }
+
+    pub fn incognito(&self) -> IncognitoMode {
+        match self.raw["incognito"].as_str() {
+            Some("split") => IncognitoMode::Split,
+            Some("not_allowed") => IncognitoMode::NotAllowed,
+            _ => IncognitoMode::Spanning,
+        }
     }
 
     pub fn permissions(&self) -> Vec<String> {
@@ -598,6 +616,26 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn incognito_defaults_to_spanning_and_keeps_chrome_values() {
+        let mode = |raw: Value| Manifest::from_value(raw).incognito();
+        assert_eq!(mode(json!({})), IncognitoMode::Spanning);
+        assert_eq!(
+            mode(json!({"incognito": "spanning"})),
+            IncognitoMode::Spanning
+        );
+        assert_eq!(mode(json!({"incognito": "split"})), IncognitoMode::Split);
+        assert_eq!(
+            mode(json!({"incognito": "not_allowed"})),
+            IncognitoMode::NotAllowed
+        );
+        assert_eq!(
+            mode(json!({"incognito": "unknown"})),
+            IncognitoMode::Spanning
+        );
+        assert_eq!(mode(json!({"incognito": 1})), IncognitoMode::Spanning);
+    }
 
     fn write(dir: &Path, path: &str, contents: &str) {
         let path = dir.join(path);

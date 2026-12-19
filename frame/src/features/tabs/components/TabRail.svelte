@@ -163,7 +163,7 @@
         aria-label={m.open_tabs()}
       >
         {#each entries as tab, index (tab.id)}
-          {@const active = tab.id === tabs.activeId()}
+          {@const active = tab.id === tabs.shownActiveId()}
           {@const canClose = closable.has(tab.id) && !tabs.loneNewTab(tab.id)}
           <li
             data-cascade
