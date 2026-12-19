@@ -1,0 +1,379 @@
+//! The page in front: what is done with it, how it comes, and what stands
+//! beside its address.
+
+mod beside;
+mod find;
+mod reading;
+mod site;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use gpui::{Anchor, AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Styled, Task};
+use zephium_core::zoom;
+pub(super) use zephium_host::page_tools::{PageAsk, PageState as Tools};
+use zephium_ui::movement::between;
+use zephium_ui::parts::{Body, Button, ButtonSize, Menu, MenuItem, Opens, Typed as _};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
+
+use super::Shell;
+use crate::model::{CardId, CardKind};
+
+/// A page that is there sooner than this shows no loading at all.
+const SOON: f32 = 0.12;
+/// After this the light hardly moves, and the window may rest.
+const LATE: f32 = 9.;
+
+#[derive(Default)]
+pub(super) struct Front {
+    card: Option<CardId>,
+    follows: Option<Task<()>>,
+    pub tools: Arc<Tools>,
+    coming: Coming,
+    find: Option<find::Find>,
+    site: site::Site,
+    read: reading::Read,
+    pub beside: Option<beside::Beside>,
+    /// The field's way to the side it belongs to.
+    field: beside::Way,
+}
+
+/// How far a page seems to have come. Its engine only says when it begins and
+/// when it is there.
+#[derive(Default)]
+struct Coming {
+    since: Option<Instant>,
+    /// When it was there, and how far the light had come.
+    came: Option<(Instant, f32)>,
+}
+
+impl Coming {
+    fn way(since: Instant, now: Instant) -> f32 {
+        let t = now.duration_since(since).as_secs_f32();
+        0.08 + 0.84 * (1. - (-t / motion::coming().as_secs_f32()).exp())
+    }
+
+    /// How far the light is, how strong, and whether it still moves.
+    fn step(&mut self, loading: bool, now: Instant, reduce: bool) -> Option<(f32, f32, bool)> {
+        if loading {
+            self.came = None;
+            let since = *self.since.get_or_insert(now);
+            let t = now.duration_since(since).as_secs_f32();
+            let strong = between(t, SOON, SOON * 2.);
+            return Some(if reduce {
+                (1., strong * 0.5, t < SOON * 2.)
+            } else {
+                (Self::way(since, now), strong, t < LATE)
+            });
+        }
+        if let Some(since) = self.since.take()
+            && now.duration_since(since).as_secs_f32() > SOON
+        {
+            self.came = Some((now, Self::way(since, now)));
+        }
+        let (at, from) = self.came?;
+        let t = now.duration_since(at).as_secs_f32() / motion::came().as_secs_f32();
+        if t >= 1. || reduce {
+            self.came = None;
+            return None;
+        }
+        let part = from + (1. - from) * between(t, 0., 0.5);
+        Some((part, 1. - between(t, 0.5, 1.), true))
+    }
+}
+
+impl Shell {
+    /// Follows what is done with the page in front, for as long as it is.
+    pub(super) fn follow_page(&mut self, cx: &mut Context<Self>) {
+        let id = self.open_page_id();
+        if self.front.card != id {
+            let beside = self.front.beside.take();
+            self.front = Front {
+                card: id,
+                beside,
+                ..Default::default()
+            };
+        }
+        let Some(id) = id.filter(|_| self.front.follows.is_none()) else {
+            return;
+        };
+        let Some(mut feed) = self.pages.borrow().tools(id) else {
+            return;
+        };
+        self.front.tools = feed.borrow_and_update().clone();
+        self.front.follows = Some(cx.spawn(async move |this, cx| {
+            while feed.changed().await.is_ok() {
+                let tools = feed.borrow_and_update().clone();
+                let told = this.update(cx, |this, cx| this.take_tools(tools, cx));
+                if told.is_err() {
+                    return;
+                }
+            }
+            // The page was put away; the next one has tools of its own.
+            let _ = this.update(cx, |this, cx| {
+                this.front.follows = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn take_tools(&mut self, tools: Arc<Tools>, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.front.tools, tools);
+        let error = self.front.tools.error;
+        if let Some(words) = error.filter(|e| old.error != Some(e)) {
+            self.notice(words, cx);
+        }
+        cx.notify();
+    }
+
+    /// Asks something of the page in front.
+    pub(super) fn ask_page(&mut self, ask: PageAsk, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.open_page_id() else {
+            self.notice("Open a page first.", cx);
+            return false;
+        };
+        let asked = self.pages.borrow().ask_page(id, ask);
+        if let Err(words) = asked {
+            self.notice(words, cx);
+        }
+        cx.notify();
+        asked.is_ok()
+    }
+
+    pub(super) fn copy_link(&mut self, cx: &mut Context<Self>) {
+        let url = self.open_page_id().and_then(|id| self.page_address(id));
+        match url {
+            Some(url) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                self.say(Sign::Link, "Link copied", None, cx);
+            }
+            None => self.notice("Open a page first, then copy its link.", cx),
+        }
+    }
+
+    fn page_address(&self, id: CardId) -> Option<String> {
+        let shown = self.page_state(id).map(|p| p.url.clone());
+        shown
+            .filter(|url| !url.is_empty())
+            .or_else(|| self.store.address(id).map(str::to_owned))
+    }
+
+    // Size ---------------------------------------------------------------------
+
+    fn usual_zoom(&self) -> u16 {
+        let view = self.everyday.view.as_ref();
+        view.map_or(zoom::DEFAULT_PERCENT, |v| v.settings.value.zoom())
+    }
+
+    fn page_zoom(&self) -> u16 {
+        self.front.tools.zoom.unwrap_or_else(|| self.usual_zoom())
+    }
+
+    /// Larger, smaller or as usual: the page in front, else the canvas.
+    pub(super) fn zoom_keys(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+        if self.open_page_id().is_none() {
+            return match larger {
+                Some(true) => self.zoom_by(1.25, cx),
+                Some(false) => self.zoom_by(0.8, cx),
+                None => self.show_all(cx),
+            };
+        }
+        self.zoom_page(larger, cx);
+    }
+
+    fn zoom_page(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+        let ask = match larger {
+            Some(up) => PageAsk::Zoom(zoom::step(self.page_zoom(), up)),
+            None => PageAsk::ResetZoom,
+        };
+        self.ask_page(ask, cx);
+    }
+
+    // Its line -----------------------------------------------------------------
+
+    /// The light along the field while the page comes.
+    pub(super) fn page_coming(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &Context<Self>,
+    ) -> Option<(f32, f32)> {
+        let id = self.open_page_id();
+        let loading = id.is_some_and(|id| {
+            self.page_state(id).is_some_and(|p| p.loading)
+                && !self.store.state.canvas.cards.is_empty()
+        });
+        let (now, reduce) = (cx.background_executor().now(), self.reduce());
+        let (part, strong, moving) = self.front.coming.step(loading, now, reduce)?;
+        if moving {
+            window.request_animation_frame();
+        }
+        Some((part, strong))
+    }
+
+    /// What stands at the end of the address: only what is so now, and the one
+    /// place for what belongs to the site.
+    pub(super) fn page_end(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.open_page_id()?;
+        let url = self.page_address(id)?;
+        let look = cx.look();
+        let audible = self.page_state(id).is_some_and(|p| p.audible);
+        let muted = self.front.tools.requested_mute == Some(true);
+        let sound = (audible || muted).then(|| {
+            let (sign, name) = if muted {
+                (Sign::SoundOff, "Turn the sound on")
+            } else {
+                (Sign::Sound, "Turn the sound off")
+            };
+            Button::icon("page-sound", sign, name)
+                .size(ButtonSize::Small)
+                .on_press(self.on_shell(cx, move |this, _, cx| {
+                    this.ask_page(PageAsk::Mute(!muted), cx);
+                }))
+        });
+        let percent = self.page_zoom();
+        let zoomed = (percent != self.usual_zoom()).then(|| {
+            Button::new("page-zoom", format!("{percent}%"))
+                .size(ButtonSize::Small)
+                .on_press(self.on_shell(cx, |this, _, cx| this.zoom_page(None, cx)))
+        });
+        let open = (!site::unread_by_others(&url)).then(|| {
+            gpui::div()
+                .flex_none()
+                .px(space::s4())
+                .step(text::small())
+                .text_color(look.status.wait.text)
+                .child("Not secure")
+        });
+        let site = self.site_button(id, &url, cx);
+        Some(
+            gpui::div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::s2())
+                .children(open)
+                .children(zoomed)
+                .children(sound)
+                .child(site)
+                .into_any_element(),
+        )
+    }
+
+    /// Everything else that can be done with the page.
+    pub(super) fn page_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let keyed = |item: MenuItem, command: &str| match self.keys_of(command) {
+            Some(keys) => item.keys(keys),
+            None => item,
+        };
+        let item = |id: &'static str, name: &'static str, sign: Sign, command: &str| {
+            keyed(MenuItem::new(id, name).sign(sign), command)
+        };
+        let ask = |make: fn() -> PageAsk| {
+            self.on_shell(cx, move |this, _, cx| {
+                this.ask_page(make(), cx);
+            })
+        };
+        let read = vec![
+            item("page-find", "Find in page…", Sign::Search, "find.show")
+                .on_press(self.on_shell(cx, |this, window, cx| this.find_words(window, cx))),
+            item("page-read", "Reader", Sign::Answer, "page.reader")
+                .disabled(self.store.link.private)
+                .on_press(self.on_shell(cx, |this, _, cx| this.read_page(cx))),
+            item("page-pip", "Picture in picture", Sign::Pip, "")
+                .on_press(ask(|| PageAsk::PictureInPicture)),
+            self.beside_item(cx),
+        ];
+        let keep = vec![
+            item("page-link", "Copy link", Sign::Link, "page.copyLink")
+                .on_press(self.on_shell(cx, |this, _, cx| this.copy_link(cx))),
+            item("page-keep", "Bookmark", Sign::Bookmark, "bookmark.add")
+                .on_press(self.on_shell(cx, |this, _, cx| this.keep_page(cx))),
+            item("page-save", "Save…", Sign::Download, "page.save").on_press(ask(|| PageAsk::Save)),
+            item("page-print", "Print…", Sign::Print, "page.print")
+                .on_press(ask(|| PageAsk::Print)),
+        ];
+        let under = vec![
+            item("page-source", "View source", Sign::Code, "page.viewSource")
+                .on_press(self.on_shell(cx, |this, _, cx| this.read_source(cx))),
+        ];
+        let menu = Menu::new("page-menu", size::menu_wide())
+            .group(read)
+            .group(keep)
+            .group(under);
+        Opens::new(
+            "page-more-opens",
+            |open, key| {
+                Button::icon("page-more", Sign::More, "More for this page")
+                    .on(open)
+                    .on_press(move |window, cx| key(window, cx))
+            },
+            Body::Menu(menu),
+        )
+        .anchor(Anchor::TopRight)
+        .into_any_element()
+    }
+
+    /// Other pages here that could stand beside this one, last used first.
+    fn other_pages(&self) -> Vec<CardId> {
+        let taken = [
+            self.place.card(),
+            self.front.beside.as_ref().map(|b| b.card),
+        ];
+        let page = |id: &CardId| {
+            !taken.contains(&Some(*id))
+                && matches!(self.card(*id).map(|c| &c.kind), Some(CardKind::Page(_)))
+        };
+        let rest = self.cards().iter().map(|c| c.id);
+        let mut pages: Vec<CardId> = Vec::new();
+        for id in self.recent.iter().copied().chain(rest).filter(page) {
+            if !pages.contains(&id) {
+                pages.push(id);
+            }
+        }
+        pages.truncate(8);
+        pages
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Shell {
+    /// Shows the page in front as its engine would report it, to look at.
+    pub fn pretend_page(
+        &mut self,
+        id: CardId,
+        page: zephium_host::contract::PageState,
+        tools: Tools,
+        cx: &mut Context<Self>,
+    ) {
+        let state = Arc::make_mut(&mut self.store.state);
+        Arc::make_mut(&mut state.pages)
+            .cards
+            .insert(id, Arc::new(page));
+        self.front.tools = Arc::new(tools);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_light_only_goes_forward_and_ends() {
+        let mut coming = Coming::default();
+        let start = Instant::now();
+        let at = |s: f32| start + Duration::from_secs_f32(s);
+        let (first, unseen, _) = coming.step(true, at(0.), false).unwrap_or_default();
+        assert_eq!(unseen, 0.);
+        let (later, strong, moving) = coming.step(true, at(3.), false).unwrap_or_default();
+        assert!(later > first && later < 1. && strong == 1. && moving);
+        let (end, ..) = coming.step(false, at(3.2), false).unwrap_or_default();
+        assert!(end >= later);
+        assert!(coming.step(false, at(5.), false).is_none());
+        // One that was there at once never shows.
+        coming.step(true, at(6.), false);
+        assert!(coming.step(false, at(6.05), false).is_none());
+    }
+}

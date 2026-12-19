@@ -38,12 +38,22 @@ impl Shell {
         }
     }
 
+    /// The room the tools take at each end of the line, with the window's own
+    /// buttons and the air before the field.
+    pub(super) fn tools_room(&self) -> (Pixels, Pixels) {
+        let (left, right) = self.window_buttons();
+        let tools = size::control_m() * (4. + self.away());
+        (
+            left + tools + space::s24(),
+            right + size::control_m() * 4. + space::s24(),
+        )
+    }
+
     /// What the field leaves free on each side while it is closed. The same
     /// in every place, so it never changes its width between them.
     pub(super) fn beside(&self) -> Pixels {
-        let (left, right) = self.window_buttons();
-        let tools = size::control_m() * (4. + self.away());
-        (left + tools).max(right + size::control_m() * 2.) + space::s24()
+        let (left, right) = self.tools_room();
+        left.max(right)
     }
 
     /// The line itself, in the canvas's own coordinates.
@@ -95,7 +105,7 @@ impl Shell {
         if self.places.open.is_some() {
             return Some(line(1.).into_any_element());
         }
-        let Some(id) = self.place.card() else {
+        let Some(id) = self.front_card() else {
             // An empty canvas says where you are in its middle.
             // The open field is wider, and the name gives way to it.
             let open = size::field_open().min(well.size.width - space::s32() * 2.);
@@ -161,12 +171,22 @@ impl Shell {
                         .help_keys(self.shortcut("nav.forward"))
                         .disabled(!info.forward),
                 )
-                .child(
+                .child(if info.loading {
+                    tool(
+                        "stop-loading",
+                        Sign::Close,
+                        "Stop loading",
+                        Command::StopLoading,
+                    )
+                } else {
                     tool("reload", Sign::Reload, "Reload", Command::Reload)
-                        .help_keys(self.shortcut("nav.reload")),
-                )
+                        .help_keys(self.shortcut("nav.reload"))
+                })
             })
             .child(div().flex_1())
+            .when(self.front.beside.is_some(), |el| {
+                el.child(tool("alone", Sign::Split, "Only this page", Command::SideBySide).on(true))
+            })
             .when(page && !pointing, |el| {
                 el.when(self.flow.recorder.is_none(), |el| {
                     el.child(flow(
@@ -182,7 +202,8 @@ impl Shell {
                     "Take a piece of this page",
                     FlowIntent::Grab,
                 ))
-            });
+            })
+            .children(page.then(|| self.page_menu(cx)));
         Some(line.into_any_element())
     }
 

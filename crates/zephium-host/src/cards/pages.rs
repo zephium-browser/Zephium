@@ -586,19 +586,22 @@ impl Icons {
         self.save(url, &rgba);
         Some(rgba)
     }
-    pub async fn load(&self, url: &str) -> Option<Vec<u8>> {
+    /// The icon kept from an earlier visit. It never asks the site, so a list
+    /// of sites can be drawn without telling any of them.
+    pub async fn stored(&self, url: &str) -> Option<Vec<u8>> {
         let url = Url::parse(url).ok()?;
         let key = PageOrigin::from_url(&url).ok()?.as_str().to_string();
-        let store = self.store.clone();
-        let profile = self.profile;
-        if let Some((rgba, _)) =
-            tokio::task::spawn_blocking(move || store.favicon_raster_with_age(profile, &key))
-                .await
-                .ok()?
-        {
-            icon::validated_rgba32(&rgba)?;
+        let (store, profile) = (self.store.clone(), self.profile);
+        let read = move || store.favicon_raster_with_age(profile, &key);
+        let (rgba, _) = tokio::task::spawn_blocking(read).await.ok()??;
+        icon::validated_rgba32(&rgba)?;
+        Some(rgba)
+    }
+    pub async fn load(&self, url: &str) -> Option<Vec<u8>> {
+        if let Some(rgba) = self.stored(url).await {
             return Some(rgba);
         }
+        let url = Url::parse(url).ok()?;
         self.routes.settled().await;
         let body = self
             .reader

@@ -245,3 +245,28 @@ fn letters_typed_after_a_new_note_go_into_it() -> anyhow::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn each_of_two_pages_answers_its_own_question() -> anyhow::Result<()> {
+    use super::ask::{Answer, Question};
+    run(|bench| {
+        let (first, second) = (CardId::generate(), CardId::generate());
+        bench.update(|s, w, cx| {
+            s.place = Place::Open(first);
+            s.put_beside(second, cx);
+            for (card, id) in [(first, 1), (second, 2)] {
+                s.ask(card, id, "a.example".into(), Question::Stuck, w, cx);
+            }
+            let left = |s: &Shell| s.asking.iter().map(|a| a.id).collect::<Vec<_>>();
+            // The person is in the second page.
+            assert_eq!(s.asked_page(), Some(second));
+            s.answer_at(second, 1, Answer::Proceed, cx);
+            assert_eq!(left(s), [1, 2]);
+            s.answer(Answer::Cancel, cx);
+            assert_eq!(left(s), [1]);
+            // Only the other one still asks, and it is not left unseen.
+            assert_eq!(s.asked_page(), Some(first));
+            s.place = Place::Canvas;
+        })
+    })
+}

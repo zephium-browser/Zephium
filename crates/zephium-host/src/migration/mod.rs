@@ -136,6 +136,44 @@ struct Admission {
     phase: AtomicU8,
     cancel: Mutex<Option<Reply>>,
 }
+impl Admission {
+    fn ask(&self, send: &mpsc::Sender<Job>, ask: MigrationAsk) -> Result<owner::Receipt> {
+        let (done, result) = oneshot::channel();
+        let phase = &self.phase;
+        if ask == MigrationAsk::Cancel {
+            let mut slot = self.cancel.lock().map_err(|_| FAILED)?;
+            phase
+                .compare_exchange(COPYING, STOP, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| "There’s no copy to cancel.")?;
+            *slot = Some(done);
+        } else {
+            let next = if ask == MigrationAsk::Bring {
+                COPYING
+            } else {
+                CHECKING
+            };
+            phase
+                .compare_exchange(IDLE, next, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| owner::BUSY)?;
+            if send.try_send((ask, done)).is_err() {
+                phase.store(IDLE, Ordering::Release);
+                return Err(owner::CLOSED);
+            }
+        }
+        Ok(result)
+    }
+}
+/// What a window holds of it, see [`owner::Line`].
+pub(crate) struct MigrationLine {
+    send: mpsc::WeakSender<Job>,
+    admission: Arc<Admission>,
+}
+impl MigrationLine {
+    pub fn ask(&self, ask: MigrationAsk) -> Result<owner::Receipt> {
+        let send = self.send.upgrade().ok_or(owner::CLOSED)?;
+        self.admission.ask(&send, ask)
+    }
+}
 pub struct MigrationOwner {
     send: mpsc::Sender<Job>,
     feed: watch::Receiver<Arc<MigrationState>>,
@@ -153,29 +191,13 @@ impl MigrationOwner {
         drop(self.ask(MigrationAsk::Check));
     }
     pub fn ask(&self, ask: MigrationAsk) -> Result<owner::Receipt> {
-        let (done, result) = oneshot::channel();
-        let phase = &self.admission.phase;
-        if ask == MigrationAsk::Cancel {
-            let mut slot = self.admission.cancel.lock().map_err(|_| FAILED)?;
-            phase
-                .compare_exchange(COPYING, STOP, Ordering::AcqRel, Ordering::Acquire)
-                .map_err(|_| "There’s no copy to cancel.")?;
-            *slot = Some(done);
-        } else {
-            let next = if ask == MigrationAsk::Bring {
-                COPYING
-            } else {
-                CHECKING
-            };
-            phase
-                .compare_exchange(IDLE, next, Ordering::AcqRel, Ordering::Acquire)
-                .map_err(|_| owner::BUSY)?;
-            if self.send.try_send((ask, done)).is_err() {
-                phase.store(IDLE, Ordering::Release);
-                return Err(owner::CLOSED);
-            }
+        self.admission.ask(&self.send, ask)
+    }
+    pub(crate) fn line(&self) -> MigrationLine {
+        MigrationLine {
+            send: self.send.downgrade(),
+            admission: self.admission.clone(),
         }
-        Ok(result)
     }
     pub(crate) async fn drain(self) -> bool {
         drop(self.ask(MigrationAsk::Cancel));
@@ -226,9 +248,11 @@ fn new(
         store,
         admission: admission.clone(),
         publish,
-        register: Box::new(move |ready| match register(ProfileAsk::Publish(ready)) {
-            Err(REGISTERED) => Ok(register(ProfileAsk::Refresh).is_ok()),
-            result => result.map(|_| true),
+        register: Box::new(move |ready| {
+            match register(ProfileAsk::Publish(Arc::new(Mutex::new(Some(ready))))) {
+                Err(REGISTERED) => Ok(register(ProfileAsk::Refresh).is_ok()),
+                result => result.map(|_| true),
+            }
         }),
         refresh: Box::new(move || refresh(SettingChange::Refresh)),
     });

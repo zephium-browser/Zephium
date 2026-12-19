@@ -1,0 +1,160 @@
+//! A page open in front: its tools, reading it, and two side by side.
+use super::*;
+use zephium_host::page_tools::{PageAsk, Reading};
+
+impl<H: Capture> Check<'_, H> {
+    /// A page opened as an address typed in the field opens, and in front.
+    async fn enter(&mut self, url: &str) -> Result<CardId> {
+        let before: Vec<CardId> = self
+            .shell
+            .read_with(self.cx, |s, _| s.cards().iter().map(|c| c.id).collect())?;
+        let url = url.to_owned();
+        self.update(move |s, _, cx| {
+            s.open_page(url, Origin::Field);
+            cx.notify();
+        })?;
+        let there = |s: &Shell| {
+            let mut cards = s.cards().iter().map(|c| c.id);
+            cards.find(|id| !before.contains(id))
+        };
+        ensure!(self.wait("front card", |s| there(s).is_some()).await?);
+        let id = self.shell.read_with(self.cx, |s, _| there(s))?;
+        let id = id.context("missing card")?;
+        ensure!(self.open(id).await?);
+        self.wait("front loaded", |s| {
+            s.page_state(id)
+                .is_some_and(|p| !p.loading && !p.url.is_empty())
+        })
+        .await?;
+        Ok(id)
+    }
+
+    /// Escape puts the tool away and leaves the page where it is.
+    async fn put_away(&mut self, page: CardId, label: &str) -> Result<()> {
+        self.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+        let stayed = self
+            .shell
+            .read_with(self.cx, |s, _| s.place == Place::Open(page))?;
+        ensure!(record(label, stayed));
+        Ok(())
+    }
+
+    pub(super) async fn front(&mut self) -> Result<()> {
+        let before = self.update(|s, _, _| s.cards().iter().map(|c| c.id).collect::<Vec<_>>())?;
+        let walked = self.walk_front().await;
+        self.back().await?;
+        // Their addresses are open now, so the field would go to them instead
+        // of opening them again. What comes next opens them anew.
+        self.update(move |s, w, cx| {
+            let made = s.cards().iter().map(|c| c.id);
+            let made = made.filter(|id| !before.contains(id)).collect();
+            s.remove(made, w, cx);
+        })?;
+        self.pause(400).await;
+        self.update(|s, _, _| s.recall())?;
+        let urls = ["long", "workflow"].map(|page| format!("{}{page}", self.url));
+        self.wait("pages put away", |s| {
+            let Some(view) = &s.everyday.view else {
+                return false;
+            };
+            let open = |url: &String| {
+                let known = view.memory.value.at(url);
+                known.is_some_and(|page| !page.open.is_empty())
+            };
+            !urls.iter().any(open)
+        })
+        .await?;
+        walked
+    }
+
+    async fn walk_front(&mut self) -> Result<()> {
+        let (home, long) = (self.url.clone(), format!("{}long", self.url));
+        let first = self.enter(&home).await?;
+        let second = self.enter(&long).await?;
+        self.picture("20-front", Some(second)).await?;
+
+        self.update(|s, w, cx| s.find_in_page("Mile", w, cx))?;
+        self.wait("find counted", |s| {
+            s.front.tools.matches.is_some_and(|(many, _)| many == 40)
+        })
+        .await?;
+        self.picture("21-find", Some(second)).await?;
+        self.put_away(second, "find closed alone").await?;
+
+        self.update(|s, _, cx| s.ask_page(PageAsk::Zoom(125), cx))?;
+        self.wait("page larger", |s| s.front.tools.zoom == Some(125))
+            .await?;
+        self.picture("22-larger", Some(second)).await?;
+        self.update(|s, _, cx| s.ask_page(PageAsk::ResetZoom, cx))?;
+
+        self.update(|s, _, cx| s.read_source(cx))?;
+        self.wait("source", |s| {
+            matches!(s.front.tools.reading, Some(Reading::Source { .. }))
+        })
+        .await?;
+        self.picture("23-source", None).await?;
+        self.put_away(second, "source closed alone").await?;
+
+        self.beside(first, second).await?;
+
+        // The reader stays out of private windows, like this one, except for
+        // the page the check made for it.
+        let walks = self.enter(&format!("{}workflow", self.url)).await?;
+        self.update(|s, _, cx| s.ask_page(PageAsk::Reader, cx))?;
+        self.wait("reader", |s| {
+            matches!(s.front.tools.reading, Some(Reading::Reader(_)))
+        })
+        .await?;
+        self.picture("25-reader", None).await?;
+        self.put_away(walks, "reader closed alone").await?;
+
+        // One address of the open web, when the person running this names it.
+        if let Ok(site) = std::env::var("ZEPHIUM_CHECK_SITE") {
+            let article = self.enter(&site).await?;
+            self.pause(2500).await;
+            self.picture("26-site", None).await?;
+            self.update(|s, w, cx| s.open_both(article, second, w, cx))?;
+            self.pause(2500).await;
+            self.picture("27-site-beside", None).await?;
+        }
+        Ok(())
+    }
+
+    async fn beside(&mut self, first: CardId, second: CardId) -> Result<()> {
+        self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
+        let both = |s: &Shell| {
+            let pages = s.pages.borrow();
+            let beside = s.front.beside.as_ref().map(|b| b.card);
+            beside == Some(first) && pages.presented(first) && pages.presented(second)
+        };
+        self.wait("two pages", both).await?;
+        self.wait("second page in use", |s| s.front_card() == Some(first))
+            .await?;
+        // A page that has just come back has no picture yet.
+        self.pause(1200).await;
+        self.picture("24-beside", Some(first)).await?;
+        // A press in the other page takes the field there.
+        let host = self.host.upgrade().context("missing host")?;
+        let pressed = host.borrow().press(second, 420.);
+        if let Err(why) = &pressed {
+            eprintln!("press in the second page: {why}");
+        }
+        record("press in the second page", pressed.is_ok());
+        self.wait("a press moves the field", |s| {
+            s.front_card() == Some(second) && s.field_side() == -1.
+        })
+        .await?;
+        self.pause(600).await;
+        self.picture("24-beside-pressed", Some(second)).await?;
+        self.update(|s, w, cx| s.enter_side(first, w, cx))?;
+        self.wait("the field comes back", |s| s.field_side() == 1.)
+            .await?;
+        // Closing the one in use leaves the other in front, alone.
+        self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
+        self.wait("one page again", |s| {
+            s.front.beside.is_none() && s.place == Place::Open(second)
+        })
+        .await?;
+        Ok(())
+    }
+}

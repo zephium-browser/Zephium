@@ -20,3 +20,6 @@ pub use shell::{
     actions, answer, ask, bind_keys, civil, downloads, flow, places, search, Chrome, Command,
     SearchAsked, Shell,
 };
+
+/// Opens a window of its own that forgets everything when it closes.
+pub const PRIVATE: &str = "--private";

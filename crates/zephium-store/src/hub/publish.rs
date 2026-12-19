@@ -281,10 +281,8 @@ impl Hub {
             }
             n += 1;
         }
-        Ok(
-            n == default_apps.len()
-                || (n == 0 && !db.prepare("SELECT 1 FROM spaces")?.exists([])?),
-        )
+        // None: the first start asks for them, and nobody has chosen yet.
+        Ok(n == 0 || n == default_apps.len())
     }
 }
 

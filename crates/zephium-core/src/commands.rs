@@ -214,6 +214,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::File,
     ),
     command(
+        "page.reader",
+        "Reader",
+        split("CmdOrCtrl+Alt+R", "Ctrl+Shift+Y"),
+        Group::View,
+    ),
+    command(
         "page.print",
         "Print…",
         Keys::same("CmdOrCtrl+P"),

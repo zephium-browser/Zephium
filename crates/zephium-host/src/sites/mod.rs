@@ -18,6 +18,8 @@ pub enum SiteAsk {
     Revoke(SitePermission),
     Blocking(bool),
     Resume(BlockerSite),
+    /// Ads and trackers may show on a site the person names.
+    Pause(BlockerSite),
     Inspect(PageOrigin),
     Permission {
         origin: PageOrigin,
@@ -112,7 +114,11 @@ impl Service {
             return Err("Private pages don’t keep site settings.");
         }
         let origin = match &ask {
-            SiteAsk::List | SiteAsk::Revoke(_) | SiteAsk::Blocking(_) | SiteAsk::Resume(_) => {
+            SiteAsk::List
+            | SiteAsk::Revoke(_)
+            | SiteAsk::Blocking(_)
+            | SiteAsk::Resume(_)
+            | SiteAsk::Pause(_) => {
                 let mut grants = match ask {
                     SiteAsk::List | SiteAsk::Revoke(_) => self.list(id)?.into(),
                     _ => old.grants.clone(),
@@ -140,6 +146,9 @@ impl Service {
                             return Err(STALE);
                         }
                         self.block(self.engine()?.as_ref(), id, site, true)?;
+                    }
+                    SiteAsk::Pause(site) => {
+                        self.block(self.engine()?.as_ref(), id, site, false)?;
                     }
                     SiteAsk::Revoke(row) => {
                         if !old.grants.contains(&row) || !grants.contains(&row) {
@@ -176,7 +185,11 @@ impl Service {
         let site = BlockerSite::from_url(origin.as_str()).ok_or("Choose a web page.")?;
         let mut partial = false;
         match ask {
-            SiteAsk::List | SiteAsk::Revoke(_) | SiteAsk::Blocking(_) | SiteAsk::Resume(_) => {
+            SiteAsk::List
+            | SiteAsk::Revoke(_)
+            | SiteAsk::Blocking(_)
+            | SiteAsk::Resume(_)
+            | SiteAsk::Pause(_) => {
                 unreachable!()
             }
             SiteAsk::Inspect(_) => {}
@@ -336,6 +349,7 @@ impl Service {
         for (o, scheme) in self.store.app_link_sites(id).ok_or(READ)? {
             add(o, AppLinks, Allow, Some(scheme))
         }
+        rows.sort_by(|a, b| a.origin.as_str().cmp(b.origin.as_str()));
         Ok(rows)
     }
     fn catalog(&self, id: ProfileId) -> Result<Arc<PagePermissionCatalog>> {

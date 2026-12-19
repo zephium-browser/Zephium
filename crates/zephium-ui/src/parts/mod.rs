@@ -6,16 +6,21 @@ mod ask;
 mod button;
 pub mod card;
 mod choice;
+mod coming;
 mod download;
 pub mod field;
+mod find;
 mod flyout;
 pub mod found;
 pub mod ground;
+mod halt;
 mod marks;
 mod menu;
 mod notice;
 pub mod place;
 mod row;
+mod scene;
+mod setting;
 pub mod sidebar;
 mod slide;
 mod slip;
@@ -24,8 +29,11 @@ mod text_field;
 pub use ask::{Ask, AskFact};
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
+pub use coming::coming;
 pub use download::DownloadRow;
+pub use find::FindBar;
 pub use flyout::{covers, flyouts, menu_at, panel_size, Body, Flyout, Opens};
+pub use halt::Halt;
 pub use marks::{
     site, to_render, AppIcon, AppTile, Avatar, Badge, Dot, KeyHint, Lead, Progress, RunMark,
     RunState, Tone, Turning,
@@ -33,6 +41,8 @@ pub use marks::{
 pub use menu::{Menu, MenuItem, Tooltip};
 pub use notice::Notice;
 pub use row::{Fold, ListRow, TabRow};
+pub use scene::{Scene, SceneCard};
+pub use setting::{KeyPlate, SettingRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
 pub use text_field::{SearchField, TextField};

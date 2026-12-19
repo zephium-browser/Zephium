@@ -132,26 +132,29 @@ impl Media {
 pub fn bundled_mark(site: &str) -> Option<RenderImage> {
     macro_rules! mark {
         ($file:literal) => {
-            include_bytes!(concat!("../../../assets/kept-sites/", $file, ".rgba"))
+            include_bytes!(concat!("../../../assets/kept-sites/", $file))
         };
     }
-    let bytes: &[u8; 4096] = match site {
-        "youtube.com" | "m.youtube.com" => mark!("youtube"),
-        "github.com" => mark!("github"),
-        "mail.google.com" => mark!("gmail"),
-        "calendar.google.com" => mark!("google-calendar"),
-        "wikipedia.org" | "en.wikipedia.org" => mark!("wikipedia"),
-        "app.slack.com" | "slack.com" => mark!("slack"),
-        "notion.so" => mark!("notion"),
-        "linear.app" => mark!("linear"),
-        "figma.com" => mark!("figma"),
-        "chatgpt.com" => mark!("chatgpt"),
-        "claude.ai" => mark!("claude"),
-        "open.spotify.com" => mark!("spotify"),
-        "web.whatsapp.com" => mark!("whatsapp"),
+    let bytes: &[u8] = match site {
+        "youtube.com" | "m.youtube.com" => mark!("youtube.png"),
+        "github.com" => mark!("github.png"),
+        "mail.google.com" => mark!("gmail.png"),
+        "calendar.google.com" => mark!("google-calendar.png"),
+        "wikipedia.org" | "en.wikipedia.org" => {
+            let pixels = mark!("wikipedia.rgba").to_vec();
+            return Some(render(RgbaImage::from_raw(32, 32, pixels)?));
+        }
+        "app.slack.com" | "slack.com" => mark!("slack.png"),
+        "notion.so" => mark!("notion.png"),
+        "linear.app" => mark!("linear.png"),
+        "figma.com" => mark!("figma.png"),
+        "chatgpt.com" => mark!("chatgpt.png"),
+        "claude.ai" => mark!("claude.png"),
+        "open.spotify.com" => mark!("spotify.png"),
+        "web.whatsapp.com" => mark!("whatsapp.png"),
         _ => return None,
     };
-    Some(render(RgbaImage::from_raw(32, 32, bytes.to_vec())?))
+    decode(bytes, 96)
 }
 
 /// The site part of an address, for icons and quiet labels.

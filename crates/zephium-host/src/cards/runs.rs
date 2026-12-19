@@ -50,6 +50,8 @@ pub(crate) use crate::door::presentation::{Page, Presentation};
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartError {
     NotSetUp,
+    /// The person turned the agent off.
+    Off,
     Run(Error),
 }
 impl From<Error> for StartError {
@@ -178,6 +180,14 @@ impl Runs {
             store,
         })
     }
+    /// Whether the person lets the agent work at all.
+    fn allowed(&self) -> std::result::Result<(), StartError> {
+        if self.jobs.enabled(true) {
+            Ok(())
+        } else {
+            Err(StartError::Off)
+        }
+    }
     fn current(&self) -> Result<()> {
         if self.scope.profile != self.partition.profile()
             || *self.jobs.stopping.borrow()
@@ -226,6 +236,7 @@ impl Runs {
         request: Request,
         base: p::Revision,
     ) -> std::result::Result<Session, StartError> {
+        self.allowed()?;
         self.current()?;
         let selected = self.pin(&request)?;
         let mut stop = self.jobs.stopping.subscribe();
@@ -262,6 +273,7 @@ impl Runs {
         Ok(selected)
     }
     async fn continue_run(&self, key: Key) -> std::result::Result<Session, StartError> {
+        self.allowed()?;
         self.check(key)?;
         let mut stop = self.jobs.stopping.subscribe();
         let model = tokio::select! {

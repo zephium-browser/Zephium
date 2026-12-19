@@ -39,6 +39,11 @@ pub struct Feeds {
     pub credentials: Feed<crate::credentials::Credentials>,
     pub updates: Feed<crate::updates::Status>,
     pub prompts: Feed<Prompts>,
+    pub history: Feed<owner::State<crate::history::HistoryPage>>,
+    pub bookmarks: Feed<owner::State<crate::bookmarks::BookmarkList>>,
+    pub profiles: Feed<owner::State<crate::profiles::ProfilesView>>,
+    pub bringing: Feed<crate::migration::MigrationState>,
+    pub memory: Feed<owner::State<crate::memory::Memory>>,
 
     pub runs: Feed<RunsView>,
     pub pages: Feed<PagesView>,
@@ -136,6 +141,12 @@ pub enum Ask {
     Extension(crate::extensions::ExtensionAsk),
     Download(crate::downloads::DownloadAsk),
     CheckUpdates,
+    History(crate::history::HistoryAsk),
+    Bookmarks(crate::bookmarks::BookmarkAsk),
+    Profiles(crate::profiles::ProfileAsk),
+    /// What another browser or the earlier version of this one has.
+    Bring(crate::migration::MigrationAsk),
+    Memory(crate::memory::MemoryAsk),
     Run(RunAsk),
     Edit(Intent),
     Note {
@@ -196,12 +207,16 @@ pub struct Done {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     NotSetUp,
+    /// The person turned the agent off.
+    Off,
     Run(runs::Error),
     Scope,
     Stale,
     Invalid,
     Busy,
     Superseded,
+    /// An owner's own words for why it did not.
+    Said(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +259,11 @@ pub struct Frame {
     pub credentials: Arc<crate::credentials::Credentials>,
     pub updates: Arc<crate::updates::Status>,
     pub prompts: Arc<Prompts>,
+    pub history: Arc<owner::State<crate::history::HistoryPage>>,
+    pub bookmarks: Arc<owner::State<crate::bookmarks::BookmarkList>>,
+    pub profiles: Arc<owner::State<crate::profiles::ProfilesView>>,
+    pub bringing: Arc<crate::migration::MigrationState>,
+    pub memory: Arc<owner::State<crate::memory::Memory>>,
 
     pub(crate) window: zephium_core::ids::WindowId,
     pub runs: Arc<RunsView>,
@@ -263,6 +283,8 @@ pub struct Window {
     queue: Queue,
     issued: Arc<Frame>,
     pub drafts: Vec<(FieldPlace, String)>,
+    /// Nothing of this window outlives it.
+    pub private: bool,
 }
 pub struct Writer {
     queue: Queue,
@@ -285,6 +307,10 @@ impl Window {
     pub fn advance(&mut self) -> Arc<Frame> {
         self.issued = self.queue.frame(&self.feeds);
         self.issued.clone()
+    }
+    /// The latest values, which this window has not been given yet.
+    pub fn latest(&self) -> Arc<Frame> {
+        self.queue.frame(&self.feeds)
     }
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.queue.changed.subscribe()

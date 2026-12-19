@@ -57,6 +57,7 @@ pub struct Profile {
     pub profiles: crate::profiles::ProfileOwner,
     retirement: crate::profiles::Native,
     pub bookmarks: crate::bookmarks::Bookmarks,
+    pub memory: crate::memory::Memories,
     zoom: Arc<crate::page_tools::Zoom>,
     pub settings: crate::settings::SettingsOwner,
     keys: Arc<crate::keymap::Keymap>,
@@ -361,6 +362,7 @@ impl Profile {
                 validator.clone(),
             ),
             bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
+            memory: crate::memory::new(store.clone(), product.clone()),
             jobs: Arc::new(workflows::Jobs::new(settings.feed())),
             settings,
             keys,
@@ -486,6 +488,10 @@ impl Profile {
     #[cfg(test)]
     pub(crate) fn fixture_store(&self) -> Arc<SqliteStore> {
         self.store.clone()
+    }
+    /// It is thrown away with its window.
+    pub fn temporary(&self) -> bool {
+        self.dir.temporary
     }
     pub fn id(&self) -> ProfileId {
         self.partition.profile()

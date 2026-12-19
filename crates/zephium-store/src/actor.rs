@@ -458,6 +458,11 @@ enum Cmd {
         Sender<zephium_core::extension_data::HistoryReply>,
     ),
     EditVisit(ProfileId, crate::VisitEdit, Sender<Option<i64>>),
+    VisitsByTime(
+        ProfileId,
+        crate::VisitSpan,
+        Sender<Result<Vec<HistoryVisit>, HistoryPageError>>,
+    ),
     ClearHistory(ProfileId, Option<i64>, Sender<Option<u32>>),
     DiscardSessionBackup(ProfileId, Box<dyn FnOnce(bool) + Send>),
     SiteOrigins(ProfileId, String, Box<dyn FnOnce(Vec<String>, bool) + Send>),
@@ -589,6 +594,26 @@ impl SqliteStore {
         let (tx, rx) = mpsc::channel();
         self.tx.try_send(Cmd::EditVisit(profile, edit, tx)).ok()?;
         rx.recv_timeout(STORE_RPC_TIMEOUT).ok().flatten()
+    }
+
+    pub fn visits_by_time(
+        &self,
+        profile: ProfileId,
+        mut span: crate::VisitSpan,
+    ) -> Result<Vec<HistoryVisit>, HistoryPageError> {
+        if span.limit == 0 || span.query.len() > MAX_HISTORY_QUERY_BYTES {
+            return Err(HistoryPageError::Invalid);
+        }
+        span.limit = span.limit.min(hub::MAX_VISITS_BY_TIME);
+        let (tx, rx) = mpsc::channel();
+        self.tx
+            .try_send(Cmd::VisitsByTime(profile, span, tx))
+            .map_err(|_| HistoryPageError::NotAdmitted)?;
+        rx.recv_timeout(STORE_RPC_TIMEOUT)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => HistoryPageError::TimedOut,
+                mpsc::RecvTimeoutError::Disconnected => HistoryPageError::Unavailable,
+            })?
     }
 
     /// After an explicit startup recovery choice, preserves the current
@@ -2425,6 +2450,9 @@ fn actor(
                 hits.retain(|hit| seen.insert(hit.url.clone()));
                 hits.truncate(limit as usize);
                 let _ = reply.send(hits);
+            }
+            Some(Cmd::VisitsByTime(profile, span, reply)) => {
+                let _ = reply.send(hub.visits_by_time(profile, &span));
             }
             Some(Cmd::HistoryPage {
                 profile,

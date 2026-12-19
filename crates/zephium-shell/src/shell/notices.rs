@@ -7,12 +7,12 @@ use gpui::{
     div, point, px, size as area, AnyElement, Bounds, Context, IntoElement, ParentElement, Pixels,
     Styled,
 };
-use zephium_ui::parts::{Ask, Button, ButtonKind, ButtonSize, Notice, Tone};
+use zephium_ui::parts::{Button, ButtonSize, Notice, Tone};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space};
 
 use super::ask::measured;
-use super::{Command, Shell};
+use super::Shell;
 
 /// Long enough to read twice.
 const STAYS: Duration = Duration::from_secs(8);
@@ -87,38 +87,5 @@ impl Shell {
             .child(measured(tall))
             .into_any_element();
         Some((el, Bounds::new(at, area(width, height))))
-    }
-
-    /// Over the place of a page whose process ended.
-    pub(super) fn render_stopped(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self.place.card()?;
-        if !self.board.borrow().crashed.contains(&open) || self.places.open.is_some() {
-            return None;
-        }
-        let shell = cx.entity().downgrade();
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Ask::new("page-stopped", Sign::Wrong, "This page stopped working")
-                        .tone(Tone::Bad)
-                        .means("What you wrote on it may be lost. Nothing else was touched.")
-                        .width(size::ask())
-                        .answer(
-                            Button::new("reload-stopped", "Reload")
-                                .kind(ButtonKind::Main)
-                                .on_press(move |window, cx| {
-                                    let _ = shell.update(cx, |this, cx| {
-                                        this.command(Command::Reload, window, cx)
-                                    });
-                                }),
-                        ),
-                )
-                .into_any_element(),
-        )
     }
 }

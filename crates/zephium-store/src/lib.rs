@@ -38,6 +38,16 @@ pub enum VisitEdit {
     Site(String),
     Range { start: i64, end: i64 },
 }
+/// Visits in the order they happened, newest first. Both bounds are Unix
+/// seconds, the later one exclusive.
+pub struct VisitSpan {
+    pub query: String,
+    pub start: i64,
+    pub end: i64,
+    /// The time and id of the last visit already read.
+    pub before: Option<(i64, i64)>,
+    pub limit: u32,
+}
 pub use hub::{
     import_browser, lock_import_destination, lock_legacy_store, BrowserImport, ImportPlan,
     ImportProgress, StagedProfiles, IMPORT_REPORT,
