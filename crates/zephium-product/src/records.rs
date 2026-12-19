@@ -676,6 +676,21 @@ impl ProductService {
         .await
     }
 
+    /// What waits for the person anywhere in their space, not only in the
+    /// workspace they look at. Each is decided in the scope it came from.
+    pub async fn proposals_in_space(&self, scope: Scope) -> Result<Vec<Pending>, Error> {
+        self.on_worker(move |w| {
+            w.snapshot(scope)?;
+            Ok(w.records
+                .proposals
+                .values()
+                .filter(|p| p.scope.profile == scope.profile && p.scope.space == scope.space)
+                .cloned()
+                .collect())
+        })
+        .await
+    }
+
     pub async fn decide(
         &self,
         scope: Scope,

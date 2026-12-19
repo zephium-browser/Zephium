@@ -23,5 +23,7 @@ pub enum ShutdownOutcome {
 // The window still owns the product worker until it moves into this host.
 pub mod product {
     pub use zephium_core::product::*;
-    pub use zephium_product::{sites::site_name, CanvasEdit, Learning, ProductService, Proposal};
+    pub use zephium_product::{
+        sites::site_name, CanvasEdit, Learning, Pending, ProductService, Proposal,
+    };
 }
