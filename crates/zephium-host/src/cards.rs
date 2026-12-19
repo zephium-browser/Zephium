@@ -3,6 +3,7 @@ pub mod outside;
 mod pages;
 mod pressure;
 pub mod runs;
+pub mod schedules;
 mod search;
 pub mod workflows;
 pub use pages::*;
@@ -26,7 +27,7 @@ use zephium_core::{
     runtime_security::RuntimeSecurityAdvisories,
     session::{PersistedProfile, SessionState},
 };
-use zephium_engine::{InitialUserContent, MainThreadDispatch, WebviewEngine};
+use zephium_engine::{InitialUserContent, WebviewEngine};
 use zephium_product::ProductService;
 pub use zephium_store::MediaStore;
 use zephium_store::SqliteStore;
@@ -68,6 +69,7 @@ pub struct Profile {
     permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
     product: ProductService,
     jobs: Arc<workflows::Jobs>,
+    pub(crate) runs: Arc<runs::Book>,
 }
 
 pub enum Event {
@@ -459,6 +461,7 @@ impl Profile {
             store,
             partition,
             product,
+            runs: Default::default(),
             validator,
             blocker,
             seed: None,
@@ -469,7 +472,7 @@ impl Profile {
     }
     pub async fn begin_session(&self) -> Result<(SessionMarker, bool)> {
         let file = self.dir.path.join(format!(".session-{}", self.id()));
-        tokio::task::spawn_blocking(move || {
+        let session = tokio::task::spawn_blocking(move || -> Result<_> {
             let interrupted = match std::fs::File::create_new(&file) {
                 Ok(f) => {
                     f.sync_all()?;
@@ -486,7 +489,13 @@ impl Profile {
             };
             Ok((SessionMarker(file), interrupted))
         })
-        .await?
+        .await??;
+        if session.1 {
+            runs::recover(&self.product, self.id())
+                .await
+                .map_err(|_| anyhow::anyhow!("Could not restore paused runs"))?;
+        }
+        Ok(session)
     }
 
     pub async fn close(self) -> bool {
@@ -552,12 +561,22 @@ impl Profile {
     }
 }
 
+fn sensitive_page(url: &str) -> bool {
+    #[cfg(debug_assertions)]
+    if zephium_engine::page_reader::camera_page(url) {
+        return false;
+    }
+    zephium_product::sites::site_of(url)
+        .is_none_or(|site| zephium_product::sites::is_sensitive(&site))
+}
+
 pub struct CardHost {
     pub downloads: Arc<crate::downloads::Library>,
     profile: Profile,
     engine: Arc<WebviewEngine>,
     outside: Option<outside::Owner>,
     pressure: tokio::task::JoinHandle<()>,
+    schedules: tokio::task::JoinHandle<()>,
     startup: tokio::task::JoinHandle<()>,
     stop: oneshot::Sender<()>,
     search: Search,
@@ -640,14 +659,7 @@ impl CardHost {
         // retrofitted with the isolated reader.
         engine.set_page_reader(Some({
             zephium_engine::page_reader::PageReaderPolicy {
-                sensitive: Arc::new(|url| {
-                    #[cfg(debug_assertions)]
-                    if zephium_engine::page_reader::camera_page(url) {
-                        return false;
-                    }
-                    zephium_product::sites::site_of(url)
-                        .is_none_or(|site| zephium_product::sites::is_sensitive(&site))
-                }),
+                sensitive: Arc::new(sensitive_page),
                 human_input: Arc::new(move |item| touched.touched(item)),
             }
         }));
@@ -678,6 +690,7 @@ impl CardHost {
                 tx.clone(),
             )
         });
+        let schedules = schedules::start(&profile, engine.clone(), pages.ready.clone());
         let pressure = tokio::spawn(pressure::monitor(tx.clone()));
         let (stop, shutdown) = oneshot::channel();
         let startup = tokio::spawn({
@@ -709,6 +722,7 @@ impl CardHost {
                 startup,
                 stop,
                 pressure,
+                schedules,
                 outside,
                 search,
             },
@@ -723,8 +737,13 @@ impl CardHost {
         self.search.clone()
     }
 
+    pub fn begin_shutdown(&self) {
+        self.profile.jobs.stopping.send_replace(true);
+    }
+
     pub async fn shutdown(self, deadline: Instant) -> ShutdownOutcome {
         self.pressure.abort();
+        self.schedules.abort();
         let _ = self.stop.send(());
         self.search.stop();
         let jobs = self.profile.jobs.shutdown().await;
@@ -961,3 +980,7 @@ async fn cold_profile_measurement() {
     }
     assert!(profile.close().await);
 }
+
+pub use zephium_engine::MainThreadDispatch;
+#[cfg(target_os = "macos")]
+pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};

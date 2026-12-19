@@ -1,0 +1,352 @@
+//! What needs the person: every open question in one list, each with enough
+//! to decide and its answers beside it.
+
+use gpui::{
+    div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled,
+};
+use zephium_ui::parts::place::{Empty, PlaceHead};
+use zephium_ui::parts::{Ask, Button, ButtonKind, Tone};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::space;
+
+use super::{act, Panel, PlaceIntent, TaskState};
+use crate::model::{CardId, ResourceId};
+use crate::shell::ask::{self, Question};
+use crate::shell::downloads::{DownloadIntent, Got};
+use crate::shell::flow::FlowIntent;
+use crate::shell::Shell;
+
+/// Something an agent would like to remember. Nothing is kept until the
+/// person says so.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Suggestion {
+    pub id: ResourceId,
+    pub text: SharedString,
+    /// Where it was read.
+    pub from: SharedString,
+    /// What it would be kept for: "for “Trip to Lisbon” only".
+    pub holds: SharedString,
+    /// A page to watch for a task rather than something to know.
+    pub watches: bool,
+}
+
+/// What a button on a question does.
+#[derive(Clone)]
+enum Act {
+    Flow(FlowIntent),
+    Open(ResourceId),
+    Page(CardId),
+    /// The refusal of a page's question, by its number.
+    Refuse(CardId, u64),
+    Download(DownloadIntent),
+    Decide(ResourceId, bool),
+}
+
+pub(super) struct Need {
+    key: SharedString,
+    sign: Sign,
+    tone: Tone,
+    over: Option<SharedString>,
+    asks: SharedString,
+    means: SharedString,
+    facts: Vec<(&'static str, SharedString)>,
+    aside: Option<(&'static str, Act)>,
+    /// In reading order; the last is the safe one or the plain next step.
+    answers: Vec<(SharedString, ButtonKind, Act)>,
+    waits: bool,
+}
+
+impl Shell {
+    /// Whether the question of this run can be answered without opening it.
+    pub(super) fn answers_here(&self, run: ResourceId) -> bool {
+        self.flow.stop.is_some() && self.asking_run() == Some(run)
+    }
+
+    /// The run whose question stands in the window now.
+    fn asking_run(&self) -> Option<ResourceId> {
+        self.connected
+            .agent
+            .permission
+            .and(self.connected.agent.key)
+            .map(|key| key.run)
+    }
+
+    /// Everything that waits, the most pressing first: steps that would
+    /// change something, pages, agents elsewhere, files, things to remember.
+    pub(super) fn needs(&self) -> Vec<Need> {
+        let mut needs = Vec::new();
+        if let Some(stop) = &self.flow.stop {
+            let manual = self.connected.workflow.manual;
+            let mut answers = vec![];
+            if !manual {
+                answers.push((
+                    stop.kind.allow().into(),
+                    ButtonKind::Usual,
+                    Act::Flow(FlowIntent::AllowOnce),
+                ));
+            }
+            answers.push((
+                if manual { "I've done it" } else { "I'll do it" }.into(),
+                ButtonKind::Usual,
+                Act::Flow(FlowIntent::DoItMyself),
+            ));
+            let mut facts = Vec::new();
+            if !stop.site.is_empty() {
+                facts.push(("On", stop.site.clone()));
+            }
+            if let Some(target) = &stop.target {
+                facts.push((stop.kind.to(), target.clone()));
+            }
+            needs.push(Need {
+                key: "stop".into(),
+                sign: stop.kind.sign(),
+                tone: stop.kind.tone(),
+                over: (!stop.command.is_empty())
+                    .then(|| stop.command.clone())
+                    .or_else(|| self.running.as_ref().map(|run| run.view.asked.clone())),
+                asks: stop.step.clone(),
+                means: if manual {
+                    "Complete this step yourself, then continue.".into()
+                } else {
+                    stop.kind.means().into()
+                },
+                facts,
+                aside: Some(("Stop the run", Act::Flow(FlowIntent::Stop))),
+                answers,
+                waits: self.connected.workflow.waiting,
+            });
+        }
+        for asking in &self.asking {
+            let (sign, tone, asks, means) = ask::words(asking);
+            let mut answers = Vec::new();
+            if !matches!(asking.question, Question::Certificate { .. }) {
+                answers.push((
+                    ask::refusal_name(&asking.question).into(),
+                    ButtonKind::Bare,
+                    Act::Refuse(asking.card, asking.id),
+                ));
+            }
+            answers.push((
+                "Go to the page".into(),
+                ButtonKind::Usual,
+                Act::Page(asking.card),
+            ));
+            needs.push(Need {
+                key: format!("page-{}", asking.id).into(),
+                sign,
+                tone,
+                over: None,
+                asks,
+                means,
+                facts: vec![],
+                aside: None,
+                answers,
+                waits: false,
+            });
+        }
+        for task in &self.places.tasks.tasks {
+            let failed = task.state == TaskState::Failed;
+            if !failed && task.state != TaskState::Waiting || self.answers_here(task.id) {
+                continue;
+            }
+            let home = task.workspace.as_ref().map(|(_, name)| name.clone());
+            needs.push(Need {
+                key: format!("task-{}", task.id).into(),
+                sign: if failed { Sign::Wrong } else { Sign::Agent },
+                tone: if failed { Tone::Bad } else { Tone::Wait },
+                over: home,
+                asks: task.title.clone(),
+                means: if task.detail.is_empty() {
+                    "It stopped at a step only you can allow. Open it to see the step.".into()
+                } else {
+                    task.detail.clone()
+                },
+                facts: vec![],
+                aside: None,
+                answers: vec![("Open".into(), ButtonKind::Usual, Act::Open(task.id))],
+                waits: false,
+            });
+        }
+        for d in self.downloads.iter().filter(|d| d.got == Got::Held) {
+            needs.push(Need {
+                key: format!("download-{}", d.id).into(),
+                sign: Sign::Download,
+                tone: Tone::Wait,
+                over: None,
+                asks: format!("{} sent “{}”. Keep it?", d.site, d.name).into(),
+                means: "Files of this kind can harm your computer. Keep it only if you trust \
+                        where it came from."
+                    .into(),
+                facts: vec![],
+                aside: None,
+                answers: vec![
+                    (
+                        "Keep".into(),
+                        ButtonKind::Bare,
+                        Act::Download(DownloadIntent::Keep(d.id.clone())),
+                    ),
+                    (
+                        "Delete".into(),
+                        ButtonKind::Usual,
+                        Act::Download(DownloadIntent::Delete(d.id.clone())),
+                    ),
+                ],
+                waits: false,
+            });
+        }
+        needs.extend(self.places.suggestions.iter().map(|s| {
+            Need {
+                key: format!("remember-{}", s.id).into(),
+                sign: if s.watches { Sign::Show } else { Sign::Note },
+                tone: Tone::Plain,
+                over: Some(
+                    if s.watches {
+                        "Zephium would watch a page for you"
+                    } else {
+                        "Zephium would like to remember"
+                    }
+                    .into(),
+                ),
+                asks: s.text.clone(),
+                means: match (s.from.is_empty(), s.holds.is_empty()) {
+                    (true, true) => "".into(),
+                    (true, false) => format!("Kept {}.", s.holds).into(),
+                    (false, true) => s.from.clone(),
+                    (false, false) => format!("{}. Kept {}.", s.from, s.holds).into(),
+                },
+                facts: vec![],
+                aside: None,
+                answers: vec![
+                    ("No".into(), ButtonKind::Bare, Act::Decide(s.id, false)),
+                    (
+                        if s.watches { "Watch it" } else { "Remember" }.into(),
+                        ButtonKind::Usual,
+                        Act::Decide(s.id, true),
+                    ),
+                ],
+                waits: false,
+            }
+        }));
+        needs
+    }
+
+    fn need_act(&mut self, act: &Act, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        match act {
+            Act::Flow(intent) => {
+                if self.flow.stop.is_some() {
+                    self.flow_intent(intent.clone(), cx)
+                }
+            }
+            Act::Open(id) => self.place_intent(PlaceIntent::OpenTask(*id), window, cx),
+            Act::Page(card) => {
+                self.show_panel(None, cx);
+                self.open_card(*card, window, cx);
+            }
+            Act::Refuse(card, id) => self.refuse(*card, *id, cx),
+            Act::Download(intent) => self.download_intent(intent.clone(), cx),
+            Act::Decide(id, keep) => self.place_intent(
+                PlaceIntent::Decide {
+                    suggestion: *id,
+                    keep: *keep,
+                },
+                window,
+                cx,
+            ),
+        }
+    }
+
+    pub(super) fn render_needs(&mut self, wide: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let needs = self.needs();
+        let running = self
+            .places
+            .tasks
+            .tasks
+            .iter()
+            .filter(|t| t.state == TaskState::Running)
+            .count();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(space::s8())
+            .w(wide)
+            .mx_auto()
+            .pb(space::s32());
+        if needs.is_empty() {
+            let about = match running {
+                0 => "When a page, an agent or a download waits for your answer, you can give \
+                      it here without looking for it."
+                    .to_owned(),
+                1 => "One thing is running. If it needs an answer, it asks here.".to_owned(),
+                n => format!("{n} things are running. If one needs an answer, it asks here."),
+            };
+            let mut empty = Empty::new("Nothing needs you", about);
+            if running > 0 {
+                empty = empty.action(
+                    Button::new("see-tasks", "See what runs").on_press(act(cx, |this, _, cx| {
+                        this.show_panel(Some(Panel::Tasks), cx)
+                    })),
+                );
+            }
+            list = list.child(empty);
+        }
+        for need in needs {
+            let key = need.key.clone();
+            let button = |n: usize, name: SharedString, kind: ButtonKind, what: Act| {
+                Button::new(SharedString::from(format!("{key}-{n}")), name)
+                    .kind(kind)
+                    .disabled(need.waits)
+                    .on_press(act(cx, move |this, window, cx| {
+                        this.need_act(&what, window, cx)
+                    }))
+            };
+            let mut card = Ask::new(need.key.clone(), need.sign, need.asks)
+                .flat()
+                .tone(need.tone)
+                .means(need.means);
+            if let Some(over) = need.over {
+                card = card.over(over);
+            }
+            for (name, value) in need.facts {
+                card = card.fact(name, value);
+            }
+            if let Some((name, what)) = need.aside {
+                card = card.aside(button(9, name.into(), ButtonKind::Bare, what));
+            }
+            for (n, (name, kind, what)) in need.answers.into_iter().enumerate() {
+                card = card.answer(button(n, name, kind, what));
+            }
+            list = list.child(card);
+        }
+        let focus = self
+            .places
+            .focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        div()
+            .id("needs-place")
+            .key_context("Place")
+            .track_focus(&focus)
+            .flex()
+            .flex_col()
+            .size_full()
+            .gap(space::s16())
+            .child(
+                div()
+                    .flex_none()
+                    .w(wide)
+                    .mx_auto()
+                    .child(PlaceHead::new("Needs you")),
+            )
+            .child(
+                div()
+                    .id("needs-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.places.scroll)
+                    .child(list),
+            )
+            .into_any_element()
+    }
+}

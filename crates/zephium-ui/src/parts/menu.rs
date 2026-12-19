@@ -1,0 +1,483 @@
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    canvas, div, size as area, AnyView, App, AppContext as _, Bounds, Context, ElementId,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window,
+};
+
+use super::flyout::{panel, From, Line, Places};
+use super::slip::{Ground, Place, Slip};
+use super::{held, Changed, Handler, Held, KeyHint, Pointer, Touch, Typed};
+use crate::material::{Lit, Reach, Relief};
+use crate::movement::{Arrival, Shown};
+use crate::sign::{Glyph, Sign};
+use crate::tokens::{motion, opacity, radius, size, space, text, ActiveLook, Depth};
+
+/// One line of a menu.
+#[derive(IntoElement)]
+pub struct MenuItem {
+    id: ElementId,
+    name: SharedString,
+    sign: Option<Sign>,
+    keys: Option<SharedString>,
+    ticked: bool,
+    submenu: bool,
+    /// What it opens beside itself.
+    inside: Option<Box<Menu>>,
+    danger: bool,
+    /// Set by a menu that keeps one highlight for the pointer and the keys.
+    active: Option<bool>,
+    place: Option<(Place, u128)>,
+    held: Held,
+    press: Option<Handler>,
+}
+
+held!(MenuItem);
+
+impl MenuItem {
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            sign: None,
+            keys: None,
+            ticked: false,
+            submenu: false,
+            inside: None,
+            danger: false,
+            active: None,
+            place: None,
+            held: Held::default(),
+            press: None,
+        }
+    }
+    pub fn sign(mut self, sign: Sign) -> Self {
+        self.sign = Some(sign);
+        self
+    }
+    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = Some(keys.into());
+        self
+    }
+    pub fn ticked(mut self) -> Self {
+        self.ticked = true;
+        self
+    }
+    pub fn submenu(mut self) -> Self {
+        self.submenu = true;
+        self
+    }
+    /// Opens `menu` beside itself.
+    pub fn opens(mut self, menu: Menu) -> Self {
+        self.submenu = true;
+        self.inside = Some(Box::new(menu));
+        self
+    }
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Rc::new(press));
+        self
+    }
+}
+
+impl RenderOnce for MenuItem {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let touch = Touch::new(&self.id, self.held, window, cx);
+        let here = self
+            .active
+            .unwrap_or_else(|| touch.pointer(cx) != Pointer::Away || touch.shows_focus(window));
+        let words = if self.danger {
+            look.status.bad.text
+        } else {
+            look.ink.primary
+        };
+        let sign_ink = match (self.danger, here) {
+            (true, _) => words,
+            (_, true) => look.ink.primary,
+            _ => look.ink.secondary,
+        };
+        let corner = radius::inner(radius::card(), size::menu_pad());
+        let slides = self.place.is_some();
+        let el = div()
+            .id(self.id)
+            .role(Role::MenuItem)
+            .aria_label(self.name.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .gap(space::s8())
+            .h(size::menu_row())
+            .px(space::s8())
+            .rounded(corner)
+            .when(here && !slides, |el| {
+                el.bg(match (self.danger, look.is_dark()) {
+                    (true, _) => look.status.bad.wash,
+                    (false, true) => look.fill.quiet_hover,
+                    (false, false) => look.fill.quiet,
+                })
+            })
+            .when_some(self.place.filter(|_| here), |el, (place, row)| {
+                el.child(place.here(row))
+            })
+            .step(text::body())
+            .text_color(words)
+            .whitespace_nowrap()
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
+            .when_some(self.sign, |el, sign| {
+                el.child(Glyph::new(sign).size(size::icon_m()).color(sign_ink))
+            })
+            .child(self.name)
+            .child(div().flex_1().min_w(space::s16()))
+            .when(self.ticked, |el| {
+                el.child(
+                    Glyph::new(Sign::Tick)
+                        .size(size::icon_m())
+                        .color(look.ink.primary),
+                )
+            })
+            .when_some(self.keys, |el, keys| el.child(KeyHint(keys)))
+            .when(self.submenu, |el| {
+                el.child(
+                    Glyph::new(Sign::Next)
+                        .size(size::icon_s())
+                        .color(look.ink.tertiary),
+                )
+            });
+        touch.wire(el, self.press)
+    }
+}
+
+/// A group's title and its lines.
+type Lines = (Option<SharedString>, Vec<MenuItem>);
+
+/// A menu's panel. Groups are told apart by room, with a quiet title where
+/// one helps.
+#[derive(IntoElement)]
+pub struct Menu {
+    id: ElementId,
+    width: Pixels,
+    groups: Vec<Lines>,
+    shown: Shown,
+    from: From,
+    guide: Option<Guide>,
+    /// Hears a line that was let go on.
+    picked: Option<Changed<usize>>,
+    /// Hears where each line lies.
+    tells: Option<Places>,
+}
+
+/// The one highlight of a menu in use.
+struct Guide {
+    active: Option<usize>,
+    /// The pointer put it there, so it does not slide.
+    at_once: bool,
+    moved: Changed<usize>,
+}
+
+impl Menu {
+    pub fn new(id: impl Into<ElementId>, width: Pixels) -> Self {
+        Self {
+            id: id.into(),
+            width,
+            groups: Vec::new(),
+            shown: Shown::WHOLE,
+            from: From::default(),
+            guide: None,
+            picked: None,
+            tells: None,
+        }
+    }
+    pub fn group(mut self, items: Vec<MenuItem>) -> Self {
+        self.groups.push((None, items));
+        self
+    }
+    pub fn titled(mut self, title: impl Into<SharedString>, items: Vec<MenuItem>) -> Self {
+        self.groups.push((Some(title.into()), items));
+        self
+    }
+    /// How far it has come out of its button.
+    pub fn shown(mut self, shown: Shown) -> Self {
+        self.shown = shown;
+        self
+    }
+    /// Keeps one highlight, on the line `active`. `moved` hears which line the
+    /// pointer comes to.
+    pub fn guided(
+        mut self,
+        active: Option<usize>,
+        at_once: bool,
+        moved: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.guide = Some(Guide {
+            active,
+            at_once,
+            moved: Rc::new(moved),
+        });
+        self
+    }
+
+    pub(super) fn from(mut self, from: From) -> Self {
+        self.from = from;
+        self
+    }
+    pub(super) fn picked(
+        mut self,
+        picked: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.picked = Some(Rc::new(picked));
+        self
+    }
+    pub(super) fn tells(mut self, places: Places) -> Self {
+        self.tells = Some(places);
+        self
+    }
+    /// Its lines as the keyboard sees them.
+    pub(super) fn lines(&self) -> Vec<Line> {
+        self.groups
+            .iter()
+            .flat_map(|(_, items)| items)
+            .map(|item| Line {
+                press: item.press.clone(),
+                disabled: item.held.disabled,
+                inside: item.inside.as_ref().map_or_else(Vec::new, |m| m.lines()),
+            })
+            .collect()
+    }
+    pub(super) fn take_inside(&mut self, line: usize) -> Option<Menu> {
+        self.groups
+            .iter_mut()
+            .flat_map(|(_, items)| items)
+            .nth(line)
+            .and_then(|item| item.inside.take())
+            .map(|menu| *menu)
+    }
+
+    fn title() -> Pixels {
+        text::caption().line
+    }
+
+    fn height(&self) -> Pixels {
+        let mut height = size::menu_pad() * 2.;
+        for (i, (title, items)) in self.groups.iter().enumerate() {
+            if i > 0 {
+                height += space::s8();
+            }
+            if title.is_some() {
+                height += space::s6() + Self::title() + space::s2();
+            }
+            height += size::menu_row() * items.len() as f32;
+        }
+        height
+    }
+}
+
+impl RenderOnce for Menu {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let whole = area(self.width, self.height());
+        let place = Place::default();
+        let danger = self.guide.as_ref().is_some_and(|guide| {
+            let mut lines = self.groups.iter().flat_map(|(_, items)| items);
+            guide
+                .active
+                .and_then(|at| lines.nth(at))
+                .is_some_and(|item| item.danger)
+        });
+        let slip = self.guide.as_ref().map(|guide| {
+            Slip::new(
+                (self.id.clone(), "slip"),
+                &place,
+                radius::inner(radius::card(), size::menu_pad()),
+            )
+            .ground(if danger { Ground::Danger } else { Ground::Menu })
+            .at_once(guide.at_once)
+        });
+        let mut line = 0;
+        let mut guided = |mut item: MenuItem| {
+            let at = line;
+            line += 1;
+            let Some(guide) = &self.guide else {
+                return item.into_any_element();
+            };
+            let off = item.held.disabled;
+            item.active = Some(guide.active == Some(at) && !off);
+            item.place = Some((place.clone(), at as u128));
+            let moved = guide.moved.clone();
+            let tells = self.tells.clone();
+            // The menu picks; the line itself would pick a second time.
+            if self.picked.is_some() {
+                item.press = None;
+            }
+            let picked = self.picked.clone().filter(|_| !off);
+            div()
+                .id(("line", at))
+                .relative()
+                .when_some(tells, |el, tells| {
+                    el.child(
+                        canvas(
+                            move |bounds, _, _| {
+                                let mut places = tells.borrow_mut();
+                                if places.len() <= at {
+                                    places.resize(at + 1, Bounds::default());
+                                }
+                                places[at] = bounds;
+                            },
+                            |_, _, _, _| (),
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                })
+                .when_some(picked, |el, picked| {
+                    el.on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                        picked(at, window, cx)
+                    })
+                })
+                .on_mouse_move(move |_, window, cx| {
+                    if !off {
+                        moved(at, window, cx);
+                    }
+                })
+                .child(item)
+                .into_any_element()
+        };
+        let groups: Vec<_> = self
+            .groups
+            .into_iter()
+            .enumerate()
+            .map(|(i, (title, items))| {
+                let items: Vec<_> = items.into_iter().map(&mut guided).collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .when(i > 0, |el| el.pt(space::s8()))
+                    .when_some(title, |el, title| {
+                        el.child(
+                            div()
+                                .px(space::s8())
+                                .pt(space::s6())
+                                .pb(space::s2())
+                                .step(text::caption())
+                                .text_color(look.ink.tertiary)
+                                .child(title),
+                        )
+                    })
+                    .children(items)
+            })
+            .collect();
+        let lines = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .p(size::menu_pad())
+            .children(slip)
+            .children(groups);
+        panel(whole, self.shown, self.from, lines, cx)
+            .id(self.id)
+            .role(Role::Menu)
+    }
+}
+
+/// A few words about what the pointer rests on, with its keys.
+#[derive(Clone, IntoElement)]
+pub struct Tooltip {
+    words: SharedString,
+    keys: Option<SharedString>,
+}
+
+impl Tooltip {
+    pub fn new(words: impl Into<SharedString>) -> Self {
+        Self {
+            words: words.into(),
+            keys: None,
+        }
+    }
+    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = Some(keys.into());
+        self
+    }
+}
+
+/// The renderer shows help as a view. It fades in where it stands.
+struct Help {
+    words: Tooltip,
+    arrival: Arrival,
+}
+
+thread_local! {
+    /// When help was last seen. From one button to the next it stays, and
+    /// does not come in anew.
+    static HELPED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+impl Render for Help {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = cx.background_executor().now();
+        if self.arrival.step(now) {
+            window.request_animation_frame();
+        }
+        let shown = self.arrival.shown();
+        div()
+            .relative()
+            .top(motion::menu_rise() / 2. * (shown.way - 1.))
+            .opacity(shown.seen)
+            .child(self.words.clone())
+    }
+}
+
+impl Tooltip {
+    pub fn view(self, cx: &mut App) -> AnyView {
+        let now = cx.background_executor().now();
+        let mut arrival = Arrival::new();
+        if HELPED.get().is_some_and(|at| now < at) {
+            arrival = arrival.arrived();
+        }
+        arrival.turn(true, cx.look().reduce_motion);
+        let help = cx.new(|cx| {
+            cx.on_release(|_: &mut Help, cx| {
+                HELPED.set(Some(cx.background_executor().now() + motion::menu_next()));
+            })
+            .detach();
+            Help {
+                words: self,
+                arrival,
+            }
+        });
+        help.into()
+    }
+}
+
+impl RenderOnce for Tooltip {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::s8())
+            .h(size::control_m())
+            .pl(space::s12())
+            .pr(if self.keys.is_some() {
+                space::s6()
+            } else {
+                space::s12()
+            })
+            .bg(look.tone.overlay)
+            .shadow(look.shadow(Depth::Card))
+            .step(text::small())
+            .text_color(look.ink.primary)
+            .whitespace_nowrap()
+            .lit(radius::groove(), look.edge(Relief::Raised, Reach::Control))
+            .child(self.words)
+            .when_some(self.keys, |el, keys| el.child(KeyHint(keys)))
+    }
+}

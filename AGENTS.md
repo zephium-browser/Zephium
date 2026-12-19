@@ -49,10 +49,10 @@ placeholders, no "polish later".
   sidebar, board, answers, search map, menus, sheets); `src/host/` binds it to
   the product; `src/main.rs` starts the app; `src/shell/check*` is the app
   self-check.
-- `crates/zephium-ui`: the design language (`look.rs`: colours, type, space,
-  radii, lines, motion) and every reusable component. Only this crate imports
-  the GPUI component kit. Screens use its tokens; no colour or size literals
-  in screens.
+- `crates/zephium-ui`: the design language (`look.toml`: colours, type, space,
+  corners, lines, motion) and every reusable component (`parts/`). Only this
+  crate imports the GPUI component kit. Screens use its tokens; no colour or
+  size literals in screens.
 - `crates/zephium-canvas`, `zephium-canvas-model`: the canvas.
 - `crates/zephium-engine`, `zephium-page-surface`: web views and how pages
   are composed with the interface on each platform.

@@ -10478,7 +10478,6 @@ dependencies = [
  "zephium-canvas",
  "zephium-canvas-model",
  "zephium-core",
- "zephium-engine",
  "zephium-host",
  "zephium-page-surface",
  "zephium-search",
@@ -10516,6 +10515,8 @@ dependencies = [
  "gpui-fast",
  "gpui-fast-platform",
  "image",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

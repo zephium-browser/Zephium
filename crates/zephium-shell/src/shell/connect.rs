@@ -10,22 +10,23 @@ use zephium_host::product as p;
 
 mod agent;
 mod maps;
+mod place;
 pub(super) mod projection;
 mod workflows;
 
 #[derive(Default)]
 pub(super) struct Connected {
-    pub(super) message: Option<&'static str>,
     pub(super) agent: agent::Agent,
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
-    timer: Option<Task<()>>,
+
     outside: Option<outside::Outside>,
     grants: Vec<outside::Granted>,
     listener: Option<Task<()>>,
     pub(super) permission_reply: Option<Task<()>>,
     cut: Option<Task<()>>,
     replies: HashMap<String, Task<()>>,
+    place: place::Waiting,
     pub(super) open_task: Option<p::ResourceId>,
 }
 
@@ -68,49 +69,10 @@ impl Shell {
             cx,
         );
         self.project_work(window, cx);
-        self.connected.timer = Some(cx.spawn_in(window, async move |this, cx| {
-            let mut clock = wf::Clock::default();
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(30))
-                    .await;
-                let Ok(Ok((date, minute))) =
-                    tokio::task::spawn_blocking(wf::Clock::local_minute).await
-                else {
-                    continue;
-                };
-                if this
-                    .update_in(cx, |s, w, cx| {
-                        if !w.is_visible()
-                            || !w.is_window_active()
-                            || s.running.is_some()
-                            || s.place != Place::Canvas
-                            || s.connected.workflow.busy()
-                            || s.places.open.is_some()
-                            || s.workflows().is_none()
-                        {
-                            return;
-                        }
-                        let product = &s.store;
-                        if let Some((&id, _)) = product
-                            .state
-                            .attention
-                            .workflows
-                            .iter()
-                            .find(|(_, flow)| clock.due(flow, date, minute))
-                        {
-                            s.flow_intent(FlowIntent::Run(id), cx)
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
+        self.read_clock(cx);
     }
     pub(super) fn disconnect_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.connected.message = None;
+        self.quiet(cx);
         self.connected.agent = Default::default();
         self.connected.workflow = Default::default();
         self.connected.map = Default::default();
@@ -130,11 +92,16 @@ impl Shell {
         }
         cx.notify()
     }
+    pub(super) fn project_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_agent(window, cx);
+        self.project_workflow(window, cx);
+    }
     pub(super) fn project_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.project_places(cx);
         self.project_pieces(cx);
         self.restore_agent(window, cx);
         self.restore_map(cx);
+        self.project_workflow(window, cx);
         if let Some(id) = self.connected.open_task
             && {
                 let p = &self.store;
@@ -168,234 +135,6 @@ impl Shell {
             }
         }));
     }
-    fn project_places(&mut self, cx: &mut Context<Self>) {
-        use places::*;
-        let product = &self.store;
-        let state = &product.state;
-        let tasks = state
-            .attention
-            .tasks
-            .iter()
-            .rev()
-            .map(|(&id, (t, ws))| {
-                use p::TaskState as T;
-                let (status, detail) = match t.state {
-                    T::Done => (TaskState::Done, "Done"),
-                    T::Cancelled => (TaskState::Failed, "Stopped"),
-                    T::Running => (TaskState::Running, "Working"),
-                    T::Waiting => (TaskState::Waiting, "Paused"),
-                    T::NeedsYou => (TaskState::Waiting, "Waiting for you"),
-                    T::Ready => (TaskState::Waiting, "Ready"),
-                    T::Inbox => (TaskState::Waiting, "Inbox"),
-                };
-                let by = match t.context.owner {
-                    p::Owner::Person => None,
-                    p::Owner::Agent => Some("Zephium".into()),
-                    p::Owner::Workflow(w) => state
-                        .attention
-                        .workflows
-                        .get(&w)
-                        .map(|w| w.command.clone().into()),
-                    p::Owner::OutsideAgent(_) => Some("Outside agent".into()),
-                };
-                TaskRow {
-                    id,
-                    title: t.title.clone().into(),
-                    state: status,
-                    detail: detail.into(),
-                    by,
-                    workspace: ws.as_ref().map(|(id, name)| (*id, name.clone().into())),
-                }
-            })
-            .collect();
-        let outside = self
-            .connected
-            .grants
-            .iter()
-            .filter(|g| g.session.scope.space == state.canvas.scope.space)
-            .filter_map(|g| {
-                let id = g.session.run;
-                let (t, _) = state.attention.tasks.get(&id)?;
-                let mut may = vec!["Read this space".into()];
-                if g.pages {
-                    may.push("Use browser pages".into())
-                }
-                if g.change {
-                    may.push("Change this space".into())
-                }
-                for w in state
-                    .attention
-                    .workflows
-                    .values()
-                    .filter(|w| g.workflows.contains(&w.id))
-                {
-                    may.push(format!("Run {}", w.command).into())
-                }
-                Some(Outside {
-                    id,
-                    name: t.title.clone().into(),
-                    may,
-                    seen: "Connected".into(),
-                    cut: false,
-                })
-            })
-            .collect();
-        let mut known = Vec::new();
-        let mut areas = vec![
-            (p::AppliesTo::Profile, "Profile".to_owned()),
-            (
-                p::AppliesTo::Space(state.canvas.scope.space),
-                self.store
-                    .state
-                    .places
-                    .spaces
-                    .iter()
-                    .find(|s| s.id == self.store.state.places.space)
-                    .map_or_else(|| "Space".into(), |s| s.name.clone()),
-            ),
-        ];
-        if let Some(workspace) = state.canvas.scope.workspace {
-            areas.push((
-                p::AppliesTo::Workspace(workspace),
-                self.store.state.canvas.workspace.title().to_owned(),
-            ))
-        }
-        for (area, label) in areas {
-            let facts: Vec<_> = state
-                .attention
-                .facts
-                .iter()
-                .filter(|(_, (f, _))| f.applies == area)
-                .map(|(&id, (f, workspace))| Fact {
-                    id,
-                    text: f.text.clone().into(),
-                    from: f.source.clone().into(),
-                    workspace: *workspace,
-                })
-                .collect();
-            if !facts.is_empty() {
-                known.push(Known {
-                    space: label.into(),
-                    facts,
-                })
-            }
-        }
-        let list = state
-            .attention
-            .workflows
-            .iter()
-            .map(|(&id, w)| flow::WorkflowItem {
-                id,
-                name: w.name.clone().into(),
-                command: w.command.clone().into(),
-                when: w
-                    .schedule
-                    .as_ref()
-                    .map(|s| format!("{:02}:{:02}", s.hour, s.minute).into()),
-            })
-            .collect();
-        self.set_workflows(list, cx);
-        self.set_tasks(TasksView { tasks, outside }, cx);
-        self.set_known(known, cx);
-    }
-    fn handle_place(
-        &mut self,
-        i: &places::PlaceIntent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use places::PlaceIntent::*;
-        let state = &self.store.state;
-        match i {
-            Correct { fact: id, .. } | Forget(id) => {
-                let Some((fact, _)) = state.attention.facts.get(id) else {
-                    return;
-                };
-                let edit = if let Correct { text, .. } = i {
-                    p::Intent::Correct(fact.id, text.clone())
-                } else {
-                    p::Intent::Forget(fact.id)
-                };
-                self.enqueue(m::Ask::Edit(edit));
-            }
-            OpenTask(id) => {
-                if let Some((_, Some((w, _)))) = state.attention.tasks.get(id)
-                    && Some(*w) != self.workspace()
-                {
-                    self.connected.open_task = Some(*id);
-                    self.switch_workspace(*w, window, cx);
-                } else {
-                    self.open_task(*id, window, cx)
-                }
-            }
-            OpenWorkspace(_) => {}
-            CutAccess(id) => {
-                let Some((t, _)) = state.attention.tasks.get(id) else {
-                    return;
-                };
-                let Some(grant) = self
-                    .connected
-                    .grants
-                    .iter()
-                    .find(|g| {
-                        g.session.run == t.id && g.session.scope.space == state.canvas.scope.space
-                    })
-                    .cloned()
-                else {
-                    return;
-                };
-                let Some(host) = self.connected.outside.clone() else {
-                    return;
-                };
-                self.connected.cut = Some(cx.spawn(async move |this, cx| {
-                    if host.cut(&grant).await.is_err() {
-                        let _ = this.update(cx, |s, cx| s.notice("Could not cut access", cx));
-                    }
-                }));
-            }
-        }
-    }
-    fn open_task(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
-        if self.place != Place::Canvas {
-            self.go_back(w, cx)
-        }
-        let state = &self.store.state;
-        let Some((t, _)) = state.attention.tasks.get(&id) else {
-            return;
-        };
-        if t.context.workspace.is_some() && t.context.workspace != state.canvas.scope.workspace {
-            return;
-        }
-        if t.context.owner == p::Owner::Agent {
-            if self.connected.workflow.busy() {
-                return self.notice("Finish the current workflow first", cx);
-            }
-            self.view_agent(id, w, cx);
-        } else if let p::Owner::Workflow(flow) = t.context.owner {
-            if self.connected.workflow.busy() {
-                return self.frame_board(cx);
-            }
-            self.connected.workflow.problems.clear();
-            self.connected.workflow.board = Some(flow);
-            self.project_pieces(cx);
-            self.frame_board(cx);
-        } else if let Some(card) =
-            t.context
-                .cards
-                .first()
-                .copied()
-                .filter(|id| state.canvas.bindings.cards.contains_key(id))
-                .or_else(|| {
-                    state.canvas.run_cards.iter().find_map(|(id, c)| {
-                        (c.kind == p::CardKind::AgentSession(t.id)).then_some(*id)
-                    })
-                })
-        {
-            self.open_card(card, w, cx)
-        } else {
-            self.show_all(cx)
-        }
-    }
     fn receive_downloads(&mut self, response: &DownloadResponse, cx: &mut Context<Self>) {
         use downloads::*;
         use zephium_core::downloads::DownloadState as D;
@@ -410,6 +149,7 @@ impl Shell {
             }
             _ => return,
         };
+        let before = self.downloads.clone();
         for d in entries.iter().rev() {
             let got = match d.state {
                 D::Pending => Got::Starting,
@@ -437,7 +177,7 @@ impl Shell {
                 self.downloads.insert(0, row)
             }
         }
-        cx.notify()
+        self.downloads_moved(&before, cx);
     }
     fn handle_download(&mut self, i: &downloads::DownloadIntent, cx: &mut Context<Self>) {
         use downloads::DownloadIntent::*;
@@ -478,9 +218,5 @@ impl Shell {
                 });
             }),
         );
-    }
-    pub(super) fn notice(&mut self, message: &'static str, cx: &mut Context<Self>) {
-        self.connected.message = Some(message);
-        cx.notify();
     }
 }

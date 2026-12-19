@@ -22,6 +22,8 @@ mod reveal;
 pub use platform::configure_frame;
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub use zephium_engine::workflow::check_fixture;
 
 gpui::actions!(pages, [FocusAddress, TogglePanel]);
 
