@@ -1,5 +1,6 @@
 //! One launch listener, dispatcher and quit deadline across all profile windows.
 use super::*;
+use futures_util::future::{FutureExt as _, LocalBoxFuture, Shared};
 use gpui::{AnyWindowHandle, AsyncApp, WeakEntity};
 use zephium_core::ids::ProfileId;
 use zephium_host::launch::Target;
@@ -845,7 +846,7 @@ impl Desktop {
             let clean = closing.wait().await;
             if let Some(s) = owner.0.borrow_mut().session.as_mut() {
                 s.clean &= clean;
-                s.retiring.retain(|v| !Rc::ptr_eq(&v.0, &closing.0));
+                s.retiring.retain(|v| !v.0.ptr_eq(&closing.0));
             }
             let _ = id.update(cx, |_, w, _| w.remove_window());
         })
@@ -1041,23 +1042,15 @@ impl Session {
 }
 
 // Both an outstanding close and the system quit observer may drive this drain.
-type Drain = Pin<Box<dyn Future<Output = bool>>>;
+// Each of them is woken when it is done, whoever moved it on last.
 #[derive(Clone)]
-struct Closing(Rc<RefCell<Drain>>);
+struct Closing(Shared<LocalBoxFuture<'static, bool>>);
 impl Closing {
     fn new(work: impl Future<Output = bool> + 'static) -> Self {
-        Self(Rc::new(RefCell::new(Box::pin(work))))
+        Self(work.boxed_local().shared())
     }
     async fn wait(&self) -> bool {
-        std::future::poll_fn(|cx| {
-            let mut work = self.0.borrow_mut();
-            let result = work.as_mut().poll(cx);
-            if let std::task::Poll::Ready(done) = result {
-                *work = Box::pin(std::future::ready(done));
-            }
-            result
-        })
-        .await
+        self.0.clone().await
     }
     async fn exit(self) {
         if !self.wait().await {

@@ -10,7 +10,6 @@ mod perf;
 
 use gpui::{ParentElement as _, Styled as _};
 use std::cell::RefCell;
-use std::pin::Pin;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
