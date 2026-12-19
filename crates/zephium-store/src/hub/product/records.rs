@@ -82,7 +82,12 @@ impl ProductStore {
         &mut self,
         work: impl FnOnce(ProductEdit<'_>) -> std::result::Result<T, Error>,
     ) -> std::result::Result<T, Error> {
-        let tx = self.db.transaction().map_err(error)?;
+        // An edit reads before it writes. Begun as a reader it would be turned
+        // away at once while anyone else writes, instead of waiting its turn.
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(error)?;
         let result = work(ProductEdit {
             tx: &tx,
             media: &self.media,
