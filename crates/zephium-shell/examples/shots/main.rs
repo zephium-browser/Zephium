@@ -22,6 +22,7 @@ use zephium_shell::{answer, flow, places};
 use zephium_shell::{Chrome, Command, Shell};
 use zephium_ui::Appearance;
 
+mod runs;
 mod searches;
 mod sites;
 
@@ -68,6 +69,8 @@ enum Shot {
     Answer(u8),
     RunFailed,
     RunSetUp,
+    /// A recorded run, at one of its moments.
+    Replay(Moment),
     /// Full, writing one, two hundred, none.
     Tasks(u8),
     Needs(u8),
@@ -77,6 +80,40 @@ enum Shot {
     Command,
     Downloads,
     DownloadLine,
+}
+
+/// Where a recorded run is when its picture is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moment {
+    Asked,
+    Working,
+    Arriving,
+    Answer,
+    Set,
+    Whole,
+    Work,
+    Crowd,
+    Needs,
+    Stopped,
+    Failed,
+    Offline,
+}
+
+impl Moment {
+    const ALL: [Self; 12] = [
+        Self::Asked,
+        Self::Working,
+        Self::Arriving,
+        Self::Answer,
+        Self::Set,
+        Self::Whole,
+        Self::Work,
+        Self::Crowd,
+        Self::Needs,
+        Self::Stopped,
+        Self::Failed,
+        Self::Offline,
+    ];
 }
 
 impl Shot {
@@ -129,6 +166,7 @@ impl Shot {
                 ["arriving", "whole", "budget", "source"][k.min(3) as usize]
             ),
             Shot::RunFailed => "run-failed".into(),
+            Shot::Replay(m) => format!("replay-{m:?}").to_lowercase(),
             Shot::Tasks(n) => {
                 ["tasks", "tasks-writing", "tasks-many", "tasks-none"][n as usize].into()
             }
@@ -270,7 +308,9 @@ fn main() -> anyhow::Result<()> {
     let _guard = runtime.enter();
     let drawn = sites::draw_all()?;
     PAGES.with(|p| *p.borrow_mut() = drawn);
-    for &shot in ALL {
+    let replays = std::env::var_os("SHOTS_RUNS").into_iter();
+    let replays = replays.flat_map(|_| Moment::ALL.map(Shot::Replay));
+    for shot in ALL.iter().copied().chain(replays) {
         if only
             .as_deref()
             .is_some_and(|o| o != "all" && !shot.name().starts_with(o))
@@ -305,6 +345,14 @@ struct Sample {
     pages: Vec<(CardId, Site)>,
     other: Option<WorkspaceId>,
     home: Option<WorkspaceId>,
+    replay: Option<Replay>,
+}
+
+/// A recorded run with the cards it has here.
+struct Replay {
+    run: runs::Run,
+    cards: std::collections::HashMap<String, CardId>,
+    from: zephium_canvas_model::Point,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -469,10 +517,53 @@ impl Seed {
         Ok(())
     }
 
+    async fn replay(&mut self, moment: Moment) -> anyhow::Result<()> {
+        let dir = std::env::var_os("SHOTS_RUNS").unwrap_or_default();
+        let run = runs::Run::read(Path::new(&dir))?;
+        let mut from = zephium_canvas_model::Point::default();
+        if moment == Moment::Crowd {
+            self.crowd(40).await?;
+            from = zephium_canvas_model::Point::new(1100., 1400.);
+        } else {
+            self.workspace(&run.asked.chars().take(28).collect::<String>())
+                .await?;
+        }
+        let most = match moment {
+            Moment::Asked | Moment::Offline => 0,
+            _ => 2,
+        };
+        let mut cards = std::collections::HashMap::new();
+        for (i, page) in run.opened(most).into_iter().enumerate() {
+            let id = self.page(Site::Docs, &page.title, &page.url, None).await?;
+            let (x, y) = runs::Run::page_place(from, i);
+            self.edit(CanvasEdit::Intent(Intent::Place {
+                card: id,
+                bounds: zephium_host::product::Bounds {
+                    x,
+                    y,
+                    width: 480,
+                    height: 360,
+                },
+                by: zephium_host::product::PlacedBy::Person,
+            }))
+            .await?;
+            cards.insert(page.url.clone(), id);
+        }
+        self.edit(CanvasEdit::Enter {
+            sidebar: self.scope.space,
+        })
+        .await?;
+        self.sample.replay = Some(Replay { run, cards, from });
+        Ok(())
+    }
+
     async fn populate(&mut self, shot: Shot) -> anyhow::Result<()> {
         let today = self.scope.workspace;
         if let Shot::Count(n) = shot {
             return self.crowd(n).await;
+        }
+        if let Shot::Replay(moment) = shot {
+            return self.replay(moment).await;
         }
         if !matches!(shot, Shot::Start | Shot::StartBare | Shot::First(_)) {
             let parent = self
@@ -608,6 +699,7 @@ fn render(
         pages: made,
         other,
         home,
+        replay,
     } = sample;
     let stand_in = Rc::new(RefCell::new(StandIn::new()));
     let dark = false;
@@ -615,7 +707,7 @@ fn render(
         if shot == Shot::StartBare || shot == Shot::Loading && i == 3 {
             continue;
         }
-        let picture = page_picture(*site, dark);
+        let picture = kept_picture(&replay, *id).unwrap_or_else(|| page_picture(*site, dark));
         stand_in
             .borrow_mut()
             .pictures
@@ -655,7 +747,7 @@ fn render(
                     PageEvent::Icon {
                         url: String::new(),
                         id: *id,
-                        icon: site_icon(*site),
+                        icon: kept_icon(&replay, *id).unwrap_or_else(|| site_icon(*site)),
                     },
                     window,
                     cx,
@@ -666,8 +758,10 @@ fn render(
                     continue;
                 }
                 let mut png = Vec::new();
-                let _ = image::DynamicImage::ImageRgba8(page_picture(*site, dark))
-                    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+                let _ = image::DynamicImage::ImageRgba8(
+                    kept_picture(&replay, *id).unwrap_or_else(|| page_picture(*site, dark)),
+                )
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
                 s.page_event(
                     PageEvent::Picture {
                         stage: 0,
@@ -1232,6 +1326,12 @@ fn render(
                 draw(&mut cx)?;
             }
         }
+        Shot::Replay(moment) => {
+            let Some(replay) = &replay else {
+                anyhow::bail!("no run was recorded");
+            };
+            replay.show(moment, &mut cx, any, &shell, &draw)?;
+        }
         Shot::FirstRun => {}
         Shot::EmptySpace => {}
         Shot::Tasks(_) | Shot::Needs(_) | Shot::Knows(_) => {
@@ -1318,6 +1418,187 @@ fn render(
     image.save(&path)?;
     println!("{}", path.display());
     Ok(())
+}
+
+/// What a page of a recorded run looked like.
+fn kept_picture(replay: &Option<Replay>, id: CardId) -> Option<RgbaImage> {
+    let replay = replay.as_ref()?;
+    let url = replay.cards.iter().find(|c| *c.1 == id)?.0;
+    let pages = replay.run.opened(usize::MAX);
+    let file = pages.into_iter().find(|p| p.url == *url)?.picture.clone()?;
+    Some(image::open(file).ok()?.to_rgba8())
+}
+
+fn kept_icon(replay: &Option<Replay>, id: CardId) -> Option<RgbaImage> {
+    let replay = replay.as_ref()?;
+    let url = replay.cards.iter().find(|c| *c.1 == id)?.0;
+    Some(image::open(replay.run.icon_file(url)?).ok()?.to_rgba8())
+}
+
+type Draw<'a> = dyn Fn(&mut HeadlessAppContext) -> anyhow::Result<()> + 'a;
+
+impl Replay {
+    fn show(
+        &self,
+        moment: Moment,
+        cx: &mut HeadlessAppContext,
+        any: AnyWindowHandle,
+        shell: &Entity<Shell>,
+        draw: &Draw,
+    ) -> anyhow::Result<()> {
+        use answer::{Now, Remedy};
+        let run = &self.run;
+        let layer = cx.update(|cx| shell.read(cx).answers());
+        let (read, parts, now) = match moment {
+            Moment::Asked => (0, 0, Now::Working("Looking at the first results".into())),
+            Moment::Working => (3, 0, Now::Working("Reading 3 pages".into())),
+            Moment::Arriving => (6, 2, Now::Working("Comparing what the pages say".into())),
+            Moment::Needs => {
+                let card = self.cards.values().next().copied().unwrap_or(1.into());
+                (3, 0, Now::NeedsPage(card))
+            }
+            Moment::Stopped => (
+                4,
+                0,
+                Now::Stopped("Read 4 pages; nothing written yet".into()),
+            ),
+            Moment::Failed => (
+                5,
+                0,
+                Now::Failed {
+                    what: "The answer service is busy. Try again shortly.".into(),
+                    remedies: vec![Remedy::TryAgain],
+                },
+            ),
+            Moment::Offline => (
+                0,
+                0,
+                Now::Failed {
+                    what: "Can’t reach the answer service. Check your connection.".into(),
+                    remedies: vec![Remedy::TryAgain],
+                },
+            ),
+            _ => (99, usize::MAX, Now::Done("An answer from 8 pages".into())),
+        };
+        let done = parts == usize::MAX;
+        let mut question = run.question(self.from, read, &self.cards, done);
+        if moment == Moment::Offline {
+            question.searches.clear();
+            question.plan.clear();
+        }
+        let unset = std::collections::HashMap::new();
+        let set = match run.lower().filter(|_| moment == Moment::Set) {
+            Some(control) => [control].into(),
+            None => Default::default(),
+        };
+        let view = |set: &std::collections::HashMap<u16, i64>| {
+            let mut view = run.view(parts, set, &self.cards);
+            view.next = (!done).then(|| "Comparing what the pages say".into());
+            view
+        };
+        cx.update_window(any, |_, window, cx| {
+            shell.update(cx, |s, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.set_run(
+                    Some(answer::RunView {
+                        id: 1,
+                        asked: run.asked.clone().into(),
+                        now,
+                        pages: vec![],
+                    }),
+                    window,
+                    cx,
+                );
+                layer.update(cx, |l, cx| {
+                    l.set_reader(searches::reader());
+                    l.hold_still(0.7);
+                    l.set_choices(run.written(), Default::default());
+                    if parts > 0 {
+                        let at = runs::Run::answer_place(self.from);
+                        l.set_answer(Some((view(&unset), at)), cx);
+                    }
+                    l.set_question(Some(question), cx);
+                });
+                // The shell knows where the pages are.
+                s.show_answer((parts > 0).then(|| view(&unset)), cx);
+                for (i, id) in self.cards.values().enumerate() {
+                    if !done {
+                        let state = match moment {
+                            Moment::Needs if i == 0 => {
+                                (flow::RunState::NeedsYou, "Waiting for you".into())
+                            }
+                            Moment::Stopped | Moment::Failed if i == 1 => continue,
+                            _ if i == 1 => (flow::RunState::Working, "Reading".into()),
+                            _ => (flow::RunState::Done, "Done".into()),
+                        };
+                        s.mark_run(*id, Some(state), cx);
+                    }
+                }
+            })
+        })?;
+        for _ in 0..3 {
+            wait(cx, Duration::from_millis(100));
+            draw(cx)?;
+        }
+        cx.update_window(any, |_, _, cx| {
+            shell.update(cx, |s, cx| {
+                let q = Rect::new(self.from.x, self.from.y, 360., 300.);
+                let (seen, least) = match moment {
+                    Moment::Answer | Moment::Set | Moment::Arriving => {
+                        // As the window frames it: from its top.
+                        let mut seen = s.answer_bounds(cx).unwrap_or(q);
+                        let wide = WIDTH.with(|w| w.get()) - 360.;
+                        let zoom = (wide / (seen.size.x + 80.)).clamp(0.6, 1.);
+                        seen.size.y = seen.size.y.min(760. / zoom);
+                        (seen, 0.6)
+                    }
+                    Moment::Whole => {
+                        s.show_everything(cx);
+                        return;
+                    }
+                    Moment::Crowd => {
+                        // The answer with what stands beside it.
+                        let answer = s.answer_bounds(cx).unwrap_or(q);
+                        (
+                            Rect::new(self.from.x - 600., answer.origin.y, 3600., 2000.),
+                            0.2,
+                        )
+                    }
+                    _ => {
+                        let work = Rect::new(self.from.x, self.from.y, 1520., 1000.);
+                        (work, 0.3)
+                    }
+                };
+                if moment == Moment::Work {
+                    layer.update(cx, |l, cx| l.show_work(true, cx));
+                }
+                s.look_near(seen, least, cx)
+            })
+        })?;
+        // Pictures of the pages come over the network.
+        let mut still = 0;
+        let reads = std::env::var_os("SHOTS_READ").is_some();
+        for _ in 0..if reads { 200 } else { 6 } {
+            wait(cx, Duration::from_millis(100));
+            draw(cx)?;
+            let reading = cx.update(|cx| layer.read(cx).reading());
+            still = if reading { 0 } else { still + 1 };
+            if still == 6 {
+                break;
+            }
+        }
+        if moment == Moment::Set {
+            cx.update(|cx| {
+                layer.update(cx, |l, cx| {
+                    let at = runs::Run::answer_place(self.from);
+                    l.set_answer(Some((view(&set), at)), cx)
+                })
+            });
+            wait(cx, Duration::from_millis(220));
+            draw(cx)?;
+        }
+        Ok(())
+    }
 }
 
 // Made-up pages ------------------------------------------------------------------
@@ -1784,6 +2065,49 @@ fn espresso_answer(
                 source: 1,
             },
         });
+        let node = |label: &str, note: &str, source| answer::Node {
+            label: s(label),
+            note: s(note),
+            source,
+        };
+        blocks.push(Block {
+            id: 6,
+            part: Part::Diagram {
+                title: s("From bean to cup"),
+                nodes: vec![
+                    node("Grind", "18 g, fine", Some(1)),
+                    node("Pull", "30 seconds at 9 bar", Some(1)),
+                    node("Steam", "To 60 degrees", Some(2)),
+                    node("Pour", "", None),
+                ],
+                edges: vec![
+                    (0, 1, s("")),
+                    (0, 2, s("")),
+                    (1, 3, s("")),
+                    (2, 3, s("milk")),
+                ],
+            },
+        });
+        blocks.push(Block {
+            id: 7,
+            part: Part::Plan {
+                title: s("Before you buy"),
+                days: false,
+                items: vec![
+                    (s("Check that the cup fits under it: 10 cm at most"), 1),
+                    (s("Order a burr grinder with it"), 2),
+                ],
+                tasks: true,
+            },
+        });
+        blocks.push(Block {
+            id: 8,
+            part: Part::Control {
+                label: s("Milk"),
+                input: InputKind::Choice(vec![s("Often"), s("Sometimes"), s("Never")]),
+                value: 0,
+            },
+        });
     }
     let icon = || {
         Some(Arc::new(zephium_shell::media::render(site_icon(
@@ -1802,6 +2126,8 @@ fn espresso_answer(
                 title: s("Bambino"),
                 url: None,
                 live: true,
+                picture: None,
+                words: s(""),
             },
             answer::Source {
                 card: shop,
@@ -1810,6 +2136,8 @@ fn espresso_answer(
                 title: s("Espresso machines"),
                 url: None,
                 live: true,
+                picture: None,
+                words: s(""),
             },
         ],
         next: (stage == 0).then(|| s("Comparing price and rating of 5 machines")),
