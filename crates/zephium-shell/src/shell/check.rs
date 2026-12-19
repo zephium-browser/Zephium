@@ -79,6 +79,33 @@ fn record(label: &str, passed: bool) -> bool {
     passed
 }
 
+/// What the window shows, for a wait that gave up.
+fn seen(s: &Shell, cx: &gpui::App) -> String {
+    let pages = s.pages.borrow();
+    let cards = s.cards().iter().map(|card| {
+        let (id, b) = (card.id, card.bounds);
+        let shown = (pages.exists(id), pages.presented(id));
+        format!(
+            "{} {shown:?} at {},{} {}x{}",
+            card.title, b.x, b.y, b.width, b.height
+        )
+    });
+    let camera = s.canvas.read(cx).camera();
+    format!(
+        "line {:?}, decision {}, place {}, view {:?} {:.2}, cards {:?}",
+        s.run_line().map(|line| (line.word(), line.step())),
+        s.flow.stop.is_some(),
+        if s.place == Place::Canvas {
+            "canvas"
+        } else {
+            "card"
+        },
+        camera.center,
+        camera.zoom(),
+        cards.collect::<Vec<_>>(),
+    )
+}
+
 impl<H: Capture> Check<'_, H> {
     fn update<R>(
         &mut self,
@@ -99,6 +126,7 @@ impl<H: Capture> Check<'_, H> {
         let start = Instant::now();
         while !self.shell.read_with(self.cx, |s, _| condition(s))? {
             if start.elapsed() > Duration::from_secs(8) {
+                println!("SEEN {}", self.shell.read_with(self.cx, seen)?);
                 return Ok(record(label, false));
             }
             self.pause(35).await;

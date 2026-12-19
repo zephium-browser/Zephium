@@ -84,6 +84,8 @@ pub struct RunsView {
     pub workflow: Option<Arc<WorkflowView>>,
     pub revision: u64,
     pub entries: IndexMap<ResourceId, Arc<RunView>>,
+    /// Runs anywhere in this space that wait for a page to be shown, with it.
+    pub waiting: Vec<(Key, CardId)>,
 }
 impl RunsView {
     pub(crate) fn scoped(&self, scope: Scope) -> Self {
@@ -95,6 +97,15 @@ impl RunsView {
                 .iter()
                 .filter(|(_, r)| r.key.scope() == scope)
                 .map(|(&id, r)| (id, r.clone()))
+                .collect(),
+            waiting: self
+                .entries
+                .values()
+                .filter(|r| {
+                    let at = r.key.scope();
+                    r.live && (at.profile, at.space) == (scope.profile, scope.space)
+                })
+                .filter_map(|r| Some((r.key, r.needs_page?)))
                 .collect(),
         }
     }

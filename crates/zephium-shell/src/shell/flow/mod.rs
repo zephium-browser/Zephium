@@ -303,11 +303,11 @@ impl Consequence {
     /// What doing it means, said once, plainly.
     pub fn means(self) -> &'static str {
         match self {
-            Self::Send => "Once sent, it can't be called back.",
+            Self::Send => "Once sent, it can’t be called back.",
             Self::Publish => "Others will see it as soon as it is up.",
             Self::Pay => "Money leaves your account.",
-            Self::Delete => "It can't be brought back.",
-            Self::Irreversible => "This can't be undone.",
+            Self::Delete => "It can’t be brought back.",
+            Self::Irreversible => "This can’t be undone.",
         }
     }
 

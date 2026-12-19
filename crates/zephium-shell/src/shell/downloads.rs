@@ -183,7 +183,10 @@ impl Shell {
             // The line stands at the sidebar's foot.
             return None;
         } else {
-            (self.downloads_line(cx)?, sizes::table_row())
+            (
+                self.downloads_line(cx)?.into_any_element(),
+                sizes::table_row(),
+            )
         };
         let width = sizes::sidebar() + space::s32();
         let gap = space::s12();
@@ -207,7 +210,7 @@ impl Shell {
     }
 
     /// What comes in now, else what just ended.
-    pub(super) fn downloads_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn downloads_line(&self, cx: &mut Context<Self>) -> Option<Notice> {
         let coming: Vec<_> = self.downloads.iter().filter(|d| d.got.comes()).collect();
         let shell = cx.entity().downgrade();
         let open = move |_: &mut gpui::Window, cx: &mut gpui::App| {
@@ -228,7 +231,7 @@ impl Shell {
             if let Some(parts) = parts {
                 line = line.part(parts.iter().sum::<f32>() / parts.len() as f32);
             }
-            return Some(line.on_press(open).into_any_element());
+            return Some(line.on_press(open));
         }
         let (id, _) = self.downloads_place.ended.as_ref()?;
         let d = self.downloads.iter().find(|d| &d.id == id)?;
@@ -251,7 +254,7 @@ impl Shell {
                     .on_press(self.download_press(intent, cx)),
             );
         }
-        Some(line.into_any_element())
+        Some(line)
     }
 
     fn download_press(
@@ -364,8 +367,7 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .pl(space::s12())
-                    .pr(space::s6())
+                    .px(space::s12())
                     .h(sizes::control_l() + space::s4())
                     .child(
                         div()

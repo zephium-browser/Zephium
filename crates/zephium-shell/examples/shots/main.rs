@@ -1160,10 +1160,7 @@ fn render(
                         what: "shop.example wants you to sign in before it shows prices.".into(),
                         remedies: [answer::Remedy::TryAgain]
                             .into_iter()
-                            .chain(
-                                product
-                                    .map(|c| answer::Remedy::Open(c, "Sign in on the page".into())),
-                            )
+                            .chain(product.map(|c| answer::Remedy::Open(c, "Sign in".into())))
                             .collect(),
                     }
                 } else {

@@ -400,7 +400,9 @@ impl Shell {
             RowKey::Item(_) => None,
         });
         let space_editor = self.editor(Renaming::Space, cx);
-        let download = self.downloads_line(cx);
+        let download = self
+            .downloads_line(cx)
+            .map(|line| line.set_in().into_any_element());
         let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
             .over_foot(download)
             .editor(editor)
