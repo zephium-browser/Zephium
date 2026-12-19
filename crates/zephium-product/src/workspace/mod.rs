@@ -397,34 +397,13 @@ pub enum Activity {
     Uncertain,
     Model(WorkUsage),
     /// Pages being read side by side.
-    Reading(u8),
-    /// The answer being written, from this many pages.
-    Writing(u8),
+    Reading,
+    /// The answer being written.
+    Writing,
     /// A page that opens only to those who accept its cookies was left.
     Declining,
 }
 
-/// "Reading 1 page" to "Reading 12 pages", as the log's closed vocabulary.
-macro_rules! counted {
-    ($n:expr, $one:literal, $before:literal, $after:literal) => {{
-        const WORDS: [&str; 13] = [
-            $one,
-            $one,
-            concat!($before, "2", $after),
-            concat!($before, "3", $after),
-            concat!($before, "4", $after),
-            concat!($before, "5", $after),
-            concat!($before, "6", $after),
-            concat!($before, "7", $after),
-            concat!($before, "8", $after),
-            concat!($before, "9", $after),
-            concat!($before, "10", $after),
-            concat!($before, "11", $after),
-            concat!($before, "12 or more", $after),
-        ];
-        WORDS[usize::from($n).min(12)]
-    }};
-}
 impl Activity {
     /// Closed vocabulary for the log. Names and page text stay in the document.
     pub fn words(self) -> &'static str {
@@ -456,15 +435,9 @@ impl Activity {
             Self::Refused => "Skipped a step that did not work",
             Self::Uncertain => "Could not confirm the outcome",
             Self::Model(_) => "Considered the evidence",
-            Self::Reading(n) => counted!(n, "Reading a page", "Reading ", " pages at once"),
+            Self::Reading => "Started reading the best results",
             Self::Declining => "Left a page that asks to accept cookies first",
-            Self::Writing(0) => "Writing the answer",
-            Self::Writing(n) => counted!(
-                n,
-                "Writing the answer from 1 page",
-                "Writing the answer from ",
-                " pages"
-            ),
+            Self::Writing => "Started writing the answer",
         }
     }
 }

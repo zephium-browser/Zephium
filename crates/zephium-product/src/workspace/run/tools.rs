@@ -27,6 +27,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.close_unread(s.card).await;
                 return Ok(());
             }
+            // A page the run opened may move on while it is read.
+            Err(Error::Stale) if mode == ReadMode::Public => {
+                self.close_unread(s.card).await;
+                return Ok(());
+            }
             Err(Error::Missing | Error::Invalid | Error::Unavailable) => {
                 if mode == ReadMode::Public {
                     self.close_unread(s.card).await;
@@ -221,6 +226,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.turn = None;
                 self.closing = false;
                 self.repairs = 0;
+                self.written = false;
+                self.calls = 0;
+                self.dug = false;
                 self.stalls = 0;
                 self.state.refusal = None;
                 self.state.corrections.push(words);
@@ -439,8 +447,21 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.host.present(key, item.id);
                 self.queue(item);
             }
+            Tool::Trust { sites } => {
+                self.trusted = sites
+                    .iter()
+                    .filter_map(|s| {
+                        let s = s.trim().to_ascii_lowercase();
+                        let s = s.trim_start_matches("https://").trim_start_matches("www.");
+                        let s = s.split('/').next()?;
+                        (s.contains('.') && safe(s, 80)).then(|| s.to_owned())
+                    })
+                    .take(10)
+                    .collect();
+            }
             Tool::ReadResults { urls } => {
                 require(self.host.reads_results())?;
+                self.dug = true;
                 let mut fresh = 0;
                 for url in urls {
                     let Ok(parsed) = url::Url::parse(&url) else {
@@ -490,6 +511,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             self.private(),
                         ),
                 )?;
+                self.dug |= self.looked && self.pages() > 0;
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
@@ -796,6 +818,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return self.picture(block, source);
         }
+        answer::fit(&mut block.part);
         let left_out = match answer::prune(&mut block.part, &self.state.sources) {
             // A quote nobody wrote is left out; the rest of the answer stands.
             Err(Error::Invalid) if matches!(block.part, Part::Excerpt { .. }) => {

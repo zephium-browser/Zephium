@@ -40,7 +40,7 @@ pub(super) struct State {
 pub(super) const MAX_SOURCES: usize = 32;
 pub(super) const MAX_FETCHES: usize = 12;
 /// Searches a question may take, and each change of direction after it.
-const MAX_SEARCHES: usize = 4;
+const MAX_SEARCHES: usize = 5;
 const MORE_SEARCHES: usize = 2;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 /// What one page may keep, so the run can read several.
@@ -366,6 +366,12 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             noted: std::collections::HashSet::new(),
             stalls: 0,
             repairs: 0,
+            looked: false,
+            told: false,
+            written: false,
+            calls: 0,
+            dug: false,
+            trusted: vec![],
             closing: false,
             turn: None,
             work: flow::Work::default(),
@@ -541,6 +547,16 @@ pub struct Run<H> {
     stalls: u8,
     /// Turns spent correcting refused parts.
     repairs: u8,
+    /// The run said what it will find out, that it reads, that it writes:
+    /// each once.
+    looked: bool,
+    told: bool,
+    written: bool,
+    /// Publish calls behind the answer, and whether more pages were asked
+    /// for since it was begun.
+    calls: u8,
+    dug: bool,
+    trusted: Vec<String>,
     /// The answer is written; only a picture is still on its way.
     closing: bool,
     turn: Option<flow::Turn>,

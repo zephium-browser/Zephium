@@ -243,10 +243,20 @@ impl Runs {
             }
             match self.visible.page(key.scope(), card, None) {
                 Some(page) if page.anonymous && page_reader::readable(page.item) => {
-                    // The banner often comes a moment after the page.
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    if let Ok(View::Page { url, .. }) = self.shown(key, card).await {
-                        let _ = self.refuse_cookies(page, &page_url(&url)).await;
+                    // The banner often comes a while after the page.
+                    for _ in 0..7 {
+                        tokio::time::sleep(Duration::from_millis(700)).await;
+                        if self.check(key).is_err() || wanted.load(Ordering::SeqCst) > 0 {
+                            return;
+                        }
+                        let Ok(View::Page { url, .. }) = self.shown(key, card).await else {
+                            return;
+                        };
+                        match self.refuse_cookies(page, &page_url(&url)).await {
+                            Ok(false) => {}
+                            // Refused, or there is no way to refuse.
+                            _ => return,
+                        }
                     }
                     return;
                 }
@@ -274,9 +284,10 @@ impl Runs {
     }
 
     /// Refuses optional cookies on an anonymous page the run opened. Never
-    /// accepts: a page that opens only to those who do is `Consent`.
-    pub(super) async fn refuse_cookies(&self, page: Page, url: &str) -> Result<()> {
-        let mut walled = false;
+    /// accepts: a page that opens only to those who do is `Consent`. Says
+    /// whether there was something to refuse.
+    pub(super) async fn refuse_cookies(&self, page: Page, url: &str) -> Result<bool> {
+        let (mut walled, mut refused) = (false, false);
         for _ in 0..3 {
             let read = self.observe(page).await?;
             let kept = page_reader::planned_read(page.item, read.read)
@@ -318,6 +329,7 @@ impl Runs {
             ) {
                 break;
             }
+            refused = true;
             #[cfg(debug_assertions)]
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
                 eprintln!("COOKIES refused");
@@ -327,7 +339,7 @@ impl Runs {
         if walled {
             return Err(Error::Consent);
         }
-        Ok(())
+        Ok(refused)
     }
 }
 

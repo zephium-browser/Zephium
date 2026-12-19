@@ -29,6 +29,8 @@ pub enum Op {
         text: String,
     },
     Field(String),
+    /// What a worked out cell counts. It changes nothing in the sum.
+    Unit(String),
     Add,
     Sub,
     Mul,
@@ -41,12 +43,46 @@ pub enum Op {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
-    Number { min: i64, max: i64 },
+    Number {
+        #[serde(deserialize_with = "whole_number")]
+        min: i64,
+        #[serde(deserialize_with = "whole_number")]
+        max: i64,
+    },
     Choice(Vec<String>),
-    Range { min: i64, max: i64, step: i64 },
+    Range {
+        #[serde(deserialize_with = "whole_number")]
+        min: i64,
+        #[serde(deserialize_with = "whole_number")]
+        max: i64,
+        #[serde(deserialize_with = "whole_number")]
+        step: i64,
+    },
+}
+
+fn whole_number<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<i64, D::Error> {
+    let n = f64::deserialize(d)?;
+    if n.fract() == 0. && n.abs() < 1e15 {
+        return Ok(n as i64);
+    }
+    Err(serde::de::Error::custom(
+        "a control counts in whole numbers; use a smaller unit, such as ct instead of EUR",
+    ))
 }
 
 impl Input {
+    /// The setting nearest to what was asked for.
+    fn nearest(&self, n: i64) -> i64 {
+        match self {
+            Self::Range { min, max, step } if *step > 0 && min <= max => {
+                let steps = (n.clamp(*min, *max).abs_diff(*min) + step.unsigned_abs() / 2)
+                    / step.unsigned_abs();
+                let most = max.abs_diff(*min) / step.unsigned_abs();
+                min + steps.min(most) as i64 * step
+            }
+            _ => n,
+        }
+    }
     fn accepts(&self, n: i64) -> bool {
         match self {
             Self::Number { min, max } => (*min..=*max).contains(&n),
@@ -64,58 +100,105 @@ impl Input {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct Fact {
     pub source: Citation,
     pub text: String,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Words with the number of their source, however they were wrapped. Words
+/// without one are looked for in all sources; a number on its own is words.
+fn fact(value: &serde_json::Value, from: Option<Citation>) -> Option<Fact> {
+    use serde_json::Value;
+    let cited = |v: &Value| {
+        let one = v.as_array().and_then(|l| l.first()).unwrap_or(v);
+        one.as_u64()
+            .or_else(|| {
+                one.as_str()?
+                    .trim()
+                    .trim_start_matches(['s', 'S'])
+                    .parse()
+                    .ok()
+            })
+            .and_then(|n| Citation::try_from(n).ok())
+    };
+    match value {
+        Value::String(text) => Some(Fact {
+            source: from.unwrap_or(0),
+            text: text.clone(),
+        }),
+        Value::Number(n) => Some(Fact {
+            source: from.unwrap_or(0),
+            text: n.to_string(),
+        }),
+        Value::Object(map) => {
+            let from = map
+                .get("source")
+                .or_else(|| map.get("sources"))
+                .and_then(cited)
+                .or(from);
+            ["text", "observed", "fact", "label"]
+                .iter()
+                .find_map(|k| map.get(*k))
+                .and_then(|v| fact(v, from))
+        }
+        _ => None,
+    }
+}
+
+impl<'de> Deserialize<'de> for Fact {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        fact(&value, None)
+            .ok_or_else(|| said::<D>("a fact is {\"text\":\"...\",\"source\":n}", &value))
+    }
+}
+
+/// What was asked for, and how what came instead begins.
+fn said<'de, D: serde::Deserializer<'de>>(shape: &str, value: &serde_json::Value) -> D::Error {
+    let given = truncate(&value.to_string(), 100).0;
+    serde::de::Error::custom(format!("{shape}, not {given}"))
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cell {
     Observed(Fact),
-    Calculated(#[serde(deserialize_with = "formula")] Formula),
+    Calculated(Formula),
     /// A row heading: what the row compares, not a fact.
-    Label(#[serde(deserialize_with = "words")] String),
+    Label(String),
 }
 
-/// Words, given plainly or as {"text": ...}.
-fn words<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Given {
-        Words(String),
-        Text { text: String },
+impl<'de> Deserialize<'de> for Cell {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        use serde_json::Value;
+        let value = Value::deserialize(d)?;
+        let shape = "a table cell is {\"label\":\"...\"}, {\"observed\":{\"text\":\"...\",\"source\":n}} or {\"calculated\":\"formula\"}";
+        let has = |k: &str| value.get(k).filter(|v| !v.is_null());
+        if let Some(formula) = has("calculated") {
+            let formula = formula.get("value").unwrap_or(formula).clone();
+            let unit = value.get("unit").and_then(|u| u.as_str()).unwrap_or("");
+            return self::formula(formula)
+                .map(|mut ops| {
+                    if safe(unit, 24) {
+                        ops.push(Op::Unit(unit.to_owned()));
+                    }
+                    Self::Calculated(ops)
+                })
+                .map_err(serde::de::Error::custom);
+        }
+        let cited = has("source").is_some() || has("sources").is_some();
+        match &value {
+            Value::Null => Ok(Self::Label(String::new())),
+            _ if cited || has("observed").is_some() || has("fact").is_some() => {
+                { fact(&value, None).map(Self::Observed) }.ok_or_else(|| said::<D>(shape, &value))
+            }
+            Value::String(_) | Value::Number(_) | Value::Object(_) => fact(&value, None)
+                .map(|f| Self::Label(f.text))
+                .ok_or_else(|| said::<D>(shape, &value)),
+            _ => Err(said::<D>(shape, &value)),
+        }
     }
-    Ok(match Given::deserialize(d)? {
-        Given::Words(w) | Given::Text { text: w } => w,
-    })
-}
-
-fn facts_or_words<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Vec<Fact>, D::Error> {
-    #[derive(Deserialize)]
-    struct One(#[serde(deserialize_with = "fact_or_words")] Fact);
-    Ok(Vec::<One>::deserialize(d)?
-        .into_iter()
-        .map(|o| o.0)
-        .collect())
-}
-
-/// A fact, or bare words to be found in the run's sources.
-fn fact_or_words<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Fact, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Given {
-        Words(String),
-        Fact(Fact),
-    }
-    Ok(match Given::deserialize(d)? {
-        Given::Words(text) => Fact { source: 0, text },
-        Given::Fact(f) => f,
-    })
 }
 
 /// A formula as written, as a list of steps, or a plain number.
@@ -216,7 +299,6 @@ pub struct Edge {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Point {
-    #[serde(deserialize_with = "fact_or_words")]
     pub label: Fact,
     #[serde(deserialize_with = "formula")]
     pub value: Formula,
@@ -303,7 +385,6 @@ pub enum Part {
         title: String,
         #[serde(default)]
         days: bool,
-        #[serde(deserialize_with = "facts_or_words")]
         items: Vec<Fact>,
         /// The items are things to do, offered as tasks.
         #[serde(default)]
@@ -312,6 +393,7 @@ pub enum Part {
     Control {
         label: String,
         input: Input,
+        #[serde(deserialize_with = "whole_number")]
         value: i64,
     },
 }
@@ -554,6 +636,7 @@ impl Answer {
         else {
             return Err(Error::Invalid);
         };
+        let n = input.nearest(n);
         require(input.accepts(n))?;
         self.written_for.entry(id).or_insert(*value);
         *value = n;
@@ -681,6 +764,7 @@ impl<'a> Context<'a> {
                         why(format!("{text} is not one amount; copy a single number"))
                     })?
                 }
+                Unit(_) => continue,
                 Field(label) => {
                     let v = row
                         .and_then(|r| r.values.iter().find(|v| v.field == *label))
@@ -873,7 +957,10 @@ impl<'a> Context<'a> {
                                 f.text.clone()
                             }
                             Cell::Calculated(expr) => {
-                                let unit = units.get(i).map_or("", String::as_str);
+                                let unit = match expr.last() {
+                                    Some(Op::Unit(unit)) => unit,
+                                    _ => units.get(i).map_or("", String::as_str),
+                                };
                                 formula::shown(self.eval(expr, None)?, unit)
                                     .ok_or(Error::Invalid)?
                             }
@@ -887,7 +974,11 @@ impl<'a> Context<'a> {
                 }
                 let pick = match pick {
                     Some(expr) => {
-                        let n = self.count(expr)?;
+                        // A choice nothing on the canvas changes is a number.
+                        let n = match expr[..] {
+                            [Op::Constant(n)] => n,
+                            _ => self.count(expr)?,
+                        };
                         let n = usize::try_from(n)
                             .ok()
                             .filter(|n| *n < columns.len())
@@ -1189,6 +1280,23 @@ fn typed_number(ops: &Formula, request: &str) -> Option<String> {
 /// What a part claims that nothing read supports, as words the lead can act
 /// on. Checked when a part is published, never when a kept one is opened.
 pub(super) fn unsupported(part: &Part, sources: &[Source], request: &str) -> Result<()> {
+    if let Part::Table {
+        units,
+        pick: Some(_),
+        rows,
+        ..
+    } = part
+        && rows
+            .iter()
+            .flatten()
+            .any(|c| matches!(c, Cell::Calculated(_)))
+        && units.iter().skip(2).any(|u| *u != units[1])
+    {
+        return Err(why(
+            "the options would read in different units; give each calculated cell its own \"unit\""
+                .into(),
+        ));
+    }
     let sums: Vec<&Formula> = match part {
         Part::Text { values, .. } => values.iter().map(|v| &v.value).collect(),
         Part::Figures { items } => items
@@ -1228,6 +1336,108 @@ pub(super) fn unsupported(part: &Part, sources: &[Source], request: &str) -> Res
         }
     }
     Ok(())
+}
+
+/// Shortens what is only a little too long and squares a table's rows, so
+/// that its shape is never why a supported part is missing.
+pub(super) fn fit(part: &mut Part) {
+    let short = |words: &mut String, most: usize| {
+        if words.len() > most {
+            let mut cut = truncate(words, most - 3).0;
+            if let Some(space) = cut.rfind(' ').filter(|n| *n > most / 2) {
+                cut.truncate(space);
+            }
+            *words = cut
+                .trim_end_matches([' ', ',', ';', ':', '-', '('])
+                .to_owned()
+                + "…";
+        }
+    };
+    match part {
+        Part::Text { title, values, .. } => {
+            short(title, 160);
+            values.iter_mut().for_each(|v| short(&mut v.unit, 24));
+        }
+        Part::Table {
+            title,
+            columns,
+            rows,
+            units,
+            pick,
+        } => {
+            short(title, 80);
+            let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
+            // Row headings without a heading of their own.
+            if columns.len() + 1 == wide {
+                columns.insert(0, String::new());
+            }
+            columns.iter_mut().for_each(|c| short(c, 64));
+            let n = columns.len();
+            // A row of one cell is a heading in between, not a comparison.
+            rows.retain(|r| r.len() > 1 || n == 1);
+            for row in rows.iter_mut() {
+                row.truncate(n);
+                row.resize(n, Cell::Label("—".into()));
+                for cell in row.iter_mut() {
+                    if let Cell::Label(text) = cell {
+                        short(text, 64);
+                        if text.trim().is_empty() {
+                            *text = "—".into();
+                        }
+                    }
+                }
+            }
+            units.truncate(n);
+            units.iter_mut().for_each(|u| short(u, 24));
+            if let Some([Op::Constant(0)]) = pick.as_deref() {
+                *pick = None;
+            }
+            // Each worked out cell says what it counts.
+            if rows.iter().flatten().any(
+                |c| matches!(c, Cell::Calculated(ops) if matches!(ops.last(), Some(Op::Unit(_)))),
+            ) {
+                units.clear();
+            }
+        }
+        Part::Figures { items } => {
+            items.truncate(6);
+            for f in items {
+                short(&mut f.label, 64);
+                if let Some(a) = &mut f.amount {
+                    short(&mut a.unit, 24);
+                }
+                // The page's words say more than a number made from them.
+                if f.fact.is_some() {
+                    f.amount = None;
+                }
+            }
+        }
+        Part::Chart { title, unit, .. } => {
+            short(title, 80);
+            short(unit, 64);
+        }
+        Part::Diagram {
+            title,
+            nodes,
+            edges,
+        } => {
+            short(title, 80);
+            for n in nodes.iter_mut() {
+                short(&mut n.label, 48);
+                short(&mut n.note, 96);
+            }
+            edges.iter_mut().for_each(|e| short(&mut e.label, 32));
+            edges.retain(|e| {
+                e.from != e.to
+                    && [&e.from, &e.to]
+                        .iter()
+                        .all(|id| nodes.iter().any(|n| n.id == **id))
+            });
+        }
+        Part::Plan { title, .. } => short(title, 80),
+        Part::Control { label, .. } => short(label, 100),
+        _ => {}
+    }
 }
 
 /// Takes out what the sources do not say, so one unsupported fact costs
@@ -1273,12 +1483,15 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
     match part {
         Part::Table { rows, .. } => {
             for row in rows.iter_mut() {
+                let worked_out = row.iter().any(|c| matches!(c, Cell::Calculated(_)));
                 for (i, cell) in row.iter_mut().enumerate() {
-                    // A figure written as a plain word is a fact without its
-                    // page.
+                    // What stands beside an option is a fact, also when it
+                    // was written without its page. Beside a worked out
+                    // amount it may be a word on how it was worked out.
                     if i > 0
                         && let Cell::Label(words) = &*cell
-                        && words.bytes().any(|b| b.is_ascii_digit())
+                        && !nothing(words)
+                        && !worked_out
                     {
                         *cell = Cell::Observed(Fact {
                             source: 0,

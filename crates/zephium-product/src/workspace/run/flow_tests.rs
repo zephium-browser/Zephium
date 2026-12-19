@@ -195,7 +195,7 @@ async fn run(
 }
 
 fn publish(id: u16, part: Value) -> (&'static str, Value) {
-    ("publish", json!({"block":{"id":id,"part":part}}))
+    ("publish", json!({"blocks":[{"id":id,"part":part}]}))
 }
 
 fn look() -> Reply {
@@ -231,13 +231,11 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
             break;
         }
     }
-    assert!(matches!(
-        steps.iter().find(|e| matches!(
-            e,
-            Event::Plan(_) | Event::Result(..) | Event::Step(Activity::Search(_))
-        )),
-        Some(Event::Plan(_))
-    ));
+    // The person's own words are searched for before the model has spoken.
+    let at = |found: fn(&Event) -> bool| steps.iter().position(found).unwrap();
+    assert!(
+        at(|e| matches!(e, Event::Step(Activity::Search(_)))) < at(|e| matches!(e, Event::Plan(_)))
+    );
     assert!(run.host.most.load(Ordering::SeqCst) >= 3);
     let read = run.host.read.lock().unwrap().clone();
     let mut once = read.clone();
@@ -306,33 +304,35 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
 
 #[tokio::test]
 async fn unsupported_claims_cost_one_more_turn_and_never_reach_the_answer() {
-    let text = |text: &str| {
-        publish(
-            1,
-            json!({"kind":"text","title":"Kettle 2","text":text,"sources":[2]}),
-        )
-    };
-    let plan = publish(
-        2,
-        json!({"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":2},{"text":"Visit Atlantis and Camelot","source":2}]}),
-    );
-    let (_dir, service, mut run, lead, script) = run(vec![
-        look(),
+    let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
+    while run.pages() < 3 || run.turn.is_none() {
+        run.advance(&lead).await.unwrap();
+    }
+    let n = source_of(&run, "Kettle 2");
+    let text = |text: &str| json!({"id":1,"part":{"kind":"text","title":"Kettle 2","text":text,"sources":[n]}});
+    let plan = json!({"id":2,"part":{"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":n},{"text":"Visit Atlantis and Camelot","source":n}]}});
+    // The turn under way has nothing more to say; a correction ends it.
+    run.turn = None;
+    script.0.lock().unwrap().extend([
         (
             5,
-            vec![
-                text("It is a bargain at $12 this week."),
-                plan,
-                ("finish", json!({})),
-            ],
+            vec![(
+                "publish",
+                json!({"blocks":[text("It is a bargain at $12 this week."), plan],"done":true}),
+            )],
         ),
-        (5, vec![text("It costs about $30."), ("finish", json!({}))]),
-    ])
-    .await;
+        (
+            5,
+            vec![(
+                "publish",
+                json!({"blocks":[text("It costs about $30.")],"done":true}),
+            )],
+        ),
+    ]);
     while !run.state.status.closed() {
         run.advance(&lead).await.unwrap();
     }
-    assert_eq!(script.1.lock().unwrap().len(), 3);
+    assert_eq!(script.1.lock().unwrap().len(), 4);
     assert_eq!(run.status_now(), TaskState::Done);
     let parts: Vec<_> = run.answer().blocks().iter().map(|b| &b.part).collect();
     assert!(parts
@@ -363,11 +363,12 @@ async fn a_new_direction_and_a_stop_take_effect_at_once_and_keep_what_was_read()
     control.correct("Only electric ones".into()).unwrap();
     run.advance(&lead).await.unwrap();
     assert!(run.turn.is_none() && run.pages() == pages);
+    let n = source_of(&run, "Kettle 2");
     script.0.lock().unwrap().push((
         5,
         vec![publish(
             1,
-            json!({"kind":"text","title":"Electric only","text":"Kettle 2 boils in 2 minutes.","sources":[2]}),
+            json!({"kind":"text","title":"Electric only","text":"Kettle 2 boils in 2 minutes.","sources":[n]}),
         )],
     ));
     while run.answer().blocks().is_empty() {
@@ -393,4 +394,41 @@ async fn a_new_direction_and_a_stop_take_effect_at_once_and_keep_what_was_read()
     let restored = service.resume(run.key()).await.unwrap();
     assert_eq!(restored.status_now(), TaskState::Cancelled);
     service.product.close().await.unwrap();
+}
+
+#[test]
+fn one_call_carries_several_parts_and_each_stands_on_its_own() {
+    let call = WorkModelToolCall {
+        id: "1".into(),
+        name: "publish".into(),
+        arguments: json!({"done":true,"blocks":[
+            // Not wrapped, a source as words, a fact without its wrapper, a
+            // short row and no heading for the row headings.
+            {"id":1,"kind":"table","columns":["Kettle 2","Kettle 3"],"rows":[
+                ["Price", {"text":"$29.50","source":"3"}, {"observed":{"text":"$39.50","source":4,"note":"x"}}],
+                [{"label":"Boils in"}, {"observed":"2 minutes","source":3}],
+            ],"pick":1},
+            {"id":2,"part":{"kind":"table","columns":["","A"],"rows":"none"}},
+        ]}),
+    };
+    let mut asked = model::parse(call).ok().unwrap().into_iter();
+    let Some((Ok(Tool::Publish { mut block }), true)) = asked.next() else {
+        panic!("the first part was not read")
+    };
+    assert!(matches!(asked.next(), Some((Err(why), true)) if why.contains("publish")));
+    assert!(matches!(asked.next(), Some((Ok(Tool::Finish {}), false))));
+    // A worked out cell keeps its own unit, whichever column it is in.
+    let cell: Cell = serde_json::from_value(json!({"calculated":"c1 * 2","unit":"kWh"})).unwrap();
+    assert!(matches!(cell, Cell::Calculated(ops) if ops.last() == Some(&Op::Unit("kWh".into()))));
+    answer::fit(&mut block.part);
+    let Part::Table { columns, rows, .. } = &block.part else {
+        panic!("no table")
+    };
+    assert_eq!(columns.len(), 3);
+    assert!(rows.iter().all(|r| r.len() == 3));
+    assert!(matches!(&rows[0][0], Cell::Label(t) if t == "Price"));
+    assert!(matches!(&rows[0][1], Cell::Observed(f) if f.source == 3 && f.text == "$29.50"));
+    assert!(matches!(&rows[0][2], Cell::Observed(f) if f.source == 4));
+    assert!(matches!(&rows[1][1], Cell::Observed(f) if f.text == "2 minutes"));
+    assert!(matches!(&rows[1][2], Cell::Label(t) if t == "—"));
 }

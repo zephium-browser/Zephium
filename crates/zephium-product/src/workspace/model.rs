@@ -7,17 +7,49 @@ use zephium_core::work::{context::truncate, model::*};
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Tool {
-    Plan { steps: Vec<String> },
-    WebFetch { url: String, parent: Option<CardId> },
-    WebSearch { query: String },
-    ReadResults { urls: Vec<String> },
-    Read { card: CardId },
-    Use { source: Citation, index: usize },
-    Arrange { card: CardId, bounds: Bounds },
-    Note { text: String, source: Citation },
-    Workflow { id: ResourceId },
-    Publish { block: Block },
-    Learned { what: String, source: Citation },
+    Plan {
+        steps: Vec<String>,
+    },
+    WebFetch {
+        url: String,
+        parent: Option<CardId>,
+    },
+    WebSearch {
+        query: String,
+    },
+    /// Sites the model would take at their word on this question. They only
+    /// order the results of a search.
+    Trust {
+        sites: Vec<String>,
+    },
+    ReadResults {
+        urls: Vec<String>,
+    },
+    Read {
+        card: CardId,
+    },
+    Use {
+        source: Citation,
+        index: usize,
+    },
+    Arrange {
+        card: CardId,
+        bounds: Bounds,
+    },
+    Note {
+        text: String,
+        source: Citation,
+    },
+    Workflow {
+        id: ResourceId,
+    },
+    Publish {
+        block: Block,
+    },
+    Learned {
+        what: String,
+        source: Citation,
+    },
     Finish {},
 }
 
@@ -27,6 +59,7 @@ impl Tool {
             Self::Plan { .. } => "plan",
             Self::WebFetch { .. } => "web_fetch",
             Self::WebSearch { .. } => "web_search",
+            Self::Trust { .. } => "trust",
             Self::ReadResults { .. } => "read_results",
             Self::Read { .. } => "read",
             Self::Use { .. } => "use",
@@ -40,12 +73,16 @@ impl Tool {
     }
 }
 
-fn tools(results: bool) -> Vec<WorkModelTool> {
+fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
     let string = json!({"type":"string"});
     let integer = json!({"type":"integer"});
     let object = json!({"type":"object"});
     let mut tools = Vec::new();
     let mut add = |name: &str, description: &str, props: Value| {
+        // Looking needs two calls and no more words than that.
+        if look != (name == "look") && !(look && name == "web_fetch") {
+            return;
+        }
         let required = props
             .as_object()
             .into_iter()
@@ -64,6 +101,15 @@ fn tools(results: bool) -> Vec<WorkModelTool> {
             }),
         });
     };
+    add(
+        "look",
+        "Say what you will find out and search for it, all in this one call.",
+        json!({
+            "steps":{"type":"array","items":string,"minItems":2,"maxItems":4},
+            "searches":{"type":"array","items":string,"minItems":1,"maxItems":4},
+            "trust":{"type":"array","items":string,"maxItems":10}
+        }),
+    );
     add(
         "plan",
         "Show the person 2 to 4 short steps of what you will find out. Once per run, first.",
@@ -113,8 +159,8 @@ fn tools(results: bool) -> Vec<WorkModelTool> {
     );
     add(
         "publish",
-        "Add one answer block {id,part}, or replace the block with the same id.",
-        json!({"block":object}),
+        "Add 1 to 3 answer blocks {id,part}, or replace blocks with the same ids. done:true with the last ones ends the answer.",
+        json!({"blocks":{"type":"array","items":object},"done":{"type":"boolean"}}),
     );
     add(
         "learned",
@@ -133,30 +179,35 @@ const RULES: &str = "You work inside Zephium, a browser that answers on a canvas
 
 /// Turn one: decide what to find out. Reading follows without a model.
 const LOOK: &str = r#"
-Nothing has been read yet. Make all your calls now, in one reply, in this order:
-1. plan: 2 to 4 steps in plain words, under 50 characters each, saying what you will find out ("Compare comfort with glasses"), not how.
-2. web_search: 3 or 4 searches that together can settle the question. Each search covers a different need, in the words a careful person would type, with the year, place, model names and units that matter:
-- a choice between things to buy: tests or reviews for the exact need; current prices of the two or three options you expect to win, by model name; the one property that decides (weight, comfort, battery).
-- a trip: the real fare on that route and month; the price of a night there in that month; what things cost there and how to get around; what to do, by area or day.
-- comparing tools: how each one works, from its own documentation, one search each; measured numbers or a project that uses it for this purpose.
-- costs: the rate (price per unit, in that country, now) and the measured use of each option, one search each.
-- how something works or what happened: the primary source, then an independent account.
-If the person gave an address, web_fetch it instead of searching for it.
-Say nothing else. The best results are read for you; then you write the answer."#;
+A search for the person's own words is already running. Call look once, with:
+- steps: 2 to 4 steps in plain words, under 50 characters each, saying what you will find out ("Compare comfort with glasses"), not how.
+- searches: 3 more searches that together can settle the question. Each covers a different need, in the words a careful person would type, with the year, place, model names and units that matter:
+  a choice between things to buy: tests for the exact need; the current price of each of the two or three options you expect to win, by model name; the one property that decides (weight, comfort, battery).
+  a trip: the real fare on that route in that month; the price of a room there in that month; what food and getting around cost; what to see, by area.
+  comparing tools: how each one works, from its own documentation, one search each; measured numbers or a project that uses it for this purpose.
+  costs: the rate (price per unit, in that country, now) and the measured use of each option, one search each.
+  how something works or what happened: the primary source, then an independent account.
+  Search in the language of the place when the facts are local to it ("Strompreis kWh 2026 Haushalt"), and name the site that would know when you know it ("ADAC Autokosten").
+- trust: 6 to 10 site names ("example.com") a careful expert would believe on this question: those who test or measure, the makers, the shops or operators that set the price, official bodies. No sites that only repeat others. Their results are read first.
+If the person gave an address, call web_fetch with it instead."#;
 
 const ANSWER: &str = r#"
-You write the answer from the numbered sources below, as parts laid out on the canvas. Each publish call appears the moment you finish it, so publish in this order in one reply, then call finish in the same reply:
-1. controls, if a number or choice of the person's changes the result
-2. the lead
-3. figures, when two or three numbers decide
-4. the main part (table, plan or diagram)
-5. supporting parts: chart, a second table or text, image
-Aim for 5 to 8 parts. Publish only what helps the person decide or act. If one deciding fact is missing and an unread result clearly has it, call read_results once instead of publishing; otherwise work with what was read.
+You write the answer from the numbered sources below, as parts laid out on the canvas. The person sees the parts of a publish call the moment you send it, so send the answer in three calls:
+1. the controls, if a number or choice of the person's changes the result, and the lead
+2. figures, when two or three numbers decide, and the main part (table, plan or diagram)
+3. the supporting parts (chart, a second table or text, image), with done:true
+Aim for 5 to 8 parts in all. Publish only what helps the person decide or act. If a deciding fact is missing and an unread result clearly has it, call read_results once first; otherwise work with what was read.
 
 What makes the answer worth having:
 - Decide. The lead's title is the verdict, with the name or the number in it (under 70 characters). Its text is 2 to 4 sentences: why this one for this person, what it costs, and the main reason someone would choose differently. Never "it depends" alone.
 - Answer every condition the person set (budget, dates, people, distance, the special need), each visibly.
 - Compare on the criteria that decide this question: 5 to 8 rows, the deciding ones first, each telling the options apart. Never a row that is the same or unknown for most options; never only two rows.
+- Give the question the parts it needs:
+  a choice between things to buy: a budget control with a range around the options' prices; a table of 3 or 4 named options with price, the person's special need, how well it does the main job, and what reviewers dislike; the picture of your pick.
+  a trip: a control for the nights (and people if it matters); a cost table ending in the total and what is left of the budget, with travel, room, food and getting around; a plan by day (days:true) with named places grouped by area and what they cost; what to book first and why.
+  tools or methods: a table of what separates them for this use; a diagram of how each one gets the work done; when to take the other one.
+  running costs: controls for use and for the price of a unit, starting at the person's number; figures with each option's total and the difference; a chart of the totals; a table with the measured use, the unit price and the other costs that differ.
+- Compare like with like: the same test, version, currency and period for every option. If the pages only have unlike figures, say which way that tilts the result.
 - Use real prices, rates and dates from the pages. Prefer the newest source ("dated") and the maker, shop, operator or official body. Say the month of a price when it matters.
 - If two sources disagree on something that matters, say so in a short text part titled "Where the sources disagree", with both values. If something important could not be found, say it in one sentence in the lead. Never mention tools, searches, sources by number, or how you worked.
 - Plain words a friend who knows the subject would use. No filler, no repeating one part in another.
@@ -168,7 +219,7 @@ A block is {"id":n,"part":{"kind":...}}, ids from 1.
 text {"kind":"text","title":"...","text":"...","sources":[n],"cases":[{"when":"formula","title":"...","text":"..."}],"values":[{"value":"formula","unit":"EUR"}]}. The first text is the lead. cases and values are optional. The first case whose formula holds replaces title and text: give one case per outcome a control can lead to. {1}, {2} show the values. No markdown.
 figures {"kind":"figures","items":[{"label":"Battery","fact":{"text":"30 hours","source":2}},{"label":"Total for two","amount":{"value":"formula","unit":"EUR"}}]}: 2 or 3 items, labels under 24 characters, facts under 20.
 control {"kind":"control","label":"Budget (USD)","input":{"range":{"min":200,"max":600,"step":10}},"value":450}, or "input":{"number":{"min":1,"max":6}} for people or nights, or "input":{"choice":["Comfort","Noise cancelling"]} with value 0 for the first. Offer a control only if a formula uses it and moving it changes the result within its range. 1 to 3 controls.
-table {"kind":"table","title":"...","columns":["","Option A","Option B"],"rows":[[{"label":"Price"},{"observed":{"text":"$349.99","source":3}},{"observed":{"text":"$279","source":5}}]],"pick":"formula","units":["","EUR","EUR"]}. Column 0 holds row headings. Compare options as columns (2 to 4 of them, short names). pick is the number of the recommended column, 0 for none. A cell is {"label":"..."} (headings only), {"observed":fact} or {"calculated":"formula"}; units name the unit of a column's calculated cells. For a budget or cost split, use rows for the items and columns like "", "Cost", "Basis", and end with a calculated total.
+table {"kind":"table","title":"...","columns":["","Option A","Option B"],"rows":[[{"label":"Price"},{"observed":{"text":"$349.99","source":3}},{"observed":{"text":"$279","source":5}}]],"pick":"formula"}. Column 0 holds row headings. Compare options as columns (2 to 4 of them, short names). pick is the number of the recommended column, 0 for none. A cell is {"label":"..."} (headings only), {"observed":fact} or {"calculated":"formula","unit":"EUR"}. For a budget or cost split, use rows for the items and columns like "", "Cost", "Basis", and end with a calculated total.
 chart {"kind":"chart","title":"Cost per year","unit":"EUR","points":[{"label":{"text":"Model 3","source":2},"value":"formula"}]}: the same measure for 2 to 6 options; use it when the numbers really differ.
 plan {"kind":"plan","title":"...","days":true,"items":[{"text":"Alfama and the castle in the morning, Belém by tram 15E after lunch","source":4}],"tasks":false}: with days:true, item n is day n; write each item yourself in one or two sentences with the real places, times and prices of the cited page. tasks:true offers things to do as tasks.
 diagram {"kind":"diagram","title":"How it fits","nodes":[{"id":"a","label":"Rust code","note":"short detail","source":n}],"edges":[{"from":"a","to":"b","label":"calls"}]}: 4 to 10 nodes, left to right, for how something works or moves.
@@ -182,7 +233,18 @@ Formulas are text: numbers, + - * /, <=, >=, ==, and, or, if(condition, yes, no)
 - Trip total for c1 people and c2 nights: "c1 * s2(\"€95\") + c2 * s3(\"€120\")".
 Work the total out once and use the same formula everywhere it appears, and compare it with the person's budget.
 
-If "refused" is present, it names the parts that were not shown and why: publish corrected versions of only those parts under the same ids, then finish. Parts listed as published are already on the canvas. Use actions (use, workflow, note, arrange) only for work the person asked for, one use or workflow per reply."#;
+If "refused" is present, it names the parts that were not shown and why: publish corrected versions of only those parts under the same ids, with done:true. Parts listed as published are already on the canvas. Use actions (use, workflow, note, arrange) only for work the person asked for, one use or workflow per reply."#;
+
+/// Where a run stands when a turn begins.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
+    Look,
+    /// Writing, with so many publish calls behind it.
+    Write {
+        call: u8,
+        dig: bool,
+    },
+}
 
 pub(super) fn request(
     run: &run::State,
@@ -190,33 +252,37 @@ pub(super) fn request(
     outline: Value,
     actions: Value,
     results: bool,
+    stage: Stage,
 ) -> Result<WorkModelRequest> {
     use WorkModelPart::Text;
-    // Looking ends once there is something to answer from.
-    let look = results
-        && !run.steered()
-        && run.sources.is_empty()
-        && run.request.selected.is_empty()
-        && run.request.workflows.is_empty()
-        && !run.request.workspace
-        && run.refusal.is_none();
+    let look = stage == Stage::Look;
     let system = vec![WorkModelSystemBlock {
         text: format!("{RULES}\n{}", if look { LOOK } else { ANSWER }),
         cache: true,
     }];
-    let mut tools = tools(results);
-    if !run.plan.is_empty() || (results && !look) {
+    let mut tools = tools(results, look);
+    if !run.plan.is_empty() || results {
         tools.retain(|t| t.name != "plan");
     }
-    if run.searches_left() == 0 {
+    // The pages a search led to are all here; only the person's own cards
+    // can be read again.
+    if results && run.request.selected.is_empty() && !run.request.workspace {
+        tools.retain(|t| !matches!(t.name.as_str(), "read" | "arrange"));
+    }
+    // One more look for a missing fact is worth its time, before writing.
+    let dig = !results || matches!(stage, Stage::Write { dig: true, .. });
+    if run.searches_left() == 0 || !dig {
         tools.retain(|t| t.name != "web_search");
+    }
+    if !dig {
+        tools.retain(|t| t.name != "read_results");
     }
     let boundary = PageDataBoundary::for_run(run.key.run.bytes());
     let mut parts = vec![Text(run.words())];
     let list = |s: &Source| s.page.is_none() && matches!(s.kind, CardKind::Search(_));
     let pages = run.sources.iter().any(|s| !list(s));
     let mut unread = Vec::new();
-    for (i, s) in run.sources.iter().enumerate() {
+    for (i, s) in run.sources.iter().enumerate().filter(|_| !look) {
         // Once pages are read, a result list only says what else there is.
         if results && pages && list(s) {
             unread.extend(
@@ -251,11 +317,18 @@ pub(super) fn request(
     }
     let mut context = json!({"workspace":outline,"actions":actions,"plan":run.plan,
         "today":jiff::Zoned::now().date().to_string()});
-    if !unread.is_empty() {
+    if !unread.is_empty() && dig {
         context["unread_results"] = json!(unread);
     }
     if let Some(refusal) = &run.refusal {
         context["refused"] = json!(refusal);
+    }
+    if let (true, Stage::Write { call, .. }) = (results, stage) {
+        context["next"] = json!(match call {
+            0 => "call 1 of 3: the controls and the lead, done:false",
+            1 => "call 2 of 3: the figures and the main part, done:false",
+            _ => "the last call: the supporting parts, done:true",
+        });
     }
     parts.push(Text(boundary.evidence(context.to_string())));
     let bytes = parts
@@ -275,13 +348,12 @@ pub(super) fn request(
         tools,
         messages: vec![WorkModelMessage::User(parts)],
         max_output_tokens: model.entry.max_output.min(12_000),
-        // The evidence is chosen and the shape is given; long thinking
-        // before the first part is time the person only waits.
-        reasoning: model
-            .entry
-            .supports
-            .reasoning
-            .then_some(WorkModelReasoning::Low),
+        // Looking is quick; weighing the evidence is worth some thought.
+        reasoning: model.entry.supports.reasoning.then_some(match stage {
+            // The first call decides; the others carry it out.
+            Stage::Write { call: 0, .. } => WorkModelReasoning::Medium,
+            _ => WorkModelReasoning::Low,
+        }),
         native_search: false,
         parallel_tools: true,
         tool_choice: WorkModelToolChoice::Required,
@@ -290,7 +362,8 @@ pub(super) fn request(
     })
 }
 
-/// Calls one turn may carry. An action or workflow always stands alone.
+/// Calls one turn may carry, and parts one call may. An action or workflow
+/// always stands alone.
 pub(super) const MAX_CALLS: usize = 20;
 
 /// What a finished turn used.
@@ -356,32 +429,93 @@ pub(super) fn start(
     Turn { calls, end }
 }
 
-/// Whether the answer needs the part a call publishes. Charts, pictures,
-/// quotes and key numbers are worth having, not worth another turn.
-pub(super) fn needed(call: &WorkModelToolCall) -> bool {
-    if call.name != "publish" {
-        return false;
-    }
+/// Whether the answer needs a part. Charts, pictures, quotes and key
+/// numbers are worth having, not worth another turn.
+pub(super) fn needed(part: &Value) -> bool {
     !matches!(
-        call.arguments["block"]["part"]["kind"].as_str(),
+        part["kind"].as_str(),
         Some("chart" | "image" | "excerpt" | "figures")
     )
 }
 
-pub(super) fn parse(call: WorkModelToolCall) -> Result<Tool> {
+/// One thing a call asks for: the tool, or why it cannot be read, and
+/// whether the answer needs it.
+pub(super) type Asked = (std::result::Result<Tool, String>, bool);
+
+/// Reads a call. One call may carry a plan with its searches, or several
+/// parts, and each stands on its own.
+pub(super) fn parse(call: WorkModelToolCall) -> Result<Vec<Asked>> {
     require(call.name.len() <= 32 && call.arguments.is_object())?;
-    let name = call.name.clone();
-    let bytes = encoded(&json!({(call.name):call.arguments}))?;
+    let bytes = encoded(&call.arguments)?;
     require(
-        bytes.len() <= 16 * 1024
+        bytes.len() <= 48 * 1024
             && !zephium_agentic::contains_recognized_secret(
                 std::str::from_utf8(&bytes).map_err(|_| Error::Invalid)?,
             ),
     )?;
-    serde_json::from_slice::<Tool>(&bytes).map_err(|e| {
-        why(format!(
-            "{name} arguments: {}",
-            truncate(&e.to_string(), 240).0
-        ))
+    let one = |name: &str, arguments: Value, needed: bool| {
+        let tool = serde_json::from_value::<Tool>(json!({(name):arguments}));
+        let label = match name {
+            "publish" => "publish",
+            _ => "call",
+        };
+        (
+            tool.map_err(|e| format!("{label}: {}", truncate(&e.to_string(), 300).0)),
+            needed,
+        )
+    };
+    let mut arguments = call.arguments;
+    let list = |v: Value| match v {
+        Value::Array(list) => list,
+        Value::Null => vec![],
+        // A list written out as text.
+        Value::String(s) => match serde_json::from_str(&s) {
+            Ok(Value::Array(list)) => list,
+            _ => vec![Value::String(s)],
+        },
+        one => vec![one],
+    };
+    Ok(match call.name.as_str() {
+        "look" => {
+            let steps = list(arguments["steps"].take());
+            let mut asked = vec![one("plan", json!({"steps":steps}), false)];
+            for query in list(arguments["searches"].take()).into_iter().take(4) {
+                asked.push(one("web_search", json!({"query":query}), false));
+            }
+            if let Some(sites) = arguments.get_mut("trust") {
+                asked.insert(0, one("trust", json!({"sites":list(sites.take())}), false));
+            }
+            asked
+        }
+        "publish" => {
+            let mut blocks = list(arguments["blocks"].take());
+            blocks.extend(list(arguments["block"].take()));
+            let mut asked: Vec<Asked> = blocks
+                .into_iter()
+                .take(MAX_CALLS)
+                .map(|block| {
+                    let block = whole(block);
+                    let needed = needed(&block["part"]);
+                    one("publish", json!({"block":block}), needed)
+                })
+                .collect();
+            if arguments["done"] == json!(true) {
+                asked.push((Ok(Tool::Finish {}), false));
+            }
+            asked
+        }
+        name => vec![one(name, arguments, false)],
     })
+}
+
+/// A block with its part in place, also when the part was not wrapped.
+fn whole(mut block: Value) -> Value {
+    if let Some(map) = block.as_object_mut()
+        && !map.contains_key("part")
+        && map.contains_key("kind")
+    {
+        let id = map.remove("id").unwrap_or(Value::Null);
+        return json!({"id":id,"part":block});
+    }
+    block
 }

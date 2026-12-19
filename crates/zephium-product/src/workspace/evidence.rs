@@ -219,7 +219,22 @@ pub(super) fn same_page(a: &Url, b: &Url) -> bool {
 /// The results worth reading first: the search's own order, moved by how
 /// much of the question each one speaks to. Films, feeds and files are left
 /// for last, and no site is read more than twice.
-pub(super) fn choose(hits: &[Hit], terms: &Terms, taken: &[Url], most: usize) -> Vec<Url> {
+pub(super) fn choose(
+    hits: &[Hit],
+    terms: &Terms,
+    trusted: &[String],
+    taken: &[Url],
+    most: usize,
+) -> Vec<Url> {
+    let known = |url: &Url| {
+        let site = site(url);
+        trusted.iter().any(|t| {
+            site == t
+                || site
+                    .strip_suffix(t.as_str())
+                    .is_some_and(|rest| rest.ends_with('.'))
+        })
+    };
     let mut ranked: Vec<(f32, &Hit)> = hits
         .iter()
         .enumerate()
@@ -229,6 +244,7 @@ pub(super) fn choose(hits: &[Hit], terms: &Terms, taken: &[Url], most: usize) ->
             let mut score = 4. / (1. + i as f32 * 0.35);
             score += terms.within(&words).len() as f32 * 0.35;
             score += if priced(&words) { 0.8 } else { 0. };
+            score += if known(&h.url) { 4. } else { 0. };
             let parts = || path.split('/');
             if parts().any(|p| {
                 matches!(
@@ -252,6 +268,22 @@ pub(super) fn choose(hits: &[Hit], terms: &Terms, taken: &[Url], most: usize) ->
                         | "tags"
                 )
             }) {
+                score -= 4.;
+            }
+            // Places whose pages hold a film or a feed, not words to read.
+            if matches!(
+                site(&h.url).trim_start_matches("m."),
+                "youtube.com"
+                    | "youtu.be"
+                    | "tiktok.com"
+                    | "instagram.com"
+                    | "facebook.com"
+                    | "pinterest.com"
+                    | "x.com"
+                    | "twitter.com"
+                    | "vimeo.com"
+                    | "reddit.com"
+            ) {
                 score -= 4.;
             }
             if path.ends_with(".pdf") || parts().all(str::is_empty) {
@@ -323,11 +355,14 @@ mod tests {
         let hits = hits(list);
         assert_eq!(hits.len(), 6);
         let terms = Terms::new(["quiet headphones"].into_iter());
-        let first = choose(&hits, &terms, &[], 3);
+        let first = choose(&hits, &terms, &[], &[], 3);
         let hosts: Vec<_> = first.iter().map(site).collect();
         assert_eq!(hosts.iter().filter(|h| **h == "a.example.com").count(), 2);
         assert!(hosts.contains(&"b.example.net"));
-        let more = choose(&hits, &terms, &first, 3);
+        // A site the question's own experts would believe goes first.
+        let known = choose(&hits, &terms, &["example.net".into()], &[], 1);
+        assert_eq!(site(&known[0]), "b.example.net");
+        let more = choose(&hits, &terms, &[], &first, 3);
         assert_eq!(more.iter().map(site).collect::<Vec<_>>(), ["v.example.org"]);
     }
 }
