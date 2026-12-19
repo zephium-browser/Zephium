@@ -9,6 +9,7 @@
   import SearchField from "$shared/ui/SearchField";
   import LazyView from "$shared/ui/LazyView";
   import * as m from "$shared/i18n/messages";
+  import { dateFormatter } from "$shared/lib/format-locale";
   import type { TaskScope } from "../lib/task-sections";
   import { today, watchToday } from "../lib/today.svelte";
   import { pageView, setPageView, setPageProfile } from "../lib/page-view.svelte";
@@ -101,7 +102,7 @@
     all: m.task_scope_all,
     completed: m.task_scope_completed,
   };
-  const longDate = new Intl.DateTimeFormat(undefined, {
+  const longDate = dateFormatter({
     weekday: "long",
     month: "long",
     day: "numeric",
@@ -123,7 +124,7 @@
     if (view.list) return m.task_count({ count: list?.count ?? 0 });
     if (view.scope === "today") {
       const [year, month, day] = today().split("-").map(Number);
-      const date = longDate.format(new Date(Date.UTC(year!, month! - 1, day!)));
+      const date = longDate(new Date(Date.UTC(year!, month! - 1, day!)));
       return counts.overdue
         ? `${date} · ${m.task_summary_overdue({ count: counts.overdue })}`
         : date;

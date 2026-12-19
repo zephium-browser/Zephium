@@ -1,3 +1,5 @@
+import { dateFormatter } from "$shared/lib/format-locale";
+
 /** Calendar arithmetic for the scheduling popover.
  *
  *  Every value here is a `YYYY-MM-DD` calendar day held in UTC. A due date has
@@ -5,15 +7,15 @@
  *  daylight-saving boundary and land a day out.
  */
 const DAY_MS = 86_400_000;
-const MONTH_LABEL = new Intl.DateTimeFormat(undefined, {
+const formatMonth = dateFormatter({
   month: "long",
   year: "numeric",
   timeZone: "UTC",
 });
-const WEEKDAY_SHORT = new Intl.DateTimeFormat(undefined, { weekday: "short", timeZone: "UTC" });
-const WEEKDAY_LONG = new Intl.DateTimeFormat(undefined, { weekday: "long", timeZone: "UTC" });
-const DAY_NUMBER = new Intl.DateTimeFormat(undefined, { day: "numeric", timeZone: "UTC" });
-const FULL_DAY = new Intl.DateTimeFormat(undefined, {
+const shortWeekday = dateFormatter({ weekday: "short", timeZone: "UTC" });
+const longWeekday = dateFormatter({ weekday: "long", timeZone: "UTC" });
+const formatDayNumber = dateFormatter({ day: "numeric", timeZone: "UTC" });
+const formatFullDay = dateFormatter({
   weekday: "long",
   day: "numeric",
   month: "long",
@@ -75,29 +77,29 @@ export function shiftMonth(year: number, month: number, delta: number) {
 }
 
 export function monthLabel(year: number, month: number): string {
-  return MONTH_LABEL.format(new Date(Date.UTC(year, month, 1)));
+  return formatMonth(new Date(Date.UTC(year, month, 1)));
 }
 
 export function dayNumber(day: string): string {
   const at = parseDay(day);
-  return at === null ? "" : DAY_NUMBER.format(at);
+  return at === null ? "" : formatDayNumber(at);
 }
 
 export function dayName(day: string, style: "short" | "long" = "short"): string {
   const at = parseDay(day);
   if (at === null) return "";
-  return (style === "short" ? WEEKDAY_SHORT : WEEKDAY_LONG).format(at);
+  return (style === "short" ? shortWeekday : longWeekday)(at);
 }
 
 export function fullDayName(day: string): string {
   const at = parseDay(day);
-  return at === null ? day : FULL_DAY.format(at);
+  return at === null ? day : formatFullDay(at);
 }
 
 export function weekdayNames(startsOn = weekStart()): string[] {
   // 2026-02-01 is a Sunday, so offsetting from it walks the week in order.
   return Array.from({ length: 7 }, (_unused, index) =>
-    WEEKDAY_SHORT.format(new Date(Date.UTC(2026, 1, 1 + ((startsOn + index) % 7)))),
+    shortWeekday(new Date(Date.UTC(2026, 1, 1 + ((startsOn + index) % 7)))),
   );
 }
 
