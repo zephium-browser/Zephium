@@ -1,0 +1,34 @@
+-- Keep space-scoped workflow definitions out of the profile-wide rows.
+WITH finished AS (
+    SELECT id, changed FROM runs WHERE state='done' AND review=1
+    ORDER BY changed DESC,id DESC LIMIT 20
+), waiting AS (
+    SELECT id, changed FROM runs WHERE state='needs_you'
+    ORDER BY changed DESC,id DESC LIMIT 20
+), recent AS (
+    SELECT * FROM finished UNION ALL SELECT * FROM waiting
+), history AS (
+    SELECT r.id,r.title,r.state,r.context,1 AS run,r.review
+    FROM runs r LEFT JOIN workflows f ON f.id=r.workflow
+    WHERE r.review=0 AND r.state<>'needs_you' AND (r.workflow IS NULL OR f.space=?1)
+    ORDER BY r.id DESC LIMIT 1000
+), ordinary AS (
+    SELECT id,title,state,context,run,review FROM other_tasks
+    UNION ALL SELECT * FROM history
+    ORDER BY id DESC LIMIT 1000
+), rows AS (
+    SELECT *,0 AS sequence,NULL AS finished,NULL AS summary,NULL AS picture FROM ordinary
+    UNION ALL
+    SELECT r.id,r.title,r.state,r.context,1,r.review,recent.changed,r.finished,
+        CASE WHEN r.review THEN substr(r.result ->> '$.summary',1,240) END,
+        CASE WHEN r.review THEN coalesce(r.result ->> '$.picture',r.result ->> '$.pieces[0].picture') END
+    FROM recent JOIN runs r USING(id)
+)
+SELECT t.id,t.title,t.state,t.context,t.run,t.review,
+       CASE WHEN length(CAST(u.body AS BLOB))<=?2 THEN u.body END,w.id,
+       CASE WHEN w.day IS NOT NULL AND w.name='' THEN 'Today' ELSE w.name END,
+       s.id,s.name,t.finished,t.summary,t.picture,t.sequence
+FROM rows t
+LEFT JOIN user_resources u ON t.run=0 AND u.id=t.id
+LEFT JOIN live_workspaces w ON w.id=t.context ->> '$.workspace'
+LEFT JOIN spaces s ON s.id=coalesce(w.space_id,u.body ->> '$.content.area') AND s.removed=0

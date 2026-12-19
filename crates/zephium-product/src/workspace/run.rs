@@ -660,10 +660,48 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(op)
     }
     async fn status(&mut self, state: TaskState) -> Result<()> {
+        let result = (state == TaskState::Done).then(|| {
+            let blocks = self.answer().blocks();
+            let heading = blocks.iter().find_map(|block| match &block.part {
+                Part::Text { title, .. }
+                | Part::Plan { title, .. }
+                | Part::Table { title, .. }
+                | Part::Chart { title, .. }
+                | Part::Diagram { title, .. }
+                    if !title.trim().is_empty() =>
+                {
+                    Some(title.as_str())
+                }
+                _ => None,
+            });
+            let picture = blocks.iter().find_map(|block| {
+                let Part::Image { source, .. } = block.part else {
+                    return None;
+                };
+                let CardKind::Image(id) = self.source(source).ok()?.kind else {
+                    return None;
+                };
+                Some(id)
+            });
+            let line = heading
+                .or_else(|| {
+                    blocks.iter().find_map(|block| match &block.part {
+                        Part::Text { text, .. } => Some(text.as_str()),
+                        Part::Image { alt, .. } => Some(alt.as_str()),
+                        _ => None,
+                    })
+                })
+                .unwrap_or(&self.state.request.words);
+            ResultBoard {
+                summary: line.chars().take(240).collect(),
+                picture,
+                pieces: vec![],
+            }
+        });
         self.submit(Intent::SetRun {
             run: self.key().run,
             state,
-            result: None,
+            result,
         })
         .await?;
         self.state.status = state;

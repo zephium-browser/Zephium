@@ -333,6 +333,15 @@ async fn unsupported_claims_cost_one_more_turn_and_never_reach_the_answer() {
         run.advance(&lead).await.unwrap();
     }
     assert_eq!(script.1.lock().unwrap().len(), 4);
+    let View::RunResult(board) = run
+        .product
+        .read(run.key().scope(), Query::RunResult(run.key().run))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(board.summary, "Kettle 2");
     assert_eq!(run.status_now(), TaskState::Done);
     let parts: Vec<_> = run.answer().blocks().iter().map(|b| &b.part).collect();
     assert!(parts

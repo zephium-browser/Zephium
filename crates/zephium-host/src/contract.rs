@@ -54,6 +54,7 @@ pub struct Places {
     pub space: SpaceId,
     pub spaces: Vec<Space>,
     pub active: Vec<WorkspaceRow>,
+    pub visits: Arc<BTreeMap<WorkspaceId, i64>>,
     pub removed_workspace: Option<WorkspaceId>,
     pub apps: Vec<App>,
 }
@@ -82,6 +83,8 @@ impl From<&Workspace> for WorkspaceRow {
 pub struct Attention {
     pub revision: Revision,
     pub tasks: IndexMap<ResourceId, (Task, Option<(WorkspaceId, String)>)>,
+    pub spaces: IndexMap<ResourceId, (SpaceId, String)>,
+    pub outcomes: IndexMap<ResourceId, RunOutcome>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
     pub workflows: IndexMap<ResourceId, Workflow>,
     /// What agents would like to remember or watch, waiting for the person.
@@ -357,6 +360,50 @@ impl Window {
             service.read(scope, q).await
         }
     }
+    /// Only the image referenced by this issued result, in its own space.
+    pub fn outcome_picture(
+        &self,
+        run: ResourceId,
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send + 'static {
+        let attention = &self.issued.attention;
+        let picture = attention.outcomes.get(&run).and_then(|row| row.picture);
+        let space = attention.spaces.get(&run).map(|row| row.0);
+        let allowed =
+            crate::door::window_scope(self.queue.id, self.issued.window, picture.is_some());
+        let profile = self.issued.canvas.scope.profile;
+        let service = self.service.clone();
+        let media = self.media.clone();
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            let scope = Scope {
+                profile,
+                space: space.ok_or(Error::Missing)?,
+                workspace: None,
+            };
+            let View::Resource(record) = service
+                .read(scope, Query::Resource(picture.ok_or(Error::Missing)?))
+                .await?
+            else {
+                return Err(Error::Missing);
+            };
+            let ResourceContent::Media { asset } = record.draft.content else {
+                return Err(Error::Invalid);
+            };
+            if asset.kind != zephium_core::resources::MediaKind::Image {
+                return Err(Error::Invalid);
+            }
+            media
+                .read(
+                    profile,
+                    &asset.digest,
+                    zephium_core::resources::MAX_MEDIA_IMAGE_BYTES as usize,
+                )
+                .ok_or(Error::Missing)
+        }
+    }
+
     pub fn content(&self, id: CardId) -> impl Future<Output = Result<Content>> + Send + 'static {
         let canvas = &self.issued.canvas;
         let resource = canvas.card(id).and_then(|c| match c.kind {

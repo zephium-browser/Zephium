@@ -425,6 +425,7 @@ impl ProductService {
             }
             let base = w.snapshot(key.scope)?.revision;
             let result = (state == TaskState::Done).then(|| ResultBoard {
+                picture: None,
                 summary: step.into(),
                 pieces: vec![],
             });

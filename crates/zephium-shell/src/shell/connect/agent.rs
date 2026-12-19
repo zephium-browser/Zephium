@@ -766,7 +766,11 @@ impl Shell {
         if answer.is_some() && answer == row.answer {
             self.draw_answer(cx);
             if frame_answer && let Some(rect) = self.answer_head(cx) {
-                self.follow(rect, 0.8, cx)
+                self.follow(rect, 0.8, cx);
+                if self.connected.place.review == Some(key.run) && self.connected.agent.done {
+                    self.connected.place.review = None;
+                    self.enqueue(m::Ask::Edit(p::Intent::Reviewed(key.run)));
+                }
             }
         } else {
             self.show_answer(None, cx)

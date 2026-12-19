@@ -582,6 +582,7 @@ impl Seed {
             self.scope.workspace = today;
         }
         self.edit(CanvasEdit::Enter {
+            leaving: None,
             sidebar: self.scope.space,
         })
         .await?;

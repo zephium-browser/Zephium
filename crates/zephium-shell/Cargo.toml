@@ -22,6 +22,7 @@ check-app = [
 ]
 
 [dependencies]
+jiff = "=0.2.39"
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 gpui.workspace = true

@@ -3440,7 +3440,12 @@ fn bringing_a_legacy_shared_desk_forward_cannot_transfer_agent_authority() {
     };
     let before = (can_read(&mut hub, &first), can_read(&mut hub, &second));
     let background = if before.0 { &second } else { &first };
-    std::thread::sleep(std::time::Duration::from_millis(5));
+    sql(
+        &mut hub,
+        P1,
+        "UPDATE work_environments SET opened_ms=1 WHERE id IN (?1,?2)",
+        &[&first.id.to_string(), &second.id.to_string()],
+    );
     environment(
         &mut hub,
         P1,

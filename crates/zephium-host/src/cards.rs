@@ -799,7 +799,6 @@ async fn cold_profile_measurement() {
     };
     eprintln!("rules available {:?}", launch.elapsed());
     assert!(rules.enabled() && rules.coverage().has_blocking_entries());
-    tokio::time::sleep(Duration::from_secs(2)).await;
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::uninit();
     // SAFETY: the OS writes the matching v4 layout on success.
     unsafe {
