@@ -29,6 +29,38 @@ test("slider exposes its value and steps from the keyboard", async () => {
   await expect.element(track).toHaveAttribute("aria-valuenow", "1");
 });
 
+test("in RTL only the sideways arrows follow the drawn scale", async () => {
+  const previous = document.documentElement.getAttribute("dir");
+  document.documentElement.dir = "rtl";
+  const press = (target: HTMLElement, key: string) =>
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  try {
+    const screen = await render(Slider, { label: "Zoom", value: 2, min: 0, max: 4, step: 1 });
+    const track = screen.getByRole("slider", { name: "Zoom" }).element() as HTMLElement;
+    // The track starts on the right in RTL, so Right moves toward the minimum.
+    press(track, "ArrowRight");
+    await expect
+      .element(screen.getByRole("slider", { name: "Zoom" }))
+      .toHaveAttribute("aria-valuenow", "1");
+    press(track, "ArrowLeft");
+    await expect
+      .element(screen.getByRole("slider", { name: "Zoom" }))
+      .toHaveAttribute("aria-valuenow", "2");
+    // Vertical arrows keep their meaning in either direction.
+    press(track, "ArrowUp");
+    await expect
+      .element(screen.getByRole("slider", { name: "Zoom" }))
+      .toHaveAttribute("aria-valuenow", "3");
+    press(track, "ArrowDown");
+    await expect
+      .element(screen.getByRole("slider", { name: "Zoom" }))
+      .toHaveAttribute("aria-valuenow", "2");
+  } finally {
+    if (previous === null) document.documentElement.removeAttribute("dir");
+    else document.documentElement.setAttribute("dir", previous);
+  }
+});
+
 test("typing a value clamps and quantizes it", async () => {
   const oncommit = vi.fn();
   const screen = await render(Slider, {
