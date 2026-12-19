@@ -628,7 +628,15 @@
         }
         return native("permissions.request", { permissions: names });
       },
-      remove: (names, ok) => (names.length ? native("permissions.remove", { permissions: names }).then((done) => ok && done) : ok),
+      remove: (names, origins, ok) => {
+        // WebKit removes match patterns itself and tells nobody; the browser
+        // must forget them too, or they are granted again at the next start.
+        const forgotten = ok ? origins : [];
+        if (!names.length && !forgotten.length) return ok;
+        return native("permissions.remove", { permissions: names, origins: forgotten }).then((done) =>
+          names.length ? ok && done : ok,
+        );
+      },
     };
     const guard = (method, withUnknown) => {
       const original = permissions[method];
@@ -673,7 +681,12 @@
           return withUnknown();
         });
         if (unknown) result = result.then(withUnknown);
-        return withCallback(result.then((ok) => browserPart[method](browserNames, ok)), callback);
+        const answer = result.then((ok) =>
+          method === "remove"
+            ? browserPart.remove(browserNames, Array.isArray(current.origins) ? current.origins : [], ok)
+            : browserPart[method](browserNames, ok),
+        );
+        return withCallback(answer, callback);
       });
     };
     guard("contains", () => false);

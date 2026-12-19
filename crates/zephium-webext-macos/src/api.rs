@@ -100,6 +100,24 @@ fn requested(message: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Most match patterns one removal is read for. A removal names a handful of
+/// sites in practice; the cap bounds hostile input like a request's does.
+const MAX_REMOVED_ORIGINS: usize = 256;
+
+/// Match patterns the extension gave up in the same call. WebKit removes them
+/// itself, so the browser hears of them only here, to forget them as well.
+fn removed_origins(message: &Value) -> Vec<String> {
+    message
+        .get("origins")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .take(MAX_REMOVED_ORIGINS)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// `{ granted, optional }` for the compatibility layer's permission calls.
 pub(crate) fn state(shared: &Shared, context: &WKWebExtensionContext) -> Value {
     let id = extension_id(context);
@@ -232,6 +250,7 @@ pub(crate) fn remove(
 ) -> Value {
     let id = extension_id(context);
     let wanted = requested(message);
+    let origins = removed_origins(message);
     let (required, _) = declared(&*unsafe { context.webExtension() });
     if wanted.iter().any(|name| required.contains(name)) {
         return Value::Bool(false);
@@ -255,9 +274,11 @@ pub(crate) fn remove(
     if removed.iter().any(|name| name == NATIVE) {
         crate::native::close_extension(shared, &id);
     }
+    if !removed.is_empty() || !origins.is_empty() {
+        shared.host().access_removed(&id, &removed, &origins);
+    }
     if !removed.is_empty() {
         crate::data::refresh_interest(shared);
-        shared.host().access_removed(&id, &removed, &[]);
         crate::privacy::forget_if_revoked(shared, &id);
         events::emit(
             shared,
@@ -283,5 +304,22 @@ mod tests {
             names.join(", ")
         );
         assert!(crate::compat::SCRIPT.contains(&line), "{line}");
+    }
+
+    #[test]
+    fn a_removal_reads_bounded_origin_names() {
+        use serde_json::json;
+        assert_eq!(
+            super::removed_origins(&json!({"origins": ["*://a.test/*", 4, "*://b.test/*"]})),
+            ["*://a.test/*", "*://b.test/*"]
+        );
+        assert!(super::removed_origins(&json!({"permissions": ["bookmarks"]})).is_empty());
+        let many: Vec<String> = (0..300)
+            .map(|index| format!("*://{index}.test/*"))
+            .collect();
+        assert_eq!(
+            super::removed_origins(&json!({"origins": many})).len(),
+            super::MAX_REMOVED_ORIGINS
+        );
     }
 }
