@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KeymapEntry } from "$shared/ipc/bindings";
 
 const native = vi.hoisted(() => ({
@@ -48,6 +48,117 @@ beforeEach(() => {
     entry("work.pane.close", "Escape", "work"),
     entry("launcher.toggle", "Ctrl+Shift+Space", "global"),
   ]);
+});
+
+describe("keymap lifetime", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("recovers from a failed first read without waiting for a shortcut edit", async () => {
+    const keymap = await import("../keymap.svelte");
+    vi.useFakeTimers();
+    native.entries.mockRejectedValueOnce(new Error("not ready"));
+    await Promise.all([keymap.init(), keymap.init()]);
+    expect(keymap.all()).toEqual([]);
+    await vi.runAllTimersAsync();
+    expect(keymap.commandFor(press({}), false, "Ctrl+KeyT")).toBe("tab.new");
+    expect(native.entries).toHaveBeenCalledTimes(2);
+    expect(native.listen).toHaveBeenCalledOnce();
+    keymap.dispose();
+  });
+
+  it("bounds retries and still accepts a later change", async () => {
+    const keymap = await import("../keymap.svelte");
+    vi.useFakeTimers();
+    native.entries.mockRejectedValue(new Error("unavailable"));
+    await keymap.init();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(native.entries).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
+    native.entries.mockResolvedValueOnce([entry("tab.new", "Ctrl+N")]);
+    native.listener?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(keymap.all()[0]?.accelerator).toBe("Ctrl+N");
+    keymap.dispose();
+  });
+
+  it("keeps the previous shortcuts and cancels recovery on a fresh change", async () => {
+    const keymap = await import("../keymap.svelte");
+    vi.useFakeTimers();
+    await keymap.init();
+    native.entries.mockRejectedValueOnce(new Error("unavailable"));
+    native.listener?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(keymap.all()[0]?.accelerator).toBe("Ctrl+T");
+    expect(vi.getTimerCount()).toBe(1);
+    native.entries.mockResolvedValueOnce([entry("tab.new", "Ctrl+N")]);
+    native.listener?.();
+    await vi.runAllTimersAsync();
+    expect(keymap.all()[0]?.accelerator).toBe("Ctrl+N");
+    expect(native.entries).toHaveBeenCalledTimes(3);
+    keymap.dispose();
+  });
+
+  it("does not schedule recovery for a read superseded by a change", async () => {
+    const keymap = await import("../keymap.svelte");
+    vi.useFakeTimers();
+    let fail!: (reason: Error) => void;
+    native.entries.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const opening = keymap.init();
+    await vi.advanceTimersByTimeAsync(0);
+    native.listener?.();
+    await vi.advanceTimersByTimeAsync(0);
+    fail(new Error("late rejection"));
+    await opening;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(keymap.all()[0]?.accelerator).toBe("Ctrl+T");
+    keymap.dispose();
+  });
+
+  it("never retries a native empty result", async () => {
+    const keymap = await import("../keymap.svelte");
+    vi.useFakeTimers();
+    native.entries.mockResolvedValueOnce([]);
+    await keymap.init();
+    await vi.runAllTimersAsync();
+    expect(keymap.all()).toEqual([]);
+    expect(native.entries).toHaveBeenCalledOnce();
+    keymap.dispose();
+  });
+
+  it("stops a pending retry when the frame closes", async () => {
+    const keymap = await import("../keymap.svelte");
+    vi.useFakeTimers();
+    native.entries.mockRejectedValueOnce(new Error("not ready"));
+    await keymap.init();
+    expect(vi.getTimerCount()).toBe(1);
+    keymap.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    await keymap.init();
+    await vi.runAllTimersAsync();
+    expect(native.entries).toHaveBeenCalledTimes(2);
+    keymap.dispose();
+  });
+
+  it("ignores edits and callbacks from the previous frame after remount", async () => {
+    const keymap = await import("../keymap.svelte");
+    await keymap.init();
+    const previous = native.listener;
+    native.bind.mockResolvedValueOnce({ kind: "applied" });
+    native.reset.mockResolvedValueOnce(true);
+    const bind = keymap.bind("tab.new", "Ctrl+N");
+    const reset = keymap.reset(null);
+    keymap.dispose();
+    native.entries.mockResolvedValueOnce([entry("tab.new", "Ctrl+K")]);
+    await keymap.init();
+    await Promise.all([bind, reset]);
+    previous?.();
+    await Promise.resolve();
+    expect(native.entries).toHaveBeenCalledTimes(2);
+    expect(keymap.all()[0]?.accelerator).toBe("Ctrl+K");
+    keymap.dispose();
+  });
 });
 
 describe("keymap", () => {
