@@ -19,7 +19,6 @@ use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
 use super::{card_sign, Pick, Row};
 use crate::model::CardKind;
 use crate::shell::search::Mode;
-use crate::shell::status::RunLine;
 use crate::shell::{view, Place, Shell};
 
 const HINT: &str = "Search, open or ask";
@@ -32,10 +31,6 @@ pub(super) enum Shows {
     Line,
     /// The person's words and what they lead to.
     Words,
-    /// The run it speaks for.
-    Run,
-    /// The decision that run waits for.
-    Stop,
 }
 
 /// The field on screen: its outline with the canvas, what is in it, and the
@@ -64,18 +59,6 @@ impl Shell {
         self.field.opening.part()
     }
 
-    fn field_shows(&self, line: Option<&RunLine>) -> Shows {
-        if self.field.open {
-            Shows::Words
-        } else if line.is_some_and(RunLine::decides) {
-            Shows::Stop
-        } else if self.field.run_open && line.is_some() {
-            Shows::Run
-        } else {
-            Shows::Line
-        }
-    }
-
     /// Draws the field into the canvas at `well`, with `beside` left free on
     /// each side of it.
     pub(in crate::shell) fn render_field(
@@ -90,12 +73,9 @@ impl Shell {
         self.sync_field(window, cx);
         let reduce = self.reduce();
         let over_page = self.place != Place::Canvas;
-        // The run in this workspace speaks through the field.
-        let line = if over_page { None } else { self.run_line() };
-        let shows = self.field_shows(line.as_ref());
-        let opens = shows != Shows::Line;
+        let opens = self.field.open;
         if opens {
-            self.field.shows = shows;
+            self.field.shows = Shows::Words;
         }
         self.field.opening.turn(opens, reduce);
         let now = cx.background_executor().now();
@@ -106,24 +86,10 @@ impl Shell {
             self.field.rows.clear();
         }
 
-        let inner = size::field_open().min(well.size.width - space::s32() * 2.) - space::s12() * 2.;
-        self.field.hosts_stop = false;
         let mut parts: Vec<AnyElement> = Vec::new();
         let height = match self.field.shows {
             Shows::Line => size::field_bar(),
             Shows::Words => self.words_parts(&mut parts, well, cx),
-            Shows::Run => line.as_ref().map_or(size::field_bar(), |line| {
-                parts.push(self.run_part(line, inner, cx));
-                tall(px(self.field.panel.get()))
-            }),
-            Shows::Stop => match self.stop_panel(f32::from(inner), cx) {
-                Some((panel, high)) => {
-                    self.field.hosts_stop = true;
-                    parts.push(panel);
-                    tall(px(high))
-                }
-                None => size::field_bar(),
-            },
         };
         let high = f32::from(height);
         if open == 0. {
@@ -151,10 +117,8 @@ impl Shell {
             typed,
             hint: self.hint().into(),
         };
-        let runs = matches!(self.field.shows, Shows::Run | Shows::Stop)
-            || self.field.shows == Shows::Line && line.is_some();
-        let (rest, end) = self.rest(line.as_ref().filter(|_| runs), over_page, cx);
-        let end = match (self.private_mark(cx).filter(|_| !runs), end) {
+        let (rest, end) = self.rest(over_page, cx);
+        let end = match (self.private_mark(cx), end) {
             (Some(mark), end) => Some(
                 div()
                     .flex()
@@ -169,11 +133,8 @@ impl Shell {
         let mut field = Field::new(hang, rest, writing)
             .children(parts)
             .on_open(self.on_shell(cx, |this, window, cx| this.press_field(window, cx)));
-        if runs {
-            field = field.line_stays();
-        }
         // What the closed line offers has no place beside words being typed.
-        if let Some(end) = end.filter(|_| runs || open == 0.) {
+        if let Some(end) = end.filter(|_| open == 0.) {
             field = field.end(end);
         }
         let light = self.page_coming(window, cx);
@@ -205,44 +166,14 @@ impl Shell {
 
     /// A press on the line at rest.
     fn press_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let run = (self.place == Place::Canvas)
-            .then(|| self.run_line())
-            .flatten();
-        match run {
-            Some(line) if line.opens() => {
-                self.field.run_open = !self.field.run_open;
-                cx.notify();
-            }
-            Some(_) => {}
-            None if self.place == Place::Canvas => self.new_field(window, cx),
-            None => self.edit_field(window, cx),
+        match self.place {
+            Place::Canvas => self.new_field(window, cx),
+            _ => self.edit_field(window, cx),
         }
     }
 
     /// What the line says while nobody types in it, and what it offers.
-    fn rest(
-        &mut self,
-        line: Option<&RunLine>,
-        over_page: bool,
-        cx: &mut Context<Self>,
-    ) -> (Rest, Option<AnyElement>) {
-        if let Some(line) = line {
-            // The mark says how it stands; the line says why, in full.
-            let (words, detail) = match line {
-                RunLine::Failed { what, .. } if !what.is_empty() => (what.clone(), None),
-                RunLine::NotSetUp { .. } => (line.step(), None),
-                line => (line.word().into(), Some(line.step())),
-            };
-            let rest = Rest {
-                lead: Lead::Run(line.mark()),
-                words,
-                detail,
-                aside: false,
-                hint: false,
-                keys: None,
-            };
-            return (rest, Some(self.run_actions(line, cx)));
-        }
+    fn rest(&mut self, over_page: bool, cx: &mut Context<Self>) -> (Rest, Option<AnyElement>) {
         if let Some(rest) = over_page.then(|| self.open_card_line()).flatten() {
             return (rest, self.page_end(cx));
         }

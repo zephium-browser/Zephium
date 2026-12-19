@@ -172,8 +172,6 @@ pub struct Field {
     end: Option<AnyElement>,
     parts: Vec<AnyElement>,
     open: Option<Handler>,
-    /// The line stays as it is at rest when the field opens.
-    line_stays: bool,
 }
 
 impl Field {
@@ -185,7 +183,6 @@ impl Field {
             end: None,
             parts: Vec::new(),
             open: None,
-            line_stays: false,
         }
     }
     /// What stands at the end of the line, closed or open.
@@ -200,12 +197,6 @@ impl Field {
     }
     pub fn children(mut self, parts: Vec<AnyElement>) -> Self {
         self.parts.extend(parts);
-        self
-    }
-    /// It opens under its line, which keeps saying what it says. A press
-    /// closes it again.
-    pub fn line_stays(mut self) -> Self {
-        self.line_stays = true;
         self
     }
     pub fn on_open(mut self, open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -283,14 +274,14 @@ impl RenderOnce for Field {
         let open = self.hang.open;
         let bounds = self.hang.bounds();
         let bar = Touch::new(&"field".into(), Held::default(), window, cx);
-        let near = (open == 0. || self.line_stays) && bar.pointer(cx) != Pointer::Away;
+        let near = open == 0. && bar.pointer(cx) != Pointer::Away;
         // Everything below the line comes in as one piece, with the foot.
         let shown = movement::between(open, motion::rows_from(), motion::rows_by());
         let rise = motion::menu_rise() * (1. - open);
         let Writing { input, typed, hint } = self.writing;
         let name = hint.clone();
-        let writes = open > 0. && !self.line_stays;
-        let stays = self.line_stays || self.rest.hint && !typed;
+        let writes = open > 0.;
+        let stays = self.rest.hint && !typed;
         let seen = Seen::at(open, stays);
         let words = div()
             .relative()
@@ -317,11 +308,7 @@ impl RenderOnce for Field {
                     ),
                 )
             });
-        let closed = if self.line_stays {
-            1.
-        } else {
-            1. - movement::arrival(open, 0.)
-        };
+        let closed = 1. - movement::arrival(open, 0.);
         let lead_ink = if near {
             look.ink.primary
         } else {
@@ -367,7 +354,7 @@ impl RenderOnce for Field {
                 )
             });
         // Open, the line belongs to the words in it.
-        let line = if open == 0. || self.line_stays {
+        let line = if open == 0. {
             bar.wire(line, self.open).into_any_element()
         } else {
             line.into_any_element()

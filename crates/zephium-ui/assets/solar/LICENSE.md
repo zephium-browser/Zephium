@@ -11,7 +11,8 @@ Changed: each drawing is kept in a file of its own, and its line is redrawn at
 the weight of the words beside it.
 
 Not part of the set, but drawn for Zephium in its manner: `agent.svg`,
-`bell.svg`, `bookmark.svg`, `clock.svg`, `code.svg`, `home.svg`, `info.svg`,
+`bell.svg`, `bookmark.svg`, `clock.svg`, `code.svg`, `cursor.svg`, `hand.svg`,
+`home.svg`, `info.svg`,
 `keyboard.svg`, `map-point.svg`, `monitor.svg`, `moon.svg`, `more.svg`,
 `needs-you.svg`, `pause.svg`, `picture-in-picture.svg`, `print.svg`,
 `private.svg`, `return.svg`, `search.svg`, `shield.svg`, `sound.svg`,

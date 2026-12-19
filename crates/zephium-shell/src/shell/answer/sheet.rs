@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{canvas, Bounds, Pixels};
 use zephium_ui::parts::answer::{
-    marks, origins, part_name, words, Far, Folded, Lead, Origin, State, Told, PAD,
+    marks, origins, part_name, words, Far, Folded, Lead, Origin, Told, PAD,
 };
 use zephium_ui::parts::found::{Cable, Still};
 use zephium_ui::tokens::{line, space, text};
@@ -353,7 +353,8 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let asked = first_line(&q.words);
-        let mut under = vec![self.state(q, sight, cx).into_any_element()];
+        let state = self.state(q, sight).map(IntoElement::into_any_element);
+        let mut under: Vec<AnyElement> = state.into_iter().collect();
         under.extend(self.work(q, None, width - PAD * 2., sight, cx));
         Lead {
             told: Told {
@@ -617,32 +618,9 @@ impl AnswerLayer {
                 .px(s.at(PAD))
                 .py(s.of(space::s12()))
         };
-        let state = match (&self.question, &doc.next) {
-            (Some(_), Some(_)) => self.question.take().map(|q| {
-                let state = self.state(&q, sight, cx);
-                self.question = Some(q);
-                state
-            }),
-            (None, Some(next)) => Some(State {
-                state: zephium_ui::parts::RunState::Working(self.turning),
-                now: next.clone(),
-                kept: "".into(),
-                acts: vec![],
-                scale: s,
-            }),
-            _ => None,
-        };
-        let stopped = matches!(
-            self.now,
-            Some((_, Now::Stopped(_) | Now::Failed { .. } | Now::NeedsPage(_)))
-        );
-        let state = state.or_else(|| {
-            let q = self.question.take_if(|_| stopped)?;
-            let state = self.state(&q, sight, cx);
-            self.question = Some(q);
-            Some(state)
-        });
-        let comes = state.is_some();
+        let state = self.question.as_ref().and_then(|q| self.state(q, sight));
+        // Nothing is to be done with it while more of it comes.
+        let comes = doc.next.is_some() || state.is_some();
         // A fact worked out here has no way to show.
         let way = doc.pages() > 0
             || self

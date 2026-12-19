@@ -143,7 +143,7 @@ impl Canvas {
         self.touched = true;
         let start = logical(e.position);
         let point = self.camera.world(start, self.viewport);
-        let kind = if e.button == MouseButton::Middle || self.space {
+        let kind = if e.button == MouseButton::Middle || self.moves_by_hand() {
             Kind::Pan(self.camera)
         } else if let Some(id) = self.scene.cards.hit(point) {
             let Some(rect) = self.scene.cards.rect(id) else {

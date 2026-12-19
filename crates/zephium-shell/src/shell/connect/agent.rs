@@ -218,7 +218,12 @@ impl Shell {
         self.board.borrow().faces.get(&card)?.url.clone()
     }
 
-    pub(super) fn view_agent(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn view_agent(
+        &mut self,
+        id: p::ResourceId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.connected.agent.live || self.connected.agent.start.is_some() {
             return;
         }
@@ -875,7 +880,7 @@ fn failure(error: runs::Error) -> Now {
 }
 
 /// What a run is at, in a few words: what goes on, not what was logged last.
-fn doing(row: &runs::RunView) -> gpui::SharedString {
+pub(in crate::shell) fn doing(row: &runs::RunView) -> gpui::SharedString {
     let results = row.results.values().flatten();
     match results.filter(|r| r.1 == answer::Fate::Reading).count() {
         0 => {}

@@ -1,9 +1,9 @@
 //! Where the view of the canvas goes: to a card, to everything, along with a
-//! run, and never under the field.
+//! run, and never under the field or the island.
 
 use gpui::{Context, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
-use zephium_ui::tokens::{motion, space};
+use zephium_ui::tokens::{motion, size, space};
 
 use super::board::FOLLOWED;
 use super::{camera, canvas_id, join, Place, Shell};
@@ -24,14 +24,14 @@ impl Shell {
             side(well.size.width).max(1.),
             side(well.size.height).max(1.),
         );
-        // Clear of the field hanging from the top edge.
-        let field = self.field.settled();
-        let (air, top) = (side(space::s32()), side(field + space::s24()));
+        // Clear of the field hanging from the top edge and of the island.
+        let (air, top) = (side(space::s32()), side(size::field_bar() + space::s24()));
+        let foot = air.max(side(self.island.settled() + space::s16() * 2.));
         let free = Rect::new(
             x + air,
             y + top,
             (w - air * 2.).max(160.),
-            (h - top - air).max(160.),
+            (h - top - foot).max(160.),
         );
         camera::Area {
             view: Rect::new(x, y, w, h),
@@ -58,11 +58,11 @@ impl Shell {
         self.follow(card, FOLLOWED * page * SURE / card.size.x.max(1.), cx);
     }
 
-    /// The field opens over a run, or closes again: what is followed moves
+    /// The island grows over a run, or goes back: what is followed moves
     /// clear of it.
     pub(super) fn keep_clear(&mut self, cx: &mut Context<Self>) {
-        let field = self.field.settled();
-        if std::mem::replace(&mut self.cleared, field) != field
+        let island = self.island.settled();
+        if std::mem::replace(&mut self.cleared, island) != island
             && let Some((newest, least)) = self.followed
         {
             let shell = cx.weak_entity();

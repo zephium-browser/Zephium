@@ -50,8 +50,8 @@ impl<H: Capture> Check<'_, H> {
             Ok(())
         })?
     }
-    /// The field while the agent works, at rest and opened into the run.
-    async fn working_field(&mut self) -> Result<()> {
+    /// The island while the agent works, at rest and opened into the run.
+    async fn working_island(&mut self) -> Result<()> {
         let back = self.update(|s, w, cx| {
             if s.place != Place::Canvas {
                 s.go_back(w, cx);
@@ -65,19 +65,19 @@ impl<H: Capture> Check<'_, H> {
             Some(was)
         })?;
         let Some(was) = back else {
-            record("working field", false);
+            record("working island", false);
             return Ok(());
         };
-        self.wait("canvas for the field", |s| s.place == Place::Canvas)
+        self.wait("canvas for the island", |s| s.place == Place::Canvas)
             .await?;
-        self.picture("23-field-working", None).await?;
+        self.picture("23-island-working", None).await?;
         self.update(|s, _, cx| {
-            s.field.run_open = true;
+            s.island.open = true;
             cx.notify();
         })?;
-        self.picture("23-field-run", None).await?;
+        self.picture("23-island-run", None).await?;
         self.update(|s, _, cx| {
-            s.field.run_open = false;
+            s.island.open = false;
             if let Some(run) = s.running.as_mut() {
                 run.view.now = was;
             }
@@ -158,7 +158,7 @@ impl<H: Capture> Check<'_, H> {
                 && s.flow.stop.is_none())
                 .await?
         );
-        self.working_field().await?;
+        self.working_island().await?;
         self.run_button(RunIntent::Stop)?;
         ensure!(
             self.wait("agent paused", |s| matches!(
@@ -167,7 +167,7 @@ impl<H: Capture> Check<'_, H> {
             ))
             .await?
         );
-        self.picture("23-field-paused", None).await?;
+        self.picture("23-island-paused", None).await?;
         self.run_button(RunIntent::Continue)?;
         ensure!(
             self.wait("answer complete", |s| {

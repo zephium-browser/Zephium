@@ -2,9 +2,9 @@
 //! with the pages that led to. A page has its place from the moment it is
 //! opened and keeps it.
 
-use zephium_ui::parts::answer::{words, Act, PageFace, PageTile, State, WorkLine};
+use zephium_ui::parts::answer::{words, PageFace, PageTile, State, WorkLine};
 use zephium_ui::parts::found::Still;
-use zephium_ui::parts::{Handler, RunState};
+use zephium_ui::parts::RunState;
 use zephium_ui::tokens::{radius, space, text};
 
 use super::layer::{eased, AnswerLayer, Sight};
@@ -51,78 +51,24 @@ impl AnswerLayer {
         cx.notify();
     }
 
-    fn run_act(&self, i: RunIntent, cx: &mut Context<Self>) -> Handler {
-        let layer = cx.weak_entity();
-        std::rc::Rc::new(move |_, cx| {
-            let i = i.clone();
-            let _ = layer.update(cx, |_, cx| cx.emit(AnswerIntent::Run(i)));
-        })
-    }
-
-    /// Where the run stands, in one line.
-    pub(super) fn state(&self, q: &QuestionCard, sight: &Sight, cx: &mut Context<Self>) -> State {
-        let mut acts = Vec::new();
-        let mut act = |this: &Self, name: SharedString, i: RunIntent, cx: &mut Context<Self>| {
-            let first = acts.is_empty();
-            let act = Act::new(name, this.run_act(i, cx));
-            let act = if first { act.main() } else { act };
-            let id = ("asked-act", acts.len());
-            acts.push(act.draw(id, &sight.look, sight.scale).into_any_element());
-        };
-        let (id, now) = match &self.now {
-            Some((id, now)) => (*id, Some(now)),
-            None => (0, None),
-        };
-        let (state, says): (RunState, SharedString) = match now {
-            None | Some(Now::Done(_)) if q.done => (RunState::Done, "Answered".into()),
-            None => (
+    /// How a run ended that did not come to an answer. What it does while it
+    /// works, and what can be done about it, the island says.
+    pub(super) fn state(&self, q: &QuestionCard, sight: &Sight) -> Option<State> {
+        let (state, says): (RunState, SharedString) = match self.now.as_ref().map(|n| &n.1) {
+            None if !q.done => (
                 RunState::Stopped,
                 "Stopped before the answer was ready".into(),
             ),
-            Some(Now::Done(words)) => (RunState::Done, words.clone()),
-            Some(Now::Starting) => (RunState::Working(self.turning), "Making a plan".into()),
-            Some(Now::Working(words)) => (RunState::Working(self.turning), words.clone()),
-            Some(Now::Stopping) => (RunState::Working(self.turning), "Stopping".into()),
-            Some(Now::NeedsPage(card)) => {
-                act(self, "Open the page".into(), RunIntent::Open(*card), cx);
-                (RunState::Waiting, "It needs you on a page".into())
-            }
-            Some(Now::Stopped(_)) => {
-                act(self, "Continue".into(), RunIntent::Continue(id), cx);
-                (RunState::Stopped, "You stopped it".into())
-            }
-            Some(Now::Failed { what, remedies }) => {
-                for remedy in remedies {
-                    let (name, i) = match remedy {
-                        Remedy::TryAgain => ("Try again".into(), RunIntent::TryAgain(id)),
-                        Remedy::Continue => ("Continue".into(), RunIntent::Continue(id)),
-                        Remedy::Open(card, name) => (name.clone(), RunIntent::Open(*card)),
-                        Remedy::SetUp => ("Choose a model".into(), RunIntent::SetUp),
-                    };
-                    act(self, name, i, cx);
-                }
-                (RunState::Failed, what.clone())
-            }
-            Some(Now::NotSetUp) => {
-                act(self, "Choose a model".into(), RunIntent::SetUp, cx);
-                (
-                    RunState::Waiting,
-                    "Choose what answers your questions first".into(),
-                )
-            }
+            Some(Now::Stopped(_)) => (RunState::Stopped, "You stopped it".into()),
+            Some(Now::Failed { what, .. }) => (RunState::Failed, what.clone()),
+            _ => return None,
         };
-        let live = matches!(state, RunState::Working(_));
-        State {
+        Some(State {
             state,
             now: says,
-            kept: if live || q.done {
-                "".into()
-            } else {
-                q.kept.clone()
-            },
-            acts,
+            kept: q.kept.clone(),
             scale: sight.scale,
-        }
+        })
     }
 
     /// Each thing that was looked for with the pages opened for it, then

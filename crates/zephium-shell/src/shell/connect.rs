@@ -7,7 +7,7 @@ use zephium_core::downloads::{DownloadCall, DownloadCompletion, DownloadResponse
 use zephium_host::cards::outside;
 use zephium_host::product as p;
 
-mod agent;
+pub(super) mod agent;
 pub(super) mod maps;
 mod place;
 mod workflows;

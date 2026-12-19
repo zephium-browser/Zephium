@@ -134,7 +134,7 @@ impl Shell {
     pub fn set_run(&mut self, run: Option<RunView>, window: &mut Window, cx: &mut Context<Self>) {
         self.running = match (self.running.take(), run) {
             (_, None) => {
-                self.field.run_open = false;
+                self.island.open = false;
                 None
             }
             (Some(mut r), Some(mut v)) if r.view.id == v.id => {
@@ -154,7 +154,7 @@ impl Shell {
                 // The view goes along with a new run from its start.
                 self.lead_view(cx);
                 let say = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("Steer now: what should change")
+                    InputState::new(window, cx).placeholder("Tell it what should change")
                 });
                 Some(Running {
                     view: v,

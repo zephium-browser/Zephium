@@ -12,15 +12,14 @@ use crate::parts::{Handler, RunMark, RunState, Typed as _};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook};
 
-/// Where a run stands, with what the person can do about it.
+/// How a run ended, in a line.
 #[derive(IntoElement)]
 pub struct State {
     pub state: RunState,
-    /// What it does now, or what happened.
+    /// What happened.
     pub now: SharedString,
     /// What was kept, when it did not finish.
     pub kept: SharedString,
-    pub acts: Vec<AnyElement>,
     pub scale: Scale,
 }
 
@@ -28,12 +27,6 @@ impl RenderOnce for State {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
-        let live = matches!(self.state, RunState::Working(_) | RunState::Starting);
-        let ink = if live {
-            look.ink.secondary
-        } else {
-            look.ink.primary
-        };
         div()
             .flex()
             .items_center()
@@ -44,12 +37,11 @@ impl RenderOnce for State {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(words(self.now, text::body(), 2, ink, s))
+                    .child(words(self.now, text::body(), 2, look.ink.primary, s))
                     .when(!self.kept.is_empty(), |el| {
                         el.child(words(self.kept, text::small(), 2, look.ink.tertiary, s))
                     }),
             )
-            .children(self.acts)
     }
 }
 

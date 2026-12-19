@@ -258,6 +258,8 @@ pub struct Canvas {
     images: images::Images,
     gesture: Option<input::Gesture>,
     space: bool,
+    /// The person chose to move the view by hand.
+    hand: bool,
     /// The card the pointer is on, and whether it is on the corner that
     /// changes its size.
     over: Option<(Id, bool)>,
@@ -322,6 +324,7 @@ impl Canvas {
             culling: Culling::default(),
             gesture: None,
             space: false,
+            hand: false,
             over: None,
             lifts: HashMap::new(),
             touched: false,
@@ -559,9 +562,18 @@ impl Canvas {
     pub fn image_bytes(&self) -> usize {
         self.images.bytes
     }
-    /// The space bar is held, so a drag moves the view.
+    /// The hand is chosen or the space bar held, so a drag moves the view.
     pub fn moves_by_hand(&self) -> bool {
-        self.space
+        self.hand || self.space
+    }
+    pub fn hand(&self) -> bool {
+        self.hand
+    }
+    pub fn set_hand(&mut self, hand: bool, cx: &mut Context<Self>) {
+        if self.hand != hand {
+            self.hand = hand;
+            cx.notify();
+        }
     }
     pub fn camera(&self) -> Camera {
         self.camera

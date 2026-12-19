@@ -150,10 +150,10 @@ has the ink of its words; only states and site marks have colour.
 
 ## Agent runs
 
-One identity per run across its card, the field, the sidebar and Needs you.
+One identity per run across its card, the island, the sidebar and Needs you.
 States are distinct and named: Starting, Working, Waiting for you, Stopping,
-Stopped, Failed, Done. While working, the field shows the current action in
-plain words and the pages being read. Output streams into stable blocks; the
+Stopped, Failed, Done. While working, the island at the foot of the canvas shows
+the current action in plain words; the field never speaks of a run. Output streams into stable blocks; the
 reader's scroll position is kept when they scroll up, with Jump to latest.
 Stop shows Stopping at once and then says what was finished and what was kept.
 

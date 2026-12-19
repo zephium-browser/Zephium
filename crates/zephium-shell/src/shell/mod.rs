@@ -18,6 +18,7 @@ mod field;
 pub mod flow;
 mod head;
 mod icons;
+pub mod island;
 mod menu;
 mod note;
 mod notices;
@@ -350,6 +351,7 @@ pub struct Shell {
     chrome: Chrome,
     focus: FocusHandle,
     field: FieldState,
+    island: island::IslandState,
     side: SideState,
     sidebar: Spring,
     dock: Spring,
@@ -602,7 +604,8 @@ impl Shell {
             narrow: false,
             side_aside: false,
             followed: None,
-            cleared: size::field_bar(),
+            cleared: gpui::px(0.),
+            island: Default::default(),
             material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
@@ -1546,6 +1549,10 @@ impl Shell {
             return;
         }
         if self.dismiss_question(cx) {
+            return;
+        }
+        if std::mem::take(&mut self.island.open) {
+            cx.notify();
             return;
         }
         if self.field.open || self.field.focused(window, cx) {

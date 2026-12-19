@@ -4,21 +4,19 @@ mod draw;
 mod find;
 mod today;
 
-use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::rc::Rc;
 
 use gpui::{
-    px, AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, Pixels,
-    SharedString, Subscription, Window,
+    AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, SharedString,
+    Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::product::{FieldPlace, MAX_FIELD_DRAFTS};
 use zephium_ui::movement::{Opening, Spring};
 use zephium_ui::parts::Lead;
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{motion, size};
+use zephium_ui::tokens::motion;
 
 use super::search::Mode;
 use super::{Place, SearchAsked, Shell};
@@ -50,8 +48,6 @@ pub enum Pick {
     Workflow(ResourceId),
     Record,
     Agent(String),
-    /// What the finished run made.
-    Result,
 }
 
 /// One thing Return or a press does.
@@ -91,21 +87,14 @@ pub struct FieldState {
     pub mode: Option<Mode>,
     /// Searching or the agent, when chosen over what the words suggest.
     pub agent: Option<bool>,
-    /// The working agent's run, opened from the field.
-    pub run_open: bool,
     /// The suggestions put away with Escape, the words kept.
     pub folded: bool,
     opening: Opening,
     tall: Spring,
     /// What it last opened into, drawn until it has closed.
     shows: draw::Shows,
-    /// How high a run's panel was laid out.
-    pub(super) panel: Rc<Cell<f32>>,
     /// Holds everything in the field, its menus too.
     within: FocusHandle,
-    /// Whether the field shows the decision a run waits for, so the sheet
-    /// under it stays away.
-    pub hosts_stop: bool,
     /// Where the words in the input were typed.
     at: Option<FieldPlace>,
     /// Words typed elsewhere and not sent, by where they were typed.
@@ -117,17 +106,6 @@ pub struct FieldState {
 }
 
 impl FieldState {
-    /// How far down it reaches once it has come to rest, when it stays open
-    /// over the canvas: for a run, not for a moment's typing.
-    pub fn settled(&self) -> Pixels {
-        match self.shows {
-            draw::Shows::Run | draw::Shows::Stop if self.opening.heads_open() => {
-                px(self.tall.target())
-            }
-            _ => size::field_bar(),
-        }
-    }
-
     pub fn new(window: &mut Window, cx: &mut Context<Shell>, subs: &mut Vec<Subscription>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(""));
         subs.push(cx.subscribe_in(&input, window, Shell::field_event));
@@ -143,14 +121,11 @@ impl FieldState {
             open: false,
             mode: None,
             agent: None,
-            run_open: false,
             folded: false,
             opening: Opening::field(),
             tall: Spring::at(0., motion::open()),
             shows: draw::Shows::Line,
-            panel: Rc::default(),
             within: cx.focus_handle(),
-            hosts_stop: false,
             at: None,
             drafts: VecDeque::new(),
             pending: None,
@@ -602,7 +577,7 @@ impl Shell {
         )
     }
 
-    fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.field.target;
         let Some(at) = self.field_place() else { return };
         self.show_panel(None, cx);
@@ -684,10 +659,6 @@ impl Shell {
                 sent = false;
                 self.field.pending = Some((at, typed.clone()));
                 self.start_agent(words, None, window, cx)
-            }
-            (Pick::Result, _) => {
-                sent = false;
-                self.run_intent(super::answer::RunIntent::Result, window, cx);
             }
             (Pick::Card(id), _) => {
                 if self.place == Place::Canvas {
@@ -780,15 +751,8 @@ impl Shell {
     ) {
         let n = self.field.rows.len();
         let key = e.keystroke.key.as_str();
-        // With the run opened, keys belong to its line to steer it; Escape
-        // folds it away. A menu of the field has its own keys.
+        // A menu of the field has its own keys.
         if !self.field.focused(window, cx) {
-            if key == "escape" && self.field.run_open && !self.field.open {
-                self.field.run_open = false;
-                self.return_focus(window, cx);
-                cx.stop_propagation();
-                cx.notify();
-            }
             return;
         }
         if key == "tab" && self.can_turn() && !self.field.folded {

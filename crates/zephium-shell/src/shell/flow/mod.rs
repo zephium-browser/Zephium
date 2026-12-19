@@ -411,11 +411,15 @@ pub struct FlowState {
     pub review: Option<ReviewState>,
     pub stop: Option<StopView>,
     serial: u64,
-    stop_height: std::rc::Rc<std::cell::Cell<f32>>,
     pub workflows: Vec<WorkflowItem>,
 }
 
 impl Shell {
+    /// The number of the question that waits, new for each one.
+    pub(super) fn flow_serial(&self) -> u64 {
+        self.flow.serial
+    }
+
     /// The workflows the field and the sidebar offer.
     pub fn set_workflows(&mut self, list: Vec<WorkflowItem>, cx: &mut Context<Self>) {
         self.flow.workflows = list;
@@ -484,7 +488,6 @@ impl Shell {
     pub fn stop_before(&mut self, stop: Option<StopView>, cx: &mut Context<Self>) {
         self.question_serial += 1;
         self.flow.serial = self.question_serial;
-        self.flow.stop_height.set(0.);
         self.flow.stop = stop;
         cx.notify();
     }

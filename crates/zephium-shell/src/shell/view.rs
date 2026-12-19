@@ -93,7 +93,6 @@ impl Shell {
         self.keep_clear(cx);
         let mut overlays = Vec::new();
         let head = self.render_head(well, cx);
-        let zoom = self.render_zoom(cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
         let placed = self.places.open.is_some();
@@ -117,7 +116,7 @@ impl Shell {
                 overlays.push(b);
                 el
             });
-        let stop = self.render_stop(cw, cx).map(|(el, b)| {
+        let island = self.render_island(well.size, window, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -337,10 +336,9 @@ impl Shell {
             .children(offers)
             .children(panel)
             .children(stopped)
-            .child(head)
-            .children(zoom);
+            .child(head);
         let over = place()
-            .children(stop)
+            .children(island)
             .children(switcher)
             .children(question)
             .children(grab)

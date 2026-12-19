@@ -1,16 +1,12 @@
 //! The line of the canvas beside the field: where you are, and what can be
-//! done with the open card. And how near the canvas is, at its foot.
+//! done with the open card.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, Anchor, AnyElement, AppContext as _, Bounds, Context, Div, InteractiveElement,
-    IntoElement, ParentElement, Pixels, SharedString, Stateful, Styled, WindowControlArea,
+    div, px, Bounds, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, Stateful, Styled, WindowControlArea,
 };
-use zephium_canvas::model::Camera;
-use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Name, Opens, Private,
-    Typed as _,
-};
+use zephium_ui::parts::{Button, Name, Private, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
@@ -243,55 +239,6 @@ impl Shell {
         }
         self.name_of(&current.into())
     }
-
-    /// How near the canvas is, and the ways to see more or less of it.
-    pub(super) fn render_zoom(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let beside = self.beside_card(cx);
-        if beside <= 0.
-            || self.places.open.is_some()
-            || self.dock.target() < 0.5 && !self.is_today()
-        {
-            return None;
-        }
-        let percent = self.projection.percent.clone();
-        let shell = cx.weak_entity();
-        let item =
-            |id: &'static str, name: &'static str, act: fn(&mut Shell, &mut Context<Shell>)| {
-                let shell = shell.clone();
-                MenuItem::new(id, name).on_press(move |_, cx| {
-                    let _ = shell.update(cx, act);
-                })
-            };
-        let menu = Menu::new("zoom-menu", size::menu_wide()).group(vec![
-            item("nearer", "Nearer", |this, cx| this.zoom_by(1.25, cx))
-                .keys(self.shortcut("zoom.in")),
-            item("farther", "Farther", |this, cx| this.zoom_by(0.8, cx))
-                .keys(self.shortcut("zoom.out")),
-            item("natural", "100%", |this, cx| {
-                this.canvas.update(cx, |canvas, cx| {
-                    canvas.glide(Camera::new(canvas.camera().center, 1.), cx)
-                })
-            }),
-            item("whole", "Everything", |this, cx| this.show_all(cx))
-                .keys(self.shortcut("zoom.reset")),
-        ]);
-        let button = Opens::new(
-            "zoom-opens",
-            move |open, key| ZoomTrigger(Zoom { percent, open, key }),
-            Body::Menu(menu),
-        )
-        .anchor(Anchor::BottomRight);
-        Some(
-            div()
-                .absolute()
-                .right(space::s16())
-                .bottom(space::s16())
-                .occlude()
-                .opacity(beside)
-                .child(button)
-                .into_any_element(),
-        )
-    }
 }
 
 /// The rim over the canvas moves the window.
@@ -306,37 +253,5 @@ pub(super) fn rim(chrome: Chrome) -> impl IntoElement {
     match chrome {
         Chrome::Windows => rim.window_control_area(WindowControlArea::Drag),
         Chrome::Mac => side::drag_area(rim, chrome),
-    }
-}
-
-#[derive(IntoElement)]
-struct ZoomTrigger(Zoom);
-
-impl gpui::RenderOnce for ZoomTrigger {
-    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        cx.new(|_| self.0).cached(
-            gpui::StyleRefinement::default()
-                .w(size::control_s() * 3. + space::s8())
-                .h(size::control_s()),
-        )
-    }
-}
-
-struct Zoom {
-    percent: gpui::Entity<u16>,
-    open: bool,
-    key: zephium_ui::parts::Handler,
-}
-
-impl gpui::Render for Zoom {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let key = self.key.clone();
-        div().size_full().flex().justify_end().child(
-            MenuButton::new("zoom", format!("{}%", self.percent.read(cx)))
-                .size(ButtonSize::Small)
-                .kind(ButtonKind::Usual)
-                .open(self.open)
-                .on_press(move |window, cx| key(window, cx)),
-        )
     }
 }

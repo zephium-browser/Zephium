@@ -75,6 +75,8 @@ enum Shot {
     Answer(u8),
     /// An answer with a shape of its own, near or from far off.
     Fact(u8, bool),
+    /// The island in one of its shapes.
+    Island(u8),
     RunFailed,
     RunSetUp,
     /// A recorded run, at one of its moments.
@@ -182,6 +184,7 @@ impl Shot {
                 let far = if far { "-far" } else { "" };
                 format!("fact-{}{far}", facts::NAMES[k as usize])
             }
+            Shot::Island(k) => format!("island-{}", ISLANDS[k as usize]),
             Shot::RunFailed => "run-failed".into(),
             Shot::Replay(m) => format!("replay-{m:?}").to_lowercase(),
             Shot::Tasks(n) => {
@@ -303,6 +306,10 @@ fn flow_shot(shot: Shot) -> bool {
     )
 }
 
+const ISLANDS: [&str; 9] = [
+    "rest", "works", "opened", "asks", "page", "done", "failed", "hears", "says",
+];
+
 thread_local! {
     static WIDTH: std::cell::Cell<f32> = const { std::cell::Cell::new(1440.) };
 }
@@ -339,7 +346,14 @@ fn main() -> anyhow::Result<()> {
     let replays = replays.flat_map(|_| Moment::ALL.map(Shot::Replay));
     let facts =
         (0..facts::NAMES.len() as u8).flat_map(|k| [false, true].map(|far| Shot::Fact(k, far)));
-    for shot in ALL.iter().copied().chain(facts).chain(replays) {
+    let islands = (0..ISLANDS.len() as u8).map(Shot::Island);
+    for shot in ALL
+        .iter()
+        .copied()
+        .chain(facts)
+        .chain(islands)
+        .chain(replays)
+    {
         if only
             .as_deref()
             .is_some_and(|o| o != "all" && !shot.name().starts_with(o))
@@ -1310,6 +1324,54 @@ fn render(
                 })?;
             }
             for _ in 0..5 {
+                wait(&cx, Duration::from_millis(100));
+                draw(&mut cx)?;
+            }
+        }
+        Shot::Island(kind) => {
+            let page = made.first().map(|m| m.0);
+            let run = |now| answer::RunView {
+                id: 1,
+                asked: "Which espresso machine should I get for under $300?".into(),
+                now,
+                pages: Vec::new(),
+            };
+            act(&mut cx, &|s, w, cx| {
+                use answer::{Now, Remedy};
+                use zephium_shell::island::Voice;
+                let works = Now::Working("Reading 3 pages about espresso machines".into());
+                let now = match ISLANDS[kind as usize] {
+                    "works" | "opened" | "asks" => Some(works),
+                    "page" => page.map(Now::NeedsPage),
+                    "done" => Some(Now::Done("An answer from 6 pages".into())),
+                    "failed" => Some(Now::Failed {
+                        what: "The answer service is busy. Try again shortly.".into(),
+                        remedies: vec![Remedy::TryAgain],
+                    }),
+                    _ => None,
+                };
+                s.set_run(now.map(run), w, cx);
+                match ISLANDS[kind as usize] {
+                    "opened" => s.open_run(true, cx),
+                    "asks" => s.stop_before(Some(stop_view(0)), cx),
+                    "hears" => s.show_voice(
+                        Some(Voice::Hears(
+                            "Find us a quiet place to stay in".into(),
+                            [0.3, 0.8, 0.5, 1., 0.4],
+                        )),
+                        cx,
+                    ),
+                    "says" => s.show_voice(
+                        Some(Voice::Says(
+                            "The Memmo Alfama is the quietest of the three.".into(),
+                            [0.2, 0.5, 0.9, 0.6, 0.3],
+                        )),
+                        cx,
+                    ),
+                    _ => {}
+                }
+            })?;
+            for _ in 0..10 {
                 wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;
             }

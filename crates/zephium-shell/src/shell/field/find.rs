@@ -321,20 +321,8 @@ impl Shell {
         found
     }
 
-    /// With nothing typed: what a finished run made, and the workspaces the
-    /// person was in last.
+    /// With nothing typed: the workspaces the person was in last.
     pub(super) fn offer_recent(&self) -> Vec<Row> {
-        let mut rows: Vec<Row> = self
-            .result_name()
-            .map(|name| Row {
-                pick: Pick::Result,
-                lead: Lead::Sign(Sign::Answer),
-                name,
-                detail: "The agent finished this".into(),
-                tag: None,
-            })
-            .into_iter()
-            .collect();
         let active = &self.store.state.places.active;
         let mut recent: Vec<_> = active
             .iter()
@@ -342,8 +330,7 @@ impl Shell {
             .filter(|w| w.day.is_some() || side::chosen(&w.name).is_some())
             .collect();
         recent.sort_by_key(|w| std::cmp::Reverse(w.changed));
-        rows.extend(recent.into_iter().take(FOUND).map(workspace_row));
-        rows
+        recent.into_iter().take(FOUND).map(workspace_row).collect()
     }
 }
 

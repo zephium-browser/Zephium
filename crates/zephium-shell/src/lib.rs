@@ -17,8 +17,8 @@ pub use shell::measure;
 #[cfg(target_os = "macos")]
 pub use shell::install_menus;
 pub use shell::{
-    actions, answer, ask, bind_keys, civil, downloads, flow, places, search, Chrome, Command,
-    SearchAsked, Shell,
+    actions, answer, ask, bind_keys, civil, downloads, flow, island, places, search, Chrome,
+    Command, SearchAsked, Shell,
 };
 
 /// Leave the current window update before asking the desktop to drain all
