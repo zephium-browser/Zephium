@@ -74,6 +74,56 @@ struct Resident {
     prompt: Option<(Ticket, Instant, Question)>,
 }
 
+impl Resident {
+    fn new(
+        item: ItemId,
+        anonymous: bool,
+        zoom: Weak<crate::page_tools::Zoom>,
+        settings: crate::owner::Feed<crate::settings::Settings>,
+    ) -> Self {
+        Self {
+            tools: crate::page_tools::Tools::new(item, zoom, settings),
+            visit: None,
+            hidden_since: Instant::now(),
+            item,
+            anonymous,
+            visible: false,
+            picker: Arc::new(tokio::sync::Semaphore::new(1)),
+            visibility: tokio::sync::watch::channel(false).0,
+            audible: false,
+            capturing: false,
+            document: None,
+            acknowledged: false,
+            url: String::new(),
+            probe: None,
+            panel: None,
+            permission_revision: None,
+            prompt: None,
+        }
+    }
+
+    fn transfer(
+        from: &mut HashMap<CardId, Self>,
+        to: &mut HashMap<CardId, Self>,
+        card: CardId,
+        serial: &mut u64,
+    ) -> Option<ItemId> {
+        let mut page = from.remove(&card)?;
+        let item = page.item;
+        page.visible = false;
+        page.visibility.send_replace(false);
+        page.hidden_since = Instant::now();
+        // Keep the native completion and its original deadline. A stale
+        // answer must stay stale even if the page comes straight back.
+        if let Some((ticket, _, _)) = &mut page.prompt {
+            *serial += 1;
+            *ticket = Ticket(*serial);
+        }
+        to.insert(card, page);
+        Some(item)
+    }
+}
+
 pub struct CardPages {
     pub(crate) prompts: Option<Box<dyn Fn(Vec<Prompt>)>>,
     downloads: Weak<crate::downloads::Library>,
@@ -82,8 +132,10 @@ pub struct CardPages {
     history: std::sync::Weak<crate::history::History>,
     engine: Arc<WebviewEngine>,
     partition: Partition,
-    public: Partition,
-    visible: runs::Presentation,
+    pub(super) public: Partition,
+    pub(super) visible: runs::Presentation,
+    binding: Arc<runs::Window>,
+    private: bool,
     public_applied: Option<ContentPolicyGeneration>,
     jobs: Arc<workflows::Jobs>,
     product: Product,
@@ -97,7 +149,7 @@ pub struct CardPages {
     active: bool,
     applied: Option<ContentPolicyGeneration>,
     pub icons: Icons,
-    panels: async_channel::Receiver<PanelRequest>,
+    pub(super) panels: async_channel::Receiver<PanelRequest>,
 }
 
 impl Prompt {
@@ -122,8 +174,16 @@ impl CardPages {
         visible: runs::Presentation,
         downloads: Weak<crate::downloads::Library>,
     ) -> Self {
-        let routes = RouteSource::new(&tokio::runtime::Handle::current());
-        routes.set_app_proxy(profile.settings.latest().value.proxy());
+        let routes = profile
+            .network
+            .get_or_init(|| {
+                let routes = RouteSource::new(&tokio::runtime::Handle::current());
+                if let Ok(proxy) = profile.settings.latest().value.checked_proxy() {
+                    routes.set_app_proxy(proxy);
+                }
+                routes
+            })
+            .clone();
         let icons = Icons {
             store: profile.store.clone(),
             profile: profile.id(),
@@ -140,6 +200,8 @@ impl CardPages {
             partition: profile.partition,
             public,
             visible,
+            private: profile.private,
+            binding: Default::default(),
             public_applied: None,
             jobs: profile.jobs.clone(),
             product: profile.product(),
@@ -161,7 +223,8 @@ impl CardPages {
         scope: zephium_core::product::Scope,
         card: Option<CardId>,
     ) -> Option<workflows::Workflows> {
-        if !self.visible.active_scope(scope)
+        if self.private
+            || !self.visible.active_scope(scope)
             || !self.active
             || !self.ready()
             || !self.jobs.enabled(false)
@@ -196,8 +259,17 @@ impl CardPages {
         )
         .ok()
     }
-    pub(crate) fn bind_cards(&self, window: Arc<runs::Window>) {
-        self.visible.bind(window)
+    pub(crate) fn bind_cards(&mut self, window: Arc<runs::Window>) {
+        self.binding = window.clone();
+        if self.active
+            || self
+                .visible
+                .0
+                .lock()
+                .is_ok_and(|s| s.window.scope.is_none())
+        {
+            self.visible.bind(window)
+        }
     }
     pub fn runs(&self, search: Search) -> Option<runs::Runs> {
         if !self.active || !self.ready() || !self.jobs.enabled(true) {
@@ -206,6 +278,9 @@ impl CardPages {
         self.profile_runs(search)
     }
     pub(crate) fn profile_runs(&self, search: Search) -> Option<runs::Runs> {
+        if self.private {
+            return None;
+        }
         runs::Runs::new(
             self.visible.clone(),
             self.product.clone(),
@@ -222,10 +297,10 @@ impl CardPages {
     pub fn anonymous(&self, card: CardId) -> bool {
         self.live
             .get(&card)
-            .map_or_else(|| self.visible.anonymous(card), |p| p.anonymous)
+            .map_or_else(|| self.binding.anonymous.contains(&card), |p| p.anonymous)
     }
     pub fn fixture(&self) -> Option<crate::door::Fixture> {
-        matches!(self.partition, Partition::Ephemeral(_))
+        (matches!(self.partition, Partition::Ephemeral(_)) && !self.private)
             .then(|| crate::door::Fixture(self.product.clone()))
     }
     pub fn page_feed(&self, card: CardId) -> Option<crate::page_tools::PageFeed> {
@@ -247,7 +322,7 @@ impl CardPages {
             .ok_or(crate::owner::STALE)?;
         if matches!(ask, crate::page_tools::PageAsk::PasswordSuggestions)
             && (page.anonymous
-                || self.visible.anonymous(card)
+                || self.binding.anonymous.contains(&card)
                 || page.prompt.is_some()
                 || !matches!(self.partition, Partition::Persistent(_)))
         {
@@ -259,11 +334,10 @@ impl CardPages {
         self.engine.clone()
     }
     pub fn stop(&mut self) {
-        self.visible.close();
-        self.panels.close();
-        while self.panels.try_recv().is_ok() {}
-        self.active = false;
-        self.ready.store(false, Ordering::Release);
+        self.active(false);
+        for (_, (profile, item)) in self.discarded.drain(..) {
+            self.engine.forget_discarded_state(profile, Some(item));
+        }
     }
     pub fn ready(&self) -> bool {
         self.ready.load(Ordering::Acquire)
@@ -306,7 +380,9 @@ impl CardPages {
         {
             return None;
         }
-        let partition = if self.visible.anonymous(card) {
+        let partition = if self.binding.anonymous.contains(&card)
+            || (self.active && self.visible.anonymous(card))
+        {
             self.public
         } else {
             self.partition
@@ -336,35 +412,14 @@ impl CardPages {
         Some(item)
     }
     fn attach(&mut self, card: CardId, item: ItemId, anonymous: bool) {
+        let zoom = if anonymous || matches!(self.partition, Partition::Ephemeral(_)) {
+            Weak::new()
+        } else {
+            self.zoom.clone()
+        };
         self.live.insert(
             card,
-            Resident {
-                tools: crate::page_tools::Tools::new(
-                    item,
-                    if anonymous || matches!(self.partition, Partition::Ephemeral(_)) {
-                        Weak::new()
-                    } else {
-                        self.zoom.clone()
-                    },
-                    self.settings.clone(),
-                ),
-                visit: None,
-                hidden_since: Instant::now(),
-                item,
-                anonymous,
-                visible: false,
-                picker: Arc::new(tokio::sync::Semaphore::new(1)),
-                visibility: tokio::sync::watch::channel(false).0,
-                audible: false,
-                capturing: false,
-                document: None,
-                acknowledged: false,
-                url: String::new(),
-                probe: None,
-                panel: None,
-                permission_revision: None,
-                prompt: None,
-            },
+            Resident::new(item, anonymous, zoom, self.settings.clone()),
         );
     }
     pub fn adopt(
@@ -396,20 +451,47 @@ impl CardPages {
             return false;
         }
         p.acknowledged = true;
-        self.visible
-            .present(card, p.item, navigation.into_raw(), p.anonymous);
+        if self.active {
+            self.visible
+                .present(card, p.item, navigation.into_raw(), p.anonymous);
+        }
         true
     }
     pub fn active(&mut self, active: bool) {
-        self.visible.active(active);
+        if self.active == active {
+            return;
+        }
         self.active = active;
+        if active {
+            self.visible.bind(self.binding.clone());
+            self.visible.active(true);
+            for (&card, p) in &self.live {
+                self.visible.hold(card, p.visible);
+                if p.visible
+                    && p.acknowledged
+                    && let Some(nav) = p.document
+                {
+                    self.visible
+                        .present(card, p.item, nav.into_raw(), p.anonymous);
+                }
+            }
+        } else if self
+            .visible
+            .0
+            .lock()
+            .is_ok_and(|s| Arc::ptr_eq(&s.window, &self.binding))
+        {
+            self.visible.close();
+        }
     }
     pub fn show(&mut self, card: CardId, visible: bool) {
         if let Some(p) = self.live.get_mut(&card)
             && p.visible != visible
         {
             p.visible = visible;
-            self.visible.hold(card, visible);
+            if self.active {
+                self.visible.hold(card, visible);
+            }
             if !visible {
                 p.hidden_since = Instant::now();
             }
@@ -425,7 +507,8 @@ impl CardPages {
             }
             if !visible {
                 self.visible.revoke(p.item)
-            } else if p.acknowledged
+            } else if self.active
+                && p.acknowledged
                 && let Some(nav) = p.document
             {
                 self.visible
@@ -527,6 +610,31 @@ impl CardPages {
     pub fn stopped(&self, card: CardId) {
         self.visible.stopped(card)
     }
+    pub(crate) fn transfer(&mut self, card: CardId, to: &mut Self) -> bool {
+        if self.partition != to.partition
+            || !Arc::ptr_eq(&self.engine, &to.engine)
+            || to.live.contains_key(&card)
+            || to.live.len() >= 32
+            || !to.binding.pages.contains(&card)
+            || self
+                .live
+                .get(&card)
+                .is_none_or(|p| p.anonymous != to.binding.anonymous.contains(&card))
+        {
+            return false;
+        }
+        let Some(item) = Resident::transfer(&mut self.live, &mut to.live, card, &mut to.serial)
+        else {
+            return false;
+        };
+        if self.active {
+            self.visible.hold(card, false);
+        }
+        self.visible.revoke(item);
+        self.publish_prompts();
+        to.release_resting(card);
+        true
+    }
     pub fn close(&mut self, card: CardId) {
         if let Some(p) = self.live.get(&card) {
             let item = p.item;
@@ -619,4 +727,45 @@ impl Icons {
         self.save(url.as_str(), &rgba);
         Some(rgba)
     }
+}
+
+#[tokio::test]
+async fn a_permission_request_moves_twice_without_extending_its_life_or_reusing_authority() {
+    let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let card = CardId::generate();
+    let item = ItemId::generate();
+    let mut page = Resident::new(item, false, Weak::new(), profile.settings.feed());
+    let request = PagePermissionRequest {
+        id: PagePermissionRequestId::new(42).unwrap(),
+        origin: PageOrigin::from_url(&Url::parse("https://example.org").unwrap()).unwrap(),
+        kind: PagePermissionRequestKind::CameraAndMicrophone,
+        blocked_by_system: false,
+    };
+    let issued = Instant::now() - Duration::from_secs(60);
+    let revision = PagePermissionCatalogRevision::new(3);
+    page.permission_revision = revision;
+    page.visible = true;
+    page.prompt = Some((Ticket(7), issued, Question::Permission(request.clone())));
+    let (mut a, mut b) = (HashMap::from([(card, page)]), HashMap::new());
+    let (mut left, mut right) = (7, 11);
+    for hop in 0..2 {
+        let (from, to, serial) = if hop == 0 {
+            (&mut a, &mut b, &mut right)
+        } else {
+            (&mut b, &mut a, &mut left)
+        };
+        let before = *serial;
+        assert_eq!(Resident::transfer(from, to, card, serial), Some(item));
+        assert!(from.is_empty());
+        let p = to.get_mut(&card).unwrap();
+        assert!(!p.visible && p.permission_revision == revision);
+        let Some((ticket, time, Question::Permission(q))) = &p.prompt else {
+            panic!()
+        };
+        assert!(ticket.id() > before);
+        assert_eq!((*time, q), (issued, &request));
+        p.visible = true;
+    }
+    assert!(profile.close().await);
 }

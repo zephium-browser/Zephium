@@ -25,7 +25,7 @@ unsafe extern "C" {
 /// the system's proxy writes an empty list.
 static ANY_APPLIED: AtomicBool = AtomicBool::new(false);
 
-fn configuration_for(proxy: &ProxyServer) -> Option<Retained<NSObject>> {
+pub(crate) fn configuration_for(proxy: &ProxyServer) -> Option<Retained<NSObject>> {
     let host = CString::new(proxy.host.as_str()).ok()?;
     let port = CString::new(proxy.port.to_string()).ok()?;
     // SAFETY: both strings outlive the call; each `nw_*_create_*` returns a
@@ -49,6 +49,12 @@ pub(crate) fn apply(
     configuration: &WKWebViewConfiguration,
     proxy: Option<&ProxyServer>,
 ) -> Result<(), &'static str> {
+    apply_stores([&unsafe { configuration.websiteDataStore() }], proxy)
+}
+pub(crate) fn apply_stores<'a>(
+    stores: impl IntoIterator<Item = &'a super::WebsiteDataStore>,
+    proxy: Option<&ProxyServer>,
+) -> Result<(), &'static str> {
     let list: Retained<NSArray<NSObject>> = match proxy {
         Some(proxy) => {
             let proxy = configuration_for(proxy).ok_or("the proxy could not be set up")?;
@@ -61,10 +67,10 @@ pub(crate) fn apply(
     // SAFETY: `proxyConfigurations` is WKWebsiteDataStore's own key and takes
     // an array of proxy configurations; the store is main-thread state and
     // this runs while a view is being built there.
-    unsafe {
-        configuration
-            .websiteDataStore()
-            .setValue_forKey(Some(&list), ns_string!("proxyConfigurations"));
+    for store in stores {
+        unsafe {
+            store.setValue_forKey(Some(&list), ns_string!("proxyConfigurations"));
+        }
     }
     Ok(())
 }

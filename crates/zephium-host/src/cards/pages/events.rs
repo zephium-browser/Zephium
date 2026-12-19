@@ -122,7 +122,13 @@ impl CardPages {
             {
                 return None;
             }
-            let scope = self.visible.history_scope(card)?;
+            let scope = if self.active {
+                self.visible.history_scope(card)?
+            } else {
+                self.binding.scope.filter(|_| {
+                    self.binding.pages.contains(&card) && !self.binding.anonymous.contains(&card)
+                })?
+            };
             self.history
                 .upgrade()?
                 .record(scope, card, url.to_owned())
@@ -249,7 +255,7 @@ impl CardPages {
                 {
                     if grant.decision == RememberedPagePermission::Deny {
                         denied = true
-                    } else {
+                    } else if !self.private {
                         granted += 1
                     }
                 }

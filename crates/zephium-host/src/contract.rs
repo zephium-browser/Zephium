@@ -254,7 +254,16 @@ pub struct Frame {
     pub attention: Arc<Attention>,
     pub pending: Arc<PendingView>,
 }
+struct Slot(u8, Arc<std::sync::atomic::AtomicU32>);
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.1
+            .fetch_and(!(1 << self.0), std::sync::atomic::Ordering::Release);
+    }
+}
 pub struct Window {
+    private: bool,
+    slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     runs: Arc<runs::Book>,
     service: Product,
@@ -265,17 +274,29 @@ pub struct Window {
     pub drafts: Vec<(FieldPlace, String)>,
 }
 pub struct Writer {
+    _slot: Slot,
     queue: Queue,
     task: tokio::task::JoinHandle<bool>,
 }
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // An open can be cancelled between workspace restore and native binding.
+        if !self.task.is_finished() {
+            self.queue.close();
+        }
+    }
+}
 impl Writer {
-    pub async fn finish(self) -> bool {
+    pub async fn finish(mut self) -> bool {
         self.queue.close();
-        self.task.await.unwrap_or(false)
+        (&mut self.task).await.unwrap_or(false)
     }
 }
 
 impl Window {
+    pub fn slot(&self) -> u8 {
+        self.slot
+    }
     pub fn feeds(&self) -> &Feeds {
         &self.feeds
     }
@@ -297,7 +318,30 @@ impl Window {
     }
     fn submit(&self, ask: Ask, clear: Option<FieldPlace>) -> Asked {
         let frame = &self.issued;
-        let allowed = crate::door::window(self.queue.id, frame, &ask, clear);
+        let allowed = (!self.private
+            || matches!(
+                ask,
+                Ask::Edit(
+                    Intent::Open {
+                        content: Open::Page { .. },
+                        ..
+                    } | Intent::Camera(_)
+                        | Intent::SetOpen(..)
+                        | Intent::PageChanged { .. }
+                        | Intent::CreateWorkspace(_)
+                        | Intent::RenameWorkspace(_)
+                ) | Ask::Position(..)
+                    | Ask::Draft(..)
+                    | Ask::Download(_)
+                    | Ask::Note { .. }
+                    | Ask::Place(_)
+                    | Ask::Remove(_)
+                    | Ask::Undo
+                    | Ask::Enter(_)
+                    | Ask::Today(_)
+                    | Ask::Peek(_)
+            ))
+            && crate::door::window(self.queue.id, frame, &ask, clear);
         let mut scope = frame.canvas.scope;
         if matches!(
             ask,

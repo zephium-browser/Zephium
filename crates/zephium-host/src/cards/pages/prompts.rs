@@ -25,8 +25,7 @@ impl CardPages {
     }
     pub fn expire(&mut self) -> bool {
         if self.settings.has_changed().unwrap_or(false) {
-            let settings = self.settings.borrow_and_update().value.clone();
-            self.icons.routes.set_app_proxy(settings.proxy());
+            self.settings.mark_unchanged();
             self.sleep_hidden();
         }
         let settings = self.settings.borrow().value.clone();

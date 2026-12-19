@@ -506,8 +506,9 @@ fn check_host(host: &str, construction: &str, engine: &str) -> Result<(), String
     // Only the engine's fresh, anonymous card partition may bypass the
     // ephemeral partition exclusion. Private windows still cannot.
     let engine = compact(engine);
-    if !engine.contains("pubfnpublic_card_partition(&self)->Option<Partition>{letid=ProfileId::generate();self.run(move||{host::try_with(move|host|{host.public_cards.get_or_insert(id);")
-        || !construction.contains("letpublic_card=matches!(partition,Partition::Ephemeral(id)ifself.public_cards==Some(id));")
+    if !engine.contains("pubfnpublic_card_partition(&self,profile:ProfileId,owner:Option<ProfileId>,proxy:Option<zephium_core::proxy::ProxyServer>,)->Option<Partition>{letid=ProfileId::generate();if!self.register_network(profile,id,owner,proxy){returnNone;}if!self.run(move||{host::try_with(move|host|{host.public_cards.insert(id);")
+        || engine.matches("public_cards.insert(").count() != 1
+        || !construction.contains("letpublic_card=matches!(partition,Partition::Ephemeral(id)ifself.public_cards.contains(&id));")
         || construction.matches("letpublic_card=").count() != 2
         || !construction.contains("letpublic_card=false;")
         || !construction.contains("if!public_target(url){")
@@ -746,7 +747,7 @@ mod tests {
         let engine = read(&repository, ENGINE).unwrap();
         assert!(check_host(
             &host,
-            &construction.replace("self.public_cards==Some(id)", "true"),
+            &construction.replace("self.public_cards.contains(&id)", "true"),
             &engine
         )
         .is_err());

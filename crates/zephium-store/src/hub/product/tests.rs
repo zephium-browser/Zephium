@@ -1273,6 +1273,8 @@ fn today_upgrades_v62_without_inventing_a_visit_and_accepts_a_clock_change() {
             result: None,
         },
     );
+    store.db.execute_batch("DROP TABLE field_drafts;").unwrap();
+    store.db.execute_batch(include_str!("drafts.sql")).unwrap();
     store.db.execute_batch("DROP VIEW task_index; DROP VIEW other_tasks; DROP INDEX other_runs; DROP INDEX unseen_runs; DROP INDEX waiting_runs;
         DROP INDEX workspace_visits; ALTER TABLE workspaces DROP COLUMN last_visit_ms;
         PRAGMA user_version=62;").unwrap();
@@ -1402,4 +1404,29 @@ fn today_keeps_the_latest_twenty_by_completion_even_when_the_clock_goes_back() {
             assert!(plan.contains(index), "{plan}");
         }
     }
+}
+
+#[test]
+fn existing_field_text_moves_to_the_first_window_only() {
+    let (dir, store, scope) = setup();
+    store.db.execute_batch("DROP TABLE field_drafts;").unwrap();
+    store.db.execute_batch(include_str!("drafts.sql")).unwrap();
+    store.db.pragma_update(None, "user_version", 63).unwrap();
+    store
+        .db
+        .execute(
+            "INSERT INTO field_drafts(workspace,page,body) VALUES(?1,'','waiting')",
+            [scope.workspace.unwrap().to_string()],
+        )
+        .unwrap();
+    crate::migrations::verify_product(&store.db).unwrap();
+    drop(store);
+    let upgraded = ProductStore::open(dir.path(), scope.profile, None).unwrap();
+    let (slot, body): (u8, String) = upgraded
+        .db
+        .query_row("SELECT slot,body FROM field_drafts", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((slot, body), (0, "waiting".into()));
 }

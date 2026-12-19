@@ -23,6 +23,16 @@ impl Positions {
             .retain(|id, entry| current.get(id).is_some_and(|(page, _)| entry.page == *page));
     }
 
+    pub(super) fn transferred(&mut self, card: CardId) {
+        // A delayed sample from the old stage must not overwrite a newer
+        // scroll position after the document has changed windows.
+        if let Some(entry) = self.cards.remove(&card)
+            && let Ok(mut current) = entry.latest.lock()
+        {
+            current.0 += 1;
+        }
+    }
+
     pub(super) fn forget(&mut self, card: CardId) {
         self.cards.remove(&card);
     }

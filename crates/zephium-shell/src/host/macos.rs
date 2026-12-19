@@ -139,3 +139,23 @@ pub fn finish_quit(cx: &mut gpui::AsyncApp) {
         cx.update(|cx| cx.quit())
     }
 }
+
+/// Keep the content view alive for the final native scroll sample.
+pub fn hide_on_close(window: &gpui::Window) {
+    use objc2::{msg_send, runtime::AnyObject};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: GPUI owns this NSView and its window for this main-thread callback.
+    unsafe {
+        let view = raw.ns_view.cast::<AnyObject>().as_ref();
+        let native: Option<&AnyObject> = msg_send![view, window];
+        if let Some(native) = native {
+            let _: () = msg_send![native,orderOut:std::ptr::null::<AnyObject>()];
+        }
+    }
+}

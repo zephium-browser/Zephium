@@ -145,9 +145,9 @@ pub struct Pending { pub ticket: Ticket, pub target: Target, pub state: PendingS
 - **Asking.** `ask` only enqueues. A newer note edit, field draft, camera, placement of the same cards, page address or scroll position for the same document can replace its queued predecessor. The old ticket settles as `Refused(Superseded)`. A write in progress and an intervening ordered edit both stop replacement. The queue is bounded; when full, `settled` yields `Refused(Busy)` at once and the view keeps what the person typed. `settled` resolves only after the feeds have published that revision, so the asking view can act on the new card in its own callback. Everything unsettled is in `pending`; any view can show "not saved", and `Host::quit` returns what is left.
 - **Optimistic display.** Three things may be drawn before they are saved, because the person's hand is on them: text in the editor being typed in, a card being dragged, the camera. Each is interface state tied to a ticket and dropped on its outcome: `Done` means the feed now says the same; anything else puts the confirmed value back with a notice, and an editor keeps its text marked unsaved. Nothing else is shown early. A new card, a removal, "sent", "running" and "done" come only from a feed.
 - **Frames.** The shell holds one model entity per feed. A feed is applied at most once per frame, and the entity notifies only when the pointer changed, so download progress never redraws the sidebar. View-models for `ui` are cached per pointer. The canvas updates only cards whose `changed` moved.
-- **Second window.** The target is another `Window` on the same `Profile`: its own scope, its own `canvas` feed, the same profile-wide values. A web view shows in one window at a time; the other draws its picture. **Today** each link has its own scope and observes the profile’s run book. Native page attachments still serve one window.
-- **Private window.** `Which::Private`: the same code over a product database and an engine partition that exist only for that session, with history and durable grants refused at the store. No second model. (**Today** `--temporary` already does this with a throwaway directory.)
-- **Profiles.** One `Profile` each, with its own writer thread, product database and partition, under one `Host` and one engine.
+- **Second window.** Each link has its own scope, camera, front card, drafts and save queue. The profile shares card revisions and a run book. A deliberate open transfers the live item and its navigation to a fresh native stage. Automatic previews cannot take it. Page prompts follow the item. A run waiting for a page goes to the most recently active window in its workspace, falling back to the last window in that profile.
+- **Private window.** A new profile owns in-memory browser and product stores and an ephemeral engine partition. It has no history, scheduled work, run service or outside bridge. Closing it retires the native partitions and removes the temporary directory. Files the person downloaded stay. The development flag `--temporary` still exercises durable storage inside a throwaway directory.
+- **Profiles.** Named profiles share a locked browser store and have separate settings, product writers, engine partitions and runs. Drafts are keyed by window slot, workspace and page. Existing drafts belong to slot zero. At quit, `session.windows` records each regular window’s slot, scope, camera, front card, display UUID and bounds relative to its work area. A missing display falls back to the primary work area. No native page state is serialized.
 - **Tests and the gallery.** Contract values are plain data with public fields. The gallery and screen tests will hand `Places`, `CanvasView` and `RunsView` to the same screens through `Feeds::fixed`. **Today** behaviour tests and `examples/shots` open a real `Profile` on a throwaway directory. The example seeds the product service, uses stand-in pages and closes the profile before removing the directory. It also covers crowd sizes and slowed transitions outside the app check.
 
 ## 4. How a feature is added
@@ -200,7 +200,7 @@ Each move lands alone with the application running. Moves on one line of the lis
 | 7 (done) | The door: `Caller`, `admit`, control server mounted per profile, writer private to the host | Three separate scope checks |
 | 8 (settings and site prompts done) | Shared settings, keys and profile services. The collection view and other features follow separately. | Duplicate browser shortcut tables and `pull_questions` polling |
 | 9 | Split the shell by screen and by card kind; the kit leaves its manifest. After the look lane | The `#[path]` includes, 2,000-line files |
-| 10 | Window records, second window, private window, profile switch. After the engine trial in section 8 | The single fixed window |
+| 10 | Window records, page transfer, private and named windows. Native verification pending on both systems | The single fixed window |
 | 11 | Delete what 1.0 left, in the order below | See below |
 
 The old code is available at `before-1.0-removal`. Use that tag when porting a feature.
@@ -219,13 +219,36 @@ The old code is available at `before-1.0-removal`. Use that tag when porting a f
 
 ## 8. Where I am not sure
 
-- **One engine, several windows and profiles.** `zephium_engine::install` takes one parent window and one data root. 1.0 ran several profiles and mini windows on it, but through another host. Settle before move 10: two GPUI windows, each with a live page of one profile, then of two, on both systems.
+- **One engine, several windows and profiles.** `install` owns one dispatch queue and a root containing separate profile stores. The construction parent can change as windows close. Each page stage attaches to its own host view on macOS or window handle on Windows. The composition controller moves to the destination visual. Both paths need native verification.
 - **A run with no window on it.** A signed-in read waits as “needs you” until the selected page is presented in an active window in the run’s workspace. `runs::Visible::wait_for_page` applies that rule. A stale selection or action still fails validation.
-- **Quitting from the system.** GPUI gives quit callbacks 200 ms. `Host::quit` must run before `cx.quit()`, which the application controls for its own menu and keys; I did not confirm GPUI lets it delay a quit from the Dock or log-out. Settle by reading the platform quit path; it may need a small vendored patch.
+- **Quitting from the system.** The macOS delegate defers termination until the shared drain replies. On Windows the GPUI quit observer drives the drain synchronously, before GPUI clears its windows and starts its 200 ms timer. If Windows ends the session while GPUI is already borrowed, its fallback posts a quit message and the OS can terminate first. A failed drain leaves the session marker. Closing the last window keeps macOS running and quits on Windows.
 - **Reveal.** That an address is on screen before its page is shown rests on a frame counter, not on a proven presentation. Settle with the hostile probe the migration plan describes.
 - **Back and forward after restart**, and **which note is the truth** (product note records, or Markdown files through `zephium-notes`): both exist; neither is decided here.
 - **Full frame costs remain unmeasured.** The two `one_move_cost` tests measure publication and spatial index work for 500 and 5,000 projected cards. One moved row is durable because the store caps placements at 4,096. `streaming_across_workspaces_and_recovery` measures switching, synthetic run updates with real product commits, and taking a frame on 500 stored cards. It excludes GPUI layout and drawing.
 - **Windows.** Nothing here was run there.
+
+### Private windows and failed opens
+
+The window request carries the originating window id. A private window opened from another private window follows the same named owner. The host keeps that owner open. The settings and site feeds are read-only projections in memory. The permission catalog carries the owner’s revision and only refusals. Moving a page transfers the request and its deadline, issues a new ticket in the destination and clears the old window’s prompt.
+
+| Settings in the catalog | Private behavior | Reason |
+|---|---|---|
+| Appearance, Accent, Material, Motion, Language, Density, Contrast, Theme, CustomTheme, ThemeContrast, Tint, Font, FontSize, CodeFont, Sidebar, Width, resolved keys | Follow owner | Keep the same interface, accessibility choices and shortcuts. |
+| Engine, Map, Shortcuts, CustomSearch, Zoom, Position, External, Close, CloseButton, SwitchOpen | Follow owner | Preserve search and page behavior without opening prior pages. External links still go to a regular window. |
+| Proxy, ProxyAddress, Protection, Sleep, After, Memory, Exceptions, Blocked | Follow owner | Keep network safeguards, resource limits and site rules. |
+| Startup, StartupPages, Home, NewPage, Archive, Models, Retention, Minutes, Goal | Defaults | No personal destinations, restored session, work preferences or time records. |
+| Suggestions, History, Pip, Updates, Outside, Agents, Work, Screenshots, Notes, Tasks, Time, Track, Breaks | Off | Keep typing local, avoid surfacing private content elsewhere and leave background services with the named owner. |
+
+| Owners in `Profile::prepare_inner` | Private behavior and reason |
+|---|---|
+| Settings, keys, proxy and icon routes | Follow the owner. Its public cards and private partitions resolve the same route. An unknown or retired id cannot create a view. WebKit updates existing stores. WebView2 refuses a different route while a matching environment is retained because it would keep using its original arguments. |
+| Blocker, policy, lists, sites, controls | Share the compiled catalog, follow the owner’s enabled switch and site preferences, and install rules per partition. The catalog has no further level setting. HTTPS and referrer rules are fixed by the navigation and reader paths. There are no separate preferences for them. |
+| Permissions, popup, app link and download decisions | Inherit denials only. No standing grants. Windows’ native permission callback gives only the capability, so private views deny those requests. |
+| Browser store, product, profile registry, registration, window slots, saved state, partition, validator, retirement, media, bookmarks, zoom | Fresh local state to separate cookies, content and lifetime. The default zoom follows the owner. Site levels stay behind. |
+| Downloads | Separate library. Explicit downloads survive closing. |
+| Credentials, history, extensions, migration, updates, jobs, runs | Local empty owners with private access restrictions. No saved fills, visit recording, extension restore, imports, update session, schedules, run service or outside bridge. |
+
+The primary process retains the shared store lock. Dropping a failed profile releases its registry reservation. A failed second open drains its writer, releases its slot and shuts down any newly joined profile. A new marker is removed after a clean drain or refusal before joining. A pre-existing interruption marker and an unconfirmed drain keep the recovery signal. Errors go to the requesting window, falling back to the last surviving window. With one profile the shortcut dispatches `ShowPersonMenu`. The sidebar still needs to handle it and offer explicit profile creation.
 
 ## 9. The case against this design
 

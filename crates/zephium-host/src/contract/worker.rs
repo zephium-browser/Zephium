@@ -2,9 +2,17 @@ mod projection;
 use super::*;
 use zephium_core::product as p;
 
+fn valid_camera(camera: &Camera) -> bool {
+    camera.zoom_milli > 0
+        && zephium_core::work::environment::valid_work_coordinates(camera.x, camera.y)
+}
+
 pub(super) struct Worker {
     service: Product,
     sidebar: SpaceId,
+    slot: u8,
+    cameras: BTreeMap<WorkspaceId, Camera>,
+    fronts: BTreeMap<WorkspaceId, CardId>,
 }
 struct State {
     revision: Revision,
@@ -68,7 +76,11 @@ impl Publisher {
             if self.canvas.borrow().scope != state.canvas.scope {
                 queue.prompts.send_replace(Arc::default());
                 queue.pages.send_replace(Arc::default());
-                let scoped = self.runs.borrow().scoped(state.canvas.scope);
+                queue.locate(state.canvas.scope, false);
+                let mut scoped = self.runs.borrow().scoped(state.canvas.scope);
+                scoped
+                    .waiting
+                    .retain(|(key, _)| queue.receives(key.scope()));
                 queue.runs.send_replace(Arc::new(scoped));
             }
             replace(&self.canvas, &state.canvas);
@@ -78,6 +90,27 @@ impl Publisher {
 }
 impl Window {
     pub async fn connect(profile: &Profile) -> Result<(Self, Writer)> {
+        Self::restore(profile, None, None, None).await
+    }
+    pub async fn restore(
+        profile: &Profile,
+        requested: Option<u8>,
+        scope: Option<Scope>,
+        camera: Option<Camera>,
+    ) -> Result<(Self, Writer)> {
+        use std::sync::atomic::Ordering;
+        let old = profile
+            .slots
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
+                let slot = requested.unwrap_or(bits.trailing_ones() as u8);
+                (slot < 32 && bits & (1 << slot) == 0).then(|| bits | (1 << slot))
+            })
+            .map_err(|_| Error::Unavailable)?;
+        let slot = Slot(
+            requested.unwrap_or(old.trailing_ones() as u8),
+            profile.slots.clone(),
+        );
+        let desired = scope.filter(|s| s.profile == profile.id());
         let service = profile.product();
         let events = service.subscribe();
         let suggestions = service.suggestions();
@@ -119,7 +152,10 @@ impl Window {
             }
             snap = service.snapshot(scope).await?;
         }
-        let resume = service.resume().await?;
+        let resume = desired
+            .filter(|s| snap.spaces.iter().any(|v| v.id == s.space))
+            .and_then(|s| s.workspace.map(|w| (s.space, w)))
+            .or(service.resume().await?);
         scope.space = resume
             .map(|r| r.0)
             .unwrap_or(snap.spaces.first().ok_or(Error::Missing)?.id);
@@ -131,14 +167,27 @@ impl Window {
             .map(|r| r.1)
             .filter(|id| menu.active.iter().any(|w| w.id == *id))
             .or(today.workspace);
-        let drafts = service.field_drafts(scope.profile).await?;
+        let drafts = service.field_drafts(slot.0, scope.profile).await?;
 
         let mut worker = Worker {
+            slot: slot.0,
+            fronts: Default::default(),
+            cameras: scope
+                .workspace
+                .zip(
+                    camera
+                        .filter(valid_camera)
+                        .filter(|_| Some(scope) == desired),
+                )
+                .into_iter()
+                .collect(),
             service: service.clone(),
             sidebar: scope.space,
         };
         let state = worker.enter(scope, menu.revision, None).await?;
-        let queue = Queue::new(state.revision);
+        let mut queue = Queue::new(state.revision);
+        queue.windows = profile.windows.clone();
+        queue.locate(state.canvas.scope, true);
         let (mut publisher, feeds) = Publisher::new(&state, &queue, profile);
         publisher.runs = profile.runs.views.subscribe();
         queue.project_runs(state.canvas.scope, &publisher.runs.borrow());
@@ -153,6 +202,8 @@ impl Window {
         ));
         Ok((
             Self {
+                slot: slot.0,
+                private: profile.private,
                 runs: profile.runs.clone(),
                 credentials: Arc::downgrade(&profile.credentials),
                 issued,
@@ -162,7 +213,11 @@ impl Window {
                 feeds,
                 drafts,
             },
-            Writer { queue, task },
+            Writer {
+                queue,
+                task,
+                _slot: slot,
+            },
         ))
     }
 }
@@ -316,7 +371,39 @@ impl Worker {
                     *state = self.load(state.canvas.scope).await?;
                 }
             }
-            Ask::Draft(place, body) => self.service.save_draft(scope.profile, place, body).await?,
+            Ask::Draft(place, body) => {
+                self.service
+                    .save_draft(self.slot, scope.profile, place, body)
+                    .await?
+            }
+            Ask::Edit(Intent::Camera(camera)) if self.slot != 0 => {
+                if !valid_camera(&camera) {
+                    return Err(Error::Invalid);
+                }
+                let workspace = scope.workspace.ok_or(Error::Missing)?;
+                self.cameras.insert(workspace, camera);
+                if scope == state.canvas.scope {
+                    Arc::make_mut(&mut state.canvas).workspace.camera = camera;
+                }
+            }
+            Ask::Edit(Intent::SetOpen(card, open)) if self.slot != 0 => {
+                let workspace = scope.workspace.ok_or(Error::Missing)?;
+                if open {
+                    self.fronts.insert(workspace, card);
+                } else if self.fronts.get(&workspace) == Some(&card) {
+                    self.fronts.remove(&workspace);
+                }
+                if scope == state.canvas.scope {
+                    let front = self.fronts.get(&workspace);
+                    let canvas = Arc::make_mut(&mut state.canvas);
+                    for row in Arc::make_mut(&mut canvas.cards) {
+                        let shown = front == Some(&row.id);
+                        if row.open != shown {
+                            Arc::make_mut(row).open = shown;
+                        }
+                    }
+                }
+            }
             Ask::Position(page, url, at) => {
                 if self
                     .service
@@ -598,12 +685,14 @@ impl Worker {
         struct Connected(Queue);
         impl Drop for Connected {
             fn drop(&mut self) {
+                self.0.retire();
                 self.0.disconnect()
             }
         }
         let _connected = Connected(queue.clone());
         let mut midnight = tokio::time::interval(Duration::from_secs(60));
         midnight.tick().await;
+        let mut windows = queue.windows.subscribe();
         let mut runs = book.views.subscribe();
         runs.mark_changed();
         let mut commands = tokio::task::JoinSet::new();
@@ -711,6 +800,10 @@ impl Worker {
                     queue.finish_run(entry, outcome);
                     continue;
                 }
+                Ok(()) = windows.changed() => {
+                    queue.project_runs(state.canvas.scope, &runs.borrow());
+                    continue;
+                }
                 Ok(()) = runs.changed() => {
                     queue.project_runs(state.canvas.scope, &runs.borrow_and_update());
                     continue;
@@ -804,6 +897,9 @@ async fn one_move_cost() {
         let scope = link.advance().canvas.scope;
         assert!(writer.finish().await);
         let mut worker = Worker {
+            slot: 0,
+            fronts: Default::default(),
+            cameras: Default::default(),
             service: profile.product(),
             sidebar: scope.space,
         };

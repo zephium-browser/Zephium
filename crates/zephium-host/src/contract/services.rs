@@ -73,7 +73,7 @@ impl Window {
         main: &MainThread,
         ask: crate::credentials::CredentialAsk,
     ) -> owner::Result<()> {
-        if !self.queue.changed.same_channel(&main.queue.changed) {
+        if self.private || !self.queue.changed.same_channel(&main.queue.changed) {
             return Err(owner::STALE);
         }
         self.credentials.upgrade().ok_or(owner::CLOSED)?.ask(ask)

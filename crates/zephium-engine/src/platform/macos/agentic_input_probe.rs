@@ -102,7 +102,7 @@ impl EphemeralProbeProfile {
         if !matches!(self.partition, Partition::Ephemeral(_)) {
             return Err(AdapterError::NativeConstruction);
         }
-        super::new_configuration_with_data_store(&self.store)
+        super::new_configuration_with_data_store(&self.store, None)
             .map_err(|_| AdapterError::NativeConstruction)
     }
 }

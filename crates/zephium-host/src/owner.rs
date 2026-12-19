@@ -58,6 +58,35 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
         });
         Self { send, feed, worker }
     }
+    /// A private profile can observe a filtered value but has no write port.
+    pub(crate) fn following(&self, project: fn(&T) -> T) -> Self {
+        let mut source = self.feed();
+        let snapshot = move |source: &mut Feed<T>| {
+            let state = source.borrow_and_update();
+            Arc::new(State {
+                revision: state.revision,
+                value: Arc::new(project(&state.value)),
+                error: None,
+            })
+        };
+        let (publish, feed) = watch::channel(snapshot(&mut source));
+        let (send, mut stop) = mpsc::channel::<Job<A>>(1);
+        let worker = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    ask = stop.recv() => {
+                        let Some((_, reply)) = ask else { break };
+                        let _ = reply.send(Err("Change this in the original window."));
+                    }
+                    result = source.changed() => {
+                        if result.is_err() { break; }
+                        publish.send_replace(snapshot(&mut source));
+                    }
+                }
+            }
+        });
+        Self { send, feed, worker }
+    }
     pub fn feed(&self) -> Feed<T> {
         self.feed.clone()
     }

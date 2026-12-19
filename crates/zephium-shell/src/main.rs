@@ -2,6 +2,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod host;
+mod windows;
+use windows::Desktop;
+use zephium_host::cards::SavedWindow;
 #[cfg(feature = "measure")]
 mod perf;
 
@@ -127,6 +130,8 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let update_root = (!temporary && !cfg!(debug_assertions) && bundled()).then(|| root.clone());
+    let (layout, initial) = tokio::sync::oneshot::channel();
+    let fresh = temp.is_some() && !measuring;
     let startup = runtime.spawn(async move {
         #[cfg(feature = "measure")]
         let temp = if measuring {
@@ -142,18 +147,27 @@ fn main() -> Result<()> {
         }
         #[cfg(feature = "measure")]
         println!("MEASURE directory");
-        let mut profile = Profile::prepare_for_shell(dir).await?;
+        let mut profile = Profile::prepare_for_shell(dir, layout).await?;
         let updates =
             update_root.map(|root| profile.start_updates(root, env!("CARGO_PKG_VERSION")));
         #[cfg(feature = "measure")]
         println!("MEASURE profile");
         let (marker, interrupted) = profile.begin_session().await?;
-        let (product, writer) = Product::connect(&profile)
-            .await
-            .map_err(|_| anyhow::anyhow!("workspace unavailable"))?;
+        let mut saved = profile.take_windows();
+        let first = (!saved.is_empty()).then(|| saved.remove(0));
+        let (mut product, writer) = Product::restore(
+            &profile,
+            first.as_ref().map(|v| v.slot),
+            first.as_ref().map(|v| v.scope),
+            first.as_ref().map(|v| v.camera),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("workspace unavailable"))?;
         #[cfg(feature = "measure")]
         println!("MEASURE product");
+        product.restore = first.as_ref().map(|v| v.front);
         Ok::<_, anyhow::Error>(Startup {
+            saved,
             requests,
             updates,
             listener,
@@ -187,65 +201,48 @@ fn main() -> Result<()> {
         #[cfg(target_os = "macos")]
         zephium_shell::install_menus(cx);
         install_actions(cx, send, temporary);
-        let options = WindowOptions {
-            show: !probe,
-            focus: !probe,
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1280.), px(820.)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(720.), px(480.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Zephium".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(zephium_ui::parts::ground::window_buttons()),
-            }),
-            ..Default::default()
-        };
         cx.spawn(async move |cx| {
-            let open = cx.open_window(options, move |window, cx| {
-                window.set_window_title("Zephium");
-                #[cfg(feature = "measure")]
-                window.on_next_frame(|window, _| {
-                    window.on_next_frame(|_, _| println!("MEASURE frame"));
-                    window.refresh();
-                });
-                window.on_window_should_close(cx, |_, cx| {
-                    cx.quit();
-                    false
-                });
-                cx.new(|_| Opening)
-            });
-            let Ok(handle) = open.await else {
-                if probe {
-                    std::process::exit(1)
-                }
+            let frame = if fresh {
+                None
+            } else {
+                initial.await.unwrap_or_default()
+            };
+            let options = cx.update(|cx| windows::options(frame.as_ref(), probe, cx));
+            let handle = cx
+                .open_window(options, move |window, cx| {
+                    window.set_window_title("Zephium");
+                    window.on_window_should_close(cx, |_, cx| {
+                        cx.quit();
+                        false
+                    });
+                    #[cfg(feature = "measure")]
+                    window.on_next_frame(|window, _| {
+                        window.on_next_frame(|_, _| println!("MEASURE frame"));
+                        window.refresh();
+                    });
+                    cx.new(|_| Opening)
+                })
+                .await;
+            let Ok(handle) = handle else {
                 eprintln!("Cannot open the window");
-                cx.update(|cx| cx.quit());
-                return;
+                std::process::exit(1)
             };
             if !probe {
                 cx.update(|cx| cx.activate(true));
             }
             let Ok(Ok(start)) = startup.await else {
-                if probe {
-                    std::process::exit(1)
-                }
                 eprintln!("Could not open the Zephium profile");
-                cx.update(|cx| cx.quit());
-                return;
+                std::process::exit(1)
             };
-            let _ = handle.update(cx, move |_, window, cx| {
-                let app = cx.new(|cx| match App::new(start, advisories, window, cx) {
-                    Ok(app) => app,
-                    Err(_) => {
-                        eprintln!("Could not start the native page host");
-                        std::process::exit(1)
-                    }
-                });
-                window.replace_root(cx, |window, cx| gpui_component::Root::new(app, window, cx));
-            });
+            if !matches!(
+                handle.update(cx, move |_, window, cx| Desktop::start(
+                    start, advisories, window, cx
+                )),
+                Ok(Ok(()))
+            ) {
+                eprintln!("Could not start the native page host");
+                std::process::exit(1)
+            }
         })
         .detach();
     });
@@ -277,6 +274,7 @@ impl Render for Opening {
 }
 
 struct Startup {
+    saved: Vec<SavedWindow>,
     requests: async_channel::Receiver<Request>,
     updates: Option<zephium_host::updates::Session>,
     listener: Option<tokio::task::JoinHandle<()>>,
@@ -289,85 +287,15 @@ struct Startup {
     writer: Writer,
 }
 
-struct Session {
-    updates: Option<zephium_host::updates::Session>,
-    listener: Option<tokio::task::JoinHandle<()>>,
-    marker: SessionMarker,
-    core: CardHost,
-    writer: Writer,
-    dispatcher: Dispatcher,
-    temp: Option<tempfile::TempDir>,
-}
-
-impl Session {
-    async fn shutdown(self, host: Rc<RefCell<Host>>, deadline: Instant) -> bool {
-        self.core.begin_shutdown();
-        let saved = self
-            .dispatcher
-            .during_shutdown(async {
-                let reads = host.borrow_mut().final_positions();
-                // A page that cannot answer reopens where it was last seen.
-                // That is not a lost change, so it never makes a quit unclean.
-                let _ = tokio::time::timeout(Duration::from_secs(1), async move {
-                    for read in reads {
-                        let _ = read.await;
-                    }
-                })
-                .await;
-                host.borrow_mut().close_all();
-                let saved = self.writer.finish().await;
-                let stopped = matches!(self.core.shutdown(deadline).await, ShutdownOutcome::Clean);
-                saved && stopped
-            })
-            .await;
-        let clean = saved && self.marker.finish().await;
-        drop(host);
-        if let Some(updates) = self.updates
-            && !updates.finish(clean, deadline).await
-        {
-            eprintln!("Update installation failed");
-        }
-        if let Some(listener) = self.listener {
-            listener.abort();
-            let _ = listener.await;
-        }
-        let _ = tokio::task::spawn_blocking(move || zephium_host::diagnostics::finish(clean)).await;
-        if !clean {
-            eprintln!("Browser shutdown incomplete")
-        }
-        if let Some(dir) = self.temp
-            && !matches!(
-                tokio::task::spawn_blocking(move || dir.close()).await,
-                Ok(Ok(()))
-            )
-        {
-            eprintln!("Temporary storage cleanup failed");
-            return false;
-        } else if clean && flags().any(|a| a == "--check-app") {
-            println!("PASS clean quit");
-        } else if clean && cfg!(feature = "measure") && flags().any(|a| a == "--measure") {
-            println!("MEASURE clean");
-        }
-        clean
-    }
-}
-
-// Both the ordinary close task and the synchronous OS end-session boundary
-// can drive the same future. Never start a second drain or a second deadline.
-#[derive(Clone)]
-struct Closing(Rc<RefCell<Pin<Box<dyn Future<Output = bool>>>>>);
-impl Closing {
-    async fn wait(self) {
-        if !std::future::poll_fn(|cx| self.0.borrow_mut().as_mut().poll(cx)).await {
-            std::process::exit(1)
-        }
-    }
-}
-
 struct App {
     shell: Entity<Shell>,
     host: Rc<RefCell<Host>>,
-    session: Option<Session>,
+    writer: Option<Writer>,
+    #[cfg(windows)]
+    hide: Box<dyn Fn()>,
+    live: bool,
+    private: bool,
+    _bounds: Subscription,
     #[cfg(debug_assertions)]
     replay: Option<Task<()>>,
     #[cfg(feature = "measure")]
@@ -376,278 +304,156 @@ struct App {
     check_retry: bool,
     _visibility: Subscription,
     _activation: Subscription,
-    closing: Option<Closing>,
-    _close_task: Option<Task<()>>,
-    #[cfg(target_os = "macos")]
-    _terminate: Task<()>,
-    #[cfg(windows)]
-    hide: Box<dyn Fn()>,
-    _events: Task<()>,
     quit_when_ready: bool,
-    requests: async_channel::Receiver<Request>,
-    _requests: Task<()>,
+
     _pictures: Task<()>,
-    _quit: Subscription,
+
     _appearance: Subscription,
     _look: Subscription,
 }
 
 impl App {
-    fn new(
-        startup: Startup,
-        advisories: RuntimeSecurityAdvisories,
+    fn bind(
+        desktop: Desktop,
+        core: &CardHost,
+        product: Product,
+        writer: &mut Option<Writer>,
+        interrupted: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Self> {
-        let Startup {
-            requests,
-            updates,
-            listener,
-            check,
-            marker,
-            interrupted,
-            temp,
-            profile,
-            product,
-            writer,
-        } = startup;
-        #[cfg(windows)]
-        let _ = check;
-        let (dispatcher, dispatch) = Dispatcher::new(cx);
-        let (core, pages, rx) = CardHost::start(profile, window, dispatch, advisories)?;
+        cx: &mut gpui::App,
+    ) -> Result<Entity<Self>> {
+        let private = core.private();
         let (pictures_tx, pictures_rx) = async_channel::bounded(64);
+        #[cfg(windows)]
+        let hide = Box::new(host::platform::hide_on_close(window)?);
         let host = Rc::new(RefCell::new(product.link.main_thread(
-            pages,
+            core.pages(),
             core.search(),
             pictures_tx,
         )?));
-        host.borrow_mut()
-            .set_active(window.is_window_active() && window.is_visible());
-        let pages = Rc::new(RefCell::new(Surfaces::native(host.clone())));
-        let shell = cx.new(|cx| Shell::new(product, pages.clone(), Chrome::native(), window, cx));
-        if interrupted {
-            tokio::task::spawn_blocking(zephium_host::diagnostics::interrupted);
+        anyhow::ensure!(core.parent(window));
+        if window.is_window_active() {
+            core.activate();
         }
-        let material = zephium_shell::material::Material::install(window);
-        zephium_ui::theme::set_material(material.active(), cx);
-        let look = cx.look();
-        shell.update(cx, |s, cx| {
+        Ok(cx.new(|cx: &mut Context<Self>| {
+            host.borrow_mut()
+                .set_active(window.is_window_active() && window.is_visible());
+            let pages = Rc::new(RefCell::new(Surfaces::native(host.clone())));
+            let id = window.window_handle();
+            desktop.register(core, host.clone(), &pages, window, cx.weak_entity());
+            let shell =
+                cx.new(|cx| Shell::new(product, pages.clone(), Chrome::native(), window, cx));
             if interrupted {
-                s.interrupted(cx);
+                tokio::task::spawn_blocking(zephium_host::diagnostics::interrupted);
             }
-            s.set_material(material);
-            s.set_look(look, cx);
-        });
-        if let Some(outside) = core.outside() {
-            shell.update(cx, |s, cx| s.connect_outside(outside, cx));
-        }
-        let visibility =
-            cx.observe_window_visibility(window, move |this, visibility, window, cx| {
-                if this.session.is_none() {
+            let material = zephium_shell::material::Material::install(window);
+            zephium_ui::theme::set_material(material.active(), cx);
+            let look = cx.look();
+            shell.update(cx, |s, cx| {
+                if interrupted {
+                    s.interrupted(cx);
+                }
+                s.set_material(material);
+                s.set_look(look, cx);
+            });
+            if let Some(outside) = core.outside() {
+                shell.update(cx, |s, cx| s.connect_outside(outside, cx));
+            }
+            let visibility =
+                cx.observe_window_visibility(window, move |this, visibility, window, cx| {
+                    if !this.live {
+                        return;
+                    }
+                    let visible = visibility.is_visible();
+                    this.host.borrow_mut().visibility(visible);
+                    pages.borrow_mut().visibility(visible);
+                    this.host
+                        .borrow_mut()
+                        .set_active(visible && window.is_window_active());
+                    if visible {
+                        this.shell.update(cx, |_, cx| cx.notify());
+                        window.refresh()
+                    }
+                });
+            let active = desktop.clone();
+            let activation = cx.observe_window_activation(window, move |this, window, _cx| {
+                if !this.live {
                     return;
                 }
-                let visible = visibility.is_visible();
-                this.host.borrow_mut().visibility(visible);
-                pages.borrow_mut().visibility(visible);
                 this.host
                     .borrow_mut()
-                    .set_active(visible && window.is_window_active());
-                if visible {
-                    this.shell.update(cx, |_, cx| cx.notify());
-                    window.refresh()
+                    .set_active(window.is_window_active() && window.is_visible());
+                if window.is_window_active() && window.is_visible() {
+                    active.focus(id);
+                    this.shell.update(_cx, |s, cx| {
+                        s.activated(cx);
+                        s.work_ready(window, cx)
+                    });
                 }
+                #[cfg(debug_assertions)]
+                this.try_replay(window, _cx);
             });
-        let activation = cx.observe_window_activation(window, |this, window, _cx| {
-            this.host
-                .borrow_mut()
-                .set_active(window.is_window_active() && window.is_visible());
-            if window.is_window_active() && window.is_visible() {
-                this.shell.update(_cx, |s, cx| s.work_ready(window, cx));
-            }
-            #[cfg(debug_assertions)]
-            this.try_replay(window, _cx);
-        });
-        let events = cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = rx.recv().await {
-                if this
-                    .update_in(cx, |this, window, cx| this.event(event, window, cx))
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            let _ = this.update(cx, |this, cx| this.close(cx));
-        });
-        let pictures = cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = pictures_rx.recv().await {
-                if this
-                    .update_in(cx, |this, window, cx| this.deliver(vec![event], window, cx))
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        });
-        let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            #[cfg(target_os = "macos")]
-            if !check {
-                cx.hide();
-                return false;
-            }
-            weak.update(cx, |this, cx| this.close(cx)).is_err()
-        });
-        let appearance_sub = cx.observe_window_appearance(window, |_, window, cx| {
-            zephium_ui::theme::install(appearance(window.appearance()), cx);
-        });
-        // Every change of the look (appearance, system colours, reduced
-        // motion or transparency) reaches the shell from here.
-        let look_sub = cx.observe_global::<zephium_ui::Look>(|this, cx| {
-            let look = cx.look();
-            if this.shell.read(cx).look() != look {
-                this.shell.update(cx, |s, cx| s.set_look(look, cx));
-            }
-        });
-        Ok(Self {
-            shell,
-            host,
-            quit_when_ready: verifying(),
-            requests: requests.clone(),
-            _requests: cx.spawn_in(window, async move |this, cx| {
-                while let Ok(request) = requests.recv().await {
+            let pictures = cx.spawn_in(window, async move |this, cx| {
+                while let Ok(event) = pictures_rx.recv().await {
                     if this
-                        .update_in(cx, |this, window, cx| {
-                            if this.session.is_none() {
-                                return;
-                            }
-                            match request {
-                                Request::Show(targets) => {
-                                    cx.activate(true);
-                                    window.activate_window();
-                                    this.shell.update(cx, |shell, cx| {
-                                        for target in targets {
-                                            shell.external(target, cx)
-                                        }
-                                    });
-                                }
-                                Request::QuitCheck => {
-                                    if this.host.borrow().core.ready() {
-                                        this.close(cx)
-                                    } else {
-                                        this.quit_when_ready = true;
-                                    }
-                                }
-                            }
-                        })
+                        .update_in(cx, |this, window, cx| this.deliver(vec![event], window, cx))
                         .is_err()
                     {
-                        break;
+                        return;
                     }
                 }
-            }),
-            session: Some(Session {
-                updates,
-                listener,
-                marker,
-                core,
-                dispatcher,
-                writer,
-                temp,
-            }),
-            #[cfg(debug_assertions)]
-            replay: None,
-            #[cfg(feature = "measure")]
-            measure: None,
-            #[cfg(all(debug_assertions, feature = "check-app"))]
-            check_retry: false,
-            _visibility: visibility,
-            _activation: activation,
-            closing: None,
-            _close_task: None,
-            #[cfg(windows)]
-            hide: Box::new(host::platform::hide_on_close(window)?),
-            #[cfg(target_os = "macos")]
-            _terminate: {
-                let (tx, rx) = async_channel::bounded(1);
-                host::platform::defer_quit(tx)?;
-                cx.spawn(async move |this, cx| {
-                    while rx.recv().await.is_ok() {
-                        let _ = this.update(cx, |this, cx| this.close(cx));
-                    }
-                })
-            },
-            _events: events,
-            _pictures: pictures,
-            _quit: cx.on_app_quit(|this, cx| {
-                // Windows may exit as soon as WM_ENDSESSION returns. GPUI
-                // gives the returned future just 200 ms, so finish the
-                // already bounded drain before returning from this callback.
-                if let Some(closing) = this.begin_close(cx) {
-                    cx.foreground_executor().block_on(closing.wait());
+            });
+            let close = desktop.clone();
+            window.on_window_should_close(cx, move |_window, cx| {
+                close.close(id, cx);
+                #[cfg(target_os = "macos")]
+                host::platform::hide_on_close(_window);
+                false
+            });
+            let bounds = cx
+                .observe_window_bounds(window, move |_, window, cx| desktop.bounds(id, window, cx));
+            let appearance_sub = cx.observe_window_appearance(window, |_, window, cx| {
+                zephium_ui::theme::install(appearance(window.appearance()), cx);
+            });
+            // Every change of the look (appearance, system colours, reduced
+            // motion or transparency) reaches the shell from here.
+            let look_sub = cx.observe_global::<zephium_ui::Look>(|this, cx| {
+                let look = cx.look();
+                if this.shell.read(cx).look() != look {
+                    this.shell.update(cx, |s, cx| s.set_look(look, cx));
                 }
-                std::future::ready(())
-            }),
-            _appearance: appearance_sub,
-            _look: look_sub,
-        })
-    }
-
-    fn begin_close(&mut self, cx: &mut gpui::App) -> Option<Closing> {
-        if self.closing.is_some() {
-            return self.closing.clone();
-        }
-        let session = self.session.take()?;
-        let deadline = Instant::now() + Duration::from_secs(8);
-        // A wedged native call cannot poll an async timeout. The marker is
-        // already durable, so even this exit is visible on the next launch.
-        std::thread::spawn(move || {
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            eprintln!("Browser shutdown timed out");
-            std::process::exit(1);
-        });
-        // Drain opens already acknowledged to a second process before closing the writer.
-        self.requests.close();
-        self.shell.update(cx, |shell, cx| {
-            while let Ok(request) = self.requests.try_recv() {
-                if let Request::Show(targets) = request {
-                    for target in targets {
-                        shell.external(target, cx)
-                    }
-                }
+            });
+            Self {
+                shell,
+                host,
+                quit_when_ready: verifying(),
+                writer: writer.take(),
+                #[cfg(windows)]
+                hide,
+                live: true,
+                private,
+                _bounds: bounds,
+                #[cfg(debug_assertions)]
+                replay: None,
+                #[cfg(feature = "measure")]
+                measure: None,
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                check_retry: false,
+                _visibility: visibility,
+                _activation: activation,
+                _pictures: pictures,
+                _appearance: appearance_sub,
+                _look: look_sub,
             }
-            shell.save_before_quit(cx);
-        });
-        #[cfg(target_os = "macos")]
-        cx.hide();
-        #[cfg(windows)]
-        (self.hide)();
-        let closing = Closing(Rc::new(RefCell::new(Box::pin(
-            session.shutdown(self.host.clone(), deadline),
-        ))));
-        self.closing = Some(closing.clone());
-        Some(closing)
+        }))
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        if self.session.is_none() {
-            return;
-        }
-        let Some(closing) = self.begin_close(cx) else {
-            return;
-        };
-        self._close_task = Some(cx.spawn(async move |this, cx| {
-            closing.wait().await;
-            let _ = this.update(cx, |this, _| this.closing = None);
-            #[cfg(target_os = "macos")]
-            host::platform::finish_quit(cx);
-            #[cfg(windows)]
-            cx.update(|cx| cx.quit());
-        }));
+        cx.quit();
     }
-
     #[cfg(debug_assertions)]
     fn try_replay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.replay.is_some() || self.session.is_none() {
+        if self.replay.is_some() || !self.live {
             return;
         }
         #[cfg(feature = "check-app")]
@@ -717,8 +523,24 @@ impl App {
         }));
     }
 
+    fn ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.host.borrow().core.ready() {
+            return;
+        }
+        if self.quit_when_ready {
+            self.close(cx);
+            return;
+        }
+        self.shell.update(cx, |s, cx| s.work_ready(window, cx));
+        window.refresh();
+        #[cfg(feature = "measure")]
+        self.measure(window, cx);
+        #[cfg(debug_assertions)]
+        self.try_replay(window, cx);
+    }
+
     fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session.is_none() {
+        if !self.live {
             return;
         }
         let event = match event {
@@ -727,7 +549,7 @@ impl App {
                 self.shell.update(cx, |s, cx| s.ask_outside(permission, cx));
                 return;
             }
-            Event::Panel => {
+            Event::Panel(_) => {
                 self.host.borrow_mut().core.panel();
                 return;
             }
@@ -741,13 +563,14 @@ impl App {
                 self.host.borrow_mut().core.pressure(level);
                 return;
             }
-            Event::Downloads(update) => {
+            Event::Downloads(_, update) => {
                 self.shell.update(cx, |_, cx| {
                     cx.emit(zephium_shell::pages::DownloadProgress(update));
                     cx.notify()
                 });
                 return;
             }
+            Event::ProfileFailed(_) => return,
             Event::Failed => {
                 if self.quit_when_ready {
                     std::process::exit(1)
@@ -758,36 +581,8 @@ impl App {
             }
         };
         match event {
-            EngineEvent::ContentRulesSettled {
-                profile,
-                requested,
-                settlement,
-            } => {
-                let ready = self
-                    .host
-                    .borrow_mut()
-                    .core
-                    .policy(profile, requested, settlement);
-                if ready && self.host.borrow().core.ready() {
-                    if self.quit_when_ready {
-                        self.close(cx);
-                        return;
-                    }
-                    self.shell.update(cx, |s, cx| s.work_ready(window, cx));
-                    window.refresh();
-                    #[cfg(feature = "measure")]
-                    self.measure(window, cx);
-                    #[cfg(debug_assertions)]
-                    self.try_replay(window, cx);
-                } else if !ready {
-                    if self.quit_when_ready {
-                        std::process::exit(1)
-                    }
-                    eprintln!("Page policy unavailable");
-                    self.close(cx)
-                }
-            }
-            EngineEvent::ProfileRestartRequired { .. } => self.close(cx),
+            EngineEvent::ContentRulesSettled { .. } => self.ready(window, cx),
+            EngineEvent::ProfileRestartRequired { .. } => (),
             EngineEvent::ShortcutPressed { command, .. } => {
                 if let Some(command) = zephium_shell::Command::from_id(&command) {
                     self.shell
@@ -812,8 +607,27 @@ impl App {
 }
 
 impl Render for App {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.shell.clone()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.private {
+            let p = cx.look().palette;
+            gpui::div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(p.surface.canvas)
+                .child(gpui::div().flex_1().min_h_0().child(self.shell.clone()))
+                .child(
+                    gpui::div()
+                        .flex()
+                        .justify_center()
+                        .text_step(text::BODY)
+                        .text_color(p.text.secondary)
+                        .child("Private window · Downloads stay on this device"),
+                )
+                .into_any_element()
+        } else {
+            self.shell.clone().into_any_element()
+        }
     }
 }
 
@@ -821,6 +635,51 @@ gpui::actions!(application, [ShowWindow, MakeDefault, ShowLogs]);
 
 fn install_actions(cx: &mut gpui::App, send: async_channel::Sender<Request>, temporary: bool) {
     use gpui::MenuItem;
+    use zephium_shell::actions::{NewWindow, PrivateWindow, ProfileWindow};
+    let new = send.clone();
+    cx.on_action(move |_: &NewWindow, cx| {
+        let _ = new.try_send(cx.active_window().map_or(Request::NewWindow, |w| {
+            Request::NewWindowFrom(w.window_id().as_u64())
+        }));
+    });
+    let private = send.clone();
+    cx.on_action(move |_: &PrivateWindow, cx| {
+        let _ = private.try_send(Request::Private(
+            cx.active_window().map(|w| w.window_id().as_u64()),
+        ));
+    });
+    let profile = send.clone();
+    cx.on_action(move |_: &ProfileWindow, cx| {
+        let _ = profile.try_send(Request::OtherProfile(
+            cx.active_window().map(|w| w.window_id().as_u64()),
+        ));
+    });
+
+    cx.bind_keys([
+        gpui::KeyBinding::new(
+            if cfg!(windows) { "ctrl-n" } else { "cmd-n" },
+            NewWindow,
+            None,
+        ),
+        gpui::KeyBinding::new(
+            if cfg!(windows) {
+                "ctrl-shift-n"
+            } else {
+                "cmd-shift-n"
+            },
+            PrivateWindow,
+            None,
+        ),
+        gpui::KeyBinding::new(
+            if cfg!(windows) {
+                "ctrl-alt-n"
+            } else {
+                "cmd-alt-n"
+            },
+            ProfileWindow,
+            None,
+        ),
+    ]);
     cx.on_action(move |_: &ShowWindow, _| {
         let _ = send.try_send(Request::Show(vec![]));
     });

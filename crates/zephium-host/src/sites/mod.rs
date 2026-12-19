@@ -48,6 +48,42 @@ pub struct SiteState {
 }
 pub type Sites = Owner<SiteAsk, SiteState>;
 pub(crate) type Catalog = Option<Arc<PagePermissionCatalog>>;
+pub(crate) struct Permissions {
+    all: watch::Sender<Catalog>,
+    denied: watch::Sender<Catalog>,
+}
+impl Permissions {
+    pub(crate) fn new(catalog: Arc<PagePermissionCatalog>) -> Self {
+        let this = Self {
+            all: watch::channel(None).0,
+            denied: watch::channel(None).0,
+        };
+        this.publish(Some(catalog));
+        this
+    }
+    pub(crate) fn feed(&self, private: bool) -> watch::Receiver<Catalog> {
+        if private {
+            self.denied.subscribe()
+        } else {
+            self.all.subscribe()
+        }
+    }
+    fn publish(&self, catalog: Catalog) {
+        let denied = catalog.as_ref().and_then(|c| {
+            let grants = c
+                .grants()
+                .iter()
+                .filter(|g| g.decision == RememberedPagePermission::Deny)
+                .cloned()
+                .collect();
+            PagePermissionCatalog::new(c.revision(), grants)
+                .ok()
+                .map(Arc::new)
+        });
+        self.denied.send_replace(denied);
+        self.all.send_replace(catalog);
+    }
+}
 const READ: &str = "Couldn’t read this site’s permissions.";
 const WRITE: &str = "Couldn’t save this site’s permissions.";
 const UNSUPPORTED: &str = "This permission can’t be saved on this system.";
@@ -67,29 +103,40 @@ pub(crate) fn config(store: &SqliteStore, id: ProfileId) -> Result<ProfileBlocke
         _ => Err("Couldn’t read blocking preferences."),
     }
 }
+impl SiteState {
+    pub(crate) fn private(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            exceptions: self.exceptions.clone(),
+            ..Default::default()
+        }
+    }
+}
 struct Service {
+    sites: watch::Sender<Arc<BlockerSitePreferences>>,
     policy: watch::Sender<ProfileBlockerConfig>,
     store: Arc<SqliteStore>,
     partition: Partition,
-    permissions: watch::Sender<Catalog>,
+    permissions: Permissions,
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
     engine: Arc<OnceLock<Weak<WebviewEngine>>>,
 }
 pub(crate) fn new(
     policy: watch::Sender<ProfileBlockerConfig>,
-    sites: &BlockerSitePreferences,
+    sites: watch::Sender<Arc<BlockerSitePreferences>>,
     store: Arc<SqliteStore>,
     partition: Partition,
-    permissions: watch::Sender<Catalog>,
+    permissions: Permissions,
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
     engine: Arc<OnceLock<Weak<WebviewEngine>>>,
 ) -> Sites {
     let initial = SiteState {
         enabled: policy.borrow().config.enabled,
-        exceptions: sites.paused_sites().cloned().collect(),
+        exceptions: sites.borrow().paused_sites().cloned().collect(),
         ..Default::default()
     };
     let service = Service {
+        sites,
         policy,
         store,
         partition,
@@ -283,7 +330,7 @@ impl Service {
                 wait(|done| self.store.update_profile_blocker_sites(
                     id,
                     old.revision(),
-                    Arc::new(next),
+                    Arc::new(next.clone()),
                     done
                 ))?,
                 BlockerSiteUpdateOutcome::Updated(_)
@@ -291,6 +338,7 @@ impl Service {
         {
             return Err("Couldn’t save the blocking change.");
         }
+        self.sites.send_replace(Arc::new(next));
         if !wait(|done| {
             engine.set_blocker_site_preferences(id, prepared, BlockerSiteCompletion::new(done));
             true
@@ -339,7 +387,7 @@ impl Service {
         Ok(rows)
     }
     fn catalog(&self, id: ProfileId) -> Result<Arc<PagePermissionCatalog>> {
-        if let Some(c) = self.permissions.borrow().clone() {
+        if let Some(c) = self.permissions.all.borrow().clone() {
             return Ok(c);
         }
         let PagePermissionCatalogLoadOutcome::Loaded(c) =
@@ -348,7 +396,7 @@ impl Service {
             return Err(READ);
         };
         let c = Arc::new(c);
-        self.permissions.send_replace(Some(c.clone()));
+        self.permissions.publish(Some(c.clone()));
         Ok(c)
     }
     fn permission(
@@ -399,7 +447,7 @@ impl Service {
                     .clone()
                     .apply_patch(&patch)
                     .map_err(|_| STALE)?;
-                self.permissions.send_replace(None);
+                self.permissions.publish(None);
                 let result = wait(|done| {
                     self.store
                         .mutate_page_permission_catalog(id, catalog.revision(), patch, done)
@@ -409,7 +457,7 @@ impl Service {
                     return Err(WRITE);
                 }
                 self.permissions
-                    .send_replace(Some(Arc::new(next.into_parts().0)));
+                    .publish(Some(Arc::new(next.into_parts().0)));
             }
         }
         Ok(())
@@ -531,4 +579,37 @@ async fn revocation_through_the_window_removes_only_the_selected_grant() {
         "https://example.org:8443"
     );
     assert!(writer.finish().await && profile.close().await);
+}
+
+#[test]
+fn private_permissions_follow_refusals_and_fail_closed_during_replacement() {
+    let origin = PageOrigin::parse_exact("https://example.org").unwrap();
+    let mut catalog =
+        PagePermissionCatalog::new(PagePermissionCatalogRevision::INITIAL, vec![]).unwrap();
+    for (kind, decision) in [
+        (SitePermissionKind::Camera, RememberedPagePermission::Allow),
+        (
+            SitePermissionKind::Microphone,
+            RememberedPagePermission::Deny,
+        ),
+    ] {
+        let change = patch(&catalog, &origin, kind, Some(decision)).unwrap();
+        catalog = catalog.apply_patch(&change).unwrap().into_parts().0;
+    }
+    let permissions = Permissions::new(Arc::new(catalog.clone()));
+    let private = permissions.feed(true);
+    let initial = private.borrow().clone().unwrap();
+    assert_eq!(initial.decision(&origin, PagePermissionKind::Camera), None);
+    assert_eq!(
+        initial.decision(&origin, PagePermissionKind::Microphone),
+        Some(RememberedPagePermission::Deny)
+    );
+    permissions.publish(None);
+    assert!(private.borrow().is_none());
+    let change = patch(&catalog, &origin, SitePermissionKind::Microphone, None).unwrap();
+    let updated = catalog.apply_patch(&change).unwrap().into_parts().0;
+    permissions.publish(Some(Arc::new(updated)));
+    let latest = private.borrow().clone().unwrap();
+    assert_ne!(latest.revision(), initial.revision());
+    assert!(latest.grants().is_empty());
 }

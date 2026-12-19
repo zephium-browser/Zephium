@@ -226,6 +226,12 @@ pub(crate) struct Offered {
 }
 
 impl Native {
+    pub(crate) fn for_profile(&self, pages: Presentation) -> Self {
+        Self {
+            pages,
+            actions: self.actions.clone(),
+        }
+    }
     pub(crate) fn new(engine: &mut WebviewEngine, pages: Presentation) -> Self {
         Self {
             actions: engine.page_actions(),

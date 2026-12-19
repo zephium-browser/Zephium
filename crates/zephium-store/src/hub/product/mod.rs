@@ -23,7 +23,7 @@ pub struct ProductStore {
     db: Connection,
     profile: ProfileId,
     media: crate::MediaStore,
-    _lock: std::fs::File,
+    _lock: Option<std::fs::File>,
 }
 
 fn require(ok: bool) -> Result<()> {
@@ -109,10 +109,36 @@ impl ProductStore {
         crate::migrations::verify_product(&check).map_err(error)?;
         revision(&check, profile).map_err(error)?;
         drop(check);
-        let mut db = filesystem::open_database(&path).map_err(error)?;
+        let db = filesystem::open_database(&path).map_err(error)?;
         filesystem::configure(&db).map_err(error)?;
         crate::migrations::verify_product(&db).map_err(error)?;
         revision(&db, profile).map_err(error)?;
+        Self::upgrade(db, profile, root, Some(lock))
+    }
+
+    pub fn private(root: &Path, profile: ProfileId) -> std::result::Result<Self, Error> {
+        let mut db = Connection::open_in_memory().map_err(error)?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;")
+            .map_err(error)?;
+        let tx = db.transaction().map_err(error)?;
+        crate::migrations::product_prefix(&tx).map_err(error)?;
+        tx.execute_batch(include_str!("schema.sql"))
+            .map_err(error)?;
+        tx.execute("INSERT INTO product VALUES(?1,0)", [profile.to_string()])
+            .map_err(error)?;
+        tx.execute_batch(include_str!("retire.sql"))
+            .map_err(error)?;
+        tx.pragma_update(None, "user_version", 56).map_err(error)?;
+        tx.commit().map_err(error)?;
+        Self::upgrade(db, profile, root, None)
+    }
+
+    fn upgrade(
+        mut db: Connection,
+        profile: ProfileId,
+        root: &Path,
+        lock: Option<std::fs::File>,
+    ) -> std::result::Result<Self, Error> {
         if db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .map_err(error)?
@@ -185,6 +211,17 @@ impl ProductStore {
         {
             let tx = db.transaction().map_err(error)?;
             tx.execute_batch(include_str!("today.sql")).map_err(error)?;
+            crate::migrations::verify_product(&tx).map_err(error)?;
+            tx.commit().map_err(error)?;
+        }
+        if db
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .map_err(error)?
+            == 63
+        {
+            let tx = db.transaction().map_err(error)?;
+            tx.execute_batch(include_str!("windows.sql"))
+                .map_err(error)?;
             crate::migrations::verify_product(&tx).map_err(error)?;
             tx.commit().map_err(error)?;
         }

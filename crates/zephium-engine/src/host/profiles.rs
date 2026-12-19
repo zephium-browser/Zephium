@@ -318,6 +318,47 @@ fn linux_erasure_release_matches(
 }
 
 impl EngineHost {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn refresh_proxy(
+        &self,
+        owner: ProfileId,
+        proxy: Option<&zephium_core::proxy::ProxyServer>,
+    ) -> bool {
+        let stores = self
+            .macos_ephemeral_data_stores
+            .iter()
+            .filter(|&(&id, _)| id == owner || crate::network::owner(id) == Some(owner))
+            .map(|(_, store)| store)
+            .chain(self.webext.data_store(owner));
+        crate::platform::imp::proxy::apply_stores(stores, proxy).is_ok()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn refresh_proxy(
+        &self,
+        owner: ProfileId,
+        proxy: Option<&zephium_core::proxy::ProxyServer>,
+    ) -> bool {
+        // A retained WebView2 environment ignores new browser arguments. Never
+        // acknowledge a route switch while it can still use the old process.
+        if crate::network::for_profile(owner).is_ok_and(|prior| prior.as_ref() == proxy) {
+            return true;
+        }
+        #[cfg(feature = "agentic-browser")]
+        if self
+            .anonymous_work_environments
+            .values()
+            .any(|entry| entry.profile == owner)
+        {
+            return false;
+        }
+        !self
+            .environments
+            .keys()
+            .chain(self.unproven_environments.keys())
+            .any(|&id| id == owner || crate::network::owner(id) == Some(owner))
+    }
+
     #[cfg(all(unix, not(target_os = "macos")))]
     pub(super) fn retain_linux_data_manager_obligation(
         &mut self,
@@ -846,6 +887,8 @@ impl EngineHost {
     ) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         self.forget_certificate_exceptions(profile);
+        #[cfg(feature = "agentic-browser")]
+        self.public_cards.remove(&profile);
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(downloads) = self
             .downloads

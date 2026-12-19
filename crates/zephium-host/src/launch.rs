@@ -65,6 +65,10 @@ fn target(raw: &str) -> Option<Target> {
 }
 
 pub enum Request {
+    NewWindow,
+    NewWindowFrom(u64),
+    Private(Option<u64>),
+    OtherProfile(Option<u64>),
     Show(Vec<Target>),
     QuitCheck,
 }
@@ -242,6 +246,7 @@ async fn listen(
                 let mut bytes = vec![0; n];
                 stream.read_exact(&mut bytes).await?;
                 let request = match serde_json::from_slice::<Option<Vec<String>>>(&bytes)? {
+                    Some(inputs) if inputs.is_empty() => Request::NewWindow,
                     Some(inputs) if inputs.len() <= MAX_EXTERNAL_TARGETS => open(inputs),
                     None if check => Request::QuitCheck,
                     _ => anyhow::bail!("invalid launch request"),
@@ -344,6 +349,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        assert!(
+            listen(id.clone(), files(), "test", send.clone(), false, Some(&[]))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(rx.recv().await, Ok(Request::NewWindow)));
         let urls = vec!["https://example.org/".into(), "data:,hi".into()];
         assert!(listen(id, files(), "test", send, false, Some(&urls))
             .await

@@ -197,6 +197,19 @@ impl ProductService {
         if profile.kind == ProfileKind::Incognito {
             return Err(Error::Invalid);
         }
+        Self::start(
+            move || ProductStore::open(&directory, profile.id, source.as_deref()),
+            profile.id,
+        )
+        .await
+    }
+    pub async fn private(directory: PathBuf, id: ProfileId) -> Result<Self, Error> {
+        Self::start(move || ProductStore::private(&directory, id), id).await
+    }
+    async fn start(
+        open: impl FnOnce() -> Result<ProductStore, Error> + Send + 'static,
+        id: ProfileId,
+    ) -> Result<Self, Error> {
         let (requests, mut queue) = mpsc::channel(64);
         let (changes, _) = broadcast::channel(128);
         let events = changes.clone();
@@ -206,7 +219,7 @@ impl ProductService {
         std::thread::Builder::new()
             .name("zephium-product".into())
             .spawn(move || {
-                let store = match ProductStore::open(&directory, profile.id, source.as_deref()) {
+                let store = match open() {
                     Ok(store) => store,
                     Err(error) => {
                         let _ = started.send(Err(error));
@@ -218,8 +231,8 @@ impl ProductService {
                     return;
                 };
                 let records = match store
-                    .read_records(profile.id)
-                    .and_then(|rows| Cache::load(profile.id, rows))
+                    .read_records(id)
+                    .and_then(|rows| Cache::load(id, rows))
                 {
                     Ok(value) => value,
                     Err(error) => {
@@ -337,17 +350,20 @@ impl ProductService {
 
     pub async fn field_drafts(
         &self,
+        slot: u8,
         profile: ProfileId,
     ) -> Result<Vec<(FieldPlace, String)>, Error> {
-        self.on_worker(move |w| w.store.field_drafts(profile)).await
+        self.on_worker(move |w| w.store.field_drafts(slot, profile))
+            .await
     }
     pub async fn save_draft(
         &self,
+        slot: u8,
         profile: ProfileId,
         place: FieldPlace,
         body: String,
     ) -> Result<(), Error> {
-        self.on_worker(move |w| w.store.save_draft(profile, place, &body))
+        self.on_worker(move |w| w.store.save_draft(slot, profile, place, &body))
             .await
     }
     pub async fn save_position(

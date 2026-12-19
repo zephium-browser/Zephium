@@ -131,8 +131,10 @@ impl EngineHost {
             // admission proof at physical execution time.
             return;
         }
-        if self.erasure_tombstones.contains(&partition.profile()) {
-            eprintln!("privacy: rejected view creation for tombstoned profile");
+        if crate::network::for_profile(partition.profile()).is_err()
+            || self.erasure_tombstones.contains(&partition.profile())
+        {
+            eprintln!("privacy: rejected view creation for unavailable profile");
             self.sink
                 .emit_for(event_token, EngineEvent::ViewCreationFailed { id });
             return;
@@ -668,7 +670,7 @@ impl EngineHost {
         let workflow = false;
         #[cfg(feature = "agentic-browser")]
         let public_card =
-            matches!(partition,Partition::Ephemeral(id) if self.public_cards==Some(id));
+            matches!(partition,Partition::Ephemeral(id) if self.public_cards.contains(&id));
         #[cfg(not(feature = "agentic-browser"))]
         let public_card = false;
         let public_target = move |target: &str| {
@@ -710,7 +712,9 @@ impl EngineHost {
         } else {
             None
         };
-        if self.erasure_tombstones.contains(&partition.profile()) {
+        if crate::network::for_profile(partition.profile()).is_err()
+            || self.erasure_tombstones.contains(&partition.profile())
+        {
             if report_failure {
                 event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
             }
@@ -1182,7 +1186,10 @@ impl EngineHost {
                         return None;
                     }
                     let configuration =
-                        match crate::platform::imp::new_configuration_with_data_store(&store) {
+                        match crate::platform::imp::new_configuration_with_data_store(
+                            &store,
+                            Some(profile),
+                        ) {
                             Ok(configuration) => configuration,
                             Err(error) => {
                                 // Keep the newly-created store in the host map.
@@ -1212,7 +1219,7 @@ impl EngineHost {
                     self.refresh_profile_scriptlets(profile);
                     if crate::platform::imp::proxy::apply(
                         &configuration,
-                        crate::network::current().as_ref(),
+                        crate::network::for_profile(profile).ok()?.as_ref(),
                     )
                     .is_err()
                     {
@@ -1338,7 +1345,8 @@ impl EngineHost {
             // browser-owned broker below.
             .with_permission_handler(move |kind| {
                 #[cfg(target_os = "windows")]
-                if !permission_presentation.load(Ordering::Acquire)
+                if matches!(partition, Partition::Ephemeral(_))
+                    || !permission_presentation.load(Ordering::Acquire)
                     || !crate::platform::imp::permission_window_is_foreground(permission_window)
                 {
                     return wry::PermissionResponse::Deny;
@@ -1668,7 +1676,9 @@ impl EngineHost {
                 // Wry disables SmartScreen in its default argument set. Keep
                 // only the browser-UI suppressions so content protection stays
                 // enabled in the WebView2 runtime.
-                .with_additional_browser_args(crate::network::browser_arguments())
+                .with_additional_browser_args(crate::network::profile_arguments(
+                    partition.profile(),
+                )?)
                 .with_browser_accelerator_keys(false)
                 // A page's bars are Windows 11's own thin overlay ones, as in
                 // Edge with them on, not the classic gutter and arrows. Every
@@ -2224,13 +2234,7 @@ impl EngineHost {
             use super::chrome::ChromeLayer;
             use wry::WebViewBuilderExtWindows;
             if let Some(destination) = self.chrome.destination(id.get()) {
-                let Some(host) = destination.upgrade() else {
-                    if report_failure {
-                        event_permit
-                            .emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
-                    }
-                    return None;
-                };
+                let host = destination;
                 builder = builder.with_composition_host(host);
             }
         }
@@ -3247,6 +3251,16 @@ impl EngineHost {
         extensions_enabled: bool,
         retain_bootstrap: bool,
     ) -> Result<Option<WindowsEnvironmentBootstrap>, WindowsProfileEnvironmentFailure> {
+        #[cfg(feature = "agentic-browser")]
+        let route = self
+            .anonymous_work_environments
+            .values()
+            .find(|entry| entry.native_profile == profile)
+            .map_or(profile, |entry| entry.profile);
+        #[cfg(not(feature = "agentic-browser"))]
+        let route = profile;
+        let arguments = crate::network::profile_arguments(route)
+            .ok_or(WindowsProfileEnvironmentFailure::Mismatch)?;
         self.collect_pending_windows_cleanup_debts();
         if std::time::Instant::now() >= deadline
             || self.windows_view_admission_blocked(profile)
@@ -3350,7 +3364,7 @@ impl EngineHost {
                 .with_page_close_policy(wry::PageClosePolicy::Ignore);
             use wry::WebViewBuilderExtWindows;
             let builder = builder
-                .with_additional_browser_args(crate::network::browser_arguments())
+                .with_additional_browser_args(arguments)
                 .with_browser_accelerator_keys(false)
                 // The same as a page's, or this profile's pages are refused.
                 .with_scroll_bar_style(wry::ScrollBarStyle::FluentOverlay)

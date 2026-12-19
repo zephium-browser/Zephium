@@ -24,6 +24,12 @@ impl Product {
             writer: ProductService::open(path, profile, None).await?,
         })
     }
+    pub(crate) async fn private(path: PathBuf, id: ProfileId) -> Result<Self, Error> {
+        Ok(Self {
+            id,
+            writer: ProductService::private(path, id).await?,
+        })
+    }
     pub(crate) async fn close(self) -> Result<(), Error> {
         self.writer.close().await
     }
@@ -81,19 +87,21 @@ impl Product {
     }
     pub(crate) async fn field_drafts(
         &self,
+        slot: u8,
         id: ProfileId,
     ) -> Result<Vec<(FieldPlace, String)>, Error> {
         self.check(id)?;
-        self.writer.field_drafts(id).await
+        self.writer.field_drafts(slot, id).await
     }
     pub(crate) async fn save_draft(
         &self,
+        slot: u8,
         id: ProfileId,
         place: FieldPlace,
         body: String,
     ) -> Result<(), Error> {
         self.check(id)?;
-        self.writer.save_draft(id, place, body).await
+        self.writer.save_draft(slot, id, place, body).await
     }
     pub(crate) async fn save_position(
         &self,

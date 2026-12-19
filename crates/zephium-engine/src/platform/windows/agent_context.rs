@@ -1894,7 +1894,7 @@ where
         .with_permission_handler(|_| wry::PermissionResponse::Deny)
         .with_download_policy(DownloadPolicy::DenyWithoutMetadata)
         .with_page_close_policy(PageClosePolicy::Ignore)
-        .with_additional_browser_args(crate::network::browser_arguments())
+        // The authorized environment already owns its profile’s proxy.
         .with_browser_accelerator_keys(false)
         .with_default_context_menus(false)
         .with_environment(environment.clone());

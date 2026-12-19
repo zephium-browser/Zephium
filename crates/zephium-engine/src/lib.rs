@@ -2002,6 +2002,63 @@ impl WebviewEngine {
         attached.get()
     }
 
+    #[cfg(feature = "agentic-browser")]
+    fn register_network(
+        &self,
+        id: ProfileId,
+        public: ProfileId,
+        owner: Option<ProfileId>,
+        proxy: Option<zephium_core::proxy::ProxyServer>,
+    ) -> bool {
+        if !network::register(id, public, owner, proxy) {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if !network::for_profile(id).is_ok_and(|route| {
+            route.is_none_or(|proxy| platform::imp::proxy::configuration_for(&proxy).is_some())
+        }) {
+            network::retire(id, public);
+            return false;
+        }
+        true
+    }
+
+    pub fn profile_proxy(
+        &self,
+        id: ProfileId,
+        proxy: Option<zephium_core::proxy::ProxyServer>,
+        done: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(7);
+        self.answer_on_host(
+            done,
+            |done| done(false),
+            move |_host, done| {
+                if std::time::Instant::now() >= deadline {
+                    return done(false);
+                }
+                #[cfg(any(target_os = "macos", windows))]
+                if network::for_profile(id).is_err() || !_host.refresh_proxy(id, proxy.as_ref()) {
+                    return done(false);
+                }
+                done(network::set_profile(id, proxy))
+            },
+        );
+    }
+
+    pub fn forget_profile_proxy(&self, id: ProfileId, public: ProfileId) {
+        network::retire(id, public);
+    }
+
+    /// Update the construction parent before the previous window goes away.
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn set_parent(&self, window: &dyn raw_window_handle::HasWindowHandle) -> bool {
+        let Ok(handle) = window.window_handle() else {
+            return false;
+        };
+        let raw = handle.as_raw();
+        host::try_with(move |host| host.set_parent(raw))
+    }
     /// Installs the profile-scoped download service before raw views are made.
     pub fn initialize_downloads(
         &self,
@@ -2063,16 +2120,27 @@ impl WebviewEngine {
 
     /// Only this fresh, process-local partition admits anonymous card reads.
     #[cfg(feature = "agentic-browser")]
-    pub fn public_card_partition(&self) -> Option<Partition> {
+    pub fn public_card_partition(
+        &self,
+        profile: ProfileId,
+        owner: Option<ProfileId>,
+        proxy: Option<zephium_core::proxy::ProxyServer>,
+    ) -> Option<Partition> {
         let id = ProfileId::generate();
-        self.run(move || {
+        if !self.register_network(profile, id, owner, proxy) {
+            return None;
+        }
+        if !self.run(move || {
             host::try_with(move |host| {
-                host.public_cards.get_or_insert(id);
+                host.public_cards.insert(id);
                 #[cfg(target_os = "macos")]
                 host.prepare_profile(Partition::Ephemeral(id));
             });
-        })
-        .then_some(Partition::Ephemeral(id))
+        }) {
+            network::retire(profile, id);
+            return None;
+        }
+        Some(Partition::Ephemeral(id))
     }
 
     /// Switches the Ask panel's Browse reader on with `policy`, or off with
@@ -4306,6 +4374,7 @@ pub fn run_windows_semantic_action_guard_probe(
 }
 
 #[cfg(feature = "agentic-browser")]
+#[derive(Clone)]
 pub struct PageActions(MainThreadDispatch);
 #[cfg(feature = "agentic-browser")]
 impl PageActions {
