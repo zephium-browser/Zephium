@@ -529,11 +529,7 @@ impl<'a> Journal<'a> {
             self.board.summary = "Stopped before the workflow finished.".into();
             TaskState::Cancelled
         } else {
-            self.board.summary = match self.workflow.collects.as_slice() {
-                [] => format!("Completed {}", self.workflow.name),
-                [first] => format!("Updated {}", first.name),
-                [first, rest @ ..] => format!("Updated {} and {} more", first.name, rest.len()),
-            };
+            self.board.summary = brought(&self.workflow, &self.board.pieces);
             TaskState::Done
         };
         if let Err(error) = self.publish(state).await {
@@ -560,6 +556,42 @@ impl<'a> Journal<'a> {
             repoint,
             failures: self.failures,
         })
+    }
+}
+
+/// What came out of a finished workflow: "Pears: $50; Apples: $70".
+fn brought(workflow: &Workflow, pieces: &[Piece]) -> String {
+    const SAID: usize = 3;
+    let said: Vec<String> = workflow
+        .collects
+        .iter()
+        .filter_map(|c| {
+            let piece = pieces.iter().find(|p| p.id == c.id && !p.stale)?;
+            let line = piece.value.lines().map(str::trim).find(|l| !l.is_empty())?;
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            // A long reading says its first sentence.
+            let line = match line.find(". ") {
+                Some(end) if line.len() > 120 => line[..end].to_owned(),
+                _ => line,
+            };
+            let mut end = line.len().min(240);
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            let line = &line[..end];
+            Some(if line.to_lowercase().starts_with(&c.name.to_lowercase()) {
+                line.to_owned()
+            } else {
+                format!("{}: {line}", c.name)
+            })
+        })
+        .collect();
+    let more = said.len().saturating_sub(SAID);
+    let first = said.iter().take(SAID).cloned().collect::<Vec<_>>();
+    match more {
+        _ if said.is_empty() => format!("Completed {}", workflow.name),
+        0 => first.join("; "),
+        more => format!("{}; and {more} more", first.join("; ")),
     }
 }
 

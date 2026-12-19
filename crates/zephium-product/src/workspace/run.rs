@@ -457,6 +457,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             stalls: 0,
             repairs: 0,
             looked: false,
+            named: false,
             told: false,
             written: false,
             calls: 0,
@@ -722,6 +723,7 @@ pub struct Run<H> {
     /// The run said what it will find out, that it reads, that it writes:
     /// each once.
     looked: bool,
+    named: bool,
     told: bool,
     written: bool,
     /// Publish calls behind the answer, and whether more pages were asked

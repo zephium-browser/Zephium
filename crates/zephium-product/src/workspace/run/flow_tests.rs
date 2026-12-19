@@ -841,3 +841,29 @@ async fn a_page_under_a_consent_wall_leaves_the_canvas_and_stays_a_source() {
     service.load(run.key()).await.unwrap();
     service.product.close().await.unwrap();
 }
+
+#[test]
+fn a_workspace_name_is_whole() {
+    for (words, name) in [
+        ("Headphones for flights.", "Headphones for flights"),
+        (
+            "How does GPUI compare with Tauri for a canvas application?",
+            "How does GPUI compare with Tauri",
+        ),
+        (
+            "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?",
+            "Compare the A7C II and A7 III",
+        ),
+        (
+            "A weekend in Lisbon in March for two, flying from Berlin",
+            "A weekend in Lisbon in March for two",
+        ),
+        (
+            "Tesla Model 3 or VW ID.3: which?",
+            "Tesla Model 3 or VW ID.3",
+        ),
+    ] {
+        assert_eq!(tools::whole_name(words).as_deref(), Some(name));
+    }
+    assert_eq!(tools::whole_name(" "), None);
+}
