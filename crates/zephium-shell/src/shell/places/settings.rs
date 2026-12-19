@@ -32,6 +32,7 @@ pub enum Group {
     General,
     Look,
     Profiles,
+    Passwords,
     Search,
     Privacy,
     Agent,
@@ -41,10 +42,11 @@ pub enum Group {
 }
 
 impl Group {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::General,
         Self::Look,
         Self::Profiles,
+        Self::Passwords,
         Self::Search,
         Self::Privacy,
         Self::Agent,
@@ -57,6 +59,7 @@ impl Group {
             Self::General => "General",
             Self::Look => "Look",
             Self::Profiles => "Profiles",
+            Self::Passwords => "Passwords",
             Self::Search => "Search",
             Self::Privacy => "Privacy",
             Self::Agent => "Agent",
@@ -70,6 +73,7 @@ impl Group {
             Self::General => Sign::Tune,
             Self::Look => Sign::Moon,
             Self::Profiles => Sign::Person,
+            Self::Passwords => Sign::Key,
             Self::Search => Sign::Search,
             Self::Privacy => Sign::Shield,
             Self::Agent => Sign::Agent,
@@ -172,6 +176,7 @@ impl Shell {
         self.show_panel(Some(Panel::Settings), cx);
         self.everyday.settings.group = group;
         self.places.scroll = Default::default();
+        self.turned_to(group, cx);
         cx.notify();
     }
 
@@ -244,7 +249,7 @@ impl Shell {
 
     // The settings themselves -----------------------------------------------
 
-    fn switch(
+    pub(super) fn switch(
         &self,
         what: P,
         name: &'static str,
@@ -1092,6 +1097,7 @@ impl Shell {
                 Group::General => self.general(window, cx),
                 Group::Look => self.look_rows(cx),
                 Group::Profiles => self.profile_rows(cx),
+                Group::Passwords => self.password_rows(cx),
                 Group::Search => self.search_rows(cx),
                 Group::Privacy => self.privacy_rows(window, cx),
                 Group::Agent => self.agent_rows(cx),
@@ -1231,10 +1237,18 @@ impl Shell {
         self.settings_escape(cx);
         self.everyday.settings.group = group;
         self.places.scroll = Default::default();
+        self.turned_to(group, cx);
         if let Some(find) = self.everyday.settings.find.clone() {
             find.update(cx, |find, cx| find.set_value("", window, cx));
         }
         cx.notify();
+    }
+
+    fn turned_to(&mut self, group: Group, cx: &mut Context<Self>) {
+        self.everyday.passwords.leave();
+        if group == Group::Passwords {
+            self.read_passwords(cx);
+        }
     }
 
     /// Settings with these words anywhere, under the groups they belong to.

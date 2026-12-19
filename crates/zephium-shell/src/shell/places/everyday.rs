@@ -59,6 +59,7 @@ pub(in crate::shell) struct Everyday {
     /// Taken off the list, and forgotten once it can't be taken back.
     pub(super) cleared: Vec<SharedString>,
     pub(super) people: super::people::State,
+    pub(super) passwords: super::passwords::State,
 }
 
 /// What a place with a list is made of.
@@ -196,6 +197,7 @@ impl Shell {
         day.editing = None;
         day.sure = false;
         day.people.leave();
+        day.passwords.leave();
         day.settings.turn();
         self.unsay(cx);
         // It keeps nothing, and its settings are its owner's.

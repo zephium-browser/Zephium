@@ -1,5 +1,6 @@
 mod events;
 mod prompts;
+mod sign_in;
 use super::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,10 +38,19 @@ pub enum Question {
     },
     Download(DownloadPermissionPrompt),
     Unresponsive,
+    /// A sign-in worked, and what was typed could be kept.
+    KeepPassword {
+        site: zephium_core::sign_in::SignInSite,
+        name: String,
+        /// This name is kept already, with another password.
+        change: bool,
+    },
 }
 
 pub enum Answer {
     Deny,
+    /// Never ask this of this site again.
+    Never,
     AllowOnce,
     SignIn(HttpCredentials),
     Text(String),
@@ -72,6 +82,7 @@ struct Resident {
     panel: Option<PanelRequest>,
     permission_revision: Option<PagePermissionCatalogRevision>,
     prompt: Option<(Ticket, Instant, Question)>,
+    sign_in: Option<sign_in::Sent>,
 }
 
 impl Resident {
@@ -99,6 +110,7 @@ impl Resident {
             panel: None,
             permission_revision: None,
             prompt: None,
+            sign_in: None,
         }
     }
 
@@ -150,6 +162,7 @@ pub struct CardPages {
     applied: Option<ContentPolicyGeneration>,
     pub icons: Icons,
     pub(super) panels: async_channel::Receiver<PanelRequest>,
+    sign_ins: sign_in::SignIns,
 }
 
 impl Prompt {
@@ -216,6 +229,7 @@ impl CardPages {
             active: false,
             applied: None,
             icons,
+            sign_ins: sign_in::SignIns::new(profile),
         }
     }
     pub fn workflows(

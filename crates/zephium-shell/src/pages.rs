@@ -214,6 +214,23 @@ impl Surfaces {
             None => Ok(()),
         }
     }
+    pub fn system_passwords(&self, link: &Link, id: CardId) -> Result<(), &'static str> {
+        match &self.main {
+            Some(m) => link.password_suggestions(&mut m.borrow_mut(), id),
+            None => Ok(()),
+        }
+    }
+    pub fn fill_password(
+        &self,
+        link: &Link,
+        id: CardId,
+        filling: zephium_host::passwords::Filling,
+    ) -> Result<(), &'static str> {
+        match &self.main {
+            Some(m) => link.fill_password(&mut m.borrow_mut(), id, filling),
+            None => Ok(()),
+        }
+    }
     /// The keyboard is in this page.
     pub fn has_keyboard(&self, id: CardId, window: &Window, cx: &App) -> bool {
         self.surfaces

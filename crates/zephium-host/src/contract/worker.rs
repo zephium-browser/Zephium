@@ -38,6 +38,7 @@ impl Publisher {
             extensions: profile.extensions.feed(),
             downloads: profile.downloads.feed(),
             credentials: profile.credentials.feed(),
+            passwords: profile.passwords.feed(),
             updates: profile.updates.feed.clone(),
             prompts: queue.prompts.subscribe(),
             history: profile.history.feed(),
@@ -226,6 +227,8 @@ impl Window {
                 private: profile.private,
                 runs: profile.runs.clone(),
                 credentials: Arc::downgrade(&profile.credentials),
+                passwords: profile.passwords.line(),
+                system: profile.system.clone(),
                 issued,
                 service,
                 media: Arc::new(profile.media()),
@@ -748,6 +751,7 @@ impl Worker {
                 Ok(())=changes.extensions.changed()=>{queue.signal();continue;}
                 Ok(())=changes.downloads.changed()=>{queue.signal();continue;}
                 Ok(())=changes.credentials.changed()=>{queue.signal();continue;}
+                Ok(())=changes.passwords.changed()=>{queue.signal();continue;}
                 Ok(())=changes.updates.changed()=>{queue.signal();continue;}
                 Ok(())=changes.history.changed()=>{queue.signal();continue;}
                 Ok(())=changes.bookmarks.changed()=>{queue.signal();continue;}

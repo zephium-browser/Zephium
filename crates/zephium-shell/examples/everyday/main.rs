@@ -209,6 +209,8 @@ enum Shot {
     Profiles(&'static str),
     /// A window that keeps nothing.
     Private(&'static str),
+    /// The saved passwords, and the questions about them on a page.
+    Passwords(&'static str),
 }
 
 impl Shot {
@@ -244,6 +246,7 @@ impl Shot {
             Self::Field(w) => format!("field-{}", w.replace(['.', ' '], "-")),
             Self::Profiles(w) => format!("profiles-{w}"),
             Self::Private(w) => format!("private-{w}"),
+            Self::Passwords(w) => format!("passwords-{w}"),
         }
     }
     /// Shown as on the first day, with nothing brought over yet.
@@ -261,6 +264,7 @@ impl Shot {
                 | Self::StartOpens
                 | Self::Profiles(_)
                 | Self::Private(_)
+                | Self::Passwords(_)
         )
     }
     fn private(self) -> bool {
@@ -343,6 +347,13 @@ const ALL: &[Shot] = &[
     Shot::Private("menu"),
     Shot::Private("field"),
     Shot::Private("settings"),
+    Shot::Passwords("none"),
+    Shot::Passwords("list"),
+    Shot::Passwords("shown"),
+    Shot::Passwords("removed"),
+    Shot::Passwords("save"),
+    Shot::Passwords("change"),
+    Shot::Passwords("choose"),
 ];
 
 fn main() -> anyhow::Result<()> {
@@ -440,6 +451,28 @@ async fn others(profile: &Profile) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Passwords of made-up people, in the made-up store of a throwaway profile.
+async fn passwords(profile: &Profile) -> anyhow::Result<()> {
+    use zephium_core::sign_in::{SignIn, SignInSite};
+    use zephium_host::passwords::PasswordAsk;
+    let site = |name: &str| {
+        SignInSite::parse(&format!("https://{name}")).context("a site that can't be signed in to")
+    };
+    for (at, name) in [
+        ("calls.example", "ana.moura"),
+        ("travel.example", "studio"),
+        ("music.example", "ana@alfama.example"),
+        ("travel.example", "ana@alfama.example"),
+    ] {
+        let typed = SignIn::new(site(at)?, name.into(), "Tiles-under-39-lamps".into());
+        let typed = typed.context("no password")?;
+        settle(profile.passwords.ask(PasswordAsk::Keep(typed))).await?;
+    }
+    let never = PasswordAsk::Never(site("bank.example")?);
+    settle(profile.passwords.ask(never)).await?;
+    Ok(())
+}
+
 async fn prepare(
     profile: &Profile,
     owner: &Profile,
@@ -516,6 +549,9 @@ async fn prepare(
     .await?;
     if matches!(shot, Shot::Profiles(which) if which != "one") {
         others(profile).await?;
+    }
+    if matches!(shot, Shot::Passwords(which) if which != "none") {
+        passwords(profile).await?;
     }
     if !shot.bare() {
         let chrome = || (Browser::Chrome, "Default".to_owned());
@@ -1055,6 +1091,41 @@ fn render(
             })?;
         }
         Shot::Private("canvas") => {}
+        Shot::Passwords(which @ ("none" | "list" | "shown" | "removed")) => {
+            act(&mut cx, &|s, _, cx| s.show_settings(Group::Passwords, cx))?;
+            pass(&mut cx, 6)?;
+            match which {
+                "shown" => act(&mut cx, &|s, _, cx| s.show_password(1, cx))?,
+                "removed" => act(&mut cx, &|s, _, cx| s.drop_password(1, cx))?,
+                _ => {}
+            }
+        }
+        Shot::Passwords(which) => {
+            act(&mut cx, &|s, w, cx| s.open(page, w, cx))?;
+            pass(&mut cx, 14)?;
+            let state = PageState {
+                url: "https://travel.example/hotels/alfama?guests=2".into(),
+                title: "Quiet hotels in Alfama".into(),
+                back: true,
+                ..Default::default()
+            };
+            act(&mut cx, &|s, _, cx| {
+                s.pretend_page(page, state.clone(), Tools::default(), cx)
+            })?;
+            let name = "ana@alfama.example".to_owned();
+            let question = match which {
+                "choose" => Question::SignIn {
+                    accounts: vec![name, "studio".into()],
+                },
+                _ => Question::Keep {
+                    name,
+                    change: which == "change",
+                },
+            };
+            act(&mut cx, &|s, w, cx| {
+                s.ask(page, 1, "travel.example".into(), question.clone(), w, cx)
+            })?;
+        }
         Shot::Private("settings") => {
             act(&mut cx, &|s, _, cx| s.show_panel(Some(Panel::Settings), cx))?
         }

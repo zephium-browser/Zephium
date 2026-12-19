@@ -1227,6 +1227,9 @@ impl RetirementGate {
             | event @ EngineEvent::DownloadPermissionRequested { id, .. }
             | event @ EngineEvent::DownloadPermissionEnded { id, .. }
             | event @ EngineEvent::InsecureAutofillRequested { id }
+            | event @ EngineEvent::SignInSent { id, .. }
+            | event @ EngineEvent::SignInGone { id }
+            | event @ EngineEvent::PasswordsRequested { id }
             | event @ EngineEvent::FocusBlocked { id, .. }
             | event @ EngineEvent::NavigationBlocked { id, .. }
             | event @ EngineEvent::NativeTabOpened { id, .. }
@@ -2674,6 +2677,67 @@ impl WebviewEngine {
                 }
             }
         }))
+    }
+}
+
+/// Asks the system who is at the computer, in its own window. `why` ends its
+/// sentence, such as "show a password". Never call it without a press.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn check_person(
+    why: &'static str,
+    done: impl FnOnce(bool) + Send + 'static,
+) -> Result<(), String> {
+    platform::imp::person::check(why, done)
+}
+
+/// Whether Zephium sees a site's own sign-in form here. WebView2 saves and
+/// fills passwords by itself and tells nobody.
+pub const SIGN_IN_FORMS: bool = cfg!(target_os = "macos");
+
+/// The person's kept passwords, on the pages of profiles that keep them.
+impl WebviewEngine {
+    /// Pages of `profile` made from now on can be filled in, and say when a
+    /// sign-in was sent while `offers` is on. A private window never asks.
+    pub fn keep_sign_ins(&self, profile: ProfileId, offers: bool) {
+        #[cfg(target_os = "macos")]
+        let _ = self.run(move || platform::macos::sign_in::set_keeping(profile, offers));
+        #[cfg(not(target_os = "macos"))]
+        let _ = (profile, offers);
+    }
+
+    /// Fills in the form the page shows now. `done` says whether there was one.
+    pub fn fill_sign_in(
+        &self,
+        id: ItemId,
+        sign_in: zephium_core::sign_in::SignIn,
+        done: impl Fn(bool) + Send + 'static,
+    ) -> NativeDispatch {
+        #[cfg(target_os = "macos")]
+        {
+            self.run_for_active_item(id, move |h| h.fill_sign_in(id, &sign_in, done))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (id, sign_in, done);
+            NativeDispatch::Unsupported
+        }
+    }
+
+    /// Whether the page still asks for a password.
+    pub fn sign_in_stays(
+        &self,
+        id: ItemId,
+        done: impl Fn(bool) + Send + 'static,
+    ) -> NativeDispatch {
+        #[cfg(target_os = "macos")]
+        {
+            self.run_for_active_item(id, move |h| h.sign_in_stays(id, done))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (id, done);
+            NativeDispatch::Unsupported
+        }
     }
 }
 

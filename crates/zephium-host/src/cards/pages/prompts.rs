@@ -26,6 +26,7 @@ impl CardPages {
     pub fn expire(&mut self) -> bool {
         if self.settings.has_changed().unwrap_or(false) {
             self.settings.mark_unchanged();
+            self.keep_sign_ins();
             self.sleep_hidden();
         }
         let settings = self.settings.borrow().value.clone();
@@ -117,6 +118,9 @@ impl CardPages {
             || issued.elapsed() >= Duration::from_secs(120)
             || matches!(answer, Answer::Deny)
         {
+            if matches!(q, Question::KeepPassword { .. }) {
+                self.keep_answer(item, Answer::Deny);
+            }
             return self.deny(item, &q) && matches!(answer, Answer::Deny);
         }
         if let (Question::Panel(kind), Some(request)) = (&q, panel) {
@@ -174,6 +178,7 @@ impl CardPages {
                         .engine
                         .navigate(item, url.as_str(), NavigationRequestId(self.serial));
             }
+            (Question::KeepPassword { .. }, answer) => return self.keep_answer(item, answer),
             (Question::Unresponsive, Answer::EndProcess) => self.engine.end_unresponsive_page(item),
             _ => {
                 self.deny(item, &q);

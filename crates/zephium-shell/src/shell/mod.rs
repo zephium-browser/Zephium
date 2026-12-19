@@ -1255,6 +1255,7 @@ impl Shell {
     /// Receives what pages report.
     pub fn page_event(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            PageEvent::Passwords { id } => self.choose_password(id, window, cx),
             PageEvent::Icon { id, icon, url } => {
                 if !self.pages.borrow().matches_icon(id, &url) {
                     return;

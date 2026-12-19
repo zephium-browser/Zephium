@@ -76,6 +76,7 @@ mod semantic_runtime;
 // keeps screenshot dispatch closed with semantic support until qualification.
 mod apps;
 mod native_paths;
+pub(crate) mod person;
 pub(crate) use apps::{external_app_name, open_external_app};
 mod page_memory;
 mod paint;

@@ -666,7 +666,7 @@ impl Desktop {
         let Some(s) = &state.session else { return };
         let item = match &event {
             Event::Page(e) => Host::event_item(e),
-            Event::Panel(id) => Some(*id),
+            Event::Panel(id) | Event::SignIn(id) => Some(*id),
             _ => None,
         };
         let mut links = Vec::new();

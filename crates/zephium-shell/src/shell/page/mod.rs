@@ -274,12 +274,28 @@ impl Shell {
                 this.ask_page(make(), cx);
             })
         };
+        let can_fill = zephium_host::passwords::FORMS
+            && self
+                .open_page_id()
+                .is_some_and(|id| self.store.link.sign_in_site(id).is_some());
         let read = vec![
             item("page-find", "Find in page…", Sign::Search, "find.show")
                 .on_press(self.on_shell(cx, |this, window, cx| this.find_words(window, cx))),
             item("page-read", "Reader", Sign::Answer, "page.reader")
                 .disabled(self.store.link.private)
                 .on_press(self.on_shell(cx, |this, _, cx| this.read_page(cx))),
+            item(
+                "page-password",
+                "Fill in a password…",
+                Sign::Key,
+                "page.autofillPassword",
+            )
+            .disabled(!can_fill)
+            .on_press(self.on_shell(cx, |this, window, cx| {
+                if let Some(id) = this.open_page_id() {
+                    this.choose_password(id, window, cx);
+                }
+            })),
             item("page-pip", "Picture in picture", Sign::Pip, "")
                 .on_press(ask(|| PageAsk::PictureInPicture)),
             self.beside_item(cx),

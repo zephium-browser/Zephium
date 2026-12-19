@@ -40,7 +40,7 @@ impl Settings {
                     }
                 }
                 Suggestions | History | Updates | Outside | Agents | Work | Screenshots | Notes
-                | Tasks | Time | Track | Breaks | Pip => {
+                | Tasks | Time | Track | Breaks | Pip | KeepPasswords => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
                 FirstStart | Startup | StartupPages | Home | NewPage | Archive | Models

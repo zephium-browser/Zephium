@@ -112,6 +112,7 @@ fn settle(
     id: ProfileId,
     target: ProfileId,
     native: &Native,
+    forget: &dyn Fn(ProfileId) -> bool,
 ) -> Result<ProfilesView> {
     let mut before = view(store, id)?;
     let row = before
@@ -144,8 +145,10 @@ fn settle(
             return Ok(before);
         }
     }
-    if store.finalize_profile_deletion(target, Instant::now() + Duration::from_secs(8))
-        != ProfileDeletionFinalizeOutcome::Completed
+    // Its passwords, and the key to them.
+    if !forget(target)
+        || store.finalize_profile_deletion(target, Instant::now() + Duration::from_secs(8))
+            != ProfileDeletionFinalizeOutcome::Completed
     {
         before = view(store, id)?;
         before.cleanup_error = Some("Some profile files may remain. Retry removal.");
@@ -186,6 +189,7 @@ pub(crate) fn new(
     id: ProfileId,
     native: Native,
     open: OpenProfiles,
+    forget: Box<dyn Fn(ProfileId) -> bool + Send>,
 ) -> Result<ProfileOwner> {
     let initial = view(&store, id)?;
     Ok(Owner::new(initial, move |ask, old| {
@@ -317,7 +321,9 @@ pub(crate) fn new(
                 }
                 return view(&store, id);
             }
-            ProfileAsk::RetryRemoval(target) => return settle(&store, id, target, &native),
+            ProfileAsk::RetryRemoval(target) => {
+                return settle(&store, id, target, &native, &forget)
+            }
             ProfileAsk::Remove(target) => {
                 let i = index(target)?;
                 if open.contains(&target)
@@ -342,7 +348,7 @@ pub(crate) fn new(
                 ) {
                     return Err("Couldn’t confirm profile removal. Refresh profiles.");
                 }
-                return settle(&store, id, target, &native);
+                return settle(&store, id, target, &native, &forget);
             }
         }
         store.save_session(state.clone());

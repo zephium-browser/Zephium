@@ -171,8 +171,12 @@ impl Shell {
         id: u64,
         question: &ask::Question,
         answer: &ask::Answer,
+        cx: &mut Context<Self>,
     ) -> Option<bool> {
         use crate::pages::Answer as To;
+        if self.password_chosen(card, id, answer, cx).is_some() {
+            return Some(true);
+        }
         let ticket = self
             .store
             .state
@@ -183,6 +187,7 @@ impl Shell {
             .ticket;
         let answer = match answer {
             ask::Answer::Proceed if matches!(question, ask::Question::Stuck) => To::EndProcess,
+            ask::Answer::Deny if matches!(question, ask::Question::Keep { .. }) => To::Never,
             ask::Answer::Allow
             | ask::Answer::Proceed
             | ask::Answer::Save
@@ -756,6 +761,9 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
             },
         ),
         From::Unresponsive => (String::new(), ask::Question::Stuck),
+        From::KeepPassword { site, name, change } => {
+            (site.name().to_owned(), ask::Question::Keep { name, change })
+        }
         From::SignIn(p) => (
             p.host,
             ask::Question::Credentials {

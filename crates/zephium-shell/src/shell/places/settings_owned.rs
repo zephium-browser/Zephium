@@ -19,7 +19,7 @@ use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 use super::{act, Panel};
 use crate::shell::Shell;
 
-type Row = (String, AnyElement);
+pub(super) type Row = (String, AnyElement);
 
 /// How many sites are listed before the rest is asked for.
 const SITES: usize = 6;

@@ -1913,7 +1913,7 @@ impl EngineHost {
                 // Only views in `views` answer: agent pages never do.
                 .with_autofill_button_handler(move || {
                     let id = autofill_item.get();
-                    let _ = super::try_with(move |host| host.autofill_password(id));
+                    let _ = super::try_with(move |host| host.passwords_requested(id));
                 })
                 .with_permission_request_handler(move |request| {
                     super::page_permissions::admit_native_request(
@@ -2630,6 +2630,20 @@ impl EngineHost {
             &crate::platform::imp::native_webview(&view),
             partition.profile(),
         );
+        #[cfg(target_os = "macos")]
+        let sign_in = crate::platform::macos::sign_in::keeps(partition.profile())
+            .then(|| {
+                let tab = id.clone();
+                crate::platform::macos::sign_in::SignInForms::install(
+                    &crate::platform::imp::native_webview(&view),
+                    partition.profile(),
+                    move |message| {
+                        let tab = tab.get();
+                        let _ = super::try_with(move |host| host.sign_in_message(tab, message));
+                    },
+                )
+            })
+            .flatten();
         // Private windows run no extensions, so their pages carry no button.
         #[cfg(target_os = "macos")]
         let store_button = if matches!(partition, Partition::Ephemeral(_)) {
@@ -3124,6 +3138,8 @@ impl EngineHost {
             find: None,
             #[cfg(target_os = "macos")]
             store_button,
+            #[cfg(target_os = "macos")]
+            sign_in,
             #[cfg(target_os = "windows")]
             store_button: Default::default(),
             #[cfg(all(

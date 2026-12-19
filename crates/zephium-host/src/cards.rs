@@ -74,6 +74,8 @@ pub struct Profile {
     pub migration: crate::migration::MigrationOwner,
     pub extensions: crate::extensions::ExtensionOwner,
     pub credentials: Arc<crate::credentials::CredentialOwner>,
+    pub passwords: crate::passwords::PasswordOwner,
+    pub(crate) system: crate::passwords::System,
     pub profiles: crate::profiles::ProfileOwner,
     retirement: crate::profiles::Native,
     pub bookmarks: crate::bookmarks::Bookmarks,
@@ -108,6 +110,8 @@ pub enum Event {
     Outside(outside::Permission),
     Pressure(MemoryPressure),
     Panel(zephium_core::ids::ItemId),
+    /// Something about signing in came back for this page.
+    SignIn(zephium_core::ids::ItemId),
     Expire,
     Downloads(ProfileId, zephium_core::downloads::DownloadResponse),
     ProfileFailed(ProfileId),
@@ -444,7 +448,10 @@ impl Profile {
                 o.keys.clone(),
             )
         });
+        let system = crate::passwords::System::new(dir.temporary);
         let (settings, keys, zoom, profiles) = tokio::task::spawn_blocking({
+            let root = dir.path.clone();
+            let passwords = system.keys.clone();
             let store = store.clone();
             let validator = validator.clone();
             let retirement = retirement.clone();
@@ -452,7 +459,9 @@ impl Profile {
             let network = network.clone();
             move || {
                 let profiles =
-                    crate::profiles::new(store.clone(), partition.profile(), retirement, open)?;
+                    crate::profiles::new(store.clone(), partition.profile(), retirement, open, {
+                        Box::new(move |gone| crate::passwords::forget(&root, gone, &*passwords))
+                    })?;
                 if let Some((settings, keys)) = inherited {
                     return Ok((
                         settings,
@@ -552,6 +561,8 @@ impl Profile {
             zoom: zoom.clone(),
             profiles,
             credentials: Arc::new(crate::credentials::CredentialOwner::new()),
+            passwords: crate::passwords::new(&dir.path, partition.profile(), system.keys.clone()),
+            system,
             history: Arc::new(crate::history::History::new(
                 store.clone(),
                 partition,
@@ -622,7 +633,7 @@ impl Profile {
             false
         };
         let drained = tokio::time::timeout_at(deadline.into(), async {
-            let (a, b, c, d, e, f) = tokio::join!(
+            let (a, b, c, d, e, f, g) = tokio::join!(
                 async {
                     if let Some(d) = Arc::into_inner(self.downloads) {
                         d.drain().await
@@ -634,14 +645,15 @@ impl Profile {
                 self.settings.drain(),
                 self.controls.drain(),
                 self.profiles.drain(),
-                self.extensions.drain()
+                self.extensions.drain(),
+                self.passwords.drain()
             );
             let z = if let Some(z) = Arc::into_inner(self.zoom) {
                 z.drain().await
             } else {
                 false
             };
-            a && b && c && d && e && f && z
+            a && b && c && d && e && f && g && z
         })
         .await
         .unwrap_or(false)
@@ -943,6 +955,7 @@ impl CardHost {
             Arc::downgrade(&self.downloads),
         );
         pages.ready = t.ready.clone();
+        pages.follow_passwords(&self.tx);
         pages
     }
     pub fn failed(&self) -> bool {
@@ -1003,7 +1016,7 @@ impl CardHost {
     }
     fn mount(
         mut profile: Profile,
-        template: CardPages,
+        mut template: CardPages,
         hidden: HiddenReads,
         routes: Arc<Routes>,
         tx: async_channel::Sender<Event>,
@@ -1044,6 +1057,7 @@ impl CardHost {
         );
         drop(registry);
         engine.prepare_profile(profile.partition);
+        template.follow_passwords(&tx);
         let search = Search::new(
             &profile,
             hidden,

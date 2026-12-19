@@ -326,6 +326,8 @@ struct ObservedView {
     find: Option<crate::platform::imp::FindSession>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     store_button: store_button::StoreButtonSlot,
+    #[cfg(target_os = "macos")]
+    sign_in: Option<crate::platform::macos::sign_in::SignInForms>,
     // Before `view`: the Ask panel's reader removes its scripts and
     // handlers from the view's controller while the view lives.
     #[cfg(all(

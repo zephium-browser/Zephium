@@ -215,6 +215,7 @@ impl Queue {
             extensions: feeds.extensions.borrow().clone(),
             downloads: feeds.downloads.borrow().clone(),
             credentials: feeds.credentials.borrow().clone(),
+            passwords: feeds.passwords.borrow().clone(),
             updates: feeds.updates.borrow().clone(),
             prompts: feeds.prompts.borrow().clone(),
             history: feeds.history.borrow().clone(),

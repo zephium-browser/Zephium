@@ -114,6 +114,11 @@ impl MainThread {
                     state.forward = can_go_forward;
                 }
             }
+            PasswordsRequested { id } => {
+                if let Some(id) = self.page_of(id) {
+                    out.push(PageEvent::Passwords { id });
+                }
+            }
             AudioChanged { id, audible, .. } => {
                 if let Some(p) = self.page_of(id).and_then(|id| self.pages.get_mut(&id)) {
                     Arc::make_mut(&mut p.state).audible = audible;
@@ -298,6 +303,9 @@ impl MainThread {
             | NavState { id, .. }
             | LoadingChanged { id, .. }
             | PermissionRequested { id, .. }
+            | SignInSent { id, .. }
+            | SignInGone { id }
+            | PasswordsRequested { id }
             | HttpAuthRequested { id, .. }
             | HttpAuthEnded { id, .. }
             | DownloadPermissionEnded { id, .. }

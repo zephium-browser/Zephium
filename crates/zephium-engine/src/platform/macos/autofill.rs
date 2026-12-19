@@ -81,6 +81,10 @@ pub(crate) fn set_filling(profile: ProfileId, enabled: bool) {
     }
 }
 
+pub(crate) fn is_off(profile: ProfileId) -> bool {
+    OFF.with(|off| off.borrow().contains(&profile))
+}
+
 fn state_script(enabled: bool) -> String {
     format!("globalThis.__zephiumFillingOff = {};", !enabled)
 }

@@ -554,6 +554,10 @@ impl App {
                 self.host.borrow_mut().core.panel();
                 return;
             }
+            Event::SignIn(_) => {
+                self.host.borrow_mut().core.sign_in_word();
+                return;
+            }
             Event::Expire => {
                 self.shell.update(cx, |s, cx| s.expire_outside(cx));
                 self.host.borrow_mut().core.expire();

@@ -38,6 +38,7 @@ pub mod downloads;
 pub mod history;
 pub mod owner;
 pub mod page_tools;
+pub mod passwords;
 pub mod profiles;
 pub mod settings;
 pub mod sites;

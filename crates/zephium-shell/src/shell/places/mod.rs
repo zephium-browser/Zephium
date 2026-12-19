@@ -25,6 +25,7 @@ mod halt;
 mod history;
 pub(super) mod keys;
 mod needs;
+mod passwords;
 pub(super) mod people;
 mod person;
 mod settings;

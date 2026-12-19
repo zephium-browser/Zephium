@@ -34,6 +34,8 @@ pub enum Question {
     Access(Access),
     /// The site offers to sign you in with a saved account.
     SignIn { accounts: Vec<String> },
+    /// A sign-in worked, and its password could be saved.
+    Keep { name: String, change: bool },
     /// The connection is not private.
     Certificate { problem: String, can_continue: bool },
     /// The page sends a file.
@@ -148,7 +150,8 @@ impl Shell {
                 && !self.asking.iter().any(|a| a.card == card);
             let focus = inputs.first().filter(|_| first_words).cloned();
             // The answer keys come to the sheet, not the page under it.
-            if self.front_card() == Some(card) {
+            let quiet = matches!(question, Question::Keep { .. });
+            if self.front_card() == Some(card) && !quiet {
                 self.pages.borrow_mut().blur(card, &self.focus, window, cx);
             }
             self.asking.push(Asking {
@@ -226,7 +229,7 @@ impl Shell {
         let card = self.asking[i].card;
         let id = self.asking[i].id;
         let question = self.asking[i].question.clone();
-        match self.settle(card, id, &question, &answer) {
+        match self.settle(card, id, &question, &answer, cx) {
             Some(true) => {}
             Some(false) => self.notice("This page is no longer waiting for an answer", cx),
             None => cx.emit(Answered { card, id, answer }),
@@ -303,6 +306,7 @@ impl Shell {
                 | Question::Download { .. }
                 | Question::Stuck
                 | Question::SignIn { .. }
+                | Question::Keep { .. }
                 | Question::Credentials { .. }
                 | Question::Prompt { .. }
         ) {
@@ -414,6 +418,13 @@ impl Shell {
         let inner = width - space::s16() * 2. - size::control_l() - space::s12();
         for (input, label) in a.inputs.iter().zip(labels) {
             sheet = sheet.inside(TextField::new(input, *label, inner));
+        }
+        if matches!(a.question, Question::Keep { .. }) {
+            sheet = sheet.aside(
+                Button::new("ask-never", "Never for this site")
+                    .kind(ButtonKind::Bare)
+                    .on_press(act(Answer::Deny)),
+            );
         }
         if waiting > 0 {
             sheet = sheet.aside(
@@ -542,6 +553,21 @@ pub(super) fn words(a: &Asking) -> (Sign, Tone, SharedString, SharedString) {
                 ""
             },
         ),
+        Question::Keep { name, change } => plain(
+            Sign::Key,
+            if *change {
+                format!("Change the saved password for {who}?")
+            } else {
+                format!("Save the password for {who}?")
+            },
+            &match (name.is_empty(), change) {
+                (false, false) => {
+                    format!("{name}. It stays on this computer and is filled in when you ask.")
+                }
+                (false, true) => format!("{name} signed in with another one than was saved."),
+                (true, _) => "It stays on this computer and is filled in when you ask.".to_owned(),
+            },
+        ),
         Question::Certificate { problem, .. } => (
             Sign::Lock,
             Tone::Bad,
@@ -667,6 +693,8 @@ fn primary(q: &Question) -> (&'static str, Answer) {
     match q {
         Question::Access(_) => ("Allow", Answer::Allow),
         Question::SignIn { .. } => ("Not now", Answer::Cancel),
+        Question::Keep { change: true, .. } => ("Change", Answer::Save),
+        Question::Keep { .. } => ("Save", Answer::Save),
         Question::Certificate { .. } => ("Go back", Answer::Back),
         Question::Download { .. } => ("Save", Answer::Save),
         Question::Files { .. } => ("Choose…", Answer::Choose),
@@ -681,7 +709,8 @@ fn primary(q: &Question) -> (&'static str, Answer) {
 fn secondary(q: &Question) -> (&'static str, Answer) {
     match q {
         Question::Access(_) => ("Don’t allow", Answer::Deny),
-        Question::SignIn { .. } => ("Never for this site", Answer::Deny),
+        Question::SignIn { .. } => ("Other passwords…", Answer::Open),
+        Question::Keep { .. } => ("Not now", Answer::Cancel),
         Question::Certificate { .. } => ("Continue anyway", Answer::Proceed),
         Question::Download { .. } => ("Don’t save", Answer::Cancel),
         Question::Dialog {

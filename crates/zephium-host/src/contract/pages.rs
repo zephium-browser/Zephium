@@ -59,6 +59,10 @@ impl From<Vec<u8>> for PictureBytes {
 /// What pages report.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
+    /// The key in a sign-in field was pressed.
+    Passwords {
+        id: CardId,
+    },
     /// The site's icon, decoded.
     Icon {
         url: String,
@@ -874,6 +878,29 @@ impl Window {
             navigation,
             crate::page_tools::PageAsk::PasswordSuggestions,
         )
+    }
+    /// Fills in what the person chose from their own passwords, on the page
+    /// and the site it was kept for.
+    pub fn fill_password(
+        &self,
+        main: &mut MainThread,
+        card: CardId,
+        filling: crate::passwords::Filling,
+    ) -> crate::owner::Result<()> {
+        if self.private || !self.owns(main, card) {
+            return Err(crate::owner::STALE);
+        }
+        main.core.fill(card, filling)
+    }
+    /// Whether this page can be signed in to, and where.
+    pub fn sign_in_site(&self, card: CardId) -> Option<zephium_core::sign_in::SignInSite> {
+        let page = self
+            .issued
+            .pages
+            .cards
+            .get(&card)
+            .filter(|_| !self.private)?;
+        zephium_core::sign_in::SignInSite::of(&url::Url::parse(&page.url).ok()?)
     }
     /// Replies can carry credentials. Consume them on the foreground thread,
     /// without copying them into a queued edit, retry or feed.

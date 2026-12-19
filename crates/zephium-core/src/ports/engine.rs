@@ -2127,6 +2127,20 @@ pub enum EngineEvent {
     InsecureAutofillRequested {
         id: ItemId,
     },
+    /// The person sent a site's own sign-in form. Whether it worked is not
+    /// known yet. Only profiles that keep passwords are ever told.
+    SignInSent {
+        id: ItemId,
+        sign_in: crate::sign_in::SignIn,
+    },
+    /// The form of the last [`EngineEvent::SignInSent`] left the page.
+    SignInGone {
+        id: ItemId,
+    },
+    /// The person pressed the key in a sign-in field.
+    PasswordsRequested {
+        id: ItemId,
+    },
     DownloadRequested {
         id: ItemId,
         url: String,

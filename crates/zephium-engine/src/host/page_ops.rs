@@ -358,6 +358,61 @@ impl EngineHost {
         }
     }
 
+    /// The key in a sign-in field was pressed. A profile that keeps
+    /// passwords looks among its own first.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn passwords_requested(&self, id: ItemId) {
+        match self.views.get(&id) {
+            Some(view) if view.sign_in.is_some() => view
+                .event_permit
+                .emit(&self.sink, EngineEvent::PasswordsRequested { id }),
+            _ => self.autofill_password(id),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sign_in_message(
+        &self,
+        id: ItemId,
+        message: crate::platform::macos::sign_in::SignInMessage,
+    ) {
+        use crate::platform::macos::sign_in::SignInMessage;
+        // Only views in `views` answer: agent pages never do.
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        let event = match message {
+            SignInMessage::Sent(sign_in) => EngineEvent::SignInSent { id, sign_in },
+            SignInMessage::Gone => EngineEvent::SignInGone { id },
+        };
+        view.event_permit.emit(&self.sink, event);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn fill_sign_in(
+        &self,
+        id: ItemId,
+        sign_in: &zephium_core::sign_in::SignIn,
+        done: impl Fn(bool) + 'static,
+    ) {
+        match self.views.get(&id).and_then(|view| view.sign_in.as_ref()) {
+            Some(forms) => {
+                // The press was in our window; the page types on from here.
+                self.focus_page(id);
+                forms.fill(sign_in, done)
+            }
+            None => done(false),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sign_in_stays(&self, id: ItemId, done: impl Fn(bool) + 'static) {
+        match self.views.get(&id).and_then(|view| view.sign_in.as_ref()) {
+            Some(forms) => forms.stays(done),
+            None => done(false),
+        }
+    }
+
     /// The person chose to fill a page that is not encrypted. Answering the
     /// card took the keyboard; the page gets it back, with the field it had.
     #[cfg(target_os = "macos")]

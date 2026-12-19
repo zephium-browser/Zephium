@@ -175,6 +175,7 @@ catalog! {
         Proxy "network.proxy" Choice(&["system", "http", "socks5"]), PreferenceValue::Text("system".into()) => "Use the system network settings or a proxy.";
         ProxyAddress "network.proxy-address" Text, PreferenceValue::Text("".into()), check=|v|v.is_empty() || crate::proxy::parse_address(v).is_some() => "Enter the proxy host and port.";
         Protection "privacy.smartscreen" Switch, PreferenceValue::Switch(true), available=cfg!(windows) => "Check risky pages and downloads on Windows.";
+        KeepPasswords "passwords.offer" Switch, PreferenceValue::Switch(true) => "Offer to save a password after you sign in to a site.";
         Updates "updates.auto-check" Switch, PreferenceValue::Switch(true) => "Check for new versions automatically.";
     }
     "Performance" {

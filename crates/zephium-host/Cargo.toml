@@ -37,6 +37,8 @@ serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
 base64.workspace = true
+ring.workspace = true
+zeroize = { version = "=1.9.2", features = ["serde"] }
 tempfile.workspace = true
 zephium-webext = { path = "../zephium-webext", version = "=0.1.0" }
 

@@ -50,6 +50,15 @@ impl CardPages {
                 }
                 return None;
             }
+            SignInSent { id, sign_in } => {
+                self.sign_in_sent(*id, sign_in.clone());
+                return None;
+            }
+            SignInGone { id } => {
+                self.sign_in_worked(*id);
+                return None;
+            }
+            LoadingChanged { id, loading: false } if self.sign_in_lands(*id) => *id,
             UrlChanged { id, .. }
             | PresentationPending { id, .. }
             | PresentationReady { id, .. }
@@ -310,6 +319,12 @@ impl CardPages {
         };
         p.panel.take();
         let old = p.prompt.take();
+        // A site often takes a few steps after signing in. The offer stays on
+        // through them, for as long as it is the same site.
+        if q.is_none() && sign_in::still_offers(&old, &p.url) {
+            p.prompt = old;
+            return None;
+        }
         if let Some(q) = q {
             self.serial += 1;
             p.prompt = Some((Ticket(self.serial), Instant::now(), q));
