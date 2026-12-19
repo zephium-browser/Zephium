@@ -152,7 +152,7 @@ impl AnswerLayer {
 
 #[cfg(test)]
 mod tests {
-    use super::{empty, figure};
+    use super::{capital, empty, figure};
 
     #[test]
     fn a_number_is_found_with_what_it_counts() {
@@ -170,5 +170,11 @@ mod tests {
         assert!(blank.into_iter().all(empty));
         let says = ["Not for running", "No steam wand", "0"];
         assert!(!says.into_iter().any(empty));
+    }
+
+    #[test]
+    fn a_name_keeps_its_own_capitals() {
+        let of = ["iOS (experimental)", "macOS or Linux", "draws it"].map(capital);
+        assert_eq!(of, ["iOS (experimental)", "macOS or Linux", "Draws it"]);
     }
 }
