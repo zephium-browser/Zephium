@@ -53,11 +53,9 @@ impl Material {
     /// `well`. `tone` is the window's own colour: it looks out at the round
     /// corners of a page. Does nothing while neither changes.
     pub fn frame(&mut self, well: Bounds<Pixels>, tone: Hsla) {
-        if self.last.replace((well, tone)) == Some((well, tone)) {
-            return;
-        }
+        let _changed = self.last.replace((well, tone)) != Some((well, tone));
         #[cfg(target_os = "macos")]
-        if let Some(views) = &self.mac {
+        if let Some(views) = self.mac.as_ref().filter(|_| _changed) {
             // From there on the window's material is whole.
             views.frame(well, f32::from(well.left() + size::sidebar()), tone.into());
         }

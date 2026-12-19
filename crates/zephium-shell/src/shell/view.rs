@@ -61,6 +61,7 @@ impl Render for Shell {
         let bar = f32::from(head::bar());
         let sidebar = self.render_sidebar(well, window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
+        self.keep_clear(cx);
         let mut overlays = Vec::new();
         let head = self.render_head(well, cx);
         let zoom = self.render_zoom(cx);

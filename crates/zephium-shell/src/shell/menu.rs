@@ -21,7 +21,7 @@ pub(super) enum Subject {
 /// The menu and what it was opened for last.
 pub(super) struct Pointed {
     subject: Subject,
-    flyout: Entity<Flyout>,
+    pub(super) flyout: Entity<Flyout>,
 }
 
 impl Shell {
@@ -43,15 +43,6 @@ impl Shell {
         flyout.update(cx, |flyout, cx| flyout.open_at(at, window, cx));
         self.menu = Some(Pointed { subject, flyout });
         cx.notify();
-    }
-
-    pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(menu) = &self.menu {
-            menu.flyout.update(cx, |flyout, cx| {
-                flyout.close(window, cx);
-                cx.notify();
-            });
-        }
     }
 
     /// What the open menu is about.

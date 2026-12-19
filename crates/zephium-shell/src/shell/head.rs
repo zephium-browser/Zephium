@@ -94,14 +94,17 @@ impl Shell {
         };
         let Some(id) = self.place.card() else {
             // An empty canvas says where you are in its middle.
-            let name = (self.dock.target() > 0.5).then(|| self.workspace_name());
             let room = (well.size.width - size::field_closed()) / 2. - left - space::s24();
+            let room = room - size::control_m() * away;
+            // Less than this says nothing.
+            let fits = room > size::control_l() * 2.;
+            let name = (fits && self.dock.target() > 0.5).then(|| self.workspace_name());
             return Some(
                 line(1.)
                     .children(name.map(|name| {
                         div()
                             .min_w_0()
-                            .max_w(room - size::control_m() * away)
+                            .max_w(room)
                             .px(space::s8())
                             .py(space::s4())
                             .ml(-space::s2())

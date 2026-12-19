@@ -456,11 +456,7 @@ impl Shell {
                 if let Some(card) = card
                     && self.place == Place::Canvas
                 {
-                    // Pages draw live only at a readable size, so frame it at one.
-                    let doc = self.board.borrow().doc_width;
-                    let width = f32::from(card.bounds.width).max(1.);
-                    let min = (board::READABLE * doc * 1.1 / width).min(1.);
-                    self.follow(card.bounds.rect(), min, cx)
+                    self.follow_card(card.bounds.rect(), cx)
                 }
             }
             Update::Found(id, count) => {

@@ -5,6 +5,7 @@ use gpui::{Context, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_ui::tokens::space;
 
+use super::board::FOLLOWED;
 use super::{camera, canvas_id, join, Place, Shell};
 use crate::model::{self as m, CanvasBounds as _, CardId};
 
@@ -48,6 +49,29 @@ impl Shell {
         zephium_ui::parts::ground::well(gpui::size(gpui::px(w), gpui::px(h)), sidebar)
     }
 
+    /// Goes along to a page an agent opened, as near as it takes to see what
+    /// happens on it.
+    pub(super) fn follow_card(&mut self, card: Rect, cx: &mut Context<Self>) {
+        /// A little more than it takes, for the card's own frame.
+        const SURE: f32 = 1.1;
+        let page = self.board.borrow().doc_width;
+        self.follow(card, FOLLOWED * page * SURE / card.size.x.max(1.), cx);
+    }
+
+    /// The field opens over a run, or closes again: what is followed moves
+    /// clear of it.
+    pub(super) fn keep_clear(&mut self, cx: &mut Context<Self>) {
+        let field = self.field.settled();
+        if std::mem::replace(&mut self.cleared, field) != field
+            && let Some((newest, least)) = self.followed
+        {
+            let shell = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |this, cx| this.follow(newest, least, cx));
+            });
+        }
+    }
+
     /// Goes along with a run until the person takes the view themselves. Shows
     /// everything the run has made, calmly from a little way off, or only
     /// `newest` once the whole would be smaller than `least`.
@@ -55,6 +79,7 @@ impl Shell {
         if self.canvas.read(cx).touched() || self.place != Place::Canvas {
             return;
         }
+        self.followed = Some((newest, least));
         let area = self.area();
         let air = |rect: Rect| rect.expand(Point::new(AIR, AIR));
         let mut made = self.cards().iter().filter(|card| self.is_run_card(card));
@@ -106,10 +131,16 @@ impl Shell {
         Some((rect, near))
     }
 
+    /// Lets the next run lead the view again.
+    pub(super) fn lead_view(&mut self, cx: &mut Context<Self>) {
+        self.followed = None;
+        self.canvas.update(cx, |canvas, _| canvas.untouch());
+    }
+
     /// Shows every card, or the start of an empty canvas.
     pub(super) fn frame_cards(&mut self, _: &Window, cx: &mut Context<Self>) {
         // Where the person has not been yet, a run may lead.
-        self.canvas.update(cx, |canvas, _| canvas.untouch());
+        self.lead_view(cx);
         let c = self.store.state.canvas.workspace.camera;
         let saved = (c != m::Camera::default()).then(|| {
             Camera::new(

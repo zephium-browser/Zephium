@@ -20,6 +20,8 @@ use zephium_ui::look::Look;
 use zephium_ui::parts::ground::paint_dots;
 use zephium_ui::tokens::{radius, ActiveLook as _};
 
+use zephium_ui::parts::RunState;
+
 pub(super) use face::run_state;
 use face::{paint_card, plate, Plan};
 
@@ -29,6 +31,9 @@ use crate::pages::{Live, Pages};
 
 /// The smallest scale at which a page on the canvas is worth reading live.
 pub const READABLE: f32 = 0.42;
+/// The same while an agent works on it: what happens there is followed from
+/// farther off.
+pub const FOLLOWED: f32 = 0.22;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -187,7 +192,12 @@ impl Cards for Painter {
             return None;
         }
         let slot = rect(Plan::of(frame).pane);
-        (slot.size.x / board.doc_width >= READABLE).then_some(slot)
+        let state = board.runs.get(&id).map(|(state, _)| *state);
+        let least = match state.map(run_state) {
+            Some(RunState::Working(_) | RunState::Waiting) => FOLLOWED,
+            _ => READABLE,
+        };
+        (slot.size.x / board.doc_width >= least).then_some(slot)
     }
 
     fn ground(

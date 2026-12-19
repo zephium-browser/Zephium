@@ -113,7 +113,14 @@ impl<H: Capture> Check<'_, H> {
         // A menu on the canvas.
         self.update(|s, w, cx| s.open_menu(Subject::Canvas, point(px(760.), px(360.)), w, cx))?;
         self.picture("30-menu", None).await?;
-        self.update(|s, w, cx| s.close_menu(w, cx))?;
+        self.update(|s, w, cx| {
+            if let Some(menu) = &s.menu {
+                menu.flyout.update(cx, |flyout, cx| {
+                    flyout.close(w, cx);
+                    cx.notify();
+                });
+            }
+        })?;
 
         // An empty workspace, walked with the keyboard alone.
         let previous = self.update(|s, _, _| s.workspace())?;

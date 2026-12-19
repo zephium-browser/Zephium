@@ -1707,7 +1707,7 @@ impl Shell {
             }
             (_, Some(v)) => {
                 // The view goes along with a new run from its start.
-                self.canvas.update(cx, |canvas, _| canvas.untouch());
+                self.lead_view(cx);
                 let say = cx.new(|cx| {
                     InputState::new(window, cx).placeholder("Steer now: what should change")
                 });

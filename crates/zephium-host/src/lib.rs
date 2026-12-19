@@ -7,6 +7,8 @@ pub mod default_browser;
 pub mod diagnostics;
 pub mod keymap;
 pub mod login_item;
+#[cfg(windows)]
+mod private_windows;
 mod profile;
 mod raster;
 mod webext;

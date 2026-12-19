@@ -299,10 +299,10 @@ impl WorkResourceGuard {
         let dispatch = self.notification_native_dispatch.clone()?;
         let guard = Arc::downgrade(self);
         Some(Box::new(move || {
-            if !dispatch(Box::new(task)) {
-                if let Some(guard) = guard.upgrade() {
-                    guard.fail();
-                }
+            if !dispatch(Box::new(task))
+                && let Some(guard) = guard.upgrade()
+            {
+                guard.fail();
             }
         }))
     }

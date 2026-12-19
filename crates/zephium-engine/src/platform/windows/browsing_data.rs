@@ -160,10 +160,10 @@ pub(crate) fn sites(target: &DataTarget, done: EngineDataCompletion) {
         });
         Ok(())
     });
-    if started.is_err() {
-        if let Some(done) = listed.borrow_mut().take() {
-            done.finish(EngineDataReply::Failed(EngineDataFailure::Unavailable));
-        }
+    if started.is_err()
+        && let Some(done) = listed.borrow_mut().take()
+    {
+        done.finish(EngineDataReply::Failed(EngineDataFailure::Unavailable));
     }
 }
 
@@ -246,10 +246,10 @@ pub(crate) fn forget_site(
         clear_origins(core, origins, partial || left_out, done);
         Ok(())
     });
-    if started.is_err() {
-        if let Some(done) = pending.borrow_mut().take() {
-            done.finish(EngineDataReply::Failed(EngineDataFailure::Unavailable));
-        }
+    if started.is_err()
+        && let Some(done) = pending.borrow_mut().take()
+    {
+        done.finish(EngineDataReply::Failed(EngineDataFailure::Unavailable));
     }
 }
 

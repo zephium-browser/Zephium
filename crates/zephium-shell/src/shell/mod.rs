@@ -286,6 +286,10 @@ pub struct Shell {
     narrow: bool,
     /// The sidebar stepped aside for a narrow window, not by the person.
     side_aside: bool,
+    /// What the view went along to last, and from how near at least.
+    followed: Option<(Rect, f32)>,
+    /// How far down the field reached when the view last kept clear of it.
+    cleared: gpui::Pixels,
     material: Option<crate::material::Material>,
     top: Spring,
     place: Place,
@@ -446,6 +450,8 @@ impl Shell {
             menu: None,
             narrow: false,
             side_aside: false,
+            followed: None,
+            cleared: size::field_bar(),
             material: None,
             top: Spring::new(0.),
             place: Place::Canvas,

@@ -69,10 +69,9 @@ pub(crate) fn capture_background(view: &wry::WebView, scroll_y: i32, done: Compl
         )
     }
     .is_err()
+        && let Some(done) = pending.borrow_mut().take()
     {
-        if let Some(done) = pending.borrow_mut().take() {
-            done(None);
-        }
+        done(None);
     }
 }
 
@@ -139,15 +138,14 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
                 }
             })
             .is_err()
+            && let Some(done) = completion.lock().unwrap_or_else(|e| e.into_inner()).take()
         {
-            if let Some(done) = completion.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                done(None);
-            }
+            done(None);
         }
         Ok(())
     }));
     let mut visible = windows_core::BOOL::default();
-    if unsafe { view.controller().IsVisible(&mut visible) }.is_err()
+    if (unsafe { view.controller().IsVisible(&mut visible) }.is_err()
         || !visible.as_bool()
         || unsafe {
             view.webview().CapturePreview(
@@ -156,11 +154,10 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
                 &handler,
             )
         }
-        .is_err()
+        .is_err())
+        && let Some((done, _, _)) = pending.borrow_mut().take()
     {
-        if let Some((done, _, _)) = pending.borrow_mut().take() {
-            done(None);
-        }
+        done(None);
     }
 }
 

@@ -280,10 +280,10 @@ impl EngineHost {
                 }),
             );
             // SAFETY: a live human profile on its owning apartment.
-            if unsafe { native.GetNonDefaultPermissionSettings(&handler) }.is_err() {
-                if let Some(done) = slot.take() {
-                    done(None);
-                }
+            if unsafe { native.GetNonDefaultPermissionSettings(&handler) }.is_err()
+                && let Some(done) = slot.take()
+            {
+                done(None);
             }
         }
         #[cfg(not(target_os = "windows"))]
@@ -326,10 +326,9 @@ impl EngineHost {
             // origin string outlives the call.
             if unsafe { native.SetPermissionState(kind, &origin, native_state(decision), &handler) }
                 .is_err()
+                && let Some(done) = slot.take()
             {
-                if let Some(done) = slot.take() {
-                    done(false);
-                }
+                done(false);
             }
         }
         #[cfg(not(target_os = "windows"))]

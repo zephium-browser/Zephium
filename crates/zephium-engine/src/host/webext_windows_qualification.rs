@@ -125,11 +125,10 @@ fn host<R: 'static>(f: impl FnOnce(&mut super::super::EngineHost) -> R + 'static
     assert!(super::super::dispatch::try_with(move |host| {
         *out.borrow_mut() = Some(f(host));
     }));
-    let value = result
+    result
         .borrow_mut()
         .take()
-        .expect("synchronous test host access");
-    value
+        .expect("synchronous test host access")
 }
 fn crash(view: &WebView) {
     let callback =

@@ -487,7 +487,7 @@ pub(in crate::shell) fn run_state(state: crate::shell::flow::RunState) -> RunSta
 /// draws back, until there is no room between the cards.
 pub(super) fn group(shape: &Shape, at: Rect, near: f32, window: &mut Window, cx: &mut App) {
     /// Nearer than this there is room for names between groups.
-    const ROOM: f32 = 0.22;
+    const ROOM: f32 = 0.16;
     let at = bounds(at);
     if near < ROOM || at.size.width < size::control_l() * 2. {
         return;

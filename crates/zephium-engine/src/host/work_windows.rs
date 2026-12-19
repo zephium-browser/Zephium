@@ -205,18 +205,17 @@ impl EngineHost {
     ) -> Result<bool, ()> {
         let owned = AgentOwnedProfile::work_site(target)?;
         for resource in self.work_resources.values() {
-            if resource.profile() == profile {
-                if let Some(view) = &resource.view {
-                    if view.work_profile_matches(&owned) {
-                        #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
-                        diagnose_cookie_profile(view, "work_resident");
-                        return query_cookie_presence(
-                            view.work_presence_cookie_manager()?,
-                            target.as_url(),
-                            deadline,
-                        );
-                    }
-                }
+            if resource.profile() == profile
+                && let Some(view) = &resource.view
+                && view.work_profile_matches(&owned)
+            {
+                #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
+                diagnose_cookie_profile(view, "work_resident");
+                return query_cookie_presence(
+                    view.work_presence_cookie_manager()?,
+                    target.as_url(),
+                    deadline,
+                );
             }
         }
         self.temporary_cookie_presence(
@@ -235,18 +234,18 @@ impl EngineHost {
         deadline: Instant,
         remaining_constructions: &mut usize,
     ) -> Result<bool, ()> {
-        if let Some(environment) = self.environments.get(&profile) {
-            if let Ok(manager) = self.selected_profile_cookie_source(profile, environment) {
-                #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
-                {
-                    use std::io::Write as _;
-                    let _ = writeln!(
-                        std::io::stderr().lock(),
-                        "windows-work-cookies: stage=selected_resident; content=redacted"
-                    );
-                }
-                return query_cookie_presence(manager, url, deadline);
+        if let Some(environment) = self.environments.get(&profile)
+            && let Ok(manager) = self.selected_profile_cookie_source(profile, environment)
+        {
+            #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
+            {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "windows-work-cookies: stage=selected_resident; content=redacted"
+                );
             }
+            return query_cookie_presence(manager, url, deadline);
         }
         self.temporary_cookie_presence(
             profile,
@@ -375,10 +374,10 @@ impl EngineHost {
         } else {
             guard.storage()
         };
-        if let Some(session) = guard.anonymous_session() {
-            if !session.admits(profile, guard.resource().identity().work()) {
-                return Err(ContextPortFailure::Stale);
-            }
+        if let Some(session) = guard.anonymous_session()
+            && !session.admits(profile, guard.resource().identity().work())
+        {
+            return Err(ContextPortFailure::Stale);
         }
         self.collect_pending_windows_cleanup_debts();
         self.retire_windows_anonymous_work_sessions();
@@ -679,10 +678,8 @@ impl EngineHost {
                     super::notify_work_resource(panicked.clone());
                 },
             );
-            if borrows_bootstrap {
-                if let Some(bootstrap) = bootstrap.take() {
-                    self.work_profile_cookie_sources.insert(context, bootstrap);
-                }
+            if borrows_bootstrap && let Some(bootstrap) = bootstrap.take() {
+                self.work_profile_cookie_sources.insert(context, bootstrap);
             }
         }
         drop(bootstrap);
