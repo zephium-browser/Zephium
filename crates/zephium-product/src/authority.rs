@@ -91,6 +91,9 @@ impl WindowFacts<'_> {
                 self.pages.contains(id) || matches!(intent, Intent::SetOpen(..)) && has(id)
             }
             Intent::SaveSpace(s) => s.id == self.space,
+            // The store refuses an address that is not a page's.
+            Intent::SaveApp(_) => true,
+            Intent::RemoveApp(id) => self.apps.iter().any(|app| app.id == *id),
             Intent::Correct(id, _) | Intent::Forget(id) => (self.known)(*id),
             Intent::SaveTask(task) => Self::may_save((self.task)(task.id), task),
             Intent::Complete(id) => (self.task)(*id).is_some_and(|t| !t.run),

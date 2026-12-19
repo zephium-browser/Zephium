@@ -40,6 +40,11 @@ impl Publisher {
             credentials: profile.credentials.feed(),
             updates: profile.updates.feed.clone(),
             prompts: queue.prompts.subscribe(),
+            history: profile.history.feed(),
+            bookmarks: profile.bookmarks.feed(),
+            profiles: profile.profiles.feed(),
+            bringing: profile.migration.feed(),
+            memory: profile.memory.feed(),
 
             runs: queue.runs.subscribe(),
             pages: queue.pages.subscribe(),
@@ -120,7 +125,8 @@ impl Window {
             workspace: None,
         };
         let mut snap = service.snapshot(scope).await?;
-        if snap.spaces.is_empty() {
+        let new = snap.spaces.is_empty();
+        if new {
             let op = service
                 .submit(
                     scope,
@@ -135,7 +141,13 @@ impl Window {
                 )
                 .await?;
             let mut rev = op.revision;
-            for (order, (title, url)) in DEFAULT_APPS.iter().enumerate() {
+            // Where a first start comes, the person chooses them there.
+            let given = if profile.temporary() {
+                &DEFAULT_APPS[..]
+            } else {
+                &[]
+            };
+            for (order, (title, url)) in given.iter().enumerate() {
                 rev = service
                     .submit(
                         scope,
@@ -200,6 +212,14 @@ impl Window {
             suggestions,
             profile.runs.clone(),
         ));
+        if new && !profile.temporary() {
+            // It stays new until the first start was gone through or skipped,
+            // also over a restart.
+            let _ = profile.settings.ask(SettingChange::Set(
+                zephium_core::preferences::Preference::FirstStart,
+                zephium_core::preferences::PreferenceValue::Text("pending".into()),
+            ));
+        }
         Ok((
             Self {
                 slot: slot.0,
@@ -543,6 +563,11 @@ impl Worker {
                     | Ask::Extension(_)
                     | Ask::Download(_)
                     | Ask::CheckUpdates
+                    | Ask::History(_)
+                    | Ask::Bookmarks(_)
+                    | Ask::Profiles(_)
+                    | Ask::Bring(_)
+                    | Ask::Memory(_)
                     | Ask::Run(_)
                     | Ask::External(_)
                     | Ask::Decide { .. }
@@ -716,14 +741,17 @@ impl Worker {
                 Ok(())=changes.downloads.changed()=>{queue.signal();continue;}
                 Ok(())=changes.credentials.changed()=>{queue.signal();continue;}
                 Ok(())=changes.updates.changed()=>{queue.signal();continue;}
+                Ok(())=changes.history.changed()=>{queue.signal();continue;}
+                Ok(())=changes.bookmarks.changed()=>{queue.signal();continue;}
+                Ok(())=changes.profiles.changed()=>{queue.signal();continue;}
+                Ok(())=changes.bringing.changed()=>{queue.signal();continue;}
+                Ok(())=changes.memory.changed()=>{queue.signal();continue;}
                 next = queue.next(), if !closing => {
                     let Some(entry) = next else {
                         closing = true;
                         continue;
                     };
-                    if pending.len() >= 32 && matches!(entry.ask,
-                        Ask::Set(_) | Ask::Site(_) | Ask::Extension(_) | Ask::Download(_) | Ask::CheckUpdates
-                    ) {
+                    if pending.len() >= 32 && services::Services::owns(&entry.ask) {
                         queue.complete(entry, Outcome::Refused(Refusal::Busy));
                         continue;
                     }

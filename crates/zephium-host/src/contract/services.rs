@@ -1,5 +1,8 @@
 use super::*;
-use crate::{downloads, extensions::ExtensionAsk, sites::SiteAsk};
+use crate::{
+    bookmarks::BookmarkAsk, downloads, extensions::ExtensionAsk, history::HistoryLine,
+    memory::MemoryAsk, migration::MigrationLine, owner::Line, profiles::ProfileAsk, sites::SiteAsk,
+};
 use std::sync::Weak;
 type Reply = owner::Result<owner::Receipt>;
 type SendAsk<A> = Box<dyn Fn(A) -> Reply + Send + Sync>;
@@ -10,6 +13,11 @@ pub(super) struct Services {
     sites: SendAsk<SiteAsk>,
     extensions: SendAsk<ExtensionAsk>,
     downloads: Weak<downloads::Library>,
+    history: HistoryLine,
+    bookmarks: Line<BookmarkAsk>,
+    profiles: Line<ProfileAsk>,
+    bringing: MigrationLine,
+    memory: Line<MemoryAsk>,
     check: Option<tokio::sync::mpsc::WeakSender<oneshot::Sender<owner::Result<u64>>>>,
 }
 impl Services {
@@ -20,8 +28,29 @@ impl Services {
             sites: Box::new(profile.controls.weak_ask()),
             extensions: Box::new(profile.extensions.weak_ask()),
             downloads: Arc::downgrade(&profile.downloads),
+            history: profile.history.line(),
+            bookmarks: profile.bookmarks.line(),
+            profiles: profile.profiles.line(),
+            bringing: profile.migration.line(),
+            memory: profile.memory.line(),
             check: profile.updates.check.clone(),
         }
+    }
+    /// Asked of an owner, not of the canvas.
+    pub fn owns(ask: &Ask) -> bool {
+        matches!(
+            ask,
+            Ask::Set(_)
+                | Ask::Site(_)
+                | Ask::Extension(_)
+                | Ask::Download(_)
+                | Ask::CheckUpdates
+                | Ask::History(_)
+                | Ask::Bookmarks(_)
+                | Ask::Profiles(_)
+                | Ask::Bring(_)
+                | Ask::Memory(_)
+        )
     }
     // Submit in ticket order, but don't hold workspace edits behind a native picker.
     pub fn submit(&self, ask: &Ask) -> Option<Reply> {
@@ -34,6 +63,11 @@ impl Services {
                 .upgrade()
                 .ok_or(owner::CLOSED)
                 .and_then(|d| d.ask(change.clone())),
+            Ask::History(ask) => self.history.ask(ask.clone()),
+            Ask::Bookmarks(ask) => self.bookmarks.ask(ask.clone()),
+            Ask::Profiles(ask) => self.profiles.ask(ask.clone()),
+            Ask::Bring(ask) => self.bringing.ask(*ask),
+            Ask::Memory(ask) => self.memory.ask(*ask),
             Ask::CheckUpdates => {
                 let (tx, rx) = oneshot::channel();
                 self.check
@@ -62,7 +96,7 @@ pub(super) async fn settle(entry: Command, reply: Reply, revision: Revision) -> 
         Err(owner::BUSY) => Outcome::Refused(Refusal::Busy),
         Err(owner::STALE) => Outcome::Refused(Refusal::Stale),
         Err(owner::CLOSED) => Outcome::Failed(Error::Unavailable),
-        Err(_) => Outcome::Refused(Refusal::Invalid),
+        Err(words) => Outcome::Refused(Refusal::Said(words)),
     };
     (entry, outcome)
 }

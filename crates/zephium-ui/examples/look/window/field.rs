@@ -280,6 +280,7 @@ impl Workspace {
             lead: Lead::Sign(Sign::Search),
             words: HINT.into(),
             detail: None,
+            aside: false,
             hint: true,
             keys: Some("⌘L".into()),
         };

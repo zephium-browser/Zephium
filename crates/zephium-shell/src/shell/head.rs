@@ -38,12 +38,22 @@ impl Shell {
         }
     }
 
+    /// The room the tools take at each end of the line, with the window's own
+    /// buttons and the air before the field.
+    pub(super) fn tools_room(&self) -> (Pixels, Pixels) {
+        let (left, right) = self.window_buttons();
+        let tools = size::control_m() * (4. + self.away());
+        (
+            left + tools + space::s24(),
+            right + size::control_m() * 4. + space::s24(),
+        )
+    }
+
     /// What the field leaves free on each side while it is closed. The same
     /// in every place, so it never changes its width between them.
     pub(super) fn beside(&self) -> Pixels {
-        let (left, right) = self.window_buttons();
-        let tools = size::control_m() * (4. + self.away());
-        (left + tools).max(right + size::control_m() * 2.) + space::s24()
+        let (left, right) = self.tools_room();
+        left.max(right)
     }
 
     /// The line itself, in the canvas's own coordinates.
@@ -95,9 +105,13 @@ impl Shell {
         if self.places.open.is_some() {
             return Some(line(1.).into_any_element());
         }
-        let Some(id) = self.place.card() else {
+        let Some(id) = self.front_card() else {
             // An empty canvas says where you are in its middle.
-            let room = (well.size.width - size::field_closed()) / 2. - left - space::s24();
+            // The open field is wider, and the name gives way to it.
+            let open = size::field_open().min(well.size.width - space::s32() * 2.);
+            let closed = size::field_closed();
+            let field = closed + (open - closed).max(px(0.)) * self.field_part();
+            let room = (well.size.width - field) / 2. - left - space::s24();
             let room = room - size::control_m() * away;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
@@ -157,12 +171,22 @@ impl Shell {
                         .help_keys(self.shortcut("nav.forward"))
                         .disabled(!info.forward),
                 )
-                .child(
+                .child(if info.loading {
+                    tool(
+                        "stop-loading",
+                        Sign::Close,
+                        "Stop loading",
+                        Command::StopLoading,
+                    )
+                } else {
                     tool("reload", Sign::Reload, "Reload", Command::Reload)
-                        .help_keys(self.shortcut("nav.reload")),
-                )
+                        .help_keys(self.shortcut("nav.reload"))
+                })
             })
             .child(div().flex_1())
+            .when(self.front.beside.is_some(), |el| {
+                el.child(tool("alone", Sign::Split, "Only this page", Command::SideBySide).on(true))
+            })
             .when(page && !pointing, |el| {
                 el.when(self.flow.recorder.is_none(), |el| {
                     el.child(flow(
@@ -178,7 +202,8 @@ impl Shell {
                     "Take a piece of this page",
                     FlowIntent::Grab,
                 ))
-            });
+            })
+            .children(page.then(|| self.page_menu(cx)));
         Some(line.into_any_element())
     }
 
@@ -190,7 +215,7 @@ impl Shell {
     /// How near the canvas is, and the ways to see more or less of it.
     pub(super) fn render_zoom(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let canvas = self.place == Place::Canvas && self.places.open.is_none();
-        if !canvas || self.dock.target() < 0.5 {
+        if !canvas || self.dock.target() < 0.5 && !self.is_today() {
             return None;
         }
         let near = self.canvas.read(cx).camera().zoom();

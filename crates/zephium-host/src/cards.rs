@@ -77,6 +77,7 @@ pub struct Profile {
     pub profiles: crate::profiles::ProfileOwner,
     retirement: crate::profiles::Native,
     pub bookmarks: crate::bookmarks::Bookmarks,
+    pub memory: crate::memory::Memories,
     zoom: Arc<crate::page_tools::Zoom>,
     pub settings: crate::settings::SettingsOwner,
     keys: Arc<crate::keymap::Keymap>,
@@ -543,6 +544,7 @@ impl Profile {
             policy,
             controls,
             bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
+            memory: crate::memory::new(store.clone(), product.clone()),
             jobs: Arc::new(workflows::Jobs::new(settings.feed())),
             settings,
             keys,
@@ -728,6 +730,10 @@ impl Profile {
 
     pub fn owner_id(&self) -> ProfileId {
         self.owner.unwrap_or_else(|| self.id())
+    }
+    /// It is thrown away with its window.
+    pub fn temporary(&self) -> bool {
+        self.dir.temporary
     }
     pub fn id(&self) -> ProfileId {
         self.partition.profile()

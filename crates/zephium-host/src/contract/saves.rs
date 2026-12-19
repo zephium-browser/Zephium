@@ -41,11 +41,7 @@ pub(super) struct Queue {
 impl Ask {
     fn target(&self, scope: Scope) -> Target {
         match self {
-            Self::Set(_)
-            | Self::Site(_)
-            | Self::Extension(_)
-            | Self::Download(_)
-            | Self::CheckUpdates => Target::Profile,
+            ask if services::Services::owns(ask) => Target::Profile,
             Self::Draft(place, _) => Target::Draft(*place),
             Self::Position(id, ..) => Target::Page(*id),
             Self::Note { note: Some(id), .. } => Target::Note(*id),
@@ -220,6 +216,11 @@ impl Queue {
             credentials: feeds.credentials.borrow().clone(),
             updates: feeds.updates.borrow().clone(),
             prompts: feeds.prompts.borrow().clone(),
+            history: feeds.history.borrow().clone(),
+            bookmarks: feeds.bookmarks.borrow().clone(),
+            profiles: feeds.profiles.borrow().clone(),
+            bringing: feeds.bringing.borrow().clone(),
+            memory: feeds.memory.borrow().clone(),
 
             runs: feeds.runs.borrow().clone(),
             pages: feeds.pages.borrow().clone(),

@@ -40,6 +40,11 @@ pub fn controls_height() -> Pixels {
     space::s4() + size::control_m() + space::s12()
 }
 
+/// How wide it is closed in a canvas `wide`, with `beside` free on each side.
+pub fn closed(wide: Pixels, beside: Pixels) -> Pixels {
+    size::field_closed().min(wide - beside.max(space::s32()) * 2.)
+}
+
 /// How far the field hangs into the canvas.
 #[derive(Clone, Copy, Debug)]
 pub struct Hang {
@@ -50,6 +55,9 @@ pub struct Hang {
     pub tall: Pixels,
     /// What stays free on each side of it while it is closed.
     pub beside: Pixels,
+    /// Where it lies closed when that isn't the middle: its left and right
+    /// edge, counted from the canvas's corner. It opens around the same place.
+    pub over: Option<(Pixels, Pixels)>,
 }
 
 impl Hang {
@@ -60,27 +68,38 @@ impl Hang {
             open,
             tall,
             beside,
+            over,
         } = *self;
         let mix = |a: Pixels, b: Pixels, t: f32| a + (b - a) * t;
         let wide = (open / motion::width_ahead()).min(1.);
         let room = well.size.width - space::s32() * 2.;
-        let width = mix(
-            size::field_closed().min(well.size.width - beside.max(space::s32()) * 2.),
-            size::field_open().min(room),
-            wide,
-        );
         // At rest both sides lie on whole points; on the way they glide.
-        let half = width / 2.;
-        let middle = well.center().x.round();
+        let closed = match over {
+            Some((left, right)) => (well.left() + left, well.left() + right),
+            None => {
+                let width = closed(well.size.width, beside);
+                let middle = well.center().x.round();
+                (middle - width / 2., middle + width / 2.)
+            }
+        };
+        let opened = size::field_open().min(room);
+        let left = (closed.0 + closed.1 - opened) / 2.;
+        let left = left
+            .min(well.right() - space::s32() - opened)
+            .max(well.left() + space::s32());
         CanvasCut {
             well,
             radius: radius::well(),
-            field_left: middle - half,
-            field_right: middle + half,
+            field_left: mix(closed.0, left, wide),
+            field_right: mix(closed.1, left + opened, wide),
             field_bottom: well.top() + mix(size::field_bar(), tall, open),
             field_radius: radius::window(),
             shoulder: radius::well(),
         }
+    }
+
+    pub(super) fn corner(&self) -> Pixels {
+        self.cut().field_radius
     }
 
     /// Where it lies in the window.
@@ -128,6 +147,8 @@ pub struct Rest {
     pub words: SharedString,
     /// More about it, quieter.
     pub detail: Option<SharedString>,
+    /// That waits until the pointer is here.
+    pub aside: bool,
     /// Only says what the field is for.
     pub hint: bool,
     pub keys: Option<SharedString>,
@@ -239,10 +260,20 @@ impl Rest {
         line_of(ink)
             .gap(space::s8())
             .child(div().min_w_0().one_line().child(self.words.clone()))
-            .children(self.detail.clone().map(|detail| {
-                let detail = div().flex_1().min_w_0().one_line().child(detail);
-                detail.text_color(look.ink.tertiary)
-            }))
+            .children(
+                self.detail
+                    .clone()
+                    .filter(|_| near || !self.aside)
+                    .map(|detail| {
+                        let detail = div().flex_1().min_w_0().one_line().child(detail);
+                        let joined = if self.aside {
+                            -space::s8()
+                        } else {
+                            gpui::px(0.)
+                        };
+                        detail.ml(joined).text_color(look.ink.tertiary)
+                    }),
+            )
     }
 }
 

@@ -467,7 +467,14 @@ impl RenderOnce for ListRow {
                     .flex_1()
                     .min_w_0()
                     .gap(space::s8())
-                    .child(div().flex_none().child(self.name))
+                    // A long name leaves room for what says which one it is.
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(gpui::relative(0.7))
+                            .one_line()
+                            .child(self.name),
+                    )
                     .when_some(self.detail, |el, detail| {
                         el.child(
                             div()

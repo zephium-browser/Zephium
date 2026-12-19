@@ -37,9 +37,11 @@ impl OpenProfiles {
         })
     }
 }
+#[derive(Clone)]
 pub enum ProfileAsk {
     Refresh,
-    Publish(crate::migration::Ready),
+    /// Profiles that were brought over, taken once by their owner.
+    Publish(Arc<std::sync::Mutex<Option<crate::migration::Ready>>>),
     Create(String),
     Rename(ProfileId, String),
     Move(ProfileId, usize),
@@ -172,6 +174,8 @@ pub(crate) fn new(
         let index = |id| rows.iter().position(|p| p.id == id).ok_or(STALE);
         match ask {
             ProfileAsk::Publish(ready) => {
+                let ready = ready.lock().ok().and_then(|mut r| r.take());
+                let ready = ready.ok_or(crate::owner::STALE)?;
                 if ready
                     .staged
                     .profiles()

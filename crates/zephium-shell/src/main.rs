@@ -413,7 +413,8 @@ impl App {
             let bounds = cx
                 .observe_window_bounds(window, move |_, window, cx| desktop.bounds(id, window, cx));
             let appearance_sub = cx.observe_window_appearance(window, |_, window, cx| {
-                zephium_ui::theme::install(appearance(window.appearance()), cx);
+                let now = zephium_shell::system::appearance(appearance(window.appearance()));
+                zephium_ui::theme::install(now, cx);
             });
             // Every change of the look (appearance, system colours, reduced
             // motion or transparency) reaches the shell from here.
@@ -584,10 +585,8 @@ impl App {
             EngineEvent::ContentRulesSettled { .. } => self.ready(window, cx),
             EngineEvent::ProfileRestartRequired { .. } => (),
             EngineEvent::ShortcutPressed { command, .. } => {
-                if let Some(command) = zephium_shell::Command::from_id(&command) {
-                    self.shell
-                        .update(cx, |s, cx| s.command(command, window, cx));
-                }
+                self.shell
+                    .update(cx, |s, cx| s.page_keys(&command, window, cx));
             }
             event => {
                 let out = self.host.borrow_mut().event(event);

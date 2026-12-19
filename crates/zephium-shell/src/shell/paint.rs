@@ -60,7 +60,8 @@ pub fn line(
     f32::from(shaped.width)
 }
 
-/// Paints `image` covering `slot`, anchored at the top, clipped to `radii`.
+/// Paints `image` covering `slot`, clipped to `radii`. What does not fit is
+/// cut at the right and the foot: a page begins at its top left.
 pub fn cover(
     window: &mut Window,
     slot: Bounds<Pixels>,
@@ -75,10 +76,9 @@ pub fn cover(
     } else {
         (h * aspect, h)
     };
-    let origin = point(slot.origin.x + (w - iw) / 2., slot.origin.y);
     let _ = window.paint_image(
         slot,
-        Bounds::new(origin, size(iw, ih)),
+        Bounds::new(slot.origin, size(iw, ih)),
         radii,
         image,
         0,

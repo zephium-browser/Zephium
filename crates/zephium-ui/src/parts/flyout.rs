@@ -609,6 +609,7 @@ pub struct Opens {
     anchor: Anchor,
     trigger: Trigger,
     body: Body,
+    asked: usize,
 }
 
 impl Opens {
@@ -624,7 +625,14 @@ impl Opens {
             anchor: Anchor::TopLeft,
             trigger: Box::new(move |open, press| trigger(open, press).into_any_element()),
             body,
+            asked: 0,
         }
+    }
+    /// How often it was asked for from elsewhere, like a key: it opens each
+    /// time this has grown.
+    pub fn asked(mut self, asked: usize) -> Self {
+        self.asked = asked;
+        self
     }
     /// Which of its corners lies at the button.
     pub fn anchor(mut self, anchor: Anchor) -> Self {
@@ -637,6 +645,17 @@ impl RenderOnce for Opens {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let flyout =
             window.use_keyed_state((self.id.clone(), "flyout"), cx, |_, cx| Flyout::new(cx));
+        let heard = window.use_keyed_state((self.id.clone(), "asked"), cx, |_, _| self.asked);
+        if *heard.read(cx) != self.asked {
+            heard.update(cx, |heard, _| *heard = self.asked);
+            flyout.update(cx, |flyout, cx| {
+                if !flyout.open {
+                    flyout.turn(true, window, cx);
+                    flyout.active = Some(0);
+                    flyout.by_keys = true;
+                }
+            });
+        }
         let open = flyout.read(cx).open;
         let (press, key) = (flyout.clone(), flyout.clone());
         let toggle = |flyout: &Entity<Flyout>, window: &mut Window, cx: &mut App| {

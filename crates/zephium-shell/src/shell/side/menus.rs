@@ -140,24 +140,4 @@ impl Shell {
             .group(spaces.collect())
             .group(vec![new.sign(Sign::Add), rename.sign(Sign::Rename)])
     }
-
-    pub(super) fn person_menu(&self, cx: &mut Context<Self>) -> Menu {
-        use zephium_core::preferences::{Preference, PreferenceValue};
-        let settings = &self.store.state.settings.value;
-        let reduce = settings.enabled(Preference::Motion);
-        let calm = self.item("calm", "Reduce motion", cx, move |this, _, _| {
-            this.enqueue(m::Ask::Set(zephium_host::settings::SettingChange::Set(
-                Preference::Motion,
-                PreferenceValue::Switch(!reduce),
-            )));
-        });
-        let hide = self.item("hide", "Hide the sidebar", cx, |this, _, cx| {
-            this.toggle_sidebar(cx)
-        });
-        Menu::new("person-menu", size::menu_wide()).group(vec![
-            if reduce { calm.ticked() } else { calm },
-            hide.sign(Sign::Sidebar)
-                .keys(self.shortcut("sidebar.toggleCompact")),
-        ])
-    }
 }

@@ -93,7 +93,7 @@ use deletion::deletion_process_generation;
 pub(crate) use favicons::{valid_favicon_key, validated_favicon};
 pub(crate) use history::{
     MAX_HISTORY_BYTES, MAX_HISTORY_FORGET_URLS, MAX_HISTORY_PAGE, MAX_HISTORY_QUERY_BYTES,
-    MAX_HISTORY_RESULTS,
+    MAX_HISTORY_RESULTS, MAX_VISITS_BY_TIME,
 };
 pub(crate) use settings::{MAX_APP_SETTINGS, MAX_SETTING_KEY_BYTES, MAX_SETTING_VALUE_BYTES};
 

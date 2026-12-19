@@ -19,6 +19,21 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// The person's day and minute of a Unix time.
+    pub fn local_at(seconds: i64) -> Option<(Date, u16)> {
+        let then = jiff::Timestamp::from_second(seconds)
+            .ok()?
+            .to_zoned(jiff::tz::TimeZone::system());
+        let day = then.date().to_string().parse().ok()?;
+        Some((day, then.hour() as u16 * 60 + then.minute() as u16))
+    }
+
+    /// When the person's day began, as a Unix time.
+    pub fn day_start() -> Option<i64> {
+        let start = jiff::Zoned::now().start_of_day().ok()?;
+        Some(start.timestamp().as_second())
+    }
+
     pub fn local_minute() -> Result<(Date, u16), Error> {
         let now = jiff::Zoned::now();
         let today = now

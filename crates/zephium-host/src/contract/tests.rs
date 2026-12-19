@@ -742,6 +742,7 @@ async fn settings_are_shared_between_windows_and_only_confirmed_changes_survive(
         Ask::Set(SettingChange::Bind {
             command: "tab.new".into(),
             accelerator: Some("CmdOrCtrl+W".into()),
+            replace: false,
         }),
     ];
     if !Preference::Protection.spec().available {
@@ -753,7 +754,7 @@ async fn settings_are_shared_between_windows_and_only_confirmed_changes_survive(
     for ask in invalid {
         assert!(matches!(
             a.ask(ask).settled.await.unwrap(),
-            Outcome::Refused(Refusal::Invalid)
+            Outcome::Refused(Refusal::Said(_))
         ));
         assert!(Arc::ptr_eq(
             &frame.settings.value,

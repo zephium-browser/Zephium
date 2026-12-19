@@ -265,6 +265,9 @@ impl Shell {
             .bind(&product.link, cx.weak_entity());
         let mut changes = product.link.changes();
         changes.mark_changed();
+        // The first frame is drawn as the person set things.
+        let frame = self.store.state.clone();
+        self.browser_changed(&frame, window, cx);
         self.updates = Some(cx.spawn_in(window, async move |this, cx| {
             while changes.changed().await.is_ok() {
                 if this
@@ -288,6 +291,13 @@ impl Shell {
             }
         } else {
             self.restore_open(window, cx);
+        }
+    }
+    /// Takes what the host has answered now rather than with the next frame,
+    /// for pictures drawn without a window.
+    pub fn take_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.models.scheduled {
+            self.apply_frame(window, cx);
         }
     }
     fn restore_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -370,6 +380,15 @@ impl Shell {
         None
     }
 
+    /// For pictures: a window without a screen has no next frame to take the
+    /// owners' news on.
+    #[cfg(debug_assertions)]
+    pub fn take_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.models.scheduled {
+            self.apply_frame(window, cx);
+        }
+    }
+
     fn apply_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.models.scheduled = false;
         // Only consume replies already published before taking this frame.
@@ -391,6 +410,7 @@ impl Shell {
             }
             cx.notify();
         }
+        self.browser_changed(&frame, window, cx);
         let places = apply(&self.models.places, &frame.places, cx);
         let canvas = apply(&self.models.canvas, &frame.canvas, cx);
         let attention = apply(&self.models.attention, &frame.attention, cx);
@@ -585,7 +605,6 @@ impl Shell {
             }
         }
         if entered.is_some_and(|id| self.card(id).is_none()) {
-            self.waiting = None;
             self.place = Place::Canvas;
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
@@ -601,6 +620,7 @@ impl Shell {
     ) {
         if done.is_some_and(|d| d.workspace == self.workspace()) {
             self.frame_cards(window, cx);
+            self.come_in(cx);
             self.restore_open(window, cx);
         }
     }

@@ -59,6 +59,7 @@ impl Browser {
             };
             let placement = Placement {
                 bounds: Rect::new(left, 84., w, h),
+                laid: None,
                 clip,
                 radius: 16.,
                 round: Default::default(),

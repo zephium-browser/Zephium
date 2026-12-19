@@ -217,7 +217,11 @@ impl Shell {
         let over = zephium_canvas::model::search::PAST_REACH + 540.;
         let mut bounds = Rect::new(slot.origin.x, area.origin.y - over, 480., 394.);
         if let Some(point) = e.drop_at {
-            bounds = Rect::new(point.x - 240., point.y - 197., 480., 394.);
+            // Where it was let go, or beside what stands there.
+            let wanted = Rect::new(point.x - 240., point.y - 197., 480., 394.);
+            let mut taken = layer.taken();
+            taken.extend(self.cards().iter().map(|c| c.bounds.rect()));
+            bounds = zephium_canvas::model::search::free_place(wanted, &taken, 16.);
         }
         while e.drop_at.is_none()
             && self
@@ -229,6 +233,12 @@ impl Shell {
         }
         let pos = Bounds::from_rect(bounds);
         let subject = layer.subject().cloned();
+        if e.drop_at.is_some() {
+            let seen = bounds.expand(Point::new(24., 24.));
+            let camera = self.canvas.read(cx).camera();
+            let to = crate::shell::camera::reveal(camera, seen, self.area());
+            self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        }
         let picture = e.picture.as_ref().zip(subject.as_ref());
         if let Some((item_id, subject)) = picture
             && let Some(hit) = subject.find(item_id)

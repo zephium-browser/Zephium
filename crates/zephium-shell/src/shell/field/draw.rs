@@ -10,8 +10,8 @@ use zephium_ui::parts::field::{
     body, controls, controls_height, tall, Field, Found, Hang, Rest, Writing,
 };
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, KeyHint, Lead, ListRow, Menu, MenuButton, MenuItem,
-    Opens, RunState, Segment, Segmented, Turning, Typed as _,
+    coming, Body, Button, ButtonKind, ButtonSize, Chip, KeyHint, Lead, ListRow, Menu, MenuItem,
+    Opens, Segment, Segmented, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
@@ -47,7 +47,7 @@ pub(in crate::shell) struct Drawn {
 
 impl Shell {
     /// A button of the field, as something to run on the shell.
-    fn on_shell(
+    pub(in crate::shell) fn on_shell(
         &self,
         cx: &Context<Self>,
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -129,6 +129,8 @@ impl Shell {
             self.field.tall.aim(high, motion::open(), reduce);
         }
         moving |= self.field.tall.step(now);
+        let (over, gliding) = self.over_side(well.size.width, beside, now);
+        moving |= gliding;
         if moving {
             window.request_animation_frame();
         }
@@ -138,6 +140,7 @@ impl Shell {
             open,
             tall: px(self.field.tall.value()),
             beside,
+            over,
         };
         let typed = !self.field.text(cx).is_empty();
         let writing = Writing {
@@ -158,12 +161,20 @@ impl Shell {
         if let Some(end) = end.filter(|_| runs || open == 0.) {
             field = field.end(end);
         }
+        let light = self.page_coming(window, cx);
         let covers = hang.bounds().extend(gpui::Edges {
             bottom: space::s24(),
             ..Default::default()
         });
         Drawn {
-            outline: body(hang).into_any_element(),
+            outline: div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(body(hang))
+                .children(light.map(|(part, strong)| coming(hang, part, strong)))
+                .into_any_element(),
             field: div()
                 .absolute()
                 .top_0()
@@ -195,7 +206,7 @@ impl Shell {
 
     /// What the line says while nobody types in it, and what it offers.
     fn rest(
-        &self,
+        &mut self,
         line: Option<&RunLine>,
         over_page: bool,
         cx: &mut Context<Self>,
@@ -211,13 +222,14 @@ impl Shell {
                 lead: Lead::Run(line.mark()),
                 words,
                 detail,
+                aside: false,
                 hint: false,
                 keys: None,
             };
             return (rest, Some(self.run_actions(line, cx)));
         }
         if let Some(rest) = over_page.then(|| self.open_card_line()).flatten() {
-            return (rest, None);
+            return (rest, self.page_end(cx));
         }
         let typed = self.field.text(cx);
         if typed.is_empty() {
@@ -225,6 +237,7 @@ impl Shell {
                 lead: Lead::Sign(Sign::Search),
                 words: HINT.into(),
                 detail: None,
+                aside: false,
                 hint: true,
                 keys: Some(self.shortcut("url.focus")),
             };
@@ -242,14 +255,15 @@ impl Shell {
             lead: Lead::Sign(Sign::Search),
             words: typed.into(),
             detail: None,
+            aside: false,
             hint: false,
             keys: None,
         };
         (rest, Some(clear.into_any_element()))
     }
 
-    /// The open card's mark and address: the site plain, the rest quieter.
-    /// While the page loads, its mark works.
+    /// The open card's mark and address: the site, and the rest of it while
+    /// the pointer is here.
     fn open_card_line(&self) -> Option<Rest> {
         let id = self.shown_card()?;
         let card = self.card(id)?;
@@ -257,13 +271,9 @@ impl Shell {
         let board = self.board.borrow();
         let site = board.faces.get(&id).and_then(|f| f.site.clone());
         let page = matches!(card.kind, CardKind::Page(_));
-        let lead = if page && info.is_some_and(|i| i.loading) {
-            Lead::Run(RunState::Working(Turning::Going))
-        } else {
-            board
-                .icon(id, site.as_deref())
-                .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture)
-        };
+        let lead = board
+            .icon(id, site.as_deref())
+            .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture);
         let address = info.filter(|_| page).and_then(|i| view::pretty_url(&i.url));
         let (words, detail) = match address {
             Some(address) => {
@@ -278,6 +288,7 @@ impl Shell {
             lead,
             words: words.into(),
             detail: detail.map(SharedString::from),
+            aside: page,
             hint: false,
             keys: None,
         })
@@ -347,7 +358,7 @@ impl Shell {
         });
         let mut left = vec![who.into_any_element()];
         if self.draw_searches && !asks {
-            left.push(self.modes(cx).into_any_element());
+            left.extend(self.modes(cx));
         }
         let note = self.on_shell(cx, |this, window, cx| {
             let words = this.field.text(cx);
@@ -379,33 +390,24 @@ impl Shell {
         controls(left, vec![add.into_any_element(), send.into_any_element()])
     }
 
-    /// What a search drawn on the canvas looks for.
-    fn modes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// What a search drawn on the canvas looks for, each one press away. None
+    /// chosen looks for everything; the words may have chosen one already.
+    fn modes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = self.field_mode(cx);
-        let items = Mode::ALL.iter().enumerate().map(|(i, &mode)| {
-            let item = MenuItem::new(("mode", i), mode.name())
-                .sign(mode_sign(mode))
-                .on_press(self.on_shell(cx, move |this, _, cx| {
-                    this.field.mode = Some(mode);
+        let chip = |mode: Mode| {
+            let on = mode == now;
+            let to = if on { Mode::Everything } else { mode };
+            Chip::new(mode.name(), mode.name())
+                .on(on)
+                .on_press(self.on_shell(cx, move |this, window, cx| {
+                    this.field.mode = Some(to);
                     this.field.agent = Some(false);
+                    this.field.focus(window, cx);
                     this.suggest(cx);
-                }));
-            if mode == now {
-                item.ticked()
-            } else {
-                item
-            }
-        });
-        Opens::new(
-            "mode-opens",
-            move |open, key| {
-                MenuButton::new("mode", now.name())
-                    .sign(mode_sign(now))
-                    .open(open)
-                    .on_press(move |window, cx| key(window, cx))
-            },
-            Body::Menu(Menu::new("modes", size::menu_choices()).group(items.collect())),
-        )
+                }))
+                .into_any_element()
+        };
+        Mode::OFFERED.into_iter().map(chip).collect()
     }
 
     /// What was found, under one slip that the keys slide and the pointer
@@ -435,6 +437,15 @@ impl Shell {
                 .on_press(self.on_shell(cx, move |this, window, cx| {
                     this.pick(pick.clone(), window, cx)
                 }))
+                .when_some(row.tag.clone(), |el, tag| {
+                    el.end(
+                        div()
+                            .flex_none()
+                            .step(text::small())
+                            .text_color(look.ink.tertiary)
+                            .child(tag),
+                    )
+                })
                 .when(i == chosen, |row| row.end(KeyHint("↩".into())))
         });
         let shell = cx.weak_entity();
@@ -458,17 +469,5 @@ impl Shell {
             }
             _ => row.name.clone(),
         }
-    }
-}
-
-fn mode_sign(mode: Mode) -> Sign {
-    match mode {
-        Mode::Everything => Sign::Search,
-        Mode::Shopping => Sign::Shopping,
-        Mode::Companies => Sign::Company,
-        Mode::People => Sign::Person,
-        Mode::Finance => Sign::Money,
-        Mode::Research => Sign::Answer,
-        Mode::Pictures => Sign::Picture,
     }
 }

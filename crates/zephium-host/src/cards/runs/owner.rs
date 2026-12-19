@@ -343,6 +343,7 @@ impl Book {
         };
         let session = session.map_err(|e| match e {
             StartError::NotSetUp => Refusal::NotSetUp,
+            StartError::Off => Refusal::Off,
             StartError::Run(e) => refusal(e),
         })?;
         let mut row = previous

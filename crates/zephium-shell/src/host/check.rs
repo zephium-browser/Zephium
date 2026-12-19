@@ -22,15 +22,23 @@ impl crate::check::Capture for Surfaces {
             .replay_click(100., y)
     }
 
+    fn press(&self, id: CardId, y: f64) -> Result<()> {
+        let surface = self.surfaces.get(&id).map(|(_, s)| s);
+        let surface = surface.context("missing surface")?;
+        #[cfg(target_os = "macos")]
+        return surface.replay_press(100., y);
+        #[cfg(target_os = "windows")]
+        return surface.replay_click(100., y);
+    }
+
     fn product(&self) -> Result<zephium_host::product::Fixture> {
-        Ok(self
-            .main
+        self.main
             .as_ref()
             .context("missing host")?
             .borrow()
             .core
             .fixture()
-            .context("throwaway profile required")?)
+            .context("throwaway profile required")
     }
 
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()> {

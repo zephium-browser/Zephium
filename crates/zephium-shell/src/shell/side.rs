@@ -35,7 +35,7 @@ use zephium_host::contract::WorkspaceRow;
 
 pub(super) use names::{chosen, NO_TITLE};
 use peek::quick_look;
-pub(super) use peek::Glance;
+pub(super) use peek::Peek;
 pub(super) use zephium_ui::parts::sidebar::keys;
 
 /// The outline's rows that are not cards: the agent at work, the search.
@@ -63,6 +63,8 @@ pub struct SideState {
     revealed: Option<RowKey>,
     /// A workspace to rename once the window has moved into it.
     rename_on_arrival: Option<WorkspaceId>,
+    /// How often the person's menu was asked for by key.
+    pub person_asked: usize,
     /// A name from content already asked of the store.
     named: Option<(WorkspaceId, String)>,
     /// The apps' icons, each made once from its picture.
@@ -78,6 +80,7 @@ impl SideState {
             focus,
             cursor: None,
             list: ScrollHandle::default(),
+            person_asked: 0,
             revealed: None,
             rename_on_arrival: None,
             named: None,
@@ -102,7 +105,9 @@ impl Shell {
     /// The card selected on the canvas or open in the window.
     fn selected_cards(&self, cx: &Context<Self>) -> HashSet<CardId> {
         match self.place {
-            Place::Open(id) | Place::Opening(id) => HashSet::from([id]),
+            Place::Open(id) | Place::Opening(id) => {
+                HashSet::from([self.front_card().unwrap_or(id)])
+            }
             _ => self
                 .canvas
                 .read(cx)
@@ -117,7 +122,7 @@ impl Shell {
 
     fn side_apps(&self) -> Vec<SidebarApp> {
         let board = self.board.borrow();
-        let here = self.place.card().and_then(|id| self.card(id));
+        let here = self.front_card().and_then(|id| self.card(id));
         let apps = self.store.state.places.apps.iter().map(|app| {
             let site = crate::media::site(&app.url);
             SidebarApp {
@@ -180,7 +185,11 @@ impl Shell {
     fn outline_rows(&self, cx: &mut Context<Self>) -> Vec<SidebarRow> {
         let mut rows = Vec::new();
         if let Some(run) = &self.running {
-            let state = run_state(&run.view.now);
+            let state = if self.flow.stop.is_some() {
+                RunState::Waiting
+            } else {
+                run_state(&run.view.now)
+            };
             let key = RowKey::Item(RUN_ROW);
             let mut row = SidebarRow::new(key, run.view.asked.clone(), Lead::Run(state));
             row.kind = "agent";
@@ -329,12 +338,18 @@ impl Shell {
             foot: Foot {
                 needs_you: self.waiting(),
                 tasks: self.task_count(),
-                open: self.places.open.map(|panel| match panel {
-                    Panel::Needs => FootPlace::NeedsYou,
-                    Panel::Tasks => FootPlace::Tasks,
-                    Panel::Knows => FootPlace::System,
+                open: self.places.open.and_then(|panel| match panel {
+                    Panel::Needs => Some(FootPlace::NeedsYou),
+                    Panel::Tasks => Some(FootPlace::Tasks),
+                    Panel::Knows => Some(FootPlace::System),
+                    // From the person's menu, and nowhere else in the sidebar.
+                    Panel::Settings | Panel::History | Panel::Bookmarks | Panel::Downloads => None,
                 }),
-                person: person_name().into(),
+                person: if self.store.link.private {
+                    "Private window".into()
+                } else {
+                    person_name().into()
+                },
             },
             cursor: self.side.cursor.filter(|_| keyboard),
             menu: match self.menu_subject(cx) {
@@ -353,7 +368,7 @@ impl Shell {
             new_keys: None,
         };
         // One thing is chosen: what the window shows, or else where you are.
-        if model.foot.open.is_some() {
+        if self.places.open.is_some() {
             model.rows.iter_mut().for_each(unchoose);
         } else if model.chosen().is_none()
             && let Some(key) = current.map(workspace_key)
@@ -410,6 +425,7 @@ impl Shell {
             .space_editor(space_editor)
             .space_menu(self.space_menu(cx))
             .person_menu(self.person_menu(cx))
+            .person_asked(self.side.person_asked)
             .list(&self.side.list)
             .focus(&self.side.focus)
             .band(match self.chrome {
@@ -728,7 +744,7 @@ fn short_day(day: &str) -> Option<SharedString> {
 }
 
 /// The name of the person signed in to this computer, shown only here.
-fn person_name() -> String {
+pub(super) fn person_name() -> String {
     #[cfg(target_os = "macos")]
     let name = objc2_foundation::NSFullUserName().to_string();
     #[cfg(not(target_os = "macos"))]

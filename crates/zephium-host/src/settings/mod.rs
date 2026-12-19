@@ -116,7 +116,10 @@ pub enum SettingChange {
     Bind {
         command: String,
         accelerator: Option<String>,
+        /// Takes it from the command that has it now.
+        replace: bool,
     },
+    ResetKey(String),
     ResetKeys,
 }
 pub type SettingsOwner = Owner<SettingChange, Settings>;
@@ -205,7 +208,8 @@ pub(crate) fn load_scoped(
                 SettingChange::Bind {
                     command,
                     accelerator,
-                } => match keymap_bind(&store, &map, || true, command, accelerator, false) {
+                    replace,
+                } => match keymap_bind(&store, &map, || true, command, accelerator, replace) {
                     KeymapOutcome::Applied => {}
                     KeymapOutcome::Conflict { .. } => {
                         return Err(
@@ -219,6 +223,11 @@ pub(crate) fn load_scoped(
                     KeymapOutcome::Unavailable => return Err(WRITE),
                     _ => return Err("Choose a command and a shortcut that won’t type text."),
                 },
+                SettingChange::ResetKey(command) => {
+                    if !keymap_reset(&store, &map, || true, Some(command)) {
+                        return Err(WRITE);
+                    }
+                }
                 SettingChange::ResetKeys => {
                     if !keymap_reset(&store, &map, || true, None) {
                         return Err(WRITE);
@@ -302,6 +311,7 @@ async fn shortcut_collision_preserves_the_original_binding_and_settings_reopen()
         .ask(SettingChange::Bind {
             command: a.id.clone(),
             accelerator: b.accelerator.clone(),
+            replace: false,
         })
         .unwrap()
         .await

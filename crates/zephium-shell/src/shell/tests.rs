@@ -176,6 +176,14 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
             s.canvas
                 .update(cx, |c, _| c.selection.select(canvas_id(id), false));
         })?;
+        // On Windows these are also the browser's keys for back and forward.
+        b.cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "alt-right",
+                crate::shell::actions::GoForward,
+                Some("Shell"),
+            )]);
+        });
         for _ in 0..3 {
             let key = gpui::Keystroke::parse("alt-right")?;
             b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
@@ -185,5 +193,50 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
             |s| at(s).is_some_and(|b| b.x == x),
             |s| s.card(id).is_some_and(|c| !s.store.unsaved(c)),
         )
+    })
+}
+
+#[test]
+fn the_view_settling_leaves_the_keyboard_to_who_is_typing() -> anyhow::Result<()> {
+    run(|b| {
+        let typing = b.update(|s, w, cx| {
+            s.type_in_field("wikipedia.org", w, cx);
+            s.arrived(None, w, cx);
+            s.field.focused(w, cx)
+        })?;
+        assert!(typing);
+        // Coming back from a page is what hands it to the canvas.
+        let typing = b.update(|s, w, cx| {
+            s.place = Place::Closing(CardId::generate());
+            s.arrived(None, w, cx);
+            s.field.focused(w, cx)
+        })?;
+        assert!(!typing);
+        Ok(())
+    })
+}
+
+#[test]
+fn each_of_two_pages_answers_its_own_question() -> anyhow::Result<()> {
+    use super::ask::{Answer, Question};
+    run(|bench| {
+        let (first, second) = (CardId::generate(), CardId::generate());
+        bench.update(|s, w, cx| {
+            s.place = Place::Open(first);
+            s.put_beside(second, cx);
+            for (card, id) in [(first, 1), (second, 2)] {
+                s.ask(card, id, "a.example".into(), Question::Stuck, w, cx);
+            }
+            let left = |s: &Shell| s.asking.iter().map(|a| a.id).collect::<Vec<_>>();
+            // The person is in the second page.
+            assert_eq!(s.asked_page(), Some(second));
+            s.answer_at(second, 1, Answer::Proceed, cx);
+            assert_eq!(left(s), [1, 2]);
+            s.answer(Answer::Cancel, cx);
+            assert_eq!(left(s), [1]);
+            // Only the other one still asks, and it is not left unseen.
+            assert_eq!(s.asked_page(), Some(first));
+            s.place = Place::Canvas;
+        })
     })
 }

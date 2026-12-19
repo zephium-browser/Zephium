@@ -12,38 +12,6 @@ use zephium_core::ports::engine::Shortcut;
 use zephium_core::ports::store::Store;
 use zephium_store::SqliteStore;
 
-/// Commands the card window can dispatch while a native page has focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command {
-    Field,
-    New,
-    Close,
-    Sidebar,
-    Downloads,
-    Recent,
-    Previous,
-    Reload,
-    Back,
-    Forward,
-    Escape,
-}
-impl Command {
-    pub fn from_id(id: &str) -> Option<Self> {
-        Some(match commands::runs_as(id) {
-            "url.focus" => Self::Field,
-            "tab.new" => Self::New,
-            "tab.close" => Self::Close,
-            "sidebar.toggleCompact" => Self::Sidebar,
-            "tool.downloads" => Self::Downloads,
-            "tab.recent.next" => Self::Recent,
-            "tab.recent.previous" => Self::Previous,
-            "nav.reload" => Self::Reload,
-            "nav.back" => Self::Back,
-            "nav.forward" => Self::Forward,
-            _ => return None,
-        })
-    }
-}
 const MAX_COMMAND_ID_BYTES: usize = 128;
 
 const SETTING: &str = "keymap";
@@ -55,6 +23,38 @@ const MAP_PAGE_KEYS: [&str; 1] = ["desk.returnToMoment"];
 const DESK_KEYS: [&str; 1] = ["desk.overview"];
 
 type EngineTable = Box<dyn Fn(Vec<Shortcut>) + Send + Sync>;
+
+/// The commands a window does. A page hands only their keys over and keeps
+/// all others for itself.
+pub const IN_USE: &[&str] = &[
+    "tab.new",
+    "url.focus",
+    "tab.close",
+    "nav.back",
+    "nav.forward",
+    "nav.reload",
+    "find.show",
+    "find.next",
+    "find.previous",
+    "page.reader",
+    "split.choose",
+    "page.copyLink",
+    "page.save",
+    "page.print",
+    "page.viewSource",
+    "bookmark.add",
+    "tool.history",
+    "tool.bookmarks",
+    "tool.downloads",
+    "browser.settings",
+    "zoom.in",
+    "zoom.out",
+    "zoom.reset",
+    "sidebar.toggleCompact",
+    "tab.recent.next",
+    "tab.recent.previous",
+    "window.newPrivate",
+];
 
 #[derive(Default)]
 pub struct Keymap {
@@ -151,7 +151,7 @@ impl Keymap {
         let map_page = !pane && self.map_page_shown.load(Ordering::Acquire);
         self.resolved()
             .iter()
-            .filter(|command| Command::from_id(command.id).is_some())
+            .filter(|command| IN_USE.contains(&commands::runs_as(command.id)))
             .filter(|command| {
                 command.group != Group::Work
                     || if MAP_PAGE_KEYS.contains(&command.id) {

@@ -12,7 +12,7 @@ use gpui::{
 use super::{Button, ButtonSize, Handler, Lead, RunMark, RunState, Typed};
 use crate::material::{edge_layer, focus_ring, Edge, Lit, Reach, Relief};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{line, motion, radius, size, space, text, ActiveLook, Depth, Look};
+use crate::tokens::{line, motion, radius, size, space, text, ActiveLook, Depth, Look, Near};
 
 /// The room between a page's picture and its card's edge.
 pub fn frame() -> Pixels {
@@ -36,25 +36,36 @@ pub struct Hold {
 
 /// A card's body, for anything that is put on one.
 pub fn piece(hold: Hold, look: &Look) -> Div {
+    piece_at(hold, Near::HERE, look)
+}
+
+/// The same, as near as the canvas is.
+pub fn piece_at(hold: Hold, near: Near, look: &Look) -> Div {
     let lift = hold.lift;
     div()
         .flex()
         .flex_col()
         .flex_none()
         .relative()
-        .top(px(-motion::lift_by() * lift))
+        .top(near.of(px(-motion::lift_by() * lift)))
         .bg(look.tone.raised)
-        .shadow(look.lifted(lift))
-        .rounded(radius::card())
+        .shadow(near.shadows(look.lifted(lift)))
+        .rounded(near.of(radius::card()))
 }
 
 /// Its edge, over everything on it.
 pub fn close(card: Div, hold: Hold, look: &Look) -> Div {
+    close_at(card, hold, Near::HERE, look)
+}
+
+/// The same, as near as the canvas is.
+pub fn close_at(card: Div, hold: Hold, near: Near, look: &Look) -> Div {
+    let corner = near.of(radius::card());
     let held = 1. + (look.edge.hover_gain - 1.) * hold.lift;
     let over = if hold.over { look.edge.hover_gain } else { 1. };
     let edge = look.edge(Relief::Raised, Reach::Panel).gain(held.max(over));
-    card.lit(radius::card(), edge)
-        .when(hold.chosen, |el| el.child(focus_ring(radius::card(), look)))
+    card.lit(corner, edge)
+        .when(hold.chosen, |el| el.child(focus_ring(corner, look)))
 }
 
 /// Something shown on a card with a thin inner line, so a white page ends

@@ -1,8 +1,13 @@
 mod html;
+pub mod icons;
 use crate::owner::{Owner, Result};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+};
 use zephium_core::{bookmarks::*, ids::ProfileId, ports::store::Store};
-pub use zephium_import::{Browser, Source};
+pub use zephium_import::{Browser, Essential, Source};
 use zephium_import::{ImportError, Locations};
 use zephium_store::SqliteStore;
 
@@ -16,7 +21,14 @@ pub struct BookmarkList {
     pub sources: Arc<[Source]>,
     pub added: Option<i64>,
     pub imported: Option<(u32, bool)>,
+    /// What the browser just read keeps pinned, to offer as apps.
+    pub pinned: Arc<[Essential]>,
+    /// The name of what `Restore` brings back.
+    pub kept: Option<String>,
+    /// The page last asked about, and its bookmark.
+    pub current: Option<(String, Option<i64>)>,
 }
+#[derive(Clone)]
 pub enum BookmarkAsk {
     Folder(Option<i64>),
     Search(String),
@@ -41,6 +53,8 @@ pub enum BookmarkAsk {
         index: u32,
     },
     Remove(i64),
+    /// Brings back what was removed last, where it was.
+    Restore,
     Discover,
     Browser {
         browser: Browser,
@@ -67,10 +81,18 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
         BookmarkReply::Nodes(v) => Ok(Arc::from(v)),
         _ => Err("Couldn’t read this folder."),
     };
+    let mut taken: Vec<BookmarkEntry> = Vec::new();
     Owner::new(BookmarkList::default(), move |ask, old| {
         let mut list = old.clone();
         list.added = None;
         list.imported = None;
+        if !matches!(
+            ask,
+            A::Folder(_) | A::Search(_) | A::Current(_) | A::Discover
+        ) {
+            // What is known of the open page may no longer hold.
+            list.current = None;
+        }
         let mut skipped = false;
         let edit = match ask {
             A::Folder(id) => {
@@ -83,6 +105,7 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
                 None
             }
             A::Current(url) if valid(&url) => {
+                let address = url.clone();
                 let BookmarkReply::Entries(rows) = call(R::Find {
                     query: None,
                     url: Some(url),
@@ -91,19 +114,7 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
                 else {
                     return Err("Couldn’t check this bookmark.");
                 };
-                list.rows = rows
-                    .into_iter()
-                    .map(|r| BookmarkNode {
-                        id: r.id,
-                        parent: r.parent,
-                        title: r.title,
-                        url: r.url,
-                        children: 0,
-                    })
-                    .collect();
-                list.path = Arc::default();
-                list.parent = None;
-                list.query.clear();
+                list.current = Some((address, rows.first().map(|row| row.id)));
                 return Ok(list);
             }
             A::Add { parent, title, url } if valid(&url) && title.len() <= 4096 => {
@@ -131,7 +142,51 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
                 if list.path.iter().any(|n| n.id == id) {
                     list.parent = None
                 }
-                Some(R::Remove { id })
+                let BookmarkReply::Entries(gone) = call(R::Subtree { root: Some(id) })? else {
+                    return Err("Couldn’t read this bookmark.");
+                };
+                call(R::Remove { id })?;
+                list.kept = gone.first().map(|top| top.title.clone());
+                taken = gone;
+                None
+            }
+            A::Restore => {
+                let gone = std::mem::take(&mut taken);
+                list.kept = None;
+                let Some(top) = gone.first().map(|top| top.id) else {
+                    return Err("There’s nothing to bring back.");
+                };
+                let mut under = HashMap::<_, Vec<BookmarkEntry>>::new();
+                for entry in gone {
+                    let parent = entry.parent.filter(|_| entry.id != top);
+                    under.entry(parent).or_default().push(entry);
+                }
+                // A folder comes before what is in it, wherever it was moved.
+                let mut next: VecDeque<_> = under.remove(&None).into_iter().flatten().collect();
+                let mut places = HashMap::new();
+                while let Some(entry) = next.pop_front() {
+                    let was = entry.id;
+                    let create = |parent, index| {
+                        call(R::Create {
+                            parent,
+                            index,
+                            title: entry.title.clone(),
+                            url: entry.url.clone(),
+                        })
+                    };
+                    let parent = entry.parent.map(|p| *places.get(&p).unwrap_or(&p));
+                    // Its folder may be gone since, or shorter than it was.
+                    let made = create(parent, Some(entry.index))
+                        .or_else(|_| create(parent, None))
+                        .or_else(|_| create(None, None))?;
+                    if let BookmarkReply::Entries(made) = made
+                        && let Some(made) = made.first()
+                    {
+                        places.insert(was, made.id);
+                    }
+                    next.extend(under.remove(&Some(was)).into_iter().flatten());
+                }
+                None
             }
             A::Discover => {
                 list.sources = zephium_import::discover(&locations()?).into();
@@ -144,13 +199,12 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
                 {
                     return Err("Choose an available browser profile.");
                 }
-                let (nodes, partial) = zephium_import::bookmarks(&locations, browser, &profile)
-                    .map_err(|e| match e {
-                        ImportError::Missing => "That browser profile is no longer available.",
-                        ImportError::Busy => "Close the other browser and try again.",
-                        ImportError::Permission => "Allow access to that browser’s files first.",
-                        ImportError::Unreadable => "Couldn’t read the browser’s bookmarks.",
-                    })?;
+                let (nodes, partial) =
+                    zephium_import::bookmarks(&locations, browser, &profile).map_err(unread)?;
+                // Nothing to offer is no reason to refuse the rest.
+                list.pinned = zephium_import::essentials(&locations, browser, &profile)
+                    .unwrap_or_default()
+                    .into();
                 skipped = partial;
                 Some(R::Import {
                     folder: browser.name().into(),
@@ -192,11 +246,67 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
         Ok(list)
     })
 }
-fn locations() -> Result<Locations> {
+pub(crate) fn unread(error: ImportError) -> &'static str {
+    match error {
+        ImportError::Missing => "That browser profile is no longer available.",
+        ImportError::Busy => "Close the other browser and try again.",
+        ImportError::Permission => "Allow access to that browser’s files first.",
+        ImportError::Unreadable => "Couldn’t read that browser’s files.",
+    }
+}
+/// A development build reads another browser only from made-up data, never
+/// from the person's own.
+pub(crate) fn locations() -> Result<Locations> {
+    if cfg!(debug_assertions) {
+        let mut made_up = Locations::from_env().ok_or("Couldn’t find the browser data folder.")?;
+        made_up.home = std::env::var_os("ZEPHIUM_MADE_UP_BROWSERS")
+            .map(PathBuf::from)
+            .ok_or("No other browser was found.")?;
+        made_up.local_app_data = Some(made_up.home.join("Local"));
+        made_up.app_data = Some(made_up.home.join("Roaming"));
+        return Ok(made_up);
+    }
     Locations::from_env().ok_or("Couldn’t find the browser data folder.")
 }
 fn valid(url: &str) -> bool {
     url.len() <= MAX_URL_BYTES
         && url != "about:blank"
         && zephium_core::navigation::is_allowed_str(url)
+}
+
+#[tokio::test]
+async fn a_removed_folder_comes_back_whole_and_in_its_place() {
+    let (dir, temp) = crate::ProfileDirectory::throwaway().unwrap();
+    drop(dir);
+    let dir = crate::ProfileDirectory::open(temp.path().to_owned()).unwrap();
+    let profile = crate::cards::Profile::prepare(dir).await.unwrap();
+    let list = &profile.bookmarks;
+    let ask = async |ask| list.ask(ask).unwrap().await.unwrap().unwrap();
+    let folder = |parent, title: &str| BookmarkAsk::NewFolder {
+        parent,
+        title: title.into(),
+    };
+    ask(folder(None, "Trip")).await;
+    let trip = list.latest().value.added;
+    ask(folder(None, "Work")).await;
+    ask(folder(trip, "Hotels")).await;
+    let hotels = list.latest().value.added;
+    ask(BookmarkAsk::Add {
+        parent: hotels,
+        title: "Alfama".into(),
+        url: "https://alfama.example/".into(),
+    })
+    .await;
+    let names = || -> Vec<String> {
+        let rows = list.latest().value.rows.clone();
+        rows.iter().map(|r| r.title.clone()).collect()
+    };
+    assert_eq!(names(), ["Trip", "Work"]);
+    ask(BookmarkAsk::Remove(trip.unwrap())).await;
+    assert_eq!(names(), ["Work"]);
+    ask(BookmarkAsk::Restore).await;
+    assert_eq!(names(), ["Trip", "Work"]);
+    ask(BookmarkAsk::Search("alfama".into())).await;
+    assert_eq!(names(), ["Alfama"]);
+    assert!(profile.close().await);
 }

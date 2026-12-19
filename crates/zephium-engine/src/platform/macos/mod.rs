@@ -81,6 +81,7 @@ pub(crate) use work_observation_presentation::retained_page_hidden;
 #[cfg(feature = "agentic-browser")]
 pub(crate) use work_observation_presentation::{PresentationState, WorkObservationPresentation};
 mod stage;
+pub(crate) mod still;
 pub(crate) mod store_button;
 mod webext_action_icon;
 
@@ -160,7 +161,6 @@ pub(crate) use location::blocked_by_system as location_blocked_by_system;
 pub(crate) use native::run_page_permission_probe;
 #[cfg(feature = "native-isolation-probes")]
 pub(crate) use native::run_principal_isolation_probe;
-pub(crate) use native::set_warm_spare_layout;
 pub(crate) use native::webkit as native_webview;
 pub use native::{
     add_user_script, configure, go_to_history_entry, history_session, query_document_playback,
@@ -171,6 +171,7 @@ pub(crate) use native::{ask_web_process, end_web_process};
 pub(crate) use native::{
     background_preferences_key, native_discard_idle, page_footprint, set_background_suspension,
 };
+pub(crate) use native::{bare_page, set_warm_spare_layout};
 pub(crate) use native::{install_capture_menu, permission_owner_is_focused};
 pub use navigation::NavigationObserver;
 use objc2::rc::Retained;

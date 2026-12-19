@@ -8,7 +8,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled,
     Window,
 };
-use zephium_canvas::model::Rect;
+use zephium_canvas::model::{Point, Rect};
 use zephium_canvas::{CardFrame, Shape};
 use zephium_ui::material::{mix, round_off, Edge, Outline, Reach, Relief};
 use zephium_ui::parts::ground::paint_link;
@@ -38,7 +38,7 @@ pub(super) struct Plan {
     near: f32,
     open: f32,
     pub card: Bounds<Pixels>,
-    corner: Pixels,
+    pub corner: Pixels,
     /// The height of the line with its name, and whether the name fits.
     head: Pixels,
     named: bool,
@@ -57,6 +57,15 @@ fn whole(at: Bounds<Pixels>, dot: f32) -> Bounds<Pixels> {
     let on = |v: Pixels| px((f32::from(v) / dot).round() * dot);
     let (from, to) = (at.origin, at.bottom_right());
     Bounds::from_corners(point(on(from.x), on(from.y)), point(on(to.x), on(to.y)))
+}
+
+/// The most a page is high between its place in a card and the whole view, as
+/// a part of its width.
+pub(in crate::shell) fn highest(card: Point, view: Point) -> f32 {
+    let (rim, head) = (f32::from(card::frame()), f32::from(card::head()));
+    let on_card = (card.y - head - rim) / (card.x - rim * 2.).max(1.);
+    let open = (view.y - f32::from(head::bar())) / view.x.max(1.);
+    on_card.max(open)
 }
 
 impl Plan {
@@ -398,8 +407,8 @@ pub(super) fn paint_card(
             name(&plan, face, icon.clone(), state, &look, window, cx);
             let corner = plan.pane_corner;
             if live(window, cx) {
-                // Its own corners are square; the card closes over them.
-                if plan.open == 0. {
+                // Its upper corners are square; the card closes over them.
+                if plan.open < 1. {
                     round_off(plan.pane, corner, look.tone.raised, window);
                 }
             } else {

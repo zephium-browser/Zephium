@@ -68,9 +68,10 @@ fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App
         Topic::News | Topic::Filings => {
             Line::height(&e.title, e.when.is_some(), e.source.is_some(), width, cx)
         }
+        Topic::Money => Line::height(&e.title, e.when.is_some(), e.source.is_some(), width, cx),
         Topic::Papers => Paper::height(&e.title, e.text.as_deref().unwrap_or(""), width, cx),
         Topic::Videos if first && !bare => Film::height(width),
-        Topic::Shops => Offer::HEIGHT,
+        Topic::Shops | Topic::Picks | Topic::Leaders => Offer::HEIGHT,
         Topic::Figures => Series::height(!first),
         Topic::Videos | Topic::People | Topic::Companies | Topic::Related | Topic::Other
             if bare =>
@@ -258,6 +259,23 @@ impl SearchLayer {
         self.reads.look(key(&e.id), &e.pictures, e.waiting)
     }
 
+    /// Things without a price or a picture say no more than the shops do.
+    pub(super) fn worth_choosing(&self, goods: &[Entry]) -> bool {
+        goods.iter().any(|e| e.price.is_some()) || self.pictured(goods.iter())
+    }
+
+    /// Whether enough of these have a picture to keep room for one in each.
+    pub(super) fn pictured<'a>(&self, all: impl Iterator<Item = &'a Entry>) -> bool {
+        let (mut with, mut without) = (0, 0);
+        for e in all {
+            match self.entry_seen(e) {
+                Seen::None => without += 1,
+                _ => with += 1,
+            }
+        }
+        with > 0 && with >= without
+    }
+
     fn ratio(&self, e: &Entry) -> f32 {
         let said = e
             .pictures
@@ -296,13 +314,20 @@ impl SearchLayer {
         let portrait = first(&now.story.about.pictures);
         for branch in &now.story.branches {
             let topic = branch.topic;
-            if topic == Topic::Pictures && early {
+            let sold = matches!(topic, Topic::Products | Topic::Picks | Topic::Shops);
+            // What the mode is for stands over the rest, so that waits for it.
+            let waits = match mode {
+                Mode::Shopping => looking && !sold,
+                Mode::Companies => now.story.about.waiting && topic != Topic::Leaders,
+                _ => topic == Topic::Pictures && early,
+            };
+            if waits {
                 continue;
             }
             let grid =
                 topic == Topic::Products || topic == Topic::Pictures && mode == Mode::Pictures;
             // A picture that can't be had is not there at all.
-            let there: Vec<usize> = (0..branch.entries.len())
+            let mut there: Vec<usize> = (0..branch.entries.len())
                 .filter(|i| {
                     if topic != Topic::Pictures {
                         return true;
@@ -316,6 +341,12 @@ impl SearchLayer {
                 .collect();
             if there.is_empty() {
                 continue;
+            }
+            if topic == Topic::Products && !self.worth_choosing(&branch.entries) {
+                continue;
+            }
+            if sold {
+                there.sort_by_key(|i| !self.is_wanted(&branch.entries[*i]));
             }
             let open = now.unfolded.contains(&topic);
             let first = match (mode, topic) {
@@ -337,12 +368,21 @@ impl SearchLayer {
                     wish: if grid { ROWS[2] } else { ROWS[0] },
                 },
                 Topic::Products => Body::Tiles {
-                    across: if self.narrow { 2 } else { 4 },
+                    across: match slots.len() {
+                        _ if self.narrow => 2,
+                        n @ 2..=3 => n,
+                        5 | 6 | 9 => 3,
+                        _ => 4,
+                    },
                     height: Product::height(
-                        slots
-                            .iter()
-                            .any(|i| self.entry_seen(&branch.entries[*i]) != Seen::None),
+                        self.pictured(slots.iter().map(|i| &branch.entries[*i])),
+                        !self.narrow && slots.iter().all(|i| branch.entries[*i].short.is_some()),
                     ),
+                    count: slots.len(),
+                },
+                Topic::Leaders if !self.narrow => Body::Tiles {
+                    across: 2,
+                    height: Offer::HEIGHT,
                     count: slots.len(),
                 },
                 _ => Body::Rows(
@@ -356,7 +396,7 @@ impl SearchLayer {
                 ),
             };
             let mut arm = Arm {
-                far: topic.far(),
+                far: topic.far() || mode == Mode::Shopping && topic == Topic::Views,
                 wide: grid,
                 body,
                 more: hidden > 0 || open && slots.len() > first + 1,
@@ -408,6 +448,7 @@ impl SearchLayer {
         let shown = past.min(self.past_shown() + 1);
         let plan = SearchPlan {
             subject,
+            needs: self.needs_height(cx),
             parts: self.parts().count(),
             part: PartRow::HEIGHT,
             arms: plans,
@@ -530,6 +571,20 @@ impl SearchLayer {
     pub fn bounds(&self) -> Option<Rect> {
         self.now.as_ref()?;
         Some(self.world(self.laid.map.bounds()))
+    }
+
+    /// Every part of the canvas something of the map stands on.
+    pub fn taken(&self) -> Vec<Rect> {
+        if self.now.is_none() {
+            return Vec::new();
+        }
+        let map = &self.laid.map;
+        let mut all = vec![map.subject];
+        all.extend(map.needs);
+        all.extend(&map.parts);
+        all.extend(map.arms.iter().map(|a| a.bounds()));
+        all.extend(map.past.iter().map(|p| p.0));
+        all.into_iter().map(|r| self.world(r)).collect()
     }
 
     /// What should be in view when a search starts: the room for the subject
