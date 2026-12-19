@@ -1,8 +1,9 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import * as notices from "$session/notice.svelte";
+import * as tools from "$session/tools.svelte";
 import { preferences } from "$domain/preferences";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import type { ProfilesView } from "$shared/ipc/bindings";
@@ -11,7 +12,11 @@ import ToolShelf from "../components/ToolShelf.svelte";
 const native = vi.hoisted(() => ({
   run: vi.fn(async () => ({ accepted: true, operation_id: null })),
   toolsMenu: vi.fn(async () => true),
-  profiles: vi.fn(async () => ({ status: "ok" as const, data: null as ProfilesView | null })),
+  // A null reply keeps the last known profile, including its name on the Tools button.
+  profiles: vi.fn(async () => ({
+    status: "ok" as const,
+    data: { current: null, private: false, profiles: [] } as ProfilesView,
+  })),
   switchTo: vi.fn(async () => ({ accepted: true, operation_id: null })),
 }));
 
@@ -42,6 +47,13 @@ vi.mock("$shared/ipc/bindings", async () => {
     sidebarPeek: async () => {},
     sidebarSetWidth: vi.fn(async () => undefined),
   });
+});
+
+afterEach(() => {
+  tools.close();
+  const notice = notices.notice();
+  if (notice) notices.dismiss(notice.id);
+  vi.clearAllMocks();
 });
 
 test("the tools stay out of reach until the case is pressed", async () => {
