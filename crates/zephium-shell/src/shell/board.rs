@@ -37,6 +37,26 @@ pub const FOLLOWED: f32 = 0.22;
 /// The height of a page nobody sees, as a share of its width.
 const NEEDED_HIGH: f32 = 0.7;
 
+/// Where a page lies that a run needs and nobody sees. It stays alive while a
+/// window shows a point of it, and this one is in the window's round corner,
+/// out of sight and reach.
+pub fn out_of_sight(doc_width: f32, window: &Window) -> Live {
+    let point = size(px(1.), px(1.)) / window.scale_factor();
+    let end = window.viewport_size();
+    let corner = gpui::point(end.width - point.width, end.height - point.height);
+    let wide = px(doc_width);
+    Live {
+        bounds: Bounds::new(corner, size(wide, wide * NEEDED_HIGH)),
+        clip: Bounds::new(corner, point),
+        radius: 0.,
+        foot: false,
+        scale: 1.,
+        laid: None,
+        order: 0,
+        under: None,
+    }
+}
+
 /// Paints the page that a run needs and no card shows.
 pub fn unseen(board: Rc<RefCell<Board>>) -> impl IntoElement {
     gpui::canvas(
@@ -275,11 +295,8 @@ impl Cards for Painter {
         true
     }
 
-    fn beside(&self, window: &mut Window, cx: &mut App) {
-        let layers = std::mem::take(&mut self.board.borrow_mut().beyond);
-        for mut layer in layers {
-            layer.paint(window, cx);
-        }
+    fn beside(&self) -> Vec<AnyElement> {
+        std::mem::take(&mut self.board.borrow_mut().beyond)
     }
 
     fn pages(&mut self, placements: &[PagePlacement], window: &mut Window, cx: &mut App) {
@@ -317,7 +334,7 @@ impl Cards for Painter {
             spare(a).cmp(&spare(b)).then(order)
         });
         // A page nobody sees takes one of the places.
-        let unseen = needed.filter(|_| placements.iter().all(spare));
+        let unseen = needed.filter(|_| placements.iter().chain(&beside).all(spare));
         // Two open pages cover all the others.
         chosen.truncate(match (beside.is_some(), unseen.is_some()) {
             (true, _) => 0,
@@ -342,22 +359,7 @@ impl Cards for Painter {
         let wanted = chosen.iter().map(|p| CardId::from(p.id)).chain(unseen);
         pages.begin_place(wanted.collect(), window);
         board.unseen = unseen.and_then(|id| {
-            // A page stays alive while a window shows a point of it. This one
-            // lies in the window's round corner, out of sight and reach.
-            let point = gpui::size(px(1.), px(1.)) / window.scale_factor();
-            let end = window.viewport_size();
-            let corner = gpui::point(end.width - point.width, end.height - point.height);
-            let wide = px(board.doc_width);
-            let place = Live {
-                bounds: Bounds::new(corner, gpui::size(wide, wide * NEEDED_HIGH)),
-                clip: Bounds::new(corner, point),
-                radius: 0.,
-                foot: false,
-                scale: 1.,
-                laid: None,
-                order: 0,
-                under: None,
-            };
+            let place = out_of_sight(board.doc_width, window);
             let mut element = pages.place(id, place, window, cx)?;
             let space = window.viewport_size().into();
             element.prepaint_as_root(gpui::Point::default(), space, window, cx);
@@ -422,9 +424,12 @@ impl Cards for Painter {
             let Some(mut element) = pages.place(id, place, window, cx) else {
                 continue;
             };
+            let defer = second || under.is_some();
             let origin = point(px(0.), px(0.));
             let space = window.viewport_size().into();
-            element.prepaint_as_root(origin, space, window, cx);
+            if !defer {
+                element.prepaint_as_root(origin, space, window, cx);
+            }
             let mut layers = vec![element];
             shown.insert(id);
             let presented = pages.presented(id);
@@ -492,7 +497,9 @@ impl Cards for Painter {
                             }),
                     )
                     .into_any_element();
-                cover.prepaint_as_root(origin, space, window, cx);
+                if !defer {
+                    cover.prepaint_as_root(origin, space, window, cx);
+                }
                 layers.push(cover);
             }
             if second {

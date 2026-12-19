@@ -8,6 +8,7 @@ fn all() -> Vec<Question> {
     };
     vec![
         Question::Access(Access::Camera),
+        Question::LocationOff,
         Question::SignIn { accounts: vec![] },
         Question::Certificate {
             problem: "Its certificate has expired".into(),
@@ -39,6 +40,7 @@ fn all() -> Vec<Question> {
 
 #[test]
 fn a_refusal_never_grants_anything_and_every_question_says_who_asks() {
+    assert_eq!(primary(&Question::LocationOff).1, Answer::Deny);
     for question in all() {
         assert!(
             matches!(

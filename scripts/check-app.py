@@ -145,6 +145,18 @@ class Site(http.server.BaseHTTPRequestHandler):
             return
         elif self.path == "/":
             data = SITE
+            if os.name == "nt":
+                data += b"""
+                <button style="top:440px" onclick="document.documentElement.requestFullscreen()">Fill screen</button>
+                <script>
+                function measure() {
+                    if (document.fullscreenElement) {
+                        if (Math.abs(innerWidth - screen.width) <= 1 &&
+                            Math.abs(innerHeight - screen.height) <= 1) document.title = "Full walk";
+                    } else if (document.title === "Full walk") document.title = "Field notes";
+                }
+                document.onfullscreenchange = window.onresize = measure;
+                </script>"""
         else:
             self.send_error(404)
             return

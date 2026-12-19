@@ -254,8 +254,7 @@ impl CardPages {
                     && self.active
                     && p.visible
                     && Some(*navigation) == p.document
-                    && origin.as_ref() == Some(&request.origin)
-                    && !request.blocked_by_system;
+                    && origin.as_ref() == Some(&request.origin);
                 let mut granted = 0;
                 let catalog = self.permissions.borrow_and_update();
                 let mut denied = !valid || catalog.is_none();
@@ -277,7 +276,9 @@ impl CardPages {
                         granted += 1
                     }
                 }
-                if denied || granted == request.kind.len() {
+                // Even a remembered grant cannot override the system. Show
+                // why the page cannot get a position, with dismissal only.
+                if denied || (!request.blocked_by_system && granted == request.kind.len()) {
                     let answer = if denied {
                         PagePermissionRequestSettlement::Deny
                     } else {

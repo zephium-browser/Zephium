@@ -269,7 +269,15 @@ impl Walk<'_> {
         // A permission sheet must own the keyboard. Carry it on a separate
         // round trip so the check never types through a security question.
         self.at(0).press_page(page, ASK).await?;
-        let asks = |s: &Shell| s.asking.iter().any(|q| q.card == page);
+        let asks = |s: &Shell| {
+            s.asking.iter().any(|q| {
+                q.card == page
+                    && matches!(
+                        q.question,
+                        Question::Access(Access::Location) | Question::LocationOff
+                    )
+            })
+        };
         if !self.at(0).wait("page asks", asks).await? {
             let state = self.title(0, page).await?;
             let counts = ["downs", "answers"].map(|k| said(&state, k).parse::<u32>().ok());

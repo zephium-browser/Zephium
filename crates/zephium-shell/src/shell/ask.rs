@@ -32,6 +32,8 @@ pub enum Access {
 pub enum Question {
     /// The page wants to use something of yours.
     Access(Access),
+    /// The system has already refused location access.
+    LocationOff,
     /// The site offers to sign you in with a saved account.
     SignIn { accounts: Vec<String> },
     /// A sign-in worked, and its password could be saved.
@@ -452,10 +454,11 @@ impl Shell {
         let accounts = matches!(&a.question, Question::SignIn { accounts } if !accounts.is_empty());
         let only = matches!(
             a.question,
-            Question::Certificate {
-                can_continue: false,
-                ..
-            }
+            Question::LocationOff
+                | Question::Certificate {
+                    can_continue: false,
+                    ..
+                }
         );
         sheet = if gives {
             sheet
@@ -530,6 +533,11 @@ pub(super) fn words(a: &Asking) -> (Sign, Tone, SharedString, SharedString) {
     let plain =
         |sign, asks: String, means: &str| (sign, Tone::Plain, asks.into(), means.to_owned().into());
     match &a.question {
+        Question::LocationOff => plain(
+            Sign::Pin,
+            format!("{who} can’t get your location"),
+            "Location access is off for Zephium. Check Location Services in System Settings.",
+        ),
         Question::Access(what) => {
             let (sign, wants) = match what {
                 Access::Camera => (Sign::Video, "use your camera"),
@@ -661,7 +669,7 @@ pub(super) fn words(a: &Asking) -> (Sign, Tone, SharedString, SharedString) {
 }
 
 /// Ends in a full stop, whatever wrote it.
-fn sentence(words: &str) -> String {
+pub(super) fn sentence(words: &str) -> String {
     let words = words.trim();
     if words.is_empty() || words.ends_with(['.', '!', '?']) {
         words.to_owned()
@@ -673,7 +681,7 @@ fn sentence(words: &str) -> String {
 /// The answer that changes nothing.
 fn refusal(q: &Question) -> Answer {
     match q {
-        Question::Access(_) => Answer::Deny,
+        Question::LocationOff | Question::Access(_) => Answer::Deny,
         Question::Certificate { .. } => Answer::Back,
         _ => Answer::Cancel,
     }
@@ -685,6 +693,7 @@ pub(super) fn refusal_name(q: &Question) -> &'static str {
         Question::Certificate { .. } => "Go back",
         Question::Dialog { leaving: true, .. } => "Stay",
         Question::Stuck => "Wait",
+        Question::LocationOff => "Dismiss",
         Question::Access(_) => "Don’t allow",
         _ => "Refuse",
     }
@@ -692,6 +701,7 @@ pub(super) fn refusal_name(q: &Question) -> &'static str {
 
 fn primary(q: &Question) -> (&'static str, Answer) {
     match q {
+        Question::LocationOff => ("OK", Answer::Deny),
         Question::Access(_) => ("Allow", Answer::Allow),
         Question::SignIn { .. } => ("Not now", Answer::Cancel),
         Question::Keep { change: true, .. } => ("Change", Answer::Save),
@@ -709,7 +719,7 @@ fn primary(q: &Question) -> (&'static str, Answer) {
 
 fn secondary(q: &Question) -> (&'static str, Answer) {
     match q {
-        Question::Access(_) => ("Don’t allow", Answer::Deny),
+        Question::LocationOff | Question::Access(_) => ("Don’t allow", Answer::Deny),
         Question::SignIn { .. } => ("Other passwords…", Answer::Open),
         Question::Keep { .. } => ("Not now", Answer::Cancel),
         Question::Certificate { .. } => ("Continue anyway", Answer::Proceed),

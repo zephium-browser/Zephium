@@ -371,7 +371,7 @@ impl Tools {
                     .ok()
                     .filter(|doc| doc.url == self.url)
                     .map(|doc| Reading::Source {
-                        html: Arc::from(doc.html.0.as_str()),
+                        html: Arc::from(without_ours(&doc.html.0).as_ref()),
                         truncated: doc.truncated,
                     });
                 finish(&self.tx, read.0, reading)
@@ -438,4 +438,31 @@ fn finish(tx: &Sender, token: u64, reading: Option<Reading>) {
         state.reading = reading;
         true
     });
+}
+
+/// A document as its site wrote it, without the styles this browser put in it.
+fn without_ours(html: &str) -> std::borrow::Cow<'_, str> {
+    let mut html = std::borrow::Cow::Borrowed(html);
+    for style in crate::profile::initial_styles() {
+        let ours = format!("<style>{}</style>", style.css);
+        if html.contains(&ours) {
+            // The page could hold the same words; only one of them is ours.
+            html = std::borrow::Cow::Owned(html.replacen(&ours, "", 1));
+        }
+    }
+    html
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn the_source_shows_only_what_the_site_wrote() {
+    let style = &crate::profile::initial_styles()[0].css;
+    let html = format!(
+        "<html><head><title>a</title><style>{style}</style><style>b{{}}</style></head></html>"
+    );
+    assert_eq!(
+        without_ours(&html),
+        "<html><head><title>a</title><style>b{}</style></head></html>"
+    );
+    assert_eq!(without_ours("<p>a</p>"), "<p>a</p>");
 }

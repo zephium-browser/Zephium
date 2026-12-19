@@ -45,18 +45,29 @@ use zephium_page_surface::{PageSurface, Placement, Round, Surface, Under};
 #[cfg(all(debug_assertions, feature = "check-app"))]
 #[path = "host/check.rs"]
 mod check;
+
+struct FocusOnShow {
+    card: CardId,
+    prior: Option<FocusHandle>,
+    // A side slides in before its surface is requested. Wait for its document.
+    beside: bool,
+}
+
 #[derive(Default)]
 pub struct Surfaces {
     peers: Vec<std::rc::Weak<RefCell<Surfaces>>>,
     window: Option<gpui::AnyWindowHandle>,
     claim: Option<CardId>,
-    focus_on_show: Option<(CardId, Option<FocusHandle>)>,
     main: Option<Rc<RefCell<MainThread>>>,
     surfaces: HashMap<CardId, (u64, Surface)>,
     /// Why a page could not be shown, as last logged.
     faults: HashMap<CardId, String>,
     frame: HashSet<CardId>,
     requested: HashSet<CardId>,
+    /// One pending hand-off per window, cancelled if focus moves elsewhere.
+    focus_on_show: Option<FocusOnShow>,
+    #[cfg(test)]
+    stand_ins: HashMap<CardId, FocusHandle>,
     pub(crate) drawn: Arc<zephium_host::contract::PagesView>,
     shell: Option<gpui::WeakEntity<crate::Shell>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -115,10 +126,14 @@ impl Surfaces {
     pub(crate) fn bind(&mut self, link: &Link, shell: gpui::WeakEntity<crate::Shell>) {
         self.shell = Some(shell);
         self.requested.clear();
+        let bound = &link.current().canvas.bindings.pages;
+        self.focus_on_show
+            .take_if(|request| !bound.contains(&request.card));
+        self.frame.retain(|id| bound.contains(id));
         if let Some(main) = &self.main {
             let mut main = main.borrow_mut();
             for (id, (_, surface)) in &mut self.surfaces {
-                if !link.current().canvas.bindings.pages.contains(id) {
+                if !bound.contains(id) {
                     let _ = surface.hide();
                 }
             }
@@ -218,6 +233,11 @@ impl Surfaces {
             m.borrow_mut().reload(id)
         }
     }
+    pub fn leave_screen(&self, id: CardId, request: u64) {
+        if let Some(m) = &self.main {
+            m.borrow().leave_screen(id, request)
+        }
+    }
     pub fn stop(&mut self, id: CardId) {
         if let Some(m) = &self.main {
             m.borrow_mut().stop(id)
@@ -259,6 +279,10 @@ impl Surfaces {
     }
     /// The keyboard is in this page.
     pub fn has_keyboard(&self, id: CardId, window: &Window, cx: &App) -> bool {
+        #[cfg(test)]
+        if let Some(handle) = self.stand_ins.get(&id) {
+            return handle.is_focused(window);
+        }
         self.surfaces
             .get(&id)
             .is_some_and(|(_, s)| s.has_keyboard(window, cx))
@@ -322,9 +346,12 @@ impl Surfaces {
     }
 
     pub fn prepare(&mut self, link: &Link, wanted: &[CardId], window: &mut Window, cx: &mut App) {
-        let Some(main) = &self.main else { return };
+        let Some(main) = self.main.clone() else {
+            return;
+        };
         let mut main = main.borrow_mut();
         if !main.core.ready() || main.covered {
+            self.requested.clear();
             return;
         }
         for &id in wanted.iter().take(3) {
@@ -369,6 +396,7 @@ impl Surfaces {
             }
             link.visible(&mut main, &[id]);
             let Some(page) = link.page(&main, id) else {
+                self.cancel_focus(id);
                 continue;
             };
             if self
@@ -382,6 +410,7 @@ impl Surfaces {
                 Ok(surface) => surface,
                 Err(error) => {
                     fail(&mut self.faults, id, "attach", &error);
+                    self.cancel_focus(id);
                     continue;
                 }
             };
@@ -426,6 +455,8 @@ impl Surfaces {
     }
     pub fn begin_place(&mut self, wanted: Vec<CardId>, window: &mut Window) {
         self.frame.clear();
+        self.focus_on_show
+            .take_if(|r| !r.beside && !wanted.contains(&r.card));
         let Some(main) = &self.main else { return };
         main.borrow_mut().begin_place();
         self.requested
@@ -453,8 +484,19 @@ impl Surfaces {
         _cx: &mut App,
     ) -> Option<AnyElement> {
         let Some(main) = &self.main else {
+            #[cfg(test)]
+            self.stand_ins
+                .entry(id)
+                .or_insert_with(|| _cx.focus_handle());
             self.frame.insert(id);
-            return Some(picture_element(live, self.pictures.get(&id)));
+            let page = picture_div(live, self.pictures.get(&id));
+            // Give the picture the same blocking hitbox as a Windows page.
+            #[cfg(test)]
+            let page = {
+                use gpui::InteractiveElement as _;
+                page.occlude().track_focus(&self.stand_ins[&id])
+            };
+            return Some(page.into_any_element());
         };
         let mut main = main.borrow_mut();
         let (stage, surface) = self.surfaces.get_mut(&id)?;
@@ -515,24 +557,30 @@ impl Surfaces {
         }
     }
     pub fn end_frame(&mut self, window: &mut Window, cx: &mut App) {
-        let Some(main) = &self.main else { return };
         if !window.is_visible() {
             return;
         }
-        // Arrival can precede the destination's first placement. Honor the
-        // request once, provided nothing else has taken the keyboard.
-        if let Some((id, prior)) = self.focus_on_show.take()
-            && window.focused(cx) == prior
-            && window.is_window_active()
+        self.focus_on_show.take_if(|r| {
+            !window.is_window_active()
+                || window.focused(cx) != r.prior
+                || self.faults.contains_key(&r.card)
+                || self
+                    .drawn
+                    .cards
+                    .get(&r.card)
+                    .is_some_and(|p| p.gone || p.failed)
+        });
+        if let Some(r) = &self.focus_on_show
+            && !r.beside
+            && self.frame.contains(&r.card)
+            && self.main.as_ref().is_none_or(|m| !m.borrow().covered)
+            && let Some(shell) = self.shell.clone()
         {
-            if self.frame.contains(&id) && !main.borrow().covered {
-                if let Some((_, surface)) = self.surfaces.get(&id) {
-                    surface.focus(window, cx);
-                }
-            } else if self.claim == Some(id) || main.borrow().exists(id) {
-                self.focus_on_show = Some((id, prior));
-            }
+            window.on_next_frame(move |w, cx| {
+                let _ = shell.update(cx, |s, cx| s.give_keyboard(w, cx));
+            });
         }
+        let Some(main) = &self.main else { return };
         let mut drawn = vec![];
         let refresh = main.borrow_mut().frame(&mut drawn);
         drawn.retain(|(id, nav)| {
@@ -557,30 +605,73 @@ impl Surfaces {
         }
     }
     pub fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App) {
+        // Opening a page asks for this before the page is made.
+        if !self.frame.contains(&id) || self.main.as_ref().is_some_and(|m| m.borrow().covered) {
+            self.focus_on_show = Some(FocusOnShow {
+                card: id,
+                prior: window.focused(cx),
+                beside: false,
+            });
+            return;
+        }
         self.focus_on_show = None;
-        if self.frame.contains(&id)
-            && self.main.as_ref().is_some_and(|m| !m.borrow().covered)
-            && let Some((_, surface)) = self.surfaces.get(&id)
-        {
-            surface.focus(window, cx);
-        } else if self.main.is_some() {
-            self.focus_on_show = Some((id, window.focused(cx)));
+        if let Some(s) = self.surfaces.get(&id).map(|(_, s)| s) {
+            s.focus(window, cx);
+        }
+        #[cfg(test)]
+        if let Some(handle) = self.stand_ins.get(&id) {
+            handle.focus(window, cx);
         }
     }
 
-    fn cancel_focus(&mut self, id: CardId) {
-        if self
-            .focus_on_show
+    pub(crate) fn focus_beside(&mut self, card: CardId, window: &Window, cx: &App) {
+        self.focus_on_show = Some(FocusOnShow {
+            card,
+            prior: window.focused(cx),
+            beside: true,
+        });
+    }
+
+    pub(crate) fn waiting_beside(&self) -> Option<CardId> {
+        self.focus_on_show
             .as_ref()
-            .is_some_and(|(card, _)| *card == id)
+            .filter(|r| r.beside)
+            .map(|r| r.card)
+    }
+
+    /// Check the current owner again at hand-off. A press can come between
+    /// placement and the next frame.
+    pub(crate) fn give_keyboard(
+        &mut self,
+        front: Option<CardId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(request) = self.focus_on_show.take() else {
+            return;
+        };
+        let id = request.card;
+        if front != Some(id)
+            || !window.is_visible()
+            || !window.is_window_active()
+            || window.focused(cx) != request.prior
         {
-            self.focus_on_show = None;
+            return;
         }
+        if request.beside && !self.presented(id) {
+            self.focus_on_show = Some(request);
+            return;
+        }
+        self.focus(id, window, cx);
     }
 
     #[cfg(target_os = "macos")]
     pub fn undo(&mut self, redo: bool) -> bool {
         undo_in_page(redo)
+    }
+
+    pub(crate) fn cancel_focus(&mut self, id: CardId) {
+        self.focus_on_show.take_if(|r| r.card == id);
     }
 
     pub fn blur(&mut self, id: CardId, to: &FocusHandle, window: &mut Window, cx: &mut App) {
@@ -636,6 +727,10 @@ pub fn undo_in_page(redo: bool) -> bool {
 }
 
 pub fn picture_element(live: Live, picture: Option<&Arc<RenderImage>>) -> AnyElement {
+    picture_div(live, picture).into_any_element()
+}
+
+fn picture_div(live: Live, picture: Option<&Arc<RenderImage>>) -> gpui::Div {
     let b = live.bounds;
     let c = live.clip;
     let mut page = div()
@@ -658,5 +753,4 @@ pub fn picture_element(live: Live, picture: Option<&Arc<RenderImage>>) -> AnyEle
         .rounded(px(live.radius))
         .when(live.foot, |el| el.rounded_t(px(0.)))
         .child(page)
-        .into_any_element()
 }

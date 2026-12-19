@@ -1,4 +1,5 @@
 use super::*;
+use zephium_core::ports::engine::FullscreenPresentation;
 impl MainThread {
     /// Translates one engine event into what the shell understands.
     pub fn event(&mut self, event: EngineEvent) -> Vec<PageEvent> {
@@ -42,6 +43,9 @@ impl MainThread {
                         state.failed = false;
                         state.failure = None;
                         state.refused = None;
+                        if std::mem::take(&mut state.fills_screen) {
+                            let _ = self.engine.exit_fullscreen(id);
+                        }
                         state.navigation = None;
                         self.save(page);
                     }
@@ -81,7 +85,11 @@ impl MainThread {
                 {
                     self.refresh = true;
                     p.pending = Some(navigation);
-                    Arc::make_mut(&mut p.state).navigation = Some(navigation);
+                    let state = Arc::make_mut(&mut p.state);
+                    if state.navigation.is_some_and(|was| was != navigation) {
+                        state.fills_screen = false;
+                    }
+                    state.navigation = Some(navigation);
                 }
             }
             LoadingChanged { id, loading } => {
@@ -122,6 +130,22 @@ impl MainThread {
             AudioChanged { id, audible, .. } => {
                 if let Some(p) = self.page_of(id).and_then(|id| self.pages.get_mut(&id)) {
                     Arc::make_mut(&mut p.state).audible = audible;
+                }
+            }
+            FullscreenChanged { id, active } => {
+                if self.engine.fullscreen_presentation() == FullscreenPresentation::FillHostWindow
+                    && let Some(p) = self.page_of(id).and_then(|id| self.pages.get_mut(&id))
+                {
+                    if active && (self.covered || !p.shown || p.scope != self.canvas.scope) {
+                        let _ = self.engine.exit_fullscreen(id);
+                    } else {
+                        let state = Arc::make_mut(&mut p.state);
+                        if active {
+                            self.next += 1;
+                            state.screen_request = self.next;
+                        }
+                        state.fills_screen = active;
+                    }
                 }
             }
             FaviconCandidates {
@@ -240,6 +264,9 @@ impl MainThread {
                 {
                     let state = Arc::make_mut(&mut p.state);
                     state.failed = true;
+                    if std::mem::take(&mut state.fills_screen) {
+                        let _ = self.engine.exit_fullscreen(id);
+                    }
                     state.failure = why.or(state.failure);
                     state.refused = at.or(state.refused.take());
                     state.loading = false;

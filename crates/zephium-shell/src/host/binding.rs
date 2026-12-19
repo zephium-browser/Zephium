@@ -728,6 +728,7 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
     };
     let site = |origin: &zephium_core::permissions::PageOrigin| host(origin.as_ref());
     match question {
+        From::Permission(r) if r.blocked_by_system => (site(&r.origin), ask::Question::LocationOff),
         From::Permission(r) => (
             site(&r.origin),
             ask::Question::Access(match r.kind {

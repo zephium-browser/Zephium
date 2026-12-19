@@ -363,20 +363,33 @@ impl Render for Canvas {
                         prepare
                             .update(cx, |this, cx| {
                                 let clip = Some(ContentMask { bounds: area });
-                                window.with_content_mask(clip, |window| {
+                                let cards = window.with_content_mask(clip, |window| {
                                     this.prepare(area, window, cx)
-                                })
+                                });
+                                let mut beside = this.cards.beside();
+                                for layer in &mut beside {
+                                    let space = window.viewport_size().into();
+                                    layer.prepaint_as_root(
+                                        gpui::Point::default(),
+                                        space,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                (cards, beside)
                             })
                             .ok()
                     },
                     move |area, prepared, window, cx| {
-                        if let Some(cards) = prepared {
+                        if let Some((cards, beside)) = prepared {
                             let _ = paint.update(cx, |this, cx| {
                                 let clip = Some(ContentMask { bounds: area });
                                 window.with_content_mask(clip, |window| {
                                     this.paint(area, cards, window, cx)
                                 });
-                                this.cards.beside(window, cx);
+                                for mut layer in beside {
+                                    layer.paint(window, cx);
+                                }
                             });
                         }
                     },

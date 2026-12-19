@@ -104,6 +104,12 @@ pub struct DownloadsPlace {
     height: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
+impl DownloadsPlace {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
 impl Got {
     fn comes(&self) -> bool {
         matches!(self, Self::Starting | Self::Coming)

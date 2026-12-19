@@ -405,6 +405,7 @@ impl Shell {
     /// Cmd/Ctrl+L: the field, for the open page's address or a new card.
     pub(super) fn edit_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.open_page_id() {
+            let waiting = self.pages.borrow().waiting_beside() == Some(id);
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
             let url = self
                 .page_state(id)
@@ -425,6 +426,11 @@ impl Shell {
                 }
                 s.focus(window, cx);
             });
+            // The address editor is part of this side. Give the page its
+            // turn only after the editor closes and no other focus intervened.
+            if waiting {
+                self.pages.borrow_mut().focus_beside(id, window, cx);
+            }
         } else {
             self.new_field(window, cx);
         }

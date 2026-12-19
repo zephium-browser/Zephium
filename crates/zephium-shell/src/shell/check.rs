@@ -328,6 +328,9 @@ impl<H: Capture> Check<'_, H> {
     }
     async fn open(&mut self, id: CardId) -> Result<bool> {
         self.update(|s, w, cx| s.open(id, w, cx))?;
+        self.wait_open(id).await
+    }
+    async fn wait_open(&self, id: CardId) -> Result<bool> {
         self.wait("open page", |s| {
             s.place == Place::Open(id)
                 && s.top.value() == 1.

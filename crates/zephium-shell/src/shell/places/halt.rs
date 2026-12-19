@@ -156,8 +156,9 @@ fn certificate(a: &Asking, cx: &Context<Shell>) -> Option<Halt> {
         Sign::Lock,
         format!("{} can’t prove who it is", a.site),
         format!(
-            "{problem} Someone could be reading or changing what you send. Go back, unless you \
-             know why this happens."
+            "{} Someone could be reading or changing what you send. Go back, unless you \
+             know why this happens.",
+            crate::shell::ask::sentence(problem)
         ),
     )
     .tone(Tone::Bad)

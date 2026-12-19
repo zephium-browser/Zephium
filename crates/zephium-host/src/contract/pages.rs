@@ -106,6 +106,11 @@ pub struct PageState {
     pub refused: Option<String>,
     pub gone: bool,
     pub audible: bool,
+    /// Something on it asks for the whole screen, and the window has to give
+    /// it. Never set where the page's engine has a window of its own for that.
+    pub fills_screen: bool,
+    /// Two requests can come from the same page between window frames.
+    pub screen_request: u64,
     pub navigation: Option<NavigationPresentationId>,
 }
 #[derive(Clone, Default)]
@@ -276,6 +281,13 @@ impl MainThread {
         else {
             return false;
         };
+        // The document moves, but its fullscreen request belonged to this window.
+        if let Some(page) = to.pages.get_mut(&id)
+            && page.state.fills_screen
+        {
+            Arc::make_mut(&mut page.state).fills_screen = false;
+            let _ = self.engine.exit_fullscreen(item);
+        }
         self.cancel_icon(id);
         self.positions.transferred(id);
         self.frame.remove(&id);
@@ -291,6 +303,9 @@ impl MainThread {
     pub fn visibility(&mut self, visible: bool) {
         if !visible && !self.covered {
             self.save_positions();
+            if self.end_screen() {
+                self.publish();
+            }
         }
         self.covered = !visible;
     }
@@ -314,6 +329,7 @@ impl MainThread {
         }
         let canvas = &window.issued.canvas;
         if self.canvas.scope != canvas.scope {
+            self.end_screen();
             self.frame.clear();
             self.hide_unused();
         }
@@ -691,6 +707,26 @@ impl MainThread {
         if let Some(item) = self.resident(id).map(|p| p.item) {
             self.core.withdraw(id);
             let _ = self.engine.reload(item);
+        }
+    }
+
+    /// A hidden window or workspace cannot wait for the page to answer.
+    fn end_screen(&mut self) -> bool {
+        let Some(p) = self.pages.values_mut().find(|p| p.state.fills_screen) else {
+            return false;
+        };
+        Arc::make_mut(&mut p.state).fills_screen = false;
+        let _ = self.engine.exit_fullscreen(p.item);
+        true
+    }
+
+    /// Asks the page to give the screen back.
+    pub fn leave_screen(&self, id: CardId, request: u64) {
+        if let Some(p) = self.resident(id)
+            && p.state.fills_screen
+            && p.state.screen_request == request
+        {
+            let _ = self.engine.exit_fullscreen(p.item);
         }
     }
 
