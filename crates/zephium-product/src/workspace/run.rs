@@ -50,13 +50,15 @@ pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 const MAX_PAGE_EVIDENCE: usize = 20 * 1024;
 
 impl State {
-    /// Searches the run has left.
-    pub(super) fn searches_left(&self) -> usize {
-        let made = self
-            .record
+    pub(super) fn searches(&self) -> usize {
+        self.record
             .iter()
             .filter(|a| matches!(a, Activity::Search(_)))
-            .count();
+            .count()
+    }
+    /// Searches the run has left.
+    pub(super) fn searches_left(&self) -> usize {
+        let made = self.searches();
         (MAX_SEARCHES + MORE_SEARCHES * self.corrections.len()).saturating_sub(made)
     }
     /// Whether the run already asked for this address.
@@ -387,6 +389,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             failed: false,
             dropped: None,
             noted: std::collections::HashSet::new(),
+            asked: std::collections::HashSet::new(),
             stalls: 0,
             repairs: 0,
             looked: false,
@@ -580,6 +583,8 @@ pub struct Run<H> {
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,
+    /// Tables sent back once for what they lack.
+    asked: std::collections::HashSet<u16>,
     /// Turns in a row whose calls were all refused.
     stalls: u8,
     /// Turns spent correcting refused parts.

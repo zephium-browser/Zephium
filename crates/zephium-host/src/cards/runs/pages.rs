@@ -259,8 +259,16 @@ impl Runs {
                         let Ok(View::Page { url, .. }) = self.shown(key, card).await else {
                             return;
                         };
+                        // Taken anew: the window may have drawn it again.
+                        let Some(page) = self
+                            .visible
+                            .page(key.scope(), card, None)
+                            .filter(|p| p.anonymous)
+                        else {
+                            continue;
+                        };
                         match self.refuse_cookies(key, card, page, &page_url(&url)).await {
-                            Ok(false) => {}
+                            Ok(false) | Err(Error::Stale | Error::Unavailable) => {}
                             // Refused, or there is no way to refuse.
                             _ => return,
                         }

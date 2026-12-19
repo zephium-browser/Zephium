@@ -182,9 +182,19 @@ pub(super) fn hits(list: &str) -> Vec<Hit> {
         .filter_map(|line| {
             let at = line.find("https://")?;
             let end = line[at..].find(' ').map_or(line.len(), |n| at + n);
+            let url = Url::parse(&line[at..end]).ok()?;
+            // An address that only forwards says neither whose page it is
+            // nor lets itself be read.
+            if matches!(url.path(), "/goto" | "/url" | "/l/" | "/aclk")
+                && url
+                    .query_pairs()
+                    .any(|(k, _)| matches!(&*k, "url" | "q" | "uddg"))
+            {
+                return None;
+            }
             Some(Hit {
                 title: line[..at].trim().to_owned(),
-                url: Url::parse(&line[at..end]).ok()?,
+                url,
                 said: line[end..].trim_start_matches([' ', '|']).to_owned(),
             })
         })
@@ -351,6 +361,7 @@ mod tests {
             More https://a.example.com/b | headphones\n\
             Third https://a.example.com/c | headphones\n\
             Elsewhere https://b.example.net/list | headphones $299\n\
+            Forwarded https://s.example.com/goto?url=CAES | headphones\n\
             not a result line\n";
         let hits = hits(list);
         assert_eq!(hits.len(), 6);

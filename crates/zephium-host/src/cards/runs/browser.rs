@@ -490,7 +490,15 @@ impl w::Host for Host {
                 let View::Page { url, .. } = get(Query::Page(page)).await? else {
                     return Err(Error::Missing);
                 };
-                self.page(key, mode, s, url).await
+                let card = s.card;
+                let read = self.page(key, mode, s, url);
+                // A page the run opened is not waited for once it has died.
+                tokio::select! {
+                    read = read => read,
+                    _ = self.runs.visible.until_stopped(card), if mode == ReadMode::Public => {
+                        Err(Error::Unavailable)
+                    }
+                }
             }
             p::CardKind::Search(id) => {
                 let View::Search { query, results } = get(Query::Search(id)).await? else {

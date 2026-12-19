@@ -1,4 +1,5 @@
 //! Validate the requested fields and the evidence for each ranked option.
+use super::money::tidy;
 use serde_json::{json, Value};
 use zephium_core::work::{artifact::*, comparison::*};
 
@@ -605,6 +606,90 @@ fn stands_at(text: &str, value: &str) -> Option<usize> {
 
 pub(super) fn contains_value(text: &str, value: &str) -> bool {
     stands_at(&plainly(text), &plainly(value)).is_some()
+        || (is_money(value) && {
+            let (text, value) = (tidy(text, false), tidy(value, false));
+            stands_at(&plainly(&text), &plainly(&value)).is_some() || ends_a_range(&text, &value)
+        })
+}
+
+fn is_money(words: &str) -> bool {
+    words.contains(['€', '$', '£'])
+}
+
+/// The words around a number on a page, to show how it is written there.
+pub(super) fn around(text: &str, amount: &str) -> Option<String> {
+    let text = plainly(text);
+    let number = amount
+        .split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+        .find(|n| n.bytes().any(|b| b.is_ascii_digit()))?;
+    let at = stands_at(&text, number)?;
+    let left: Vec<char> = text[..at].chars().rev().take(24).collect();
+    let right = text[at..].chars().take(number.len() + 24);
+    Some(left.into_iter().rev().chain(right).collect())
+}
+
+/// Whether one end of a range is written there: "60 €" of "60 to 140 €",
+/// "€55" of "€55-80". Both ends share the one unit the page gives.
+pub(super) fn ends_a_range(text: &str, amount: &str) -> bool {
+    let amount = plainly(amount);
+    let digits = |s: &str| s.bytes().any(|b| b.is_ascii_digit());
+    let Some(start) = amount.find(|c: char| c.is_ascii_digit()) else {
+        return false;
+    };
+    let end = amount
+        .rfind(|c: char| c.is_ascii_digit())
+        .map_or(0, |n| n + 1);
+    let (before, number, after) = (
+        amount[..start].trim(),
+        &amount[start..end],
+        amount[end..].trim(),
+    );
+    let unit = if before.is_empty() { after } else { before };
+    if unit.is_empty() || (!before.is_empty() && !after.is_empty()) {
+        return false;
+    }
+    let text = plainly(text);
+    let edge = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '.' | ',')));
+    text.match_indices(number).any(|(at, _)| {
+        let (left, right) = (&text[..at], &text[at + number.len()..]);
+        // The number itself, not a part of a longer one.
+        let whole = |c: Option<char>, beyond: Option<char>| match c {
+            Some('.' | ',') => !beyond.is_some_and(|b| b.is_ascii_digit()),
+            c => !c.is_some_and(char::is_alphanumeric),
+        };
+        let (mut l, mut r) = (left.chars().rev(), right.chars());
+        if !whole(l.next(), l.next()) || !whole(r.next(), r.next()) {
+            return false;
+        }
+        let joint = [" to ", " - ", "-", " bis ", " and ", " und "];
+        // The range goes on to the right, or began to the left.
+        let onward = joint
+            .iter()
+            .find_map(|j| right.strip_prefix(j))
+            .is_some_and(|rest| {
+                let rest = rest.trim_start_matches(unit).trim_start();
+                let n = rest
+                    .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+                    .unwrap_or(rest.len());
+                let tail = rest[n..].trim_start();
+                digits(&rest[..n])
+                    && (left.trim_end().ends_with(unit)
+                        || tail.strip_prefix(unit).is_some_and(|t| {
+                            edge(t.chars().next()) || unit.chars().all(|c| !c.is_alphanumeric())
+                        }))
+            });
+        let since = joint
+            .iter()
+            .find_map(|j| left.strip_suffix(j))
+            .is_some_and(|rest| {
+                let rest = rest.trim_end().trim_end_matches(unit).trim_end();
+                let head =
+                    rest.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','));
+                digits(&rest[head.len()..])
+                    && (head.trim_end().ends_with(unit) || right.trim_start().starts_with(unit))
+            });
+        onward || since
+    })
 }
 
 /// The words as the page writes them, when only their capitals differ.
@@ -616,9 +701,75 @@ pub(super) fn as_written(text: &str, value: &str) -> Option<String> {
     Some(text[at..at + value.len()].to_owned())
 }
 
+/// Whether a short phrase says what the page says in other words: every
+/// number and price in it stands there exactly, and most of what it speaks
+/// of is spoken of there.
+pub(super) fn tells(text: &str, phrase: &str) -> bool {
+    let phrase = plainly(phrase);
+    if phrase.len() > 64 || phrase.contains(['|', '<', '>', '{', '}', '=']) {
+        return false;
+    }
+    // Money is looked for as the page writes it and as the answer does.
+    let mut text = plainly(text);
+    if is_money(&phrase) {
+        let money = plainly(&tidy(&text, false));
+        text.push(' ');
+        text.push_str(&money);
+    }
+    let low = text.to_lowercase();
+    let (mut words, mut known) = (0, 0);
+    for word in phrase.split([' ', '/', '(', ')', ';', ':']) {
+        let word = word.trim_matches(|c: char| matches!(c, ',' | '.' | '"' | '!' | '?' | '~'));
+        if word.bytes().any(|b| b.is_ascii_digit()) {
+            if stands_at(&text, word).is_none() && !(is_money(word) && ends_a_range(&text, word)) {
+                return false;
+            }
+            (words, known) = (words + 1, known + 1);
+        } else if word.chars().count() > 3 {
+            words += 1;
+            // The stem is enough: make, making; folds, folded.
+            let keep = (word.chars().count() - 1).min(5);
+            let stem: String = word.to_lowercase().chars().take(keep).collect();
+            known += usize::from(low.contains(&stem));
+        }
+    }
+    words > 0 && known * 3 >= words * 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_phrase_keeps_its_numbers_exact_and_its_subject_on_the_page() {
+        let page = "You are responsible for making custom controls accessible. From $349.99.";
+        assert!(tells(page, "You make controls accessible yourself"));
+        assert!(tells(page, "Custom controls from $349.99"));
+        assert!(!tells(page, "Custom controls from $349"));
+        assert!(!tells(page, "Excellent battery life"));
+        assert!(!tells(page, "Yes"));
+        assert!(!tells(page, "custom -->|controls| accessible"));
+    }
+    #[test]
+    fn either_end_of_a_range_is_an_amount_the_page_gives() {
+        let page = "Rooms are 60 to 140 € per night, private ones €55-80, and 1,160 to 2,140 EUR a month. \
+                    Trams run 9-21. It weighs 250 g.";
+        for amount in [
+            "60 €",
+            "€60",
+            "140 €",
+            "€55",
+            "€80",
+            "1,160 EUR",
+            "2,140 EUR",
+        ] {
+            assert!(ends_a_range(page, amount), "{amount}");
+        }
+        for amount in [
+            "160 EUR", "40 €", "€9", "€21", "250 €", "60 kg", "$60", "100 €", "60",
+        ] {
+            assert!(!ends_a_range(page, amount), "{amount}");
+        }
+    }
     #[test]
     fn exact_boundaries_preserve_case_numbers_and_unicode() {
         assert!(contains_value("Price: 129,99 zł / sztuka", "129,99 zł"));

@@ -6,6 +6,7 @@ mod comparison;
 mod evidence;
 mod formula;
 mod model;
+mod money;
 mod run;
 use crate::*;
 pub use answer::*;

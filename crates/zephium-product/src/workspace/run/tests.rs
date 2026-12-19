@@ -456,6 +456,7 @@ async fn cited_options_reopen_and_filter_by_exact_price_without_a_client() {
     let mut run = original.start(scope, request).await.unwrap();
     let key = run.key();
     run.execute(Tool::Plan {
+        name: Some("Two kettles".into()),
         steps: vec!["Check listings".into(), "Compare prices".into()],
     })
     .await
