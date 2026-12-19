@@ -147,7 +147,9 @@ along.
 Install extensions straight from the Chrome Web Store. Twenty popular ones are
 verified to work well in Zephium and are a click away in the extension manager,
 including 1Password, Bitwarden, Grammarly, DeepL, Dark Reader, Vimium,
-SponsorBlock, Raindrop.io, Notion Web Clipper and Refined GitHub.
+SponsorBlock, Raindrop.io, Notion Web Clipper and Refined GitHub. On Windows,
+extensions that use user scripts, such as Violentmonkey, get an **Allow user
+scripts** switch on their row; the choice applies after restarting Zephium.
 
 ### Bring everything with you
 
