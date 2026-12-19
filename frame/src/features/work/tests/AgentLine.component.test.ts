@@ -263,6 +263,71 @@ test("a run stopped on its question keeps asking it, and the answer continues th
   session.dispose();
 });
 
+test("steering checks the saved words again before clearing the draft", async () => {
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  session.projection = { ...structuredClone(projection), executions: [agentRun("running")] };
+  const clear = vi.fn(async () => true);
+  const steer = vi.spyOn(session, "steer").mockResolvedValue(true);
+  const long = "漢".repeat(2731);
+  const screen = await render(AgentLine, {
+    session,
+    draft: "Short draft",
+    prepareDraft: async () => ({ text: long, clear }),
+  });
+  const action = screen.getByRole("button", { name: "Steer", exact: true });
+  await action.click();
+  expect(steer).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+  await screen.rerender({ draft: long });
+  await expect.element(action).toBeDisabled();
+  await screen.unmount();
+  session.dispose();
+});
+
+test.each(["running", "cancelled"] as const)(
+  "work that is %s keeps an oversized answer until the user shortens it",
+  async (status) => {
+    const session = new WorkSession("profile");
+    session.selected = "objective";
+    const run = agentRun(status);
+    run.steps = [
+      {
+        id: "ask-1",
+        turn: 1,
+        kind: { kind: "ask", prompt: "Which dates?", options: [] },
+        status,
+      },
+    ];
+    session.projection = { ...structuredClone(projection), executions: [run] };
+    const answer = vi.spyOn(session, "answerStep").mockResolvedValue(true);
+    const resume = vi.spyOn(session, "continueWith").mockResolvedValue(true);
+    const screen = await render(AgentLine, { session });
+    if (status === "cancelled")
+      await screen.getByRole("button", { name: "Answer", exact: true }).click();
+    const input = screen.getByRole("textbox");
+    const submit = screen.getByRole("button", { name: "Send answer", exact: true });
+    const text = "漢".repeat(2731);
+    await input.fill(text);
+    const form = (input.element() as HTMLInputElement).form!;
+    form.requestSubmit();
+    await expect.element(submit).toBeDisabled();
+    await expect.element(input).toHaveValue(text);
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    expect(answer).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+
+    await input.fill("April");
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    await submit.click();
+    if (status === "running")
+      expect(answer).toHaveBeenCalledExactlyOnceWith("execution", "ask-1", "April");
+    else expect(resume).toHaveBeenCalledExactlyOnceWith("April");
+    await screen.unmount();
+    session.dispose();
+  },
+);
+
 test("an accepted steer reaches the running execution without queueing", async () => {
   const session = new WorkSession("profile");
   session.selected = "objective";
@@ -302,6 +367,41 @@ test("a failed draft preparation never steers or clears unacknowledged words", a
   expect(session.queue).toEqual([]);
   await screen.unmount();
   session.dispose();
+});
+
+test("two clicks while saving prepare a single steer and a refusal lets the user retry", async () => {
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  session.projection = { ...structuredClone(projection), executions: [agentRun("running")] };
+  const steer = vi.spyOn(session, "steer").mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  let release!: () => void;
+  const wait = new Promise<void>((done) => (release = done));
+  const clear = vi.fn(async () => true);
+  const draft = "Check the totals";
+  const prepareDraft = vi.fn(async () => {
+    await wait;
+    return { text: draft, clear };
+  });
+  const screen = await render(AgentLine, { session, draft, prepareDraft });
+  try {
+    const action = screen.getByRole("button", { name: "Steer", exact: true });
+    const button = action.element() as HTMLButtonElement;
+    button.click();
+    button.click();
+    expect(prepareDraft).toHaveBeenCalledOnce();
+    await expect.element(action).toBeDisabled();
+    release();
+    await expect.element(action).toBeEnabled();
+    expect(steer).toHaveBeenCalledExactlyOnceWith(draft);
+    expect(clear).not.toHaveBeenCalled();
+    await action.click();
+    await expect.poll(() => clear.mock.calls.length).toBe(1);
+    expect(steer).toHaveBeenCalledTimes(2);
+  } finally {
+    release();
+    await screen.unmount();
+    session.dispose();
+  }
 });
 
 test("a refused steer keeps the durable draft and never substitutes a document queue", async () => {

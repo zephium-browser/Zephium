@@ -2197,6 +2197,7 @@
   "work_line_next": "次へ",
   "work_composer_start": "何をしたいですか？",
   "work_composer_continue": "エージェントにメッセージ…",
+  "work_text_too_long": "メッセージを短くしてから送信してください。",
   "work_composer_steer": "この内容を追加…",
   "work_line_send_answer": "回答を送信",
   "work_env_request": "リクエスト",

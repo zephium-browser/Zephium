@@ -2197,6 +2197,7 @@
   "work_line_next": "Далее",
   "work_composer_start": "Что вы хотите сделать?",
   "work_composer_continue": "Напишите агенту…",
+  "work_text_too_long": "Сократите сообщение перед отправкой.",
   "work_composer_steer": "Добавьте к этому…",
   "work_line_send_answer": "Отправить ответ",
   "work_env_request": "Запрос",

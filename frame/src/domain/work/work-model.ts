@@ -4,6 +4,14 @@ import type {
   WorkExecutionLimits,
 } from "$shared/ipc/bindings";
 
+// Match MAX_WORK_TEXT_BYTES in zephium-core. maxlength counts UTF-16 code units.
+export const WORK_TEXT_BYTES = 8192;
+const utf8 = new TextEncoder();
+export function workTextTooLong(value: string): boolean {
+  const text = value.trim();
+  return text.length > WORK_TEXT_BYTES || utf8.encode(text).length > WORK_TEXT_BYTES;
+}
+
 /** The routine public envelope shown in the composer; Rust enforces it. */
 export const AGENT_GRANT: WorkAgentGrantV1 = {
   provider: "open_ai",

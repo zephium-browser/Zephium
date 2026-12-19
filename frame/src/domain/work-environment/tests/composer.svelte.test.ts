@@ -3,6 +3,7 @@ import { runInNewContext } from "node:vm";
 import { parse } from "svelte/compiler";
 import { beforeEach, expect, test, vi } from "vitest";
 import type { WorkComposerDraft, WorkEnvironmentCall, WorkReplyV1 } from "$shared/ipc/bindings";
+import { workTextTooLong } from "$domain/work";
 import { WorkComposer } from "../composer.svelte";
 
 const profile = "00000000000000000000000001";
@@ -232,7 +233,10 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
       const objective = { steer, enqueue };
       if (file === "AgentLine") {
         await handler(file, "steer", {
+          workTextTooLong,
           session: objective,
+          steering: false,
+          blocked: false,
           prepareDraft: async () => {
             const submitted = await composer.prepare();
             return submitted ? { text: submitted.text, clear: () => clear(submitted) } : null;

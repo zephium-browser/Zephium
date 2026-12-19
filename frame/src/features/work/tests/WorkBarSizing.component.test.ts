@@ -43,6 +43,33 @@ function geometry(input: HTMLTextAreaElement) {
   };
 }
 
+test("Work keeps an over-limit message editable and accepts exactly 8192 UTF-8 bytes", async () => {
+  const { screen, field, input, bar, onsubmit } = await open();
+  const send = screen.getByRole("button", { name: "Send", exact: true });
+  const limit = "📄".repeat(2048);
+  // Work anchors the bar to the bottom of the canvas.
+  const inset = () => bar.getBoundingClientRect().bottom - input.getBoundingClientRect().bottom;
+  await field.fill(limit);
+  await expect.element(send).toBeEnabled();
+  const before = inset();
+  await field.fill(limit + "x");
+  await userEvent.keyboard("{Enter}");
+  expect(onsubmit).not.toHaveBeenCalled();
+  expect(input.value).toBe(limit + "x");
+  await expect.element(send).toBeDisabled();
+  await expect.element(field).toHaveAttribute("aria-invalid", "true");
+  const alert = screen.getByRole("alert");
+  await expect.element(alert).toBeVisible();
+  expect(input.getAttribute("aria-describedby")).toBe(alert.element().id);
+  expect(inset()).toBe(before);
+
+  await field.fill("  " + limit + "\n");
+  await expect.element(alert).not.toBeInTheDocument();
+  await expect.element(send).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  expect(onsubmit).toHaveBeenCalledOnce();
+});
+
 test("wrapped text follows the bar's width without another keystroke", async () => {
   const { field, input, bar } = await open();
   await field.fill("A line of text. ".repeat(10));
