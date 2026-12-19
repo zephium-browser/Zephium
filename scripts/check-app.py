@@ -304,6 +304,11 @@ QUIET = 150
 LONGEST = 1500
 
 
+def cut(raw):
+    """At most 512 bytes of a line. It stays a line, or the next one would be lost."""
+    return raw[:511].rstrip(b"\r\n").decode(errors="replace") + "\n"
+
+
 def wait(app, deadline, sample, scenes):
     """Whether the app ended before the deadline, which may move while it runs."""
     while time.monotonic() < deadline():
@@ -342,7 +347,7 @@ def run(binary, out, sample=None, windows=False):
                 for raw in app.stdout:
                     heard[0] = time.monotonic()
                     if len(log) < 4096:
-                        line = raw[:512].decode(errors="replace")
+                        line = cut(raw)
                         log.append(line)
                         # What a failed step found instead, or where the app fell
                         # over. Only the place: the words can hold an address.

@@ -434,6 +434,9 @@ impl Host {
         {
             return Ok(None);
         }
+        if !window.isKeyWindow() {
+            println!("SEEN press the window has lost the front, someone may be using the computer");
+        }
         println!(
             "SEEN press local hit={:?} exposed={} hidden={} ground={}",
             hit.map(|v| v.class().name()),
