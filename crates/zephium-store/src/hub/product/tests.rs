@@ -96,8 +96,6 @@ fn undo_survives_reopen_and_retains_origin_and_personal_geometry() {
             card: id,
             url: "https://example.org/later".into(),
             title: "Later".into(),
-            scroll: 500,
-            zoom_percent: 110,
         },
     );
     let View::Card(Some(updated)) = store.read(s, day(), Query::Card(id)).unwrap() else {
@@ -1114,4 +1112,43 @@ fn malformed_detail_rolls_back_the_canvas_change() {
     assert!(failed.is_err());
     assert_eq!(store.read(s, day(), Query::Snapshot).unwrap(), before);
     assert!(store.read_records(s.profile).unwrap().is_empty());
+}
+
+#[test]
+fn sidebar_undo_survives_reopen_in_removal_order_per_space() {
+    let (dir, mut db, s) = setup();
+    let other = Scope {
+        space: 8.into(),
+        workspace: None,
+        ..s
+    };
+    let mut second = snapshot(&db, s, day()).spaces.remove(0);
+    second.id = other.space;
+    apply(&mut db, other, day(), Intent::SaveSpace(second));
+    let mut remove = |scope, name: &str| {
+        let workspace =
+            apply(&mut db, scope, day(), Intent::CreateWorkspace(name.into())).workspace;
+        apply(
+            &mut db,
+            Scope { workspace, ..scope },
+            day(),
+            Intent::RemoveWorkspace,
+        );
+        workspace
+    };
+    let first = remove(s, "One");
+    let last = remove(s, "Two");
+    let separate = remove(other, "Elsewhere");
+    drop(db);
+    let mut db = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    let workspace = snapshot(&db, s, day()).removed_workspace;
+    assert_eq!(workspace, last);
+    apply(
+        &mut db,
+        Scope { workspace, ..s },
+        day(),
+        Intent::UndoRemoveWorkspace,
+    );
+    assert_eq!(snapshot(&db, s, day()).removed_workspace, first);
+    assert_eq!(snapshot(&db, other, day()).removed_workspace, separate);
 }

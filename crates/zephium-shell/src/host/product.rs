@@ -1,16 +1,18 @@
-//! Ordered background adapter. Only the product worker writes SQLite. View ids
-//! are session-local handles, never truncated durable identifiers.
+//! Ordered background adapter. Only the product worker writes SQLite.
 use super::*;
 use crate::pages::Child;
+use indexmap::IndexMap;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::broadcast;
-use zephium_app::product::{self as p, CanvasEdit, ProductService, Query, View};
 use zephium_core::resources::ResourceContent;
 use zephium_host::cards::Profile;
+use zephium_host::product::{self as p, CanvasEdit, ProductService, Query, View};
 
 type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Clone)]
 pub(crate) enum After {
+    Sent(p::FieldPlace, String, Box<After>),
     Sync,
     Result(p::CardId, u64, bool),
     Visit(CardId),
@@ -23,7 +25,10 @@ pub(crate) enum After {
     Space,
 }
 
+#[derive(Clone)]
 pub(crate) enum Job {
+    Draft(p::FieldPlace, String),
+    Position(p::ItemId, String, p::PagePosition),
     Edit(Intent),
     Media(String, Vec<u8>, (i32, i32)),
     Remove(Vec<CardId>),
@@ -40,28 +45,34 @@ pub(crate) struct State {
     pub scope: Scope,
     pub native: p::Scope,
     pub snapshot: Snapshot,
+    pub positions: BTreeMap<CardId, (p::ItemId, p::PagePosition)>,
     pub(crate) bindings: crate::pages::runs::Window,
-    pub(crate) run_cards: BTreeMap<CardId, p::Card>,
-    content: BTreeMap<u64, Content>,
-    pub(crate) tasks: BTreeMap<u64, (p::Task, Option<(WorkspaceId, String)>)>,
-    pub(crate) facts: BTreeMap<u64, (p::Knowledge, Option<WorkspaceId>)>,
-    pub(crate) workflows: BTreeMap<u64, p::Workflow>,
-    pub(crate) boards: BTreeMap<CardId, p::ResultBoard>,
-    pub(crate) pieces: BTreeMap<CardId, p::Piece>,
-    searches: BTreeMap<u64, (p::CardId, Option<Arc<zephium_search::Subject>>)>,
+    pub(crate) run_cards: IndexMap<CardId, p::Card>,
+    content: BTreeMap<CardKind, Content>,
+    pub(crate) tasks: IndexMap<ResourceId, (p::Task, Option<(WorkspaceId, String)>)>,
+    pub(crate) facts: IndexMap<ResourceId, (p::Knowledge, Option<WorkspaceId>)>,
+    pub(crate) workflows: IndexMap<ResourceId, p::Workflow>,
+    pub(crate) boards: IndexMap<CardId, p::ResultBoard>,
+    pub(crate) pieces: IndexMap<CardId, p::Piece>,
+    searches: BTreeMap<CardId, Arc<zephium_search::Subject>>,
 }
 
 pub(crate) enum Update {
     Committed(Box<State>, After, Option<CardId>),
     Peek(Snapshot),
     PeekFailed,
+    Saving,
     Failed(Error, After),
 }
 
 type Command = (Scope, Job, After);
+#[path = "saves.rs"]
+mod saves;
+pub use saves::Saves;
 pub struct Product {
     pub(crate) state: State,
-    queue: async_channel::Sender<Command>,
+    pub(crate) drafts: Vec<(p::FieldPlace, String)>,
+    queue: Saves,
     pub(crate) updates: async_channel::Receiver<Update>,
     peek: Option<Snapshot>,
     requested: std::cell::Cell<Option<WorkspaceId>>,
@@ -69,7 +80,7 @@ pub struct Product {
 
 pub struct Writer {
     updates: async_channel::Receiver<Update>,
-    queue: async_channel::Sender<Command>,
+    queue: Saves,
     task: tokio::task::JoinHandle<bool>,
 }
 
@@ -82,9 +93,6 @@ impl Writer {
 }
 
 impl Product {
-    pub fn first_space(&self) -> SpaceId {
-        self.state.scope.space
-    }
     pub async fn connect(profile: &Profile) -> Result<(Self, Writer)> {
         let service = profile.product();
         let events = service.subscribe();
@@ -138,20 +146,21 @@ impl Product {
             .map(|r| r.1)
             .filter(|id| menu.active.iter().any(|w| w.id == *id))
             .or(today.workspace);
+        let drafts = service.field_drafts(scope.profile).await?;
         let mut worker = Worker {
             service,
-            keys: Keys::default(),
             media: Arc::new(profile.media()),
             sidebar: scope.space,
             spaces: snap.spaces,
         };
         let state = worker.enter(scope, menu.revision).await?;
-        let (queue, rx) = async_channel::bounded(256);
+        let queue = Saves::default();
         let (tx, updates) = async_channel::bounded(16);
-        let task = tokio::spawn(worker.run(state.clone(), rx, tx, events));
+        let task = tokio::spawn(worker.run(state.clone(), queue.clone(), tx, events));
         Ok((
             Self {
                 state,
+                drafts,
                 queue: queue.clone(),
                 updates: updates.clone(),
                 peek: None,
@@ -166,13 +175,46 @@ impl Product {
     }
 
     pub(crate) fn send(&self, scope: Scope, job: Job, after: After) -> Result<()> {
-        self.queue.try_send((scope, job, after)).map_err(|e| {
-            if e.is_full() {
-                Error::Capacity
-            } else {
-                Error::Unavailable
-            }
-        })
+        self.queue.push((scope, job, after))
+    }
+
+    pub fn positions(&self) -> &BTreeMap<CardId, (p::ItemId, p::PagePosition)> {
+        &self.state.positions
+    }
+    pub fn window_scope(&self) -> Scope {
+        self.state.scope
+    }
+
+    pub fn saves(&self) -> Saves {
+        self.queue.clone()
+    }
+
+    pub fn unsaved(&self, card: &Card) -> bool {
+        let kind = card.kind;
+        let card = card.id;
+
+        let pending = self.queue.lock();
+        pending
+            .edits
+            .iter()
+            .chain(&pending.rejected)
+            .any(|entry| match &entry.1 {
+                Job::Edit(Intent::EditNote { note, .. }) => kind == CardKind::Note(*note),
+                Job::Edit(Intent::PageChanged { card: id, .. } | Intent::SetOpen(id, _)) => {
+                    *id == card
+                }
+                Job::Edit(Intent::Move { cards, .. }) | Job::Group(cards) | Job::Remove(cards) => {
+                    cards.contains(&card)
+                }
+                Job::Place(moves) => moves.iter().any(|(id, _)| *id == card),
+                Job::Position(page, ..) => self
+                    .state
+                    .positions
+                    .get(&card)
+                    .is_some_and(|v| v.0 == *page),
+                Job::Draft(place, _) => place.page == Some(card),
+                _ => false,
+            })
     }
 
     pub(crate) fn peek(&mut self, snap: Option<Snapshot>) {
@@ -185,7 +227,7 @@ impl Product {
     pub fn piece(&self, card: CardId) -> Option<&p::Piece> {
         self.state.pieces.get(&card)
     }
-    pub fn subject(&self, id: CardId) -> Option<(p::CardId, Option<&zephium_search::Subject>)> {
+    pub fn subject(&self, id: CardId) -> Option<&zephium_search::Subject> {
         // Agent searches have a compact card inside the run. Opening a second
         // full search map here would cover the next live page.
         if self.state.run_cards.contains_key(&id) {
@@ -193,34 +235,19 @@ impl Product {
         }
         self.search_results(id)
     }
-    pub(crate) fn search_results(
-        &self,
-        id: CardId,
-    ) -> Option<(p::CardId, Option<&zephium_search::Subject>)> {
-        self.state
-            .searches
-            .get(&id)
-            .map(|(id, s)| (*id, s.as_deref()))
+    pub(crate) fn search_results(&self, id: CardId) -> Option<&zephium_search::Subject> {
+        self.state.searches.get(&id).map(Arc::as_ref)
     }
-}
-
-impl Store for Product {
-    fn product(&self) -> Option<&Product> {
-        Some(self)
-    }
-    fn product_mut(&mut self) -> Option<&mut Product> {
-        Some(self)
-    }
-    fn snapshot(&self, scope: Scope) -> Result<Snapshot> {
+    pub(crate) fn snapshot(&self, scope: Scope) -> Result<&Snapshot> {
         if self.state.scope == scope {
-            return Ok(self.state.snapshot.clone());
+            return Ok(&self.state.snapshot);
         }
         if scope.workspace.is_some() && self.state.scope.space == scope.space {
             if let Some(peek) = &self.peek
                 && peek.revision == self.state.snapshot.revision
                 && peek.canvas.as_ref().map(|c| c.workspace.id) == scope.workspace
             {
-                return Ok(peek.clone());
+                return Ok(peek);
             }
             if self.requested.get() != scope.workspace {
                 self.send(scope, Job::Peek(scope), After::Sync)?;
@@ -229,143 +256,92 @@ impl Store for Product {
         }
         Err(Error::Missing)
     }
-    fn content(&self, kind: CardKind) -> Option<Content> {
-        self.state.content.get(&key(kind)).cloned()
-    }
-    fn submit(&mut self, _: Scope, _: Revision, _: Intent) -> Result<Operation> {
-        Err(Error::Unavailable)
+    pub fn content(&self, kind: CardKind) -> Option<Content> {
+        if let CardKind::Note(id) = kind {
+            let pending = self.queue.lock();
+            if let Some(text) = pending
+                .edits
+                .iter()
+                .rev()
+                .chain(&pending.rejected)
+                .find_map(|e| match &e.1 {
+                    Job::Edit(Intent::EditNote { note, text }) if *note == id => Some(text.clone()),
+                    _ => None,
+                })
+            {
+                return Some(Content::Note { text });
+            }
+        }
+        self.state.content.get(&kind).cloned()
     }
 }
 
-fn key(kind: CardKind) -> u64 {
-    match kind {
-        CardKind::Note(id)
-        | CardKind::File(id)
-        | CardKind::Image(id)
-        | CardKind::Page(id)
-        | CardKind::Search(id) => id,
-    }
-}
-
-#[derive(Default)]
-struct Keys {
-    local: BTreeMap<[u8; 16], u64>,
-    native: BTreeMap<u64, u128>,
-}
-impl Keys {
-    fn id(&mut self, bytes: [u8; 16]) -> u64 {
-        let next = self.local.len() as u64 + 1;
-        *self.local.entry(bytes).or_insert_with(|| {
-            self.native.insert(next, u128::from_be_bytes(bytes));
-            next
-        })
-    }
-    fn get<T: From<u128>>(&self, id: u64) -> Result<T> {
-        self.native
-            .get(&id)
-            .copied()
-            .map(T::from)
-            .ok_or(Error::Missing)
-    }
-    fn workspace(&mut self, w: &p::Workspace) -> Workspace {
+impl Worker {
+    fn workspace(w: &p::Workspace) -> Workspace {
         Workspace {
-            id: self.id(w.id.bytes()),
-            space: self.id(w.space.bytes()),
+            id: w.id,
+            space: w.space,
             name: w.name.clone(),
             day: w.day.map(|v| v.to_string()),
-            camera: Camera {
-                x: w.camera.x,
-                y: w.camera.y,
-                zoom_milli: w.camera.zoom_milli,
-            },
+            camera: w.camera,
             changed: w.changed,
         }
     }
-    fn card(&mut self, c: &p::Card) -> Option<Card> {
-        let id = self.id(c.id.bytes());
-        let kind = match c.kind {
-            p::CardKind::Page(item) => CardKind::Page(self.id(item.bytes())),
-            p::CardKind::Note(note) => CardKind::Note(self.id(note.bytes())),
-            p::CardKind::Piece(_) => CardKind::Image(id),
-            p::CardKind::Image(item) => CardKind::Image(self.id(item.bytes())),
-            p::CardKind::File(item) => CardKind::File(self.id(item.bytes())),
-            p::CardKind::Search(_) => CardKind::Search(id),
-            _ => return None,
-        };
+    fn kind(c: &p::Card) -> Option<CardKind> {
+        Some(match c.kind {
+            p::CardKind::Page(item) => CardKind::Page(item),
+            p::CardKind::Note(note) => CardKind::Note(note),
+            p::CardKind::Piece(_) => CardKind::Piece(c.id),
+            p::CardKind::Image(item) => CardKind::Image(item),
+            p::CardKind::File(item) => CardKind::File(item),
+            p::CardKind::Search(_) => CardKind::Search(c.id),
+            p::CardKind::Answer(_)
+            | p::CardKind::Table(_)
+            | p::CardKind::AgentSession(_)
+            | p::CardKind::WorkflowBoard(_)
+            | p::CardKind::Objective(_)
+            | p::CardKind::Artifact { .. } => return None,
+        })
+    }
+    fn card(c: &p::Card) -> Option<Card> {
         let origin = match c.origin {
-            p::Origin::App(id) => Origin::App(self.id(id.bytes())),
+            p::Origin::App(id) => Origin::App(id),
             p::Origin::Field => Origin::Field,
             p::Origin::External => Origin::External,
-            p::Origin::Card(id) | p::Origin::Search(id) | p::Origin::Agent(id) => {
-                Origin::Card(self.id(id.bytes()))
-            }
+            p::Origin::Card(id) | p::Origin::Search(id) | p::Origin::Agent(id) => Origin::Card(id),
         };
-        let p::Bounds {
-            x,
-            y,
-            width,
-            height,
-        } = c.bounds;
         Some(Card {
-            id,
-            kind,
+            id: c.id,
+            kind: Self::kind(c)?,
             title: c.title.clone(),
             origin,
-            group: self.id(c.group.bytes()),
-            bounds: Bounds {
-                x,
-                y,
-                width,
-                height,
-            },
-            placed_by: if c.placed_by == p::PlacedBy::Person {
-                PlacedBy::Person
-            } else {
-                PlacedBy::System
-            },
+            group: c.group,
+            bounds: c.bounds,
+            placed_by: c.placed_by,
             open: c.open,
             changed: c.changed,
         })
     }
-    fn project(&mut self, snap: &p::Snapshot) -> Snapshot {
+    fn project(snap: &p::Snapshot) -> Snapshot {
         Snapshot {
             revision: snap.revision,
             spaces: snap
                 .spaces
                 .iter()
                 .map(|v| Space {
-                    id: self.id(v.id.bytes()),
+                    id: v.id,
                     name: v.name.clone(),
                     order: v.order,
                 })
                 .collect(),
-            apps: snap
-                .apps
-                .iter()
-                .map(|v| App {
-                    id: self.id(v.id.bytes()),
-                    title: v.title.clone(),
-                    url: v.url.clone(),
-                    order: v.order,
-                })
-                .collect(),
-            active: snap.active.iter().map(|w| self.workspace(w)).collect(),
+            apps: snap.apps.clone(),
+            removed_workspace: snap.removed_workspace,
+            active: snap.active.iter().map(Self::workspace).collect(),
             canvas: snap.canvas.as_ref().map(|c| Canvas {
-                workspace: self.workspace(&c.workspace),
-                cards: c.cards.iter().filter_map(|v| self.card(v)).collect(),
-                groups: c
-                    .groups
-                    .iter()
-                    .map(|g| Group {
-                        id: self.id(g.id.bytes()),
-                        name: g.name.clone(),
-                    })
-                    .collect(),
-                connections: c
-                    .connections
-                    .iter()
-                    .map(|(a, b)| (self.id(a.bytes()), self.id(b.bytes())))
-                    .collect(),
+                workspace: Self::workspace(&c.workspace),
+                cards: c.cards.iter().filter_map(Self::card).collect(),
+                groups: c.groups.clone(),
+                connections: c.connections.clone(),
             }),
         }
     }
@@ -373,7 +349,6 @@ impl Keys {
 
 struct Worker {
     service: ProductService,
-    keys: Keys,
     media: Arc<zephium_host::cards::MediaStore>,
     sidebar: p::SpaceId,
     spaces: Vec<p::Space>,
@@ -430,15 +405,17 @@ impl Worker {
                 })
                 .await?;
             snap.active = menu.active;
+            snap.removed_workspace = menu.removed_workspace;
         }
         self.spaces = snap.spaces.clone();
-        let snapshot = self.keys.project(&snap);
+        let snapshot = Self::project(&snap);
         let mut state = State {
             scope: Scope {
-                space: self.keys.id(self.sidebar.bytes()),
-                workspace: scope.workspace.map(|w| self.keys.id(w.bytes())),
+                space: self.sidebar,
+                workspace: scope.workspace,
             },
             native: scope,
+            positions: Default::default(),
             bindings: crate::pages::runs::Window {
                 scope: Some(scope),
                 ..Default::default()
@@ -496,21 +473,13 @@ impl Worker {
                             )
                             .await
                     {
-                        workspaces.insert(
-                            id,
-                            (
-                                self.keys.id(id.bytes()),
-                                self.keys.workspace(&w).title().to_owned(),
-                            ),
-                        );
+                        workspaces.insert(id, (id, Self::workspace(&w).title().to_owned()));
                     }
                     workspaces.get(&id).cloned()
                 } else {
                     None
                 };
-                state
-                    .tasks
-                    .insert(self.keys.id(t.id.bytes()), (t, workspace));
+                state.tasks.insert(t.id, (t, workspace));
             }
             if !more || state.tasks.len() >= 1000 {
                 break;
@@ -524,20 +493,15 @@ impl Worker {
             let workspace = match f.applies {
                 p::AppliesTo::Space(s) if s != scope.space => continue,
                 p::AppliesTo::Workspace(id) if Some(id) != scope.workspace => continue,
-                p::AppliesTo::Workspace(id) => Some(self.keys.id(id.bytes())),
+                p::AppliesTo::Workspace(id) => Some(id),
                 _ => None,
             };
-            state
-                .facts
-                .insert(self.keys.id(f.id.bytes()), (f, workspace));
+            state.facts.insert(f.id, (f, workspace));
         }
         let View::Workflows(flows) = self.service.read(scope, Query::Workflows).await? else {
             return Err(Error::Unavailable);
         };
-        state.workflows = flows
-            .into_iter()
-            .map(|w| (self.keys.id(w.id.bytes()), w))
-            .collect();
+        state.workflows = flows.into_iter().map(|w| (w.id, w)).collect();
         Ok(())
     }
 
@@ -556,17 +520,16 @@ impl Worker {
             .await
             .map_err(|_| Error::Unavailable)?
             .into_iter()
-            .map(|id| self.keys.id(id.bytes()))
             .collect();
         Ok(())
     }
     async fn content(&mut self, state: &mut State, c: &p::Card) -> Result<()> {
         use zephium_core::resources::MAX_MEDIA_IMAGE_BYTES;
         let scope = state.native;
-        let local = self.keys.id(c.id.bytes());
-        state.bindings.cards.insert(local, (c.id, c.changed));
+        let card = c.id;
+        state.bindings.cards.insert(card, c.changed);
         if matches!(c.kind, p::CardKind::Page(_)) {
-            state.bindings.pages.insert(local);
+            state.bindings.pages.insert(card);
         }
         if matches!(
             c.kind,
@@ -574,17 +537,18 @@ impl Worker {
         ) || (matches!(c.kind, p::CardKind::Search(_))
             && matches!(c.origin, p::Origin::Agent(_)))
         {
-            state.run_cards.insert(local, c.clone());
+            state.run_cards.insert(card, c.clone());
         }
         if let p::CardKind::WorkflowBoard(id) = c.kind
             && let View::Workflow(detail) = self.service.read(scope, Query::Workflow(id)).await?
             && let Some(board) = detail.last_good
         {
-            state.boards.insert(local, board);
+            state.boards.insert(card, board);
         }
-        let mut piece_card = None;
+        let Some(key) = Self::kind(c) else {
+            return Ok(());
+        };
         let kind = if let p::CardKind::Piece(piece) = c.kind {
-            let card = self.keys.id(c.id.bytes());
             let reading = match self.service.read(scope, Query::Piece(piece)).await {
                 Ok(View::Piece(reading)) => reading,
                 Err(Error::Missing) => return Ok(()),
@@ -592,29 +556,40 @@ impl Worker {
             };
             let picture = reading.picture;
             let previous = state.pieces.insert(card, reading);
-            if previous.is_some_and(|p| p.picture == picture) && state.content.contains_key(&card) {
+            if previous.is_some_and(|p| p.picture == picture) && state.content.contains_key(&key) {
                 return Ok(());
             }
-            state.content.remove(&card);
-            piece_card = Some(card);
+            state.content.remove(&key);
             p::CardKind::Image(picture)
         } else {
             c.kind.clone()
         };
-        let (id, content) = match kind {
+        let content = match kind {
             p::CardKind::Page(id) => {
-                let View::Page { url, .. } = self.service.read(scope, Query::Page(id)).await?
+                let View::Page {
+                    url, scroll, zoom, ..
+                } = self.service.read(scope, Query::Page(id)).await?
                 else {
                     return Err(Error::Missing);
                 };
-                (id, Content::Page { url })
+                state.positions.insert(
+                    card,
+                    (
+                        id,
+                        p::PagePosition {
+                            scroll: scroll.clamp(0, i32::MAX as i64) as i32,
+                            zoom_percent: zephium_core::zoom::percent(zoom),
+                        },
+                    ),
+                );
+                Content::Page { url }
             }
             p::CardKind::Note(id) | p::CardKind::Image(id) | p::CardKind::File(id) => {
                 let View::Resource(record) = self.service.read(scope, Query::Resource(id)).await?
                 else {
                     return Err(Error::Missing);
                 };
-                let content = match record.draft.content {
+                match record.draft.content {
                     ResourceContent::Note { document } => Content::Note {
                         text: document.plain_text(),
                     },
@@ -650,12 +625,7 @@ impl Worker {
                         bytes: asset.bytes.into(),
                     },
                     _ => return Err(Error::Invalid),
-                };
-                state.content.insert(
-                    piece_card.unwrap_or_else(|| self.keys.id(id.bytes())),
-                    content,
-                );
-                return Ok(());
+                }
             }
             p::CardKind::Search(id) => {
                 let View::Search { query, results } =
@@ -666,14 +636,16 @@ impl Worker {
                 let subject = results
                     .and_then(|body| zephium_search::Subject::restore(&query, &body).ok())
                     .map(Arc::new);
-                state
-                    .searches
-                    .insert(self.keys.id(c.id.bytes()), (c.id, subject));
+                if let Some(subject) = subject {
+                    state.searches.insert(c.id, subject);
+                } else {
+                    state.searches.remove(&c.id);
+                }
                 return Ok(());
             }
             _ => return Ok(()),
         };
-        state.content.insert(self.keys.id(id.bytes()), content);
+        state.content.insert(key, content);
         Ok(())
     }
 
@@ -717,16 +689,16 @@ impl Worker {
                     && let Ok(View::Workflow(detail)) =
                         self.service.read(state.native, Query::Workflow(*id)).await
                 {
-                    for (local, card) in &state.run_cards {
+                    for (board_id, card) in &state.run_cards {
                         if card.kind == p::CardKind::WorkflowBoard(*id)
                             && let Some(board) = &detail.last_good
                         {
-                            state.boards.insert(*local, board.clone());
+                            state.boards.insert(*board_id, board.clone());
                         }
                     }
                     for (card, piece) in &state.pieces {
                         if detail.workflow.collects.iter().any(|c| c.id == piece.id) {
-                            refresh.push(p::Change::Card(w, self.keys.get(*card)?));
+                            refresh.push(p::Change::Card(w, *card));
                         }
                     }
                 }
@@ -740,25 +712,26 @@ impl Worker {
                     else {
                         return Err(Error::Unavailable);
                     };
-                    let local = self.keys.id(id.bytes());
-                    let mut value = card.as_ref().and_then(|c| self.keys.card(c));
+
+                    let mut value = card.as_ref().and_then(Self::card);
                     if let Some(c) = card {
                         if matches!(c.kind, p::CardKind::Page(_))
-                            && (!state.bindings.cards.contains_key(&local)
-                                || state.bindings.anonymous.contains(&local))
+                            && (!state.bindings.cards.contains_key(&id)
+                                || state.bindings.anonymous.contains(&id))
                         {
                             self.anonymous(state).await?
                         }
                         self.content(state, &c).await?;
-                        if let (Some(c), Some(reading)) = (&mut value, state.pieces.get(&local)) {
+                        if let (Some(c), Some(reading)) = (&mut value, state.pieces.get(&id)) {
                             Self::date_piece(c, reading);
                         }
                     } else {
-                        state.bindings.cards.remove(&local);
-                        state.bindings.pages.remove(&local);
-                        state.bindings.anonymous.remove(&local);
-                        state.run_cards.remove(&local);
-                        state.boards.remove(&local);
+                        state.bindings.cards.remove(&id);
+                        state.bindings.pages.remove(&id);
+                        state.positions.remove(&id);
+                        state.bindings.anonymous.remove(&id);
+                        state.run_cards.shift_remove(&id);
+                        state.boards.shift_remove(&id);
                     }
                     let canvas = state.snapshot.canvas.as_mut().ok_or(Error::Missing)?;
                     match value {
@@ -769,19 +742,19 @@ impl Worker {
                                     name: String::new(),
                                 })
                             }
-                            if let Some(old) = canvas.cards.iter_mut().find(|x| x.id == local) {
+                            if let Some(old) = canvas.cards.iter_mut().find(|x| x.id == id) {
                                 *old = c
                             } else {
                                 canvas.cards.push(c)
                             }
                         }
                         None => {
-                            if let Some(old) = canvas.card(local) {
-                                state.content.remove(&key(old.kind));
+                            if let Some(old) = canvas.card(id) {
+                                state.content.remove(&old.kind);
                             }
-                            state.searches.remove(&local);
-                            state.pieces.remove(&local);
-                            canvas.cards.retain(|c| c.id != local);
+                            state.searches.remove(&id);
+                            state.pieces.shift_remove(&id);
+                            canvas.cards.retain(|c| c.id != id);
                         }
                     }
                 }
@@ -793,7 +766,7 @@ impl Worker {
                     else {
                         return Err(Error::Missing);
                     };
-                    let ws = self.keys.workspace(&w);
+                    let ws = Self::workspace(&w);
                     if let Some(old) = state.snapshot.active.iter_mut().find(|v| v.id == ws.id) {
                         *old = ws.clone()
                     }
@@ -821,11 +794,11 @@ impl Worker {
                 ..state.native
             })
             .await?;
-        state.snapshot.active = menu.active.iter().map(|w| self.keys.workspace(w)).collect();
+        state.snapshot.removed_workspace = menu.removed_workspace;
+        state.snapshot.active = menu.active.iter().map(Self::workspace).collect();
         Ok(())
     }
-    fn translate(&self, job: Job) -> Result<CanvasEdit> {
-        let k = &self.keys;
+    fn canvas_edit(&self, job: Job) -> Result<CanvasEdit> {
         let intent = match job {
             Job::Edit(intent) => intent,
             Job::Media(name, bytes, center) => {
@@ -835,53 +808,19 @@ impl Worker {
                     center,
                 })
             }
-            Job::Remove(ids) => {
-                return Ok(CanvasEdit::Remove(
-                    ids.into_iter().map(|id| k.get(id)).collect::<Result<_>>()?,
-                ))
-            }
-            Job::Visit(id, changed) => {
-                return Ok(CanvasEdit::Visit {
-                    card: k.get(id)?,
-                    changed,
-                })
-            }
+            Job::Remove(ids) => return Ok(CanvasEdit::Remove(ids)),
+            Job::Visit(id, changed) => return Ok(CanvasEdit::Visit { card: id, changed }),
             Job::Group(ids) => {
                 return Ok(CanvasEdit::Intent(p::Intent::Split {
-                    cards: ids.into_iter().map(|id| k.get(id)).collect::<Result<_>>()?,
+                    cards: ids,
                     name: "Group".into(),
                 }))
             }
             Job::Undo => return Ok(CanvasEdit::Undo),
-            Job::Place(moves) => {
-                return Ok(CanvasEdit::Place(
-                    moves
-                        .into_iter()
-                        .map(
-                            |(
-                                card,
-                                Bounds {
-                                    x,
-                                    y,
-                                    width,
-                                    height,
-                                },
-                            )| {
-                                Ok((
-                                    k.get(card)?,
-                                    p::Bounds {
-                                        x,
-                                        y,
-                                        width,
-                                        height,
-                                    },
-                                ))
-                            },
-                        )
-                        .collect::<Result<_>>()?,
-                ))
+            Job::Place(moves) => return Ok(CanvasEdit::Place(moves)),
+            Job::Draft(..) | Job::Position(..) | Job::Peek(_) | Job::Native(_) => {
+                return Err(Error::Invalid)
             }
-            Job::Peek(_) | Job::Native(_) => return Err(Error::Invalid),
         };
         Ok(CanvasEdit::Intent(match intent {
             Intent::Open {
@@ -889,10 +828,10 @@ impl Worker {
                 origin,
             } => p::Intent::Open {
                 origin: match origin {
-                    Origin::App(a) => p::Origin::App(k.get(a)?),
+                    Origin::App(a) => p::Origin::App(a),
                     Origin::Card(c) => {
                         return Ok(CanvasEdit::BrowseChild {
-                            parent: k.get(c)?,
+                            parent: c,
                             url,
                             title,
                         })
@@ -902,55 +841,32 @@ impl Worker {
                 },
                 content: p::Open::Page { url, title },
             },
-            Intent::Place {
-                card,
-                bounds,
-                by: PlacedBy::Person,
-            } => return self.translate(Job::Place(vec![(card, bounds)])),
-            Intent::SetOpen(id, v) => p::Intent::SetOpen(k.get(id)?, v),
-            Intent::PageChanged { card, url, title } => p::Intent::PageChanged {
-                card: k.get(card)?,
-                url,
-                title,
-                scroll: 0,
-                zoom_percent: 100,
-            },
-            Intent::Remove(id) => p::Intent::Remove(k.get(id)?),
-            Intent::UndoRemove(id) => p::Intent::UndoRemove(k.get(id)?),
+            Intent::SetOpen(id, v) => p::Intent::SetOpen(id, v),
+            Intent::PageChanged { card, url, title } => p::Intent::PageChanged { card, url, title },
             Intent::CreateObject(Draft::Note { text }) => {
                 return Ok(CanvasEdit::Note { note: None, text })
             }
             Intent::EditNote { note, text } => {
                 return Ok(CanvasEdit::Note {
-                    note: Some(k.get(note)?),
+                    note: Some(note),
                     text,
                 })
             }
-            Intent::Reorder { workspace, to } => {
-                return Ok(CanvasEdit::Reorder {
-                    workspace: k.get(workspace)?,
-                    to,
-                })
-            }
+            Intent::Reorder { workspace, to } => return Ok(CanvasEdit::Reorder { workspace, to }),
             Intent::RenameWorkspace(s) => p::Intent::RenameWorkspace(s),
             Intent::RemoveWorkspace(_) => p::Intent::RemoveWorkspace,
             Intent::UndoRemoveWorkspace(_) => p::Intent::UndoRemoveWorkspace,
             Intent::Move { cards, to } => p::Intent::Move {
-                cards: cards
-                    .into_iter()
-                    .map(|id| k.get(id))
-                    .collect::<Result<_>>()?,
+                cards,
                 to: match to {
-                    crate::model::MoveTo::Workspace(w) => p::Destination::Existing(k.get(w)?),
+                    crate::model::MoveTo::Workspace(w) => p::Destination::Existing(w),
                     crate::model::MoveTo::New(name) => p::Destination::New {
                         space: self.sidebar,
                         name,
                     },
                 },
             },
-            Intent::Camera(Camera { x, y, zoom_milli }) => {
-                p::Intent::Camera(p::Camera { x, y, zoom_milli })
-            }
+            Intent::Camera(camera) => p::Intent::Camera(camera),
             Intent::Today => p::Intent::Today,
             Intent::CreateWorkspace(name) => p::Intent::CreateWorkspace(name),
             _ => return Err(Error::Invalid),
@@ -962,21 +878,18 @@ impl Worker {
         state: &mut State,
         target: Scope,
         job: Job,
+        committed: &mut bool,
     ) -> Result<Option<CardId>> {
         let mut scope = state.native;
         let mut rev = state.snapshot.revision;
         if let Job::Edit(Intent::Enter) = job {
-            scope.workspace = Some(self.keys.get(target.workspace.ok_or(Error::Missing)?)?);
+            scope.workspace = Some(target.workspace.ok_or(Error::Missing)?);
             *state = self.enter(scope, rev).await?;
             return Ok(None);
         }
         let job = if let Job::Edit(Intent::SaveSpace(s)) = job {
             let create = target.workspace.is_none();
-            let space = if create {
-                p::SpaceId::generate()
-            } else {
-                self.keys.get(s.id)?
-            };
+            let space = s.id;
             let mut value = if create {
                 p::Space {
                     id: space,
@@ -1002,6 +915,7 @@ impl Worker {
                 .service
                 .submit(scope, rev, p::Intent::SaveSpace(value))
                 .await?;
+            *committed = true;
             if !create {
                 self.patch(state, op).await?;
                 return Ok(None);
@@ -1010,7 +924,7 @@ impl Worker {
             Job::Edit(Intent::Today)
         } else {
             if matches!(job, Job::Edit(Intent::Today)) {
-                scope.space = self.keys.get(target.space)?;
+                scope.space = target.space;
             } else if matches!(
                 job,
                 Job::Edit(Intent::CreateWorkspace(_) | Intent::Reorder { .. })
@@ -1021,9 +935,30 @@ impl Worker {
             {
                 // Any workspace in the sidebar's space, not only the open one.
                 scope.space = self.sidebar;
-                scope.workspace = Some(self.keys.get(*w)?);
+                scope.workspace = Some(*w);
             } else if target != state.scope {
-                return Err(Error::Conflict);
+                // A last keystroke can arrive while a workspace switch is in
+                // flight. Address the original workspace, never the new one.
+                if !job.retryable() {
+                    return Err(Error::Conflict);
+                }
+                let workspace = target.workspace.ok_or(Error::Missing)?;
+                let View::Workspace(w) = self
+                    .service
+                    .read(
+                        p::Scope {
+                            workspace: None,
+                            space: target.space,
+                            ..scope
+                        },
+                        Query::Workspace(workspace),
+                    )
+                    .await?
+                else {
+                    return Err(Error::Missing);
+                };
+                scope.workspace = Some(workspace);
+                scope.space = w.space;
             }
             job
         };
@@ -1044,8 +979,12 @@ impl Worker {
         let op = if let Job::Native(intent) = job {
             self.service.submit(scope, rev, intent).await?
         } else {
-            self.service.edit(scope, rev, self.translate(job)?).await?
+            self.service
+                .edit(scope, rev, self.canvas_edit(job)?)
+                .await?
         };
+        // Never replay an operation if only its projection failed.
+        *committed = true;
         if switch {
             self.sidebar = scope.space;
             scope.workspace = op.workspace;
@@ -1054,7 +993,7 @@ impl Worker {
         }
         let card = op.changes.iter().find_map(|c| {
             if let p::Change::Card(_, id) = c {
-                Some(self.keys.id(id.bytes()))
+                Some(*id)
             } else {
                 None
             }
@@ -1076,48 +1015,151 @@ impl Worker {
         let snap = self
             .service
             .snapshot(p::Scope {
-                space: self.keys.get(ws.space)?,
-                workspace: Some(self.keys.get(ws.id)?),
+                space: ws.space,
+                workspace: Some(ws.id),
                 ..state.native
             })
             .await?;
-        Ok(self.keys.project(&snap))
+        Ok(Self::project(&snap))
+    }
+
+    async fn execute(
+        &mut self,
+        state: &mut State,
+        job: Job,
+        scope: Scope,
+        after: &After,
+        committed: &mut bool,
+    ) -> Result<Update> {
+        let profile = state.native.profile;
+        match job {
+            Job::Peek(target) => Ok(match self.peek(state, target).await {
+                Ok(snap) => Update::Peek(snap),
+                Err(_) => Update::PeekFailed,
+            }),
+            Job::Draft(place, body) => {
+                self.service.save_draft(profile, place, body).await?;
+                Ok(Update::Saving)
+            }
+            Job::Position(page, url, position) => {
+                if self
+                    .service
+                    .save_position(profile, page, url, position)
+                    .await?
+                {
+                    for (id, saved) in state.positions.values_mut() {
+                        if *id == page {
+                            *saved = position;
+                        }
+                    }
+                }
+                Ok(Update::Saving)
+            }
+            job => {
+                let card = self.apply(state, scope, job, committed).await?;
+                Ok(Update::Committed(
+                    Box::new(state.clone()),
+                    after.clone(),
+                    card,
+                ))
+            }
+        }
+    }
+
+    async fn process(
+        &mut self,
+        state: &mut State,
+        queue: &Saves,
+        entry: Arc<Command>,
+        tx: &async_channel::Sender<Update>,
+    ) -> Update {
+        let previous = self.sidebar;
+        let mut committed = false;
+        // Move large, one-shot payloads (notably imported images) straight
+        // through. Only replayable edits need a copy until acknowledgement.
+        let pending = entry.1.retryable().then(|| entry.clone());
+        let (scope, job, after) = Arc::unwrap_or_clone(entry);
+        match self
+            .execute(state, job, scope, &after, &mut committed)
+            .await
+        {
+            Ok(update) => {
+                if let Some(entry) = pending {
+                    queue.complete(&entry);
+                }
+                if let After::Sent(place, ..) = after {
+                    // Clear ahead of any newer typing, even when the window
+                    // has already gone away and no longer consumes updates.
+                    queue.lock().edits.push_front(Arc::new((
+                        scope,
+                        Job::Draft(place, String::new()),
+                        After::Sync,
+                    )));
+                }
+                update
+            }
+            Err(error) => {
+                self.sidebar = previous;
+                if pending.is_none() && !committed {
+                    queue.failed();
+                }
+                if let Some(entry) = pending {
+                    if !committed
+                        && matches!(error, Error::Capacity | Error::Unavailable)
+                        && queue.retry(&entry)
+                    {
+                        let _ = tx.send(Update::Saving).await;
+                        queue.pause().await;
+                        return Update::Saving;
+                    }
+                    if !committed
+                        && matches!(error, Error::Conflict)
+                        && entry.1.replaceable()
+                        && queue.again(&entry)
+                        && let Ok(current) = self.load(state.native).await
+                    {
+                        *state = current;
+                        return Update::Committed(Box::new(state.clone()), After::Sync, None);
+                    }
+                    if !committed {
+                        let quiet = entry.1.quiet();
+                        queue.rejected(entry, matches!(error, Error::Missing));
+                        if quiet || matches!(error, Error::Invalid) {
+                            return Update::Saving;
+                        }
+                    } else {
+                        queue.complete(&entry)
+                    }
+                }
+                if let Ok(recovered) = self.load(state.native).await {
+                    *state = recovered;
+                    let _ = tx
+                        .send(Update::Committed(
+                            Box::new(state.clone()),
+                            After::Sync,
+                            None,
+                        ))
+                        .await;
+                }
+                Update::Failed(error, after)
+            }
+        }
     }
 
     async fn run(
         mut self,
         mut state: State,
-        rx: async_channel::Receiver<Command>,
+        queue: Saves,
         tx: async_channel::Sender<Update>,
         mut events: broadcast::Receiver<p::Operation>,
     ) -> bool {
-        let mut clean = true;
         let mut midnight = tokio::time::interval(Duration::from_secs(60));
         midnight.tick().await;
         loop {
             let update = tokio::select! {
-                job = rx.recv() => {
-                    let Ok((scope,job,after)) = job else {break};
-                    if let Job::Peek(target) = job {
-                        match self.peek(&state, target).await {
-                            Ok(snap) => Update::Peek(snap),
-                            Err(_) => Update::PeekFailed,
-                        }
-                    } else {
-                        let previous = self.sidebar;
-                        match self.apply(&mut state, scope, job).await {
-                            Ok(card) => Update::Committed(Box::new(state.clone()), after, card),
-                            Err(error) => {
-                                self.sidebar = previous;
-                                clean = false;
-                                if let Ok(recovered) = self.load(state.native).await {
-                                    state = recovered;
-                                    let _ = tx.send(Update::Committed(Box::new(state.clone()), After::Sync, None)).await;
-                                }
-                                Update::Failed(error, after)
-                            }
-                        }
-                    }
+                next = queue.next() => {
+                    let Some(entry) = next else { break };
+                    self.process(&mut state, &queue, entry, &tx).await
                 }
                 event = events.recv() => {
                     let reload = match event {
@@ -1127,24 +1169,50 @@ impl Worker {
                         Err(broadcast::error::RecvError::Lagged(_)) => true,
                     };
                     if reload {
-                        let Ok(recovered) = self.load(state.native).await else {return false};
-                        state = recovered;
+                        // A busy projection read must not kill the only writer.
+                        // At shutdown skip refreshing the window and drain edits.
+                        loop {
+                            match self.load(state.native).await {
+                                Ok(recovered) => {
+                                    state = recovered;
+                                    queue.refreshed();
+                                    break;
+                                }
+                                Err(Error::Unavailable | Error::Capacity) => {
+                                    if !queue.retry_refresh() {
+                                        break;
+                                    }
+                                    let _ = tx.send(Update::Saving).await;
+                                    queue.pause().await;
+                                }
+                                Err(_) => return false,
+                            }
+                        }
                     }
                     Update::Committed(Box::new(state.clone()), After::Sync, None)
                 }
                 _ = midnight.tick() => {
                     let scope = p::Scope { space: self.sidebar, workspace: None, ..state.native };
                     let Ok(today) = self.service.submit(scope, state.snapshot.revision, p::Intent::Today).await else {continue};
-                    if state.snapshot.active.first().and_then(|v|self.keys.get(v.id).ok()) == today.workspace {continue}
+                    if state.snapshot.active.first().map(|v|v.id) == today.workspace {continue}
                     if self.menu(&mut state).await.is_err() {continue}
                     Update::Committed(Box::new(state.clone()), After::Sync, None)
                 }
             };
+
             let _ = tx.send(update).await;
         }
-        clean
+        let pending = queue.lock();
+        !pending.refused && pending.rejected.is_empty() && pending.edits.is_empty()
     }
 }
+
+const DEFAULT_APPS: [(&str, &str); 4] = [
+    ("YouTube", "https://www.youtube.com/"),
+    ("GitHub", "https://github.com/"),
+    ("Wikipedia", "https://www.wikipedia.org/"),
+    ("Gmail", "https://mail.google.com/"),
+];
 
 #[cfg(test)]
 mod tests {
@@ -1161,8 +1229,314 @@ mod tests {
                 card
             }
             Update::Failed(e, _) => panic!("write failed {e:?}"),
-            Update::Peek(_) | Update::PeekFailed => panic!(),
+            Update::Saving | Update::Peek(_) | Update::PeekFailed => panic!(),
         }
+    }
+
+    #[tokio::test]
+    async fn newest_text_survives_backpressure_and_a_rejected_store_transaction() {
+        let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (mut product, writer) = Product::connect(&profile).await.unwrap();
+        let card = edit(
+            &mut product,
+            Intent::CreateObject(Draft::Note {
+                text: "first".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let card = product
+            .state
+            .snapshot
+            .canvas
+            .as_ref()
+            .unwrap()
+            .card(card)
+            .unwrap();
+        let CardKind::Note(note) = card.kind else {
+            panic!()
+        };
+        let scope = product.state.scope;
+        let change = |text| {
+            product.send(
+                scope,
+                Job::Edit(Intent::EditNote { note, text }),
+                After::Sync,
+            )
+        };
+        // The real store refuses a document over its byte budget.
+        change("x".repeat(65537)).unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), product.updates.recv())
+                .await
+                .unwrap(),
+            Ok(Update::Saving)
+        ));
+        assert!(product.unsaved(card));
+        assert!(product.saves().warning().is_some());
+        change("valid".into()).unwrap();
+        while !matches!(product.updates.recv().await.unwrap(), Update::Committed(..)) {}
+        // No consumer can drain this burst before the next await.
+        for _ in 0..256 {
+            product.send(scope, Job::Peek(scope), After::Sync).unwrap();
+        }
+        assert_eq!(
+            product.send(scope, Job::Peek(scope), After::Sync),
+            Err(Error::Capacity)
+        );
+        for n in 0..1000 {
+            change(format!("edited {n}")).unwrap();
+        }
+        assert!(product.unsaved(card));
+        assert!(writer.finish().await);
+        assert!(!product.unsaved(card));
+        assert_eq!(change("too late".into()), Err(Error::Unavailable));
+        assert!(product.saves().warning().is_some());
+        drop(product);
+        assert!(profile.close().await);
+        let profile = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
+            .await
+            .unwrap();
+        let (product, writer) = Product::connect(&profile).await.unwrap();
+        assert!(product
+            .state
+            .content
+            .values()
+            .any(|c| matches!(c,Content::Note{text} if text=="edited 999")));
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
+    }
+
+    #[tokio::test]
+    async fn a_person_typing_wins_over_an_agent_and_one_failure_is_not_forever() {
+        let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (mut product, writer) = Product::connect(&profile).await.unwrap();
+        let draft = Draft::Note {
+            text: "first".into(),
+        };
+        let card = edit(&mut product, Intent::CreateObject(draft))
+            .await
+            .unwrap();
+        let canvas = product.state.snapshot.canvas.as_ref().unwrap();
+        let CardKind::Note(note) = canvas.card(card).unwrap().kind else {
+            panic!()
+        };
+        let scope = product.state.scope;
+        let service = profile.product();
+        let View::Card(Some(p::Card {
+            kind: p::CardKind::Note(id),
+            ..
+        })) = service
+            .read(product.state.native, Query::Card(card))
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        // The worker picks its next event at random, so a few rounds meet
+        // both orders: the agent's change seen first, and seen too late.
+        for n in 0..16 {
+            let now = service.snapshot(product.state.native).await.unwrap();
+            let theirs = CanvasEdit::Note {
+                note: Some(id),
+                text: format!("agent {n}"),
+            };
+            service
+                .edit(product.state.native, now.revision, theirs)
+                .await
+                .unwrap();
+            let mine = Intent::EditNote {
+                note,
+                text: format!("person {n}"),
+            };
+            product.send(scope, Job::Edit(mine), After::Sync).unwrap();
+            while !product.queue.lock().edits.is_empty() {
+                let update = product.updates.recv().await.unwrap();
+                assert!(!matches!(update, Update::Failed(..)), "an edit was refused");
+            }
+            let View::Resource(record) = service
+                .read(product.state.native, Query::Resource(id))
+                .await
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert!(format!("{record:?}").contains(&format!("person {n}")));
+        }
+        // A picture that cannot be read and a page that is gone are over once
+        // they are reported.
+        let bad = Job::Media("image/png".into(), b"no".to_vec(), (0, 0));
+        product.send(scope, bad, After::Sync).unwrap();
+        let late = Intent::PageChanged {
+            card: 999_999.into(),
+            url: "https://example.org/".into(),
+            title: "Late".into(),
+        };
+        product.send(scope, Job::Edit(late), After::Sync).unwrap();
+        while !product.queue.lock().edits.is_empty() {
+            product.updates.recv().await.unwrap();
+        }
+        assert_eq!(product.saves().warning(), None);
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
+    }
+
+    #[tokio::test]
+    async fn busy_store_retries_the_last_keystroke_on_quit() {
+        let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (mut product, writer) = Product::connect(&profile).await.unwrap();
+        let card = edit(
+            &mut product,
+            Intent::CreateObject(Draft::Note {
+                text: "first".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let card = product
+            .state
+            .snapshot
+            .canvas
+            .as_ref()
+            .unwrap()
+            .card(card)
+            .unwrap();
+        let CardKind::Note(note) = card.kind else {
+            panic!()
+        };
+        // Hold a competing write transaction through SQLite's busy timeout.
+        let path = temp
+            .path()
+            .join("product")
+            .join(format!("product-{}.sqlite", profile.id()));
+        let mut connection = rusqlite::Connection::open(path).unwrap();
+        let lock = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let type_text = |text: &str| {
+            product
+                .send(
+                    product.state.scope,
+                    Job::Edit(Intent::EditNote {
+                        note,
+                        text: text.into(),
+                    }),
+                    After::Sync,
+                )
+                .unwrap()
+        };
+        type_text("before");
+        let update = tokio::time::timeout(Duration::from_secs(12), product.updates.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(update, Update::Saving));
+        assert!(product.unsaved(card));
+        type_text("after");
+        drop(lock);
+        drop(connection);
+        assert!(writer.finish().await);
+        drop(product);
+        assert!(profile.close().await);
+        let profile = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
+            .await
+            .unwrap();
+        let (product, writer) = Product::connect(&profile).await.unwrap();
+        assert!(product
+            .state
+            .content
+            .values()
+            .any(|c| matches!(c,Content::Note{text} if text=="after")));
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
+    }
+
+    #[tokio::test]
+    async fn page_position_and_place_drafts_survive_metadata_and_relaunch() {
+        let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (mut product, writer) = Product::connect(&profile).await.unwrap();
+        let url = "https://example.org/".to_owned();
+        let card = edit(
+            &mut product,
+            Intent::Open {
+                content: Open::Page {
+                    url: url.clone(),
+                    title: "Page".into(),
+                },
+                origin: Origin::Field,
+            },
+        )
+        .await
+        .unwrap();
+        let scope = product.state.scope;
+        let page = product.state.positions[&card].0;
+        let position = p::PagePosition {
+            scroll: 831,
+            zoom_percent: 125,
+        };
+        product.saves().position(scope, page, url.clone(), position);
+        product
+            .send(
+                scope,
+                Job::Edit(Intent::PageChanged {
+                    card,
+                    url,
+                    title: "Later".into(),
+                }),
+                After::Sync,
+            )
+            .unwrap();
+        let canvas = p::FieldPlace {
+            workspace: product.state.native.workspace.unwrap(),
+            page: None,
+        };
+        let on_page = p::FieldPlace {
+            page: Some(card),
+            ..canvas
+        };
+        // The last read of a previous document races the metadata update.
+        product.saves().position(
+            scope,
+            page,
+            "https://example.org/older".into(),
+            p::PagePosition {
+                scroll: 0,
+                zoom_percent: 100,
+            },
+        );
+        for (place, text) in [(canvas, "sent"), (on_page, "keep me")] {
+            product
+                .send(scope, Job::Draft(place, text.into()), After::Sync)
+                .unwrap();
+        }
+        product
+            .send(
+                scope,
+                Job::Edit(Intent::CreateObject(Draft::Note {
+                    text: "sent".into(),
+                })),
+                After::Sent(canvas, "sent".into(), Box::new(After::Note)),
+            )
+            .unwrap();
+        assert!(writer.finish().await);
+        drop(product);
+        assert!(profile.close().await);
+        let profile = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
+            .await
+            .unwrap();
+        let (product, writer) = Product::connect(&profile).await.unwrap();
+        assert_eq!(product.drafts, vec![(on_page, "keep me".into())]);
+        assert!(product
+            .state
+            .positions
+            .values()
+            .any(|v| *v == (page, position)));
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
     }
 
     #[tokio::test]
@@ -1203,6 +1577,14 @@ mod tests {
         )
         .await
         .unwrap();
+        let removed = edit(
+            &mut product,
+            Intent::CreateObject(Draft::Note {
+                text: "remove this".into(),
+            }),
+        )
+        .await
+        .unwrap();
         // An independent writer must reach the window through the subscription.
         let (scope, revision) = product.scope();
         let mut png = std::io::Cursor::new(Vec::new());
@@ -1237,6 +1619,20 @@ mod tests {
             y: -12,
             zoom_milli: 850,
         };
+        let bounds = Bounds {
+            x: 398,
+            y: -783,
+            width: 720,
+            height: 480,
+        };
+        for job in [
+            Job::Place(vec![(page, Bounds { x: 100, ..bounds })]),
+            Job::Place(vec![(page, bounds)]),
+            Job::Remove(vec![removed]),
+            Job::Edit(Intent::RenameWorkspace("Renamed".into())),
+        ] {
+            product.send(product.state.scope, job, After::Sync).unwrap();
+        }
         for intent in [Intent::SetOpen(page, true), Intent::Camera(camera)]
             .into_iter()
             .chain((0..23).map(|i| Intent::EditNote {
@@ -1256,13 +1652,14 @@ mod tests {
             .unwrap();
         let (product, writer) = Product::connect(&profile).await.unwrap();
         let canvas = product.state.snapshot.canvas.as_ref().unwrap();
-        assert_eq!(canvas.workspace.name, "One");
+        assert_eq!(canvas.workspace.name, "Renamed");
+        assert_eq!(canvas.cards.len(), 3);
         assert!(canvas.cards.iter().any(|c|matches!(product.content(c.kind),Some(Content::Media{bytes:stored,..}) if *stored==bytes)));
         assert_eq!(canvas.workspace.camera, camera);
         assert!(canvas
             .cards
             .iter()
-            .any(|c| c.open && matches!(c.kind, CardKind::Page(_))));
+            .any(|c| c.open && c.bounds == bounds && matches!(c.kind, CardKind::Page(_))));
         assert!(canvas.cards.iter().any(
             |c| matches!(product.content(c.kind),Some(Content::Note{text}) if text=="edit 22")
         ));

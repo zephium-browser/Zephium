@@ -77,10 +77,10 @@ impl Entity {
         };
         let first = entity.first()?;
         let mut names = vec![first.to_owned(), entity.join(""), entity.join("-")];
-        if let Some(domain) = entity.first().and_then(|word| psl::domain_str(word)) {
-            if let Some((label, _)) = domain.split_once('.') {
-                names.push(label.to_owned());
-            }
+        if let Some(domain) = entity.first().and_then(|word| psl::domain_str(word))
+            && let Some((label, _)) = domain.split_once('.')
+        {
+            names.push(label.to_owned());
         }
         names.retain(|s| !s.is_empty());
         Some(Self { names })
@@ -303,17 +303,14 @@ impl Page<'_> {
                             .iter()
                             .any(|w| s.trim().eq_ignore_ascii_case(w))
                     })
+                    && let Some(site) = SiteKey::from_url(&url)
+                    && layer
+                        .organic
+                        .iter()
+                        .any(|r| SiteKey::from_url(&r.url).as_ref() == Some(&site))
+                    && !panel.contains(&site)
                 {
-                    if let Some(site) = SiteKey::from_url(&url) {
-                        if layer
-                            .organic
-                            .iter()
-                            .any(|r| SiteKey::from_url(&r.url).as_ref() == Some(&site))
-                            && !panel.contains(&site)
-                        {
-                            panel.push(site);
-                        }
-                    }
+                    panel.push(site);
                 }
                 if !self.eligible(at) && !ctx.panel {
                     continue;
@@ -341,19 +338,17 @@ impl Page<'_> {
                         });
                     }
                 }
-                if layer.social.len() < MAX_SOCIAL {
-                    if let Some(network) = entity
+                if layer.social.len() < MAX_SOCIAL
+                    && let Some(network) = entity
                         .as_ref()
                         .and_then(|e| profile(&url, words(n), Some(e)))
-                    {
-                        if !layer.social.iter().any(|p| p.network == network) {
-                            layer.social.push(Profile {
-                                network,
-                                url,
-                                basis: ProfileBasis::Results,
-                            });
-                        }
-                    }
+                    && !layer.social.iter().any(|p| p.network == network)
+                {
+                    layer.social.push(Profile {
+                        network,
+                        url,
+                        basis: ProfileBasis::Results,
+                    });
                 }
             } else if n.role == Role::Image && self.eligible(at) && layer.images.len() < MAX_IMAGES
             {
@@ -370,16 +365,16 @@ impl Page<'_> {
                         .and_then(|u| rules.destination(u).ok()),
                     None => rules.destination(source).ok(),
                 };
-                if let Some(destination) = dest {
-                    if !layer.images.iter().any(|i| {
+                if let Some(destination) = dest
+                    && !layer.images.iter().any(|i| {
                         i.source == *source && crate::key::same_page(&i.destination, &destination)
-                    }) {
-                        layer.images.push(Image {
-                            title: clip(words(n), TITLE_BYTES),
-                            source: source.clone(),
-                            destination,
-                        });
-                    }
+                    })
+                {
+                    layer.images.push(Image {
+                        title: clip(words(n), TITLE_BYTES),
+                        source: source.clone(),
+                        destination,
+                    });
                 }
             }
         }
@@ -388,10 +383,9 @@ impl Page<'_> {
             if let Some((score, official)) = entity
                 .as_ref()
                 .and_then(|e| e.result(hit, position, &panel))
+                && best.as_ref().is_none_or(|(prior, _, _)| score > *prior)
             {
-                if best.as_ref().is_none_or(|(prior, _, _)| score > *prior) {
-                    best = Some((score, position, official));
-                }
+                best = Some((score, position, official));
             }
         }
         if let Some((_, index, official)) = best {

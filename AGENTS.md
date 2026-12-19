@@ -11,8 +11,10 @@ placeholders, no "polish later".
 
 ## The bar
 
-1. **Our own look, at the highest level of craft.** Zephium does not copy
-   Apple's interface or anyone else's. The feel: native material, where a
+1. **Our own look, at the highest level of craft.** There is one goal: a
+   premium, polished product that is recognisably Zephium. Learn from anyone,
+   and take an idea whole when it is the best one, keeping to licences and
+   never using another product's name, mark or artwork. The feel: native material, where a
    control has the tone of its panel and a thin edge lit from one corner,
    together with the finish of the best tools. Every size, gap, corner,
    weight and movement is chosen on purpose and looked at enlarged. Follow
@@ -55,7 +57,7 @@ placeholders, no "polish later".
 - `crates/zephium-engine`, `zephium-page-surface`: web views and how pages
   are composed with the interface on each platform.
 - `crates/zephium-host`: cards, agent runs, workflows, outside agents.
-- `crates/zephium-app`: product services and the agent's work.
+- `crates/zephium-product`: profile writer, workspace runs and answers.
 - `crates/zephium-store`: durable records and migrations.
 - `crates/zephium-search`: search client and the search map's data.
 - `crates/zephium-blocker*`: ad and tracker blocking.

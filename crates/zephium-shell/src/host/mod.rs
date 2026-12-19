@@ -9,6 +9,7 @@ pub mod platform;
 #[cfg(target_os = "windows")]
 #[path = "windows.rs"]
 pub mod platform;
+mod position;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -28,7 +29,7 @@ use zephium_host::cards::{Answer, CardPages, Prompt, Search, Ticket};
 use zephium_page_surface::{PageSurface, Placement, Surface};
 use zephium_shell::actions::*;
 use zephium_shell::media;
-use zephium_shell::pages::{Child, Live as Place, PageEvent, PageId, Pages};
+use zephium_shell::pages::{CardId, Child, Live as Place, PageEvent, Pages};
 use zephium_shell::Command;
 
 /// Probe hidden pages for safe discard above this soft limit.
@@ -43,6 +44,7 @@ struct Page {
     pending: Option<NavigationPresentationId>,
     /// The navigation last revealed on screen.
     presented: Option<NavigationPresentationId>,
+    restore: Option<(String, zephium_core::product::PagePosition)>,
     shown: bool,
     /// Frames drawn since it was last shown.
     frames: u8,
@@ -70,15 +72,16 @@ pub struct Host {
     /// The check acts as the person in front of the window, whether or not
     /// the system brought it forward.
     held: bool,
-    crashed: HashSet<PageId>,
+    positions: position::Positions,
+    crashed: HashSet<CardId>,
     me: Weak<RefCell<Host>>,
-    pages: HashMap<PageId, Page>,
-    items: HashMap<ItemId, PageId>,
+    pages: HashMap<CardId, Page>,
+    items: HashMap<ItemId, CardId>,
     children: HashMap<u64, PendingChild>,
     icons: Vec<tokio::task::JoinHandle<()>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     frozen: Option<Vec<zephium_shell::check::Frame>>,
-    frame: HashSet<PageId>,
+    frame: HashSet<CardId>,
     next: u64,
     request: u64,
     refresh: bool,
@@ -97,6 +100,7 @@ impl Host {
             search,
             covered: false,
             held: false,
+            positions: Default::default(),
             crashed: Default::default(),
             me: Weak::new(),
             pages: HashMap::new(),
@@ -159,6 +163,9 @@ impl Host {
     }
 
     pub fn visibility(&mut self, visible: bool) {
+        if !visible && !self.covered {
+            self.save_positions();
+        }
         self.covered = !visible;
         // A cover changes native visibility only. Keep the last placed set,
         // frame count and exact presentation acknowledgement through it.
@@ -182,7 +189,7 @@ impl Host {
         self.next
     }
 
-    fn page_of(&self, item: ItemId) -> Option<PageId> {
+    fn page_of(&self, item: ItemId) -> Option<CardId> {
         self.items.get(&item).copied()
     }
 
@@ -198,6 +205,7 @@ impl Host {
             else {
                 return;
             };
+            self.sample(oldest);
             self.core.discard(oldest);
         }
     }
@@ -412,14 +420,15 @@ impl Host {
                 if let Some(page) = self.page_of(id) {
                     self.forget(page);
                     self.crashed.insert(page);
-                    out.push(PageEvent::Gone { id: page });
+                    out.push(PageEvent::Crashed { id: page });
                 }
             }
             ProfileProcessExited { ids, .. } => {
                 for id in ids {
                     if let Some(page) = self.page_of(id) {
                         self.forget(page);
-                        out.push(PageEvent::Gone { id: page });
+                        self.crashed.insert(page);
+                        out.push(PageEvent::Crashed { id: page });
                     }
                 }
             }
@@ -441,7 +450,7 @@ impl Host {
     }
 
     /// Forgets a page whose process went away; it opens again when next shown.
-    fn forget(&mut self, page: PageId) {
+    fn forget(&mut self, page: CardId) {
         self.core.forget(page);
         if let Some(p) = self.pages.remove(&page) {
             self.items.remove(&p.item);
@@ -449,7 +458,7 @@ impl Host {
         }
     }
 
-    fn ack(&mut self, page: PageId, navigation: NavigationPresentationId, url: &str) {
+    fn ack(&mut self, page: CardId, navigation: NavigationPresentationId, url: &str) {
         let Some(p) = self.pages.get_mut(&page) else {
             return;
         };
@@ -461,6 +470,23 @@ impl Host {
         {
             p.pending = None;
             p.presented = Some(navigation);
+            if let Some((expected, position)) = p.restore.take()
+                && expected == url
+            {
+                let _ = self.engine.zoom(
+                    p.item,
+                    zephium_core::zoom::scale(position.zoom_percent),
+                    zephium_core::ports::engine::ZoomRequestId(navigation.into_raw()),
+                );
+                if position.scroll > 0 {
+                    self.engine.restore_map_scroll(
+                        p.item,
+                        url.to_owned(),
+                        navigation,
+                        position.scroll,
+                    );
+                }
+            }
         }
     }
 
@@ -493,6 +519,14 @@ fn rect(b: Bounds<Pixels>) -> Rect {
 }
 
 impl Pages for Host {
+    fn bind_positions(&mut self, product: &zephium_shell::model::Product) {
+        self.positions.bind(product);
+    }
+    fn save_positions(&mut self) {
+        for id in self.pages.keys().copied().collect::<Vec<_>>() {
+            self.sample(id);
+        }
+    }
     fn bind_cards(&self, window: zephium_host::cards::runs::Window) {
         self.core.bind_cards(window)
     }
@@ -511,7 +545,7 @@ impl Pages for Host {
     fn workflows(
         &self,
         scope: zephium_core::product::Scope,
-        card: Option<PageId>,
+        card: Option<CardId>,
     ) -> Option<zephium_host::cards::workflows::Workflows> {
         if self.covered || card.is_some_and(|id| !self.presented(id)) {
             return None;
@@ -552,10 +586,10 @@ impl Pages for Host {
     fn reject(&mut self, child: Child) {
         self.children.remove(&child.0);
     }
-    fn foreground(&self, id: PageId) -> bool {
+    fn foreground(&self, id: CardId) -> bool {
         self.pages.get(&id).is_some_and(|p| p.foreground)
     }
-    fn open(&mut self, id: PageId, url: &str) -> bool {
+    fn open(&mut self, id: CardId, url: &str) -> bool {
         if self.pages.contains_key(&id) {
             return true;
         }
@@ -581,6 +615,7 @@ impl Pages for Host {
                 },
                 pending: None,
                 presented: None,
+                restore: self.positions.restore(id, url),
                 shown: false,
                 frames: 0,
                 foreground: false,
@@ -592,7 +627,7 @@ impl Pages for Host {
         true
     }
 
-    fn adopt(&mut self, child: Child, id: PageId) -> bool {
+    fn adopt(&mut self, child: Child, id: CardId) -> bool {
         let Some(PendingChild {
             item,
             opener,
@@ -618,6 +653,7 @@ impl Pages for Host {
                 url: String::new(),
                 pending: None,
                 presented: None,
+                restore: None,
                 shown: false,
                 frames: 0,
                 foreground,
@@ -637,11 +673,11 @@ impl Pages for Host {
         true
     }
 
-    fn exists(&self, id: PageId) -> bool {
+    fn exists(&self, id: CardId) -> bool {
         self.pages.contains_key(&id)
     }
 
-    fn navigate(&mut self, id: PageId, url: &str) -> bool {
+    fn navigate(&mut self, id: CardId, url: &str) -> bool {
         let Some(p) = self.pages.get(&id) else {
             return false;
         };
@@ -654,21 +690,21 @@ impl Pages for Host {
             .navigate(p.item, url, NavigationRequestId(self.request))
     }
 
-    fn back(&mut self, id: PageId) {
+    fn back(&mut self, id: CardId) {
         if let Some(p) = self.pages.get(&id) {
             self.core.withdraw(id);
             let _ = self.engine.go_back(p.item);
         }
     }
 
-    fn forward(&mut self, id: PageId) {
+    fn forward(&mut self, id: CardId) {
         if let Some(p) = self.pages.get(&id) {
             self.core.withdraw(id);
             let _ = self.engine.go_forward(p.item);
         }
     }
 
-    fn reload(&mut self, id: PageId) {
+    fn reload(&mut self, id: CardId) {
         self.crashed.remove(&id);
         if let Some(p) = self.pages.get(&id) {
             self.core.withdraw(id);
@@ -676,7 +712,7 @@ impl Pages for Host {
         }
     }
 
-    fn close(&mut self, id: PageId) {
+    fn close(&mut self, id: CardId) {
         self.crashed.remove(&id);
         if let Some(mut p) = self.pages.remove(&id) {
             self.items.remove(&p.item);
@@ -691,7 +727,7 @@ impl Pages for Host {
         }
     }
 
-    fn capture(&mut self, id: PageId) -> bool {
+    fn capture(&mut self, id: CardId) -> bool {
         let Some(p) = self.pages.get(&id) else {
             return false;
         };
@@ -723,7 +759,7 @@ impl Pages for Host {
         true
     }
 
-    fn presented(&self, id: PageId) -> bool {
+    fn presented(&self, id: CardId) -> bool {
         self.pages.get(&id).is_some_and(|p| {
             p.shown && p.frames >= 2 && p.presented.is_some() && p.pending.is_none()
         })
@@ -735,7 +771,7 @@ impl Pages for Host {
 
     fn place(
         &mut self,
-        id: PageId,
+        id: CardId,
         live: Place,
         window: &mut Window,
         cx: &mut App,
@@ -800,6 +836,7 @@ impl Pages for Host {
         }
         for (id, p) in &mut self.pages {
             if p.shown && !self.frame.contains(id) {
+                self.positions.sample(&self.engine, *id, p);
                 p.shown = false;
                 p.frames = 0;
                 if let Some(s) = p.surface.as_mut() {
@@ -838,7 +875,7 @@ impl Pages for Host {
         }
     }
 
-    fn focus(&mut self, id: PageId, window: &mut Window, cx: &mut App) {
+    fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App) {
         if let Some(s) = self.pages.get(&id).and_then(|p| p.surface.as_ref()) {
             s.focus(window, cx);
         }
@@ -849,7 +886,7 @@ impl Pages for Host {
         platform::undo_in_page(redo)
     }
 
-    fn blur(&mut self, id: PageId, to: &FocusHandle, window: &mut Window, cx: &mut App) {
+    fn blur(&mut self, id: CardId, to: &FocusHandle, window: &mut Window, cx: &mut App) {
         match self.pages.get(&id).and_then(|p| p.surface.as_ref()) {
             Some(s) => s.blur(to, window, cx),
             None => to.focus(window, cx),

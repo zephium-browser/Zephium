@@ -36,7 +36,6 @@ zephium-canvas-model.workspace = true
 zephium-core.workspace = true
 zephium-host.workspace = true
 zephium-search.workspace = true
-zephium-app.workspace = true
 zephium-engine.workspace = true
 zephium-page-surface.workspace = true
 raw-window-handle.workspace = true
@@ -44,6 +43,7 @@ tokio.workspace = true
 tempfile.workspace = true
 url.workspace = true
 async-channel = "2"
+indexmap = "2"
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
@@ -57,5 +57,6 @@ wry.workspace = true
 windows-version = "0.1"
 
 [dev-dependencies]
+rusqlite.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["headless-renderer", "text-system", "font-kit", "runtime_shaders"] }

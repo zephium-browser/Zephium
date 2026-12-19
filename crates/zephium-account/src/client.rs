@@ -768,10 +768,10 @@ fn max_age(headers: &HeaderMap) -> Duration {
         if directive == "no-store" || directive == "no-cache" {
             return Duration::ZERO;
         }
-        if let Some(seconds) = directive.strip_prefix("max-age=") {
-            if let Ok(seconds) = seconds.trim_matches('"').parse::<u64>() {
-                age = age.min(Duration::from_secs(seconds));
-            }
+        if let Some(seconds) = directive.strip_prefix("max-age=")
+            && let Ok(seconds) = seconds.trim_matches('"').parse::<u64>()
+        {
+            age = age.min(Duration::from_secs(seconds));
         }
     }
     age

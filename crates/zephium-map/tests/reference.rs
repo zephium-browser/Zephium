@@ -58,9 +58,7 @@ fn google_results_skip_its_ads_and_own_links_and_unwrap_its_redirect() {
     let (read, stats) = read_with_stats(
         SearchEngine::Google,
         "https://www.google.com/search?q=rust+async+runtime",
-        include_str!(
-            "../../zephium-agentic/src/provider_transport/decision/fixtures/search/google.html"
-        ),
+        include_str!("fixtures/search/google.html"),
     );
     let found = hits(&read);
     let urls: Vec<&str> = found.iter().map(|(_, url, _)| *url).collect();
@@ -95,9 +93,7 @@ fn duckduckgo_results_drop_its_ad_click_and_follow_uddg() {
     let read = read(
         SearchEngine::DuckDuckGo,
         "https://duckduckgo.com/?q=rust+async+runtime",
-        include_str!(
-            "../../zephium-agentic/src/provider_transport/decision/fixtures/search/duckduckgo.html"
-        ),
+        include_str!("fixtures/search/duckduckgo.html"),
     );
     assert_eq!(
         hits(&read),
@@ -122,9 +118,7 @@ fn bing_results_decode_ck_redirects_and_skip_labelled_ads_and_repeats() {
     let read = read(
         SearchEngine::Bing,
         "https://www.bing.com/search?q=rust+async+runtime",
-        include_str!(
-            "../../zephium-agentic/src/provider_transport/decision/fixtures/search/bing.html"
-        ),
+        include_str!("fixtures/search/bing.html"),
     );
     // The repeat carries a campaign parameter and still names the same page.
     assert_eq!(
@@ -150,9 +144,7 @@ fn brave_results_read_titles_held_as_text_and_skip_sponsored() {
     let read = read(
         SearchEngine::Brave,
         "https://search.brave.com/search?q=rust+async+runtime",
-        include_str!(
-            "../../zephium-agentic/src/provider_transport/decision/fixtures/search/brave.html"
-        ),
+        include_str!("fixtures/search/brave.html"),
     );
     assert_eq!(
         hits(&read),
@@ -177,9 +169,7 @@ fn a_custom_engine_reads_heading_links_and_drops_its_own() {
     let read = read(
         SearchEngine::Custom,
         "https://search.example.net/search?q=rust+async+runtime",
-        include_str!(
-            "../../zephium-agentic/src/provider_transport/decision/fixtures/search/custom.html"
-        ),
+        include_str!("fixtures/search/custom.html"),
     );
     assert_eq!(
         hits(&read),
@@ -200,25 +190,25 @@ fn walls_say_what_stood_in_the_way() {
         (
             SearchEngine::Google,
             "https://www.google.com/sorry/index?continue=https://www.google.com/search",
-            include_str!("../../zephium-agentic/src/provider_transport/decision/fixtures/search/google-sorry.html"),
+            include_str!("fixtures/search/google-sorry.html"),
             Wall::Challenge,
         ),
         (
             SearchEngine::DuckDuckGo,
             "https://duckduckgo.com/?q=rust+async+runtime",
-            include_str!("../../zephium-agentic/src/provider_transport/decision/fixtures/search/duckduckgo-anomaly.html"),
+            include_str!("fixtures/search/duckduckgo-anomaly.html"),
             Wall::Challenge,
         ),
         (
             SearchEngine::Google,
             "https://consent.google.com/ml?continue=https://www.google.com/search",
-            include_str!("../../zephium-agentic/src/provider_transport/decision/fixtures/search/google-consent.html"),
+            include_str!("fixtures/search/google-consent.html"),
             Wall::Consent,
         ),
         (
             SearchEngine::Bing,
             "https://www.bing.com/search?q=qzxv+wkrrt+plorb",
-            include_str!("../../zephium-agentic/src/provider_transport/decision/fixtures/search/bing-none.html"),
+            include_str!("fixtures/search/bing-none.html"),
             Wall::NoResults,
         ),
         (
@@ -347,9 +337,7 @@ fn redirect_destinations_through_html() {
 fn live_nodes_and_html_return_the_same_three_cited_rows() {
     use zephium_map::doc::{DocBuilder, Node};
     let url = Url::parse("https://duckduckgo.com/").unwrap();
-    let html = include_str!(
-        "../../zephium-agentic/src/provider_transport/decision/fixtures/search/duckduckgo.html"
-    );
+    let html = include_str!("fixtures/search/duckduckgo.html");
     let doc = Doc::from_html(&url, html.as_bytes(), None, DocLimits::default()).unwrap();
     let mut builder = DocBuilder::new(&url, DocLimits::default()).unwrap();
     for n in doc.nodes() {

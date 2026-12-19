@@ -125,9 +125,7 @@ impl Shell {
                 }
             }
             I::PointAgain(id) => {
-                let Some(state) = self.store.product().map(|p| &p.state) else {
-                    return;
-                };
+                let state = &self.store.state;
                 let Some(piece) = state.pieces.get(&id) else {
                     return;
                 };
@@ -264,12 +262,7 @@ impl Shell {
                 let Some(host) = self.workflows() else {
                     return self.notice("Workflows need an ordinary workspace", cx);
                 };
-                let Some(workflow) = self
-                    .store
-                    .product()
-                    .and_then(|p| p.state.workflows.get(&id))
-                    .cloned()
-                else {
+                let Some(workflow) = self.store.state.workflows.get(&id).cloned() else {
                     return;
                 };
                 if self.place != Place::Canvas {
@@ -603,13 +596,11 @@ impl Shell {
         }
     }
     pub(in crate::shell) fn project_pieces(&mut self, cx: &mut Context<Self>) {
-        let Some(state) = self.store.product().map(|p| &p.state) else {
-            return;
-        };
+        let state = &self.store.state;
         let mut pieces = Vec::new();
         let mut board = None;
-        for (&local, result) in state.boards.iter().rev() {
-            let Some(card) = state.run_cards.get(&local) else {
+        for (&board_id, result) in state.boards.iter().rev() {
+            let Some(card) = state.run_cards.get(&board_id) else {
                 continue;
             };
             let p::CardKind::WorkflowBoard(id) = card.kind else {
@@ -618,7 +609,7 @@ impl Shell {
             if self.connected.workflow.board.is_some_and(|want| want != id) {
                 continue;
             }
-            let Some(flow) = state.workflows.values().find(|w| w.id == id) else {
+            let Some(flow) = state.workflows.get(&id) else {
                 continue;
             };
             let mut rows = Vec::new();
@@ -681,7 +672,7 @@ impl Shell {
             self.frame_board(cx)
         }
     }
-    fn piece_view(&self, id: u64, piece: &p::Piece, c: &p::Collection) -> PieceView {
+    fn piece_view(&self, id: p::CardId, piece: &p::Piece, c: &p::Collection) -> PieceView {
         use wf::Value as V;
         let reading = match V::stored(c, piece) {
             Some(V::Money { .. } | V::Number(_)) => Reading::Value {

@@ -123,10 +123,10 @@ impl Index {
     }
 
     fn open_once(path: &Path) -> rusqlite::Result<Self> {
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            if !meta.file_type().is_file() {
-                return Err(rusqlite::Error::InvalidPath(path.to_path_buf()));
-            }
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && !meta.file_type().is_file()
+        {
+            return Err(rusqlite::Error::InvalidPath(path.to_path_buf()));
         }
         let conn = Connection::open_with_flags(
             path,
@@ -254,8 +254,8 @@ impl Index {
 
     pub fn rows(&self) -> rusqlite::Result<Vec<Row>> {
         let mut statement = self.conn.prepare(&format!("SELECT {COLUMNS} FROM notes"))?;
-        let rows = statement.query_map([], row)?.collect();
-        rows
+
+        statement.query_map([], row)?.collect()
     }
 
     pub fn get(&self, id: &str) -> rusqlite::Result<Option<Row>> {
@@ -508,7 +508,8 @@ impl Index {
                 .collect::<Vec<_>>()
                 .join(",")
         ))?;
-        let rows = statement
+
+        statement
             .query_map(
                 params![
                     id,
@@ -518,8 +519,7 @@ impl Index {
                 ],
                 row,
             )?
-            .collect();
-        rows
+            .collect()
     }
 
     pub fn receipt(&self, request_id: &str) -> rusqlite::Result<Option<String>> {

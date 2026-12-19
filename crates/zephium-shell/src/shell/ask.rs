@@ -692,12 +692,7 @@ impl Shell {
         request: zephium_host::cards::outside::Permission,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .store
-            .product()
-            .is_some_and(|p| p.scope().0 == request.scope)
-            && self.outside.len() < 16
-        {
+        if self.store.scope().0 == request.scope && self.outside.len() < 16 {
             self.question_serial += 1;
             self.outside.push_back((self.question_serial, request));
             cx.notify();
@@ -705,9 +700,9 @@ impl Shell {
     }
 
     fn prune_outside(&mut self) {
-        let scope = self.store.product().map(|p| p.scope().0);
+        let scope = self.store.scope().0;
         self.outside
-            .retain(|(_, req)| req.pending() && Some(req.scope) == scope);
+            .retain(|(_, req)| req.pending() && req.scope == scope);
     }
 
     pub fn expire_outside(&mut self, cx: &mut Context<Self>) {

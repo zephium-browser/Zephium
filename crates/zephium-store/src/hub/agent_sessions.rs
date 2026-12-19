@@ -232,13 +232,20 @@ impl Database<'_> {
             .transpose()
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         let tx = self.0.transaction()?;
-        if let Some(id) = &row.home_desk {
-            if !desks::active(&tx, self.1, &row.space, id)? {
-                return Ok(false);
-            }
+        if let Some(id) = &row.home_desk
+            && !desks::active(&tx, self.1, &row.space, id)?
+        {
+            return Ok(false);
         }
-        if let Some(task) = &row.home_task {
-            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM user_resources WHERE kind='task' AND id=?1 AND task_area=?2 AND trashed=0 AND stop_request IS NULL)",params![task,row.space],|r|r.get(0))? { return Ok(false) }
+        if let Some(task) = &row.home_task
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM user_resources WHERE kind='task' AND id=?1
+                    AND task_area=?2 AND trashed=0 AND stop_request IS NULL)",
+                params![task, row.space],
+                |r| r.get(0),
+            )?
+        {
+            return Ok(false);
         }
         if tx.query_row("SELECT count(*) FROM agent_sessions", [], |r| {
             r.get::<_, usize>(0)

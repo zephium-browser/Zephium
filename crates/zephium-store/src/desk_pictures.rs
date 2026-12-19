@@ -208,10 +208,10 @@ impl DeskPictureStore {
             create_directory(path)?;
         }
         let path = dir.join(file_name(name, mime, version));
-        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-            if !meta.file_type().is_file() {
-                return Err(denied());
-            }
+        if let Ok(meta) = std::fs::symlink_metadata(&path)
+            && !meta.file_type().is_file()
+        {
+            return Err(denied());
         }
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);

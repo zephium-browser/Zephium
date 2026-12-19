@@ -190,10 +190,10 @@ pub fn scoped_query(input: &str) -> (SearchScope, &str) {
         ("@notes", SearchScope::Notes),
         (">", SearchScope::Commands),
     ] {
-        if let Some(rest) = input.strip_prefix(prefix) {
-            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-                return (scope, rest.trim_start());
-            }
+        if let Some(rest) = input.strip_prefix(prefix)
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            return (scope, rest.trim_start());
         }
     }
     (SearchScope::All, input)

@@ -32,4 +32,7 @@ pub mod stream;
 pub mod suggest;
 pub mod text;
 
-pub use zephium_ipc::page_assist as ipc;
+pub use zephium_core::page_assist as ipc;
+mod consent;
+mod effects;
+pub mod steps;

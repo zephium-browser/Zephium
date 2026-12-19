@@ -192,7 +192,7 @@ pub enum Fresh {
 /// A grabbed piece of a page.
 #[derive(Clone)]
 pub struct PieceView {
-    pub id: u64,
+    pub id: crate::model::CardId,
     pub name: SharedString,
     pub site: SharedString,
     pub icon: Option<Arc<RenderImage>>,
@@ -342,7 +342,7 @@ impl Consequence {
 
 #[derive(Clone)]
 pub struct WorkflowItem {
-    pub id: u64,
+    pub id: crate::model::ResourceId,
     pub name: SharedString,
     pub command: SharedString,
     pub when: Option<SharedString>,
@@ -361,7 +361,7 @@ pub enum RunState {
 /// What the person chose, for the host to carry out.
 #[derive(Clone, Debug)]
 pub enum FlowIntent {
-    Run(u64),
+    Run(crate::model::ResourceId),
     Record,
     Grab,
     PauseRecording(bool),
@@ -381,7 +381,7 @@ pub enum FlowIntent {
     Follow(Follow),
     Keep,
     CancelPointing,
-    PointAgain(u64),
+    PointAgain(crate::model::CardId),
     AllowOnce,
     DoItMyself,
     Stop,
@@ -735,7 +735,10 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
             )))
             .child(
                 div()
-                    .id(("again", id))
+                    .id(zephium_ui::element_id(
+                        b"agai",
+                        u128::from_be_bytes(id.bytes()),
+                    ))
                     .role(gpui::Role::Button)
                     .aria_label("Point again")
                     .flex_none()
@@ -1115,17 +1118,6 @@ impl Shell {
     }
 
     pub(super) fn flow_intent(&mut self, intent: FlowIntent, cx: &mut Context<Self>) {
-        if self.store.product().is_none() {
-            match &intent {
-                FlowIntent::CancelPointing | FlowIntent::Keep => self.flow.grab = None,
-                FlowIntent::AllowOnce | FlowIntent::DoItMyself | FlowIntent::Stop => {
-                    self.flow.stop = None
-                }
-                FlowIntent::Discard | FlowIntent::Save { .. } => self.flow.review = None,
-                FlowIntent::CancelRecording | FlowIntent::FinishRecording => {}
-                _ => {}
-            }
-        }
         cx.emit(intent);
         cx.notify();
     }

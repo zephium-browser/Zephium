@@ -94,3 +94,22 @@ fn mixed_search_branches_preserve_the_subject_and_keyboard_path() {
         assert_eq!(map.query(r), [id]);
     }
 }
+
+#[test]
+fn overlapping_cards_keep_stored_order_even_with_identical_low_bits() {
+    let mut index = SpatialIndex::default();
+    let (back, front) = ((1 << 127) | 7, 7);
+    let bounds = Rect::new(100., 0., 40., 40.);
+    index.set(back, bounds);
+    index.set(front, bounds);
+    index.set(10, Rect::new(0., 0., 40., 40.));
+    index.set(back, bounds);
+    assert_eq!(index.query(bounds), [back, front]);
+    assert_eq!(index.hit(bounds.center()), Some(front));
+    assert_eq!(index.reading_order(), [10, back, front]);
+    assert_eq!(index.next(Some(10), Direction::Right), Some(back));
+    let mut selection = Selection::default();
+    selection.marquee(&index, bounds, &Default::default());
+    assert_eq!(selection.focus, Some(back));
+    assert_eq!(selection.cards(&index), [(back, bounds), (front, bounds)]);
+}

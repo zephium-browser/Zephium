@@ -12,8 +12,6 @@ exclude = [
 version = "0.1.0"
 edition = "2024"
 license = "MPL-2.0"
-authors = ["crynta"]
-repository = "https://github.com/zephium-browser/Zephium"
 
 [workspace.dependencies]
 gpui = { package = "gpui-fast", version = "=0.1.23" }
@@ -24,37 +22,25 @@ zephium-workflows = { path = "crates/zephium-workflows", version = "=0.1.0" }
 zephium-canvas = { path = "crates/zephium-canvas", version = "=0.1.0" }
 zephium-ui = { path = "crates/zephium-ui", version = "=0.1.0" }
 zephium-page-surface = { path = "crates/zephium-page-surface", version = "=0.1.0" }
-gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
 gpui-component = { version = "=1.0.0", default-features = false, features = ["gpui-fast"] }
 gpui-base = { version = "=1.0.0", default-features = false, features = ["gpui-fast"] }
 
 zephium-agents = { path = "crates/zephium-agents", version = "=0.1.0" }
 zephium-control = { path = "crates/zephium-control", version = "=0.1.0" }
 zephium-agentic = { path = "crates/zephium-agentic", version = "=0.1.0" }
-zephium-decision = { path = "crates/zephium-decision", version = "=0.1.0" }
-zephium-agent-model-catalog = { path = "crates/zephium-agent-model-catalog", version = "=0.1.0" }
-zephium-agent-runtime = { path = "crates/zephium-agent-runtime", version = "=0.1.0" }
-zephium-agent-provider-transport = { path = "crates/zephium-agent-provider-transport", version = "=0.1.0" }
-zephium-agent-controller = { path = "crates/zephium-agent-controller", version = "=0.1.0" }
 zephium-blocker = { path = "crates/zephium-blocker", version = "=0.1.0", default-features = false }
 zephium-blocker-service = { path = "crates/zephium-blocker-service", version = "=0.1.0", default-features = false }
 zephium-blocker-update = { path = "crates/zephium-blocker-update", version = "=0.1.0", default-features = false }
 zephium-account = { path = "crates/zephium-account", version = "=0.1.0" }
 zephium-core = { path = "crates/zephium-core", version = "=0.1.0" }
-zephium-github = { path = "crates/zephium-github", version = "=0.1.0" }
 zephium-credentials = { path = "crates/zephium-credentials", version = "=0.1.0" }
-zephium-ipc = { path = "crates/zephium-ipc", version = "=0.1.0" }
 zephium-host = { path = "crates/zephium-host", version = "=0.1.0" }
-zephium-updater = { path = "crates/zephium-updater", version = "=0.1.0" }
 zephium-engine = { path = "crates/zephium-engine", version = "=0.1.0" }
-zephium-notes = { path = "crates/zephium-notes", version = "=0.1.0" }
-zephium-import = { path = "crates/zephium-import", version = "=0.1.0" }
 zephium-private-fs = { path = "crates/zephium-private-fs", version = "=0.1.0" }
 zephium-store = { path = "crates/zephium-store", version = "=0.1.0" }
-zephium-voice = { path = "crates/zephium-voice", version = "=0.1.0" }
 zephium-update-transport = { path = "crates/zephium-update-transport", version = "=0.1.0", default-features = false }
-zephium-app = { path = "crates/zephium-app", version = "=0.1.0" }
-zephium-work-composition = { path = "crates/zephium-work-composition", version = "=0.1.0" }
+zephium-session-records = { path = "crates/zephium-session-records", version = "=0.1.0" }
+zephium-product = { path = "crates/zephium-product", version = "=0.1.0" }
 zephium-page-assist = { path = "crates/zephium-page-assist", version = "=0.1.0" }
 
 wry = "=0.55.1"
@@ -68,12 +54,9 @@ thiserror = "2"
 ulid = "1"
 url = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
-crossbeam-queue = "=0.3.12"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
-specta-typescript = "0.0.12"
 proptest = "1"
 tempfile = "3"
 tough = { version = "=0.24.0", default-features = false }

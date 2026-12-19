@@ -64,12 +64,11 @@ pub(super) fn image(builder: &mut DocBuilder, n: &NodeRef, base: &Url) -> (Optio
             {
                 continue;
             }
-            if let Ok(url) = base.join(raw) {
-                if target_key(&url).is_some()
-                    && url.as_str().len() <= builder.limits.url_bytes as usize
-                {
-                    best = Some((rank, url));
-                }
+            if let Ok(url) = base.join(raw)
+                && target_key(&url).is_some()
+                && url.as_str().len() <= builder.limits.url_bytes as usize
+            {
+                best = Some((rank, url));
             }
         }
         if let Some((_, url)) = best {

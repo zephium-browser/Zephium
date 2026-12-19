@@ -23,24 +23,25 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot, watch};
-pub use zephium_app::work_lead::workspace::{
-    Activity, Block, Control, Document, Effect, Error, Event, Fetch, Key, Output, Part, Permission,
-    Request, Result, Selection, Source,
-};
-use zephium_app::{
-    product::{self as p, CardId, ProductService, Query, ResourceId, Scope, View},
-    work_lead::{workspace as w, LeadModel},
-};
 use zephium_core::{ids::ItemId, ports::engine::Partition};
 use zephium_engine::{page_reader, WebviewEngine};
+pub use zephium_product::workspace::{
+    Activity, Block, Cell, Control, Document, Effect, Error, Event, Fetch, Input, Key, Op, Output,
+    Part, Permission, Request, Result, Selection, Source,
+};
+use zephium_product::{
+    self as p,
+    workspace::{self as w, LeadModel},
+    CardId, ProductService, Query, ResourceId, Scope, View,
+};
 use zephium_store::SqliteStore;
 
 #[derive(Clone, Default)]
 pub struct Window {
     pub scope: Option<Scope>,
-    pub cards: BTreeMap<u64, (CardId, p::Revision)>,
-    pub anonymous: HashSet<u64>,
-    pub pages: HashSet<u64>,
+    pub cards: BTreeMap<CardId, p::Revision>,
+    pub anonymous: HashSet<CardId>,
+    pub pages: HashSet<CardId>,
 }
 
 #[derive(Default)]
@@ -48,7 +49,7 @@ struct State {
     window: Window,
     active: bool,
     serial: u64,
-    shown: HashMap<u64, Page>,
+    shown: HashMap<CardId, Page>,
     running: HashSet<ResourceId>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,22 +67,22 @@ impl Visible {
             if s.window.scope != window.scope {
                 s.shown.clear()
             }
-            s.shown.retain(|local, p| {
-                window.cards.contains_key(local) && window.anonymous.contains(local) == p.anonymous
+            s.shown.retain(|card, p| {
+                window.cards.contains_key(card) && window.anonymous.contains(card) == p.anonymous
             });
             s.window = window;
         }
     }
-    pub(super) fn source(&self, scope: Scope, local: u64) -> Option<CardId> {
+    pub(super) fn source(&self, scope: Scope, card: CardId) -> Option<CardId> {
         let s = self.0.lock().ok()?;
-        if !s.active || s.window.scope != Some(scope) || s.window.anonymous.contains(&local) {
+        if !s.active || s.window.scope != Some(scope) || s.window.anonymous.contains(&card) {
             return None;
         }
-        Some(s.window.cards.get(&local)?.0)
+        s.window.cards.contains_key(&card).then_some(card)
     }
-    pub fn anonymous(&self, local: u64) -> bool {
+    pub fn anonymous(&self, card: CardId) -> bool {
         self.0.lock().map_or(true, |s| {
-            !s.window.cards.contains_key(&local) || s.window.anonymous.contains(&local)
+            !s.window.cards.contains_key(&card) || s.window.anonymous.contains(&card)
         })
     }
     pub fn active(&self, active: bool) {
@@ -114,10 +115,10 @@ impl Visible {
             }
         }
     }
-    pub fn present(&self, local: u64, item: ItemId, epoch: u64, anonymous: bool) {
+    pub fn present(&self, card: CardId, item: ItemId, epoch: u64, anonymous: bool) {
         if let Ok(mut s) = self.0.lock()
-            && s.window.pages.contains(&local)
-            && s.window.anonymous.contains(&local) == anonymous
+            && s.window.pages.contains(&card)
+            && s.window.anonymous.contains(&card) == anonymous
         {
             s.serial += 1;
             let page = Page {
@@ -126,7 +127,7 @@ impl Visible {
                 serial: s.serial,
                 anonymous,
             };
-            s.shown.insert(local, page);
+            s.shown.insert(card, page);
         }
     }
     pub(super) fn active_scope(&self, scope: Scope) -> bool {
@@ -141,12 +142,11 @@ impl Visible {
         if !s.active || s.window.scope != Some(scope) {
             return None;
         }
-        let (id, _) = s
-            .window
-            .cards
-            .iter()
-            .find(|(_, pair)| pair.0 == card && changed.is_none_or(|c| pair.1 == c))?;
-        s.shown.get(id).copied()
+        let revision = s.window.cards.get(&card)?;
+        if changed.is_some_and(|c| c != *revision) {
+            return None;
+        }
+        s.shown.get(&card).copied()
     }
 }
 
@@ -285,9 +285,9 @@ impl Runs {
             run,
         })
     }
-    pub fn selection(&self, id: u64, quote: Option<String>) -> Result<Selection> {
+    pub fn selection(&self, id: CardId, quote: Option<String>) -> Result<Selection> {
         self.current()?;
-        let (card, changed) = self
+        let changed = self
             .visible
             .0
             .lock()
@@ -298,7 +298,7 @@ impl Runs {
             .copied()
             .ok_or(Error::Missing)?;
         Ok(Selection {
-            card,
+            card: id,
             changed,
             quote,
         })
@@ -322,7 +322,7 @@ impl Runs {
     pub async fn start(
         &self,
         words: String,
-        selected: &[u64],
+        selected: &[CardId],
     ) -> std::result::Result<Session, StartError> {
         if selected.len() > zephium_core::work::context::MAX_CONTEXT_ITEMS {
             return Err(Error::Capacity.into());
@@ -358,12 +358,10 @@ impl Runs {
         let s = self.visible.0.lock().map_err(|_| Error::Unavailable)?;
         let mut selected = HashMap::new();
         for selection in &request.selected {
-            let (id, _) = s
-                .window
-                .cards
-                .iter()
-                .find(|(_, pair)| **pair == (selection.card, selection.changed))
-                .ok_or(Error::Stale)?;
+            let id = &selection.card;
+            if s.window.cards.get(id) != Some(&selection.changed) {
+                return Err(Error::Stale);
+            }
             if s.window.pages.contains(id) {
                 selected.insert(selection.card, *s.shown.get(id).ok_or(Error::Stale)?);
             }
@@ -544,7 +542,8 @@ mod tests {
     #[test]
     fn only_a_presented_matching_partition_can_hold_an_action() {
         let visible = Visible::default();
-        let card = CardId::generate();
+        let card = CardId::from((1 << 127) | 42);
+        let other = CardId::from(42);
         let scope = Scope {
             profile: 1.into(),
             space: 2.into(),
@@ -552,17 +551,18 @@ mod tests {
         };
         visible.bind(Window {
             scope: Some(scope),
-            cards: [(4, (card, 5))].into(),
-            pages: [4].into(),
-            anonymous: [4].into(),
+            cards: [(card, 5), (other, 5)].into(),
+            pages: [card, other].into(),
+            anonymous: [card, other].into(),
         });
         visible.active(true);
         let item = ItemId::generate();
         let page = || visible.page(scope, card, Some(5));
-        visible.present(4, item, 6, false);
+        visible.present(card, item, 6, false);
         assert!(page().is_none());
-        visible.present(4, item, 6, true);
+        visible.present(card, item, 6, true);
         let presented = page().unwrap();
+        assert!(visible.page(scope, other, Some(5)).is_none());
         assert!(visible.page(scope, card, Some(7)).is_none());
         visible.touched(item);
         assert!(page().is_some_and(|p| p != presented));

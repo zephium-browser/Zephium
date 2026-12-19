@@ -8,7 +8,8 @@ measurement.
 > icon sections below describe the current build, not where it is going. The
 > principles, motion, interaction, agent-run and checking sections stand.
 
-Zephium has its own look. It does not copy Apple's apps or any other product.
+Zephium has its own look. The goal is a premium, polished product. Where
+someone else has solved a thing best, learn from it or take the idea whole.
 
 ## Principles
 

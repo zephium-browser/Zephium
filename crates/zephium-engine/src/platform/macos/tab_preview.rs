@@ -24,6 +24,7 @@ unsafe extern "C-unwind" {
     );
     fn CGImageDestinationFinalize(destination: *mut c_void) -> bool;
     static kCGImageDestinationLossyCompressionQuality: &'static CFString;
+    static kCGImageDestinationOptimizeColorForSharing: &'static CFString;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C-unwind" {
@@ -97,22 +98,25 @@ fn encode_image(cg: &CGImage, quality: Option<f64>) -> Option<Vec<u8>> {
     let destination = Destination(NonNull::new(unsafe {
         CGImageDestinationCreateWithDataConsumer(Some(&consumer), Some(&kind), 1, std::ptr::null())
     })?);
-    let lossless = quality.is_none();
     let quality = NSNumber::new_f64(quality.unwrap_or(1.));
-    let key = unsafe {
-        &*(std::ptr::from_ref(kCGImageDestinationLossyCompressionQuality)
-            .cast::<objc2_foundation::NSString>())
-    };
-    let properties = NSDictionary::from_slices(&[key], &[&*quality]);
+    let [quality_key, colour_key] = unsafe {
+        [
+            kCGImageDestinationLossyCompressionQuality,
+            kCGImageDestinationOptimizeColorForSharing,
+        ]
+    }
+    .map(|key| unsafe { &*std::ptr::from_ref(key).cast::<objc2_foundation::NSString>() });
+    // WebKit can answer in the display's own colours. Readers of these bytes
+    // take them as sRGB, so a P3 picture would look washed out.
+    let properties = NSDictionary::from_slices(
+        &[quality_key, colour_key],
+        &[&*quality, &*NSNumber::new_bool(true)],
+    );
     unsafe {
         CGImageDestinationAddImage(
             destination.0.as_ptr(),
             Some(cg),
-            if lossless {
-                std::ptr::null()
-            } else {
-                std::ptr::from_ref(&*properties).cast()
-            },
+            std::ptr::from_ref(&*properties).cast(),
         );
     }
     let finalized = unsafe { CGImageDestinationFinalize(destination.0.as_ptr()) };
@@ -244,5 +248,55 @@ fn snapshot(
         && let Some(done) = pending.borrow_mut().take()
     {
         done(None);
+    }
+}
+
+#[cfg(all(test, feature = "agentic-browser"))]
+mod tests {
+    use super::*;
+    use objc2_core_graphics::{
+        kCGColorSpaceDisplayP3, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider,
+        CGImageAlphaInfo,
+    };
+
+    #[test]
+    fn a_picture_in_the_displays_colours_is_kept_in_srgb() {
+        // sRGB 23, 76, 66 as a P3 display shows it.
+        let pixels: Vec<u8> = [38, 75, 67, 255].repeat(64 * 64);
+        let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceDisplayP3 })).unwrap();
+        let image = unsafe {
+            let data = CGDataProvider::with_data(
+                std::ptr::null_mut(),
+                pixels.as_ptr().cast(),
+                pixels.len(),
+                None,
+            );
+            CGImage::new(
+                64,
+                64,
+                8,
+                32,
+                64 * 4,
+                Some(&space),
+                CGBitmapInfo(CGImageAlphaInfo::NoneSkipLast.0),
+                data.as_deref(),
+                std::ptr::null(),
+                false,
+                CGColorRenderingIntent::RenderingIntentDefault,
+            )
+        }
+        .unwrap();
+        for bytes in [encode(&image), encode_image(&image, None)] {
+            let kept = image::load_from_memory(&bytes.unwrap())
+                .unwrap()
+                .into_rgb8();
+            let got = kept.get_pixel(32, 32).0;
+            assert!(
+                got.iter()
+                    .zip([23, 76, 66])
+                    .all(|(a, b)| a.abs_diff(b) <= 3),
+                "{got:?}"
+            );
+        }
     }
 }

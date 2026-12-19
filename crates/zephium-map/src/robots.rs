@@ -123,13 +123,14 @@ impl Robots {
                     });
                 }
                 "sitemap" if value.len() <= MAX_URL_BYTES => {
-                    if let Ok(url) = Url::parse(value) {
-                        if PageKey::from_url(&url).is_ok() && !result.sitemaps.contains(&url) {
-                            if result.sitemaps.len() >= MAX_SITEMAPS {
-                                continue;
-                            }
-                            result.sitemaps.push(url);
+                    if let Ok(url) = Url::parse(value)
+                        && PageKey::from_url(&url).is_ok()
+                        && !result.sitemaps.contains(&url)
+                    {
+                        if result.sitemaps.len() >= MAX_SITEMAPS {
+                            continue;
                         }
+                        result.sitemaps.push(url);
                     }
                 }
                 _ => {}

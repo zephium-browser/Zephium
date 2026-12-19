@@ -121,14 +121,14 @@ impl Runtime {
         registration: Option<AcpProgram>,
     ) -> Option<Located> {
         let mut cache = self.cache.lock().await;
-        if !refresh {
-            if let Some(probe) = cache.iter().find(|probe| {
+        if !refresh
+            && let Some(probe) = cache.iter().find(|probe| {
                 &probe.provider == p
                     && probe.registration == registration
                     && probe.checked.elapsed() < Duration::from_secs(300)
-            }) {
-                return probe.location.clone();
-            }
+            })
+        {
+            return probe.location.clone();
         }
         let config = registration.as_ref().map(|program| NativeConfig {
             acp: vec![program.clone()],
@@ -708,14 +708,14 @@ impl SessionEnv {
                 SessionEvent::Item(i) => {
                     let mut view = self.entry.view.lock().expect("view");
                     *i = view.history.upsert(i.clone())?;
-                    if matches!(i.body, ItemBody::User { .. }) && i.id.0 == i.turn.0 {
-                        if let Some(send) = view
+                    if matches!(i.body, ItemBody::User { .. })
+                        && i.id.0 == i.turn.0
+                        && let Some(send) = view
                             .accepted
                             .iter_mut()
                             .find(|m| m.turn.as_ref() == Some(&i.turn))
-                        {
-                            send.revision = Some((i.seq, i.rev))
-                        }
+                    {
+                        send.revision = Some((i.seq, i.rev))
                     }
                 }
                 SessionEvent::Delta { item, append }
@@ -945,10 +945,10 @@ async fn initialize(
         let events = d.receive(link, msg).await?;
         env.apply(d, events).await?
     }
-    if matches!(d.provider, Provider::Acp { .. }) {
-        if let Some(event) = acp::finish_chunk(d) {
-            env.apply(d, vec![event]).await?
-        }
+    if matches!(d.provider, Provider::Acp { .. })
+        && let Some(event) = acp::finish_chunk(d)
+    {
+        env.apply(d, vec![event]).await?
     }
     {
         let mut v = env.entry.view.lock().expect("view");
@@ -1304,33 +1304,33 @@ async fn run(
     }
     let mut completed = vec![];
     let step = link.as_ref().map_or(step, |l| l.step);
-    if let Some(mut l) = link {
-        if failure.is_none() {
-            if l.input.prepare_stop() {
-                let _ = tokio::time::timeout(Duration::from_millis(200), async {
-                    if d.turn.is_some() {
-                        let _ = d.interrupt(&mut l).await;
+    if let Some(mut l) = link
+        && failure.is_none()
+    {
+        if l.input.prepare_stop() {
+            let _ = tokio::time::timeout(Duration::from_millis(200), async {
+                if d.turn.is_some() {
+                    let _ = d.interrupt(&mut l).await;
+                }
+                for request in d.requests.values().filter(|r| !r.answering) {
+                    let reply = match d.provider {
+                        Provider::Claude => claude::answer(request, &Answer::Cancel),
+                        Provider::Codex => codex::answer(request, &Answer::Cancel),
+                        Provider::Acp { .. } => acp::answer(request, &Answer::Cancel),
+                    };
+                    if let Ok(reply) = reply {
+                        let _ = l.write(&reply).await;
                     }
-                    for request in d.requests.values().filter(|r| !r.answering) {
-                        let reply = match d.provider {
-                            Provider::Claude => claude::answer(request, &Answer::Cancel),
-                            Provider::Codex => codex::answer(request, &Answer::Cancel),
-                            Provider::Acp { .. } => acp::answer(request, &Answer::Cancel),
-                        };
-                        if let Ok(reply) = reply {
-                            let _ = l.write(&reply).await;
-                        }
-                    }
-                    let _ = l.input.flush(&mut completed).await;
-                })
-                .await;
-            }
-            let until = *env.entry.deadline.lock().expect("shutdown deadline");
-            if let Some(until) = until {
-                let _ = tokio::time::timeout_at(until, l.stop()).await;
-            } else {
-                l.stop().await;
-            }
+                }
+                let _ = l.input.flush(&mut completed).await;
+            })
+            .await;
+        }
+        let until = *env.entry.deadline.lock().expect("shutdown deadline");
+        if let Some(until) = until {
+            let _ = tokio::time::timeout_at(until, l.stop()).await;
+        } else {
+            l.stop().await;
         }
     }
     env.leases.lock().expect("turn attachment leases").clear();

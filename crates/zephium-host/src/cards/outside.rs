@@ -7,14 +7,14 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 use zephium_agents::{self as agent, SessionEvent};
-use zephium_app::product::{
+use zephium_control::grants::GrantIssuer;
+use zephium_core::ports::engine::Partition;
+use zephium_engine::WebviewEngine;
+use zephium_product::{
     connected::WorkspaceControl,
     outside::{Connection, Selected, Session, Sessions},
     Error, ResourceId, Scope, Step,
 };
-use zephium_control::grants::GrantIssuer;
-use zephium_core::ports::engine::Partition;
-use zephium_engine::WebviewEngine;
 
 pub struct Access {
     pub issuer: Arc<dyn GrantIssuer>,
@@ -44,7 +44,7 @@ enum Command {
     Grants(oneshot::Sender<Vec<Granted>>),
     Cut(
         String,
-        zephium_app::product::SpaceId,
+        zephium_product::SpaceId,
         oneshot::Sender<Result<(), Error>>,
     ),
     Launch(Box<Launch>, oneshot::Sender<Result<Session, Error>>),

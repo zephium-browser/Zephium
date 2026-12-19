@@ -109,7 +109,7 @@ pub fn build(args: &[String]) -> Result<(), String> {
         .as_array()
         .into_iter()
         .flatten()
-        .find(|package| package["name"] == "zephium-native")
+        .find(|package| package["name"] == "zephium-shell")
         .and_then(|package| package["version"].as_str())
         .ok_or("Cargo did not report the Zephium version.")?;
 

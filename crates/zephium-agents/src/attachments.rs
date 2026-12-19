@@ -108,10 +108,10 @@ fn staging_file(
     }
     #[cfg(windows)]
     builder.recursive(false);
-    if let Err(e) = builder.create(&dir) {
-        if e.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(Failure::Spawn);
-        }
+    if let Err(e) = builder.create(&dir)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(Failure::Spawn);
     }
     if dir.canonicalize().ok().as_ref() != Some(&dir) {
         return Err(Failure::Protocol);
@@ -181,10 +181,10 @@ pub async fn save_image(
     builder.mode(0o700);
     #[cfg(windows)]
     builder.recursive(false);
-    if let Err(e) = builder.create(&dir).await {
-        if e.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(Failure::Spawn);
-        }
+    if let Err(e) = builder.create(&dir).await
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(Failure::Spawn);
     }
     if tokio::fs::canonicalize(&dir).await.ok().as_ref() != Some(&dir) {
         return Err(Failure::Protocol);

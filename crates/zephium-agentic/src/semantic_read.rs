@@ -505,12 +505,6 @@ impl<'a> SemanticReadProvenance<'a> {
         self.snapshot
     }
 
-    /// Native node identity, stable across looks at the same document.
-    #[cfg(feature = "provider-transport")]
-    pub(crate) const fn node_key(self) -> crate::semantic::SemanticNodeKey {
-        self.node_key
-    }
-
     /// Opaque observation-local source reference.
     pub const fn reference(self) -> SemanticReferenceId {
         self.reference
@@ -1267,50 +1261,6 @@ pub fn read_semantic_observation_for_schema<'a>(
         schema.url_sources(),
         None,
         None,
-        schema.is_whole_page_findings(),
-    )
-}
-
-#[cfg(feature = "provider-transport")]
-pub(crate) fn read_located_semantic_observation<'a>(
-    observation: &'a SemanticObservation,
-    acknowledgement: &SemanticObservationAcknowledgement,
-    captured_at: SemanticCaptureInstant,
-    schema: &crate::SemanticExtractionSchema,
-    references: &std::collections::BTreeSet<SemanticReferenceId>,
-) -> Result<SemanticReadResult<'a>, SemanticReadError> {
-    read_located_semantic_observation_at(
-        observation,
-        acknowledgement,
-        captured_at,
-        schema,
-        references,
-        None,
-    )
-}
-
-/// The same located read, plus the read's own admitted document address as
-/// one fragment of the main frame's public document node. The address must
-/// be an exact model-safe public URL on that frame's origin, or it is omitted.
-#[cfg(feature = "provider-transport")]
-pub(crate) fn read_located_semantic_observation_at<'a>(
-    observation: &'a SemanticObservation,
-    acknowledgement: &SemanticObservationAcknowledgement,
-    captured_at: SemanticCaptureInstant,
-    schema: &crate::SemanticExtractionSchema,
-    references: &std::collections::BTreeSet<SemanticReferenceId>,
-    document: Option<&'a crate::ContextNavigationTarget>,
-) -> Result<SemanticReadResult<'a>, SemanticReadError> {
-    read_projection(
-        observation,
-        SemanticReadAuthority::Acknowledged(acknowledgement),
-        captured_at,
-        SemanticReadSensitivityLimit::PublicOnly,
-        schema.extraction_read_budget(),
-        schema.source_roles(),
-        schema.url_sources(),
-        Some(references),
-        document,
         schema.is_whole_page_findings(),
     )
 }

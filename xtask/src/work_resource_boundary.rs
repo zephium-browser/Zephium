@@ -3,6 +3,14 @@
 use std::path::Path;
 
 pub(crate) fn check(root: &Path) -> Result<(), String> {
+    let manifest = std::fs::read_to_string(root.join("crates/zephium-engine/Cargo.toml"))
+        .map_err(|e| e.to_string())?;
+    for edge in [
+        "native-agentic-public-resource-probe = [\"native-agentic-work-resource-probe\"]",
+        "native-agentic-work-resource-probe = [\"native-agentic-foreground-probe\"]",
+    ] {
+        require(&manifest, edge)?;
+    }
     let source =
         std::fs::read_to_string(root.join("crates/zephium-agentic/src/work_browser_resource.rs"))
             .map_err(|e| e.to_string())?;
@@ -11,37 +19,9 @@ pub(crate) fn check(root: &Path) -> Result<(), String> {
     validate(&source, &port)?;
     for (path, required, forbidden) in ADAPTER_RULES {
         let source = std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string())?;
-        let source = adapter_source(path, source)?;
         validate_adapter(&source, required, forbidden).map_err(|e| format!("{path}: {e}"))?;
         if path.ends_with("platform/macos/agent_context.rs") {
             validate_url_revocation_order(&source)?;
-        }
-    }
-    validate_preflight_order(
-        &std::fs::read_to_string(
-            root.join("crates/zephium-work-composition/src/retained_qualification.rs"),
-        )
-        .map_err(|e| e.to_string())?,
-    )?;
-    Ok(())
-}
-
-fn validate_preflight_order(source: &str) -> Result<(), String> {
-    let source = compact(production(source));
-    let preflight = source
-        .find("let(fixture,target)=task::document()?")
-        .ok_or("missing document preflight")?;
-    for effect in [
-        "RetainedWorkProbeOwner::new(",
-        "letcredential_job=std::thread::Builder::new()",
-    ] {
-        if source
-            .find(effect)
-            .is_none_or(|position| position <= preflight)
-        {
-            return Err(
-                "document preflight must precede native owner and credential worker".into(),
-            );
         }
     }
     Ok(())
@@ -68,6 +48,17 @@ fn validate_url_revocation_order(source: &str) -> Result<(), String> {
 }
 
 const ADAPTER_RULES: &[(&str, &[&str], &[&str])] = &[
+    ("crates/zephium-agentic/src/agent_work_journal.rs", &[
+        "previous.disposition()!=AgentWorkDisposition::Running",
+        "previous.0[32..48]!=policy.closure().manifest().bytes()",
+        "previous.0[48..64]!=delivery.lease().run().bytes()",
+        "previous.0[64..96]!=policy.closure().manifest_guard()",
+    ], &[]),
+    ("crates/zephium-agentic/src/agent_policy.rs", &[
+        "pubstructAgentRunPolicySettlementBinding", "manifest:AgentRunManifestId,guard:[u8;32]",
+        "settlement.closure.manifest()==self.manifest&&settlement.closure.manifest_guard()==self.guard",
+        "std::mem::size_of::<AgentRunPolicySettlementBinding>()<=64",
+    ], &[]),
     (
         "crates/zephium-engine/src/host/work_resource_action.rs",
         &[
@@ -201,46 +192,6 @@ const ADAPTER_RULES: &[(&str, &[&str], &[&str])] = &[
         &["ContextRegistry", "ContextIdentity::new", "create_agent_context", "construct_work_resource", "evaluateJavaScript", "std::thread", "tokio::"],
     ),
     (
-        "crates/zephium-app/src/work_resources_product.rs",
-        &[
-            // b8bf7f37: the actor also carries the durable human wait; a continuation must have one.
-            "letspec=input.retained_resource_spec()?", "StagedActor::try_new(input,browser,runtime,provider,access,audit,task,waiting,)",
-            "letwaiting=waiting.ok_or_else(||crate::contract_failure!())?;StagedActor::try_new(input,browser,runtime,provider,access,audit,task,Some(waiting),)",
-            "spec.identity.profile()!=profile.profile()", "spec.storage!=profile.storage_class()",
-            "!std::ptr::addr_eq(Arc::as_ptr(&journal),Arc::as_ptr(&audit))",
-            "Arc::ptr_eq(engine,&prepared.engine)",
-            "std::ptr::addr_eq(Arc::as_ptr(store),Arc::as_ptr(&prepared.journal))",
-            "std::ptr::addr_eq(Arc::as_ptr(store),Arc::as_ptr(&prepared.audit))",
-            "readiness==AgentWorkProfileReadiness::Ready(prepared.profile)",
-            "!self.signal.stop.load(Ordering::Acquire)", "callback.wake_retained_work()",
-            "RetainedWork::constructing(owner,pending,prepared.journal,prepared.audit,)",
-            "self.failed_owner=Some(owner)", "self.native_uncertain=true",
-            "projection.events.len()<MAX_AGENT_WORK_EVENTS", "projection.extraction=work.take_extraction()",
-            "work.shutdown_until(self.clock.as_ref(),deadline)",
-            "clean&&!self.native_uncertain&&self.failed_owner.is_none()",
-            "implDropforProductWork",
-            "self.prepared.is_some(){self.refuse(RetainedRefusal::Discarded,RetainedLaneFacts::default());}",
-        ],
-        &["InspectablePublic", "try_new_for_probe", "AgentWorkController::", "PendingAgentRuntime", "ContextRegistry", "std::thread", "tokio::spawn", "Serialize", "Deserialize", "execute_semantic_action", "invoke_semantic", "AgentNativeShutdownProof"],
-    ),
-    (
-        "crates/zephium-app/src/shell/mod.rs",
-        &[
-            // b892f874/24832e90: a stuck retained Work moves to a draining graveyard,
-            // and shutdown begins on every retained owner instead of one.
-            // A retained work waits for no application work or lifecycle,
-            // and a lone retained work for no other retained or page group.
-            "letrefusal=ifself.work.is_some()||!matches!(self.agent_lifecycle,AgentLifecycleOwner::Absent){Some(Refusal::Busy)}",
-            "ifself.retained_work.as_ref().is_some_and(|work|!work.is_closed())||self.retained_page_runtime.is_some(){trace_refusal(Refusal::Busy,lane);work.refuse(Refusal::Busy,lane);}",
-            "!work.admits(&self.engine,&self.store,self.work_profile_binding())",
-            "self.retained_work=Some(Box::new(work));self.retained_work.as_mut().unwrap().initialize()",
-            "ifletSome(mutstuck)=self.retained_work.take(){stuck.begin_shutdown();self.retained_graveyard.push(*stuck);}",
-            "forpagein&mutself.retained_pages{page.begin_shutdown();}",
-            "ifletSome(work)=&mutself.retained_work{work.begin_shutdown();}",
-            "forworkin&mutself.retained_graveyard{work.begin_shutdown();}",
-        ], &[],
-    ),
-    (
         "crates/zephium-agentic/src/work_browser_document.rs",
         &[
             "#[default]Exact", "url.scheme()==\"https\"", "url.query().is_none()",
@@ -276,21 +227,6 @@ const ADAPTER_RULES: &[(&str, &[&str], &[&str])] = &[
         &["dataStoreForIdentifier", "ProfileId::generate()"],
     ),
     (
-        "crates/zephium-app/src/work_resources_probe.rs",
-        &[
-            "owner:WorkResourceOwner", "WorkResourceOwner::new(WorkId::generate(),profile,wake,factory)",
-            "self.owner.retained_browser(lease,now)", "SnapshotReleaseBrowser::from_capture(browser,self.resource.clone().ok_or(\"resource\")?,capture,)",
-            "AgentWorkRetainedController::try_new(", "PendingScopedAgentRuntime::spawn_suspended(",
-            "AgentProviderTransportConfig::STANDARD", "self.owner.poll_native_event()", "self.owner.shutdown_audit(audit)",
-            "ifself.constructed||self.pending.is_some()", "ifself.acquired||self.pending.is_some()", "ifself.started||self.pending.is_some()",
-            "!=WorkBrowserResourcePhase::Destroyed", "self.audit_attempted=true",
-            "self.audit_pending=Some(audit)", "self.audit_pending==Some(settlement.audit())",
-            "self.audit_pending=None", "accounted&&self.audit_pending.is_none()",
-            "resource.reads.load(Ordering::Acquire)==0", "health.reporter_retired()",
-        ],
-        &["AgentNativeShutdownProof", "AgentBrowserShutdownOutcome", "ContextRegistry::new", "WorkBrowserResources::new", "Serialize", "Deserialize", "attach_successor", "browser_loop", "persist_extraction_result", "try_new_for_probe", "reap_absent("],
-    ),
-    (
         "crates/zephium-engine/src/platform/macos/agentic_resource_composition_probe.rs",
         &[
             "port:ResourceWitnessPort,resource:WorkBrowserResourceJoin", "MainThreadMarker::new()?",
@@ -303,315 +239,6 @@ const ADAPTER_RULES: &[(&str, &[&str], &[&str])] = &[
             "engine.agent_context_port.construction_evidence(resource)",
         ],
         &["AgentProvider", "AgentBrowserPort", "WorkBrowserResources", "evaluateJavaScript", "setActivationPolicy", "makeKey", "makeMain", "NSRunLoop", "requestAnimationFrame", "unsafe", "Serialize", "Deserialize"],
-    ),
-    (
-        "crates/zephium-work-composition/src/retained_qualification.rs",
-        &[
-            "owner:RetainedWorkProbeOwner", "admission:ForegroundRenderingAdmission",
-            r#"load_probe_openai_credential("app.zephium")"#, "native.take_agent_browser_port(move|event|sink(event))",
-            "task::capture(retire)",
-            "self.owner.construct_with_policy(self.target.clone(),task::document_policy(),now()?,)",
-            "self.owner.document(now()?)?",
-            "self.store.clone()", "self.owner.start(", "lifecycle.drain_until(deadline)",
-            "let(fixture,target)=task::document()?", "input::input(", "task::OBJECTIVE", "sample.trace()",
-            "EXPECTED_RESOURCE.with(|r|*r.borrow_mut()=self.owner.resource().cloned())",
-            "lifecycle_trace(self.phase,&event,construction)",
-            "WorkResourceRenderingProbe::construction_evidence(&self.engine,resource)",
-            "#[cfg(feature=\"retained-public-qualification\")]#[path=\"retained_qualification_public.rs\"]modtask;",
-            "mpsc::sync_channel(4)", "TOTAL:Duration=Duration::from_secs(150)", "CLEANUP:Duration=Duration::from_secs(5)",
-            "ifstate==ForegroundRenderingState::Retiring{return;}",
-            "deliver_snapshot_retirement(&release,state,&signal)", "self.owner.presentation_returned()",
-            "task::verify_owned(extraction,expected)", "owner.poll_seal(", "self.owner.locally_retired()",
-            "(Phase::Destroy,WorkBrowserResourceEvent::Destroyed(_))=>*phase=Phase::NativeDrain,",
-            "HARD_CLEANUP_GRACE:Duration=Duration::from_secs(5)",
-            "deadline.checked_add(HARD_CLEANUP_GRACE)",
-            "record_cleanup_failure(&mutself.phase,&mutself.cleanup_failure,reason)",
-            "ifreason==\"hard_cleanup_deadline\"{*phase=Phase::Done;}",
-            "progress_native_close(&mutself.owner,&mutself.phase,now()?)?",
-            "letclosed=self.closure_ready()", "self.signal.shutdown.store(true,Ordering::Release)",
-            "drop((self.engine,self.store,self.render))", "slot.borrow_mut().retain(retained)",
-            "release_if(NativeShutdownOwner::drain_after_engine_shutdown)",
-            "proof.matches_runtime(control)", "Some(proof.lease().resource())==self.owner.resource()",
-            "&&self.worker_drained",
-            "self.admission.remains_current()", "drop(self)", "fixture.shutdown()",
-            "fnpoll_actor(&mutself)->Result<(),&'staticstr>{self.drain_actor_metadata()?;if!self.completion.as_ref().is_some_and(AgentRuntimeCompletion::is_stopped){returnOk(());}",
-        ],
-        &["AgentNativeShutdownProof", "AgentBrowserShutdownOutcome", "ContextRegistry", "WorkBrowserResources", "browser_loop", "AgentBrowserSession", "evaluateJavaScript", "NSRunLoop", "std::thread::sleep", "OPENAI_API_KEY", "Command::new", "attach_successor", "persist_extraction_result"],
-    ),
-    (
-        "crates/zephium-work-composition/src/retained_qualification_task.rs",
-        &[
-            "snapshot.completeness()==SemanticCompleteness::Complete", "observation.request().context().identity()==self.context",
-            "!sample.current||!sample.complete||sample.boundaries!=0||sample.markers.into_iter().any(|present|!present)",
-            "node.role()==SemanticRole::Paragraph", "fragment.provenance().reference()!=expected.reference",
-            "fragment.provenance().frame()!=&expected.frame", "source.reference==expected.reference",
-            "source.frame==expected.frame", "source.role==SemanticRole::Paragraph",
-            "AgentAccountScope::Anonymous", "FixtureServer::start()", "Some(fixture)",
-            "RetainedProbeCapture::BoundedReadiness(retire)",
-            "zephium_agentic::WorkBrowserDocumentPolicy::Exact",
-        ],
-        &["allows_actions_before_extraction", "navigation_target", "with_source_roles", "with_subtree_extraction", "AgentBrowserPort", "Serialize", "Deserialize"],
-    ),
-    (
-        "crates/zephium-work-composition/src/retained_qualification_input.rs",
-        &[
-            "AgentRunBudget::try_new(8,100_000,100_000,1)",
-            "AgentBrowserModel::Luna",
-            "AgentEffectScope::try_new(&[SemanticEffectClass::Read])",
-            "SemanticSensitivity::Public",
-            "AgentAccountScope::Anonymous",
-            "ContextProfileStorageClass::Ephemeral",
-            "AgentWorkRunInput::try_new(",
-            "objective.into()",
-        ],
-        &[
-            "AgentBrowserPort",
-            "Serialize",
-            "Deserialize",
-            "std::env",
-            "Command::new",
-            "try_new_for_probe",
-        ],
-    ),
-    (
-        "crates/zephium-work-composition/src/retained_qualification_public.rs",
-        &[
-            "TARGET:&str=\"https://shop.pimoroni.com/products/raspberry-pi-pico-2\"",
-            "ContextNavigationTarget::parse(TARGET)",
-            "WorkResourceRenderingProbe::admits_public_product(&target)",
-            "WorkResourceRenderingProbe::for_public_product(engine,admission,resource)",
-            "RetainedProbeCapture::OneShot(retire)",
-            "zephium_agentic::WorkBrowserDocumentPolicy::InitialQueryFinalization",
-            "RetainedProbeTrace::ConfiguredPublic",
-            "RetainedProbeTrace::PublicObservation",
-            "context.kind()!=ContextKind::Owned",
-            "value.starts_with(\"Alowcost,\")&&value.contains(\"RP2350\")",
-            "value==PRODUCT",
-            "SemanticReadField::AccessibleName",
-            "SemanticReadField::VisibleText",
-            "snapshot.completeness()==SemanticCompleteness::Complete",
-            "observation.request().context().identity()==self.context",
-            "!sample.current||!sample.complete||sample.boundaries!=0||matched!=[true;2]",
-            "ifexpected.is_some()",
-            "self.extraction.attest_account(context,now)",
-            "self.accepted||result.observation()!=expected.observation",
-            "fragment.field()!=source_field",
-            "fragment.provenance().reference()!=expected.sources[index].reference",
-            "fragment.provenance().frame()!=&expected.frame",
-            "source.field==source_field",
-            "fragment.provenance().invocation()!=expected.invocation",
-            "fragment.provenance().snapshot()!=expected.snapshot",
-            "source.invocation==expected.invocation",
-            "source.snapshot==expected.snapshot",
-            "source.reference==expected.sources[index].reference",
-            "source.frame==expected.frame",
-            "value.as_str()==expected.sources[index].value",
-            "sources.next().is_none()",
-            "self.accepted=true",
-            "AgentAccountScope::Anonymous",
-        ],
-        &[
-            "allows_actions_before_extraction",
-            "navigation_target",
-            "with_subtree_extraction",
-            "AgentBrowserPort",
-            "Serialize",
-            "Deserialize",
-            "FixtureServer::start",
-            "std::env",
-            "Command::new",
-            "Duration::from",
-        ],
-    ),
-    (
-        "crates/zephium-app/src/work_resources_snapshot_probe.rs",
-        &[
-            "browser:RetainedBrowser",
-            "resource:WorkBrowserResourceJoin",
-            "browser.binding().lease().resource()!=&release.resource",
-            "self.observation=Some(observation);self.release.start()?",
-            "ifself.release.returned()?{Ok(self.observation.take())}",
-            "ifself.observed{returnErr(AgentWorkFailure::Contract);}",
-            "fnallows_readiness_retry(&self)->bool{self.readiness_retry}",
-            "RetainedProbeCapture::OneShot(retire)=>(retire,false)",
-            "RetainedProbeCapture::BoundedReadiness(retire)=>(retire,true)",
-            "Self::new(browser,release.clone())?", "browser.readiness_retry=readiness_retry",
-            "ifself.readiness_retry&&matches!(result,Err(AgentWorkFailure::Observation(SemanticRuntimePortFailure::NotReady))){self.observed=false;}",
-            "letreturned=ReleaseCompletion(Some(self.clone()))",
-            "implDropforReleaseCompletion",
-            "let_=slot.complete(false)",
-            "listener:Mutex<Option<Arc<Waker>>>",
-            "std::panic::catch_unwind",
-        ],
-        &["AgentBrowserPort", "AgentProviderTransport", "ContextRegistry", "AgentNativeShutdownProof", "Serialize", "Deserialize", "evaluateJavaScript", "browser_loop", "tokio::spawn", "std::thread", "WorkBrowserResources::new"],
-    ),
-    (
-        "crates/zephium-agent-controller/src/work.rs",
-        &[
-            // 08219870: a retained browser must also support screenshots to take one.
-            "ifretained.is_some()&&(extraction_schema.is_none()||(actions_before_extraction&&!retained.as_ref().is_some_and(|browser|browser.supports_actions()))||subtree_extraction||navigation_target.is_some()||navigation_route.is_some()||(navigation_discovery.is_some()&&!retained.as_ref().is_some_and(|browser|browser.supports_navigation()))||(viewport_screenshot&&!retained.as_ref().is_some_and(|browser|browser.supports_screenshots())))",
-            "resources:retained.is_none().then(||WorkContextResources{",
-            "ifstate.native.retained.is_some(){journal.emit(AgentWorkEventKind::ContextActive)?;self.start_session()?;self.browser_loop(worker,browser).await?;returnself.close_retained(worker,None).await;}",
-            "state.transport.take().ok_or_else(||crate::contract!())?",
-            "worker.try_claim_scoped_terminal(class)",
-            "claim.commit(delivery,settlement,provider)",
-            "state.native.retained.take()",
-            "Self::reconcile_deferred_audit(state)",
-            "Self::drain_retained_navigation(state,deadline).await",
-            "delivery.proof()==settlement.proof()",
-            "ifstate.native.retained.as_ref().is_some_and(|browser|!browser.allows_readiness_retry()){returnSelf::observe_once(state,worker,browser).await;}",
-            // Readiness is waited for by time: another page's look holds the presentation.
-            "whilestarted.elapsed()<NOT_READY_PATIENCE",
-            "constNOT_READY_PATIENCE:Duration=Duration::from_secs(30);",
-            "tokio::time::sleep(delay)",
-        ],
-        &["WorkBrowserResources::new", "implAgentWorkRetainedBrowser", "attach_successor_work"],
-    ),
-    (
-        "crates/zephium-agent-controller/src/work_retained.rs",
-        &[
-            "pubtraitAgentWorkRetainedBrowser:Send", "fnregister_listener(&mutself,waker:Waker)",
-            "fncheck_health(&self,now:AgentPolicyInstant)",
-            "fnsupports_navigation(&self)->bool{false}",
-            "fndispatch_navigation(&mutself,_active:&AgentActiveNavigation)",
-            "retained.poll_navigation(now)",
-            "session.settle_navigation_terminal(&terminal).is_ok()",
-            "fnallows_readiness_retry(&self)->bool{true}",
-            "fnbinding(&self)->&WorkBrowserReadBinding",
-            "implzephium_agent_runtime::AgentRuntimeScopedControllerforAgentWorkRetainedController",
-            "controller.execute(&mutworker,&WorkBrowser::Retained).await",
-            "AgentWorkController::with_transport(",
-            "browser.register_listener(cx.waker().clone())",
-            "binding.requested_document()!=&input.context.target",
-            "binding.document_policy()!=input.context.document_policy",
-            "input.context.document_policy.admits_final_document(binding.requested_document(),binding.document())",
-            "binding.storage()!=input.context.storage",
-            "session.try_finish_unsuccessful()", "session.try_finish()",
-            "provider:Some(terminal.provider)",
-            "state.native.retained_delivery=Some(delivery)",
-            "controller.drain_recovery(&mutworker,&WorkBrowser::Retained).await",
-            // 8755115b: the frozen terminal intent replaces the unsuccessful flag.
-            "controller.publish_terminal(&mutworker).await",
-            "journal.audit.is_quiescent()",
-            "Self::Retained=>ContextDispatch::Unsupported",
-            "self.0.journal_admission(owner)",
-        ],
-        &["AgentBrowserPort", "ContextRegistry::new", "AgentNativeShutdownProof", "AgentNativeShutdownCoordinator", "AgentWorkJournalPort", "AgentWorkJournalRequest", "Serialize", "Deserialize", "std::thread", "tokio::spawn", "try_prove_shutdown"],
-    ),
-    (
-        "crates/zephium-app/src/work_resources_application.rs",
-        &[
-            "owner:WorkResourceOwner", "journal:Arc<dynAgentWorkJournalPort>",
-            "std::ptr::addr_eq(Arc::as_ptr(&journal),Arc::as_ptr(&audit))",
-            "work.dispatch(AgentWorkJournalRequest::Claim)",
-            "letwaker=owner.shared.notifications.clone().into()",
-            "matchself.owner.poll_native_event()", "self.unexpected_native=Some(event)",
-            "record==mutation.next()", "AdmissionPhase::Starting,AgentWorkDisposition::Running",
-            "PendingScopedAgentRuntime::spawn_suspended(config,scope,controller)",
-            "completion.set_waker(self.waker.clone())",
-            "drained.work_terminal(&active.runtime,record)",
-            "drained.lease().resource()==&self.resource",
-            "policy==Some(drained.policy())",
-            "active.extraction.is_none()", "!active.handle.has_pending_events()",
-            "prior.as_bytes()[48..64]==request.run.bytes()",
-            "staged.lease.deadline()<=now", "flight.reconciliations>=MAX_RECONCILIATIONS",
-            "self.dispatch_attempt(flight.request,flight.phase,flight.reconciliations+1)",
-            "self.owner.locally_retired()", "self.flight.is_none()", "self.unstarted.is_none()",
-            "self.destruction_settled=true", "Err(Refusal::Busy)=>returnOk(false)",
-            // 24832e90: readiness moved into native_audit_ready and grouped pages wait for their turn.
-            // A never-started actor whose row is classified, or that never had one, now takes
-            // its audit and ends unclean like a classified scoped recovery: holding it forever
-            // kept its group's native seat, so the run's later pages waited out their turn.
-            "fnnative_audit_ready(&self)->bool{self.local_shutdown_settled()||(self.destroyed&&self.owner.locally_retired()&&self.unexpected_native.is_none()&&self.finally_unclean())}",
-            "fnfinally_unclean(&self)->bool{ifself.unstarted.is_some(){self.final_unstarted_is_classified()}else{self.final_scoped_recovery_is_classified()}}",
-            // Only an actor the journal never admitted, with nothing in its audit ledger, is released.
-            "ifself.record.is_some()||self.flight.is_some()||self.persistence_failure.is_some(){return;}",
-            ".is_ok_and(|status|status.pending()==0&&status.in_flight()==0)",
-            "ifself.grouped&&!self.group_shutdown{returnOk(false);}ifdeadline.is_some_and(|deadline|Instant::now()>=deadline)||!self.native_audit_ready(){returnOk(false);}",
-            "RetainedNativeShutdown::new(&self.owner)?", "shutdown.settle(event)",
-            "and_then(RetainedNativeShutdown::next_deadline)",
-            "notifications.epoch.snapshot()", "self.poll_shutdown_before(now,Some(deadline))",
-            "notifications.epoch.wait_until_changed(epoch,wake_at)",
-            "Ok(true)=>returnInstant::now()<deadline", "next.min(deadline)",
-            "ifInstant::now()>=deadline{returnfalse;}",
-            "self.poll_before(now,deadline)", "lifecycle.drain_until(drain_deadline)",
-            "deadline.unwrap_or_else(||Instant::now()+Duration::from_millis(100))",
-            "#[cfg(all(test,feature=\"work-execution-probe\"))]",
-        ],
-        &[
-            "pubstruct", "pubfn", "pub(crate)", "Serialize", "Deserialize",
-            "AgentNativeShutdownProof", "AgentBrowserShutdownOutcome", "ContextRegistry",
-            "std::thread", "tokio::spawn", "InspectablePublic", "AgentBrowserRetention",
-            "AgentWorkJournalRequest::Read", "port.dispatch", "invoke_semantic",
-            "execute_semantic_action", "attach_successor_work",
-        ],
-    ),
-    (
-        "crates/zephium-app/src/work_resources_wait.rs",
-        &[
-            "generation:Mutex<Option<u64>>", "changed:Condvar", "value.checked_add(1)",
-            "self.changed.notify_all()", "self.generation.lock().map_err(|_|Refusal::Uncertain)?",
-            "letcurrent=generation.ok_or(Refusal::Uncertain)?", "ifcurrent!=observed",
-            "deadline.checked_duration_since(Instant::now())", ".wait_timeout(generation,remaining)",
-        ],
-        &[
-            "pubstruct", "pubfn", "pub(crate)", "Serialize", "Deserialize", "std::thread",
-            "tokio::", "AgentBrowserPort", "ContextNativeEvent", "AgentWorkJournal", "CallbackHandle",
-        ],
-    ),
-    (
-        "crates/zephium-app/src/work_resources_shutdown.rs",
-        &[
-            "shared:Arc<Shared>", "coordinator:Option<AgentNativeShutdownCoordinator>",
-            "proof:Option<AgentNativeShutdownProof>", "if!owner.locally_retired()",
-            "owner.shared.lock_rows()?.begin_native_shutdown()?", "shared:owner.shared.clone()",
-            "self.shared.global_current()", "agent_native_shutdown_retry_delay(coordinator.status().attempts())",
-            "begin_port_seal(audit)", "self.shared.port.seal_for_shutdown(audit)",
-            "begin_resource_audit(audit)", "self.shared.port.audit_resources(audit)",
-            "coordinator.settle_shutdown_audit(*settlement)", "coordinator.settle_resource_audit(*settlement)",
-            "coordinator.finish()", "self.proof=Some(proof)", "self.failed=true", "returnErr(Box::new(event))",
-            "ifcoordinator.status().stage()==AgentNativeShutdownStage::ResourceAuditRequired{self.retry_at=Some(",
-            "elseifcoordinator.status().stage()==AgentNativeShutdownStage::Exhausted{",
-        ],
-        &[
-            "pubstruct", "pubfn", "pub(crate)", "Serialize", "Deserialize", "ContextRegistry",
-            "WorkBrowserResources::new", "AgentNativeShutdownResources", "ContextNativeResourceSnapshot",
-            "AgentWorkJournal", "std::thread", "tokio::spawn", "port.dispatch", "invoke_semantic",
-        ],
-    ),
-    (
-        "crates/zephium-app/src/work_resources_controller.rs",
-        &[
-            "implAgentWorkRetainedBrowserforRetainedBrowser", "browser:LeaseBrowser",
-            "binding:WorkBrowserReadBinding",
-            "lease:WorkBrowserExecutionLease", "retired:Arc<LeaseRetirement>",
-            "self.retired.fail()", "self.browser.refusal()",
-            "actors.len()>=MAX_LIVE_CONTEXTS", "actors.push(Arc::downgrade(&listener))",
-            "self.pending.swap(false,Ordering::AcqRel)", "self.pending.swap(true,Ordering::AcqRel)",
-            "if!self.pending.swap(true,Ordering::AcqRel)&&std::panic::catch_unwind", "std::panic::catch_unwind",
-            "read:Option<(PendingRead,SemanticObservationRequest)>", "revoke:Option<PendingLifecycle>",
-            "navigation:Option<PendingNavigation>",
-            "ifself.navigation.is_some()||self.action.is_some(){returnOk(None);}",
-            "Ok(Some(event.into_terminal()))",
-            "ticket.register_waker(listener.into())", "Some(ticket)",
-            "self.browser.shared.lock_rows()", "revoke_with_delivery(&self.browser.lease)",
-            // 7cf84437: reads carry the observation capability.
-            "observe_initial_with_capability(&self.browser.lease,capability,now)", "request.observation().clone()",
-            ".observe_expansion_with_capability(&self.browser.lease,previous,acknowledgement,target,kind,capability,now,)",
-            "Some(LifecycleResult::Delivered(proof))",
-        ],
-        &["pubstruct", "pubfn", "pub(crate)", "AgentBrowserPort", "ContextRegistry", "AgentNativeShutdownProof", "AgentWorkJournal", "Serialize", "Deserialize", "std::thread", "tokio::spawn", "port.dispatch", "port.invoke_semantic", "port.seal_for_shutdown", "running.swap"],
-    ),
-    (
-        "crates/zephium-app/src/work_resources_navigation.rs",
-        &[
-            "slot:Arc<Mutex<NavigationOperation>>", "preparation:Option<WorkBrowserNavigationPreparation>",
-            "callback:Option<WorkBrowserNavigationCompletionCallback>",
-            "preparation.bind(active)", "work_resource_navigate(request,callback)",
-            "navigation_dispatch_refused(*request)", "settle_navigation(terminal,now)",
-            "slot.flight.abandoned=true", "self.resource.fail()",
-        ],
-        &["ContextRegistry", "WorkBrowserResources::new", "port.dispatch", "Serialize", "Deserialize", "std::thread", "tokio::spawn", "AgentProviderTransport"],
     ),
     (
         "crates/zephium-agentic/src/work_browser_observation.rs",
@@ -630,52 +257,6 @@ const ADAPTER_RULES: &[(&str, &[&str], &[&str])] = &[
         &[
             "Serialize", "Deserialize", "AgentBrowserPort", "AgentNativeShutdownProof",
             "pubfnnew(", "pubconstfnnew(", "evaluateJavaScript",
-        ],
-    ),
-    (
-        "crates/zephium-app/src/work_resources.rs",
-        &[
-            "typeNativeFactory=Box<dynFnOnce(NativeSink)->Option<Arc<dynAgentBrowserPort>>>",
-            "slots:Mutex<Vec<OwnedSlot>>", "slots.len()>=3", "mpsc::sync_channel(1)",
-            "mpsc::sync_channel(2)", "self.pending.swap(true,Ordering::AcqRel)",
-            "epoch:wait::NotificationEpoch", "epoch:wait::NotificationEpoch::default()",
-            "if!self.epoch.publish(){self.failed.store(true,Ordering::Release);}",
-            "self.shared.notifications.pending.swap(false,Ordering::AcqRel)",
-            "Arc::downgrade(resource)", "resource.retain(OwnedSlot::Lifecycle(slot.clone()))?",
-            "resource.retain(OwnedSlot::Read(slot.clone()))?", "state.flight.rejected(&resource)",
-            "self.shared.lock_rows()?.admits_lease(&self.lease,now)?",
-            "self.shared.lock_rows()?.revoke_with_delivery(&self.lease)?",
-            "self.delivery.is_some()&&(resource.reads.load(Ordering::Acquire)!=0||resource.navigations.load(Ordering::Acquire)!=0||resource.actions.load(Ordering::Acquire)!=0)",
-            "self.flight.finish(resource);letproof=ended.join_delivery(receipt)",
-            "implDropforWorkResourceOwner", "implDropforLeaseBrowser",
-            "implDropforLeaseBrowser{fndrop(&mutself){self.retired.fail();}}",
-            "structLeaseRetirement{state:AtomicU8,resource:Weak<Resource>,}",
-            "self.state.compare_exchange(Self::ACTIVE,Self::FAILED,Ordering::AcqRel,Ordering::Acquire,)",
-            "self.state.compare_exchange(Self::ACTIVE,Self::RETIRED,Ordering::AcqRel,Ordering::Acquire,)",
-            "Ok(_)|Err(Self::FAILED)=>Some(LeaseFailure(self))",
-            "implDropforLeaseFailure<'_>{fndrop(&mutself){ifletSome(resource)=self.0.resource.upgrade(){resource.fail();}}}",
-            "self.retired.check_active()?",
-            "retirement.retire()?;}resource.reusable.store(true,Ordering::Release)",
-            "fnlocally_retired(&self)->bool",
-            "!resource.lock_local(&resource.health)?.reporter_retired()",
-            "health.reporter_retired()&&matches!(",
-            "self.shared.global_current()&&self.shared.lock_rows()",
-            "self.rows.is_poisoned()||self.resources.is_poisoned()",
-            "self.resources.lock().map_err(|_|self.refusal())",
-            "mutex.lock().map_err(|_|self.refusal())",
-            "slots.iter().any(OwnedSlot::is_poisoned)",
-            "drop(request.take_resource_health_reporter());}letmutstate=resource.lock_local(&slot)?",
-            "Err(TryLockError::WouldBlock)=>false",
-            "letmutslot=resource.lock_local(slot)?",
-            "Err(mpsc::TryRecvError::Empty)=>failure.map_or(Ok(None),Err)",
-        ],
-        &[
-            "pubstruct", "pubfn", "pub(crate)", "ContextRegistry", "ContextIdentity::",
-            "NativeEventSink", "AgentNativeShutdownProof", "AgentBrowserShutdownOutcome",
-            "attach_successor_work", "Serialize", "Deserialize", "port.dispatch(",
-            "port.invoke_semantic(", "port.execute_semantic_action(", "port.transfer_cookies(",
-            "AgentWorkController", "PendingAgentRuntime", "AgentWorkJournal",
-            "state.store(Self::ACTIVE",
         ],
     ),
     (
@@ -995,62 +576,6 @@ const ADAPTER_RULES: &[(&str, &[&str], &[&str])] = &[
     ),
 ];
 
-// Admits the Shell's read-group handle (385c39c2): creation and the failed and
-// sealed flags cross the crate; its journal and runtime stay private.
-const GROUP_HANDLE: [&str; 5] = [
-    "pub(crate) struct RetainedWorkGroup {",
-    "pub(crate) fn try_new(work: WorkId, capacity: u8) -> Result<Self, RuntimeSpawnError> {",
-    "pub(crate) fn is_failed(&self) -> bool {",
-    "pub(crate) fn seal(&self) {",
-    "pub(crate) fn is_sealed(&self) -> bool {",
-];
-
-// Admits the retained adapter's private image broker (ad2ef7cb): it holds the
-// port but answers only the two lease-bound screenshot-source calls.
-const IMAGE_BROKER: [&str; 4] = [
-    "struct RetainedImageSource {\n    port: Arc<dyn AgentBrowserPort>,\n    lease: WorkBrowserExecutionLease,\n}",
-    "self.port\n            .work_screenshot_public_candidate(&self.lease, context)",
-    "self.port.claim_work_screenshot_source(&self.lease, image)",
-    "port: self.browser.shared.port.clone(),",
-];
-
-fn adapter_source(path: &str, source: String) -> Result<String, String> {
-    if path.ends_with("work_resources_application.rs") {
-        admit_group_handle(&source)
-    } else if path.ends_with("work_resources_controller.rs") {
-        admit_image_broker(&source)
-    } else {
-        Ok(source)
-    }
-}
-
-fn admit_image_broker(source: &str) -> Result<String, String> {
-    let mut source = source.to_owned();
-    for item in IMAGE_BROKER {
-        if source.matches(item).count() != 1 {
-            return Err(format!("Work retained image broker drifted: {item}"));
-        }
-        source = source.replacen(item, "", 1);
-    }
-    if source.contains("self.port") {
-        return Err(
-            "Work retained image broker reaches its port beyond the two reviewed calls".into(),
-        );
-    }
-    Ok(source)
-}
-
-fn admit_group_handle(source: &str) -> Result<String, String> {
-    let mut source = source.to_owned();
-    for item in GROUP_HANDLE {
-        if source.matches(item).count() != 1 {
-            return Err(format!("Work read-group handle drifted: {item}"));
-        }
-        source = source.replacen(item, &item["pub(crate) ".len()..], 1);
-    }
-    Ok(source)
-}
-
 fn validate_adapter(source: &str, required: &[&str], forbidden: &[&str]) -> Result<(), String> {
     let source = compact(production(source));
     for needle in required {
@@ -1199,47 +724,6 @@ mod tests {
         }
     }
     #[test]
-    fn fixed_document_preflight_precedes_native_or_credential_activity() {
-        let source =
-            include_str!("../../crates/zephium-work-composition/src/retained_qualification.rs");
-        validate_preflight_order(source).unwrap();
-        let source = compact(production(source));
-        let without = source.replace("let(fixture,target)=task::document()?;", "");
-        assert!(validate_preflight_order(&format!(
-            "{without}let(fixture,target)=task::document()?;"
-        ))
-        .is_err());
-    }
-    #[test]
-    fn real_public_brief_cannot_widen_target_or_drop_exact_source_guards() {
-        let source = include_str!(
-            "../../crates/zephium-work-composition/src/retained_qualification_public.rs"
-        );
-        let (_, required, forbidden) = ADAPTER_RULES
-            .iter()
-            .find(|(path, _, _)| path.ends_with("retained_qualification_public.rs"))
-            .unwrap();
-        validate_adapter(source, required, forbidden).unwrap();
-        let source = compact(production(source));
-        for changed in [
-            source.replace(
-                "https://shop.pimoroni.com/products/raspberry-pi-pico-2",
-                "https://example.test/other",
-            ),
-            source.replace(
-                "fragment.provenance().invocation()!=expected.invocation",
-                "false",
-            ),
-            source.replace("source.snapshot==expected.snapshot", "true"),
-            source.replace("fragment.field()!=source_field", "false"),
-            source.replace("matched!=[true;2]", "false"),
-            source.replace("sources.next().is_none()", "true"),
-            format!("{source}fn allows_actions_before_extraction()->bool{{true}}"),
-        ] {
-            assert!(validate_adapter(&changed, required, forbidden).is_err());
-        }
-    }
-    #[test]
     fn resource_boundary_rejects_run_ownership_false_drain_and_probe_authority() {
         validate(SOURCE, PORT).unwrap();
         let source = compact(production(SOURCE));
@@ -1274,7 +758,6 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         for (path, required, forbidden) in ADAPTER_RULES {
             let original = std::fs::read_to_string(root.join(path)).unwrap();
-            let original = adapter_source(path, original).unwrap();
             let source = compact(production(&original));
             validate_adapter(&source, required, forbidden)
                 .unwrap_or_else(|e| panic!("{path}: {e}"));

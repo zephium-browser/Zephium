@@ -68,21 +68,6 @@ impl Dispatcher {
         )
     }
 
-    pub async fn shutdown_host(self, host: zephium_host::Host, executor: gpui::BackgroundExecutor) {
-        if !matches!(host.shutdown().await, zephium_host::ShutdownOutcome::Clean) {
-            eprintln!("Browser shutdown incomplete");
-        }
-        self.queue.close();
-        self.drain.await;
-        if executor
-            .spawn(async move { self.directory.close() })
-            .await
-            .is_err()
-        {
-            eprintln!("Could not remove temporary browser storage");
-        }
-    }
-
     pub fn shutdown(self, engine: Arc<WebviewEngine>) -> impl Future<Output = ()> {
         self.queue.close();
         async move {

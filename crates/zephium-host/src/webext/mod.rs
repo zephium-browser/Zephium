@@ -1,43 +1,18 @@
-//! Installed Chrome extensions: Web Store download, consent, the per-profile
-//! registry on disk, and handing enabled extensions to the shell.
-//!
-//! Layout under the app data directory:
-//! `webext/packages/<id>/<source-digest>.crx` keeps the signed original (or
-//! `.zip`, or a `.src/` folder, for an extension installed from a file), and
-//! `webext/packages/<id>/pkg-<publication-digest>/` is the tree WebKit loads,
-//! rebuilt from the original whenever the compatibility layer changes. The publication
-//! digest binds verified source provenance, transformation revision and prepared bytes.
-//! `webext/profiles/<profile>.json` records what a profile installed.
-
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-
-use crate::Client;
+//! Restore enabled, reviewed packages and persist access relinquished by extensions.
 use serde::{Deserialize, Serialize};
-use zephium_app::Handle;
-use zephium_core::ids::ProfileId;
+use std::path::{Path, PathBuf};
+use zephium_core::ids::{ExtensionInstallId, ProfileId};
+use zephium_core::ports::engine::WebExtensionAccessRemoval;
+use zephium_core::ports::engine::WebExtensionLoad;
+use zephium_webext::manifest::Manifest;
+use zephium_webext::{archive, crx, ExtensionId};
+mod platform;
+use platform::{compat_revision, prepare_package};
 
 pub(crate) struct WebExtensions {
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     root: PathBuf,
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-    state: Mutex<Option<Pending>>,
 }
-
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-struct Pending {
-    /// Single-use approval for this exact package and destination profile.
-    review_id: String,
-    profile: ProfileId,
-    entry: Entry,
-    staged: PathBuf,
-    original: Original,
-    /// The exact install and source the user reviewed replacing.
-    previous: Option<(String, String)>,
-}
-
 /// What a package was installed from, kept to rebuild it later.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 enum Original {
     Crx(Vec<u8>),
     Zip(Vec<u8>),
@@ -62,7 +37,6 @@ struct Registry {
     extensions: Vec<Entry>,
 }
 
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Entry {
     install: String,
@@ -110,141 +84,13 @@ struct Entry {
     pinned: bool,
 }
 
-#[derive(Clone, Debug, Serialize, specta::Type)]
-pub struct WebExtensionReview {
-    /// Identifies the package/profile shown by this particular review.
-    pub review_id: String,
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub warnings: Vec<String>,
-    /// What this browser can't do for the extension, apart from its access.
-    pub limitations: Vec<String>,
-    pub icon: Option<String>,
-    pub update: bool,
-    /// Installed from a file, so not checked against the Web Store.
-    pub from_file: bool,
-}
-
-#[derive(Clone, Debug, Serialize, specta::Type)]
-pub struct WebExtensionView {
-    pub profile_id: String,
-    pub install_id: String,
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub enabled: bool,
-    pub icon: Option<String>,
-    /// `running`, `starting`, `failed` or `off`.
-    pub state: String,
-    pub error: Option<String>,
-    pub warnings: Vec<String>,
-    pub limitations: Vec<String>,
-    /// `all`, `click` or `sites`; meaningful only when `site_scoped`.
-    pub access: String,
-    pub sites: Vec<String>,
-    /// Whether the extension asked for access to websites at all.
-    pub site_scoped: bool,
-    pub has_options: bool,
-    pub held_update: Option<String>,
-    pub sideloaded: bool,
-    pub pinned: bool,
-}
-
 impl WebExtensions {
     pub(crate) fn new(data_dir: &Path) -> Self {
         Self {
             root: data_dir.join("webext"),
-            state: Mutex::new(None),
-        }
-    }
-
-    /// How many are enabled and how many are installed, for a bug report.
-    pub(crate) fn counts(&self) -> (usize, usize) {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        return imp::counts(self);
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        (0, 0)
-    }
-
-    /// Restores every profile's extensions at launch.
-    pub(crate) fn restore(&self, shell: &Handle) {
-        if let Some(data_dir) = self.root.parent() {
-            remove_previous_repository(data_dir);
-        }
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        {
-            let root = self.root.clone();
-            let callback = shell.callback_handle();
-            restore_in_background(move || {
-                let extensions = WebExtensions {
-                    root,
-                    state: Mutex::new(None),
-                };
-                imp::restore(&extensions, &callback);
-            });
-            imp::start_updates(&self.root, shell);
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = shell;
-    }
-}
-
-/// Removes the package repository left by the previous extension stack, in
-/// the background and best effort. It sealed its directories read-only, so
-/// they are made writable first.
-fn remove_previous_repository(data_dir: &Path) {
-    let path = data_dir.join("extension-repository-v1");
-    if !path.exists() {
-        return;
-    }
-    let spawned = std::thread::Builder::new()
-        .name("zephium-legacy-extension-cleanup".into())
-        .spawn(move || {
-            unseal(&path);
-            if let Err(error) = std::fs::remove_dir_all(&path) {
-                eprintln!("extensions: could not remove the previous repository: {error}");
-            }
-        });
-    if let Err(error) = spawned {
-        eprintln!("extensions: could not start the previous repository cleanup: {error}");
-    }
-}
-
-fn unseal(path: &Path) {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if metadata.file_type().is_symlink() {
-        return;
-    }
-    #[cfg(unix)]
-    let permissions = {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::Permissions::from_mode(if metadata.is_dir() { 0o700 } else { 0o600 })
-    };
-    #[cfg(not(unix))]
-    let permissions = {
-        let mut permissions = metadata.permissions();
-        // Windows only clears the read-only attribute.
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        permissions
-    };
-    let _ = std::fs::set_permissions(path, permissions);
-    if metadata.is_dir()
-        && let Ok(entries) = std::fs::read_dir(path)
-    {
-        for entry in entries.flatten() {
-            unseal(&entry.path());
         }
     }
 }
-
-const UNAVAILABLE: &str = "Extensions are unavailable in this build.";
-
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 static PUBLICATION_JOBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -276,14 +122,6 @@ async fn publication(
     work: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     let slot = PublicationSlot::acquire(&PUBLICATION_JOBS)?;
-    publication_reserved(slot, work).await
-}
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-async fn publication_reserved(
-    slot: PublicationSlot<'static>,
-    work: impl FnOnce() -> Result<(), String> + Send + 'static,
-) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         // The job owns capacity even if its async caller stops waiting.
         let _slot = slot;
@@ -293,421 +131,462 @@ async fn publication_reserved(
     .map_err(|_| "Extension state is unavailable.".to_owned())?
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn take_pending_for_publication<'a>(
-    extensions: &WebExtensions,
-    id: &str,
-    review_id: &str,
-    jobs: &'a std::sync::atomic::AtomicUsize,
-) -> Result<(PublicationSlot<'a>, Pending), String> {
-    // Admission failure must leave the managed review and its snapshots owned.
-    let slot = PublicationSlot::acquire(jobs)?;
-    let pending = imp::take_pending(extensions, id, review_id)?;
-    Ok((slot, pending))
-}
-
-/// Downloads and verifies the extension on the active store page, and
-/// returns what the user is asked to approve.
-pub async fn web_extension_prepare(
-    caller: &Client,
-
-    tab_id: String,
-) -> Result<WebExtensionReview, String> {
-    let shell = caller.services.shell.clone();
-    let extensions = caller.services.extensions.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::prepare(&shell, &extensions, &tab_id).await;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, extensions, tab_id);
-        Err(UNAVAILABLE.into())
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, specta::Type)]
-#[serde(rename_all = "snake_case")]
-pub enum WebExtensionStoreButtonState {
-    Add,
-    Adding,
-    Remove,
-}
-
-/// What the install button on the Web Store listing in `tab_id` shows. A
-/// click on it arrives as `zephium:web-extension-store-click`.
-pub fn web_extension_store_button(
-    caller: &Client,
-    tab_id: String,
-    extension_id: String,
-    state: WebExtensionStoreButtonState,
-    label: String,
-) -> bool {
-    let shell = caller.services.shell.clone();
-    use zephium_core::ports::engine::{StoreButton, StoreButtonState};
-    if !caller.current() {
-        return false;
-    }
-    let Some(tab) = zephium_core::ids::ItemId::parse(&tab_id) else {
-        return false;
-    };
-    if zephium_webext::ExtensionId::parse(&extension_id).is_none() {
-        return false;
-    }
-    let label_chars = label.chars().count();
-    if label_chars == 0 || label_chars > zephium_core::ports::engine::MAX_STORE_BUTTON_LABEL_CHARS {
-        return false;
-    }
-    let state = match state {
-        WebExtensionStoreButtonState::Add => StoreButtonState::Add,
-        WebExtensionStoreButtonState::Adding => StoreButtonState::Adding,
-        WebExtensionStoreButtonState::Remove => StoreButtonState::Remove,
-    };
-    shell.dispatch(zephium_app::Command::ShowStoreButton {
-        tab,
-        button: StoreButton {
-            extension: extension_id,
-            state,
-            label,
-        },
-    })
-}
-
-pub async fn web_extension_confirm(
-    caller: &Client,
-
-    id: String,
-    review_id: String,
-) -> Result<(), String> {
-    let shell = caller.services.shell.clone();
-    let extensions = caller.services.extensions.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        // Freeze the exact managed review before queueing blocking work: a
-        // newer review may replace the slot while publication is waiting.
-        let (slot, pending) =
-            take_pending_for_publication(&extensions, &id, &review_id, &PUBLICATION_JOBS)?;
-        let ticket = match imp::publication_ticket(&extensions, pending.profile) {
-            Ok(ticket) => ticket,
-            Err(error) => {
-                return publication_reserved(slot, move || {
-                    imp::discard(&pending);
-                    Err(error)
-                })
-                .await
-            }
-        };
-        if imp::target(&shell, None).await.map(|target| target.profile) != Ok(pending.profile) {
-            return publication_reserved(slot, move || {
-                imp::discard(&pending);
-                Err("The extension profile changed. Review it again before installing.".into())
-            })
-            .await;
-        }
-        let app = caller.clone();
-        let shell = shell.clone();
-        publication_reserved(slot, move || {
-            let extensions = app.services.extensions.clone();
-            imp::confirm(&shell, &extensions, pending, ticket)
-        })
-        .await
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, extensions, id, review_id);
-        Err(UNAVAILABLE.into())
-    }
-}
-
-pub async fn web_extension_cancel(caller: &Client, review_id: String) {
-    if !caller.current() {
-        return;
-    }
-    let pending = {
-        let extensions = caller.services.extensions.clone();
-        cancel_pending(&extensions, &review_id)
-    };
-    if let Some(pending) = pending {
-        discard_cancelled(pending).await;
-    }
-}
-
-async fn discard_cancelled(pending: Pending) {
-    let _ = tokio::task::spawn_blocking(move || discard_pending(&pending)).await;
-}
-
-fn discard_pending(pending: &Pending) {
-    let _ = std::fs::remove_dir_all(&pending.staged);
-    if let Original::Folder(path) = &pending.original {
-        let _ = std::fs::remove_dir_all(path);
-    }
-}
-
-fn cancel_pending(extensions: &WebExtensions, review_id: &str) -> Option<Pending> {
-    let mut state = extensions.state.lock().ok()?;
-    if state
-        .as_ref()
-        .is_some_and(|pending| pending.review_id == review_id)
-    {
-        state.take()
-    } else {
-        None
-    }
-}
-
-pub async fn web_extension_list(caller: &Client) -> Result<Vec<WebExtensionView>, String> {
-    let shell = caller.services.shell.clone();
-    let extensions = caller.services.extensions.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::list(&shell, &extensions).await;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, extensions);
-        Err(UNAVAILABLE.into())
-    }
-}
-
-pub async fn web_extension_set_enabled(
-    caller: &Client,
-
-    id: String,
-    enabled: bool,
-) -> Result<(), String> {
-    let shell = caller.services.shell.clone();
-    let extensions = caller.services.extensions.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::set_enabled(&shell, &extensions, &id, enabled).await;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, extensions, id, enabled);
-        Err(UNAVAILABLE.into())
-    }
-}
-
-/// Puts the extension's button in the address field, or back in the tray.
-pub async fn web_extension_set_pinned(
-    caller: &Client,
-
-    id: String,
-    pinned: bool,
-) -> Result<(), String> {
-    let shell = caller.services.shell.clone();
-    let extensions = caller.services.extensions.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::set_pinned(&shell, &extensions, &id, pinned).await;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, extensions, id, pinned);
-        Err(UNAVAILABLE.into())
-    }
-}
-
-/// Retries only the exact installation displayed in the Extensions page.
-pub async fn web_extension_retry(
-    caller: &Client,
-
-    profile_id: String,
-    install_id: String,
-) -> Result<(), String> {
-    let shell = caller.services.shell.clone();
-    let extensions = caller.services.extensions.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::retry(
-        &shell,
-        &extensions,
-        ProfileId::parse(&profile_id).ok_or("Invalid profile.")?,
-        zephium_core::ids::ExtensionInstallId::parse(&install_id).ok_or("Invalid installation.")?,
-    )
-    .await;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, extensions, profile_id, install_id);
-        Err(UNAVAILABLE.into())
-    }
-}
-
 /// Forgets access an extension gave up itself, so the next launch doesn't
 /// grant it again.
 pub(crate) fn access_removed(
     extensions: &std::sync::Arc<WebExtensions>,
-    removal: zephium_ipc::WebExtensionAccessRemovalView,
+    removal: WebExtensionAccessRemoval,
 ) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let extensions = extensions.clone();
         tokio::spawn(async move {
-            let result = publication(move || imp::access_removed(&extensions, removal)).await;
+            let result = publication(move || record_removal(&extensions, removal)).await;
             if let Err(error) = result {
                 eprintln!("webext: could not record removed access: {error}");
             }
         });
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = (app, removal);
+}
+static PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
+
+impl WebExtensions {
+    fn packages(&self, id: &str) -> PathBuf {
+        self.root.join("packages").join(id)
+    }
+
+    fn registry_path(&self, profile: ProfileId) -> PathBuf {
+        self.root.join("profiles").join(format!("{profile}.json"))
+    }
+
+    fn registry(&self, profile: ProfileId) -> Registry {
+        std::fs::read(self.registry_path(profile))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_existing(&self, profile: ProfileId, registry: &Registry) -> Result<(), String> {
+        if self.save_holder(profile, registry)? {
+            Ok(())
+        } else {
+            Err("The extension profile was removed.".into())
+        }
+    }
+
+    fn save_holder(&self, profile: ProfileId, registry: &Registry) -> Result<bool, String> {
+        let _registry_io = zephium_core::extensions::REGISTRY_IO
+            .lock()
+            .map_err(|_| "Extension state is unavailable.")?;
+        match std::fs::metadata(self.registry_path(profile)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+            Ok(metadata) if !metadata.is_file() => {
+                return Err("Extension registry is unavailable.".into())
+            }
+            Ok(_) => {}
+        }
+        self.save_unlocked(profile, registry)?;
+        Ok(true)
+    }
+
+    fn save_unlocked(&self, profile: ProfileId, registry: &Registry) -> Result<(), String> {
+        let path = self.registry_path(profile);
+        let parent = path.parent().ok_or("invalid registry path")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let temporary = path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec_pretty(registry).map_err(|e| e.to_string())?;
+        std::fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&temporary, &path).map_err(|e| e.to_string())
+    }
+
+    fn load(
+        &self,
+        entry: &Entry,
+        install: ExtensionInstallId,
+        start_background: bool,
+    ) -> WebExtensionLoad {
+        WebExtensionLoad {
+            install,
+            extension_id: entry.id.clone(),
+            root: self.packages(&entry.id).join(&entry.package),
+            permissions: entry.permissions.clone(),
+            external_native_messaging:
+                zephium_webext::permissions::external_native_messaging_allowed(
+                    &entry.reviewed_permissions,
+                    entry.publisher_verified,
+                ) || (entry.publisher_verified && entry.native_messaging_granted),
+            native_messaging_grantable: entry.publisher_verified,
+            match_patterns: granted_sites(entry),
+            start_background,
+        }
+    }
+
+    pub(crate) fn restore_cards(&self, profile: ProfileId, engine: &zephium_engine::WebviewEngine) {
+        use zephium_core::ports::engine::{Engine, NativeDispatch};
+        if self.registry(profile).extensions.is_empty() {
+            return;
+        }
+        let restored = self.restore(profile, |loads, mut ok| {
+            for load in loads {
+                ok &= engine.load_web_extension(profile, load) == NativeDispatch::Scheduled;
+            }
+            ok
+        });
+        if restored != Some(true) {
+            eprintln!("Some extensions could not start")
+        }
+    }
+
+    fn restore(
+        &self,
+        profile: ProfileId,
+        dispatch: impl FnOnce(Vec<WebExtensionLoad>, bool) -> bool,
+    ) -> Option<bool> {
+        let baseline = std::fs::read(self.registry_path(profile)).ok()?;
+        let mut registry = serde_json::from_slice(&baseline).ok()?;
+        let (loads, failures, changed) = self.native_loads(profile, &mut registry);
+        // A deletion or grant change during package preparation wins.
+        let _publication = PUBLICATION.lock().ok()?;
+        let registry_io = zephium_core::extensions::REGISTRY_IO.lock().ok()?;
+        if std::fs::read(self.registry_path(profile)).ok().as_deref() != Some(baseline.as_slice()) {
+            return None;
+        }
+        if changed && self.save_unlocked(profile, &registry).is_err() {
+            eprintln!("extensions: could not commit prepared packages");
+        }
+        drop(registry_io);
+        Some(dispatch(loads, failures.is_empty()))
+    }
+    fn native_loads(
+        &self,
+        profile: ProfileId,
+        registry: &mut Registry,
+    ) -> (
+        Vec<WebExtensionLoad>,
+        Vec<(ExtensionInstallId, String)>,
+        bool,
+    ) {
+        let mut changed = false;
+        let mut loads = Vec::new();
+        let mut failures = Vec::new();
+        for entry in registry.extensions.iter_mut() {
+            // Disabled packages are prepared with their current grants when
+            // explicitly enabled, rather than during startup.
+            if !entry.enabled {
+                continue;
+            }
+            let revision = compat_revision(&entry.access);
+            let too_deep = match self.too_deep(entry) {
+                Ok(too_deep) => too_deep,
+                Err(error) => {
+                    push_failure(&mut failures, entry, error);
+                    continue;
+                }
+            };
+            if too_deep
+                || entry.compat != revision
+                || entry.source.is_empty()
+                || entry.prepared_digest.is_empty()
+            {
+                match self.rebuild(profile, entry, &revision) {
+                    Ok(()) => changed = true,
+                    Err(error) => {
+                        eprintln!("extensions: could not rebuild {}: {error}", entry.id);
+                        push_failure(&mut failures, entry, "The extension package could not be prepared. Retry, or reinstall it from its original source.".into());
+                        continue;
+                    }
+                }
+            }
+            if !entry.enabled {
+                continue;
+            }
+            let Some(install) = ExtensionInstallId::parse(&entry.install) else {
+                continue;
+            };
+            let start_background = entry.started != revision;
+            if start_background {
+                entry.started = revision.clone();
+                changed = true;
+            }
+            loads.push(self.load(entry, install, start_background));
+        }
+        (loads, failures, changed)
+    }
+
+    /// Whether a package sits too deep for WebView2 to load and must be
+    /// republished under a short name; only one published under a long name,
+    /// before names were shortened, can be. An error says why it can't load
+    /// even so, as when the profile's data has moved somewhere deeper.
+    fn too_deep(&self, entry: &Entry) -> Result<bool, String> {
+        if !cfg!(target_os = "windows") {
+            return Ok(false);
+        }
+        let packages = self.packages(&entry.id);
+        // A missing tree fails its load the usual way.
+        let Ok(longest) =
+            zephium_webext::windows::longest_relative_path(&packages.join(&entry.package))
+        else {
+            return Ok(false);
+        };
+        republish_for_depth(&packages, &entry.package, longest)
+    }
+
+    fn rebuild(
+        &self,
+        _profile: ProfileId,
+        entry: &mut Entry,
+        revision: &str,
+    ) -> Result<(), String> {
+        use zephium_webext::package::{publish_directory, tree_digest};
+        let packages = self.packages(&entry.id);
+        let key = if entry.source.is_empty() {
+            &entry.version
+        } else {
+            &entry.source
+        };
+        let original_path = |kind: &str| packages.join(format!("{key}.{kind}"));
+        let original = if original_path("crx").is_file() {
+            Original::Crx(std::fs::read(original_path("crx")).map_err(|e| e.to_string())?)
+        } else if original_path("zip").is_file() {
+            Original::Zip(std::fs::read(original_path("zip")).map_err(|e| e.to_string())?)
+        } else {
+            Original::Folder(original_path("src"))
+        };
+        if !entry.sideloaded && !matches!(original, Original::Crx(_)) {
+            return Err(
+                "The verified Store package is unavailable; review its signed update again.".into(),
+            );
+        }
+        let source = original_identity(&original)?;
+        if !entry.source.is_empty() && entry.source != source {
+            return Err("The original package identity changed.".into());
+        }
+        // A package rebuild must not recreate a deleted profile's staging.
+        // TempDir also cleans abandoned/failed work without a profile lease.
+        std::fs::create_dir_all(&packages).map_err(|error| error.to_string())?;
+        let temporary = tempfile::Builder::new()
+            .prefix(".rebuild-")
+            .tempdir_in(&packages)
+            .map_err(|error| error.to_string())?;
+        let staged = temporary.path().join("package");
+        let result = (|| {
+            let limits = archive::Limits::default();
+            match &original {
+                Original::Crx(bytes) => {
+                    let expected = ExtensionId::parse(&entry.id).ok_or("invalid extension id")?;
+                    let verified =
+                        crx::verify(bytes, Some(&expected)).map_err(|e| e.to_string())?;
+                    archive::extract(verified.zip, &staged, &limits).map_err(|e| e.to_string())?;
+                    platform::record_signed_key(&staged, verified.public_key)?;
+                }
+                Original::Zip(bytes) => {
+                    archive::extract(bytes, &staged, &limits).map_err(|e| e.to_string())?;
+                }
+                Original::Folder(path) => {
+                    archive::copy_dir(path, &staged, &limits).map_err(|e| e.to_string())?;
+                }
+            }
+            let manifest = Manifest::load(&staged).map_err(|error| error.to_string())?;
+            if manifest.version() != Some(entry.version.as_str()) {
+                return Err("The original package version changed.".into());
+            }
+            let reviewed_permissions = (!entry.sideloaded).then(|| {
+                manifest
+                    .permissions()
+                    .into_iter()
+                    .filter(|permission| entry.permissions.contains(permission))
+                    .collect::<Vec<_>>()
+            });
+            prepare_package(&staged, &entry.access)?;
+            let prepared_digest = tree_digest(&staged).map_err(|e| e.to_string())?;
+            let package =
+                zephium_webext::package::publication_identity(&source, revision, &prepared_digest);
+            keep_original(&packages, &source, &original)?;
+            publish_directory(&staged, &packages.join(&package)).map_err(|e| e.to_string())?;
+            entry.package = package;
+            entry.source = source;
+            entry.prepared_digest = prepared_digest;
+            entry.compat = revision.to_owned();
+            if let Some(reviewed_permissions) = reviewed_permissions {
+                entry.reviewed_permissions = reviewed_permissions;
+                entry.publisher_verified = true;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(staged);
+        }
+        result
+    }
 }
 
-/// Answers an extension's run-time request for access; granted access is
-/// kept for the next launch.
-pub async fn web_extension_answer_access(
-    caller: &Client,
-    request: zephium_ipc::WebExtensionAccessRequestView,
-    allowed: bool,
-) -> Result<(), String> {
-    let shell = caller.services.shell.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+fn push_failure(failures: &mut Vec<(ExtensionInstallId, String)>, entry: &Entry, message: String) {
+    if failures.len() < zephium_core::extensions::MAX_EXTENSION_INSTALLS_PER_PROFILE
+        && let Some(install) = ExtensionInstallId::parse(&entry.install)
     {
-        let app = caller.clone();
-        let shell = shell.clone();
-        publication(move || {
-            let extensions = app.services.extensions.clone();
-            imp::answer_access(
-                |command| {
-                    shell.dispatch(command);
-                },
-                &extensions,
-                request,
-                allowed,
-            )
-        })
-        .await
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, request, allowed);
-        Err(UNAVAILABLE.into())
+        failures.push((install, message));
     }
 }
 
-pub async fn web_extension_uninstall(caller: &Client, id: String) -> Result<(), String> {
-    let shell = caller.services.shell.clone();
-    let extensions = caller.services.extensions.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::uninstall(&shell, &extensions, &id).await;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, extensions, id);
-        Err(UNAVAILABLE.into())
-    }
-}
-
-/// Chooses which sites an extension may use: `all` it asked for, only on
-/// `click`, or the listed `sites`.
-pub async fn web_extension_set_access(
-    caller: &Client,
-
-    id: String,
-    mode: String,
-    sites: Vec<String>,
-) -> Result<(), String> {
-    let shell = caller.services.shell.clone();
-    let extensions = caller.services.extensions.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::set_access(&shell, &extensions, &id, &mode, sites).await;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, extensions, id, mode, sites);
-        Err(UNAVAILABLE.into())
-    }
-}
-
-pub async fn web_extension_open_options(caller: &Client, id: String) -> Result<(), String> {
-    let shell = caller.services.shell.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::open_options(&shell, &id).await;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, id);
-        Err(UNAVAILABLE.into())
-    }
-}
-
-/// Lets the user pick a `.crx` or `.zip` file, or with `folder` an unpacked
-/// extension, and returns what they are asked to approve; `None` when they
-pub async fn web_extension_prepare_file(
-    caller: &Client,
-
-    path: String,
-) -> Result<WebExtensionReview, String> {
-    let shell = caller.services.shell.clone();
-    let extensions = caller.services.extensions.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::prepare_file(&shell, &extensions, PathBuf::from(path)).await;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, extensions, path);
-        Err(UNAVAILABLE.into())
-    }
-}
-
-/// Reviews the newest store version of an extension whose update waits for
-/// the user's approval.
-pub async fn web_extension_review_update(
-    caller: &Client,
-
-    id: String,
-) -> Result<WebExtensionReview, String> {
-    let shell = caller.services.shell.clone();
-    let extensions = caller.services.extensions.clone();
-    if !caller.current() {
-        return Err(UNAVAILABLE.into());
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::review_update(&shell, &extensions, &id).await;
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shell, extensions, id);
-        Err(UNAVAILABLE.into())
-    }
-}
-
-/// An extension package among files dropped on the browser: one `.crx` or
-/// `.zip` file, or one folder with a manifest.
-pub fn dropped_package(paths: &[PathBuf]) -> Option<String> {
-    let [path] = paths else {
-        return None;
+/// Whether a package published as `package` under `packages`, its longest file
+/// path inside being `longest`, loads where it is; if not, whether a short name
+/// would make it (`true`, to republish) or why nothing will (the error).
+fn republish_for_depth(packages: &Path, package: &str, longest: usize) -> Result<bool, String> {
+    use zephium_webext::package::{is_long_publication, publication_identity};
+    use zephium_webext::windows::path_budget;
+    let Err(refusal) = path_budget(&packages.join(package), longest) else {
+        return Ok(false);
     };
-    let package = match path.extension().and_then(|extension| extension.to_str()) {
-        Some("crx" | "zip") => path.is_file(),
-        _ => path.join("manifest.json").is_file(),
-    };
-    package.then(|| path.to_string_lossy().into_owned())
+    // A short name is as short as one gets.
+    if !is_long_publication(package) {
+        return Err(refusal);
+    }
+    path_budget(&packages.join(publication_identity("", "", "")), longest)?;
+    Ok(true)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-mod imp;
+#[cfg(test)]
+#[test]
+fn a_package_past_the_path_limit_is_republished_only_where_a_short_name_fits() {
+    use zephium_webext::package::publication_identity;
+    use zephium_webext::windows::MAX_LOADABLE_PATH;
+    let packages = Path::new(r"C:\Users\user\AppData\Roaming\app.zephium\webext\packages\ext");
+    let short = publication_identity("crx-a", "windows-1", "digest");
+    let long = format!("pkg-{}", "0".repeat(64));
+    let root_len = |name: &str| packages.join(name).to_string_lossy().encode_utf16().count();
+    // The longest path that still loads under a short name.
+    let fits_short = MAX_LOADABLE_PATH - root_len(&short) - 1;
+    assert_eq!(republish_for_depth(packages, &short, fits_short), Ok(false));
+    assert_eq!(republish_for_depth(packages, &long, fits_short), Ok(true));
+    assert_eq!(
+        republish_for_depth(packages, &long, fits_short - 48),
+        Ok(false)
+    );
+    // Too deep even for a short name: it says so rather than loading nothing.
+    let refused = republish_for_depth(packages, &short, fits_short + 1).unwrap_err();
+    assert!(refused.contains("can't load on Windows"), "{refused}");
+    assert!(republish_for_depth(packages, &long, fits_short + 1).is_err());
+}
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn restore_in_background(work: impl FnOnce() + Send + 'static) {
-    tokio::task::spawn_blocking(work);
+/// The sites an extension is granted under the user's access choice.
+fn granted_sites(entry: &Entry) -> Vec<String> {
+    match &entry.access {
+        Access::All => entry.hosts.clone(),
+        Access::Click => Vec::new(),
+        Access::Sites { sites } => sites
+            .iter()
+            .flat_map(|site| [format!("*://{site}/*"), format!("*://*.{site}/*")])
+            .collect(),
+    }
+}
+fn record_removal(
+    extensions: &WebExtensions,
+    removal: WebExtensionAccessRemoval,
+) -> Result<(), String> {
+    let profile = removal.profile;
+    let _publication = PUBLICATION
+        .lock()
+        .map_err(|_| "Extension state is unavailable.")?;
+    let mut registry = extensions.registry(profile);
+    let Some(entry) = registry
+        .extensions
+        .iter_mut()
+        .find(|entry| entry.id == removal.extension_id)
+    else {
+        return Ok(());
+    };
+    // Access the person accepted at install stays; only what was granted
+    // later can be given up.
+    let native = entry.native_messaging_granted
+        && removal.permissions.iter().any(|p| p == "nativeMessaging");
+    entry.native_messaging_granted &= !native;
+    let reviewed = |permission: &String| {
+        entry.reviewed_permissions.contains(permission) || permission == "nativeMessaging"
+    };
+    let before = (entry.permissions.len(), entry.hosts.len());
+    entry
+        .permissions
+        .retain(|permission| reviewed(permission) || !removal.permissions.contains(permission));
+    entry.hosts.retain(|host| !removal.patterns.contains(host));
+    if !native && before == (entry.permissions.len(), entry.hosts.len()) {
+        return Ok(());
+    }
+    extensions.save_existing(profile, &registry)
+}
+fn read_package(path: &Path) -> Result<Vec<u8>, String> {
+    let size = std::fs::metadata(path)
+        .map_err(|_| "That file can't be read.")?
+        .len();
+    if size > MAX_PACKAGE_BYTES {
+        return Err("The extension is too large.".into());
+    }
+    std::fs::read(path).map_err(|_| "That file can't be read.".into())
+}
+/// Stores what a package was installed from, so it can be rebuilt when the
+/// compatibility layer changes.
+fn original_identity(original: &Original) -> Result<String, String> {
+    use zephium_webext::package::{bytes_digest, tree_digest};
+    Ok(match original {
+        Original::Crx(bytes) => format!("crx-{}", bytes_digest(bytes)),
+        Original::Zip(bytes) => format!("zip-{}", bytes_digest(bytes)),
+        Original::Folder(path) => format!("src-{}", tree_digest(path).map_err(|e| e.to_string())?),
+    })
+}
+
+fn keep_original(packages: &Path, source: &str, original: &Original) -> Result<(), String> {
+    if original_identity(original)? != source {
+        return Err("The reviewed package source changed.".into());
+    }
+    match original {
+        Original::Crx(bytes) | Original::Zip(bytes) => {
+            let kind = if matches!(original, Original::Crx(_)) {
+                "crx"
+            } else {
+                "zip"
+            };
+            let target = packages.join(format!("{source}.{kind}"));
+            if target.exists() {
+                let existing = read_package(&target)?;
+                if existing == *bytes {
+                    return Ok(());
+                }
+                return Err("A different package already occupies the source identity.".into());
+            }
+            let temporary = packages.join(format!(".{}.tmp", ExtensionInstallId::generate()));
+            let result = (|| -> std::io::Result<()> {
+                use std::io::Write as _;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temporary)?;
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                // A hard link publishes a complete original without replacing
+                // anything another profile may already reference.
+                match std::fs::hard_link(&temporary, &target) {
+                    Ok(()) => Ok(()),
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::AlreadyExists
+                            && std::fs::read(&target)? == *bytes =>
+                    {
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
+            })();
+            let _ = std::fs::remove_file(temporary);
+            result.map_err(|e| e.to_string())
+        }
+        Original::Folder(path) => {
+            let target = packages.join(format!("{source}.src"));
+            // Copy because a compatibility rebuild may share this original.
+            let temporary = packages.join(format!(".{}.src", ExtensionInstallId::generate()));
+            archive::copy_dir(path, &temporary, &archive::Limits::default())
+                .map_err(|e| e.to_string())?;
+            zephium_webext::package::publish_directory(&temporary, &target)
+                .map_err(|e| e.to_string())
+        }
+    }
 }

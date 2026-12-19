@@ -608,14 +608,12 @@ impl Session {
         }
         if let Some(at) = self.queue.iter().position(|j| {
             matches!(j.work, Work::Passage(_)) && key::same_page(&j.url, &state.seed.url)
-        }) {
-            if let Some(Job {
-                work: Work::Passage(pos),
-                ..
-            }) = self.queue.remove(at)
-            {
-                state.shared_passage = Some(pos);
-            }
+        }) && let Some(Job {
+            work: Work::Passage(pos),
+            ..
+        }) = self.queue.remove(at)
+        {
+            state.shared_passage = Some(pos);
         }
         self.sites[side] = Some(state);
         let id = self.id();
@@ -702,17 +700,16 @@ impl Session {
                         .and_then(|r| passage::featured(query, f, r));
                 }
                 let count = self.cfg.result_pages as usize;
-                if let Some(hit) = layer.organic.first() {
-                    if let Some(site) = SiteKey::from_url(&hit.url) {
-                        let name = site.as_str().split('.').next().unwrap_or_default();
-                        if query.terms().iter().any(|w| {
-                            w.trim_end_matches('?') == site.as_str()
-                                || !hit.sitelinks.is_empty() && w == name
-                        }) {
-                            if let Some(seed) = self.side_seed(&doc, site.as_str()) {
-                                seeds.push((0, seed));
-                            }
-                        }
+                if let Some(hit) = layer.organic.first()
+                    && let Some(site) = SiteKey::from_url(&hit.url)
+                {
+                    let name = site.as_str().split('.').next().unwrap_or_default();
+                    if query.terms().iter().any(|w| {
+                        w.trim_end_matches('?') == site.as_str()
+                            || !hit.sitelinks.is_empty() && w == name
+                    }) && let Some(seed) = self.side_seed(&doc, site.as_str())
+                    {
+                        seeds.push((0, seed));
                     }
                 }
                 if layer.organic.len() > count {
@@ -790,16 +787,16 @@ impl Session {
             }
             let id = &self.destinations[index].id;
             let cache = self.destination_cache.as_ref();
-            if !self.robots.contains_key(&host) {
-                if let Some((_, rules)) = cache.and_then(|c| c.robots(&host)).filter(|(at, r)| {
+            if !self.robots.contains_key(&host)
+                && let Some((_, rules)) = cache.and_then(|c| c.robots(&host)).filter(|(at, r)| {
                     self.cfg
                         .now
                         .checked_sub(*at)
                         .is_some_and(|age| age < MEMO_TTL)
                         && r.valid()
-                }) {
-                    self.robots.insert(host.clone(), rules);
-                }
+                })
+            {
+                self.robots.insert(host.clone(), rules);
             }
             if let Some((age, glance)) = cache
                 .and_then(|c| c.glance(id))
@@ -825,10 +822,10 @@ impl Session {
             if index >= destinations::EAGER_GLANCES {
                 continue;
             }
-            if !self.robots.contains_key(&host) {
-                if let Ok(rules) = url.join("/robots.txt") {
-                    self.enqueue(Work::Robots, rules);
-                }
+            if !self.robots.contains_key(&host)
+                && let Ok(rules) = url.join("/robots.txt")
+            {
+                self.enqueue(Work::Robots, rules);
             }
             self.enqueue(Work::Glance(index), url);
         }
@@ -1052,15 +1049,16 @@ impl Session {
                 state
                     .asked
                     .extend(place.asked_sections(doc.page()).map(|e| e.id.clone()));
-                if place.focus.is_none() && state.asked.is_empty() && probe_available {
-                    if let Some(entry) = state
+                if place.focus.is_none()
+                    && state.asked.is_empty()
+                    && probe_available
+                    && let Some(entry) = state
                         .requested
                         .as_ref()
                         .and_then(|role| place.likely_section(role, doc.page()))
-                    {
-                        state.asked.insert(entry.id.clone());
-                        state.probed_section = true;
-                    }
+                {
+                    state.asked.insert(entry.id.clone());
+                    state.probed_section = true;
                 }
                 state.asked.clone()
             }

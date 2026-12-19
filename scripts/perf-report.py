@@ -52,16 +52,16 @@ def restore(parent):
         child.rename(dest / child.name)
 
 
-def measure(parent, mode, idle=False):
+def measure(parent, mode, idle=False, binary=BINARY):
     env = dict(os.environ, TMPDIR=str(parent), TEMP=str(parent), TMP=str(parent),
                ZEPHIUM_MEASURE_URL="http://127.0.0.1/", ZEPHIUM_MEASURE_PAIR=mode)
-    command = [BINARY, "--temporary", "--measure"]
+    command = [binary, "--temporary", "--measure"]
     if idle:
         command.append("--measure-idle")
     elapsed = early = None
     samples = []
     restored = False
-    clean = False
+    ready = clean = False
     started = time.monotonic()
     with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as app:
@@ -83,6 +83,7 @@ def measure(parent, mode, idle=False):
                 elif re.fullmatch(rb"MEASURE draws [0-9]{1,20}", line) and idle:
                     samples.append((*usage(app), int(line.split()[2]), time.monotonic()))
                 elif line == b"MEASURE ready":
+                    ready = True
                     app.stdin.write(b"quit\n")
                     app.stdin.flush()
                 elif line == b"MEASURE clean":
@@ -99,7 +100,7 @@ def measure(parent, mode, idle=False):
                     app.kill()
             app.wait()
             watchdog.join()
-    if app.returncode or not clean or elapsed is None or restored != (mode == "warm"):
+    if app.returncode or not ready or not clean or elapsed is None or restored != (mode == "warm"):
         raise RuntimeError(f"Incomplete {mode} launch (exit {app.returncode})")
     if mode == "fresh":
         profile(parent).rename(parent / "seed")
@@ -113,29 +114,43 @@ def measure(parent, mode, idle=False):
     return elapsed, (early, settled, end_cpu - cpu, end_frames - frames, end - start)
 
 
+def failed(idle, peak, status):
+    return bool(status) or not peak or idle[3] != 0
+
+
 def markdown(launches, idle, peak, status):
     early, settled, cpu, frames, span = idle
     memory = "working set" if os.name == "nt" else "physical footprint"
     host = f"Windows {platform.version()}" if os.name == "nt" else f"macOS {platform.mac_ver()[0]}"
+    # First report, 20261218-194027-893330. Its scene check failed.
+    reference = {"fresh": (3113.4, 4082.2), "warm": (404.3, 454.5)}
     rows = ["# Zephium performance", "",
+            "**Failed**" if failed(idle, peak, status) else "**Passed**", "",
+            "Deltas are against 20261218-194027-893330 on macOS 27.2.1 arm64. "
+            "Only idle draws have a hard limit. The reference scene check failed, "
+            "so its peak is partial.", "",
             f"{host} · {platform.machine()} · "
             "release with assertions for the local check fixtures", "",
+            "Windows working set and macOS physical footprint measure different things. "
+            "Cross-host differences are descriptive only.", "",
             "| First interactive frame | p50 | p95 | Five launches (ms) |",
             "|---|---:|---:|---|"]
     for mode, runs in launches.items():
         if len(runs) != 5:
             raise ValueError("Five launches required")
         ordered = sorted(runs)
-        rows.append(f"| {mode.title()} | {ordered[2]:.1f} ms | {ordered[4]:.1f} ms | "
+        median, high = reference[mode]
+        rows.append(f"| {mode.title()} | {ordered[2]:.1f} ms ({ordered[2]-median:+.1f}) | "
+                    f"{ordered[4]:.1f} ms ({ordered[4]-high:+.1f}) | "
                     + ", ".join(f"{run:.1f}" for run in runs) + " |")
-    peak_text = f"{peak:.1f} MiB" if peak else "unavailable"
+    peak_text = f"{peak:.1f} MiB ({peak-311.8:+.1f})" if peak else "unavailable"
     if status:
         peak_text += " (check failed)"
     rows.extend(["", "| Shell measurement | Result |", "|---|---:|",
-                 f"| {memory.title()} at 5 s | {early:.1f} MiB |",
-                 f"| {memory.title()} at 60 s | {settled:.1f} MiB |",
+                 f"| {memory.title()} at 5 s | {early:.1f} MiB ({early-173.3:+.1f}) |",
+                 f"| {memory.title()} at 60 s | {settled:.1f} MiB ({settled-105.5:+.1f}) |",
                  f"| Peak {memory} during check scenes | {peak_text} |",
-                 f"| Settled idle CPU time | {cpu:.2f} ms |",
+                 f"| Settled idle CPU time | {cpu:.2f} ms ({cpu-7.56:+.2f}) |",
                  f"| Settled idle GPUI draws (expected 0) | {frames} |", "",
                  "Each fresh launch creates a throwaway profile. Its warm partner reopens the "
                  "saved data. Timings include process startup and end at the frame callback "
@@ -149,10 +164,18 @@ def markdown(launches, idle, peak, status):
 def main():
     common = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], text=True).strip()
     base = Path(common).resolve().parent / ".claude/plans/zephium-2/build"
+    base = Path(os.getenv("ZEPHIUM_PERF_ROOT", base)).resolve()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     # Always use the local recording, independent of the developer's services.
     for key in ("ZEPHIUM_MODEL_ORIGIN", "ZEPHIUM_SEARCH_ORIGIN", "GPUI_A11Y_ACTIVE"):
         os.environ.pop(key, None)
+    if sys.argv[1:] == ["--smoke"]:
+        with tempfile.TemporaryDirectory() as parent:
+            elapsed, _ = measure(Path(parent), "smoke", binary=ROOT / "target/debug" / BINARY.name)
+            print(f"Interactive in {elapsed:.1f} ms, clean quit")
+        return 0
+    if sys.argv[1:]:
+        sys.exit("usage: perf-report.py [--smoke]")
     launches = {"fresh": [], "warm": []}
     for i in range(5):
         with tempfile.TemporaryDirectory() as parent:
@@ -173,7 +196,9 @@ def main():
     report.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     report.write_text(markdown(launches, idle, peak, status), encoding="utf-8")
     print(report)
-    return int(bool(status) or not peak)
+    if idle[3]:
+        print(f"Idle GPUI draws: {idle[3]} (limit 0)", file=sys.stderr)
+    return int(failed(idle, peak, status))
 
 
 if __name__ == "__main__":

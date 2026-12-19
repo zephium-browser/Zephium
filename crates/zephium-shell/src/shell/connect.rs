@@ -3,9 +3,9 @@ use crate::pages::{runs, workflows as wf, DownloadProgress};
 use answer::{AnswerIntent, Now, RunIntent, RunView};
 use flow::{FlowIntent, RunState};
 use gpui::SharedString;
-use zephium_app::product as p;
 use zephium_core::downloads::{DownloadCall, DownloadCompletion, DownloadResponse};
 use zephium_host::cards::outside;
+use zephium_host::product as p;
 
 mod agent;
 mod maps;
@@ -26,14 +26,11 @@ pub(super) struct Connected {
     cut: Option<Task<()>>,
     transfers: HashMap<String, u64>,
     replies: HashMap<String, Task<()>>,
-    pub(super) open_task: Option<u64>,
+    pub(super) open_task: Option<p::ResourceId>,
 }
 
 impl Shell {
     pub(super) fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.product().is_none() {
-            return;
-        }
         let shell = cx.entity();
         self._subs.extend([
             cx.subscribe_in(&shell, window, |s, _, i: &RunIntent, w, cx| {
@@ -94,9 +91,7 @@ impl Shell {
                         {
                             return;
                         }
-                        let Some(product) = s.store.product() else {
-                            return;
-                        };
+                        let product = &s.store;
                         if let Some((&id, _)) = product
                             .state
                             .workflows
@@ -128,15 +123,6 @@ impl Shell {
         self.connected.permission_reply = None;
         self.expire_outside(cx);
     }
-    pub(super) fn local(&self, id: p::CardId) -> Option<CardId> {
-        self.store
-            .product()?
-            .state
-            .bindings
-            .cards
-            .iter()
-            .find_map(|(&k, &(c, _))| (c == id).then_some(k))
-    }
     pub fn work_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connected.agent.document.is_none() {
             self.restore_agent(window, cx)
@@ -149,12 +135,13 @@ impl Shell {
         self.restore_agent(window, cx);
         self.restore_map(cx);
         if let Some(id) = self.connected.open_task
-            && self.store.product().is_some_and(|p| {
+            && {
+                let p = &self.store;
                 p.state
                     .tasks
                     .get(&id)
                     .is_some_and(|(t, _)| t.context.workspace == p.state.native.workspace)
-            })
+            }
         {
             self.connected.open_task = None;
             self.open_task(id, window, cx)
@@ -181,9 +168,7 @@ impl Shell {
     }
     fn project_places(&mut self, cx: &mut Context<Self>) {
         use places::*;
-        let Some(product) = self.store.product() else {
-            return;
-        };
+        let product = &self.store;
         let state = &product.state;
         let tasks = state
             .tasks
@@ -203,11 +188,9 @@ impl Shell {
                 let by = match t.context.owner {
                     p::Owner::Person => None,
                     p::Owner::Agent => Some("Zephium".into()),
-                    p::Owner::Workflow(w) => state
-                        .workflows
-                        .values()
-                        .find(|f| f.id == w)
-                        .map(|w| w.command.clone().into()),
+                    p::Owner::Workflow(w) => {
+                        state.workflows.get(&w).map(|w| w.command.clone().into())
+                    }
                     p::Owner::OutsideAgent(_) => Some("Outside agent".into()),
                 };
                 TaskRow {
@@ -226,10 +209,8 @@ impl Shell {
             .iter()
             .filter(|g| g.session.scope.space == state.native.space)
             .filter_map(|g| {
-                let (&id, (t, _)) = state
-                    .tasks
-                    .iter()
-                    .find(|(_, (t, _))| t.id == g.session.run)?;
+                let id = g.session.run;
+                let (t, _) = state.tasks.get(&id)?;
                 let mut may = vec!["Read this space".into()];
                 if g.pages {
                     may.push("Use browser pages".into())
@@ -258,17 +239,21 @@ impl Shell {
             (p::AppliesTo::Profile, "Profile".to_owned()),
             (
                 p::AppliesTo::Space(state.native.space),
-                self.snap
+                self.store
+                    .state
+                    .snapshot
                     .spaces
                     .iter()
-                    .find(|s| s.id == self.scope.space)
+                    .find(|s| s.id == self.store.state.scope.space)
                     .map_or_else(|| "Space".into(), |s| s.name.clone()),
             ),
         ];
         if let Some(workspace) = state.native.workspace {
             areas.push((
                 p::AppliesTo::Workspace(workspace),
-                self.snap
+                self.store
+                    .state
+                    .snapshot
                     .canvas
                     .as_ref()
                     .map_or_else(|| "Workspace".into(), |c| c.workspace.title().to_string()),
@@ -317,9 +302,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use places::PlaceIntent::*;
-        let Some(state) = self.store.product().map(|p| &p.state) else {
-            return;
-        };
+        let state = &self.store.state;
         match i {
             Correct { fact: id, .. } | Forget(id) => {
                 let Some((fact, _)) = state.facts.get(id) else {
@@ -330,7 +313,7 @@ impl Shell {
                 } else {
                     p::Intent::Forget(fact.id)
                 };
-                self.enqueue(self.scope, m::Job::Native(edit), m::After::Sync);
+                self.enqueue(self.store.state.scope, m::Job::Native(edit), m::After::Sync);
             }
             OpenTask(id) => {
                 if let Some((_, Some((w, _)))) = state.tasks.get(id)
@@ -367,13 +350,11 @@ impl Shell {
             }
         }
     }
-    fn open_task(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+    fn open_task(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
         if self.place != Place::Canvas {
             self.go_back(w, cx)
         }
-        let Some(state) = self.store.product().map(|p| &p.state) else {
-            return;
-        };
+        let state = &self.store.state;
         let Some((t, _)) = state.tasks.get(&id) else {
             return;
         };
@@ -397,7 +378,8 @@ impl Shell {
             t.context
                 .cards
                 .first()
-                .and_then(|id| self.local(*id))
+                .copied()
+                .filter(|id| state.bindings.cards.contains_key(id))
                 .or_else(|| {
                     state.run_cards.iter().find_map(|(id, c)| {
                         (c.kind == p::CardKind::AgentSession(t.id)).then_some(*id)
@@ -420,7 +402,12 @@ impl Shell {
                 self.downloads
                     .retain(|d| !removed.iter().any(|id| id == d.id.as_ref()));
                 for id in removed {
-                    self.connected.transfers.insert(id.clone(), u64::MAX);
+                    // Only the initial list can still contain a removed row.
+                    if self.connected.replies.contains_key("") {
+                        self.connected.transfers.insert(id.clone(), u64::MAX);
+                    } else {
+                        self.connected.transfers.remove(id);
+                    }
                 }
                 entries
             }
@@ -502,6 +489,9 @@ impl Shell {
                         }
                         Ok(value) => s.receive_downloads(&value, cx),
                         _ => {}
+                    }
+                    if id.is_empty() {
+                        s.connected.transfers.retain(|_, rev| *rev != u64::MAX);
                     }
                 });
             }),

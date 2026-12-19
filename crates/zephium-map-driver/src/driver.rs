@@ -643,21 +643,21 @@ impl Run {
             } else {
                 session.handle(Input::Elapsed { time })
             };
-            if let Some(input) = input {
-                if !effects.iter().any(is_end) {
-                    if let Input::Fetch {
-                        result: Ok(answer), ..
-                    } = &input
-                    {
-                        let size = answer.bytes.len() as u64;
-                        let _ = shared
-                            .bytes
-                            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                                Some(n.saturating_add(size))
-                            });
-                    }
-                    effects.extend(session.handle(input));
+            if let Some(input) = input
+                && !effects.iter().any(is_end)
+            {
+                if let Input::Fetch {
+                    result: Ok(answer), ..
+                } = &input
+                {
+                    let size = answer.bytes.len() as u64;
+                    let _ = shared
+                        .bytes
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                            Some(n.saturating_add(size))
+                        });
                 }
+                effects.extend(session.handle(input));
             }
             (session, effects)
         })

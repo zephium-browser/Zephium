@@ -7,7 +7,6 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 mod screen;
-mod shell;
 
 struct Root(AnyView);
 impl Render for Root {
@@ -64,15 +63,11 @@ struct Browser {
 
 fn main() -> Result<()> {
     let lab = std::env::args_os().any(|arg| arg == "--lab");
-    let runtime = lab
-        .then(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_stack_size(16 * 1024 * 1024)
-                .build()
-        })
-        .transpose()?;
-    let _guard = runtime.as_ref().map(|r| r.enter());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(16 * 1024 * 1024)
+        .build()?;
+    let _guard = runtime.enter();
     let advisories = platform::enforce_runtime_security_floor().map_err(anyhow::Error::msg)?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
@@ -81,7 +76,6 @@ fn main() -> Result<()> {
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let temp = builder.prefix("zephium-two-").tempdir()?;
-    let profile = zephium_host::ProfileDirectory::temporary(&temp)?;
 
     gpui_platform::application().run(move |cx| {
         let (location, panel) = if cfg!(target_os = "macos") {
@@ -108,34 +102,16 @@ fn main() -> Result<()> {
             ..Default::default()
         };
         let open = cx.open_window(options, move |window, cx| {
-            window.set_window_title(if lab {
-                "Zephium  ·  Surface lab"
-            } else {
-                "Zephium"
-            });
-            let content: AnyView = if lab {
-                cx.new(
-                    |cx| match Browser::new(true, temp, advisories, window, cx) {
-                        Ok(browser) => browser,
-                        Err(_) => {
-                            eprintln!("Could not initialise the native page host");
-                            std::process::exit(1)
-                        }
-                    },
-                )
-                .into()
-            } else {
-                cx.new(
-                    |cx| match shell::Shell::new(temp, profile, advisories, window, cx) {
-                        Ok(shell) => shell,
-                        Err(_) => {
-                            eprintln!("Could not initialise the browser services");
-                            std::process::exit(1)
-                        }
-                    },
-                )
-                .into()
-            };
+            window.set_window_title("Zephium  ·  Surface lab");
+            let content: AnyView = cx
+                .new(|cx| match Browser::new(lab, temp, advisories, window, cx) {
+                    Ok(browser) => browser,
+                    Err(_) => {
+                        eprintln!("Could not initialise the native page host");
+                        std::process::exit(1)
+                    }
+                })
+                .into();
             cx.new(|_| Root(content))
         });
         cx.spawn(async move |cx| {

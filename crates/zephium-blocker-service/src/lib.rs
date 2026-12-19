@@ -422,10 +422,10 @@ impl ManagedBlocker {
             official_verification: None,
         };
         let mut startup_candidate_yield = None;
-        if let Some(candidate) = candidate {
-            if state.admit_startup_candidate(candidate, crashed_compile.as_deref()) {
-                startup_candidate_yield = Some((Instant::now(), Arc::new(AtomicBool::new(false))));
-            }
+        if let Some(candidate) = candidate
+            && state.admit_startup_candidate(candidate, crashed_compile.as_deref())
+        {
+            startup_candidate_yield = Some((Instant::now(), Arc::new(AtomicBool::new(false))));
         }
         state.recompute_schedule(&initial_status, now_unix());
         state.publish_with_supply(
@@ -716,15 +716,14 @@ impl ManagedBlocker {
                 let marker = self.compile_marker.clone();
                 // Without its name on disk, a list that crashes the browser
                 // would be compiled again on every launch; it waits instead.
-                if let Some(marker) = marker.as_ref() {
-                    if let Err(error) =
+                if let Some(marker) = marker.as_ref()
+                    && let Err(error) =
                         std::fs::write(marker, hex_digest(&identity.manifest_sha256))
-                    {
-                        eprintln!(
-                            "blocker: downloaded list waits; compile marker not written: {error}"
-                        );
-                        return;
-                    }
+                {
+                    eprintln!(
+                        "blocker: downloaded list waits; compile marker not written: {error}"
+                    );
+                    return;
                 }
                 let completion = Arc::clone(&self.transition_completion);
                 let native_validation = self.native_validation.clone();
@@ -1982,10 +1981,9 @@ impl BlockerCompiler for ManagedBlocker {
                     if matches!(
                         &outcome,
                         BlockerCompileOutcome::Failed(BlockerCompileFailure::SourceUnavailable)
-                    ) {
-                        if let Some(identity) = installed {
-                            signal.report(identity);
-                        }
+                    ) && let Some(identity) = installed
+                    {
+                        signal.report(identity);
                     }
                     done(outcome);
                 }),
@@ -2046,10 +2044,10 @@ impl BlockerCompiler for ManagedBlocker {
         let compiler_outcome = self.compiler.shutdown_until(deadline);
         // A list still compiling or under WebKit's check did not crash the
         // browser if the compiler stopped; one that never let it stop did.
-        if compiler_outcome == BlockerShutdownOutcome::Clean {
-            if let Some(marker) = &self.compile_marker {
-                let _ = std::fs::remove_file(marker);
-            }
+        if compiler_outcome == BlockerShutdownOutcome::Clean
+            && let Some(marker) = &self.compile_marker
+        {
+            let _ = std::fs::remove_file(marker);
         }
         let updater_outcome = match updater_thread {
             Some(thread) => join_until(thread, deadline).flatten(),

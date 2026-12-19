@@ -334,10 +334,10 @@ fn linked_picture(field: &Value, page: &Url) -> Option<Url> {
             {
                 continue;
             }
-            if let Ok(url) = page.join(raw) {
-                if target_key(&url).is_some() {
-                    return Some(url);
-                }
+            if let Ok(url) = page.join(raw)
+                && target_key(&url).is_some()
+            {
+                return Some(url);
             }
         }
     }
@@ -365,10 +365,11 @@ impl Glance {
     }
 
     fn add(&mut self, fact: Option<Fact>) {
-        if let Some(fact) = fact {
-            if self.facts.len() < 6 && !self.facts.contains(&fact) {
-                self.facts.push(fact);
-            }
+        if let Some(fact) = fact
+            && self.facts.len() < 6
+            && !self.facts.contains(&fact)
+        {
+            self.facts.push(fact);
         }
     }
 

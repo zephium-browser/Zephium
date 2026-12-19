@@ -1,7 +1,7 @@
 use crate::*;
 use futures_util::{stream, StreamExt};
 use tokio::sync::{mpsc, oneshot, watch};
-use zephium_app::product::ProductService;
+use zephium_product::ProductService;
 
 /// Minted only by the trusted host after the person reviews the whole step.
 pub struct Approval {

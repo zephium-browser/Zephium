@@ -1202,10 +1202,10 @@ pub fn validate_desk_move(
     }
     let mut seen = std::collections::BTreeSet::new();
     for item in items {
-        if let DeskMoveItem::Moment { moment } = item {
-            if !threads::valid_moment(moment) {
-                return Err(WorkError::Invalid);
-            }
+        if let DeskMoveItem::Moment { moment } = item
+            && !threads::valid_moment(moment)
+        {
+            return Err(WorkError::Invalid);
         }
         if !seen.insert(item) {
             return Err(WorkError::Invalid);

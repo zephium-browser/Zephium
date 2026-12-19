@@ -767,29 +767,26 @@ pub(super) fn command_observed(
                 | WorkStepKindV1::RunCommand { decision, .. } => *decision = Some(approve),
                 _ => return Err(WorkError::Invalid),
             }
-            if approve {
-                if let Some(policy) = proposed
+            if approve
+                && let Some(policy) = proposed
                     .local
                     .as_ref()
                     .and_then(|l| l.policy.as_ref())
                     .filter(|p| p.scope == WorkCommandApprovalScopeV1::Folder)
-                {
-                    if !row
-                        .fact
-                        .folder_approvals
-                        .iter()
-                        .any(|a| a.root == policy.root)
-                    {
-                        row.fact.folder_approvals.push(WorkFolderApprovalV1 {
-                            root: policy.root.clone(),
-                            at: std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map_err(|_| WorkError::Unavailable)?
-                                .as_secs()
-                                .to_string(),
-                        });
-                    }
-                }
+                && !row
+                    .fact
+                    .folder_approvals
+                    .iter()
+                    .any(|a| a.root == policy.root)
+            {
+                row.fact.folder_approvals.push(WorkFolderApprovalV1 {
+                    root: policy.root.clone(),
+                    at: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_err(|_| WorkError::Unavailable)?
+                        .as_secs()
+                        .to_string(),
+                });
             }
             row.fact.validate(
                 &read_plan(tx, id, row.fact.spec.plan_revision)?,
@@ -1523,21 +1520,19 @@ pub(super) fn update(
                     .close_pending_steps("Work ended before this step's outcome was confirmed");
                 if pending && status != WorkAttemptStatus::OutcomeUnknown {
                     usage = Some(row.fact.reserved_usage());
-                    if status == WorkAttemptStatus::Succeeded {
-                        if let Some(finish) = row
+                    if status == WorkAttemptStatus::Succeeded
+                        && let Some(finish) = row
                             .fact
                             .steps
                             .iter_mut()
                             .find(|step| matches!(step.kind, WorkStepKindV1::Finish { .. }))
-                        {
-                            if let WorkStepKindV1::Finish { answered, .. } = &mut finish.kind {
-                                *answered = false;
-                            }
-                            finish.note = Some(
-                                "Finished; some background step outcomes could not be confirmed"
-                                    .into(),
-                            );
+                    {
+                        if let WorkStepKindV1::Finish { answered, .. } = &mut finish.kind {
+                            *answered = false;
                         }
+                        finish.note = Some(
+                            "Finished; some background step outcomes could not be confirmed".into(),
+                        );
                     }
                 }
                 stop_parts(&mut row.fact);

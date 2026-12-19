@@ -177,7 +177,9 @@ fn codex_endpoint_arguments_are_toml_values_and_prompt_stays_off_argv() {
     assert!(!args.iter().any(|a| a.contains("person prompt")));
     let parsed: toml::Table = toml::from_str(
         &args[..args.len() - 1]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| p[1].as_str())
             .collect::<Vec<_>>()
             .join("\n"),

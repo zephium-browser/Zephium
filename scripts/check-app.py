@@ -58,6 +58,12 @@ class Site(http.server.BaseHTTPRequestHandler):
             <h1 id="walks" style="position:absolute;left:40px;top:80px;margin:0;
             width:360px;height:60px;font-size:32px">Coastal walks</h1></main>
             <a style="top:260px" href="/journal.txt" download>Save journal</a>"""
+        elif self.path == "/long":
+            # Tall enough to scroll, with the place written down its side.
+            data = (SITE.split(b"<a ")[0].replace(b"Field notes", b"Long walk")
+                    + b"".join(b"<p style='height:68px;margin:0;padding:32px 48px 0;"
+                               b"background:%s;color:white'>Mile %d</p>"
+                               % ((b"#174c42", b"#2c6a5d")[n % 2], n) for n in range(1, 41)))
         elif self.path == "/journal.txt":
             data = b"Coastal walks"
             self.send_response(200)
@@ -113,6 +119,9 @@ def accessibility(picture):
 def report(out, log, status, samples):
     failures, passes, errors, steps = [], [], [], {}
     elapsed = "missing"
+    # WebKit prints this once when a download is refused: no destination means
+    # an empty path. The check refuses one download, so a second line counts.
+    log = log.replace("sandbox_extension_issue_file failed for : 2 (No such file or directory)\n", "", 1)
     for line in log.splitlines():
         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}", line):
             (passes if line.startswith("PASS ") else failures).append(line[5:])
@@ -130,7 +139,8 @@ def report(out, log, status, samples):
     for required in ("clean quit", "journey complete", "Today", *agent, "agent refused",
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
                      "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
-                     "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map"):
+                     "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
+                     "page place kept", "page stopped", "page reloaded"):
         if required not in passes and required not in failures:
             failures.append(f"missing {required}")
     if not {5, 60} <= set(samples) or elapsed == "missing":

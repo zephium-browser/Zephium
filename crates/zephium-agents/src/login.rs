@@ -87,9 +87,8 @@ pub(crate) async fn sign_in(loc: Located, url: oneshot::Sender<String>) -> Resul
                     _=&mut drain,if !drained=>drained=true,
                     result=process.exited(),if !exited=>{if !result?.success(){return Err(Failure::SignedOut)}exited=true;}
                     _=interval.tick()=>{
-                        if let Some((true,out,_))=locate::probe(&loc,&["auth","status"]).await{
-                            if out.len()<=bounds::PROBE && serde_json::from_slice::<serde_json::Value>(&out).is_ok_and(|v|v["loggedIn"]==true){return Ok(())}
-                        }
+                        if let Some((true,out,_))=locate::probe(&loc,&["auth","status"]).await
+                            && out.len()<=bounds::PROBE && serde_json::from_slice::<serde_json::Value>(&out).is_ok_and(|v|v["loggedIn"]==true){return Ok(())}
                     }
                 }
             }

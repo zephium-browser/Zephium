@@ -15,7 +15,7 @@ static STARTED: OnceLock<Instant> = OnceLock::new();
 /// the default hook's message goes to a stderr nobody may be reading, or into
 /// a pipe that never drains before the abort; this one also writes a small
 /// file synchronously.
-pub(crate) fn install(dir: PathBuf) {
+pub fn install(dir: PathBuf) {
     if LOG_DIR.set(dir).is_err() {
         return;
     }
@@ -72,7 +72,7 @@ fn libc_nofollow() -> i32 {
 }
 
 /// Opens the log folder in Finder or Explorer.
-pub(crate) fn reveal() -> bool {
+pub fn reveal() -> bool {
     let Some(dir) = LOG_DIR.get() else {
         return false;
     };

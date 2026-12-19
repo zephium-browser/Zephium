@@ -50,16 +50,15 @@ impl Drop for Records {
             // SAFETY: These records and blobs belong to the successful Cred* allocation,
             // remain live until CredFree, and the documented blob bound is checked.
             unsafe {
-                if let Some(record) = record.as_mut() {
-                    if !record.CredentialBlob.is_null()
-                        && record.CredentialBlobSize <= CRED_MAX_CREDENTIAL_BLOB_SIZE
-                    {
-                        std::slice::from_raw_parts_mut(
-                            record.CredentialBlob,
-                            record.CredentialBlobSize as usize,
-                        )
-                        .zeroize();
-                    }
+                if let Some(record) = record.as_mut()
+                    && !record.CredentialBlob.is_null()
+                    && record.CredentialBlobSize <= CRED_MAX_CREDENTIAL_BLOB_SIZE
+                {
+                    std::slice::from_raw_parts_mut(
+                        record.CredentialBlob,
+                        record.CredentialBlobSize as usize,
+                    )
+                    .zeroize();
                 }
             }
         }

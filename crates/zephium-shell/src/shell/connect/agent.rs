@@ -1,6 +1,6 @@
 use super::*;
 use runs::{Activity, Event, Update};
-use zephium_app::work_lead::workspace as core;
+use zephium_host::cards::runs as core;
 
 #[derive(Default)]
 pub(in crate::shell) struct Agent {
@@ -452,7 +452,7 @@ impl Shell {
                 self.agent_now(Now::Working("Preparing the next step".into()), w, cx)
             }
             Update::Show(id) => {
-                let card = self.local(id).and_then(|local| self.card(local));
+                let card = self.card(id);
                 if let Some(card) = card
                     && self.place == Place::Canvas
                 {
@@ -546,8 +546,8 @@ impl Shell {
                 };
                 if let Some((id, status, label)) = mark {
                     a.marks.insert(id, (status, label.into()));
-                    if let Some(local) = self.local(id) {
-                        self.mark_run(local, Some((status, label.into())), cx)
+                    if self.store.state.bindings.cards.contains_key(&id) {
+                        self.mark_run(id, Some((status, label.into())), cx)
                     }
                 }
                 if matches!(step, Approved | Declined | Corrected | Paused | Stopped) {
@@ -727,8 +727,7 @@ impl Shell {
 
     /// The address of a card the run opened.
     fn card_url(&self, card: p::CardId) -> Option<String> {
-        let local = self.local(card)?;
-        self.board.borrow().faces.get(&local)?.url.clone()
+        self.board.borrow().faces.get(&card)?.url.clone()
     }
 
     /// Notes a page the run opened (`Some(true)`), finished reading
@@ -762,11 +761,11 @@ impl Shell {
             .retain(|_, (st, _)| *st == RunState::Done);
         self.canvas.update(cx, |_, cx| cx.notify());
     }
-    pub(super) fn view_agent(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn view_agent(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
         if self.connected.agent.driver.is_some() {
             return;
         }
-        let Some((task, _)) = self.store.product().and_then(|p| p.state.tasks.get(&id)) else {
+        let Some((task, _)) = self.store.state.tasks.get(&id) else {
             return;
         };
         let Some(key) = self.runs().and_then(|r| r.key(task.id).ok()) else {
@@ -820,13 +819,12 @@ impl Shell {
         self.restore_agent(w, cx)
     }
     pub(super) fn restore_agent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(cards) = self.run_cards() else {
-            return;
-        };
+        let cards = self.run_cards();
         let Some(key) = self.connected.agent.key else {
             if self.connected.agent.driver.is_none()
                 && self.running.is_none()
-                && let Some((&id, _)) = self.store.product().and_then(|p| {
+                && let Some((&id, _)) = {
+                    let p = &self.store;
                     p.state
                         .tasks
                         .iter()
@@ -843,7 +841,7 @@ impl Shell {
                                 .find(|c| c.kind == p::CardKind::AgentSession(t.id))
                                 .map(|c| c.changed)
                         })
-                })
+                }
             {
                 self.view_agent(id, w, cx)
             }
@@ -871,7 +869,7 @@ impl Shell {
                 {
                     return None;
                 }
-                let (_, subject) = self.store.product()?.search_results(id)?;
+                let subject = self.store.search_results(id);
                 let fates = agent.results.get(&c.id);
                 let fate = |url: &str| {
                     fates
@@ -929,11 +927,10 @@ impl Shell {
             .filter(|h| h.icon.is_none())
             .map(|h| h.url.clone())
             .collect();
-        let local = cards.iter().find(|(_, c)| c.id == parent).map(|(k, _)| *k);
         let pages = self
             .cards()
             .iter()
-            .filter(|c| local.is_some() && c.origin.parent() == local)
+            .filter(|c| c.origin.parent() == Some(parent))
             .filter(|c| matches!(c.kind, CardKind::Page(_)))
             .map(|c| c.id)
             .collect();
@@ -955,8 +952,8 @@ impl Shell {
         });
         self.ask_icons(missing);
         for (id, m) in &self.connected.agent.marks {
-            if let Some(local) = self.local(*id) {
-                self.board.borrow_mut().runs.insert(local, m.clone());
+            if self.store.state.bindings.cards.contains_key(id) {
+                self.board.borrow_mut().runs.insert(*id, m.clone());
             }
         }
         if let Some(id) = answer {
@@ -1026,7 +1023,10 @@ impl Shell {
     }
     fn draw_answer(&mut self, cx: &mut Context<Self>) {
         let agent = &self.connected.agent;
-        let Some(card) = agent.answer.and_then(|id| self.local(id)) else {
+        let Some(card) = agent
+            .answer
+            .filter(|id| self.store.state.bindings.cards.contains_key(id))
+        else {
             return;
         };
         let Some(doc) = agent.document.as_ref() else {
@@ -1036,7 +1036,13 @@ impl Shell {
             .sources
             .iter()
             .map(|s| {
-                let card = self.local(s.card);
+                let card = self
+                    .store
+                    .state
+                    .bindings
+                    .cards
+                    .contains_key(&s.card)
+                    .then_some(s.card);
                 let url = s.page.as_ref().map(|(url, _)| url.as_str());
                 let host = url.and_then(media::site);
                 let site = url
@@ -1165,12 +1171,11 @@ impl Shell {
     ) {
         let card = match i {
             AnswerIntent::Result(id, hit) => {
-                if let Some((card, Some(subject))) =
-                    self.store.product().and_then(|p| p.search_results(*id))
-                    && let Ok(edit) = subject.keep(card, &[(hit, None)])
+                if let Some(subject) = self.store.search_results(*id)
+                    && let Ok(edit) = subject.keep(*id, &[(hit, None)])
                 {
                     self.enqueue(
-                        self.scope,
+                        self.store.state.scope,
                         m::Job::Native(edit),
                         m::After::Page(Origin::Card(*id), None),
                     );
@@ -1178,16 +1183,12 @@ impl Shell {
                 return;
             }
             AnswerIntent::OpenRead(id, url) => {
-                let hit = self
-                    .store
-                    .product()
-                    .and_then(|p| p.search_results(*id))
-                    .and_then(|(_, s)| {
-                        s?.hits()
-                            .iter()
-                            .find(|h| h.first.item.url.as_str() == url)
-                            .map(|h| h.first.item.id.clone())
-                    });
+                let hit = self.store.search_results(*id).and_then(|s| {
+                    s.hits()
+                        .iter()
+                        .find(|h| h.first.item.url.as_str() == url)
+                        .map(|h| h.first.item.id.clone())
+                });
                 if let Some(hit) = hit {
                     self.handle_answer(&AnswerIntent::Result(*id, hit), w, cx)
                 }
@@ -1197,7 +1198,13 @@ impl Shell {
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
             AnswerIntent::Set { card, .. } | AnswerIntent::Rewrite(card) => *card,
         };
-        if self.connected.agent.answer.and_then(|id| self.local(id)) != Some(card) {
+        if self
+            .connected
+            .agent
+            .answer
+            .filter(|id| self.store.state.bindings.cards.contains_key(id))
+            != Some(card)
+        {
             return;
         }
         if self.runs().is_none() {
@@ -1223,7 +1230,13 @@ impl Shell {
     }
     /// A plan's steps, saved as the person's own tasks in this workspace.
     fn make_tasks(&mut self, card: CardId, block: u16, cx: &mut Context<Self>) {
-        if self.connected.agent.answer.and_then(|id| self.local(id)) != Some(card) {
+        if self
+            .connected
+            .agent
+            .answer
+            .filter(|id| self.store.state.bindings.cards.contains_key(id))
+            != Some(card)
+        {
             return;
         }
         let Some(doc) = self.connected.agent.document.as_ref() else {
@@ -1238,7 +1251,7 @@ impl Shell {
         else {
             return;
         };
-        let workspace = self.store.product().and_then(|p| p.state.native.workspace);
+        let workspace = self.store.state.native.workspace;
         let answer = self.connected.agent.answer;
         let tasks: Vec<_> = items
             .iter()
@@ -1267,7 +1280,7 @@ impl Shell {
         let count = tasks.len();
         for task in tasks {
             self.enqueue(
-                self.scope,
+                self.store.state.scope,
                 m::Job::Native(p::Intent::SaveTask(Box::new(task))),
                 m::After::Sync,
             );

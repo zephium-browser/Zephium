@@ -87,6 +87,14 @@ pub(super) fn snapshot(db: &Connection, scope: Scope, today: Date) -> Result<Sna
         revision: revision(db, scope.profile)?,
         spaces,
         active,
+        removed_workspace: db
+            .prepare_cached(
+                "SELECT id FROM workspaces
+                 WHERE space_id=?1 AND day IS NULL AND removed>0 AND archived=0
+                 ORDER BY removed DESC LIMIT 1",
+            )?
+            .query_row([scope.space.to_string()], |r| parse(r.get(0)?))
+            .optional()?,
         apps,
         canvas,
     })
@@ -587,14 +595,8 @@ impl Edit<'_> {
                 card: id,
                 url,
                 title,
-                scroll,
-                zoom_percent,
             } => {
-                require(
-                    valid_url(&url)
-                        && text(&title, 4096)
-                        && zephium_core::zoom::valid_percent(zoom_percent),
-                )?;
+                require(valid_url(&url) && text(&title, 4096))?;
                 let Some(Card {
                     kind: CardKind::Page(page),
                     ..
@@ -604,14 +606,8 @@ impl Edit<'_> {
                 };
                 found(
                     db.execute(
-                        "UPDATE pages SET url=?2,title=?3,scroll=?4,zoom=?5 WHERE id=?1",
-                        params![
-                            page.to_string(),
-                            url,
-                            title,
-                            scroll,
-                            f64::from(zoom_percent) / 100.
-                        ],
+                        "UPDATE pages SET url=?2,title=?3 WHERE id=?1",
+                        params![page.to_string(), url, title,],
                     )? == 1,
                 )?;
                 db.execute(

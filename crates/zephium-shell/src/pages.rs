@@ -10,9 +10,9 @@ use gpui::{
     RenderImage, Styled, Window,
 };
 
+pub use crate::model::CardId;
 pub use zephium_host::cards::{runs, workflows};
 pub use zephium_host::cards::{Answer, Dialog, Panel, Prompt, Question, Search, Ticket};
-pub type PageId = u64;
 
 /// Where a live page shows, in window pixels. `scale` shrinks the document:
 /// a page laid out `bounds.size / scale` wide is drawn into `bounds`.
@@ -33,48 +33,51 @@ pub struct Child(pub u64);
 #[derive(Clone, Debug)]
 pub enum PageEvent {
     Address {
-        id: PageId,
+        id: CardId,
         url: String,
     },
     Title {
-        id: PageId,
+        id: CardId,
         title: String,
     },
     /// The site's icon, decoded.
     Icon {
-        id: PageId,
+        id: CardId,
         icon: Arc<RenderImage>,
     },
     /// A picture of the page as it was last shown, encoded.
     Picture {
-        id: PageId,
+        id: CardId,
         bytes: Arc<[u8]>,
     },
     Loading {
-        id: PageId,
+        id: CardId,
         loading: bool,
     },
     History {
-        id: PageId,
+        id: CardId,
         back: bool,
         forward: bool,
     },
     /// A link opened a new page from `opener`.
     Opened {
-        opener: PageId,
+        opener: CardId,
         child: Child,
         url: String,
     },
     Closed {
-        id: PageId,
+        id: CardId,
     },
     Failed {
-        id: PageId,
+        id: CardId,
         reason: &'static str,
     },
-    /// The page's process went away; it shows again after a reload.
+    Crashed {
+        id: CardId,
+    },
+    /// A discarded page opens again when shown.
     Gone {
-        id: PageId,
+        id: CardId,
     },
     /// A site's icon, asked for with [`Pages::fetch_icon`].
     SiteIcon {
@@ -88,13 +91,16 @@ impl gpui::EventEmitter<DownloadProgress> for crate::Shell {}
 
 pub trait Pages {
     fn bind_cards(&self, _: runs::Window) {}
+    fn bind_positions(&mut self, _: &crate::model::Product) {}
+    fn save_positions(&mut self) {}
+
     fn runs(&self) -> Option<runs::Runs> {
         None
     }
     fn workflows(
         &self,
         _scope: zephium_core::product::Scope,
-        _card: Option<PageId>,
+        _card: Option<CardId>,
     ) -> Option<workflows::Workflows> {
         None
     }
@@ -119,23 +125,23 @@ pub trait Pages {
         false
     }
     fn reject(&mut self, _child: Child) {}
-    fn foreground(&self, _id: PageId) -> bool {
+    fn foreground(&self, _id: CardId) -> bool {
         false
     }
     /// Starts a page at `url`, hidden until placed.
-    fn open(&mut self, id: PageId, url: &str) -> bool;
+    fn open(&mut self, id: CardId, url: &str) -> bool;
     /// Gives a page another page opened its card id.
-    fn adopt(&mut self, child: Child, id: PageId) -> bool;
-    fn exists(&self, id: PageId) -> bool;
-    fn navigate(&mut self, id: PageId, url: &str) -> bool;
-    fn back(&mut self, id: PageId);
-    fn forward(&mut self, id: PageId);
-    fn reload(&mut self, id: PageId);
-    fn close(&mut self, id: PageId);
+    fn adopt(&mut self, child: Child, id: CardId) -> bool;
+    fn exists(&self, id: CardId) -> bool;
+    fn navigate(&mut self, id: CardId, url: &str) -> bool;
+    fn back(&mut self, id: CardId);
+    fn forward(&mut self, id: CardId);
+    fn reload(&mut self, id: CardId);
+    fn close(&mut self, id: CardId);
     /// Asks for a picture of a shown page; it arrives as [`PageEvent::Picture`].
-    fn capture(&mut self, id: PageId) -> bool;
+    fn capture(&mut self, id: CardId) -> bool;
     /// Whether the page has drawn since it was last shown.
-    fn presented(&self, id: PageId) -> bool;
+    fn presented(&self, id: CardId) -> bool;
     /// Starts a layout of the canvas. Pages not placed before [`Pages::placed`] hide.
     fn begin_place(&mut self);
 
@@ -146,19 +152,19 @@ pub trait Pages {
     /// paint it in z-order.
     fn place(
         &mut self,
-        id: PageId,
+        id: CardId,
         live: Live,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement>;
     fn end_frame(&mut self, window: &mut Window, cx: &mut App);
-    fn focus(&mut self, id: PageId, window: &mut Window, cx: &mut App);
+    fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App);
     /// Undoes typing in the page that holds the keyboard. False when none does.
     fn undo(&mut self, _redo: bool) -> bool {
         false
     }
     /// Takes the keyboard from a page back to `to`.
-    fn blur(&mut self, id: PageId, to: &FocusHandle, window: &mut Window, cx: &mut App);
+    fn blur(&mut self, id: CardId, to: &FocusHandle, window: &mut Window, cx: &mut App);
     /// Interface drawn over pages this frame, where pages must not take the mouse.
     fn overlays(&mut self, regions: &[Bounds<Pixels>]);
     /// Finds the icon of the site at `url` without showing it.
@@ -172,10 +178,10 @@ pub trait Pages {
 /// Made-up pages: a picture per id drawn where the page would show.
 #[derive(Default)]
 pub struct StandIn {
-    pub pictures: HashMap<PageId, Arc<RenderImage>>,
-    pub tint: HashMap<PageId, Hsla>,
-    open: HashSet<PageId>,
-    shown: HashSet<PageId>,
+    pub pictures: HashMap<CardId, Arc<RenderImage>>,
+    pub tint: HashMap<CardId, Hsla>,
+    open: HashSet<CardId>,
+    shown: HashSet<CardId>,
 }
 
 impl StandIn {
@@ -185,30 +191,30 @@ impl StandIn {
 }
 
 impl Pages for StandIn {
-    fn open(&mut self, id: PageId, _: &str) -> bool {
+    fn open(&mut self, id: CardId, _: &str) -> bool {
         self.open.insert(id);
         true
     }
-    fn adopt(&mut self, _: Child, id: PageId) -> bool {
+    fn adopt(&mut self, _: Child, id: CardId) -> bool {
         self.open.insert(id);
         true
     }
-    fn exists(&self, id: PageId) -> bool {
+    fn exists(&self, id: CardId) -> bool {
         self.open.contains(&id)
     }
-    fn navigate(&mut self, id: PageId, _: &str) -> bool {
+    fn navigate(&mut self, id: CardId, _: &str) -> bool {
         self.open.contains(&id)
     }
-    fn back(&mut self, _: PageId) {}
-    fn forward(&mut self, _: PageId) {}
-    fn reload(&mut self, _: PageId) {}
-    fn close(&mut self, id: PageId) {
+    fn back(&mut self, _: CardId) {}
+    fn forward(&mut self, _: CardId) {}
+    fn reload(&mut self, _: CardId) {}
+    fn close(&mut self, id: CardId) {
         self.open.remove(&id);
     }
-    fn capture(&mut self, _: PageId) -> bool {
+    fn capture(&mut self, _: CardId) -> bool {
         false
     }
-    fn presented(&self, id: PageId) -> bool {
+    fn presented(&self, id: CardId) -> bool {
         self.open.contains(&id)
     }
     fn placed(&mut self) {}
@@ -216,7 +222,7 @@ impl Pages for StandIn {
     fn begin_place(&mut self) {
         self.shown.clear();
     }
-    fn place(&mut self, id: PageId, live: Live, _: &mut Window, _: &mut App) -> Option<AnyElement> {
+    fn place(&mut self, id: CardId, live: Live, _: &mut Window, _: &mut App) -> Option<AnyElement> {
         if !self.open.contains(&id) {
             return None;
         }
@@ -224,8 +230,8 @@ impl Pages for StandIn {
         Some(picture_element(live, self.pictures.get(&id)))
     }
     fn end_frame(&mut self, _: &mut Window, _: &mut App) {}
-    fn focus(&mut self, _: PageId, _: &mut Window, _: &mut App) {}
-    fn blur(&mut self, _: PageId, to: &FocusHandle, window: &mut Window, cx: &mut App) {
+    fn focus(&mut self, _: CardId, _: &mut Window, _: &mut App) {}
+    fn blur(&mut self, _: CardId, to: &FocusHandle, window: &mut Window, cx: &mut App) {
         to.focus(window, cx);
     }
     fn overlays(&mut self, _: &[Bounds<Pixels>]) {}

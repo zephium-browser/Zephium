@@ -94,7 +94,7 @@ fn installed_identity(dir: &Path) -> io::Result<Option<Identity>> {
     let bytes = match read(&marker, 255) {
         Err(e)
             if e.kind() == io::ErrorKind::NotFound
-                && !dir.join("zephium-native.exe").try_exists()? =>
+                && !dir.join("zephium-shell.exe").try_exists()? =>
         {
             return Ok(None)
         }
@@ -108,7 +108,7 @@ pub(crate) fn verified_install(exe: &Path, identity: &Identity) -> bool {
     exe.is_absolute()
         && exe
             .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("zephium-native.exe"))
+            .is_some_and(|name| name.eq_ignore_ascii_case("zephium-shell.exe"))
         && exe
             .parent()
             .and_then(|dir| installed_identity(dir).ok().flatten())
@@ -174,15 +174,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let exe = root.join("zephium-cli.exe");
-        fs::write(root.join("zephium-native.exe"), []).unwrap();
+        fs::write(root.join("zephium-shell.exe"), []).unwrap();
         assert!(windows_install(&exe).is_err());
         for id in ["app.zephium", "app.zephium.dev", "org.example.qa"] {
             fs::write(root.join("zephium.identity"), id).unwrap();
             let wanted = Identity::parse(id).unwrap();
-            assert!(verified_install(&root.join("zephium-native.exe"), &wanted));
+            assert!(verified_install(&root.join("zephium-shell.exe"), &wanted));
             assert!(!verified_install(&exe, &wanted));
             assert!(!verified_install(
-                &root.join("zephium-native.exe"),
+                &root.join("zephium-shell.exe"),
                 &Identity::parse("another.app").unwrap()
             ));
             for path in [&exe, &root.join("bin/zephium.exe")] {

@@ -31,7 +31,6 @@ mod mac {
         io::{AsyncReadExt, AsyncWriteExt},
         sync::{mpsc, oneshot, watch},
     };
-    use zephium_app::product::ProductService;
     use zephium_core::{
         blocker::{ContentPolicyGeneration, ContentRuleDigest, ContentRules},
         geometry::Rect,
@@ -47,6 +46,7 @@ mod mac {
         page_reader::{readable, PageReaderPolicy},
         InitialUserContent, WebviewEngine,
     };
+    use zephium_product::ProductService;
     use zephium_workflows::{Browser, Error, Recording, Runner};
 
     fn floor() -> Option<zephium_core::runtime_security::RuntimeSecurityAdvisories> {

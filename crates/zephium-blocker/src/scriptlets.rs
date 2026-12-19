@@ -426,12 +426,11 @@ pub(crate) fn keep_edited_markers(rules: &mut Vec<ScriptletRule>) -> usize {
             if name.is_empty() || name.strip_suffix(".js").unwrap_or(name) == EDIT_INBOUND_OBJECT {
                 exceptions.push(domains.to_owned());
             }
-        } else if rule.trust == ScriptletTrust::Trusted {
-            if let Some(query) = rule_arguments(&rule.line, EDIT_INBOUND_OBJECT)
+        } else if rule.trust == ScriptletTrust::Trusted
+            && let Some(query) = rule_arguments(&rule.line, EDIT_INBOUND_OBJECT)
                 .and_then(|arguments| arguments.into_iter().nth(3))
-            {
-                edits.push((domains.to_owned(), query));
-            }
+        {
+            edits.push((domains.to_owned(), query));
         }
     }
     let mut dropped = 0;

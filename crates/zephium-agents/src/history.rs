@@ -120,12 +120,12 @@ impl History {
         mut item: Item,
         revision: Option<(u64, u32)>,
     ) -> Result<Item, Failure> {
-        if let Some((seq, rev)) = revision {
-            if !self.items.iter().any(|r| r.item.id == item.id) {
-                item.seq = seq;
-                item.rev = rev.saturating_add(1);
-                return Ok(item);
-            }
+        if let Some((seq, rev)) = revision
+            && !self.items.iter().any(|r| r.item.id == item.id)
+        {
+            item.seq = seq;
+            item.rev = rev.saturating_add(1);
+            return Ok(item);
         }
         self.upsert(item)
     }
@@ -141,24 +141,23 @@ impl History {
                 error,
                 ..
             } = &item.body
+                && name.is_empty()
             {
-                if name.is_empty() {
-                    match &mut old.body {
-                        ItemBody::Command { output_tail, .. } => *output_tail = tail(result, TEXT),
-                        ItemBody::Tool {
-                            result: previous,
-                            error: failed,
-                            ..
-                        } => {
-                            if !result.is_empty() {
-                                *previous = cap(result, TOOL_RESULT)
-                            }
-                            *failed = *error
+                match &mut old.body {
+                    ItemBody::Command { output_tail, .. } => *output_tail = tail(result, TEXT),
+                    ItemBody::Tool {
+                        result: previous,
+                        error: failed,
+                        ..
+                    } => {
+                        if !result.is_empty() {
+                            *previous = cap(result, TOOL_RESULT)
                         }
-                        _ => {}
+                        *failed = *error
                     }
-                    item.body = old.body.clone();
+                    _ => {}
                 }
+                item.body = old.body.clone();
             }
             match (&mut item.body, &old.body) {
                 (ItemBody::Agent { markdown }, ItemBody::Agent { markdown: prev })
@@ -214,10 +213,10 @@ impl History {
             }
         }
         self.seq = self.seq.max(item.seq);
-        if item.status != ItemStatus::Running {
-            if let ItemBody::Command { output_tail, .. } = &mut item.body {
-                *output_tail = tail(output_tail, COMMAND_PERSIST)
-            }
+        if item.status != ItemStatus::Running
+            && let ItemBody::Command { output_tail, .. } = &mut item.body
+        {
+            *output_tail = tail(output_tail, COMMAND_PERSIST)
         }
         Ok(item)
     }
@@ -328,13 +327,14 @@ impl History {
     pub fn diff(&self, turn: &TurnId) -> String {
         let mut out = String::new();
         for i in self.items.iter().map(|r| &r.item) {
-            if &i.turn == turn && i.status == ItemStatus::Done {
-                if let ItemBody::FileChange { files } = &i.body {
-                    for f in files {
-                        out.push_str(&format!("--- a/{}\n+++ b/{}\n{}\n", f.path, f.path, f.diff));
-                        if out.len() > TURN_DIFF {
-                            return cap(&out, TURN_DIFF);
-                        }
+            if &i.turn == turn
+                && i.status == ItemStatus::Done
+                && let ItemBody::FileChange { files } = &i.body
+            {
+                for f in files {
+                    out.push_str(&format!("--- a/{}\n+++ b/{}\n{}\n", f.path, f.path, f.diff));
+                    if out.len() > TURN_DIFF {
+                        return cap(&out, TURN_DIFF);
                     }
                 }
             }
@@ -354,10 +354,10 @@ impl Resident {
     }
     fn snapshot(&self) -> Item {
         let mut item = self.item.clone();
-        if self.tail.bytes.capacity() > 0 {
-            if let ItemBody::Command { output_tail, .. } = &mut item.body {
-                *output_tail = self.tail.text();
-            }
+        if self.tail.bytes.capacity() > 0
+            && let ItemBody::Command { output_tail, .. } = &mut item.body
+        {
+            *output_tail = self.tail.text();
         }
         item
     }

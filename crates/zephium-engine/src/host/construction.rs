@@ -2353,9 +2353,13 @@ impl EngineHost {
         if zephium_webext_macos::tracing() {
             unsafe { crate::platform::imp::native_webview(&view).setInspectable(true) };
         }
-        // Private windows never get the Ask panel's reader.
+        // Private windows never get the Ask panel's reader. The app check's
+        // own page is the one exception, and no shipping build has it.
         #[cfg(all(feature = "agentic-browser", target_os = "macos"))]
-        if public_card || !matches!(partition, Partition::Ephemeral(_)) {
+        if public_card
+            || super::workflow::check_page(partition, url)
+            || !matches!(partition, Partition::Ephemeral(_))
+        {
             let committed = navigation.clone();
             let settled = navigation.clone();
             *page_reader.borrow_mut() = crate::platform::macos::browse_reader::BrowseReader::new(
@@ -2649,9 +2653,13 @@ impl EngineHost {
             !report_failure && !native_popup,
         )
         .ok();
-        // Private windows never get the Ask panel's reader.
+        // Private windows never get the Ask panel's reader. The app check's
+        // own page is the one exception, and no shipping build has it.
         #[cfg(all(feature = "agentic-browser", target_os = "windows"))]
-        if public_card || !matches!(partition, Partition::Ephemeral(_)) {
+        if public_card
+            || super::workflow::check_page(partition, url)
+            || !matches!(partition, Partition::Ephemeral(_))
+        {
             let committed = navigation.clone();
             *page_reader.borrow_mut() = crate::platform::windows::browse_reader::BrowseReader::new(
                 wry::WebViewExtWindows::webview(&view),

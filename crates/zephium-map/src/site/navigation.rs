@@ -38,21 +38,18 @@ impl Build<'_> {
                         }
                 })
                 && !ancestors(nodes, i).any(|a| nodes[a].role == Role::Link)
+                && let Some(p) = n.parent_index()
             {
-                if let Some(p) = n.parent_index() {
-                    group_labels.insert(p, clip(&n.text, TITLE_BYTES));
-                }
+                group_labels.insert(p, clip(&n.text, TITLE_BYTES));
             }
             if matches!(n.role, Role::Button | Role::Heading { level: _ })
                 && !n.accessible_name().is_empty()
                 && !ancestors(nodes, i).any(|a| nodes[a].role == Role::Link)
-            {
-                if let Some(p) = n
+                && let Some(p) = n
                     .parent_index()
                     .filter(|&p| matches!(nodes[p].role, Role::Group | Role::ListItem))
-                {
-                    menu_labels.insert(p, n.accessible_name());
-                }
+            {
+                menu_labels.insert(p, n.accessible_name());
             }
             let Some(url) = n.destination.as_ref() else {
                 continue;
@@ -94,38 +91,39 @@ impl Build<'_> {
                 host_root: url.path() == "/" && url.query().is_none(),
                 language_host: n.marks.has(crate::doc::Marks::LANGUAGE_HOST),
             };
-            if nav && !footer && parent.is_none() {
-                if let Some((item, group)) = ancestors(nodes, i)
+            if nav
+                && !footer
+                && parent.is_none()
+                && let Some((item, group)) = ancestors(nodes, i)
                     .take_while(|&a| !matches!(nodes[a].role, Role::Landmark { landmark: _ }))
                     .find_map(|a| menu_labels.get(&a).map(|s| (a, *s)))
-                {
-                    let group = if marked_action || card::action_target(url, label) {
+            {
+                let group = if marked_action || card::action_target(url, label) {
+                    label
+                } else {
+                    group
+                };
+                if let Some(section) = self.entry_for(url, group, Source::PrimaryNav) {
+                    let name = if section_role(label, url).is_some()
+                        && normal(label)
+                            == normal(
+                                url.path()
+                                    .trim_matches('/')
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or_default(),
+                            ) {
                         label
                     } else {
                         group
                     };
-                    if let Some(section) = self.entry_for(url, group, Source::PrimaryNav) {
-                        let name = if section_role(label, url).is_some()
-                            && normal(label)
-                                == normal(
-                                    url.path()
-                                        .trim_matches('/')
-                                        .rsplit('/')
-                                        .next()
-                                        .unwrap_or_default(),
-                                ) {
-                            label
-                        } else {
-                            group
-                        };
-                        self.names
-                            .entry(section.id.clone())
-                            .or_insert_with(|| hint(name));
-                        let index = self.section(section);
-                        owners.insert(item, index);
-                    }
-                    continue;
+                    self.names
+                        .entry(section.id.clone())
+                        .or_insert_with(|| hint(name));
+                    let index = self.section(section);
+                    owners.insert(item, index);
                 }
+                continue;
             }
             let source = if footer {
                 Source::Footer
@@ -153,14 +151,13 @@ impl Build<'_> {
                 continue;
             }
             let index = self.section(entry);
-            if nav {
-                if let Some(item) = ancestors(nodes, i)
+            if nav
+                && let Some(item) = ancestors(nodes, i)
                     .skip(1)
                     .take_while(|&a| !matches!(nodes[a].role, Role::Landmark { landmark: _ }))
                     .find(|&a| matches!(nodes[a].role, Role::ListItem | Role::Group))
-                {
-                    owners.insert(item, index);
-                }
+            {
+                owners.insert(item, index);
             }
         }
     }

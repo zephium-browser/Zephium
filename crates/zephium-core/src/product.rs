@@ -10,6 +10,21 @@ use crate::{navigation, work::environment::valid_work_coordinates};
 use serde::{Deserialize, Serialize};
 
 pub type Revision = i64;
+pub const MAX_FIELD_DRAFTS: usize = 64;
+pub const MAX_FIELD_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct FieldPlace {
+    pub workspace: WorkspaceId,
+    pub page: Option<CardId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagePosition {
+    pub scroll: i32,
+    pub zoom_percent: u16,
+}
+
 pub const MAX_SELECTION: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +190,8 @@ pub struct Snapshot {
     pub revision: Revision,
     pub spaces: Vec<Space>,
     pub active: Vec<Workspace>,
+    /// Most recently removed ordinary workspace in the requested space.
+    pub removed_workspace: Option<WorkspaceId>,
     pub apps: Vec<App>,
     pub canvas: Option<Canvas>,
 }
@@ -434,8 +451,6 @@ pub enum Intent {
         card: CardId,
         url: String,
         title: String,
-        scroll: i64,
-        zoom_percent: u16,
     },
     SearchFinished {
         card: CardId,

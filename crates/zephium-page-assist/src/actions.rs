@@ -76,10 +76,10 @@ pub struct Step {
 pub fn step(verb: &str, target: Option<&str>, value: Option<&str>) -> Option<Step> {
     let verb = Verb::parse(verb)?;
     let value = value.filter(|value| !value.is_empty());
-    if let Some(value) = value {
-        if value.chars().any(char::is_control) || value.chars().count() > MAX_VALUE_CHARS {
-            return None;
-        }
+    if let Some(value) = value
+        && (value.chars().any(char::is_control) || value.chars().count() > MAX_VALUE_CHARS)
+    {
+        return None;
     }
     if verb == Verb::Scroll {
         let direction = match target.map(|t| t.trim().to_ascii_lowercase()).as_deref() {

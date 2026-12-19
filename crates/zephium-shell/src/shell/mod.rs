@@ -36,8 +36,8 @@ use zephium_ui::look::{ActiveLook, Look};
 
 use crate::media;
 use crate::model::{
-    self as m, Bounds, CardId, CardKind, Change, Content, Draft, Intent, Open, Operation, Origin,
-    PlacedBy, Scope, Snapshot, Store, WorkspaceId,
+    self as m, Bounds, CanvasBounds, CardId, CardKind, Content, Draft, Intent, Open, Origin,
+    Product, Scope, WorkspaceId,
 };
 use crate::motion::Spring;
 use crate::pages::{Child, PageEvent, Pages};
@@ -253,19 +253,11 @@ struct PageInfo {
     failed: bool,
 }
 
-enum Undo {
-    Opened(CardId),
-    Removed(Vec<CardId>),
-    Placed(Vec<(CardId, Bounds, PlacedBy)>),
-}
-
 pub struct Shell {
     connected: connect::Connected,
     updates: Option<Task<()>>,
     decoding: HashMap<CardId, Task<()>>,
-    store: Box<dyn Store>,
-    scope: Scope,
-    snap: Snapshot,
+    store: Product,
     pages: Rc<RefCell<dyn Pages>>,
     board: Rc<RefCell<Board>>,
     canvas: Entity<Canvas>,
@@ -286,11 +278,9 @@ pub struct Shell {
     waiting: Option<(Move, CardId, Task<()>)>,
     remove_after: Option<CardId>,
     info: HashMap<CardId, PageInfo>,
-    notes: HashMap<CardId, Entity<NoteView>>,
+    notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
     recent: Vec<CardId>,
     switcher: Option<usize>,
-    undo: Vec<(WorkspaceId, Undo)>,
-    cameras: HashMap<WorkspaceId, Camera>,
     look: Look,
     /// The window's size at the last frame, in logical pixels.
     size: (f32, f32),
@@ -329,6 +319,10 @@ pub struct SearchAsked {
     pub mode: search::Mode,
 }
 
+fn canvas_id(id: CardId) -> u128 {
+    u128::from_be_bytes(id.bytes())
+}
+
 fn join(a: Rect, b: Rect) -> Rect {
     let x = a.origin.x.min(b.origin.x);
     let y = a.origin.y.min(b.origin.y);
@@ -337,31 +331,16 @@ fn join(a: Rect, b: Rect) -> Rect {
 }
 
 const SIDEBAR: f32 = 240.;
-const UNDO_LIMIT: usize = 100;
 
 impl Shell {
     pub fn new(
-        mut store: Box<dyn Store>,
-        space: m::SpaceId,
+        store: Product,
         pages: Rc<RefCell<dyn Pages>>,
         chrome: Chrome,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let look = cx.look();
-        let mut scope = Scope {
-            space,
-            workspace: None,
-        };
-        if let Some(product) = store.product() {
-            scope = product.state.scope;
-        } else {
-            let revision = store.snapshot(scope).map(|s| s.revision).unwrap_or(0);
-            if let Ok(op) = store.submit(scope, revision, Intent::Today) {
-                scope.workspace = op.workspace;
-            }
-        }
-        let snap = store.snapshot(scope).unwrap_or_else(|_| empty_snapshot());
 
         let mut board = Board::new(look);
         board.reduce_motion = look.reduce_motion;
@@ -431,14 +410,17 @@ impl Shell {
         ));
         let field = FieldState::new(window, cx, &mut subs);
         let side = SideState::new(cx.focus_handle());
-        let empty = snap.canvas.as_ref().is_none_or(|c| c.cards.is_empty());
+        let empty = store
+            .state
+            .snapshot
+            .canvas
+            .as_ref()
+            .is_none_or(|c| c.cards.is_empty());
         let mut shell = Self {
             connected: Default::default(),
             updates: None,
             decoding: HashMap::new(),
             store,
-            scope,
-            snap,
             pages,
             board,
             canvas,
@@ -460,8 +442,6 @@ impl Shell {
             notes: HashMap::new(),
             recent: Vec::new(),
             switcher: None,
-            undo: Vec::new(),
-            cameras: HashMap::new(),
             look,
             size: {
                 let s = window.viewport_size();
@@ -486,12 +466,12 @@ impl Shell {
         shell.frame_cards(window, cx);
         shell.listen(window, cx);
         shell.connect(window, cx);
-        for app in &shell.snap.apps {
+        for app in &shell.store.state.snapshot.apps {
             if let Some(site) = media::site(&app.url)
                 && let Some(mark) = media::bundled_mark(&site)
             {
                 let mark = std::sync::Arc::new(mark);
-                shell.board.borrow_mut().media.set_site_icon(site, mark);
+                shell.board.borrow_mut().media.set_site_icon(site, mark, cx);
             }
             shell.pages.borrow_mut().fetch_icon(&app.url);
         }
@@ -529,6 +509,13 @@ impl Shell {
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |s, cx| s.set_look(look, cx));
         cx.notify();
+    }
+
+    pub fn interrupted(&mut self, cx: &mut Context<Self>) {
+        self.notice(
+            "Zephium closed before it could confirm that all changes were saved",
+            cx,
+        );
     }
 
     /// The search drawn on the canvas, to be filled as results arrive.
@@ -594,85 +581,8 @@ impl Shell {
     /// A result opened or kept: it becomes a card that stays tied to the
     /// result it came from, with a line between them.
     fn found_chosen(&mut self, e: &search::Chosen, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.product().is_some() {
-            return self.choose_result(e, window, cx);
-        }
-        let existing = self
-            .pulled
-            .get(&e.id)
-            .copied()
-            .filter(|id| self.card(*id).is_some());
-        let id = match existing {
-            Some(id) => Some(id),
-            None => {
-                let op = self.submit(
-                    Intent::Open {
-                        content: Open::Page {
-                            url: e.url.clone(),
-                            title: e.title.clone(),
-                        },
-                        origin: Origin::Field,
-                    },
-                    window,
-                    cx,
-                );
-                let id = op.and_then(|op| Self::opened_card(&op));
-                if let Some(id) = id {
-                    self.push_undo(Undo::Opened(id));
-                    self.place_pulled(e.id, id, window, cx);
-                    self.pulled.insert(e.id, id);
-                    self.link_search(cx);
-                }
-                id
-            }
-        };
-        if let Some(id) = id {
-            self.touch(id);
-            if !e.keep {
-                self.open_card(id, window, cx);
-            }
-        }
+        self.choose_result(e, window, cx);
     }
-
-    /// A card kept from a result waits just above the search, over the
-    /// result's own column, so the line between them stays short.
-    fn place_pulled(
-        &mut self,
-        found: u64,
-        card: CardId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let layer = self.search.read(cx);
-        let (Some(slot), Some(area)) = (layer.slot_of(found), layer.bounds()) else {
-            return;
-        };
-        let Some(c) = self.card(card) else {
-            return;
-        };
-        let size = c.bounds.rect().size;
-        let gap = 24.;
-        let mut r = Rect::new(slot.origin.x, area.origin.y - 96. - size.y, size.x, size.y);
-        // Above any card already kept there.
-        while self
-            .pulled
-            .values()
-            .filter_map(|id| self.card(*id))
-            .any(|k| k.bounds.rect().overlaps(r))
-        {
-            r = r.translated(Point::new(0., -(size.y + gap)));
-        }
-        let _ = self.submit(
-            Intent::Place {
-                card,
-                bounds: Bounds::from_rect(r),
-                by: PlacedBy::Person,
-            },
-            window,
-            cx,
-        );
-    }
-
     /// Tells the search where the cards pulled out of it are now.
     fn link_search(&mut self, cx: &mut Context<Self>) {
         let rects: HashMap<u64, Rect> = self
@@ -740,7 +650,7 @@ impl Shell {
     /// Selects one card on the canvas.
     pub fn select(&mut self, card: CardId, cx: &mut Context<Self>) {
         self.canvas.update(cx, |c, cx| {
-            c.selection.select(card, false);
+            c.selection.select(canvas_id(card), false);
             cx.notify();
         });
     }
@@ -757,7 +667,7 @@ impl Shell {
 
     /// Opens the app at `index` in the sidebar, as a click on its tile would.
     pub fn open_app_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(app) = self.snap.apps.get(index).map(|a| a.id) {
+        if let Some(app) = self.store.state.snapshot.apps.get(index).map(|a| a.id) {
             self.open_app(app, window, cx);
         }
     }
@@ -780,52 +690,38 @@ impl Shell {
 
     // Data ------------------------------------------------------------------
 
-    fn submit(
-        &mut self,
-        intent: Intent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Operation> {
-        if self.store.product().is_some() {
-            self.enqueue(self.scope, m::Job::Edit(intent), m::After::Sync);
-            return None;
-        }
-        let op = self
-            .store
-            .submit(self.scope, self.snap.revision, intent)
-            .ok()?;
-        if let Some(w) = op.workspace {
-            self.scope.workspace = Some(w);
-        }
-        self.sync(window, cx);
-        Some(op)
+    fn submit(&mut self, intent: Intent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.enqueue(self.store.state.scope, m::Job::Edit(intent), m::After::Sync);
+        cx.notify();
     }
 
     fn workspace(&self) -> Option<WorkspaceId> {
-        self.scope.workspace
+        self.store.state.scope.workspace
     }
 
+    fn canvas_selection(&self, cx: &gpui::App) -> Vec<CardId> {
+        let selected = &self.canvas.read(cx).selection.ids;
+        self.cards()
+            .iter()
+            .filter(|c| selected.contains(&canvas_id(c.id)))
+            .map(|c| c.id)
+            .collect()
+    }
     fn cards(&self) -> &[m::Card] {
-        self.snap.canvas.as_ref().map_or(&[], |c| &c.cards)
+        self.store.state.snapshot.cards()
     }
 
     fn card(&self, id: CardId) -> Option<&m::Card> {
         self.cards().iter().find(|c| c.id == id)
     }
 
-    /// Reads the store again and brings the board and canvas in step.
+    /// Brings the board and canvas in step.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(snap) = self.store.snapshot(self.scope) else {
-            return;
-        };
-        self.snap = snap;
-        self.arrange_cards();
         self.link_search(cx);
         let mut faces = HashMap::new();
-        let mut index = SpatialIndex::default();
-        let cards = self.cards().to_vec();
-        for c in &cards {
-            index.set(c.id, c.bounds.rect());
+        let cards = self.store.state.snapshot.cards();
+        let mut pictures = Vec::new();
+        for c in cards {
             let content = self.store.content(c.kind);
             let (kind, url, body) = match (&c.kind, content) {
                 (CardKind::Page(_), Some(Content::Page { url })) => (Kind::Page, Some(url), None),
@@ -834,12 +730,12 @@ impl Shell {
                     (Kind::Note, None, Some(gpui::SharedString::from(text)))
                 }
                 (CardKind::Note(_), _) => (Kind::Note, None, None),
-                (CardKind::Image(_), Some(Content::Media { bytes, .. })) => {
-                    self.load_picture(c.id, bytes, cx);
+                (CardKind::Image(_) | CardKind::Piece(_), Some(Content::Media { bytes, .. })) => {
+                    pictures.push((c.id, bytes));
                     (Kind::Image, None, None)
                 }
                 (CardKind::Search(_), _) => continue,
-                (CardKind::Image(_), _) => (Kind::Image, None, None),
+                (CardKind::Image(_) | CardKind::Piece(_), _) => (Kind::Image, None, None),
                 (CardKind::File(_), Some(Content::File { bytes, .. })) => (
                     Kind::File {
                         size: human_size(bytes).into(),
@@ -865,7 +761,7 @@ impl Shell {
                 },
             );
         }
-        for c in &cards {
+        for c in cards {
             if let CardKind::Note(note) = c.kind
                 && !self.notes.contains_key(&c.id)
             {
@@ -878,7 +774,7 @@ impl Shell {
                     &view,
                     window,
                     move |this, _, e: &note::Edited, window, cx| {
-                        let _ = this.submit(
+                        this.submit(
                             Intent::EditNote {
                                 note,
                                 text: e.0.clone(),
@@ -888,31 +784,20 @@ impl Shell {
                         );
                     },
                 );
-                self._subs.push(sub);
-                self.notes.insert(c.id, view);
+                self.notes.insert(c.id, (view, sub));
             }
         }
         self.notes.retain(|id, _| faces.contains_key(id));
         {
             let mut b = self.board.borrow_mut();
+            b.crashed.retain(|id| faces.contains_key(id));
             b.faces = faces;
             b.notes = self
                 .notes
                 .iter()
-                .map(|(id, v)| (*id, v.clone().into()))
+                .map(|(id, (v, _))| (*id, v.clone().into()))
                 .collect();
         }
-        let shapes = self.shapes();
-        self.canvas.update(cx, |c, cx| {
-            c.set_scene(
-                Scene {
-                    cards: index,
-                    connections: vec![],
-                    shapes,
-                },
-                cx,
-            )
-        });
         self.recent.retain(|id| cards.iter().any(|c| c.id == *id));
         if self
             .place
@@ -924,22 +809,23 @@ impl Shell {
             self.top.set(0., true);
         }
         self.dock.set(
-            if cards.is_empty()
-                && self.place == Place::Canvas
-                && self.run_cards().is_none_or(|r| r.is_empty())
-            {
+            if cards.is_empty() && self.place == Place::Canvas && self.run_cards().is_empty() {
                 0.
             } else {
                 1.
             },
             self.reduce(),
         );
+        self.sync_shapes(cx);
+        for (id, bytes) in pictures {
+            self.load_picture(id, bytes, cx);
+        }
         cx.notify();
     }
 
     /// A tray under each group of more than one card, following its rows.
     fn shapes(&self) -> Vec<Shape> {
-        let Some(canvas) = &self.snap.canvas else {
+        let Some(canvas) = &self.store.state.snapshot.canvas else {
             return vec![];
         };
         let p = self.look.palette;
@@ -950,9 +836,7 @@ impl Shell {
         );
         let runs = self.run_cards();
         let run = |c: &&m::Card| {
-            runs.is_some_and(|r| {
-                r.contains_key(&c.id) || c.origin.parent().is_some_and(|p| r.contains_key(&p))
-            })
+            runs.contains_key(&c.id) || c.origin.parent().is_some_and(|p| runs.contains_key(&p))
         };
         let mut shapes = Vec::new();
         for (g, cards) in canvas.outline() {
@@ -964,14 +848,14 @@ impl Shell {
             // opened the others, or the site they share. Never an address.
             let unnamed = g.name.trim().is_empty() || g.name == "Group";
             let name: gpui::SharedString = if unnamed {
-                group_name(g.id, &cards, &self.board.borrow()).into()
+                group_name(&cards, &self.board.borrow()).into()
             } else {
                 g.name.clone().into()
             };
             let rects: Vec<Rect> = cards.iter().map(|c| c.bounds.rect()).collect();
             for (i, rect) in arrange::tray(&rects, 16.).into_iter().enumerate() {
                 shapes.push(Shape {
-                    key: g.id.wrapping_mul(64).wrapping_add(i as u64),
+                    key: (u128::from_be_bytes(g.id.bytes()), i),
                     rect,
                     color: tray,
                     radius: 22.,
@@ -982,80 +866,11 @@ impl Shell {
         shapes
     }
 
-    /// Puts every card nobody placed by hand where the arrangement wants it.
-    fn arrange_cards(&mut self) {
-        let mut cards = self.cards().to_vec();
-        cards.sort_by_key(|c| c.id);
-        // A run lays out its own cards; the rest of the canvas keeps clear of them.
-        let runs: Vec<(CardId, Rect)> = self
-            .run_cards()
-            .map(|r| {
-                r.iter()
-                    .map(|(id, c)| {
-                        let b = c.bounds;
-                        let rect = Rect::new(
-                            b.x as f32,
-                            b.y as f32,
-                            f32::from(b.width),
-                            f32::from(b.height),
-                        );
-                        (*id, rect)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let run = |c: &m::Card| {
-            runs.iter()
-                .any(|(id, _)| *id == c.id || c.origin.parent() == Some(*id))
-        };
-        let mut items: Vec<arrange::Item> = cards
-            .iter()
-            .map(|c| arrange::Item {
-                id: c.id,
-                group: c.group,
-                rect: c.bounds.rect(),
-                fixed: c.placed_by == PlacedBy::Person || run(c),
-            })
-            .collect();
-        items.extend(
-            runs.iter()
-                .filter(|(id, _)| cards.iter().all(|c| c.id != *id))
-                .map(|(id, rect)| arrange::Item {
-                    id: *id,
-                    group: u64::MAX - id,
-                    rect: *rect,
-                    fixed: true,
-                }),
-        );
-        let mut moved = false;
-        for (id, rect) in arrange::arrange(&items) {
-            let bounds = Bounds::from_rect(rect);
-            let Some(card) = cards.iter().find(|c| c.id == id) else {
-                continue;
-            };
-            if card.placed_by != PlacedBy::System || card.bounds == bounds {
-                continue;
-            }
-            let intent = Intent::Place {
-                card: id,
-                bounds,
-                by: PlacedBy::System,
-            };
-            if let Ok(op) = self.store.submit(self.scope, self.snap.revision, intent) {
-                self.snap.revision = op.revision;
-                moved = true;
-            }
-        }
-        if moved && let Ok(snap) = self.store.snapshot(self.scope) {
-            self.snap = snap;
-        }
-    }
-
     fn sync_shapes(&mut self, cx: &mut Context<Self>) {
         let shapes = self.shapes();
         let mut index = SpatialIndex::default();
         for c in self.cards() {
-            index.set(c.id, c.bounds.rect());
+            index.set(canvas_id(c.id), c.bounds.rect());
         }
         self.canvas.update(cx, |c, cx| {
             c.set_scene(
@@ -1102,16 +917,21 @@ impl Shell {
 
     /// Shows every card, or the start of an empty canvas.
     fn frame_cards(&mut self, _: &Window, cx: &mut Context<Self>) {
-        let w = self.workspace();
-        let saved = w.and_then(|w| self.cameras.get(&w).copied()).or_else(|| {
-            let c = self.snap.canvas.as_ref()?.workspace.camera;
-            (c != m::Camera::default()).then(|| {
-                Camera::new(
-                    Point::new(c.x as f32, c.y as f32),
-                    c.zoom_milli as f32 / 1000.,
-                )
-            })
-        });
+        let saved = self
+            .store
+            .state
+            .snapshot
+            .canvas
+            .as_ref()
+            .and_then(|canvas| {
+                let c = canvas.workspace.camera;
+                (c != m::Camera::default()).then(|| {
+                    Camera::new(
+                        Point::new(c.x as f32, c.y as f32),
+                        c.zoom_milli as f32 / 1000.,
+                    )
+                })
+            });
         let camera = saved.unwrap_or_else(|| self.overview(0.4));
         self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
     }
@@ -1131,7 +951,7 @@ impl Shell {
         if whole.zoom() >= min {
             return whole;
         }
-        let latest = self.cards().iter().max_by_key(|c| (c.changed, c.id));
+        let latest = self.cards().iter().max_by_key(|c| c.changed);
         match latest.and_then(|c| self.surroundings(c.id)) {
             Some((_, near)) => camera::fit(near, area, min, 1.),
             None => whole,
@@ -1180,7 +1000,7 @@ impl Shell {
         };
         let to = camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.);
         self.canvas.update(cx, |c, cx| {
-            c.selection.select(id, false);
+            c.selection.select(canvas_id(id), false);
             c.glide(to, cx);
         });
     }
@@ -1193,7 +1013,7 @@ impl Shell {
         let area = self.area();
         let alone = self.cards().len() == 1;
         self.canvas.update(cx, |c, cx| {
-            c.selection.select(id, false);
+            c.selection.select(canvas_id(id), false);
             let now = c.camera();
             if alone {
                 c.glide(
@@ -1225,6 +1045,7 @@ impl Shell {
     // Workspaces --------------------------------------------------------------
 
     fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pages.borrow_mut().save_positions();
         if let Some(id) = self.place.card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
@@ -1232,30 +1053,7 @@ impl Shell {
         self.place = Place::Canvas;
         self.board.borrow_mut().open = None;
         self.top.set(0., true);
-        if let Some(w) = self.workspace() {
-            let camera = self.canvas.read(cx).camera();
-            let entered = self.canvas.read(cx).entered().is_some();
-            if !entered {
-                self.cameras.insert(w, camera);
-                let _ = self.submit(
-                    Intent::Camera(m::Camera {
-                        x: camera.center.x.round() as i32,
-                        y: camera.center.y.round() as i32,
-                        zoom_milli: (camera.zoom() * 1000.).round().clamp(1., 65535.) as u16,
-                    }),
-                    window,
-                    cx,
-                );
-            }
-        }
-        if self.store.product().is_some() {
-            return;
-        }
-        let gone: Vec<CardId> = self.cards().iter().map(|c| c.id).collect();
-        let mut pages = self.pages.borrow_mut();
-        for id in gone {
-            pages.close(id);
-        }
+        self.save_camera(cx);
     }
 
     fn switch_workspace(&mut self, w: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1264,20 +1062,15 @@ impl Shell {
         }
         if Some(w) != self.workspace() {
             self.leave_workspace(window, cx);
-            if self.store.product().is_some() {
-                self.enqueue(
-                    Scope {
-                        workspace: Some(w),
-                        ..self.scope
-                    },
-                    m::Job::Edit(Intent::Enter),
-                    m::After::Switch,
-                );
-                return;
-            }
-            self.scope.workspace = Some(w);
-            let _ = self.submit(Intent::Enter, window, cx);
-            self.frame_cards(window, cx);
+            self.enqueue(
+                Scope {
+                    workspace: Some(w),
+                    ..self.store.state.scope
+                },
+                m::Job::Edit(Intent::Enter),
+                m::After::Switch,
+            );
+            return;
         } else {
             self.go_back(window, cx);
         }
@@ -1288,182 +1081,78 @@ impl Shell {
     fn create_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = String::new();
         self.leave_workspace(window, cx);
-        if self.store.product().is_some() {
-            self.enqueue(
-                self.scope,
-                m::Job::Edit(Intent::CreateWorkspace(name)),
-                m::After::Workspace,
-            );
-            return;
-        }
-        if let Some(op) = self.submit(Intent::CreateWorkspace(name), window, cx)
-            && op.workspace.is_some()
-        {
-            self.frame_cards(window, cx);
-        }
+        self.enqueue(
+            self.store.state.scope,
+            m::Job::Edit(Intent::CreateWorkspace(name)),
+            m::After::Workspace,
+        );
     }
 
     fn select_space(&mut self, space: m::SpaceId, window: &mut Window, cx: &mut Context<Self>) {
-        if space == self.scope.space {
+        if space == self.store.state.scope.space {
             return;
         }
         self.leave_workspace(window, cx);
-        if self.store.product().is_some() {
-            self.enqueue(
-                Scope {
-                    space,
-                    workspace: None,
-                },
-                m::Job::Edit(Intent::Today),
-                m::After::Switch,
-            );
-            return;
-        }
-        self.scope = Scope {
-            space,
-            workspace: None,
-        };
-        let _ = self.submit(Intent::Today, window, cx);
-        self.frame_cards(window, cx);
+        self.enqueue(
+            Scope {
+                space,
+                workspace: None,
+            },
+            m::Job::Edit(Intent::Today),
+            m::After::Switch,
+        );
     }
 
     fn create_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = next_space_id(&self.snap);
-        let order = self.snap.spaces.len() as i32;
+        let id = m::SpaceId::generate();
+        let order = self.store.state.snapshot.spaces.len() as i32;
         let name = format!("Space {}", order + 1);
-        if self.store.product().is_some() {
-            self.leave_workspace(window, cx);
-            self.enqueue(
-                Scope {
-                    space: id,
-                    workspace: None,
-                },
-                m::Job::Edit(Intent::SaveSpace(m::Space { id, name, order })),
-                m::After::Space,
-            );
-            return;
-        }
-        let saved = self.scope;
-        self.scope = Scope {
-            space: id,
-            workspace: None,
-        };
-        let made = self.submit(Intent::SaveSpace(m::Space { id, name, order }), window, cx);
-        if made.is_none() {
-            self.scope = saved;
-            return;
-        }
-        self.scope = saved;
-        self.select_space(id, window, cx);
-        self.rename_space(window, cx);
+        self.leave_workspace(window, cx);
+        self.enqueue(
+            Scope {
+                space: id,
+                workspace: None,
+            },
+            m::Job::Edit(Intent::SaveSpace(m::Space { id, name, order })),
+            m::After::Space,
+        );
     }
 
     // Cards ---------------------------------------------------------------------
 
-    fn opened_card(op: &Operation) -> Option<CardId> {
-        op.changes.iter().find_map(|c| match c {
-            Change::Card(_, id) => Some(*id),
-            _ => None,
-        })
-    }
-
-    fn made_resource(op: &Operation) -> Option<m::ResourceId> {
-        op.changes.iter().find_map(|c| match c {
-            Change::Resource(id) => Some(*id),
-            _ => None,
-        })
-    }
-
-    fn open_page(
-        &mut self,
-        url: String,
-        origin: Origin,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<CardId> {
-        if self.store.product().is_some() {
-            self.enqueue(
-                self.scope,
-                m::Job::Edit(Intent::Open {
-                    content: Open::Page {
-                        url,
-                        title: String::new(),
-                    },
-                    origin,
-                }),
-                m::After::Page(origin, None),
-            );
-            return None;
-        }
-        let op = self.submit(
-            Intent::Open {
+    fn open_page(&self, url: String, origin: Origin) {
+        self.enqueue(
+            self.store.state.scope,
+            m::Job::Edit(Intent::Open {
                 content: Open::Page {
                     url,
                     title: String::new(),
                 },
                 origin,
-            },
-            window,
-            cx,
-        )?;
-        let id = Self::opened_card(&op)?;
-        self.push_undo(Undo::Opened(id));
-        Some(id)
+            }),
+            m::After::Page(origin, None),
+        );
     }
 
-    fn new_note(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.product().is_some() {
-            self.enqueue(
-                self.scope,
-                m::Job::Edit(Intent::CreateObject(Draft::Note { text })),
-                m::After::Note,
-            );
-            return;
-        }
-        let Some(op) = self.submit(
-            Intent::CreateObject(Draft::Note { text: text.clone() }),
-            window,
-            cx,
-        ) else {
-            return;
-        };
-        let Some(note) = Self::made_resource(&op) else {
-            return;
-        };
-        let title = note_title(&text);
-        let Some(op) = self.submit(
-            Intent::Open {
-                content: Open::Reference {
-                    kind: CardKind::Note(note),
-                    title: if title.is_empty() {
-                        "Note".into()
-                    } else {
-                        title
-                    },
-                },
-                origin: Origin::Field,
-            },
-            window,
-            cx,
-        ) else {
-            return;
-        };
-        if let Some(id) = Self::opened_card(&op) {
-            self.push_undo(Undo::Opened(id));
-            self.bring_into_view(id, cx);
-            if let Some(note) = self.notes.get(&id).cloned() {
-                note.update(cx, |n, cx| n.focus(window, cx));
-            }
-        }
+    fn new_note(&self, text: String) {
+        self.enqueue(
+            self.store.state.scope,
+            m::Job::Edit(Intent::CreateObject(Draft::Note { text })),
+            m::After::Note,
+        );
     }
 
     /// Opens what a card holds: pages and pictures fill the view, notes take the keyboard.
     fn open_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(product) = self.store.product()
-            && product.state.bindings.anonymous.contains(&id)
-            && let Some((_, changed)) = product.state.bindings.cards.get(&id)
+        let product = &self.store;
+        if product.state.bindings.anonymous.contains(&id)
+            && let Some(changed) = product.state.bindings.cards.get(&id)
         {
-            self.enqueue(self.scope, m::Job::Visit(id, *changed), m::After::Visit(id));
+            self.enqueue(
+                self.store.state.scope,
+                m::Job::Visit(id, *changed),
+                m::After::Visit(id),
+            );
             return;
         }
         self.enter_card(id, window, cx);
@@ -1478,12 +1167,12 @@ impl Shell {
         match card.kind {
             CardKind::Note(_) => {
                 self.go_to(id, cx);
-                if let Some(note) = self.notes.get(&id).cloned() {
+                if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
                     note.update(cx, |n, cx| n.focus(window, cx));
                 }
             }
             CardKind::Search(_) | CardKind::File(_) => self.go_to(id, cx),
-            CardKind::Page(_) | CardKind::Image(_) => {
+            CardKind::Page(_) | CardKind::Image(_) | CardKind::Piece(_) => {
                 if let Some(open) = self.place.card()
                     && open != id
                 {
@@ -1508,7 +1197,7 @@ impl Shell {
     fn enter(&mut self, id: CardId, cx: &mut Context<Self>) {
         self.waiting = None;
         self.board.borrow_mut().hold.clear();
-        self.canvas.update(cx, |c, cx| c.enter(id, cx));
+        self.canvas.update(cx, |c, cx| c.enter(canvas_id(id), cx));
     }
 
     /// Waits a moment for a fresh picture before a card moves.
@@ -1572,12 +1261,12 @@ impl Shell {
                 self.board.borrow_mut().open = Some(id);
                 self.top.set(1., self.reduce());
                 self.pages.borrow_mut().focus(id, window, cx);
-                let _ = self.submit(Intent::SetOpen(id, true), window, cx);
+                self.submit(Intent::SetOpen(id, true), window, cx);
                 self.picture_soon(id, Duration::from_millis(1200), cx);
             }
             None => {
                 if let Some(id) = self.place.card() {
-                    let _ = self.submit(Intent::SetOpen(id, false), window, cx);
+                    self.submit(Intent::SetOpen(id, false), window, cx);
                 }
                 self.place = Place::Canvas;
                 self.board.borrow_mut().open = None;
@@ -1590,23 +1279,10 @@ impl Shell {
         cx.notify();
     }
 
-    fn remove(&mut self, ids: Vec<CardId>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.product().is_some() {
-            if !ids.is_empty() {
-                self.enqueue(self.scope, m::Job::Remove(ids), m::After::Sync)
-            }
-            return;
-        }
-        let mut gone = vec![];
-        for id in ids {
-            if self.submit(Intent::Remove(id), window, cx).is_some() {
-                self.pages.borrow_mut().close(id);
-                self.info.remove(&id);
-                gone.push(id);
-            }
-        }
-        if !gone.is_empty() {
-            self.push_undo(Undo::Removed(gone));
+    fn remove(&mut self, ids: Vec<CardId>, _window: &mut Window, cx: &mut Context<Self>) {
+        if !ids.is_empty() {
+            self.enqueue(self.store.state.scope, m::Job::Remove(ids), m::After::Sync);
+            cx.notify();
         }
     }
 
@@ -1619,20 +1295,11 @@ impl Shell {
             Place::Closing(_) => {}
             Place::Canvas => {
                 let c = self.canvas.read(cx);
-                let mut ids: Vec<_> = c.selection.ids.iter().copied().collect();
+                let mut ids = self.canvas_selection(cx);
                 if ids.is_empty() {
-                    ids.extend(c.selection.focus);
+                    ids.extend(c.selection.focus.map(CardId::from));
                 }
                 self.remove(ids, window, cx);
-            }
-        }
-    }
-
-    fn push_undo(&mut self, undo: Undo) {
-        if let Some(w) = self.workspace() {
-            self.undo.push((w, undo));
-            if self.undo.len() > UNDO_LIMIT {
-                self.undo.remove(0);
             }
         }
     }
@@ -1648,39 +1315,7 @@ impl Shell {
         if self.pages.borrow_mut().undo(false) {
             return;
         }
-        if self.store.product().is_some() {
-            self.enqueue(self.scope, m::Job::Undo, m::After::Undo);
-            return;
-        }
-        let Some((w, undo)) = self.undo.pop() else {
-            return;
-        };
-        if Some(w) != self.workspace() {
-            self.switch_workspace(w, window, cx);
-        }
-        match undo {
-            Undo::Opened(id) => {
-                if self.place.card() == Some(id) {
-                    self.remove_after = Some(id);
-                    self.go_back(window, cx);
-                    // Removing again must not be undone into a loop.
-                    return;
-                }
-                if self.submit(Intent::Remove(id), window, cx).is_some() {
-                    self.pages.borrow_mut().close(id);
-                }
-            }
-            Undo::Removed(ids) => {
-                for id in ids {
-                    let _ = self.submit(Intent::UndoRemove(id), window, cx);
-                }
-            }
-            Undo::Placed(moves) => {
-                for (card, bounds, by) in moves {
-                    let _ = self.submit(Intent::Place { card, bounds, by }, window, cx);
-                }
-            }
-        }
+        self.enqueue(self.store.state.scope, m::Job::Undo, m::After::Undo);
     }
 
     fn touch(&mut self, id: CardId) {
@@ -1705,38 +1340,15 @@ impl Shell {
     ) {
         match intent {
             CanvasIntent::Place(edits) => {
-                if self.store.product().is_some() {
-                    let moves = edits
-                        .iter()
-                        .map(|(id, rect)| (*id, Bounds::from_rect(*rect)))
-                        .collect();
-                    self.enqueue(self.scope, m::Job::Place(moves), m::After::Sync);
-                    return;
-                }
-                let before: Vec<_> = edits
+                let moves = edits
                     .iter()
-                    .filter_map(|(id, _)| {
-                        let c = self.card(*id)?;
-                        Some((*id, c.bounds, c.placed_by))
-                    })
+                    .map(|(id, rect)| (CardId::from(*id), Bounds::from_rect(*rect)))
                     .collect();
-                for (id, rect) in edits {
-                    let _ = self.submit(
-                        Intent::Place {
-                            card: *id,
-                            bounds: Bounds::from_rect(*rect),
-                            by: PlacedBy::Person,
-                        },
-                        window,
-                        cx,
-                    );
-                }
-                if !before.is_empty() {
-                    self.push_undo(Undo::Placed(before));
-                }
+                self.enqueue(self.store.state.scope, m::Job::Place(moves), m::After::Sync);
+                cx.notify();
             }
             CanvasIntent::Connect { .. } => {}
-            CanvasIntent::Open(id) => self.open_card(*id, window, cx),
+            CanvasIntent::Open(id) => self.open_card((*id).into(), window, cx),
             CanvasIntent::Back => {
                 if self.place != Place::Canvas {
                     self.go_back(window, cx);
@@ -1747,7 +1359,9 @@ impl Shell {
                     });
                 }
             }
-            CanvasIntent::Arrived { entered } => self.arrived(*entered, window, cx),
+            CanvasIntent::Arrived { entered } => {
+                self.arrived(entered.map(CardId::from), window, cx)
+            }
         }
     }
 
@@ -1764,7 +1378,7 @@ impl Shell {
                 info.url = url.clone();
                 info.failed = false;
                 let title = self.card(id).map(|c| c.title.clone()).unwrap_or_default();
-                let _ = self.submit(
+                self.submit(
                     Intent::PageChanged {
                         card: id,
                         url,
@@ -1798,7 +1412,7 @@ impl Shell {
                         })
                     })
                     .unwrap_or_default();
-                let _ = self.submit(
+                self.submit(
                     Intent::PageChanged {
                         card: id,
                         url,
@@ -1811,7 +1425,7 @@ impl Shell {
             PageEvent::Icon { id, icon } => {
                 let mut b = self.board.borrow_mut();
                 let site = b.faces.get(&id).and_then(|f| f.site.clone());
-                b.media.set_icon(id, site, icon);
+                b.media.set_icon(id, site, icon, cx);
             }
             PageEvent::Picture { id, bytes } => {
                 let decode = cx
@@ -1863,8 +1477,17 @@ impl Shell {
             }
             PageEvent::SiteIcon { url, icon } => {
                 if let Some(site) = media::site(&url) {
-                    self.board.borrow_mut().media.set_site_icon(site, icon);
+                    self.board.borrow_mut().media.set_site_icon(site, icon, cx);
                 }
+            }
+            PageEvent::Crashed { id } => {
+                let mut board = self.board.borrow_mut();
+                board.crashed.insert(id);
+                board.loading.remove(&id);
+                board.reveals.remove(&id);
+                self.info.entry(id).or_default().loading = false;
+                drop(board);
+                self.canvas.update(cx, |_, cx| cx.notify());
             }
             PageEvent::Gone { id } => {
                 self.info.entry(id).or_default().loading = false;
@@ -1905,8 +1528,8 @@ impl Shell {
         opener: CardId,
         child: Child,
         url: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
     ) {
         let origin = if self.card(opener).is_some() {
             Origin::Card(opener)
@@ -1918,24 +1541,17 @@ impl Shell {
         } else {
             url
         };
-        if self.store.product().is_some() {
-            self.enqueue(
-                self.scope,
-                m::Job::Edit(Intent::Open {
-                    content: Open::Page {
-                        url: page,
-                        title: String::new(),
-                    },
-                    origin,
-                }),
-                m::After::Page(origin, Some(child)),
-            );
-            return;
-        }
-        if let Some(id) = self.open_page(page, origin, window, cx) {
-            self.pages.borrow_mut().adopt(child, id);
-            self.touch(id);
-        }
+        self.enqueue(
+            self.store.state.scope,
+            m::Job::Edit(Intent::Open {
+                content: Open::Page {
+                    url: page,
+                    title: String::new(),
+                },
+                origin,
+            }),
+            m::After::Page(origin, Some(child)),
+        );
     }
 
     // Commands ------------------------------------------------------------------
@@ -1949,7 +1565,10 @@ impl Shell {
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {
                 if let Some(id) = self.open_page_id() {
+                    self.board.borrow_mut().crashed.remove(&id);
                     self.pages.borrow_mut().reload(id);
+                    self.canvas.update(cx, |_, cx| cx.notify());
+                    cx.notify();
                 }
             }
             Command::Back => {
@@ -2061,7 +1680,7 @@ impl Shell {
             .copied()
             .filter(|id| self.card(*id).is_some())
             .collect();
-        if let Some(c) = &self.snap.canvas {
+        if let Some(c) = &self.store.state.snapshot.canvas {
             for (_, cards) in c.outline() {
                 for card in cards {
                     if !list.contains(&card.id) {
@@ -2107,8 +1726,7 @@ impl Shell {
             c.camera()
                 .world(Point::new(f32::from(at.x), f32::from(at.y)), viewport)
         };
-        let durable = self.store.product().is_some();
-        let scope = self.scope;
+        let scope = self.store.state.scope;
         let read = cx.background_executor().spawn(async move {
             use std::io::Read;
             let mut remaining = 64_u64 << 20;
@@ -2121,143 +1739,43 @@ impl Shell {
                         return None;
                     }
                     let name = path.file_name()?.to_string_lossy().into_owned();
-                    let picture = (durable || is_picture(&path)) && meta.len() <= 32 * 1024 * 1024;
-                    let bytes = if picture {
-                        if meta.len() > remaining {
-                            return None;
-                        }
-                        let mut bytes = Vec::new();
-                        std::fs::File::open(&path)
-                            .ok()?
-                            .take(meta.len() + 1)
-                            .read_to_end(&mut bytes)
-                            .ok()?;
-                        if bytes.len() as u64 != meta.len() {
-                            return None;
-                        }
-                        remaining -= meta.len();
-                        Some(bytes)
-                    } else {
-                        None
-                    };
-                    Some((name, meta.len(), bytes))
+                    if meta.len() > remaining.min(32 << 20) {
+                        return None;
+                    }
+                    let mut bytes = Vec::new();
+                    std::fs::File::open(&path)
+                        .ok()?
+                        .take(meta.len() + 1)
+                        .read_to_end(&mut bytes)
+                        .ok()?;
+                    if bytes.len() as u64 != meta.len() {
+                        return None;
+                    }
+                    remaining -= meta.len();
+                    Some((name, bytes))
                 })
                 .collect::<Vec<_>>()
         });
         cx.spawn_in(window, async move |this, cx| {
             let files = read.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, _, _| {
                 let mut at = world;
-                for (name, len, bytes) in files {
-                    if durable {
-                        if let Some(bytes) = bytes {
-                            this.enqueue(
-                                scope,
-                                m::Job::Media(
-                                    name,
-                                    bytes,
-                                    (at.x.round() as i32, at.y.round() as i32),
-                                ),
-                                m::After::Media,
-                            );
-                            at = Point::new(at.x + 28., at.y + 28.);
-                        }
-                        continue;
-                    }
-                    let id = this.add_file(name, len, bytes, window, cx);
-                    if let Some(id) = id
-                        && let Some(card) = this.card(id).cloned()
-                    {
-                        let b = Bounds {
-                            x: at.x.round() as i32 - card.bounds.width as i32 / 2,
-                            y: at.y.round() as i32 - card.bounds.height as i32 / 2,
-                            ..card.bounds
-                        };
-                        let _ = this.submit(
-                            Intent::Place {
-                                card: id,
-                                bounds: b,
-                                by: PlacedBy::Person,
-                            },
-                            window,
-                            cx,
-                        );
-                        at = Point::new(at.x + 28., at.y + 28.);
-                    }
+                for (name, bytes) in files {
+                    this.enqueue(
+                        scope,
+                        m::Job::Media(name, bytes, (at.x.round() as i32, at.y.round() as i32)),
+                        m::After::Media,
+                    );
+                    at = Point::new(at.x + 28., at.y + 28.);
                 }
             });
         })
         .detach();
     }
 
-    fn add_file(
-        &mut self,
-        name: String,
-        len: u64,
-        bytes: Option<Vec<u8>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<CardId> {
-        let picture = bytes.as_deref().and_then(|b| media::decode(b, 1600));
-        let (intent, image) = match (bytes, picture) {
-            (Some(bytes), Some(picture)) => (
-                Intent::ImportMedia {
-                    name: name.clone(),
-                    bytes,
-                },
-                Some(picture),
-            ),
-            _ => (
-                Intent::CreateObject(Draft::File {
-                    name: name.clone(),
-                    bytes: len,
-                }),
-                None,
-            ),
-        };
-        let op = self.submit(intent, window, cx)?;
-        let r = Self::made_resource(&op)?;
-        let kind = if image.is_some() {
-            CardKind::Image(r)
-        } else {
-            CardKind::File(r)
-        };
-        let op = self.submit(
-            Intent::Open {
-                content: Open::Reference { kind, title: name },
-                origin: Origin::External,
-            },
-            window,
-            cx,
-        )?;
-        let id = Self::opened_card(&op)?;
-        if let Some(picture) = image {
-            self.board
-                .borrow_mut()
-                .media
-                .set_picture(id, std::sync::Arc::new(picture), cx);
-        }
-        self.push_undo(Undo::Opened(id));
-        Some(id)
-    }
-
     /// Left and top of the content area, in window pixels.
     fn content_origin(&self, _: &Window) -> (f32, f32) {
         (self.sidebar.value() * SIDEBAR, 0.)
-    }
-}
-
-fn next_space_id(snap: &Snapshot) -> m::SpaceId {
-    snap.spaces.iter().map(|s| s.id).max().unwrap_or(0) + 1_000_000
-}
-
-fn empty_snapshot() -> Snapshot {
-    Snapshot {
-        revision: 0,
-        spaces: vec![],
-        active: vec![],
-        apps: vec![],
-        canvas: None,
     }
 }
 
@@ -2276,7 +1794,7 @@ fn canvas_style(look: &Look) -> Style {
 }
 
 /// What to call a group nobody named.
-fn group_name(lead: CardId, cards: &[&m::Card], board: &Board) -> String {
+fn group_name(cards: &[&m::Card], board: &Board) -> String {
     let title = |id: CardId| {
         board
             .faces
@@ -2284,11 +1802,7 @@ fn group_name(lead: CardId, cards: &[&m::Card], board: &Board) -> String {
             .map(|f| f.title.trim().to_owned())
             .filter(|t| !t.is_empty() && !t.contains("://"))
     };
-    let lead = cards
-        .iter()
-        .find(|c| c.id == lead)
-        .or(cards.first())
-        .map(|c| c.id);
+    let lead = cards.first().map(|c| c.id);
     if let Some(t) = lead.and_then(title) {
         return t;
     }
@@ -2328,11 +1842,4 @@ fn human_size(bytes: u64) -> String {
     } else {
         format!("{v:.1} {}", UNITS[u])
     }
-}
-
-fn is_picture(path: &std::path::Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .is_some_and(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp"))
 }

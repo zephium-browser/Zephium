@@ -8,7 +8,7 @@ pub mod workflows;
 pub use pages::*;
 pub use search::*;
 
-use crate::{blocker_service, startup, webext, ProfileDirectory, ShutdownOutcome};
+use crate::{blocker_service, profile, webext, ProfileDirectory, ShutdownOutcome};
 use anyhow::{ensure, Context, Result};
 use raw_window_handle::HasWindowHandle;
 use std::{
@@ -17,7 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
-use zephium_app::product::ProductService;
 use zephium_blocker_service::ManagedBlocker;
 use zephium_core::{
     blocker::{BlockerSitePreferences, ContentPolicyGeneration, PreparedBlockerSites},
@@ -29,8 +28,21 @@ use zephium_core::{
     session::{PersistedProfile, SessionState},
 };
 use zephium_engine::{InitialUserContent, MainThreadDispatch, WebviewEngine};
+use zephium_product::ProductService;
 pub use zephium_store::MediaStore;
 use zephium_store::SqliteStore;
+
+/// Created under the profile lock before the window can take edits. Only a
+/// confirmed drain removes it. No user text or addresses go into this file.
+pub struct SessionMarker(PathBuf);
+
+impl SessionMarker {
+    pub async fn finish(self) -> bool {
+        tokio::task::spawn_blocking(move || std::fs::remove_file(self.0))
+            .await
+            .is_ok_and(|v| v.is_ok())
+    }
+}
 
 pub struct Profile {
     dir: ProfileDirectory,
@@ -377,10 +389,35 @@ impl Profile {
             sites,
         })
     }
+    pub async fn begin_session(&self) -> Result<(SessionMarker, bool)> {
+        let file = self.dir.path.join(format!(".session-{}", self.id()));
+        tokio::task::spawn_blocking(move || {
+            let interrupted = match std::fs::File::create_new(&file) {
+                Ok(f) => {
+                    f.sync_all()?;
+                    false
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    ensure!(
+                        std::fs::symlink_metadata(&file)?.is_file(),
+                        "session marker"
+                    );
+                    true
+                }
+                Err(e) => return Err(e.into()),
+            };
+            Ok((SessionMarker(file), interrupted))
+        })
+        .await?
+    }
+
     pub async fn close(self) -> bool {
+        self.close_until(Instant::now() + Duration::from_secs(8))
+            .await
+    }
+    async fn close_until(self, deadline: Instant) -> bool {
         let product = self.product.close().await.is_ok();
         let stopped = tokio::task::spawn_blocking(move || {
-            let deadline = Instant::now() + Duration::from_secs(8);
             let blocker = self
                 .blocker
                 .get()
@@ -436,7 +473,7 @@ impl CardHost {
                     UserContentGeneration::new(1).context("generation")?,
                     UserContent {
                         scripts: vec![],
-                        styles: startup::initial_styles(),
+                        styles: profile::initial_styles(),
                     },
                 ),
                 move |event| {
@@ -487,8 +524,8 @@ impl CardHost {
                     if zephium_engine::page_reader::camera_page(url) {
                         return false;
                     }
-                    zephium_app::work_sites::site_of(url)
-                        .is_none_or(|site| zephium_app::work_sites::is_sensitive(&site))
+                    zephium_product::sites::site_of(url)
+                        .is_none_or(|site| zephium_product::sites::is_sensitive(&site))
                 }),
                 human_input: Arc::new(move |item| touched.touched(item)),
             }
@@ -557,7 +594,7 @@ impl CardHost {
         self.search.clone()
     }
 
-    pub async fn shutdown(self) -> ShutdownOutcome {
+    pub async fn shutdown(self, deadline: Instant) -> ShutdownOutcome {
         self.pressure.abort();
         let _ = self.stop.send(());
         self.search.stop();
@@ -574,10 +611,10 @@ impl CardHost {
             let _ = send.send(ok);
         }));
         let engine = matches!(
-            tokio::time::timeout(Duration::from_secs(8), recv).await,
+            tokio::time::timeout_at(deadline.into(), recv).await,
             Ok(Ok(true))
         );
-        let stopped = self.profile.close().await;
+        let stopped = self.profile.close_until(deadline).await;
         if jobs && outside && started && engine && stopped {
             ShutdownOutcome::Clean
         } else {
@@ -701,10 +738,31 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn incomplete_session_is_reported_until_a_clean_close() {
+    let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let (_, interrupted) = profile.begin_session().await.unwrap();
+    assert!(!interrupted);
+    assert!(profile.close().await);
+    let profile = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
+        .await
+        .unwrap();
+    let (marker, interrupted) = profile.begin_session().await.unwrap();
+    assert!(interrupted);
+    assert!(marker.finish().await);
+    let (marker, interrupted) = profile.begin_session().await.unwrap();
+    assert!(!interrupted);
+    assert!(marker.finish().await);
+    assert!(profile.close().await);
+}
+
 #[cfg(all(test, target_os = "macos"))]
 #[tokio::test]
 #[ignore = "run alone to measure process memory"]
 async fn cold_profile_measurement() {
+    let launch = Instant::now();
     let (dir, _tmp) = ProfileDirectory::throwaway().unwrap();
     let profile = if std::env::var_os("ZEPHIUM_MEASURE_IN_PROCESS").is_some() {
         Profile::prepare(dir).await
@@ -713,7 +771,9 @@ async fn cold_profile_measurement() {
     }
     .unwrap();
     let mut profile = profile;
+    eprintln!("profile ready {:?}", launch.elapsed());
     Profile::seeded(profile.seed.take()).await;
+    eprintln!("cache prepared {:?}", launch.elapsed());
     let (blocker, _) = tokio::task::spawn_blocking(profile.blocker_start())
         .await
         .unwrap()
@@ -737,6 +797,7 @@ async fn cold_profile_measurement() {
     else {
         panic!()
     };
+    eprintln!("rules available {:?}", launch.elapsed());
     assert!(rules.enabled() && rules.coverage().has_blocking_entries());
     tokio::time::sleep(Duration::from_secs(2)).await;
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::uninit();

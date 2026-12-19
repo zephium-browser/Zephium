@@ -1067,13 +1067,11 @@ impl WorkAgentTurnDisclosure {
             formatted: Some(document),
             ..
         } = &artifact.data
-        {
-            if super::document::document_links(document)
+            && super::document::document_links(document)
                 .iter()
                 .any(|href| !self.urls.iter().any(|url| url == href))
-            {
-                return Err(Refusal::UnlistedLink);
-            }
+        {
+            return Err(Refusal::UnlistedLink);
         }
         let mut cited = BTreeSet::new();
         let evidence = artifact

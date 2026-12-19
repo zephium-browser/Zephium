@@ -1038,13 +1038,13 @@ fn declaration(nodes: &[Node]) -> Result<Option<String>, Rejection> {
         value.pop();
     }
     let mut important = false;
-    if let [.., Node::Delim('!'), Node::Ident(word)] = value.as_slice() {
-        if lower(word) == "important" {
-            important = true;
-            value.truncate(value.len() - 2);
-            while matches!(value.last(), Some(Node::Space)) {
-                value.pop();
-            }
+    if let [.., Node::Delim('!'), Node::Ident(word)] = value.as_slice()
+        && lower(word) == "important"
+    {
+        important = true;
+        value.truncate(value.len() - 2);
+        while matches!(value.last(), Some(Node::Space)) {
+            value.pop();
         }
     }
     let text = if property == "content" {
@@ -1073,10 +1073,10 @@ fn content(nodes: &[&Node]) -> Result<String, Rejection> {
         .copied()
         .filter(|n| !matches!(n, Node::Space))
         .collect();
-    if let [Node::Ident(word)] = words.as_slice() {
-        if matches!(lower(word).as_str(), "none" | "normal") {
-            return Ok(lower(word));
-        }
+    if let [Node::Ident(word)] = words.as_slice()
+        && matches!(lower(word).as_str(), "none" | "normal")
+    {
+        return Ok(lower(word));
     }
     if words.is_empty() || words.len() > 4 {
         return Err(Rejection::Forbidden);

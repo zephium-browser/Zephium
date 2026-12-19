@@ -11,7 +11,7 @@ use gpui::{
     WeakEntity,
 };
 use std::{cell::Cell, path::PathBuf, rc::Weak, sync::Arc, time::Instant};
-use zephium_core::ports::engine::NavigationPresentationId;
+use zephium_core::{ports::engine::NavigationPresentationId, product::PagePosition};
 use zephium_ui::Appearance;
 
 pub(super) type Target = Rc<Cell<Option<gpui::Point<gpui::Pixels>>>>;
@@ -42,13 +42,27 @@ pub struct Frame {
 }
 
 pub trait Capture {
-    fn previews(&self) -> Result<Vec<PixelsReady>>;
+    /// A picture of each page on screen, but not of `except`.
+    fn previews(&self, except: Option<CardId>) -> Result<Vec<PixelsReady>>;
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
+    fn product(&self) -> zephium_host::product::ProductService;
+    fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
+    fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
+    /// Ends the page as choosing to end an unresponsive one does.
+    fn end_page(&self, id: CardId) -> Result<()>;
     /// Acts as if the person were looking at the window, which the check
     /// cannot rely on while it runs beside other apps.
     fn hold_active(&mut self);
+}
+
+/// A page as it was drawn at one moment.
+#[derive(Clone)]
+struct Held {
+    id: CardId,
+    navigation: NavigationPresentationId,
+    pixels: Arc<gpui::RenderImage>,
 }
 
 struct Check<'a, H> {
@@ -96,20 +110,52 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
     async fn picture(&mut self, name: &str, live: Option<CardId>) -> Result<()> {
+        self.picture_with(name, live, None).await
+    }
+    async fn picture_with(
+        &mut self,
+        name: &str,
+        live: Option<CardId>,
+        held: Option<Held>,
+    ) -> Result<()> {
         self.pause(400).await;
         for (theme, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
             let file = format!("{name}-{theme}");
-            if self.capture(&file, appearance, live).await.is_err() {
+            if self
+                .capture(&file, appearance, live, held.clone())
+                .await
+                .is_err()
+            {
                 record(&format!("picture {file}"), false);
             }
         }
         Ok(())
+    }
+    /// The pages on screen now. One still loading has no picture yet.
+    async fn held(&self, except: Option<CardId>) -> Result<Vec<Held>> {
+        let mut pages = vec![];
+        let previews = self.host()?.borrow().previews(except)?;
+        for p in previews {
+            if let Ok(Ok(Some(bytes))) =
+                tokio::time::timeout(Duration::from_secs(3), p.receive).await
+                && let Some(pixels) =
+                    tokio::task::spawn_blocking(move || media::decode(&bytes, 1800)).await?
+            {
+                pages.push(Held {
+                    id: p.id,
+                    navigation: p.navigation,
+                    pixels: Arc::new(pixels),
+                });
+            }
+        }
+        Ok(pages)
     }
     async fn capture(
         &mut self,
         file: &str,
         appearance: Appearance,
         live: Option<CardId>,
+        held: Option<Held>,
     ) -> Result<()> {
         self.update(|s, w, cx| {
             zephium_ui::theme::install(appearance, cx);
@@ -117,29 +163,21 @@ impl<H: Capture> Check<'_, H> {
             w.refresh();
         })?;
         self.pause(100).await;
-        let mut frames = vec![];
-        let previews = self.host()?.borrow().previews()?;
-        ensure!(live.is_none_or(|id| previews.iter().any(|p| p.id == id)));
-        for p in previews {
-            // A page still loading has no preview yet; draw the rest.
-            let Ok(Ok(Some(bytes))) = tokio::time::timeout(Duration::from_secs(3), p.receive).await
-            else {
-                ensure!(live != Some(p.id), "no preview");
-                continue;
-            };
-            let Some(pixels) =
-                tokio::task::spawn_blocking(move || media::decode(&bytes, 1800)).await?
-            else {
-                ensure!(live != Some(p.id), "bad preview");
-                continue;
-            };
-            frames.push(Frame {
+        let mut pages = self.held(held.as_ref().map(|h| h.id)).await?;
+        pages.extend(held);
+        ensure!(
+            live.is_none_or(|id| pages.iter().any(|p| p.id == id)),
+            "no preview"
+        );
+        let frames = pages
+            .into_iter()
+            .map(|p| Frame {
                 id: p.id,
                 navigation: p.navigation,
-                pixels: Arc::new(pixels),
+                pixels: p.pixels,
                 painted: Cell::new(false),
-            });
-        }
+            })
+            .collect();
         // Native surfaces do not appear in the renderer's readback. Paint
         // their current previews in the same slots for just this draw.
         let host = self.host()?;
@@ -181,6 +219,8 @@ impl<H: Capture> Check<'_, H> {
                 height * 1500 / width,
                 image::imageops::FilterType::Triangle,
             );
+            // Kept even when a condition below fails, so it can be looked at.
+            frame.save(path)?;
             ensure!(frame.pixels().any(|p| p != frame.get_pixel(0, 0)));
             if live.is_some() {
                 ensure!(
@@ -194,7 +234,6 @@ impl<H: Capture> Check<'_, H> {
                         == 1000
                 );
             }
-            frame.save(path)?;
             Ok(())
         })
         .await??;
@@ -410,6 +449,10 @@ impl<H: Capture> Check<'_, H> {
         ] {
             for (refuse, title) in [(true, no), (false, yes)] {
                 self.pause(200).await;
+                // WebKit cannot picture a page while its script waits for a
+                // dialog. The page stands still until then, so its picture
+                // from just before the click is what is on screen.
+                let before = self.held(None).await?.into_iter().find(|p| p.id == page);
                 self.host()?.borrow().click(page, &self.url, y)?;
                 let matches = |a: &ask::Asking| {
                     a.card == page
@@ -435,7 +478,7 @@ impl<H: Capture> Check<'_, H> {
                     })?
                     .context("question lost")?;
                 if refuse {
-                    self.picture(name, Some(page)).await?;
+                    self.picture_with(name, Some(page), before).await?;
                 }
                 if !self.press(id, usize::from(refuse)).await? {
                     record("dialog button", false);
@@ -533,7 +576,12 @@ impl<H: Capture> Check<'_, H> {
                 .filter(|c| c.origin == Origin::Card(page))
                 .count()
                 == 2
-                && s.snap.canvas.as_ref().is_some_and(|c| c.groups.len() == 1)
+                && s.store
+                    .state
+                    .snapshot
+                    .canvas
+                    .as_ref()
+                    .is_some_and(|c| c.groups.len() == 1)
         })
         .await?;
         self.picture("05-group", None).await?;
@@ -589,13 +637,13 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, w, cx| {
             s.focus_canvas(w, cx);
             s.canvas.update(cx, |_, cx| {
-                cx.emit(CanvasIntent::Place(vec![(id, moved.rect())]))
+                cx.emit(CanvasIntent::Place(vec![(canvas_id(id), moved.rect())]))
             });
         })?;
         if self
             .wait("personal placement", |s| {
                 s.card(id)
-                    .is_some_and(|c| c.bounds == moved && c.placed_by == PlacedBy::Person)
+                    .is_some_and(|c| c.bounds == moved && c.placed_by == m::PlacedBy::Person)
             })
             .await?
         {
@@ -617,8 +665,8 @@ impl<H: Capture> Check<'_, H> {
             .context("missing page")?;
         self.update(|s, _, cx| {
             s.canvas.update(cx, |canvas, cx| {
-                canvas.selection.select(other, false);
-                canvas.selection.select(id, true);
+                canvas.selection.select(canvas_id(other), false);
+                canvas.selection.select(canvas_id(id), true);
                 cx.notify();
             })
         })?;
@@ -649,7 +697,7 @@ impl<H: Capture> Check<'_, H> {
         }
         self.update(Shell::create_workspace)?;
         self.wait("new workspace", |s| {
-            s.snap.canvas.as_ref().is_some_and(|c| {
+            s.store.state.snapshot.canvas.as_ref().is_some_and(|c| {
                 c.workspace.id != today && c.workspace.day.is_none() && c.cards.is_empty()
             })
         })
@@ -661,7 +709,9 @@ impl<H: Capture> Check<'_, H> {
         })?;
         self.wait("Today", |s| {
             s.workspace() == Some(today)
-                && s.snap
+                && s.store
+                    .state
+                    .snapshot
                     .canvas
                     .as_ref()
                     .is_some_and(|c| c.workspace.day.is_some())
@@ -743,9 +793,7 @@ pub async fn run<H: Capture>(
         record("notes interrupted", false);
     }
     check.workspaces(today).await?;
-    let profile = check
-        .update(|s, _, _| s.store.product().map(|p| p.scope().0.profile))?
-        .context("temporary profile")?;
+    let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
     ensure!(zephium_engine::workflow::check_fixture(profile, port));
     let search = std::env::var("ZEPHIUM_SEARCH_ORIGIN")?;
     ensure!(
@@ -758,6 +806,9 @@ pub async fn run<H: Capture>(
     }
     if check.workflow().await.is_err() {
         record("workflow interrupted", false);
+    }
+    if check.pages().await.is_err() {
+        record("pages interrupted", false);
     }
     if check.places().await.is_err() {
         record("places interrupted", false);

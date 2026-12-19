@@ -1,9 +1,17 @@
-use super::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::RwLock;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, OnceLock,
+};
 use zephium_core::accelerator::{Accelerator, AcceleratorError, Platform};
 use zephium_core::commands::{self, Group, KeymapError, ResolvedCommand};
 use zephium_core::ports::engine::Shortcut;
+use zephium_core::ports::store::Store;
+use zephium_store::SqliteStore;
+
+const MAX_COMMAND_ID_BYTES: usize = 128;
 
 const SETTING: &str = "keymap";
 const FEATURES: [&str; 5] = ["ai", "work", "notes", "tasks", "time"];
@@ -260,15 +268,17 @@ impl Keymap {
         true
     }
 
-    fn update(&self, app: &Client, change: impl FnOnce(&mut HashMap<String, String>)) -> bool {
-        if !self.try_update(change, |text| {
-            app.services.store.set_app_setting(SETTING.into(), text)
-        }) {
-            write_diagnostic(format_args!("keymap: change was not queued"));
+    fn update(
+        &self,
+        store: &SqliteStore,
+        change: impl FnOnce(&mut HashMap<String, String>),
+    ) -> bool {
+        if !self.try_update(change, |text| store.set_app_setting(SETTING.into(), text)) {
+            eprintln!("keymap: change was not queued");
             return false;
         }
         self.refresh_tables();
-        app.services.events.send(Event::KeymapChanged);
+
         true
     }
 }
@@ -361,12 +371,11 @@ pub enum KeymapOutcome {
     Unavailable,
 }
 
-pub fn keymap_entries(caller: &Client) -> Vec<KeymapEntry> {
-    let app = caller.clone();
-    if !caller.current() {
+pub fn keymap_entries(keymap: &Keymap, current: impl Fn() -> bool) -> Vec<KeymapEntry> {
+    if !current() {
         return Vec::new();
     }
-    let keymap = &app.services.keymap;
+
     keymap
         .resolved()
         .into_iter()
@@ -392,21 +401,22 @@ pub fn keymap_entries(caller: &Client) -> Vec<KeymapEntry> {
 /// reported, never resolved silently: the person decides what loses its key,
 /// and `replace` takes it from the other command in the same change.
 pub fn keymap_bind(
-    caller: &Client,
+    store: &SqliteStore,
+    keymap: &Keymap,
+    current: impl Fn() -> bool,
     id: String,
     accelerator: Option<String>,
     replace: bool,
 ) -> KeymapOutcome {
-    let app = caller.clone();
-    if !caller.current()
-        || !bounded(&id, MAX_COMMAND_ID_BYTES)
+    if !current()
+        || id.len() > MAX_COMMAND_ID_BYTES
         || accelerator
             .as_deref()
-            .is_some_and(|text| !bounded(text, MAX_ACCELERATOR_BYTES))
+            .is_some_and(|text| text.len() > MAX_ACCELERATOR_BYTES)
     {
         return KeymapOutcome::Invalid;
     }
-    let keymap = &app.services.keymap;
+
     let resolved = keymap.resolved();
     let mut result = commands::validate_binding(&resolved, &id, accelerator.as_deref());
     let mut displaced = None;
@@ -432,7 +442,7 @@ pub fn keymap_bind(
                 .and_then(|spec| spec.default_accelerator())
                 .and_then(|text| Accelerator::parse(text, Platform::CURRENT))
                 .map(|parsed| parsed.format(Platform::CURRENT));
-            let applied = keymap.update(&app, |overrides| {
+            let applied = keymap.update(store, |overrides| {
                 if let Some(other) = displaced {
                     overrides.insert(other.to_owned(), String::new());
                 }
@@ -463,28 +473,31 @@ pub fn keymap_bind(
 
 /// Starts or ends recording in Keyboard settings. Chrome ends it on every exit
 /// path: a recorded key, Escape, losing focus, and leaving the page.
-pub fn keymap_record(caller: &Client, active: bool) -> bool {
-    let app = caller.clone();
-    if !caller.current() {
+pub fn keymap_record(keymap: &Keymap, current: impl Fn() -> bool, active: bool) -> bool {
+    if !current() {
         return false;
     }
-    let keymap = &app.services.keymap;
+
     keymap.set_recording(active);
     true
 }
 
 /// Restores one command's default, or every default when `id` is null.
-pub fn keymap_reset(caller: &Client, id: Option<String>) -> bool {
-    let app = caller.clone();
-    if !caller.current()
+pub fn keymap_reset(
+    store: &SqliteStore,
+    keymap: &Keymap,
+    current: impl Fn() -> bool,
+    id: Option<String>,
+) -> bool {
+    if !current()
         || id
             .as_deref()
-            .is_some_and(|id| !bounded(id, MAX_COMMAND_ID_BYTES) || commands::get(id).is_none())
+            .is_some_and(|id| id.len() > MAX_COMMAND_ID_BYTES || commands::get(id).is_none())
     {
         return false;
     }
-    let keymap = &app.services.keymap;
-    keymap.update(&app, |overrides| match &id {
+
+    keymap.update(store, |overrides| match &id {
         Some(id) => {
             overrides.remove(id);
         }

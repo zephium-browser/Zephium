@@ -223,10 +223,10 @@ fn activate(
         }
         Err(error) => {
             // The old program keeps running when the new one cannot.
-            if let Some((old_root, old)) = old {
-                if unsafe { controller.loadExtensionContext_error(&old) }.is_ok() {
-                    state.loaded = Some((old_root, old));
-                }
+            if let Some((old_root, old)) = old
+                && unsafe { controller.loadExtensionContext_error(&old) }.is_ok()
+            {
+                state.loaded = Some((old_root, old));
             }
             Err(describe(Some(&error)))
         }

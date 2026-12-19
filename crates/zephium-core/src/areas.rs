@@ -112,23 +112,31 @@ pub struct FolderConnection {
 }
 pub(crate) fn local_path(value: &str) -> bool {
     let path = Path::new(value);
-    if value.contains('\0')
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+    {
+        return false;
+    }
+    !(value.contains('\0')
         || value.len() > 4096
         || !path.is_absolute()
         || value.starts_with("//")
         || path
             .components()
-            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
-    {
-        return false;
-    }
-    #[cfg(windows)]
-    if !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)|std::path::Prefix::VerbatimDisk(_)))
-    {
-        return false;
-    }
-    true
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir)))
 }
+
+#[cfg(all(windows, test))]
+#[test]
+fn folder_connections_require_a_drive_path() {
+    assert!(local_path(r"C:\work"));
+    assert!(local_path(r"\\?\C:\work"));
+    assert!(!local_path(r"\\server\share\work"));
+    assert!(!local_path(r"\\?\UNC\server\share\work"));
+    assert!(!local_path(r"\\.\pipe\work"));
+}
+
 impl AreaConnections {
     pub fn validate(&self) -> bool {
         if self.repos.len() > MAX_AREA_REPOS || self.folders.len() > MAX_AREA_FOLDERS {

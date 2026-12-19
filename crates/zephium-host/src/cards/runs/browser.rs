@@ -1,15 +1,14 @@
 use super::*;
 use page_reader::{PageActFailure, PageReadout, PageRole};
 use w::{Action, Job, ReadMode, Reading};
+use zephium_core::work::runtime::WorkConfirmCategoryV1 as Category;
 use zephium_core::{
     resources::ResourceContent,
     work::context::{truncate, MAX_CONTEXT_ITEM_BYTES},
 };
-use zephium_ipc::page_assist::WorkConfirmCategoryV1 as Category;
-use zephium_work_composition::page_assist::{
-    core::actions::Verb,
-    port::{StepEffect, StepRequest},
-    steps,
+use zephium_page_assist::{
+    actions::Verb,
+    steps::{self, StepEffect, StepRequest},
 };
 
 pub(super) struct Offer {

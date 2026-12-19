@@ -1,4 +1,4 @@
-//! Debug-only camera replay from work-composition/examples/answer.rs.
+//! Debug-only camera replay for the shell self-check.
 //! Only the model is scripted. Both pages must load, be presented and read.
 use super::*;
 use serde_json::json;

@@ -29,10 +29,10 @@ struct Shelf {
 
 impl Shelf {
     fn remove(&mut self, site: &PlaceKey) {
-        if let Some(at) = self.places.iter().position(|(key, _)| key == site) {
-            if let Some((_, memo)) = self.places.remove(at) {
-                self.bytes -= memo.len();
-            }
+        if let Some(at) = self.places.iter().position(|(key, _)| key == site)
+            && let Some((_, memo)) = self.places.remove(at)
+        {
+            self.bytes -= memo.len();
         }
     }
 

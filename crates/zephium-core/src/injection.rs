@@ -1040,13 +1040,12 @@ impl MatchSet {
                 max: MAX_MATCH_PATTERNS_PER_SET,
             });
         }
-        if options.match_origin_as_fallback {
-            if let Some(index) = matches
+        if options.match_origin_as_fallback
+            && let Some(index) = matches
                 .iter()
                 .position(|pattern| !pattern.matches_all_paths())
-            {
-                return Err(MatchSetError::FallbackRequiresAllPaths { index });
-            }
+        {
+            return Err(MatchSetError::FallbackRequiresAllPaths { index });
         }
 
         Ok(Self {

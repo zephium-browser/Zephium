@@ -7,8 +7,11 @@ publish = false
 build = false
 
 [dependencies]
-zephium-ipc.workspace = true
+zephium-core.workspace = true
+zephium-agentic.workspace = true
+unicode-normalization = "0.1"
 cssparser = "0.37"
 
 [dev-dependencies]
+serde_json.workspace = true
 proptest.workspace = true
