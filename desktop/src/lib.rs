@@ -4522,6 +4522,7 @@ fn execute_tab_menu_action(
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
         "bookmark" => dispatch_operation(app, &shell, tab_action(TabAction::Bookmark)),
+        "sleep" => dispatch_operation(app, &shell, tab_action(TabAction::Sleep)),
         "closeOthers" => dispatch_operation(app, &shell, tab_action(TabAction::CloseOthers)),
         "closeBelow" => dispatch_operation(app, &shell, tab_action(TabAction::CloseBelow)),
         "keep" => dispatch_operation(app, &shell, keep(true)),
@@ -6731,7 +6732,7 @@ const BOOKMARK_MENU_ACTION_IDS: [&str; 6] = [
     "bookmarkmenu.removeFolder",
 ];
 
-const TAB_MENU_ACTION_IDS: [&str; 14] = [
+const TAB_MENU_ACTION_IDS: [&str; 15] = [
     "tabmenu.reload",
     "tabmenu.duplicate",
     "tabmenu.copyLink",
@@ -6746,8 +6747,10 @@ const TAB_MENU_ACTION_IDS: [&str; 14] = [
     "tabmenu.unmute",
     "tabmenu.stopCapture",
     "tabmenu.clearSiteData",
+    "tabmenu.sleep",
 ];
 const TAB_MENU_CLEAR_SITE_DATA: usize = 13;
+const TAB_MENU_SLEEP: usize = 14;
 
 /// What the tab menu can offer for the tab it opens on, as the sidebar sees
 /// it. Only availability: the shell checks every action again.
@@ -6942,6 +6945,7 @@ fn build_tab_menu(
             .build(handle)
     };
     let reload = item(0, "Refresh", true)?;
+    let sleep = item(TAB_MENU_SLEEP, "Sleep Tab", context.page)?;
     let duplicate = item(1, "Duplicate Tab", context.page)?;
     let copy_link = item(2, "Copy Link", context.page)?;
     let bookmark = item(3, "Bookmark Tab", context.page)?;
@@ -6990,6 +6994,7 @@ fn build_tab_menu(
         &first,
         &keep,
         &split,
+        &sleep,
     ];
     if let Some(move_to) = &move_to {
         items.push(move_to);
@@ -9716,12 +9721,17 @@ mod tests {
                 "tabmenu.mute",
                 "tabmenu.unmute",
                 "tabmenu.stopCapture",
-                "tabmenu.clearSiteData"
+                "tabmenu.clearSiteData",
+                "tabmenu.sleep"
             ]
         );
         assert_eq!(
             super::TAB_MENU_ACTION_IDS[super::TAB_MENU_CLEAR_SITE_DATA],
             "tabmenu.clearSiteData"
+        );
+        assert_eq!(
+            super::TAB_MENU_ACTION_IDS[super::TAB_MENU_SLEEP],
+            "tabmenu.sleep"
         );
         // Context-menu actions carry their own target and must never collide
         // with the registry ids the launcher and the keymap may run directly.

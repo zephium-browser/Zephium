@@ -224,6 +224,9 @@ pub(super) struct ResidencyState {
     pub(super) discard_protected_until: std::collections::HashMap<ItemId, std::time::Instant>,
     /// While a warm spare may be waiting, the last browsing activity.
     pub(super) spare_activity: Option<std::time::Instant>,
+    /// Hidden tabs the person asked to put to sleep now. Cleared when the tab
+    /// is shown again or its view retires.
+    manual_sleep: std::collections::HashSet<ItemId>,
 }
 
 impl Default for ResidencyState {
@@ -264,6 +267,7 @@ impl Default for ResidencyState {
             discard_probes: std::collections::HashMap::new(),
             discard_protected_until: std::collections::HashMap::new(),
             spare_activity: None,
+            manual_sleep: std::collections::HashSet::new(),
         }
     }
 }
@@ -558,6 +562,23 @@ impl Shell {
         }
     }
 
+    /// The person asked this tab's page to go now. It joins the same
+    /// probe-guarded discard path as the automatic model, skipping only the
+    /// idle grace and the warm set. A tab in front, a kept-awake site and
+    /// running media still win, and the page's own veto is unchanged.
+    pub(super) fn request_manual_sleep(&mut self, id: ItemId) -> bool {
+        if !self.items.tab(id).is_some_and(TabState::has_view)
+            || self.discard_protected_leaves().contains(&id)
+            || self.site_kept_awake(id, false)
+            || self.keeps_running(id)
+        {
+            return false;
+        }
+        self.residency.manual_sleep.insert(id);
+        self.maintain_views();
+        true
+    }
+
     /// Only a foreground intent may wait for an acknowledged safe close. The
     /// queue is bounded by visible panes and never makes an unsafe page eligible.
     pub(super) fn wait_for_view_capacity(&mut self, id: ItemId, url: String) -> bool {
@@ -766,6 +787,9 @@ impl Shell {
         self.residency
             .last_focus
             .retain(|id, _| self.items.tab(*id).is_some());
+        self.residency
+            .manual_sleep
+            .retain(|id| self.items.tab(*id).is_some_and(TabState::has_view));
         self.residency
             .resident_since
             .retain(|id, _| self.items.tab(*id).is_some_and(TabState::has_view));
@@ -1055,6 +1079,10 @@ impl Shell {
         if self.site_kept_awake(id, false) || self.keeps_running(id) {
             return false;
         }
+        // A manual request skips only the idle grace and the warm set.
+        if self.residency.manual_sleep.contains(&id) {
+            return true;
+        }
         if self.discard_is_urgent(live_count) {
             return true;
         }
@@ -1124,6 +1152,10 @@ impl Shell {
             id,
             std::time::Instant::now() + self.residency.discard_protected_retry,
         );
+        // A manual request that was refused or timed out is asked once: the
+        // page has said no for now, and retrying would wake it again and
+        // again. The person can ask again from the tab menu.
+        self.residency.manual_sleep.remove(&id);
     }
 
     pub(super) fn cancel_discard_probe(&mut self, id: ItemId) {
@@ -1380,6 +1412,7 @@ impl Shell {
         self.residency.resident_since.remove(&id);
         self.residency.inactive_since.remove(&id);
         self.residency.suspend_refused.remove(&id);
+        self.residency.manual_sleep.remove(&id);
         self.forget_view_protection(id);
     }
 
@@ -1532,6 +1565,9 @@ impl Shell {
 
     pub(super) fn touch(&mut self, id: ItemId) {
         self.cancel_discard_probe(id);
+        // Showing the tab answers a manual sleep request; it must not be
+        // discarded again as soon as it hides.
+        self.residency.manual_sleep.remove(&id);
         self.residency
             .last_focus
             .insert(id, std::time::Instant::now());
