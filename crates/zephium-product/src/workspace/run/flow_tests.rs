@@ -14,6 +14,8 @@ struct Web {
     reading: AtomicUsize,
     most: AtomicUsize,
     read: Mutex<Vec<String>>,
+    /// How opened pages come to stand, the first one first.
+    stands: Mutex<Vec<Shown>>,
 }
 
 impl Checkpoints for Web {
@@ -41,6 +43,13 @@ impl Host for Web {
     }
     fn reads_results(&self) -> bool {
         true
+    }
+    fn present(&self, _: Key, _: CardId) -> impl Future<Output = Shown> + Send + 'static {
+        let shown = self.stands.lock().unwrap().pop();
+        async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            shown.unwrap_or(Shown::Clear)
+        }
     }
     async fn picture(&self, _: Key, _: String) -> Result<Vec<u8>> {
         use base64::Engine as _;
@@ -190,6 +199,7 @@ async fn run(
             reading: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
             read: Mutex::default(),
+            stands: Mutex::default(),
         }),
     );
     let request = Request {
@@ -797,4 +807,37 @@ fn what_was_not_found_is_no_fact_and_nothing_is_cut_in_half() {
     .unwrap();
     answer::fit(&mut plan);
     assert!(matches!(&plan, Part::Plan { items, .. } if items[0].text == "Alfama at sunset"));
+}
+
+#[tokio::test]
+async fn a_page_under_a_consent_wall_leaves_the_canvas_and_stays_a_source() {
+    let (_dir, service, mut run, lead, _script) = run(vec![look()]).await;
+    run.host.stands.lock().unwrap().push(Shown::Covered);
+    let (mut opened, mut read, mut declined) = (vec![], vec![], false);
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until && !(declined && read.len() + 1 >= opened.len()) {
+        for event in run.advance(&lead).await.unwrap() {
+            match event {
+                Event::Step(Activity::Opened(id)) => opened.push(id),
+                Event::Step(Activity::Read(id, _)) => read.push(id),
+                Event::Step(Activity::Declining) => declined = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(declined);
+    let scope = run.key().scope();
+    let gone = opened[0];
+    assert!(!read.contains(&gone), "it was never called read");
+    assert!(card(&service.product, scope, gone).await.is_err());
+    // Its words are cited from the search that found it.
+    assert!(run.state.sources.iter().all(|s| s.card != gone));
+    let pages = run.state.sources.iter().filter(|s| s.page.is_some());
+    assert!(pages.clone().count() >= opened.len());
+    for s in pages {
+        assert!(card(&service.product, scope, s.card).await.is_ok());
+    }
+    run.save().await.unwrap();
+    service.load(run.key()).await.unwrap();
+    service.product.close().await.unwrap();
 }
