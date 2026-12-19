@@ -554,6 +554,7 @@ impl RenderOnce for Sidebar {
                     .px(side)
                     .overflow_y_scroll()
                     .track_scroll(&self.list)
+                    .when(self.over_foot.is_none(), |el| el.mb(space::s8()))
                     .children(list),
             )
             .children(

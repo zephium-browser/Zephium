@@ -492,7 +492,12 @@ impl Shell {
         row.into_any_element()
     }
 
-    fn toggle_task(&mut self, id: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn toggle_task(
+        &mut self,
+        id: ResourceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(task) = self.places_task(id).filter(|t| !t.run) else {
             return;
         };

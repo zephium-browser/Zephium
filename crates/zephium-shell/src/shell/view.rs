@@ -32,7 +32,8 @@ impl Render for Shell {
         let look = cx.look();
         let whole = window.viewport_size();
         let vw = f32::from(whole.width);
-        self.size = (vw, f32::from(whole.height));
+        let size = (vw, f32::from(whole.height));
+        let resized = std::mem::replace(&mut self.size, size) != size;
         // A narrow window gives the canvas the room; the sidebar comes back
         // when the window widens, unless the person moved it themselves.
         let narrow = vw < NARROW;
@@ -63,6 +64,7 @@ impl Render for Shell {
             b.doc_width = f32::from(settled.size.width).max(320.);
             b.center = well.center();
         }
+        self.keep_day(resized, cx);
         let bar = f32::from(head::bar());
         let sidebar = self.render_sidebar(well, window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
@@ -148,7 +150,9 @@ impl Render for Shell {
                 .overflow_hidden()
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
+        let today = self.is_today();
         let offers = (empty > 0.01
+            && !today
             && self.place == Place::Canvas
             && !self.search.read(cx).is_shown())
         .then(|| {
@@ -186,7 +190,11 @@ impl Render for Shell {
                         if plain
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
-                            && this.walk_offers(&e.keystroke.key, window, cx)
+                            && if this.is_today() {
+                                this.walk_day(&e.keystroke.key, window, cx)
+                            } else {
+                                this.walk_offers(&e.keystroke.key, window, cx)
+                            }
                         {
                             cx.stop_propagation();
                         }
@@ -201,13 +209,18 @@ impl Render for Shell {
                     .child({
                         // The first card waits until the field has left the middle.
                         let d = self.dock.value().clamp(0., 1.);
-                        let arriving =
-                            self.place == Place::Canvas && self.dock.target() > 0.5 && d < 1.;
+                        let arriving = !today
+                            && self.place == Place::Canvas
+                            && self.dock.target() > 0.5
+                            && d < 1.;
                         div()
                             .size_full()
                             .when(arriving, |el| el.opacity(((d - 0.7) / 0.3).clamp(0., 1.)))
                             .child(self.canvas.clone())
                             .child(super::board::unseen(self.board.clone()))
+                    })
+                    .when(self.place == Place::Canvas && self.shows_day(), |el| {
+                        el.child(self.day_layer.clone())
                     })
                     .when(
                         self.place == Place::Canvas && self.search.read(cx).is_shown(),

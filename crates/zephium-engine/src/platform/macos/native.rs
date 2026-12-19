@@ -322,6 +322,14 @@ pub(crate) fn round_page(view: &objc2_app_kit::NSView, radius: f64) {
     }
 }
 
+/// A page without an edge of its own, for an interface that draws one around it.
+pub(crate) fn bare_page(view: &objc2_app_kit::NSView) {
+    if let Some(layer) = view.layer() {
+        layer.setCornerRadius(0.);
+        layer.setBorderWidth(0.);
+    }
+}
+
 fn validate_data_store_postcondition(
     partition: Partition,
     persistent: bool,
