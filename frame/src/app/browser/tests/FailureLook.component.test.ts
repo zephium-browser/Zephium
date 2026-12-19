@@ -30,8 +30,12 @@ afterEach(() => {
   favicons.dispose();
   surface.dispose();
   tabs.dispose();
+  delete document.documentElement.dataset.theme;
+  document.body.style.background = "";
 });
 
+// Disposing the listeners keeps the last tab projection, even between tests.
+let projection = 0;
 const shot = (name: string) => page.screenshot({ path: `../../../../../target/look/${name}.png` });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 450));
 
@@ -51,7 +55,7 @@ test("a first load that failed explains itself beside the sidebar", async () => 
     failure: { url: "http://localhost:3000/", reason: "unreachable" },
   });
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(20),
+    projection_revision: revision(++projection),
     profile: null,
     spaces: [],
     active_space_id: null,
@@ -76,9 +80,14 @@ test("a first load that failed explains itself beside the sidebar", async () => 
   expect(card.getBoundingClientRect().left).toBeGreaterThanOrEqual(sidebarEdge);
   // No new tab is in front, so the sky's glass stays off the explanation.
   expect(document.querySelector(".sky-light")?.hasAttribute("data-shown") ?? false).toBe(false);
-  screen.unmount();
-  emitNativeEvent("tabChanged", { ...failed, projection_revision: revision(21), failure: null });
+  await screen.unmount();
+  emitNativeEvent("tabChanged", {
+    ...failed,
+    projection_revision: revision(++projection),
+    failure: null,
+  });
   await render(Shell);
+  await expect.poll(() => document.querySelector("[data-zephium-new-tab]")).not.toBeNull();
   await settle();
   await shot("failure-new-tab");
 });
@@ -92,8 +101,8 @@ test("a new tab opened from settings shows the new tab", async () => {
   await tabs.init();
   await favicons.init();
   const site = tabFixture({ id: "site", title: "Example", url: "https://example.com/" });
-  const items = (list: ReturnType<typeof tabFixture>[], active: string, at: number) => ({
-    projection_revision: revision(at),
+  const items = (list: ReturnType<typeof tabFixture>[], active: string) => ({
+    projection_revision: revision(++projection),
     profile: null,
     spaces: [],
     active_space_id: null,
@@ -107,17 +116,19 @@ test("a new tab opened from settings shows the new tab", async () => {
     active,
     split_group: null,
   });
-  emitNativeEvent("itemsChanged", items([site], "site", 30));
+  emitNativeEvent("itemsChanged", items([site], "site"));
   await render(Shell);
   emitNativeEvent("uiCommand", "browser.settings");
-  await settle();
-  emitNativeEvent("browserReturn", items([site], "site", 31));
+  await expect
+    .poll(() => document.querySelector('[data-zephium-surface="settings"]'))
+    .not.toBeNull();
+  emitNativeEvent("browserReturn", items([site], "site"));
   const fresh = tabFixture({ id: "fresh", title: "New Tab", url: null });
-  emitNativeEvent("itemsChanged", items([site, fresh], "fresh", 32));
+  emitNativeEvent("itemsChanged", items([site, fresh], "fresh"));
   emitNativeEvent("uiCommand", "browser.return");
+  await expect.poll(() => document.querySelector("[data-zephium-new-tab]")).not.toBeNull();
   await settle();
   await shot("settings-then-new-tab");
-  expect(document.querySelector("[data-zephium-new-tab]")).not.toBeNull();
 });
 
 test("a private window names itself at the foot of the column", async () => {
@@ -130,7 +141,7 @@ test("a private window names itself at the foot of the column", async () => {
   await favicons.init();
   const fresh = tabFixture({ id: "private-tab", title: "New Tab", url: null });
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(40),
+    projection_revision: revision(++projection),
     profile: { id: "private", name: "Private", kind: "incognito" },
     spaces: [],
     active_space_id: null,
@@ -162,7 +173,7 @@ test("a page replaced by an error document is covered by the explanation", async
     failure: { url: "https://example.com/down", reason: "unreachable", covers_page: true },
   });
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(50),
+    projection_revision: revision(++projection),
     profile: null,
     spaces: [],
     active_space_id: null,
@@ -184,5 +195,5 @@ test("a page replaced by an error document is covered by the explanation", async
   // address is named once, in the pane, not again in a notice.
   expect(document.querySelector(".failed-page h1")?.textContent).toContain("example.com");
   expect(document.body.textContent).not.toContain("Couldn't open example.com");
-  screen.unmount();
+  await screen.unmount();
 });
