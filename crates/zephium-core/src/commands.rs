@@ -379,6 +379,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::Bookmarks,
     ),
     command(
+        "bookmark.allTabs",
+        "Bookmark All Tabs…",
+        Keys::same("CmdOrCtrl+Shift+D"),
+        Group::Bookmarks,
+    ),
+    command(
         "tool.bookmarks",
         "Show Bookmarks",
         split("CmdOrCtrl+Shift+B", "Ctrl+Shift+O"),
@@ -635,12 +641,7 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::Work,
     ),
     // Starts and stops dictation in the Work bar; elsewhere it does nothing.
-    command(
-        "work.dictate",
-        "Dictate",
-        Keys::same("CmdOrCtrl+Shift+D"),
-        Group::Keys,
-    ),
+    command("work.dictate", "Dictate", Keys::NONE, Group::Keys),
     command(
         "launcher.toggle",
         "Toggle Launcher",
@@ -995,11 +996,13 @@ mod tests {
                 id.trim_end_matches(".alt").trim_end_matches(".alt2")
             );
         }
+        assert_eq!(keys.get("Ctrl+Shift+D").copied(), Some("bookmark.allTabs"));
     }
 
     #[test]
     fn macos_adds_only_the_keys_it_does_not_already_hold() {
         let keys = bound_to(Platform::Mac);
+        assert_eq!(keys.get("Cmd+Shift+D").copied(), Some("bookmark.allTabs"));
         assert_eq!(keys.get("Cmd+Shift+R").copied(), Some("nav.hardReload"));
         assert_eq!(keys.get("Cmd+Shift+H").copied(), Some("nav.home"));
         assert_eq!(keys.get("Cmd+Shift+]").copied(), Some("tab.next.alt"));
