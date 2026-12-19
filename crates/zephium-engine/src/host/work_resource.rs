@@ -639,6 +639,10 @@ impl WorkNativeResource {
         let Some(gate) = view.work_navigation() else {
             return false;
         };
+        #[cfg(target_os = "macos")]
+        if !view.referrer_settled() {
+            return false;
+        }
         if self.guard.document().is_none() {
             return gate.bootstrap_ready();
         }
@@ -1485,7 +1489,10 @@ impl EngineHost {
                 resource_callback(panic.clone());
             },
         )
-        .with_no_referrer(guard.isolated_public() && !guard.work_website_data())
+        .with_no_referrer(
+            (guard.isolated_public() && !guard.work_website_data())
+                .then(|| self.content_rule_cache.clone()),
+        )
         .with_credential_denied(move || credential_denied.revoke_public_visual_lineage())
         .with_redirect(move |destination| {
             #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
@@ -1710,6 +1717,10 @@ impl EngineHost {
                     return;
                 };
                 if !gate.bootstrap_ready() {
+                    return;
+                }
+                #[cfg(target_os = "macos")]
+                if !view.referrer_settled() {
                     return;
                 }
                 #[cfg(target_os = "windows")]
