@@ -616,9 +616,48 @@ pub(super) fn as_written(text: &str, value: &str) -> Option<String> {
     Some(text[at..at + value.len()].to_owned())
 }
 
+/// Whether a short phrase says what the page says in other words: every
+/// number and price in it stands there exactly, and most of what it speaks
+/// of is spoken of there.
+pub(super) fn tells(text: &str, phrase: &str) -> bool {
+    let phrase = plainly(phrase);
+    if phrase.len() > 64 || phrase.contains(['|', '<', '>', '{', '}', '=']) {
+        return false;
+    }
+    let text = plainly(text);
+    let low = text.to_lowercase();
+    let (mut words, mut known) = (0, 0);
+    for word in phrase.split([' ', '/', '(', ')', ';', ':']) {
+        let word = word.trim_matches(|c: char| matches!(c, ',' | '.' | '"' | '!' | '?' | '~'));
+        if word.bytes().any(|b| b.is_ascii_digit()) {
+            if stands_at(&text, word).is_none() {
+                return false;
+            }
+            (words, known) = (words + 1, known + 1);
+        } else if word.chars().count() > 3 {
+            words += 1;
+            // The stem is enough: make, making; folds, folded.
+            let keep = (word.chars().count() - 1).min(5);
+            let stem: String = word.to_lowercase().chars().take(keep).collect();
+            known += usize::from(low.contains(&stem));
+        }
+    }
+    words > 0 && known * 3 >= words * 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_phrase_keeps_its_numbers_exact_and_its_subject_on_the_page() {
+        let page = "You are responsible for making custom controls accessible. From $349.99.";
+        assert!(tells(page, "You make controls accessible yourself"));
+        assert!(tells(page, "Custom controls from $349.99"));
+        assert!(!tells(page, "Custom controls from $349"));
+        assert!(!tells(page, "Excellent battery life"));
+        assert!(!tells(page, "Yes"));
+        assert!(!tells(page, "custom -->|controls| accessible"));
+    }
     #[test]
     fn exact_boundaries_preserve_case_numbers_and_unicode() {
         assert!(contains_value("Price: 129,99 zł / sztuka", "129,99 zł"));

@@ -443,6 +443,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     )
                     .await?;
                 let item = self.lay_out(item).await;
+                self.dug |= self.looked && self.pages() > 0;
                 self.log(Activity::Opened(item.id));
                 self.host.present(key, item.id);
                 self.queue(item);
@@ -833,6 +834,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 block.id,
                 left_out.join("; ")
             ));
+        }
+        // Key numbers that were none are not missed.
+        if matches!(&block.part, Part::Figures { items } if items.is_empty()) {
+            return Ok(());
         }
         answer::unsupported(&block.part, &self.state.sources, &self.state.words())?;
         let mut answer = self.answer().clone();

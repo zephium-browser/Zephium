@@ -1,6 +1,6 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
-use super::comparison::{as_written, contains_value};
+use super::comparison::{as_written, contains_value, tells};
 use super::formula::{self, ONE};
 use super::*;
 use std::collections::{BTreeMap, HashSet};
@@ -210,12 +210,18 @@ fn formula<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Formul
         Number(i64),
         Written(String),
         Ops(Formula),
+        /// One amount of a page, given as the fact it is.
+        Amount(Fact),
     }
     match Given::deserialize(d) {
         Ok(Given::Number(n)) => Ok(vec![Op::Constant(n)]),
         Ok(Given::Written(text)) => formula::parse(&text).map_err(D::Error::custom),
         Ok(Given::Ops(ops)) => Ok(ops),
-        Err(_) => Err(D::Error::custom(
+        Ok(Given::Amount(f)) if f.source > 0 => Ok(vec![Op::Money {
+            source: f.source,
+            text: f.text,
+        }]),
+        _ => Err(D::Error::custom(
             "a formula is text such as \"s4(\\\"$349.99\\\") * c2\"",
         )),
     }
@@ -953,16 +959,21 @@ impl<'a> Context<'a> {
                     for (i, cell) in row.iter().enumerate() {
                         cells.push(match cell {
                             Cell::Observed(f) => {
-                                self.check(f, true)?;
+                                if !self.source(f.source).is_ok_and(|s| tells(&s.text, &f.text)) {
+                                    self.check(f, true)?;
+                                }
                                 f.text.clone()
                             }
                             Cell::Calculated(expr) => {
-                                let unit = match expr.last() {
-                                    Some(Op::Unit(unit)) => unit,
-                                    _ => units.get(i).map_or("", String::as_str),
-                                };
-                                formula::shown(self.eval(expr, None)?, unit)
-                                    .ok_or(Error::Invalid)?
+                                let value = self.eval(expr, None)?;
+                                match expr.last() {
+                                    Some(Op::Unit(unit)) => formula::written(value, unit),
+                                    _ => formula::shown(
+                                        value,
+                                        units.get(i).map_or("", String::as_str),
+                                    ),
+                                }
+                                .ok_or(Error::Invalid)?
                             }
                             Cell::Label(text) => {
                                 require(safe(text, 64))?;
@@ -1455,6 +1466,12 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                 !(pages && list(s)) && safe(words, 2048) && contains_value(&s.text, words)
             })
     };
+    let told = |n: Citation, words: &str| {
+        sources
+            .get(usize::from(n).wrapping_sub(1))
+            .is_some_and(|s| !(pages && list(s)) && safe(words, 2048) && tells(&s.text, words))
+    };
+    let said = |f: &Fact| holds(f.source, &f.text) || told(f.source, &f.text);
     // Words copied from one read page but numbered as another are cited to
     // the page that says them, and written as that page writes them. Numbers
     // are not: the same price on another page may be another thing's.
@@ -1500,6 +1517,13 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                     }
                     if let Cell::Observed(f) = cell {
                         cite(f);
+                        // Said in other words: cited to a page that says it.
+                        if !said(f)
+                            && let Some(at) =
+                                (1..=sources.len()).find(|i| told(*i as Citation, &f.text))
+                        {
+                            f.source = at as Citation;
+                        }
                     }
                 }
             }
@@ -1557,7 +1581,7 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                     // A row heading is the lead's own word, not a claim.
                     let heading = i == 0 && matches!(cell, Cell::Observed(_));
                     let bad = match &*cell {
-                        Cell::Observed(f) if !fact(f) => Some(f.text.clone()),
+                        Cell::Observed(f) if !said(f) => Some(f.text.clone()),
                         Cell::Calculated(ops) if !formula(ops) => Some("a calculation".into()),
                         Cell::Label(words) if i > 0 && nothing(words) => Some(String::new()),
                         _ => None,
@@ -1592,7 +1616,8 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
             }
         }
         Part::Figures { items } => items.retain(|f| {
-            let ok = f.fact.as_ref().is_none_or(fact)
+            let number = |f: &Fact| f.text.bytes().any(|b| b.is_ascii_digit());
+            let ok = f.fact.as_ref().is_none_or(|f| fact(f) && number(f))
                 && f.amount.as_ref().is_none_or(|a| formula(&a.value));
             if !ok {
                 note(&f.label);

@@ -11,7 +11,7 @@ use zephium_core::work::model::WorkModelToolCall;
 /// Pages an answer is normally written from.
 const MAX_PAGES: usize = 10;
 /// Pages opened where the person watches; the rest are read without it.
-const MAX_WATCHED: usize = 2;
+const MAX_WATCHED: usize = 3;
 /// Addresses one run tries before it writes from what it has.
 const MAX_TRIED: usize = 24;
 
@@ -145,7 +145,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             // from, and asking again at once would not change it.
             if !look
                 && self.host.reads_results()
-                && self.searches() > 0
+                && self.state.searches() > 0
                 && self.state.sources.is_empty()
             {
                 return Err(Error::Unavailable);
@@ -608,7 +608,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut watched = opened.len();
         for url in next {
             let url = String::from(url);
-            if watched < MAX_WATCHED && most > 1 && watched < self.searches() {
+            if watched < MAX_WATCHED && most > 1 && watched < self.state.searches() {
                 let tool = Tool::WebFetch {
                     url: url.clone(),
                     parent: Some(search),
@@ -624,14 +624,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         take_why();
         Ok(())
-    }
-
-    pub(super) fn searches(&self) -> usize {
-        self.state
-            .record
-            .iter()
-            .filter(|a| matches!(a, Activity::Search(_)))
-            .count()
     }
 
     async fn start_turn(&mut self, model: &LeadModel, canvas: &Canvas, look: bool) -> Result<()> {

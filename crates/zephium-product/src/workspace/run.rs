@@ -47,13 +47,15 @@ pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 const MAX_PAGE_EVIDENCE: usize = 20 * 1024;
 
 impl State {
-    /// Searches the run has left.
-    pub(super) fn searches_left(&self) -> usize {
-        let made = self
-            .record
+    pub(super) fn searches(&self) -> usize {
+        self.record
             .iter()
             .filter(|a| matches!(a, Activity::Search(_)))
-            .count();
+            .count()
+    }
+    /// Searches the run has left.
+    pub(super) fn searches_left(&self) -> usize {
+        let made = self.searches();
         (MAX_SEARCHES + MORE_SEARCHES * self.corrections.len()).saturating_sub(made)
     }
     /// Whether the run already asked for this address.

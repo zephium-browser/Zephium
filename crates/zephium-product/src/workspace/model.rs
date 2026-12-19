@@ -107,7 +107,8 @@ fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
         json!({
             "steps":{"type":"array","items":string,"minItems":2,"maxItems":4},
             "searches":{"type":"array","items":string,"minItems":1,"maxItems":4},
-            "trust":{"type":"array","items":string,"maxItems":10}
+            "trust":{"type":"array","items":string,"maxItems":10},
+            "open":{"type":"array","items":string,"maxItems":2}
         }),
     );
     add(
@@ -185,10 +186,11 @@ A search for the person's own words is already running. Call look once, with:
   a choice between things to buy: tests for the exact need; the current price of each of the two or three options you expect to win, by model name; the one property that decides (weight, comfort, battery).
   a trip: the real fare on that route in that month; the price of a room there in that month; what food and getting around cost; what to see, by area.
   comparing tools: how each one works, from its own documentation, one search each; measured numbers or a project that uses it for this purpose.
-  costs: the rate (price per unit, in that country, now) and the measured use of each option, one search each.
+  costs: the rate (price per unit, in that country, now), and for each option by name its use as measured in a test, one search each.
   how something works or what happened: the primary source, then an independent account.
   Search in the language of the place when the facts are local to it ("Strompreis kWh 2026 Haushalt"), and name the site that would know when you know it ("ADAC Autokosten").
 - trust: 6 to 10 site names ("example.com") a careful expert would believe on this question: those who test or measure, the makers, the shops or operators that set the price, official bodies. No sites that only repeat others. Their results are read first.
+- open: at most 2 full https addresses you are certain exist and that hold a deciding fact: the official documentation or product page of what is asked about. Empty if unsure.
 If the person gave an address, call web_fetch with it instead."#;
 
 const ANSWER: &str = r#"
@@ -207,17 +209,19 @@ What makes the answer worth having:
   a trip: a control for the nights (and people if it matters); a cost table ending in the total and what is left of the budget, with travel, room, food and getting around; a plan by day (days:true) with named places grouped by area and what they cost; what to book first and why.
   tools or methods: a table of what separates them for this use; a diagram of how each one gets the work done; when to take the other one.
   running costs: controls for use and for the price of a unit, starting at the person's number; figures with each option's total and the difference; a chart of the totals; a table with the measured use, the unit price and the other costs that differ.
+- Rest the verdict on two pages that do not copy each other when there are two, and prefer who measured over who repeats. If options come out the same, say what else tells them apart.
+- Say in words exactly what a sum uses: the low end of a range is the low end, an average is an average, an allowance is an allowance. A heading never holds a number a control changes ("Room, all nights", not "Room for 2 nights").
 - Compare like with like: the same test, version, currency and period for every option. If the pages only have unlike figures, say which way that tilts the result.
 - Use real prices, rates and dates from the pages. Prefer the newest source ("dated") and the maker, shop, operator or official body. Say the month of a price when it matters.
 - If two sources disagree on something that matters, say so in a short text part titled "Where the sources disagree", with both values. If something important could not be found, say it in one sentence in the lead. Never mention tools, searches, sources by number, or how you worked.
-- Plain words a friend who knows the subject would use. No filler, no repeating one part in another.
+- Plain words a friend who knows the subject would use. No filler. Each thing is said once: no part repeats the lead, and a doubt is told once, in the lead, not in a part of its own.
 - After a correction from the person, republish the parts it changes under the same id, and say in the lead what you now assume.
 
-Facts. Every fact is {"text":"...","source":n}: 1 to 6 words copied exactly as that source writes them (a name, number, price or short phrase), with the source's number. Never write in a cell what you know but did not read; leave that row out. Money in titles and texts must be on a page or worked out with {1}.
+Facts. Every fact is {"text":"...","source":n} with the number of the source that says it. Numbers, prices and names are copied exactly as that source writes them. In a table cell the few words around them may be yours: 1 to 7 plain words that make sense on their own beside the row heading and mean what the source says ("You build accessibility yourself"), never code, symbols or half a sentence. Elsewhere a fact is copied word for word. Never write what you know but did not read; leave that row out. Money in titles and texts must be on a page or worked out with {1}.
 
 A block is {"id":n,"part":{"kind":...}}, ids from 1.
 text {"kind":"text","title":"...","text":"...","sources":[n],"cases":[{"when":"formula","title":"...","text":"..."}],"values":[{"value":"formula","unit":"EUR"}]}. The first text is the lead. cases and values are optional. The first case whose formula holds replaces title and text: give one case per outcome a control can lead to. {1}, {2} show the values. No markdown.
-figures {"kind":"figures","items":[{"label":"Battery","fact":{"text":"30 hours","source":2}},{"label":"Total for two","amount":{"value":"formula","unit":"EUR"}}]}: 2 or 3 items, labels under 24 characters, facts under 20.
+figures {"kind":"figures","items":[{"label":"Battery","fact":{"text":"30 hours","source":2}},{"label":"Total for two","amount":{"value":"formula","unit":"EUR"}}]}: 2 or 3 numbers that decide, each with a digit in it, labels under 24 characters, facts under 20. No words as figures: without such numbers leave this part out.
 control {"kind":"control","label":"Budget (USD)","input":{"range":{"min":200,"max":600,"step":10}},"value":450}, or "input":{"number":{"min":1,"max":6}} for people or nights, or "input":{"choice":["Comfort","Noise cancelling"]} with value 0 for the first. Offer a control only if a formula uses it and moving it changes the result within its range. 1 to 3 controls.
 table {"kind":"table","title":"...","columns":["","Option A","Option B"],"rows":[[{"label":"Price"},{"observed":{"text":"$349.99","source":3}},{"observed":{"text":"$279","source":5}}]],"pick":"formula"}. Column 0 holds row headings. Compare options as columns (2 to 4 of them, short names). pick is the number of the recommended column, 0 for none. A cell is {"label":"..."} (headings only), {"observed":fact} or {"calculated":"formula","unit":"EUR"}. For a budget or cost split, use rows for the items and columns like "", "Cost", "Basis", and end with a calculated total.
 chart {"kind":"chart","title":"Cost per year","unit":"EUR","points":[{"label":{"text":"Model 3","source":2},"value":"formula"}]}: the same measure for 2 to 6 options; use it when the numbers really differ.
@@ -270,12 +274,17 @@ pub(super) fn request(
         tools.retain(|t| !matches!(t.name.as_str(), "read" | "arrange"));
     }
     // One more look for a missing fact is worth its time, before writing.
-    let dig = !results || matches!(stage, Stage::Write { dig: true, .. });
+    let dig = !results || look || matches!(stage, Stage::Write { dig: true, .. });
     if run.searches_left() == 0 || !dig {
         tools.retain(|t| t.name != "web_search");
     }
     if !dig {
         tools.retain(|t| t.name != "read_results");
+        // A run that searched for its pages has them; a task that goes
+        // from page to page may open the next one at any time.
+        if !run.plan.is_empty() {
+            tools.retain(|t| t.name != "web_fetch");
+        }
     }
     let boundary = PageDataBoundary::for_run(run.key.run.bytes());
     let mut parts = vec![Text(run.words())];
@@ -327,7 +336,7 @@ pub(super) fn request(
         context["next"] = json!(match call {
             0 => "call 1 of 3: the controls and the lead, done:false",
             1 => "call 2 of 3: the figures and the main part, done:false",
-            _ => "the last call: the supporting parts, done:true",
+            _ => "the last call, done:true, with what the question still lacks: for a trip the plan by day with named places; for costs the chart of the totals; for a thing to buy the picture of your pick; for a method the diagram",
         });
     }
     parts.push(Text(boundary.evidence(context.to_string())));
@@ -481,6 +490,9 @@ pub(super) fn parse(call: WorkModelToolCall) -> Result<Vec<Asked>> {
             let mut asked = vec![one("plan", json!({"steps":steps}), false)];
             for query in list(arguments["searches"].take()).into_iter().take(4) {
                 asked.push(one("web_search", json!({"query":query}), false));
+            }
+            for url in list(arguments["open"].take()).into_iter().take(2) {
+                asked.push(one("web_fetch", json!({"url":url}), false));
             }
             if let Some(sites) = arguments.get_mut("trust") {
                 asked.insert(0, one("trust", json!({"sites":list(sites.take())}), false));

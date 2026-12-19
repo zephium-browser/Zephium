@@ -98,6 +98,32 @@ pub(super) fn shown(value: i128, unit: &str) -> Option<String> {
     })
 }
 
+/// A calculated value written out with its unit, as a person would write it.
+pub(super) fn written(value: i128, unit: &str) -> Option<String> {
+    let bare = shown(value, "")?;
+    let (sign, digits) = match bare.strip_prefix(['-', '−']) {
+        Some(digits) => ("−", digits),
+        None => ("", bare.as_str()),
+    };
+    let (head, tail) = digits.split_at(digits.find('.').unwrap_or(digits.len()));
+    let mut number = String::new();
+    for (i, d) in head.chars().enumerate() {
+        if i > 0 && (head.len() - i).is_multiple_of(3) {
+            number.push(',');
+        }
+        number.push(d);
+    }
+    number.push_str(tail);
+    Some(match unit.trim() {
+        "" => format!("{sign}{number}"),
+        "EUR" | "€" => format!("{sign}€{number}"),
+        "USD" | "$" => format!("{sign}${number}"),
+        "GBP" | "£" => format!("{sign}£{number}"),
+        "%" => format!("{sign}{number}%"),
+        unit => format!("{sign}{number} {unit}"),
+    })
+}
+
 /// Reads a written formula into the same short program the parts store.
 pub(super) fn parse(text: &str) -> Result<Formula, String> {
     if text.len() > 2048 {
@@ -428,6 +454,20 @@ fn truth(formula: Formula) -> Formula {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worked_out_cell_is_written_with_its_unit() {
+        for (value, unit, text) in [
+            (1740, "EUR", "€1,740"),
+            (294, "EUR", "€294"),
+            (-56, "USD", "−$56"),
+            (2220, "kWh", "2,220 kWh"),
+            (1234567, "", "1,234,567"),
+        ] {
+            assert_eq!(written(value * ONE, unit).as_deref(), Some(text));
+        }
+        assert_eq!(written(6_290_000, "EUR").as_deref(), Some("€6.29"));
+    }
 
     #[test]
     fn amounts_are_read_as_pages_write_them() {

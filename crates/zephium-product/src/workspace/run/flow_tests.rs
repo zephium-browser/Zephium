@@ -42,6 +42,13 @@ impl Host for Web {
     fn reads_results(&self) -> bool {
         true
     }
+    async fn picture(&self, _: Key, _: String) -> Result<Vec<u8>> {
+        use base64::Engine as _;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok(base64::engine::general_purpose::STANDARD
+            .decode(DOT)
+            .unwrap())
+    }
     async fn read_result(&self, _: Key, _: Option<CardId>, url: String) -> Result<Found> {
         self.read.lock().unwrap().push(url.clone());
         let now = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
@@ -55,7 +62,7 @@ impl Host for Web {
         Ok(Found {
             title: format!("Kettle {n} tested"),
             dated: Some("2026-11-02".into()),
-            picture: None,
+            picture: Some(format!("https://site{n}.example.com/kettle.gif")),
             passages: vec![Passage {
                 heading: false,
                 text: format!(
@@ -66,6 +73,9 @@ impl Host for Web {
         })
     }
 }
+
+/// The smallest picture there is.
+const DOT: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
 type Reply = (u64, Vec<(&'static str, Value)>);
 
@@ -236,6 +246,13 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     assert!(
         at(|e| matches!(e, Event::Step(Activity::Search(_)))) < at(|e| matches!(e, Event::Plan(_)))
     );
+    // Looking can search and open an address; that is all it needs.
+    let offered: Vec<_> = script.1.lock().unwrap()[0]
+        .tools
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    assert_eq!(offered, ["look", "web_fetch"]);
     assert!(run.host.most.load(Ordering::SeqCst) >= 3);
     let read = run.host.read.lock().unwrap().clone();
     let mut once = read.clone();
@@ -431,4 +448,41 @@ fn one_call_carries_several_parts_and_each_stands_on_its_own() {
     assert!(matches!(&rows[0][2], Cell::Observed(f) if f.source == 4));
     assert!(matches!(&rows[1][1], Cell::Observed(f) if f.text == "2 minutes"));
     assert!(matches!(&rows[1][2], Cell::Label(t) if t == "—"));
+}
+
+#[tokio::test]
+async fn a_page_lends_its_picture_to_the_answer() {
+    let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
+    while run.pages() < 3 || run.turn.is_none() {
+        run.advance(&lead).await.unwrap();
+    }
+    let n = source_of(&run, "Kettle 2");
+    run.turn = None;
+    script.0.lock().unwrap().push((
+        5,
+        vec![(
+            "publish",
+            json!({"done":true,"blocks":[
+                {"id":1,"part":{"kind":"text","title":"Kettle 2","text":"It boils in 2 minutes.","sources":[n]}},
+                {"id":2,"part":{"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":n}]}},
+                {"id":3,"part":{"kind":"image","source":n,"alt":"Kettle 2"}},
+            ]}),
+        )],
+    ));
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    assert_eq!(run.status_now(), TaskState::Done);
+    let shown = run.answer().blocks().iter().find_map(|b| match b.part {
+        Part::Image { source, .. } => Some(source),
+        _ => None,
+    });
+    let picture = run
+        .source(shown.expect("the picture is in the answer"))
+        .unwrap();
+    assert!(matches!(picture.kind, CardKind::Image(_)));
+    // It still leads to the page it is from, and is not counted as a page.
+    assert!(picture.page.as_ref().unwrap().0.contains("site2"));
+    assert!(run.pages() >= 3 && run.pages() < run.state.sources.len());
+    service.product.close().await.unwrap();
 }
