@@ -8,9 +8,13 @@ import type {
   DownloadView,
 } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
+import { observe } from "$shared/lib/observe";
 
 const TERMINAL = new Set(["completed", "cancelled", "interrupted", "failed"]);
 const MAX_HISTORY_ENTRIES = 2000;
+// Native gives non-interactive calls 15 seconds to reply.
+const UPDATE_TIMEOUT_MS = 16_000;
+const UPDATE_RETRIES_MS = [500, 2_000];
 
 /** Ids are opaque ULIDs: order them as the native store does, by code unit.
  *  A locale collation reorders some letters (Lithuanian puts Y before J), which
@@ -41,7 +45,9 @@ export class DownloadSession {
   private stopListening: (() => void) | null = null;
   private refreshAgain = false;
   private reconcileAgain = false;
-  private updating = false;
+  private indicator = false;
+  private updateTimer?: ReturnType<typeof setTimeout>;
+  private updateRead?: AbortController;
   private updateAgain = false;
   private removedDuringLoad = new SvelteSet<string>();
   private cleanupUpdatedDuringLoad = false;
@@ -63,6 +69,7 @@ export class DownloadSession {
     if (this.active) return;
     this.active = true;
     const generation = ++this.generation;
+    this.indicator = !initial;
     try {
       const stop = await events.downloadsChanged.listen(({ payload }) => {
         if (!this.active || generation !== this.generation || payload.profile !== this.profile)
@@ -78,7 +85,7 @@ export class DownloadSession {
       else await this.refresh(); // Bounded native snapshot; no history read or idle polling.
     } catch {
       if (generation === this.generation) {
-        this.active = false;
+        this.stop();
         this.requestError = "unavailable";
       }
     }
@@ -94,6 +101,10 @@ export class DownloadSession {
     this.hasSnapshot = false;
     this.active = false;
     this.generation++;
+    clearTimeout(this.updateTimer);
+    this.updateRead?.abort();
+    this.updateRead = undefined;
+    this.indicator = false;
     this.stopListening?.();
     this.stopListening = null;
     this.entries = [];
@@ -107,22 +118,36 @@ export class DownloadSession {
     this.loading = false;
     this.refreshAgain = false;
     this.reconcileAgain = false;
-    this.updating = false;
     this.updateAgain = false;
     this.busy = false;
   }
 
-  async refresh() {
-    if (this.updating) {
+  refresh() {
+    return this.readUpdates(0);
+  }
+
+  private async readUpdates(attempt: number) {
+    clearTimeout(this.updateTimer);
+    if (this.updateRead) {
       this.updateAgain = true;
       return;
     }
     const generation = this.generation;
-    this.updating = true;
+    this.updateRead = new AbortController();
     try {
-      const response = await commands.downloadCall(this.profile, { kind: "updates" });
+      const read = await observe(
+        commands.downloadCall(this.profile, { kind: "updates" }),
+        UPDATE_TIMEOUT_MS,
+        this.updateRead.signal,
+      );
       if (generation !== this.generation) return;
-      if (response.kind === "updates") {
+      const response = read.state === "received" ? read.value : null;
+      if (
+        response?.kind === "updates" &&
+        Array.isArray(response.entries) &&
+        Array.isArray(response.removed) &&
+        response.cleanup
+      ) {
         this.hasSnapshot = true;
         this.cleanup = response.cleanup;
         if (this.loading) this.cleanupUpdatedDuringLoad = true;
@@ -149,17 +174,28 @@ export class DownloadSession {
           this.next = oldestRetained;
         }
         this.updateError = null;
-      } else if (response.kind === "error") {
-        this.updateError = response.error;
+      } else {
+        this.updateError =
+          response?.kind === "error" && response.error ? response.error : "unavailable";
       }
     } catch {
       if (generation === this.generation) this.updateError = "unavailable";
     } finally {
       if (generation === this.generation) {
-        this.updating = false;
+        this.updateRead = undefined;
         if (this.updateAgain && this.active) {
           this.updateAgain = false;
           void this.refresh();
+        } else if (
+          this.indicator &&
+          (this.updateError === "unavailable" || this.updateError === "capacity")
+        ) {
+          // A completion can be the last event. The sidebar has no history
+          // reload button, so give the read two retries, never the transfer.
+          const delay = UPDATE_RETRIES_MS[attempt];
+          if (delay !== undefined) {
+            this.updateTimer = setTimeout(() => void this.readUpdates(attempt + 1), delay);
+          }
         }
       }
     }
