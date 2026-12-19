@@ -79,6 +79,9 @@ the secondary ink, not smaller type.
   to the pages opened from it.
 - The view follows a run until the person moves it, then never again during
   that run.
+- A page is live by its size on screen, never by the zoom alone. The page a run
+  needs stays live while its workspace is shown, wherever the view is. A page
+  with a sign-in is never read unseen: the run asks for it in Needs you.
 
 ## Icons
 
