@@ -4519,10 +4519,10 @@ fn execute_tab_menu_action(
     };
     match action {
         "reload" => dispatch_operation(app, &shell, Command::Reload(id)),
+        "sleep" => dispatch_operation(app, &shell, tab_action(TabAction::Sleep)),
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
         "bookmark" => dispatch_operation(app, &shell, tab_action(TabAction::Bookmark)),
-        "sleep" => dispatch_operation(app, &shell, tab_action(TabAction::Sleep)),
         "closeOthers" => dispatch_operation(app, &shell, tab_action(TabAction::CloseOthers)),
         "closeBelow" => dispatch_operation(app, &shell, tab_action(TabAction::CloseBelow)),
         "keep" => dispatch_operation(app, &shell, keep(true)),
@@ -6732,7 +6732,6 @@ const BOOKMARK_MENU_ACTION_IDS: [&str; 6] = [
     "bookmarkmenu.removeFolder",
 ];
 
-const TAB_MENU_SLEEP: &str = "tabmenu.sleep";
 const TAB_MENU_ACTION_IDS: [&str; 14] = [
     "tabmenu.reload",
     "tabmenu.duplicate",
@@ -6750,6 +6749,7 @@ const TAB_MENU_ACTION_IDS: [&str; 14] = [
     "tabmenu.clearSiteData",
 ];
 const TAB_MENU_CLEAR_SITE_DATA: usize = 13;
+const TAB_MENU_SLEEP: &str = "tabmenu.sleep";
 
 /// What the tab menu can offer for the tab it opens on, as the sidebar sees
 /// it. Only availability: the shell checks every action again.
