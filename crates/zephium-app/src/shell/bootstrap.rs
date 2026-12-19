@@ -281,8 +281,7 @@ impl Shell {
         let mut start_fresh = (self.tab_preferences.start_with_new_tab || pages)
             && self.pending_external.is_empty()
             && (self.tab_preferences.new_page.is_some()
-                || active_item
-                    .is_none_or(|id| self.items.tab(id).is_some_and(|tab| tab.url.is_some())));
+                || active_item.is_none_or(|id| !self.is_untouched_new_tab(id)));
         if !self.incognito_profile(profile) {
             let matching_tab = active_item.and_then(|id| {
                 let item = self.items.get(id)?;
