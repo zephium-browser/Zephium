@@ -5,6 +5,30 @@ use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, Resou
 /// Window edits share the product transaction, revision and change feed.
 pub enum CanvasEdit {
     Intent(Intent),
+    App(AppAction),
+    SidebarScroll(u32),
+    ReorderRow {
+        card: CardId,
+        after: Option<CardId>,
+    },
+    KeepAnswer(CardId, bool),
+    SuggestName(String),
+    OpenAddress {
+        url: String,
+        title: String,
+    },
+    /// Only the first result for the exact opening operation. A placement may have moved.
+    FinishSearch {
+        card: CardId,
+        opened: Revision,
+        results: String,
+    },
+    ClaimWorkflow {
+        workflow: Workflow,
+        day: Date,
+        minute: u16,
+    },
+
     /// A child the window opened with its own browsing session.
     BrowseChild {
         parent: CardId,
@@ -69,7 +93,15 @@ impl CanvasEdit {
         if let Self::Intent(intent) = self {
             return edits::conflicts(db, scope, base, intent);
         }
-        if matches!(self, Self::Undo) {
+        if matches!(
+            self,
+            Self::Undo
+                | Self::App(_)
+                | Self::ReorderRow { .. }
+                | Self::KeepAnswer(..)
+                | Self::SuggestName(_)
+                | Self::ClaimWorkflow { .. }
+        ) {
             return Ok(true);
         }
         if let Self::Place(moves) = self {
@@ -112,20 +144,23 @@ impl CanvasEdit {
 impl ProductStore {
     pub fn resume(&self) -> std::result::Result<Option<(SpaceId, WorkspaceId)>, Error> {
         self.db.query_row("SELECT last_space,last_workspace FROM product JOIN live_workspaces ON id=last_workspace
-            WHERE archived=0 AND EXISTS (SELECT 1 FROM spaces WHERE id=last_space AND removed=0)",[],
+            WHERE archived=0 AND space_id=last_space AND EXISTS (SELECT 1 FROM spaces WHERE id=last_space AND removed=0)",[],
             |r| Ok((parse(r.get(0)?)?,parse(r.get(1)?)?))).optional().map_err(error)
     }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-enum Step {
+pub(super) enum Step {
     Opened,
+    MadeApp(ResourceId, CardId),
+    KeptAnswer(CardId, bool),
+    Order(CardId, Option<CardId>),
     Removed(Vec<CardId>),
     Moved(Vec<(CardId, Bounds, PlacedBy, Bounds)>),
 }
 
 impl Edit<'_> {
-    fn remember(&self, w: WorkspaceId, step: Step) -> Result<()> {
+    pub(super) fn remember(&self, w: WorkspaceId, step: Step) -> Result<()> {
         self.db.execute(
             "INSERT INTO canvas_undo VALUES(?1,?2,?3)",
             params![w.to_string(), self.next, json(&step)?],
@@ -144,6 +179,9 @@ impl Edit<'_> {
             return Ok(());
         };
         match step {
+            Step::MadeApp(app, card) => self.undo_app(w, app, card)?,
+            Step::KeptAnswer(card, kept) => self.keep_answer(w, card, kept, false)?,
+            Step::Order(card, after) => self.reorder_row(w, card, after, false)?,
             Step::Opened => self.apply(Intent::UndoOpen(revision))?,
             Step::Removed(ids) => {
                 limit(ids.len() <= MAX_SELECTION)?;
@@ -184,7 +222,8 @@ impl Edit<'_> {
     pub(super) fn record_window_edit(&mut self, edit: CanvasEdit) -> Result<()> {
         let opened = matches!(
             edit,
-            CanvasEdit::BrowseChild { .. }
+            CanvasEdit::OpenAddress { .. }
+                | CanvasEdit::BrowseChild { .. }
                 | CanvasEdit::Intent(Intent::Open { .. })
                 | CanvasEdit::Note { note: None, .. }
                 | CanvasEdit::Media { .. }
@@ -242,6 +281,93 @@ impl Edit<'_> {
         let w = self.current()?;
         let current = canvas::workspace(db, w, Some(space))?;
         match edit {
+            CanvasEdit::OpenAddress { url, title } => {
+                self.open(Open::Page { url, title }, Origin::Field)?;
+                let Some(Change::Card(_, id)) = self.changes.first().copied() else {
+                    return Err(DbError::InvalidQuery);
+                };
+                self.clear_front(w, id)?;
+                found(db.execute("UPDATE placements SET opened=1 WHERE workspace=?1 AND card=?2 AND removed=0",params![w.to_string(),id.to_string()])?==1)?;
+                Ok(())
+            }
+            CanvasEdit::App(action) => self.app(w, action),
+            CanvasEdit::KeepAnswer(card, kept) => self.keep_answer(w, card, kept, true),
+            CanvasEdit::ReorderRow { card, after } => self.reorder_row(w, card, after, true),
+            CanvasEdit::SidebarScroll(scroll) => {
+                db.execute(
+                    "INSERT INTO space_home(space,workspace,scroll) VALUES(?1,?2,?3)
+                    ON CONFLICT(space) DO UPDATE SET scroll=excluded.scroll",
+                    params![space.to_string(), w.to_string(), scroll],
+                )?;
+                self.changes.push(Change::Space(space));
+                Ok(())
+            }
+            CanvasEdit::FinishSearch {
+                card,
+                opened,
+                results,
+            } => {
+                let body = zephium_core::work::desk::DeskSearchBody::new(results)
+                    .map_err(|_| DbError::InvalidQuery)?;
+                let kind: CardKind = db.query_row(
+                    "SELECT c.kind FROM cards c JOIN opened_cards o ON c.id=o.card
+                    WHERE o.revision=?1 AND o.workspace=?2 AND c.id=?3 AND c.origin=?4
+                    AND EXISTS(SELECT 1 FROM placements p WHERE p.card=c.id AND p.removed=0)",
+                    params![
+                        opened,
+                        w.to_string(),
+                        card.to_string(),
+                        json(&Origin::Field)?
+                    ],
+                    |r| decode(r.get_ref(0)?.as_str()?),
+                )?;
+                let CardKind::Search(search) = kind else {
+                    return Err(DbError::InvalidQuery);
+                };
+                found(
+                    db.execute(
+                        "UPDATE searches SET results=?2 WHERE results IS NULL AND id=?1",
+                        params![search.to_string(), body.as_str()],
+                    )? == 1,
+                )?;
+                self.refresh(card)
+            }
+            CanvasEdit::SuggestName(label) => {
+                require(bounded(&label, 1024))?;
+                home::name(db, w, Some(&label))?;
+                if current.name.is_empty()
+                    && !canvas::workspace(db, w, Some(space))?.name.is_empty()
+                {
+                    self.touch(w)?;
+                }
+                Ok(())
+            }
+            CanvasEdit::ClaimWorkflow {
+                workflow,
+                day,
+                minute,
+            } => {
+                let key = workflow.id.to_string();
+                let schedule = workflow.schedule.as_ref().ok_or(DbError::InvalidQuery)?;
+                require(
+                    workflow.valid()
+                        && day <= self.today
+                        && minute == u16::from(schedule.hour) * 60 + u16::from(schedule.minute)
+                        && (schedule.weekdays.is_empty()
+                            || schedule.weekdays.contains(&(day.weekday() + 1))),
+                )?;
+                found(workflows::detail(db, space, workflow.id)?.workflow == workflow)?;
+                if db.execute(
+                    "INSERT INTO workflow_occurrences VALUES(?1,?2,?3)
+                    ON CONFLICT(workflow) DO UPDATE SET day=excluded.day,minute=excluded.minute
+                    WHERE (day,minute)<(excluded.day,excluded.minute)",
+                    params![key, day.to_string(), minute],
+                )? == 1
+                {
+                    self.changes.push(Change::Workflow(workflow.id));
+                }
+                Ok(())
+            }
             CanvasEdit::Visit { card, changed } => {
                 let item = canvas::card(db, w, card)?.ok_or(DbError::QueryReturnedNoRows)?;
                 let CardKind::Page(page) = item.kind else {
@@ -278,7 +404,12 @@ impl Edit<'_> {
                 let Some(Change::Card(_, id)) = self.changes.first() else {
                     return Err(DbError::InvalidQuery);
                 };
-                found(db.execute("UPDATE pages SET anonymous=0 WHERE id=(SELECT kind ->> '$.Page' FROM cards WHERE id=?1)",[id.to_string()])?==1)
+                found(db.execute("UPDATE pages SET anonymous=0 WHERE id=(SELECT kind ->> '$.Page' FROM cards WHERE id=?1)",[id.to_string()])?==1)?;
+                db.execute(
+                    "UPDATE placements SET kept=1 WHERE workspace=?1 AND card=?2",
+                    params![w.to_string(), id.to_string()],
+                )?;
+                home::name(db, w, None)
             }
             CanvasEdit::Remove(ids) => {
                 require(!ids.is_empty())?;
@@ -310,7 +441,13 @@ impl Edit<'_> {
                 if let Some(previous) = leaving.filter(|id| *id != w) {
                     self.leave(previous)?;
                 }
-                require(sidebar == space || current.day.is_some())?;
+                require(sidebar == space)?;
+                db.execute(
+                    "INSERT INTO space_home(space,workspace) VALUES(?1,?2)
+                    ON CONFLICT(space) DO UPDATE SET workspace=excluded.workspace,
+                    app=CASE WHEN workspace=excluded.workspace THEN app END",
+                    params![space.to_string(), w.to_string()],
+                )?;
                 found(contains(
                     db,
                     "SELECT 1 FROM spaces WHERE id=?1 AND removed=0",
@@ -451,7 +588,7 @@ impl Edit<'_> {
             )?;
             self.refresh(card)?;
         }
-        Ok(())
+        home::name(db, w, None)
     }
 }
 

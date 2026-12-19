@@ -276,8 +276,22 @@ fn personal_page(product: &Product, scope: Scope, mut id: CardId) -> bool {
     tokio::runtime::Handle::current().block_on(async {
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             for depth in 0..32 {
-                let Ok(View::Card(Some(card))) = product.read(scope, Query::Card(id)).await else {
-                    return false;
+                let card = match product.read(scope, Query::Card(id)).await {
+                    Ok(View::Card(Some(card))) => card,
+                    Ok(View::Card(None)) if depth == 0 => {
+                        return product
+                            .snapshot(Scope {
+                                workspace: None,
+                                ..scope
+                            })
+                            .await
+                            .is_ok_and(|s| {
+                                s.home.pages.iter().any(|page| {
+                                    page.open && page.view == id && !page.saved.anonymous
+                                })
+                            })
+                    }
+                    _ => return false,
                 };
                 if !personal_link(&card.kind, card.origin, depth) {
                     return false;

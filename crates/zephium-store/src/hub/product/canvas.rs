@@ -73,7 +73,7 @@ pub(super) fn snapshot(db: &Connection, scope: Scope, today: Date) -> Result<Sna
         .collect::<Result<_>>()?;
     let active = db
         .prepare_cached(&format!(
-            "{WORKSPACES} WHERE archived=0 AND (day=?1 OR (day IS NULL AND space_id=?2))
+            "{WORKSPACES} WHERE archived=0 AND space_id=?2 AND (day=?1 OR day IS NULL)
         ORDER BY day IS NULL,sort_order,id"
         ))?
         .query_map(
@@ -96,6 +96,7 @@ pub(super) fn snapshot(db: &Connection, scope: Scope, today: Date) -> Result<Sna
             .query_row([scope.space.to_string()], |r| parse(r.get(0)?))
             .optional()?,
         apps,
+        home: Box::new(home::load(db, scope.space)?),
         canvas,
     })
 }
@@ -131,17 +132,35 @@ pub(super) fn card(db: &Connection, w: WorkspaceId, id: CardId) -> Result<Option
 fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
     let workspace = workspace(db, id, None)?;
     let key = id.to_string();
-    let cards = db
-        .prepare_cached(&format!(
-            "{CARDS} ORDER BY json_extract(bounds,'$.y'),json_extract(bounds,'$.x'),c.id"
-        ))?
-        .query_map([&key], card_row)?
-        .collect::<Result<_>>()?;
+    let mut pages = std::collections::BTreeMap::new();
+    let mut outline = Vec::new();
+    let mut cards = Vec::new();
+    let mut stmt = db.prepare_cached(&format!(
+        "SELECT c.id,c.kind,c.title,c.origin,p.grouping,p.bounds,p.personal,p.opened,p.changed,
+        u.url,u.scroll,u.zoom,u.anonymous,({} OR {})
+        FROM placements p JOIN cards c ON c.id=p.card
+        LEFT JOIN pages u ON u.id=c.kind ->> '$.Page'
+        WHERE p.workspace=?1 AND p.removed=0 ORDER BY p.ordinal,c.id",
+        home::KEPT,
+        home::RUN
+    ))?;
+    let mut rows = stmt.query([&key])?;
+    while let Some(row) = rows.next()? {
+        let c = card_row(row)?;
+        if matches!(c.kind, CardKind::Page(_)) {
+            pages.insert(c.id, home::page(row, 9)?);
+        }
+        if row.get(13)? {
+            outline.push(c.id);
+        }
+        cards.push(c);
+    }
+    cards.sort_unstable_by_key(|c| (c.bounds.y, c.bounds.x, c.id));
     let groups=db.prepare_cached("SELECT id,name FROM card_groups g WHERE workspace=?1 AND EXISTS
         (SELECT 1 FROM placements WHERE workspace=g.workspace AND grouping=g.id AND removed=0) ORDER BY id")?
         .query_map([&key],|r|Ok(Group{id:parse(r.get(0)?)?,name:r.get(1)?}))?.collect::<Result<_>>()?;
-    let connections=db.prepare_cached("SELECT source,target FROM connections JOIN placements a ON a.card=source
-        JOIN placements b ON b.card=target WHERE a.workspace=?1 AND b.workspace=?1 AND a.removed=0 AND b.removed=0")?
+    let connections=db.prepare_cached("SELECT source,target FROM placements a CROSS JOIN connections ON a.card=source
+        CROSS JOIN placements b ON b.card=target WHERE a.workspace=?1 AND b.workspace=?1 AND a.removed=0 AND b.removed=0")?
         .query_map([&key],|r|Ok((parse(r.get(0)?)?,parse(r.get(1)?)?)))?.collect::<Result<_>>()?;
     let removed_since_open=db.prepare_cached("SELECT card FROM placements WHERE workspace=?1 AND removed<>0 AND changed>?2 ORDER BY changed,card")?
         .query_map(params![key,workspace.seen],|r|parse(r.get(0)?))?.collect::<Result<_>>()?;
@@ -154,6 +173,8 @@ fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
         .query_map(params![key, workspace.seen], |r| parse(r.get(0)?))?
         .collect::<Result<_>>()?;
     Ok(Canvas {
+        pages,
+        outline,
         tasks_changed_since_open,
         workspace,
         cards,
@@ -206,7 +227,6 @@ pub(super) fn create(
         "SELECT 1 FROM spaces WHERE id=?1 AND removed=0",
         space,
     )?)?;
-    // A workspace may start without a name and take one from its first card.
     require(day.is_some() || name.is_empty() || bounded(name, 1024))?;
     let id = WorkspaceId::generate();
     db.execute(
@@ -240,8 +260,8 @@ impl Edit<'_> {
         let day = self.today.to_string();
         let existing = db
             .query_row(
-                "SELECT id FROM live_workspaces WHERE archived=0 AND day=?1",
-                [&day],
+                "SELECT id FROM live_workspaces WHERE archived=0 AND day=?1 AND space_id=?2",
+                params![day, self.scope.space.to_string()],
                 |r| parse(r.get(0)?),
             )
             .optional()?;
@@ -251,8 +271,8 @@ impl Edit<'_> {
         }
         let prior: Option<(String, SpaceId)> = db
             .query_row(
-                "SELECT id,space_id FROM live_workspaces WHERE archived=0 AND day<?1 ORDER BY day DESC LIMIT 1",
-                [&day],
+                "SELECT id,space_id FROM live_workspaces WHERE archived=0 AND day<?1 AND space_id=?2 ORDER BY day DESC LIMIT 1",
+                params![day,self.scope.space.to_string()],
                 |r| Ok((r.get(0)?, parse(r.get(1)?)?)),
             )
             .optional()?;
@@ -276,7 +296,7 @@ impl Edit<'_> {
                     db.execute("INSERT OR IGNORE INTO card_groups SELECT ?2,id,name FROM card_groups WHERE workspace=?1 AND id=
                         (SELECT grouping FROM placements WHERE workspace=?1 AND card=?3 AND removed=0)",params![old,key,card.to_string()])?;
                     db.execute(
-                        "INSERT INTO placements SELECT ?2,card,grouping,bounds,personal,opened,0,?4
+                        "INSERT INTO placements SELECT ?2,card,grouping,bounds,personal,opened,0,?4,ordinal,kept
                         FROM placements WHERE workspace=?1 AND card=?3 AND removed=0",
                         params![old, key, card.to_string(), self.next],
                     )?;
@@ -297,9 +317,7 @@ impl Edit<'_> {
             require(origin.accepts(&k))?;
             g
         } else {
-            if let Origin::App(id) = origin {
-                found(contains(db, "SELECT 1 FROM apps WHERE id=?1", id)?)?;
-            }
+            require(!matches!(origin, Origin::App(_)))?;
             GroupId::generate()
         };
         let batch = match content {
@@ -312,7 +330,8 @@ impl Edit<'_> {
         let (mut x,y):(i32,i32)=db.query_row("SELECT coalesce(max(json_extract(bounds,'$.x')+json_extract(bounds,'$.width')) FILTER (WHERE grouping=?2)+32,0),
             coalesce(min(json_extract(bounds,'$.y')) FILTER (WHERE grouping=?2),max(json_extract(bounds,'$.y')+json_extract(bounds,'$.height'))+48,0)
             FROM placements WHERE workspace=?1 AND removed=0",params![key,group_key],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        for (content, position) in batch {
+        let first = home::reserve(db, w, origin.parent(), batch.len())?;
+        for (ordinal, (content, position)) in (first..).zip(batch) {
             let (kind, title) = match content {
                 Open::Batch(_) => return Err(DbError::InvalidQuery),
                 Open::Page { url, title } => {
@@ -403,6 +422,8 @@ impl Edit<'_> {
             });
             x = x.max(bounds.x.saturating_add(i32::from(bounds.width) + 32));
             require(bounds.valid())?;
+            let kept = matches!(kind, CardKind::Page(_) | CardKind::Answer(_))
+                && !matches!(origin, Origin::Agent(_) | Origin::Card(_));
             insert(
                 db,
                 w,
@@ -422,12 +443,17 @@ impl Edit<'_> {
                     changed: self.next,
                 },
             )?;
+            db.execute(
+                "UPDATE placements SET ordinal=?3,kept=?4 WHERE workspace=?1 AND card=?2",
+                params![key, id.to_string(), ordinal, kept],
+            )?;
             self.changes.push(Change::Card(w, id));
             db.execute(
                 "INSERT INTO opened_cards VALUES(?1,?2,?3)",
                 params![self.next, key, id.to_string()],
             )?;
         }
+        home::name(db, w, None)?;
         self.touch(w)
     }
 
@@ -471,7 +497,7 @@ impl Edit<'_> {
                 "UPDATE placements SET removed=2,changed=?3 WHERE workspace=?1 AND card=?2",
                 params![src.to_string(), id.to_string(), self.next],
             )?;
-            db.execute("INSERT INTO placements SELECT ?2,card,grouping,bounds,personal,opened,0,changed FROM placements WHERE workspace=?1 AND card=?3",args)?;
+            db.execute("INSERT INTO placements SELECT ?2,card,grouping,bounds,personal,0,0,changed,(SELECT coalesce(max(ordinal),0)+1 FROM placements WHERE workspace=?2 AND removed=0),kept FROM placements WHERE workspace=?1 AND card=?3",args)?;
             self.changes.push(Change::Card(src, id));
             self.changes.push(Change::Card(dst, id));
         }
@@ -488,6 +514,7 @@ impl Edit<'_> {
         {
             self.rehome(task, dst)?;
         }
+        home::name(db, dst, None)?;
         self.touch(src)?;
         self.touch(dst)
     }
@@ -502,8 +529,9 @@ impl Edit<'_> {
                         && s.look.valid()
                         && text(&s.context, 4000),
                 )?;
+                let existed = contains(db, "SELECT 1 FROM spaces WHERE id=?1 AND removed=0", s.id)?;
                 limit(
-                    contains(db, "SELECT 1 FROM spaces WHERE id=?1 AND removed=0", s.id)?
+                    existed
                         || db.query_row(
                             "SELECT count(*) FROM spaces WHERE removed=0",
                             [],
@@ -518,15 +546,19 @@ impl Edit<'_> {
                 db.execute("INSERT INTO spaces(id,name,position,look,context) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET name=excluded.name,position=excluded.position,look=excluded.look,context=excluded.context",
                     params![s.id.to_string(),s.name,s.order,json(&s.look)?,s.context])?;
                 self.changes.push(Change::Space(s.id));
+                if !existed {
+                    self.today()?;
+                }
             }
             Intent::SaveApp(a) => {
                 require(valid_url(&a.url) && bounded(&a.title, 1024))?;
                 db.execute("INSERT INTO apps VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET title=excluded.title,url=excluded.url,position=excluded.position",
                     params![a.id.to_string(),a.title,a.url,a.order])?;
+                home::ensure_page(db, &a)?;
                 self.changes.push(Change::App(a.id));
             }
             Intent::RemoveApp(id) => {
-                found(db.execute("DELETE FROM apps WHERE id=?1", [id.to_string()])? == 1)?;
+                home::remove(db, id)?;
                 self.changes.push(Change::App(id));
             }
             Intent::Today => return self.today(),
@@ -550,6 +582,17 @@ impl Edit<'_> {
             let w = w?;
             self.changes.push(Change::Card(w, id));
             self.touch(w)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear_front(&mut self, w: WorkspaceId, id: CardId) -> Result<()> {
+        self.hide_app(None)?;
+        let mut clear=self.db.prepare_cached("UPDATE placements SET opened=0,changed=?3 WHERE workspace=?1 AND card<>?2 AND removed=0 AND opened=1 RETURNING card")?;
+        for old in clear.query_map(params![w.to_string(), id.to_string(), self.next], |r| {
+            parse(r.get(0)?)
+        })? {
+            self.changes.push(Change::Card(w, old?));
         }
         Ok(())
     }
@@ -597,6 +640,18 @@ impl Edit<'_> {
                 title,
             } => {
                 require(valid_url(&url) && text(&title, 4096))?;
+                if let Some(app) = db
+                    .query_row(
+                        "SELECT app FROM app_pages WHERE view_id=?1 AND opened=1",
+                        [id.to_string()],
+                        |r| parse::<ResourceId>(r.get(0)?),
+                    )
+                    .optional()?
+                {
+                    db.execute("UPDATE pages SET scroll=CASE WHEN url=?2 THEN scroll ELSE 0 END,url=?2,title=?3 WHERE id=(SELECT page FROM app_pages WHERE app=?1)",params![app.to_string(),url,title])?;
+                    self.changes.push(Change::App(app));
+                    return Ok(());
+                }
                 let Some(Card {
                     kind: CardKind::Page(page),
                     ..
@@ -614,6 +669,7 @@ impl Edit<'_> {
                     "UPDATE cards SET title=?2 WHERE id=?1",
                     params![id.to_string(), title],
                 )?;
+                home::name(db, w, None)?;
                 return self.refresh(id);
             }
             Intent::SearchFinished { card: id, results } => {
@@ -648,12 +704,7 @@ impl Edit<'_> {
             }
             Intent::SetOpen(id, open) => {
                 if open {
-                    let mut clear=db.prepare_cached("UPDATE placements SET opened=0,changed=?3 WHERE workspace=?1 AND card<>?2 AND removed=0 AND opened=1 RETURNING card")?;
-                    for old in clear.query_map(params![key, id.to_string(), self.next], |r| {
-                        parse(r.get(0)?)
-                    })? {
-                        self.changes.push(Change::Card(w, old?));
-                    }
+                    self.clear_front(w, id)?;
                 }
                 found(db.execute("UPDATE placements SET opened=?3,changed=?4 WHERE workspace=?1 AND card=?2 AND removed=0",params![key,id.to_string(),open,self.next])?==1)?;
                 self.changes.push(Change::Card(w, id));

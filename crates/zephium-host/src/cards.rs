@@ -106,6 +106,8 @@ pub struct Profile {
     product: Product,
     jobs: Arc<workflows::Jobs>,
     pub(crate) runs: Arc<runs::Book>,
+    pub(crate) searches: Arc<Searches>,
+    pub(crate) app_views: crate::contract::AppViews,
 }
 
 pub enum Event {
@@ -577,6 +579,8 @@ impl Profile {
             partition,
             product,
             runs: Default::default(),
+            searches: Default::default(),
+            app_views: Default::default(),
             validator,
             blocker,
             blocker_ready: tokio::sync::watch::channel(false).0,
@@ -635,6 +639,7 @@ impl Profile {
         progress: ShutdownProgress,
     ) -> bool {
         progress.enter(ShutdownStep::Jobs);
+        self.searches.shutdown().await;
         let migration = tokio::time::timeout_at(deadline.into(), self.migration.drain())
             .await
             .unwrap_or(false);
@@ -1213,6 +1218,7 @@ impl CardHost {
             let _ = task.await;
         }
         let _ = self.stop.send(());
+        self.profile.searches.shutdown().await;
         self.search.stop();
         let jobs = self.profile.jobs.shutdown().await;
         let outside = match self.outside {

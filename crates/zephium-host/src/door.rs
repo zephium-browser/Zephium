@@ -40,6 +40,30 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
     let has = |id: &CardId| c.bindings.cards.contains_key(id);
     let active = |id: &WorkspaceId| frame.places.active.iter().any(|w| w.id == *id);
     let in_scope = match ask {
+        Ask::SidebarScroll(_) => true,
+        Ask::Visible(ids) => ids.len() <= 128 && ids.iter().all(has),
+        Ask::ReorderRow { card, after } => {
+            c.outline.contains(card) && after.is_none_or(|id| c.outline.contains(&id))
+        }
+        Ask::KeepAnswer(id, _) => c
+            .run_cards
+            .get(id)
+            .is_some_and(|c| matches!(c.kind, CardKind::Answer(_))),
+        Ask::App(action) => {
+            let tile = |id: &ResourceId| frame.places.apps.iter().any(|a| a.id == *id);
+            match action {
+                AppAction::Make(id) => {
+                    has(id) && c.bindings.pages.contains(id) && !c.bindings.anonymous.contains(id)
+                }
+                AppAction::Keep(id, w) => tile(id) && active(w),
+                AppAction::Show(id)
+                | AppAction::Hide(id)
+                | AppAction::Close(id)
+                | AppAction::Reorder(id, _)
+                | AppAction::Mute(id, _)
+                | AppAction::Remove(id) => tile(id),
+            }
+        }
         Ask::Watch(ask) => crate::watching::permitted(frame, ask),
         Ask::Set(_) | Ask::Site(_) | Ask::Extension(_) | Ask::Download(_) | Ask::CheckUpdates => {
             true
@@ -72,6 +96,10 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                         && t.context.workspace == c.scope.workspace
                 })
         }),
+        Ask::Edit(Intent::Open {
+            origin: Origin::Card(id),
+            content: Open::Page { .. },
+        }) if c.app(*id).is_some_and(|p| p.open) => true,
         Ask::Edit(intent) => {
             return Profile::admit(
                 Caller::Person(id),
@@ -104,7 +132,11 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         }
         Ask::Position(page, ..) => c.positions.values().any(|v| v.0 == *page),
         Ask::Place(moves) => moves.len() <= MAX_SELECTION && moves.iter().all(|(id, _)| has(id)),
-        Ask::Remove(cards) => cards.len() <= MAX_SELECTION && cards.iter().all(has),
+        Ask::Remove(cards) => {
+            cards.len() <= MAX_SELECTION
+                && (cards.iter().all(has)
+                    || matches!(cards.as_slice(),[id] if c.app(*id).is_some_and(|p|p.open)))
+        }
         Ask::Visit(id, changed) => {
             c.bindings.anonymous.contains(id) && c.bindings.cards.get(id) == Some(changed)
         }

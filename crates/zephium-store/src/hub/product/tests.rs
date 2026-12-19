@@ -6,6 +6,14 @@ use zephium_core::{
     work::environment::WorkEnvironmentSnapshot,
 };
 
+fn before_home(db: &Connection) {
+    db.execute_batch("DROP TABLE space_home; DROP TABLE app_pages; DROP TABLE workflow_occurrences;
+        DROP INDEX outline_order; ALTER TABLE placements DROP COLUMN kept; ALTER TABLE placements DROP COLUMN ordinal;
+        DROP INDEX one_today; CREATE UNIQUE INDEX one_today ON workspaces(day) WHERE day IS NOT NULL AND removed=0 AND archived=0;
+        PRAGMA user_version=64;").unwrap();
+    crate::migrations::verify_product(db).unwrap();
+}
+
 fn day() -> Date {
     "2026-12-16".parse().unwrap()
 }
@@ -47,10 +55,7 @@ fn setup() -> (tempfile::TempDir, ProductStore, Scope) {
         }),
     );
     let op = apply(&mut store, s, day(), Intent::Today);
-    let Change::Workspace(id) = op.changes[0] else {
-        panic!()
-    };
-    s.workspace = Some(id);
+    s.workspace = Some(op.workspace.unwrap());
     (dir, store, s)
 }
 fn search(db: &mut ProductStore, s: Scope, query: &str) -> CardId {
@@ -688,9 +693,10 @@ fn cascading_undo_keeps_prior_deletions_and_the_replacement_day() {
     drop(store);
     let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
     apply(&mut store, s, day(), Intent::UndoRemoveSpace);
+    assert_ne!(replacement, s.workspace);
     assert_eq!(
         apply(&mut store, s, day(), Intent::Today).workspace,
-        replacement
+        s.workspace
     );
     assert_eq!(snapshot(&store, s, day()).canvas.unwrap().cards[0].id, root);
     assert_eq!(store.read(old, day(), Query::Snapshot), Err(Error::Missing));
@@ -1273,6 +1279,7 @@ fn today_upgrades_v62_without_inventing_a_visit_and_accepts_a_clock_change() {
             result: None,
         },
     );
+    before_home(&store.db);
     store.db.execute_batch("DROP TABLE field_drafts;").unwrap();
     store.db.execute_batch(include_str!("drafts.sql")).unwrap();
     store.db.execute_batch("DROP VIEW task_index; DROP VIEW other_tasks; DROP INDEX other_runs; DROP INDEX unseen_runs; DROP INDEX waiting_runs;
@@ -1409,6 +1416,7 @@ fn today_keeps_the_latest_twenty_by_completion_even_when_the_clock_goes_back() {
 #[test]
 fn existing_field_text_moves_to_the_first_window_only() {
     let (dir, store, scope) = setup();
+    before_home(&store.db);
     store.db.execute_batch("DROP TABLE field_drafts;").unwrap();
     store.db.execute_batch(include_str!("drafts.sql")).unwrap();
     store.db.pragma_update(None, "user_version", 63).unwrap();
@@ -1429,4 +1437,267 @@ fn existing_field_text_moves_to_the_first_window_only() {
         })
         .unwrap();
     assert_eq!((slot, body), (0, "waiting".into()));
+}
+
+fn edit(store: &mut ProductStore, s: Scope, change: CanvasEdit) -> Operation {
+    let base = revision(&store.db, s.profile).unwrap();
+    store.edit(s, base, day(), base + 100, change).unwrap()
+}
+
+#[test]
+fn old_app_documents_move_from_a_checked_copy_without_losing_position_or_other_pages() {
+    let (_source, mut store, mut s) = setup();
+    s.workspace = apply(
+        &mut store,
+        s,
+        day(),
+        Intent::CreateWorkspace("www.example.org".into()),
+    )
+    .workspace;
+    let app = ResourceId::generate();
+    let mut ids = vec![];
+    for i in 0..3 {
+        let op = apply(
+            &mut store,
+            s,
+            day(),
+            Intent::Open {
+                content: Open::Page {
+                    url: format!("https://www.example.org/{i}"),
+                    title: format!("Story {i}"),
+                },
+                origin: Origin::Field,
+            },
+        );
+        let Change::Card(_, id) = op.changes[0] else {
+            panic!()
+        };
+        ids.push(id);
+    }
+    apply(&mut store, s, day(), Intent::SetOpen(ids[1], true));
+    edit(
+        &mut store,
+        s,
+        CanvasEdit::Enter {
+            sidebar: s.space,
+            leaving: None,
+        },
+    );
+    before_home(&store.db);
+    store
+        .db
+        .execute(
+            "INSERT INTO apps VALUES(?1,'Reading','https://www.example.org/',0)",
+            [app.to_string()],
+        )
+        .unwrap();
+    for id in &ids[..2] {
+        store
+            .db
+            .execute(
+                "UPDATE cards SET origin=?2 WHERE id=?1",
+                params![id.to_string(), json(&Origin::App(app)).unwrap()],
+            )
+            .unwrap();
+    }
+    store
+        .db
+        .execute("UPDATE pages SET scroll=427,zoom=1.25", [])
+        .unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let path = copy.path().join(format!("product-{}.sqlite", s.profile));
+    store
+        .db
+        .backup(rusqlite::MAIN_DB, &path, rusqlite::backup::NO_PROGRESS)
+        .unwrap();
+    // Fail after the schema and placements have changed, then retry the same file.
+    let bad = ResourceId::generate().to_string();
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("INSERT INTO apps VALUES(?1,'Invalid','',1)", [&bad])
+            .unwrap();
+    }
+    assert!(ProductStore::open(copy.path(), s.profile, None).is_err());
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        crate::migrations::verify_product(&db).unwrap();
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            64
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM placements", [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            3
+        );
+        db.execute("DELETE FROM apps WHERE id=?1", [&bad]).unwrap();
+    }
+    let upgraded = ProductStore::open(copy.path(), s.profile, None).unwrap();
+    let snap = snapshot(&upgraded, s, day());
+    let saved = &snap.home.pages[0];
+    assert_eq!(saved.app, app);
+    assert_eq!(saved.saved.url, "https://www.example.org/1");
+    assert_eq!(saved.title, "Story 1");
+    assert_eq!(
+        saved.saved.position,
+        PagePosition {
+            scroll: 427,
+            zoom_percent: 125
+        }
+    );
+    assert_eq!(snap.home.app, Some(app));
+    let canvas = snap.canvas.unwrap();
+    assert!(canvas.workspace.name.is_empty());
+    assert_eq!(canvas.outline, [ids[2]]);
+    assert_eq!(canvas.cards.len(), 1);
+    assert_eq!(canvas.groups.len(), 1);
+    assert_eq!(
+        store
+            .db
+            .query_row("SELECT count(*) FROM placements", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        store
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        64
+    );
+}
+
+#[test]
+fn an_occurrence_is_claimed_before_playback_even_across_a_restart() {
+    let (dir, mut store, s) = setup();
+    let workflow = Workflow {
+        id: ResourceId::generate(),
+        name: "Read".into(),
+        command: "/read".into(),
+        steps: vec![Step::Visit("https://example.org/".into())],
+        collects: vec![],
+        schedule: Some(Schedule {
+            hour: 8,
+            minute: 0,
+            weekdays: vec![],
+        }),
+    };
+    apply(&mut store, s, day(), Intent::SaveWorkflow(workflow.clone()));
+    let claim = |date| CanvasEdit::ClaimWorkflow {
+        workflow: workflow.clone(),
+        day: date,
+        minute: 480,
+    };
+    let yesterday = day().add_days(-1).unwrap();
+    let first = edit(&mut store, s, claim(yesterday));
+    assert_eq!(first.changes, [Change::Workflow(workflow.id)]);
+    drop(store);
+    let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    assert!(edit(&mut store, s, claim(yesterday)).changes.is_empty());
+    assert_eq!(
+        edit(&mut store, s, claim(day())).revision,
+        first.revision + 1
+    );
+    assert!(edit(&mut store, s, claim(yesterday)).changes.is_empty());
+}
+
+#[test]
+fn outline_and_name_follow_kept_content_not_geometry_searches_or_agent_pages() {
+    let (dir, mut store, mut s) = setup();
+    s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
+    let open = |store: &mut ProductStore, content, origin| {
+        let Change::Card(_, id) =
+            apply(store, s, day(), Intent::Open { content, origin }).changes[0]
+        else {
+            panic!()
+        };
+        id
+    };
+    let page = |title: &str| Open::Page {
+        url: "https://example.org/".into(),
+        title: title.into(),
+    };
+    search(&mut store, s, "Never a name");
+    let a = open(&mut store, page("example.org"), Origin::Field);
+    let Change::Task(run) = apply(
+        &mut store,
+        s,
+        day(),
+        Intent::StartRun {
+            owner: Owner::Agent,
+            title: "Look".into(),
+            cards: vec![],
+        },
+    )
+    .changes[0] else {
+        panic!()
+    };
+    let agent = open(
+        &mut store,
+        Open::Reference {
+            kind: CardKind::AgentSession(run),
+            title: "Look".into(),
+        },
+        Origin::Field,
+    );
+    let source = open(&mut store, page("Source"), Origin::Agent(agent));
+    open(&mut store, page("Background"), Origin::Card(source));
+    edit(&mut store, s, CanvasEdit::SuggestName("Plan".into()));
+    let canvas = snapshot(&store, s, day()).canvas.unwrap();
+    assert_eq!(canvas.outline, [a, agent]);
+    assert!(canvas.workspace.name.is_empty());
+    let Change::Card(_, b) = edit(
+        &mut store,
+        s,
+        CanvasEdit::BrowseChild {
+            parent: a,
+            url: "https://example.org/".into(),
+            title: "Orchards".into(),
+        },
+    )
+    .changes[0] else {
+        panic!()
+    };
+    apply(
+        &mut store,
+        s,
+        day(),
+        Intent::SetRun {
+            run,
+            state: TaskState::Done,
+            result: None,
+        },
+    );
+    assert_eq!(
+        snapshot(&store, s, day()).canvas.unwrap().outline,
+        [a, b, agent]
+    );
+    apply(&mut store, s, day(), Intent::Reviewed(run));
+    edit(
+        &mut store,
+        s,
+        CanvasEdit::ReorderRow {
+            card: b,
+            after: None,
+        },
+    );
+    apply(
+        &mut store,
+        s,
+        day(),
+        Intent::PageChanged {
+            card: b,
+            url: "https://example.org/".into(),
+            title: "A later title".into(),
+        },
+    );
+    drop(store);
+    let store = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    let canvas = snapshot(&store, s, day()).canvas.unwrap();
+    assert_eq!(canvas.outline, [b, a]);
+    assert_eq!(canvas.workspace.name, "Orchards");
+    assert_eq!(canvas.cards.len(), 6);
 }

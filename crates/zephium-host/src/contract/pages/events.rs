@@ -129,6 +129,9 @@ impl MainThread {
             }
             AudioChanged { id, audible, .. } => {
                 if let Some(p) = self.page_of(id).and_then(|id| self.pages.get_mut(&id)) {
+                    if let Some(app) = &p.app {
+                        app.sound(audible);
+                    }
                     Arc::make_mut(&mut p.state).audible = audible;
                 }
             }

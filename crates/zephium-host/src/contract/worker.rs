@@ -48,6 +48,8 @@ impl Publisher {
             memory: profile.memory.feed(),
 
             runs: queue.runs.subscribe(),
+            searches: profile.searches.feed(),
+            app_sound: profile.app_views.subscribe(),
             pages: queue.pages.subscribe(),
             places: places.1,
             canvas: canvas.1,
@@ -172,7 +174,7 @@ impl Window {
                 .await?;
             let mut rev = op.revision;
             // Where a first start comes, the person chooses them there.
-            let given = if profile.temporary() {
+            let given = if profile.temporary() && !profile.private {
                 &DEFAULT_APPS[..]
             } else {
                 &[]
@@ -274,6 +276,8 @@ impl Window {
                 slot: slot.0,
                 private: profile.private,
                 runs: profile.runs.clone(),
+                searches: Arc::downgrade(&profile.searches),
+                app_views: profile.app_views.clone(),
                 credentials: Arc::downgrade(&profile.credentials),
                 passwords: profile.passwords.line(),
                 system: profile.system.clone(),
@@ -359,6 +363,12 @@ impl Worker {
             ask
         };
         match ask {
+            Ask::Visible(ids) => {
+                if scope != state.canvas.scope {
+                    return Err(Error::Conflict);
+                }
+                self.visible(state, ids).await?;
+            }
             Ask::Peek(w) => {
                 let ws = state
                     .places
@@ -406,6 +416,8 @@ impl Worker {
                         .count();
                     canvas.cards.truncate(count.max(1));
                     canvas.cards.shrink_to_fit();
+                    canvas.pages.clear();
+                    canvas.outline.clear();
                     canvas.groups = Vec::new();
                     canvas.connections = Vec::new();
                     canvas.removed_since_open = Vec::new();
@@ -464,7 +476,9 @@ impl Worker {
                     Arc::make_mut(&mut state.canvas).workspace.camera = camera;
                 }
             }
-            Ask::Edit(Intent::SetOpen(card, open)) if self.slot != 0 => {
+            Ask::Edit(Intent::SetOpen(card, open))
+                if self.slot != 0 && state.canvas.app(card).is_none() =>
+            {
                 let workspace = scope.workspace.ok_or(Error::Missing)?;
                 if open {
                     self.fronts.insert(workspace, card);
@@ -530,12 +544,33 @@ impl Worker {
                     )
                     .await?;
                 *committed = true;
-                state.revision = op.revision;
-                self.switch(state, space, Intent::Today, committed).await?;
+                scope.space = space;
+                scope.workspace = op.workspace;
+                *state = self
+                    .enter(scope, op.revision, state.canvas.scope.workspace)
+                    .await?;
                 done.workspace = state.canvas.scope.workspace;
             }
             Ask::Today(space) => {
-                self.switch(state, space, Intent::Today, committed).await?;
+                if space != self.sidebar {
+                    scope.space = space;
+                    scope.workspace = None;
+                    let today = self
+                        .service
+                        .submit(scope, state.revision, Intent::Today)
+                        .await?;
+                    let menu = self.service.snapshot(scope).await?;
+                    scope.workspace = menu
+                        .home
+                        .workspace
+                        .filter(|id| menu.active.iter().any(|w| w.id == *id))
+                        .or(today.workspace);
+                    *state = self
+                        .enter(scope, menu.revision, state.canvas.scope.workspace)
+                        .await?;
+                } else {
+                    self.switch(state, space, Intent::Today, committed).await?;
+                }
                 done.workspace = state.canvas.scope.workspace;
             }
             Ask::Edit(intent @ Intent::CreateWorkspace(_)) => {
@@ -551,6 +586,42 @@ impl Worker {
                         | Ask::Edit(Intent::Move { .. })
                 );
                 let edit = match ask {
+                    Ask::Edit(Intent::Open {
+                        origin: Origin::Field,
+                        content: Open::Page { url, title },
+                    }) if self.slot == 0 => CanvasEdit::OpenAddress { url, title },
+                    Ask::App(action) => CanvasEdit::App(action),
+                    Ask::KeepAnswer(id, value) => CanvasEdit::KeepAnswer(id, value),
+                    Ask::ReorderRow { card, after } => CanvasEdit::ReorderRow { card, after },
+                    Ask::SidebarScroll(scroll) => CanvasEdit::SidebarScroll(scroll),
+                    Ask::Edit(Intent::Open {
+                        origin: Origin::App(id),
+                        content: Open::Page { .. },
+                    }) => CanvasEdit::App(AppAction::Show(id)),
+                    Ask::Edit(Intent::SetOpen(id, open))
+                        if let Some(page) = state.canvas.app(id) =>
+                    {
+                        CanvasEdit::App(if open {
+                            AppAction::Show(page.app)
+                        } else {
+                            AppAction::Hide(page.app)
+                        })
+                    }
+                    Ask::Remove(ref ids)
+                        if let [id] = ids.as_slice()
+                            && let Some(page) = state.canvas.app(*id) =>
+                    {
+                        CanvasEdit::App(AppAction::Close(page.app))
+                    }
+                    Ask::Edit(Intent::Open {
+                        origin: Origin::Card(parent),
+                        content: Open::Page { url, title },
+                    }) if state.canvas.app(parent).is_some_and(|p| p.open) => {
+                        CanvasEdit::Intent(Intent::Open {
+                            origin: Origin::Field,
+                            content: Open::Page { url, title },
+                        })
+                    }
                     Ask::Edit(Intent::Open {
                         origin: Origin::Card(parent),
                         content: Open::Page { url, title },
@@ -633,16 +704,23 @@ impl Worker {
                     | Ask::Remember(_)
                     | Ask::Draft(..)
                     | Ask::Position(..)
+                    | Ask::Visible(_)
                     | Ask::Peek(_)
                     | Ask::Enter(_)
                     | Ask::NewSpace(_)
                     | Ask::Today(_) => return Err(Error::Invalid),
+                };
+                let making = matches!(edit, CanvasEdit::App(AppAction::Make(_)));
+                let showing = match &edit {
+                    CanvasEdit::App(AppAction::Show(id)) => Some(*id),
+                    _ => None,
                 };
                 let op = self
                     .service
                     .edit(scope, base.unwrap_or(state.revision), edit)
                     .await?;
                 *committed = true;
+                done.workspace = op.workspace.or(scope.workspace);
                 done.card = op.changes.iter().find_map(|c| {
                     if let Change::Card(_, id) = c {
                         Some(*id)
@@ -654,6 +732,17 @@ impl Worker {
                 if self.patch(state, op).await.is_err() || (menu && self.menu(state).await.is_err())
                 {
                     *state = self.load(state.canvas.scope).await?;
+                }
+                if making {
+                    done.card = state.canvas.front();
+                }
+                if let Some(app) = showing {
+                    done.card = state
+                        .canvas
+                        .app_pages
+                        .iter()
+                        .find(|p| p.app == app && p.open)
+                        .map(|p| p.view);
                 }
             }
         }
@@ -794,6 +883,8 @@ impl Worker {
                     queue.finish_run(cmd,outcome);
                     continue;
                 }
+                Ok(())=changes.app_sound.changed()=>{queue.signal();continue;}
+                Ok(())=changes.searches.changed()=>{queue.signal();continue;}
                 Ok(())=changes.settings.changed()=>{queue.signal();continue;}
                 Ok(())=changes.sites.changed()=>{queue.signal();continue;}
                 Ok(())=changes.extensions.changed()=>{queue.signal();continue;}
@@ -1026,4 +1117,62 @@ async fn one_move_cost() {
         drop(worker);
         assert!(profile.close().await);
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "windowless workspace load measurement"]
+async fn workspace_open_cost() {
+    let (dir, _temp) = crate::ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let (link, writer) = Window::connect(&profile).await.unwrap();
+    let scope = link.current().canvas.scope;
+    assert!(writer.finish().await);
+    let mut worker = Worker {
+        slot: 0,
+        fronts: Default::default(),
+        cameras: Default::default(),
+        service: profile.product(),
+        sidebar: scope.space,
+    };
+    let mut previous = 0;
+    for count in [10, 100, 1000] {
+        let rev = worker.service.snapshot(scope).await.unwrap().revision;
+        worker
+            .service
+            .submit(
+                scope,
+                rev,
+                Intent::Open {
+                    origin: Origin::Field,
+                    content: Open::Batch(
+                        (previous..count)
+                            .map(|i| {
+                                (
+                                    Open::Page {
+                                        url: format!("https://example.org/{i}"),
+                                        title: format!("Sample {i}"),
+                                    },
+                                    None,
+                                )
+                            })
+                            .collect(),
+                    ),
+                },
+            )
+            .await
+            .unwrap();
+        previous = count;
+        let mut times = Vec::new();
+        for _ in 0..11 {
+            let start = std::time::Instant::now();
+            let state = worker.load(scope).await.unwrap();
+            times.push(start.elapsed());
+            assert_eq!(state.canvas.positions.len(), count);
+        }
+        times.sort();
+        eprintln!("{count} pages, median {:?}", times[5]);
+    }
+    drop(worker);
+    assert!(profile.close().await);
 }
