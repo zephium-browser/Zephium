@@ -44,7 +44,7 @@ function setup() {
     spot: () => ({ x: 100, y: 100 }),
     at: () => null,
   });
-  return { edits, placing };
+  return { edits, placing, session };
 }
 
 describe("appendDroppedFile", () => {
@@ -89,6 +89,50 @@ describe("CanvasPlacing", () => {
         },
       ]);
     }
+  });
+
+  it("pastes on WebViews without URL.parse and leaves malformed links alone", async () => {
+    class WebViewURL extends URL {}
+    Object.defineProperty(WebViewURL, "parse", { value: undefined });
+    vi.stubGlobal("URL", WebViewURL);
+    try {
+      const { edits, placing } = setup();
+      const preventDefault = vi.fn();
+      for (const text of [
+        "https://[",
+        "https://not%20a%20host",
+        `https://${"example.".repeat(65)}org/`,
+        `https://example.test/${"\u00e9".repeat(740)}`,
+        "https://example.test/guide",
+      ]) {
+        await placing.pasteLink({
+          clipboardData: { files: [], getData: () => text },
+          preventDefault,
+        } as unknown as ClipboardEvent);
+      }
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(edits).toEqual([
+        {
+          kind: "add",
+          reference: { kind: "link", url: "https://example.test/guide", title: "example.test" },
+          area: null,
+        },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not report a rejected paste on the canvas loading next", async () => {
+    const { edits, placing, session } = setup();
+    const paste = placing.pasteLink({
+      clipboardData: { files: [], getData: () => "https://example.com/" },
+      preventDefault: vi.fn(),
+    } as unknown as ClipboardEvent);
+    session.loading = true;
+    await paste;
+    expect(edits).toEqual([]);
+    expect(placing.refused).toBeNull();
   });
 
   it("still refuses a scheme that is not http", async () => {

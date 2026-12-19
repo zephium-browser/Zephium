@@ -98,6 +98,7 @@
     oninspect,
     onopen,
     onopenlink,
+    onpaste,
     onaction,
     onevidence,
     onviewchange,
@@ -132,6 +133,7 @@
     onopen?: (id: string) => void;
     /** A prose link inside a result; opens through a native intent. */
     onopenlink?: (href: string) => void;
+    onpaste?: (event: ClipboardEvent) => void;
     onaction?: (id: string, action?: string) => void;
     onevidence?: (id: string, reference: EvidenceReference) => void;
     onviewchange?: (view: CanvasView) => void;
@@ -797,6 +799,16 @@
   }
   let marquee = $state(false);
   let engaged = false;
+  function acceptsPaste(event: ClipboardEvent) {
+    if (still || !host?.isConnected || event.defaultPrevented) return false;
+    const active = document.activeElement;
+    if (active === document.body ? !engaged : !host.contains(active)) return false;
+    // A window paste may target the body while a card editor still owns the keyboard.
+    const editor = "input, textarea, select, [contenteditable], [role='textbox'], [role='dialog']";
+    return (
+      !active?.closest(editor) && !(event.target instanceof Element && event.target.closest(editor))
+    );
+  }
   const selectedItems = $derived(
     nodes.flatMap((node) => (node.selected && isItemNode(node) ? [node.id] : [])),
   );
@@ -875,6 +887,9 @@
 <svelte:window
   onpointerdowncapture={(event) => (engaged = !!host?.contains(event.target as Node))}
   onkeydown={canvasKeys}
+  onpaste={(event) => {
+    if (acceptsPaste(event)) onpaste?.(event);
+  }}
 />
 
 <div
