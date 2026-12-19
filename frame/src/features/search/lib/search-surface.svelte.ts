@@ -263,6 +263,8 @@ export function createSearchSurface(options: {
 
   async function run(row: SurfaceRow, background = false) {
     if (running) return;
+    // Running anything supersedes intent queued for an earlier row.
+    queued = null;
     if (row.id === CAPTURE_ID) {
       await capture();
       return;
@@ -329,6 +331,9 @@ export function createSearchSurface(options: {
   function resolveQueued() {
     if (queued === null || !settled || running) return;
     const target = queued === "" ? rows[0] : rows.find((row) => row.id === queued);
+    // A partial answer can land before the provider that carries the aimed
+    // row; keep the intent for the rest of the answer instead of dropping it.
+    if (!target && pending) return;
     queued = null;
     if (target) void run(target);
   }
