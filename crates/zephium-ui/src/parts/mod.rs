@@ -1,6 +1,7 @@
 //! Zephium's controls. Values come in and choices go out; nothing here knows
 //! the product.
 
+pub mod answer;
 mod ask;
 mod button;
 pub mod card;
@@ -8,6 +9,7 @@ mod choice;
 mod download;
 pub mod field;
 mod flyout;
+pub mod found;
 pub mod ground;
 mod marks;
 mod menu;

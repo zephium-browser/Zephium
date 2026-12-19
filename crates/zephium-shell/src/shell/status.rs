@@ -253,8 +253,11 @@ impl Shell {
                 actions.push(close("run-later", "Not now", RunIntent::Dismiss(*id), cx));
             }
             RunLine::Done { id, .. } => {
-                let on = self.run_click(RunIntent::Result, cx);
-                actions.push(button("run-open", "Open".into()).on_press(on));
+                // In front of the person there is nothing to open.
+                if !self.answer_in_sight(cx) {
+                    let on = self.run_click(RunIntent::Result, cx);
+                    actions.push(button("run-open", "Show".into()).on_press(on));
+                }
                 actions.push(close("run-dismiss", "Close", RunIntent::Dismiss(*id), cx));
             }
         }

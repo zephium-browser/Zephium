@@ -394,6 +394,7 @@ async fn only_approved_current_readings_complete_and_leave_evidence() {
                 run,
                 state: TaskState::Done,
                 result: Some(ResultBoard {
+                    picture: None,
                     summary: "Price".into(),
                     pieces: vec![piece],
                 }),

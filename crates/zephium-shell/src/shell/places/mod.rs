@@ -151,7 +151,7 @@ pub enum PlaceIntent {
 pub struct PlacesState {
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
-    tasks: TasksView,
+    pub(super) tasks: TasksView,
     known: Vec<Known>,
     pub(super) suggestions: Vec<Suggestion>,
     /// When each workspace was last open, in words.

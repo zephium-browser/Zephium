@@ -1,0 +1,201 @@
+//! One way to write money: "€7.25", "€60–140", "€0.39/kWh", however the
+//! page that names it writes it.
+use super::formula;
+
+const BEFORE: [(&str, &str); 7] = [
+    ("US$", "$"),
+    ("€", "€"),
+    ("$", "$"),
+    ("£", "£"),
+    ("EUR", "€"),
+    ("USD", "$"),
+    ("GBP", "£"),
+];
+const AFTER: [(&str, &str); 9] = [
+    ("€", "€"),
+    ("£", "£"),
+    ("$", "$"),
+    ("eur", "€"),
+    ("euros", "€"),
+    ("euro", "€"),
+    ("usd", "$"),
+    ("us dollars", "$"),
+    ("gbp", "£"),
+];
+
+fn word(c: Option<char>) -> bool {
+    c.is_some_and(char::is_alphanumeric)
+}
+
+/// Digits with their marks at the start of the text, and their length.
+fn digits(text: &str) -> Option<&str> {
+    let end = text
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+        .unwrap_or(text.len());
+    let run = text[..end].trim_end_matches(['.', ',']);
+    run.starts_with(|c: char| c.is_ascii_digit()).then_some(run)
+}
+
+struct Amount<'a> {
+    sign: Option<&'static str>,
+    run: &'a str,
+    len: usize,
+}
+
+fn amount(text: &str) -> Option<Amount<'_>> {
+    let blank = |t: &str| {
+        t.chars()
+            .next()
+            .filter(|c| matches!(c, ' ' | '\u{a0}' | '\u{202f}'))
+            .map_or(0, char::len_utf8)
+    };
+    let (mut sign, mut at) = (None, 0);
+    if let Some((mark, s)) = BEFORE.iter().find(|(m, _)| text.starts_with(m)) {
+        at = mark.len() + blank(&text[mark.len()..]);
+        sign = Some(*s);
+    }
+    let run = digits(&text[at..])?;
+    let len = at + run.len();
+    let rest = &text[len..];
+    if sign.is_some() {
+        return Some(Amount { sign, run, len });
+    }
+    let gap = blank(rest);
+    let low: String = rest[gap..]
+        .chars()
+        .take(12)
+        .flat_map(char::to_lowercase)
+        .collect();
+    for (mark, s) in AFTER {
+        // "5 €10" is a count before an amount, "5 eurozone" no amount.
+        if low.starts_with(mark) && !word(low[mark.len()..].chars().next()) {
+            let len = len + gap + mark.len();
+            return Some(Amount {
+                sign: Some(s),
+                run,
+                len,
+            });
+        }
+    }
+    Some(Amount { sign, run, len })
+}
+
+fn number(run: &str, rest: &str) -> Option<String> {
+    // Told by its measure: "1.659 €/l" is a price with three decimals.
+    let value = if formula::by_measure(run, rest) {
+        formula::decimal(run)?
+    } else {
+        formula::amount(run)?
+    };
+    formula::exact(value)
+}
+
+/// Money as one answer writes it. `kept` leaves "from €60 to €140" a
+/// sentence; without it every range is drawn together, to compare words.
+pub(super) fn tidy(text: &str, kept: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let here = &text[at..];
+        let mut back = text[..at].chars().rev();
+        let (last, beyond) = (back.next(), back.next());
+        let starts = !word(last)
+            && !last.is_some_and(|c| matches!(c, '.' | ',' | '$' | '€' | '£' | '-' | '/' | '\''))
+            // "1 200 €" is one number, not 200 after a 1.
+            && !(last.is_some_and(char::is_whitespace)
+                && c.is_ascii_digit()
+                && beyond.is_some_and(|c| c.is_ascii_digit()));
+        if starts && let Some((words, len)) = written(here, &text[..at], kept) {
+            out.push_str(&words);
+            at += len;
+        } else {
+            out.push(c);
+            at += c.len_utf8();
+        }
+    }
+    out
+}
+
+fn written(here: &str, before: &str, kept: bool) -> Option<(String, usize)> {
+    let a = amount(here)?;
+    let ends = |rest: &str| {
+        // "$3.5 million" and "€40k" are said as they stand.
+        let next = rest
+            .trim_start()
+            .split([' ', ',', '.'])
+            .next()
+            .unwrap_or("");
+        !word(rest.chars().next()) && !matches!(next, "million" | "billion" | "thousand")
+    };
+    for joint in [" to ", "–", "-", " – ", " - ", " bis "] {
+        let Some(rest) = here[a.len..].strip_prefix(joint) else {
+            continue;
+        };
+        let Some(b) = amount(rest) else { break };
+        let tail = &rest[b.len..];
+        let close = matches!(joint, "–" | "-");
+        let goes_on = |t: &str| {
+            let next = t.trim_start().split([' ', ',', '.']).next().unwrap_or("");
+            t.is_empty()
+                || t.starts_with(['/', '.', ',', ';', ')'])
+                || matches!(next, "per" | "a" | "an" | "each" | "for" | "in" | "and")
+        };
+        // "Room 2 – 140 €" and "€5 - 10 minutes" are no ranges.
+        let sign = match (a.sign, b.sign) {
+            (Some(x), Some(y)) if x == y => x,
+            (None, Some(y)) if close || joint == " to " || joint == " bis " => y,
+            (Some(x), None) if close || goes_on(tail) => x,
+            _ => break,
+        };
+        let (low, high) = (number(a.run, tail)?, number(b.run, tail)?);
+        if formula::amount(&low)? >= formula::amount(&high)? || !ends(tail) || tail.starts_with('-')
+        {
+            break;
+        }
+        let sentence = kept && before.to_lowercase().ends_with("from ");
+        let words = if sentence {
+            format!("{sign}{low} to {sign}{high}")
+        } else {
+            format!("{sign}{low}–{high}")
+        };
+        return Some((words, a.len + joint.len() + b.len));
+    }
+    let (sign, rest) = (a.sign?, &here[a.len..]);
+    ends(rest).then_some(())?;
+    Some((format!("{sign}{}", number(a.run, rest)?), a.len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tidy;
+
+    #[test]
+    fn money_reads_one_way_and_other_numbers_are_left_alone() {
+        for (from, to) in [
+            ("7.25 euros a day", "€7.25 a day"),
+            ("60 to 140 € per night", "€60–140 per night"),
+            ("Expect from 60 to 140 €.", "Expect from €60 to €140."),
+            ("€50 - €75, €55-80", "€50–75, €55–80"),
+            ("1,160 to 2,140 EUR", "€1,160–2,140"),
+            ("$249.00 or €1.200", "$249 or €1,200"),
+            ("0,39 €/kWh", "€0.39/kWh"),
+            ("1.659 €/l", "€1.659/l"),
+            ("10-15 euros", "€10–15"),
+        ] {
+            assert_eq!(tidy(from, true), to);
+            assert_eq!(tidy(to, true), to);
+        }
+        assert_eq!(tidy("from 60 to 140 €", false), "from €60–140");
+        for same in [
+            "20-25 minutes",
+            "A$300 or 1 200 €",
+            "$3.5 million",
+            "CA$40",
+            "2026-12-19",
+            "Model 3, 153 Wh/km",
+            "from €5 to 10 minutes",
+        ] {
+            assert_eq!(tidy(same, true), same);
+        }
+    }
+}

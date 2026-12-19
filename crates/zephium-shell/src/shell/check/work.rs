@@ -12,7 +12,7 @@ use zephium_host::product as p;
 const AWAY: f32 = 40_000.;
 
 impl<H: Capture> Check<'_, H> {
-    async fn fresh(&mut self) -> Result<()> {
+    pub(super) async fn fresh(&mut self) -> Result<()> {
         let previous = self.update(|s, _, _| s.workspace())?;
         self.update(Shell::create_workspace)?;
         ensure!(
@@ -23,7 +23,7 @@ impl<H: Capture> Check<'_, H> {
         );
         self.update(|s, w, cx| s.escape(w, cx))
     }
-    fn submit(&mut self, text: &str, accept: impl FnOnce(&Pick) -> bool) -> Result<()> {
+    pub(super) fn submit(&mut self, text: &str, accept: impl FnOnce(&Pick) -> bool) -> Result<()> {
         ensure!(self.update(|s, w, cx| {
             s.new_field(w, cx);
             s.type_in_field(text, w, cx);
@@ -250,6 +250,8 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, w, cx| {
             s.connected.agent.script = None;
             s.new_field(w, cx);
+            // Asked, whatever the field would guess.
+            s.field.agent = Some(true);
             s.type_in_field(words, w, cx);
             s.field.highlight = s
                 .field
@@ -449,9 +451,10 @@ impl<H: Capture> Check<'_, H> {
         ensure!(self.press(ticket, 1).await?);
         ensure!(
             self.wait("download refused", |s| s
-                .pages
-                .borrow()
-                .questions()
+                .store
+                .state
+                .prompts
+                .entries
                 .is_empty()
                 && s.downloads
                     .iter()

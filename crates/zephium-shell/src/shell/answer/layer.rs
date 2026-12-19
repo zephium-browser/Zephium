@@ -1,0 +1,532 @@
+//! What is kept of an answer between frames, and the frame itself.
+
+use zephium_ui::parts::answer::{Scale, Trace};
+use zephium_ui::parts::found::{cables, Cable};
+use zephium_ui::tokens::{motion, Look};
+
+use super::pictures::Looks;
+use super::*;
+
+/// The answer and its run, drawn over the canvas in world space.
+pub struct AnswerLayer {
+    pub(in crate::shell) question: Option<QuestionCard>,
+    pub(super) canvas: Entity<Canvas>,
+    pub(in crate::shell) doc: Option<(AnswerView, Point)>,
+    pub(super) now: Option<(u64, Now)>,
+    /// What the controls were set to when the words were written.
+    pub(super) written: HashMap<u16, i64>,
+    pub(super) picks: HashMap<u16, Option<Cite>>,
+    pub(super) cards: HashMap<CardId, Rect>,
+    pub(super) arrived: HashMap<u16, Instant>,
+    /// Comparison rows on their way from an earlier place: block, option, from.
+    moving: HashMap<(u16, usize), (f32, Instant)>,
+    /// Chart values on their way from earlier ones.
+    bars: HashMap<u16, (Vec<f32>, Instant)>,
+    /// The column a pick left, and when.
+    left: HashMap<u16, (usize, Instant)>,
+    /// What a control changed: block and the place in it.
+    fresh: HashMap<(u16, usize), Instant>,
+    pub(super) hover: Option<Cite>,
+    /// The part the pointer is on.
+    pub(super) over: Option<u16>,
+    /// Site icons tuned to the appearance they are drawn on.
+    pub(super) icons: crate::shell::icons::Icons,
+    pub(super) looks: Looks,
+    /// The composition's size in canvas units, as last laid out.
+    pub(super) extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
+    /// Plans already turned into tasks, and parts kept as cards.
+    pub(super) made: HashSet<u16>,
+    /// What the answer said and picked as it was written, to tell what a control has outdated.
+    pub(super) first: Option<First>,
+    /// How high its words have been.
+    pub(super) high: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The whole answer is on the person's list.
+    pub(super) tasked: bool,
+    /// The column each part was given, so it stays there.
+    pub(super) far: HashMap<u16, bool>,
+    /// The work behind a finished answer is shown again.
+    pub(super) unfolded: bool,
+    /// Every page it read is shown, not only the first.
+    pub(super) all_pages: bool,
+    pub(super) further: Option<(Entity<InputState>, gpui::Subscription)>,
+    /// Where the light of a ring stands, for a still picture.
+    pub(super) turning: zephium_ui::parts::Turning,
+}
+
+/// An answer as it was written, before a control moved.
+pub(super) struct First {
+    pub name: SharedString,
+    pub picks: HashMap<u16, Option<usize>>,
+}
+
+impl EventEmitter<AnswerIntent> for AnswerLayer {}
+
+/// How the canvas lies under the window in this frame.
+pub(super) struct Sight {
+    camera: Camera,
+    view: Rect,
+    pub scale: Scale,
+    pub look: Look,
+}
+
+impl Sight {
+    pub fn at(&self, world: Rect) -> Rect {
+        let r = self.camera.project(world, self.view);
+        r.translated(Point::default() - self.view.origin)
+    }
+    pub fn point(&self, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
+        let p = self.camera.screen(Point::new(x, y), self.view) - self.view.origin;
+        gpui::point(px(p.x), px(p.y))
+    }
+    /// How wide the canvas is in the window.
+    pub fn wide(&self) -> f32 {
+        self.view.size.x
+    }
+    pub fn sees(&self, world: Rect) -> bool {
+        self.at(world)
+            .overlaps(Rect::new(0., 0., self.view.size.x, self.view.size.y))
+    }
+    /// The ink of a line. It covers what is under it, so lines that run
+    /// together are no darker than one.
+    pub fn ink(&self, lit: bool) -> gpui::Hsla {
+        let look = &self.look;
+        look.tone
+            .well
+            .blend(if lit { look.ink.secondary } else { look.link })
+    }
+    /// A line through these places on the canvas.
+    pub fn cable(&self, points: &[(f32, f32)], lit: bool) -> (bool, Cable) {
+        let line = Cable {
+            points: points.iter().map(|p| self.point(p.0, p.1)).collect(),
+            ink: self.ink(lit),
+            dot: true,
+        };
+        (lit, line)
+    }
+    /// An element at `world`, as wide as that, and as high as it wants.
+    pub fn place(&self, el: Div, world: Rect) -> Div {
+        let r = self.at(world);
+        el.absolute()
+            .left(px(r.origin.x))
+            .top(px(r.origin.y))
+            .w(px(r.size.x))
+    }
+}
+
+impl AnswerLayer {
+    pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&canvas, |_, _, cx| cx.notify()).detach();
+        Self {
+            canvas,
+            doc: None,
+            question: None,
+            now: None,
+            written: Default::default(),
+            picks: Default::default(),
+            cards: HashMap::new(),
+            arrived: HashMap::new(),
+            moving: HashMap::new(),
+            bars: HashMap::new(),
+            left: HashMap::new(),
+            fresh: HashMap::new(),
+            hover: None,
+            over: None,
+            icons: Default::default(),
+            looks: Default::default(),
+            extent: Default::default(),
+            made: Default::default(),
+            first: None,
+            high: Default::default(),
+            tasked: false,
+            far: HashMap::new(),
+            unfolded: false,
+            all_pages: false,
+            further: None,
+            turning: zephium_ui::parts::Turning::Going,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.doc.is_none() && self.question.is_none()
+    }
+
+    /// Shows the work behind a finished answer, or folds it again.
+    pub fn show_work(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.unfolded = on;
+        cx.notify();
+    }
+
+    /// The light of every ring stands still, `seconds` into its turn.
+    pub fn hold_still(&mut self, seconds: f32) {
+        self.turning = zephium_ui::parts::Turning::Caught(seconds);
+    }
+
+    pub(super) fn place(&self) -> Option<(CardId, Point)> {
+        self.doc.as_ref().map(|(v, at)| (v.card, *at))
+    }
+
+    /// Where the answer's source cards are, so a figure can point at its own.
+    pub fn set_cards(&mut self, cards: HashMap<CardId, Rect>, cx: &mut Context<Self>) {
+        self.cards = cards;
+        cx.notify();
+    }
+
+    /// What was asked and what came out of it, or none.
+    pub fn set_question(&mut self, question: Option<QuestionCard>, cx: &mut Context<Self>) {
+        self.question = question;
+        cx.notify();
+    }
+
+    /// Where the run stands, which the card of the question says too.
+    pub(super) fn set_now(&mut self, now: Option<(u64, Now)>, cx: &mut Context<Self>) {
+        if now.as_ref().map(|n| n.0) != self.now.as_ref().map(|n| n.0) {
+            self.unfolded = false;
+        }
+        self.now = now;
+        cx.notify();
+    }
+
+    /// What the controls were set to when the words were written, and what
+    /// each comparison recommends.
+    pub fn set_choices(&mut self, written: HashMap<u16, i64>, picks: HashMap<u16, Option<Cite>>) {
+        self.written = written;
+        self.picks = picks;
+    }
+
+    /// Shows an answer with its top left at `at`, or none. Parts already
+    /// shown keep their place; new ones join the end.
+    pub fn set_answer(&mut self, doc: Option<(AnswerView, Point)>, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let other = match (&self.doc, &doc) {
+            (Some((old, _)), Some((new, _))) => old.card != new.card,
+            (_, None) => true,
+            (None, _) => false,
+        };
+        if other {
+            self.hover = None;
+            self.over = None;
+            self.arrived.clear();
+            self.moving.clear();
+            self.bars.clear();
+            self.left.clear();
+            self.fresh.clear();
+            self.made.clear();
+            self.far.clear();
+            self.first = None;
+            self.high.set(0.);
+            self.tasked = false;
+            self.all_pages = false;
+            self.extent.set(None);
+            self.looks.clear(cx);
+        }
+        match &doc {
+            Some((view, _)) => {
+                let first = self.doc.is_none() || cx.look().reduce_motion;
+                for b in &view.blocks {
+                    self.arrived.entry(b.id).or_insert(if first {
+                        now - motion::open()
+                    } else {
+                        now
+                    });
+                }
+            }
+            None => {
+                self.unfolded = false;
+                self.written.clear();
+                self.picks.clear();
+            }
+        }
+        if let (Some((old, _)), Some((new, _))) = (self.doc.take(), &doc)
+            && old.card == new.card
+            && !cx.look().reduce_motion
+        {
+            self.note_moves(&old, new, now);
+        }
+        if let Some((view, _)) = &doc
+            && !self.moved(view)
+        {
+            self.first = Some(First::of(view));
+        }
+        self.doc = doc;
+        cx.notify();
+    }
+
+    /// Whether a control is set to something else than the words were
+    /// written for.
+    pub(super) fn moved(&self, view: &AnswerView) -> bool {
+        let set = view.controls();
+        let mut written = self.written.iter();
+        written.any(|(id, n)| set.get(id).is_some_and(|now| now != n))
+    }
+
+    /// Whether the words now name something else than the one thing that was
+    /// picked when they were written.
+    pub(super) fn outdated(&self, view: &AnswerView) -> bool {
+        self.first.as_ref().is_some_and(|f| f.name != view.name())
+    }
+
+    /// The answer's extent on the canvas, for the camera.
+    pub fn bounds(&self) -> Option<Rect> {
+        let (view, at) = self.doc.as_ref()?;
+        let size = self
+            .extent
+            .get()
+            .unwrap_or_else(|| super::sheet::guess(view));
+        Some(Rect::new(at.x, at.y, size.x, size.y))
+    }
+
+    /// Remembers where rows and bars were, so they travel to where they go,
+    /// and which values are new.
+    fn note_moves(&mut self, old: &AnswerView, new: &AnswerView, now: Instant) {
+        for b in &new.blocks {
+            let Some(before) = old.blocks.iter().find(|o| o.id == b.id) else {
+                continue;
+            };
+            let mut marks = Vec::new();
+            match (&before.part, &b.part) {
+                (Part::Comparison { options: a, .. }, Part::Comparison { options, .. }) => {
+                    let was = row_tops(&ranked(a)).0;
+                    for (i, y) in row_tops(&ranked(options)).0 {
+                        if let Some(&(_, from)) = was.iter().find(|(j, _)| *j == i)
+                            && (from - y).abs() > 0.5
+                        {
+                            let from = self.row_now(b.id, i, from);
+                            self.moving.insert((b.id, i), (from, now));
+                        }
+                    }
+                }
+                (Part::Chart { points: a, .. }, Part::Chart { points, .. }) => {
+                    let was: Vec<f32> = a.iter().map(|p| p.2 as f32).collect();
+                    if a.iter().map(|p| p.2).ne(points.iter().map(|p| p.2)) {
+                        let was = self.bars_now(b.id, &was);
+                        self.bars.insert(b.id, (was, now));
+                    }
+                    let both = a.iter().zip(points).enumerate();
+                    marks.extend(both.filter(|(_, (a, b))| a.2 != b.2).map(|(i, _)| i));
+                }
+                (
+                    Part::Table {
+                        rows: a, pick: was, ..
+                    },
+                    Part::Table { rows, pick, .. },
+                ) => {
+                    for (r, (a, b)) in a.iter().zip(rows).enumerate() {
+                        let both = a.iter().zip(b).enumerate();
+                        marks.extend(
+                            both.filter(|(_, (a, b))| a.words() != b.words())
+                                .map(|(c, _)| r << 6 | c),
+                        );
+                    }
+                    if let (Some(was), true) = (was, was != pick) {
+                        self.left.insert(b.id, (*was, now));
+                    }
+                }
+                (Part::Figures { items: a }, Part::Figures { items }) => {
+                    let both = a.iter().zip(items).enumerate();
+                    marks.extend(both.filter(|(_, (a, b))| a.1 != b.1).map(|(i, _)| i));
+                }
+                (
+                    Part::Text {
+                        title: at, text: a, ..
+                    },
+                    Part::Text { title, text, .. },
+                ) if at != title || a != text => marks.push(0),
+                _ => {}
+            }
+            for mark in marks {
+                self.fresh.insert((b.id, mark), now);
+            }
+        }
+    }
+
+    pub(super) fn row_now(&self, block: u16, i: usize, settled: f32) -> f32 {
+        settled
+            + self
+                .moving
+                .get(&(block, i))
+                .map_or(0., |(from, at)| (from - settled) * (1. - eased(*at)))
+    }
+
+    /// How long each bar is now, on its way to `settled`.
+    pub(super) fn bars_now(&self, block: u16, settled: &[f32]) -> Vec<f32> {
+        let Some((from, at)) = self.bars.get(&block) else {
+            return settled.to_vec();
+        };
+        let part = eased(*at);
+        let from = from.iter().copied().chain(std::iter::repeat(0.));
+        let both = settled.iter().zip(from);
+        both.map(|(to, from)| from + (to - from) * part).collect()
+    }
+
+    /// The column a pick comes from, and how far it has come.
+    pub(super) fn pick_from(&self, block: u16) -> Option<(usize, f32)> {
+        let (from, at) = self.left.get(&block)?;
+        let part = eased(*at);
+        (part < 1.).then_some((*from, part))
+    }
+
+    /// How new a value is, from 1 to 0.
+    pub(super) fn fresh(&self, block: u16, place: usize) -> f32 {
+        self.fresh.get(&(block, place)).map_or(0., |at| {
+            1. - (at.elapsed().as_secs_f32() / motion::fresh().as_secs_f32()).min(1.)
+        })
+    }
+
+    /// Whether anything still moves.
+    fn busy(&self) -> bool {
+        let open = motion::open();
+        self.moving.values().any(|m| m.1.elapsed() < open)
+            || self.bars.values().any(|m| m.1.elapsed() < open)
+            || self.left.values().any(|m| m.1.elapsed() < open)
+            || self.arrived.values().any(|at| at.elapsed() < open)
+            || self.fresh.values().any(|at| at.elapsed() < motion::fresh())
+            || self.looks.arriving()
+    }
+
+    pub fn set_control(&mut self, block: u16, value: i64, cx: &mut Context<Self>) {
+        let Some((view, at)) = self.doc.clone() else {
+            return;
+        };
+        if self.written.is_empty() {
+            self.written = view.controls();
+        }
+        let mut next = view.clone();
+        let mut changed = false;
+        for b in &mut next.blocks {
+            if b.id == block
+                && let Part::Control { value: v, .. } = &mut b.part
+                && *v != value
+            {
+                *v = value;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let card = view.card;
+        self.set_answer(Some((next, at)), cx);
+        cx.emit(AnswerIntent::Set { card, block, value });
+    }
+
+    /// Opens the page a source is, on the canvas or as it was read.
+    pub(super) fn open_source(&mut self, n: Cite, cx: &mut Context<Self>) {
+        let Some(source) = self.doc.as_ref().and_then(|(d, _)| d.source(n)) else {
+            return;
+        };
+        match (source.card, source.live, &source.url) {
+            (Some(card), false, Some(url)) => {
+                let i = AnswerIntent::OpenRead(card, url.to_string());
+                cx.emit(i)
+            }
+            (Some(card), true, _) => cx.emit(AnswerIntent::OpenSource(card)),
+            _ => {}
+        }
+    }
+
+    pub(super) fn point_at(&mut self, cite: Option<Cite>, cx: &mut Context<Self>) {
+        if self.hover != cite {
+            self.hover = cite;
+            cx.notify();
+        }
+    }
+
+    /// What pointing at something in the answer does.
+    pub(super) fn trace(&self, cx: &mut Context<Self>) -> Trace {
+        let (over, open) = (cx.weak_entity(), cx.weak_entity());
+        Trace {
+            lit: self.hover,
+            over: std::rc::Rc::new(move |to, _, cx| {
+                let _ = over.update(cx, |this, cx| this.point_at(to, cx));
+            }),
+            open: std::rc::Rc::new(move |n, _, cx| {
+                let _ = open.update(cx, |this, cx| this.open_source(n, cx));
+            }),
+        }
+    }
+
+    pub(super) fn tuned(
+        &self,
+        icon: &Option<Arc<RenderImage>>,
+        look: &Look,
+    ) -> Option<Arc<RenderImage>> {
+        let icon = icon.clone()?;
+        Some(self.icons.tune(icon, look.is_dark()))
+    }
+}
+
+/// How far a movement that began at `at` has come.
+pub(super) fn eased(at: Instant) -> f32 {
+    let t = (at.elapsed().as_secs_f32() / motion::open().as_secs_f32()).clamp(0., 1.);
+    1. - (1. - t).powi(3)
+}
+
+impl First {
+    fn of(view: &AnswerView) -> Self {
+        let picks = view.blocks.iter().filter_map(|b| match &b.part {
+            Part::Table { pick, .. } => Some((b.id, *pick)),
+            _ => None,
+        });
+        Self {
+            name: view.name(),
+            picks: picks.collect(),
+        }
+    }
+}
+
+impl Cell {
+    pub(super) fn words(&self) -> &SharedString {
+        match self {
+            Self::Text(s) | Self::Observed(s, _) | Self::Label(s) => s,
+        }
+    }
+}
+
+/// Where each comparison row sits, in rank order: options within the limits,
+/// then a line, then those outside them; where that line is, and how high it
+/// all is.
+pub(super) fn row_tops(order: &[(usize, bool)]) -> (Vec<(usize, f32)>, Option<f32>, f32) {
+    use zephium_ui::parts::answer::Options;
+    let mut y = 0.;
+    let mut cut = None;
+    let mut out = Vec::new();
+    for &(i, fits) in order {
+        if !fits && cut.is_none() && y > 0. {
+            cut = Some(y);
+            y += Options::CUT;
+        }
+        out.push((i, y));
+        y += Options::ROW;
+    }
+    (out, cut, y)
+}
+
+impl Render for AnswerLayer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div().absolute().top_0().left_0().size_full();
+        let (camera, view): (Camera, Rect) = {
+            let c = self.canvas.read(cx);
+            (c.camera(), c.viewport())
+        };
+        if view.size.x < 1. {
+            return root;
+        }
+        let sight = Sight {
+            camera,
+            view,
+            scale: Scale(camera.zoom()),
+            look: cx.look(),
+        };
+        let mut lines = Vec::new();
+        let mut kids: Vec<AnyElement> = Vec::new();
+        self.draw_work(&sight, &mut lines, &mut kids, cx);
+        self.draw_answer(&sight, &mut lines, &mut kids, window, cx);
+        if self.busy() {
+            window.request_animation_frame();
+        }
+        // The bright ones lie over the rest.
+        lines.sort_by_key(|(lit, _)| *lit);
+        let lines = lines.into_iter().map(|(_, line)| line).collect();
+        root.child(cables(lines, sight.scale)).children(kids)
+    }
+}

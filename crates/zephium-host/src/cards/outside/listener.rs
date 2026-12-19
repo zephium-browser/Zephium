@@ -260,6 +260,7 @@ impl Local {
                         Some(files.clone());
                     *self.issuer.lock().map_err(|_| std::io::ErrorKind::Other)? =
                         Some(Arc::new(issuer));
+                    self.control.notify_access();
                     Ok(())
                 },
             )
@@ -368,7 +369,7 @@ mod tests {
         let (local, server) = Local::mount(&profile, control, pages.clone(), events);
         let exercise = async {
             let path = temp.path().join("control");
-            tokio::task::yield_now().await;
+            let mut changes = local.control.grant_changes();
             assert!(!local.enabled() && !path.exists());
             local.enable(true).await.unwrap();
             let discovery = loop {
@@ -378,7 +379,7 @@ mod tests {
                     break d;
                 }
                 assert!(!local.failed());
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                changes.changed().await.unwrap();
             };
             assert_eq!(discovery.profiles.len(), 1);
             assert!(local.listen().await.is_err());
@@ -445,14 +446,12 @@ mod tests {
             assert_eq!(local.grants().len(), 1);
             local.enable(false).await.unwrap();
             while !local.grants().is_empty() || path.join("endpoint.json").exists() {
-                tokio::task::yield_now().await;
+                changes.changed().await.unwrap();
             }
             profile.jobs.stopping.send_replace(true);
             server.await.unwrap();
         };
-        tokio::time::timeout(std::time::Duration::from_secs(20), exercise)
-            .await
-            .unwrap();
+        exercise.await;
         assert!(writer.finish().await);
         drop(window);
         drop(local);

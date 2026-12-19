@@ -42,6 +42,12 @@ pub(super) fn amount(text: &str) -> Option<i128> {
     if runs.next().is_some() {
         return None;
     }
+    if joined
+        .split_once(digits)
+        .is_some_and(|(_, rest)| by_measure(digits, rest))
+    {
+        return decimal(digits);
+    }
     let (whole, fraction) = match digits.rfind(['.', ',']) {
         None => (digits, ""),
         Some(at) => {
@@ -70,6 +76,56 @@ pub(super) fn amount(text: &str) -> Option<i128> {
     Some(units * ONE + parts)
 }
 
+/// Whether a lone mark before three digits is a decimal one, told by what
+/// the price is for: "1.659 €/l", "0,289 EUR per kWh".
+pub(super) fn by_measure(digits: &str, rest: &str) -> bool {
+    let head = digits.split(['.', ',']).next().unwrap_or("");
+    if digits.len() != head.len() + 4 || head.len() != 1 {
+        return false;
+    }
+    let rest = rest.to_lowercase();
+    let Some((_, unit)) = ["/", " per ", " pro "]
+        .iter()
+        .find_map(|p| rest.split_once(p))
+    else {
+        return false;
+    };
+    matches!(
+        unit.trim_start().split(|c: char| !c.is_alphabetic()).next(),
+        Some("l" | "kwh" | "litre" | "liter" | "gallon" | "gal" | "km" | "mile")
+    )
+}
+
+/// Digits whose one mark is a decimal one.
+pub(super) fn decimal(digits: &str) -> Option<i128> {
+    let (head, tail) = digits.split_once(['.', ','])?;
+    let parts = format!("{tail:0<6}").parse::<i128>().ok()?;
+    Some(head.parse::<i128>().ok()? * ONE + parts)
+}
+
+fn grouped(head: &str) -> String {
+    let mut number = String::new();
+    for (i, d) in head.chars().enumerate() {
+        if i > 0 && (head.len() - i).is_multiple_of(3) {
+            number.push(',');
+        }
+        number.push(d);
+    }
+    number
+}
+
+/// An amount with every decimal it has, two at least when it has any.
+pub(super) fn exact(value: i128) -> Option<String> {
+    let (head, tail) = (value / ONE, format!("{:06}", value % ONE));
+    let tail = tail.trim_end_matches('0');
+    let head = (value >= 0).then(|| grouped(&head.to_string()))?;
+    Some(if tail.is_empty() {
+        head
+    } else {
+        format!("{head}.{tail:0<2}")
+    })
+}
+
 /// The nearest whole number, halves away from zero.
 pub(super) fn whole(value: i128) -> Option<i64> {
     let half = if value < 0 { -ONE / 2 } else { ONE / 2 };
@@ -95,6 +151,36 @@ pub(super) fn shown(value: i128, unit: &str) -> Option<String> {
         "USD" => format!("${number}"),
         "GBP" => format!("£{number}"),
         _ => format!("{number} {unit}"),
+    })
+}
+
+/// A calculated value written out with its unit, as a person would write it.
+pub(super) fn written(value: i128, unit: &str) -> Option<String> {
+    let bare = shown(value, "")?;
+    let (sign, digits) = match bare.strip_prefix(['-', '−']) {
+        Some(digits) => ("−", digits),
+        None => ("", bare.as_str()),
+    };
+    let (head, tail) = digits.split_at(digits.find('.').unwrap_or(digits.len()));
+    let number = grouped(head) + tail;
+    // "EUR/kWh" keeps what the money is for behind the number.
+    let (money, per) = unit.trim().split_once('/').unwrap_or((unit.trim(), ""));
+    let sign_of = match money.trim() {
+        "EUR" | "€" => "€",
+        "USD" | "$" => "$",
+        "GBP" | "£" => "£",
+        _ => "",
+    };
+    if !per.is_empty() && !sign_of.is_empty() {
+        return Some(format!("{sign}{sign_of}{number}/{}", per.trim()));
+    }
+    Some(match unit.trim() {
+        "" => format!("{sign}{number}"),
+        "EUR" | "€" => format!("{sign}€{number}"),
+        "USD" | "$" => format!("{sign}${number}"),
+        "GBP" | "£" => format!("{sign}£{number}"),
+        "%" => format!("{sign}{number}%"),
+        unit => format!("{sign}{number} {unit}"),
     })
 }
 
@@ -428,6 +514,20 @@ fn truth(formula: Formula) -> Formula {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worked_out_cell_is_written_with_its_unit() {
+        for (value, unit, text) in [
+            (1740, "EUR", "€1,740"),
+            (294, "EUR", "€294"),
+            (-56, "USD", "−$56"),
+            (2220, "kWh", "2,220 kWh"),
+            (1234567, "", "1,234,567"),
+        ] {
+            assert_eq!(written(value * ONE, unit).as_deref(), Some(text));
+        }
+        assert_eq!(written(6_290_000, "EUR").as_deref(), Some("€6.29"));
+    }
 
     #[test]
     fn amounts_are_read_as_pages_write_them() {

@@ -379,6 +379,11 @@ pub(super) fn checkpoint_session_backup(meta: &Connection) -> rusqlite::Result<(
     // A pinned WAL reader must defer cleanup immediately, without spending
     // the Store actor's ordinary write budget or delaying startup.
     meta.busy_timeout(std::time::Duration::ZERO)?;
+    #[cfg(test)]
+    assert_eq!(
+        meta.pragma_query_value(None, "busy_timeout", |row| row.get::<_, u64>(0))?,
+        0
+    );
     let result = meta.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -420,6 +425,18 @@ impl Hub {
             }
         });
         self.prune_expired_session_backup()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watch_backup_expiry(&mut self, done: std::sync::mpsc::Sender<()>) {
+        self.session_backup_expiry.as_mut().unwrap().expires_at =
+            std::time::Instant::now() + std::time::Duration::from_millis(10);
+        self.meta
+            .commit_hook(Some(move || {
+                let _ = done.send(());
+                false
+            }))
+            .unwrap();
     }
 
     pub(crate) fn session_backup_deadline(&self) -> Option<std::time::Instant> {
@@ -983,12 +1000,7 @@ mod qa_settings_recovery_tests {
             .unwrap();
         meta.execute_batch("UPDATE fixture SET data = 'after';")
             .unwrap();
-        let started = std::time::Instant::now();
         assert!(checkpoint_session_backup(&meta).is_err());
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "a pinned reader must defer instead of spending the write timeout"
-        );
         assert_eq!(timeout(), 5432);
         reader.execute_batch("ROLLBACK").unwrap();
         checkpoint_session_backup(&meta).unwrap();

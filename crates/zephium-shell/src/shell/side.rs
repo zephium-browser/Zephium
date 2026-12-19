@@ -66,7 +66,7 @@ pub struct SideState {
     /// A name from content already asked of the store.
     named: Option<(WorkspaceId, String)>,
     /// The apps' icons, each made once from its picture.
-    icons: RefCell<HashMap<ResourceId, (Arc<RenderImage>, AppIcon)>>,
+    icons: RefCell<crate::media::Cache<ResourceId, (Arc<RenderImage>, AppIcon), { 1 << 20 }>>,
 }
 
 impl SideState {
@@ -139,7 +139,8 @@ impl Shell {
             Some((of, icon)) if Arc::ptr_eq(of, &picture) => icon.clone(),
             _ => {
                 let icon = AppIcon::drawn(picture.clone());
-                icons.insert(app, (picture, icon.clone()));
+                let size = crate::media::bytes(&picture);
+                icons.insert(app, (picture, icon.clone()), size, drop);
                 icon
             }
         }
@@ -190,19 +191,31 @@ impl Shell {
             rows.push(row);
         }
         let canvas = &self.store.state.canvas;
-        if let Some((query, mode, _)) = self.search.read(cx).summary() {
-            let name = if mode == super::search::Mode::Everything {
-                query
-            } else {
-                format!("{query} · {}", mode.name().to_lowercase()).into()
-            };
+        // A search gets a card of its own a moment after it starts, and that
+        // is its row. Until then it has this one.
+        let layer = self.search.read(cx);
+        let kept = canvas.cards.iter().any(|card| {
+            let its = matches!(card.kind, CardKind::Search(_))
+                && !layer.folded(card.id)
+                && !self.is_run_card(card);
+            // Before it found anything only its words are known.
+            its && layer.asked().is_some_and(|now| {
+                self.store.subject(card.id).map_or_else(
+                    || card.title.trim() == now.query.trim(),
+                    |s| super::connect::maps::asked(s) == *now,
+                )
+            })
+        });
+        if let Some(asked) = layer.asked().filter(|_| !kept) {
             let key = RowKey::Item(SEARCH_ROW);
-            let mut row = SidebarRow::new(key, name, Lead::Sign(Sign::Search));
+            let mut row = SidebarRow::new(key, asked.name(), Lead::Sign(Sign::Search));
             row.kind = "search";
             rows.push(row);
         }
         let selected = self.selected_cards(cx);
-        for (group, cards) in canvas.outline() {
+        for (group, mut cards) in canvas.outline() {
+            // What was opened from a search stands under it.
+            cards.sort_by_key(|card| self.store.subject(card.id).is_none());
             let mut cards = cards.into_iter().map(|card| {
                 let mut row = self.card_row(card);
                 row.chosen = selected.contains(&card.id);
@@ -245,6 +258,8 @@ impl Shell {
             .map(|face| face.title.to_string())
             .filter(|title| !title.trim().is_empty())
             .or_else(|| Some(card.title.clone()).filter(|title| !title.trim().is_empty()));
+        let asked = self.store.subject(id).map(super::connect::maps::asked);
+        let title = asked.map(|a| a.name().to_string()).or(title);
         let (title, described) = match (title, &card.kind) {
             (Some(title), CardKind::Note(_)) if title == "Note" => ("Empty note".into(), true),
             (Some(title), _) => (title, false),
@@ -338,7 +353,7 @@ impl Shell {
                     Renaming::Workspace(w) => Some(workspace_key(*w)),
                     Renaming::Space => None,
                 }),
-            hide_keys: keys("\\"),
+            hide_keys: self.shortcut("sidebar.toggleCompact"),
             new_keys: None,
         };
         // One thing is chosen: what the window shows, or else where you are.
@@ -517,6 +532,13 @@ impl Shell {
                 let id = CardId::from(id);
                 if self.card(id).is_none() {
                     self.toggle_fold(key, None, cx);
+                } else if self.store.subject(id).is_some() {
+                    // Its map lies on the canvas, behind an open page.
+                    if self.place != Place::Canvas {
+                        self.go_back(window, cx);
+                    }
+                    self.go_to(id, cx);
+                    self.side.focus.focus(window, cx);
                 } else if clicks >= 2 || self.place != Place::Canvas {
                     self.open_card(id, window, cx);
                 } else {

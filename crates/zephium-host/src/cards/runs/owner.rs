@@ -78,13 +78,14 @@ pub struct RunView {
     pub answer: Option<CardId>,
     pub document: Option<Arc<Document>>,
     pub status: String,
+    cached_bytes: usize,
 }
 #[derive(Clone, Default)]
 pub struct RunsView {
     pub workflow: Option<Arc<WorkflowView>>,
     pub revision: u64,
     pub entries: IndexMap<ResourceId, Arc<RunView>>,
-    /// Runs anywhere in this space that wait for a page to be shown, with it.
+    /// Runs anywhere in this profile that wait for a page to be shown, with it.
     pub waiting: Vec<(Key, CardId)>,
 }
 impl RunsView {
@@ -101,11 +102,10 @@ impl RunsView {
             waiting: self
                 .entries
                 .values()
-                .filter(|r| {
-                    let at = r.key.scope();
-                    r.live && (at.profile, at.space) == (scope.profile, scope.space)
-                })
+                .rev()
+                .filter(|r| r.live && r.key.profile == scope.profile)
                 .filter_map(|r| Some((r.key, r.needs_page?)))
+                .take(20)
                 .collect(),
         }
     }
@@ -140,7 +140,10 @@ impl Book {
     fn publish(&self, row: RunView) {
         self.insert(row, false)
     }
-    fn insert(&self, row: RunView, only_new: bool) {
+    fn insert(&self, mut row: RunView, only_new: bool) {
+        if !row.live {
+            row.cached_bytes = row.payload_bytes();
+        }
         self.views.send_if_modified(|old| {
             if only_new && old.entries.contains_key(&row.key.run) {
                 return false;
@@ -150,10 +153,19 @@ impl Book {
             next.entries.shift_remove(&row.key.run);
             next.entries.insert(row.key.run, Arc::new(row));
             // Completed documents can always be read back from their checkpoint.
-            while next.entries.len() > 16 {
-                let Some(i) = next.entries.values().position(|v| !v.live) else {
+            let mut bytes = next.entries.values().map(|r| r.cached_bytes).sum::<usize>();
+            while next.entries.len() > 16 || bytes > 16 << 20 {
+                // A just-opened document must remain visible even if it alone
+                // fills the cache. Evict it on the next publication.
+                let Some(i) = next
+                    .entries
+                    .values()
+                    .take(next.entries.len() - 1)
+                    .position(|v| !v.live)
+                else {
                     break;
                 };
+                bytes -= next.entries[i].cached_bytes;
                 next.entries.shift_remove_index(i);
             }
             true
@@ -441,6 +453,72 @@ impl Book {
     }
 }
 impl RunView {
+    // Charge checkpoint payload once, outside the watch lock. Count bytes
+    // directly so measuring a large answer never allocates a second copy.
+    fn payload_bytes(&self) -> usize {
+        struct Count(usize);
+        impl std::io::Write for Count {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0 += data.len();
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut bytes = size_of::<Self>()
+            + self.words.capacity()
+            + self.status.capacity()
+            + size_of_val(self.activity.as_slice())
+            + self
+                .pages
+                .iter()
+                .chain(&self.plan)
+                .map(|s| size_of_val(s) + s.capacity())
+                .sum::<usize>()
+            + self
+                .results
+                .values()
+                .flatten()
+                .map(|v| size_of_val(v) + v.0.capacity())
+                .sum::<usize>();
+        if let Some(doc) = &self.document {
+            let mut count = Count(0);
+            if serde_json::to_writer(&mut count, &(&doc.answer, &doc.sources, doc.request()))
+                .is_err()
+            {
+                return 16 << 20;
+            }
+            bytes += count.0;
+            for out in doc.outputs.values() {
+                bytes += size_of_val(out)
+                    + match out {
+                        Output::Static | Output::Control(_) => 0,
+                        Output::Lead { values, .. } | Output::Chart(values) => {
+                            size_of_val(values.as_slice())
+                        }
+                        Output::Figures(values) => size_of_val(values.as_slice()),
+                        Output::Table(rows, _) => rows
+                            .iter()
+                            .flatten()
+                            .map(|s| size_of_val(s) + s.capacity())
+                            .sum(),
+                        Output::Comparison { rows, .. } => rows
+                            .iter()
+                            .map(|r| {
+                                size_of_val(r)
+                                    + r.name.text.capacity()
+                                    + r.values
+                                        .iter()
+                                        .map(|f| size_of_val(f) + f.text.capacity())
+                                        .sum::<usize>()
+                            })
+                            .sum(),
+                    }
+            }
+        }
+        bytes
+    }
     pub fn pages_read(&self) -> usize {
         self.results
             .values()
@@ -472,6 +550,7 @@ impl RunView {
             answer: None,
             document: None,
             status: "Started work".into(),
+            cached_bytes: 0,
         }
     }
     async fn saved(runs: &Runs, key: Key) -> Result<Self> {

@@ -2,19 +2,21 @@
 //! One search per owner. Poll sources on the host's runtime and drop the
 //! future on cancellation. Only the folded representation is for storage.
 mod contract;
+mod detail;
 mod field;
-mod layout;
 mod pictures;
 mod places;
 mod source;
+mod story;
 mod subject;
 
 pub use contract::*;
+pub use detail::{Detail, Part, MAX_PARTS};
 pub use field::*;
-pub use layout::*;
 pub use pictures::*;
 pub use places::SearchPlaces;
 pub use source::*;
+pub use story::{price, when, when_short, About, Branch, Details, Entry, Story, Topic, MAX_READS};
 pub use subject::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

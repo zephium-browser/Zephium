@@ -128,13 +128,7 @@ impl Surfaces {
             .as_ref()
             .is_some_and(|m| m.borrow().downloads(call, done))
     }
-    pub fn questions(&self) -> Vec<Prompt> {
-        self.main
-            .as_ref()
-            .map(|m| m.borrow().questions())
-            .unwrap_or_default()
-    }
-    pub fn answer(&mut self, ticket: Ticket, answer: Answer) -> bool {
+    pub fn answer(&mut self, link: &Link, ticket: Ticket, answer: Answer) -> bool {
         let Some(main) = &self.main else { return false };
         let mut main = main.borrow_mut();
         // The check can accept a real script dialog. All other affirmative
@@ -142,7 +136,7 @@ impl Surfaces {
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if std::env::args_os().any(|a| a == "--check-app")
             && !matches!(answer, Answer::Deny)
-            && !main.core.questions().iter().any(|q| {
+            && !link.current().prompts.entries.iter().any(|q| {
                 q.ticket == ticket
                     && matches!(
                         q.question,
@@ -151,9 +145,9 @@ impl Surfaces {
             })
         {
             println!("FAIL unexpected native prompt");
-            return main.core.answer(ticket, Answer::Deny);
+            return link.answer(&mut main, ticket, Answer::Deny);
         }
-        main.core.answer(ticket, answer)
+        link.answer(&mut main, ticket, answer)
     }
     pub fn reject(&mut self, child: Child) {
         if let Some(m) = &self.main {

@@ -18,6 +18,15 @@ pub(super) struct Models {
     pending: Entity<Arc<PendingView>>,
     pages: Entity<Arc<zephium_host::contract::PagesView>>,
     runs: Entity<Arc<zephium_host::contract::RunsView>>,
+    pub(super) settings: Entity<Arc<zephium_host::owner::State<zephium_host::settings::Settings>>>,
+    pub(super) sites: Entity<Arc<zephium_host::owner::State<zephium_host::sites::SiteState>>>,
+    pub(super) extensions:
+        Entity<Arc<zephium_host::owner::State<zephium_host::extensions::Extensions>>>,
+    pub(super) downloads:
+        Entity<Arc<zephium_host::owner::State<zephium_host::downloads::Downloads>>>,
+    pub(super) updates: Entity<Arc<zephium_host::updates::Status>>,
+    pub(super) credentials: Entity<Arc<zephium_host::credentials::Credentials>>,
+    pub(super) prompts: Entity<Arc<zephium_host::contract::Prompts>>,
     scheduled: bool,
 }
 impl Models {
@@ -29,6 +38,13 @@ impl Models {
             pending: cx.new(|_| frame.pending.clone()),
             pages: cx.new(|_| frame.pages.clone()),
             runs: cx.new(|_| frame.runs.clone()),
+            settings: cx.new(|_| frame.settings.clone()),
+            sites: cx.new(|_| frame.sites.clone()),
+            extensions: cx.new(|_| frame.extensions.clone()),
+            downloads: cx.new(|_| frame.downloads.clone()),
+            updates: cx.new(|_| frame.updates.clone()),
+            credentials: cx.new(|_| frame.credentials.clone()),
+            prompts: cx.new(|_| frame.prompts.clone()),
             scheduled: false,
         }
     }
@@ -45,6 +61,30 @@ fn apply<T: 'static>(model: &Entity<Arc<T>>, value: &Arc<T>, cx: &mut Context<Sh
 }
 
 impl Shell {
+    pub(super) fn shortcut(&self, id: &str) -> gpui::SharedString {
+        let Some(key) = self
+            .store
+            .state
+            .settings
+            .value
+            .keymap
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.accelerator.as_ref())
+        else {
+            return gpui::SharedString::default();
+        };
+        if cfg!(target_os = "macos") {
+            key.replace("Cmd+", "⌘")
+                .replace("Option+", "⌥")
+                .replace("Ctrl+", "⌃")
+                .replace("Shift+", "⇧")
+                .into()
+        } else {
+            key.replace('+', " ").into()
+        }
+    }
+
     pub fn external(&mut self, target: zephium_host::launch::Target, _cx: &mut Context<Self>) {
         self.then(Ask::External(target), |this, done, w, cx| {
             if let Some(id) = done.and_then(|d| d.card) {
@@ -92,28 +132,34 @@ impl Shell {
     }
 
     /// Shows what the live pages ask now, and drops what they no longer ask.
-    pub fn pull_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompts = self.pages.borrow().questions();
-        let gone: Vec<_> = self
-            .tickets
-            .iter()
-            .filter(|(_, _, t)| !prompts.iter().any(|p| p.ticket == *t))
-            .map(|(card, id, _)| (*card, *id))
-            .collect();
-        for (card, id) in gone {
-            self.tickets.retain(|(_, i, _)| *i != id);
-            self.withdraw(card, id, cx);
+    fn show_prompts(
+        &mut self,
+        old: &Frame,
+        frame: &Frame,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for prior in &old.prompts.entries {
+            if !frame
+                .prompts
+                .entries
+                .iter()
+                .any(|p| p.ticket == prior.ticket)
+            {
+                self.withdraw(prior.card, prior.ticket.id(), cx);
+            }
         }
-        for prompt in prompts {
-            if self.tickets.iter().any(|(_, _, t)| *t == prompt.ticket) {
+        for prompt in &frame.prompts.entries {
+            if old
+                .prompts
+                .entries
+                .iter()
+                .any(|p| p.ticket == prompt.ticket)
+            {
                 continue;
             }
-            let card = prompt.card;
-            let (site, question) = plain(prompt.question);
-            self.question_serial += 1;
-            let id = self.question_serial;
-            self.tickets.push((card, id, prompt.ticket));
-            self.ask(card, id, site, question, window, cx);
+            let (site, question) = plain(prompt.question.clone());
+            self.ask(prompt.card, prompt.ticket.id(), site, question, window, cx);
         }
     }
 
@@ -121,13 +167,20 @@ impl Shell {
     /// False when the sheet was not a live page's.
     pub(super) fn settle(
         &mut self,
+        card: CardId,
         id: u64,
         question: &ask::Question,
         answer: &ask::Answer,
     ) -> Option<bool> {
         use crate::pages::Answer as To;
-        let i = self.tickets.iter().position(|(_, n, _)| *n == id)?;
-        let (_, _, ticket) = self.tickets.remove(i);
+        let ticket = self
+            .store
+            .state
+            .prompts
+            .entries
+            .iter()
+            .find(|p| p.card == card && p.ticket.id() == id)?
+            .ticket;
         let answer = match answer {
             ask::Answer::Proceed if matches!(question, ask::Question::Stuck) => To::EndProcess,
             ask::Answer::Allow
@@ -145,7 +198,11 @@ impl Shell {
                     .map_or(To::Deny, To::SignIn)
             }
         };
-        Some(self.pages.borrow_mut().answer(ticket, answer))
+        Some(
+            self.pages
+                .borrow_mut()
+                .answer(&self.store.link, ticket, answer),
+        )
     }
 
     pub fn save_camera(&self, cx: &gpui::App) {
@@ -267,9 +324,16 @@ impl Shell {
                         // Three Continue tiles, plus pinned and hovered workspaces.
                         if value.is_some()
                             && previews.values().flatten().count() >= 5
-                            && let Some(i) = previews.values().rposition(Option::is_some)
+                            && let Some(i) = previews.values().position(Option::is_some)
                         {
                             previews.shift_remove_index(i);
+                        }
+                        // Cap empty lookups too.
+                        if previews.len()
+                            * size_of::<(WorkspaceId, Option<Box<zephium_core::product::Canvas>>)>()
+                            >= 64 << 10
+                        {
+                            previews.shift_remove_index(0);
                         }
                         previews.insert(w, value);
                     }
@@ -295,10 +359,20 @@ impl Shell {
         });
         let old = self.store.state.clone();
         let frame = self.store.link.advance();
+        if !Arc::ptr_eq(&old.settings.value.keymap, &frame.settings.value.keymap) {
+            bind_profile(&frame.settings.value.keymap, cx);
+            cx.notify();
+        }
         let places = apply(&self.models.places, &frame.places, cx);
         let canvas = apply(&self.models.canvas, &frame.canvas, cx);
         let attention = apply(&self.models.attention, &frame.attention, cx);
         let pending = apply(&self.models.pending, &frame.pending, cx);
+        apply(&self.models.settings, &frame.settings, cx);
+        apply(&self.models.sites, &frame.sites, cx);
+        apply(&self.models.extensions, &frame.extensions, cx);
+        apply(&self.models.downloads, &frame.downloads, cx);
+        apply(&self.models.updates, &frame.updates, cx);
+        apply(&self.models.credentials, &frame.credentials, cx);
         let mut rollback = false;
         for (ticket, outcome, _, _) in &ready {
             let count = self.store.placing.len();
@@ -317,13 +391,35 @@ impl Shell {
             self.store.previews.clear();
         }
         self.store.state = frame.clone();
+        if !Arc::ptr_eq(&old.settings, &frame.settings) {
+            let before = &old.settings.value;
+            let now = &frame.settings.value;
+            if before.enabled(Preference::Motion) != now.enabled(Preference::Motion) {
+                zephium_ui::theme::set_reduce_motion(now.enabled(Preference::Motion), cx);
+                self.set_look(cx.look(), cx);
+            }
+            if before.value(Preference::Sidebar) != now.value(Preference::Sidebar) {
+                let hidden = matches!(now.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode=="hidden");
+                self.side_aside = false;
+                self.sidebar
+                    .set(if hidden { 0. } else { 1. }, self.reduce());
+                cx.notify();
+            }
+        }
         if !self.store.placing.is_empty() && !canvas && !rollback {
             Arc::make_mut(&mut self.store.state).canvas = old.canvas.clone();
         } else {
             self.store.show_placing();
         }
+        if apply(&self.models.prompts, &frame.prompts, cx) {
+            self.show_prompts(&old, &frame, window, cx);
+        }
         if apply(&self.models.pages, &frame.pages, cx) {
             self.pages.borrow_mut().drawn = frame.pages.clone();
+            self.captures
+                .retain(|id, _| frame.pages.cards.contains_key(id));
+            self.decoding
+                .retain(|id, _| frame.pages.cards.contains_key(id));
             let mut board = self.board.borrow_mut();
             board.loading.clear();
             board.crashed.clear();
@@ -417,6 +513,8 @@ impl Shell {
                     || old.bindings.anonymous.contains(id) != state.bindings.anonymous.contains(id)
                 {
                     self.board.borrow_mut().media.forget(*id, cx);
+                    self.captures.remove(id);
+                    self.decoding.remove(id);
                     self.reads.remove(id);
                 }
             }
@@ -481,7 +579,6 @@ impl Shell {
     pub(super) fn result_saved(
         &mut self,
         search: CardId,
-        found: u64,
         keep: bool,
         done: Option<Done>,
         window: &mut Window,
@@ -491,7 +588,6 @@ impl Shell {
         if let Some(id) = card
             && self.current_search(search)
         {
-            self.pulled.insert(found, id);
             self.link_search(cx);
             if !keep {
                 self.open_result_page(id, window, cx)
