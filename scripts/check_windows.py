@@ -33,11 +33,11 @@ border-radius:8px;background:white;color:#174c42;font:18px/48px system-ui;text-a
 <script>
 const born = Math.random().toString(36).slice(2, 8)
 const part = location.search.includes('part=two') ? 'two' : 'one'
-let answers = 0, keys = 0, edits = 0
+let answers = 0, keys = 0, edits = 0, downs = 0
 const words = document.getElementById('words')
 const say = () => document.title = `born ${born} part ${part} at ${Math.round(scrollY)}`
   + ` words ${words.value || 'none'} answers ${answers}`
-  + ` caret ${Number(document.activeElement === words)} keys ${keys} edits ${edits}`
+  + ` caret ${Number(document.activeElement === words)} keys ${keys} edits ${edits} downs ${downs}`
 const answered = () => { answers += 1; say() }
 document.getElementById('ask').onclick = () =>
   navigator.geolocation.getCurrentPosition(answered, answered)
@@ -53,6 +53,7 @@ words.onfocus = report
 words.onblur = say
 words.onkeydown = () => { keys += 1; report() }
 words.oninput = () => { edits += 1; report() }
+addEventListener('mousedown', () => { downs += 1; say() }, true)
 onscroll = say
 onpageshow = say
 say()
@@ -77,6 +78,42 @@ onload = () => {
 </script>"""
 
 
+# No one answers here. While the proxies are off, a connection to it can only
+# be one that goes past them.
+NOWHERE = "192.0.2.1"
+
+
+def reaching(port):
+    """Whether this computer holds a TCP connection to that address."""
+    out = subprocess.run(["netstat", "-an", "-p", "tcp"], capture_output=True, text=True, timeout=5).stdout
+    return any(f"{NOWHERE}.{port} " in line for line in out.splitlines())
+
+
+class Watch:
+    """Looks for connections past the proxies until it is asked what it saw."""
+
+    def __init__(self):
+        # First that it would notice one, at a port no page asks for.
+        with socket.socket() as own:
+            own.setblocking(False)
+            own.connect_ex((NOWHERE, 81))
+            self.works = any(reaching(81) or time.sleep(0.05) for _ in range(20))
+        self.seen = self.looks = 0
+        self.over = threading.Event()
+        self.thread = threading.Thread(target=self.look, daemon=True)
+        self.thread.start()
+
+    def look(self):
+        while not self.over.wait(0.1):
+            self.seen += reaching(80)
+            self.looks += 1
+
+    def end(self):
+        self.over.set()
+        self.thread.join(6)
+        return f"{int(self.works)} {self.looks} {self.seen}"
+
+
 class World:
     """What reached the pages and the proxies."""
 
@@ -89,6 +126,7 @@ class World:
         self.release = threading.Event()
         self.expired = threading.Event()
         self.direct = 0
+        self.watch = None
         self.form = None
         self.token = token
         self.root = folder / f"zephium-check-{token}"
@@ -245,7 +283,12 @@ def pages(site, world):
                 server = world.proxies[n]
                 server.shutdown()
                 server.server_close()
+                if sys.platform == "darwin" and not world.watch:
+                    world.watch = Watch()
                 text = "stopped"
+            elif what == "past":
+                watch, world.watch = world.watch, None
+                text = watch.end() if watch else "0 0 0"
             elif what == "resume":
                 n = int(query["proxy"][0])
                 address = world.proxies[n].server_address

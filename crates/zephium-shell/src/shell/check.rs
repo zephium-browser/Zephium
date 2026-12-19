@@ -506,7 +506,10 @@ impl<H: Capture> Check<'_, H> {
                     let covered = matches!(q, Question::Certificate { .. });
                     self.picture(name, (!covered).then_some(page)).await?;
                 }
-                let reverse = matches!(q, Question::Certificate { .. } | Question::Stuck);
+                let reverse = matches!(
+                    q,
+                    Question::Certificate { .. } | Question::Stuck | Question::SignIn { .. }
+                );
                 let button = if matches!(expected, Answer::Account(0)) {
                     2
                 } else {
@@ -878,6 +881,14 @@ pub async fn run<H: Capture>(
     if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "front") {
         if check.front().await.is_err() {
             record("front interrupted", false);
+        }
+        println!("PASS journey complete");
+        return Ok(());
+    }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "passwords") {
+        if check.password_journey().await.is_err() {
+            check.sign_in_seen()?;
+            record("saved passwords", false);
         }
         println!("PASS journey complete");
         return Ok(());
