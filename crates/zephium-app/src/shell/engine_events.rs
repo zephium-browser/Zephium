@@ -580,25 +580,10 @@ impl Shell {
                 url,
                 replaced_page,
             } => {
-                // A certificate refusal names its own address, which is where
-                // the way past it, if any, leads; so does a failure whose
-                // error document replaced the page.
-                let certificate = matches!(
-                    reason,
-                    zephium_core::ports::engine::NavigationFailureReason::Certificate(_)
-                );
-                let failed = url
-                    .and_then(|url| url::Url::parse(&url).ok())
-                    .filter(|url| {
-                        if certificate {
-                            url.scheme() == "https"
-                        } else {
-                            replaced_page && navigation::is_browser_target(url)
-                        }
-                    });
+                let reported = url.and_then(|url| url::Url::parse(&url).ok());
                 // An https try that failed loads over http next; its error
                 // never shows.
-                match self.https_first_failed(id) {
+                match self.https_first_failed(id, reported.as_ref()) {
                     super::https_first::HttpsFallback::NotATry => {}
                     super::https_first::HttpsFallback::LoadingOverHttp => return,
                     super::https_first::HttpsFallback::Refused(asked) => {
@@ -609,6 +594,20 @@ impl Shell {
                         return;
                     }
                 }
+                // A certificate refusal names its own address, which is where
+                // the way past it, if any, leads; so does a failure whose
+                // error document replaced the page.
+                let certificate = matches!(
+                    reason,
+                    zephium_core::ports::engine::NavigationFailureReason::Certificate(_)
+                );
+                let failed = reported.filter(|url| {
+                    if certificate {
+                        url.scheme() == "https"
+                    } else {
+                        replaced_page && navigation::is_browser_target(url)
+                    }
+                });
                 let covered = self
                     .items
                     .tab(id)
