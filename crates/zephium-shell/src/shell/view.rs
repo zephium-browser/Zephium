@@ -68,6 +68,9 @@ impl Render for Shell {
         self.keep_day(resized, cx);
         let bar = f32::from(head::bar());
         self.follow_sides(window, cx);
+        if self.move_sides(cx.background_executor().now()) {
+            window.request_animation_frame();
+        }
         self.follow_page(cx);
         let sidebar = self.render_sidebar(well, window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
@@ -108,14 +111,22 @@ impl Render for Shell {
             el
         });
         let settled = self.top.value() > 0.99 && !placed;
-        let sides = if settled {
-            self.sides(cw, ch)
-        } else {
+        let sides = if placed {
             Vec::new()
+        } else {
+            self.sides(cw, ch)
         };
-        self.board.borrow_mut().beside = sides.get(1).map(|(id, at)| (*id, *at + well.origin));
+        {
+            let mut board = self.board.borrow_mut();
+            board.beside = sides.get(1).map(|(id, at)| super::board::Beside {
+                id: *id,
+                at: *at + well.origin,
+                seen: (*at + well.origin).intersect(&well),
+            });
+            board.first_laid = self.first_laid(well.size.width);
+        }
         let mut stopped: Vec<_> = Vec::new();
-        for (id, room) in sides {
+        for (id, room) in sides.into_iter().filter(|_| settled) {
             stopped.extend(self.render_stopped(id, room, cx));
         }
         if settled {

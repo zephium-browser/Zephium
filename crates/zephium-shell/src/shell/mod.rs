@@ -886,7 +886,7 @@ impl Shell {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
         self.place = Place::Canvas;
-        self.front.beside = None;
+        self.drop_sides();
         self.board.borrow_mut().open = None;
         self.top.set(0., true);
         self.save_camera(cx);

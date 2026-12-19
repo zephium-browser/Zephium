@@ -265,3 +265,37 @@ fn escape_turns_round_a_page_that_was_just_asked_for() -> anyhow::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn the_second_page_comes_and_goes_without_a_jump() -> anyhow::Result<()> {
+    run(|b| {
+        let ids = notes(b, 2)?;
+        let (first, second) = (ids[0].0, ids[1].0);
+        // In one step, so that no frame of the window moves them as well.
+        b.update(|s, w, cx| {
+            let wide = s.well().size.width;
+            let mut now = std::time::Instant::now();
+            let mut walk = |s: &mut Shell, frames: usize| {
+                let mut seen = vec![s.first_width(wide)];
+                for _ in 0..frames {
+                    now += motion::open() / 16;
+                    s.move_sides(now);
+                    seen.push(s.first_width(wide));
+                }
+                seen
+            };
+            s.place = Place::Open(first);
+            s.put_beside(second, cx);
+            let coming = walk(s, 6);
+            assert_eq!(coming[0], wide);
+            assert!(coming.windows(2).all(|w| w[1] < w[0]));
+            assert_eq!(s.first_laid(wide), Some(wide));
+            // Turned round on the way it goes back from where it is.
+            s.end_beside(w, cx);
+            let going = walk(s, 80);
+            assert_eq!((going[0], going[80]), (coming[6], wide));
+            assert_eq!(s.first_laid(wide), None);
+            assert_eq!(s.sides(wide.into(), wide.into()).len(), 1);
+        })
+    })
+}
