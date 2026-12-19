@@ -25,6 +25,17 @@
   // Recording is red, as Chrome and Safari draw it; a muted device is not
   // recording and steps back.
   let live = $derived(capture.camera === "active" || capture.microphone === "active");
+  // The mark names what is live when anything is: a muted camera beside a
+  // recording microphone must not wear the recording colour on its own.
+  let icon = $derived(
+    capture.camera === "active"
+      ? Camera01Icon
+      : capture.microphone === "active"
+        ? Mic01Icon
+        : camera
+          ? Camera01Icon
+          : Mic01Icon,
+  );
   let title = $derived(
     [
       camera
@@ -61,7 +72,7 @@
   onpointerdown={(event) => event.stopPropagation()}
   data-zephium-capture-control
 >
-  <Icon icon={camera ? Camera01Icon : Mic01Icon} size={badge ? 10 : 13} />
+  <Icon {icon} size={badge ? 10 : 13} />
   <span class="sr-only">{title}</span>
 </button>
 
