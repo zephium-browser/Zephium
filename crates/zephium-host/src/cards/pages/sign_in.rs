@@ -23,28 +23,28 @@ enum Word {
 
 pub(super) struct SignIns {
     ask: crate::owner::Line<PasswordAsk>,
-    words: (
-        async_channel::Sender<(ItemId, Word)>,
-        async_channel::Receiver<(ItemId, Word)>,
-    ),
+    says: async_channel::Sender<(ItemId, Word)>,
+    words: async_channel::Receiver<(ItemId, Word)>,
     tell: Option<async_channel::Sender<Event>>,
     /// What the person didn't want kept, until the window closes.
     declined: HashSet<(SignInSite, String)>,
 }
 impl SignIns {
     pub fn new(profile: &Profile) -> Self {
+        let (says, words) = async_channel::bounded(16);
         Self {
             ask: profile.passwords.line(),
-            words: async_channel::bounded(16),
+            says,
+            words,
             tell: None,
             declined: HashSet::new(),
         }
     }
     /// Says it in the channel, then wakes the window that has the page.
     fn teller(&self, item: ItemId) -> Option<impl Fn(Word) + Clone + Send + use<>> {
-        let (words, tell) = (self.words.0.clone(), self.tell.clone()?);
+        let (says, tell) = (self.says.clone(), self.tell.clone()?);
         Some(move |word| {
-            if words.try_send((item, word)).is_ok() {
+            if says.try_send((item, word)).is_ok() {
                 crate::cards::emit(&tell, Event::SignIn(item));
             }
         })
@@ -155,7 +155,7 @@ impl CardPages {
 
     /// Takes what came back for this window's pages.
     pub fn sign_in_word(&mut self) {
-        while let Ok((item, word)) = self.sign_ins.words.1.try_recv() {
+        while let Ok((item, word)) = self.sign_ins.words.try_recv() {
             match word {
                 // They are asked again, so it was wrong. Nothing is kept.
                 Word::Stays(true) => {
