@@ -12,11 +12,11 @@ mod ink;
 mod keys;
 mod panels;
 mod place;
-mod reads;
+pub(super) mod reads;
 mod wires;
 
 pub use ink::Picture;
-pub(super) use ink::{lines_element, picture, source_line, spark, Ink, Z};
+pub(super) use ink::{picture, spark, Ink, Z};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

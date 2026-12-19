@@ -12,6 +12,38 @@ use zephium_core::ports::engine::Shortcut;
 use zephium_core::ports::store::Store;
 use zephium_store::SqliteStore;
 
+/// Commands the card window can dispatch while a native page has focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Field,
+    New,
+    Close,
+    Sidebar,
+    Downloads,
+    Recent,
+    Previous,
+    Reload,
+    Back,
+    Forward,
+    Escape,
+}
+impl Command {
+    pub fn from_id(id: &str) -> Option<Self> {
+        Some(match commands::runs_as(id) {
+            "url.focus" => Self::Field,
+            "tab.new" => Self::New,
+            "tab.close" => Self::Close,
+            "sidebar.toggleCompact" => Self::Sidebar,
+            "tool.downloads" => Self::Downloads,
+            "tab.recent.next" => Self::Recent,
+            "tab.recent.previous" => Self::Previous,
+            "nav.reload" => Self::Reload,
+            "nav.back" => Self::Back,
+            "nav.forward" => Self::Forward,
+            _ => return None,
+        })
+    }
+}
 const MAX_COMMAND_ID_BYTES: usize = 128;
 
 const SETTING: &str = "keymap";
@@ -109,7 +141,7 @@ impl Keymap {
         let map_page = !pane && self.map_page_shown.load(Ordering::Acquire);
         self.resolved()
             .iter()
-            .filter(|command| command.group != Group::Global)
+            .filter(|command| Command::from_id(command.id).is_some())
             .filter(|command| {
                 command.group != Group::Work
                     || if MAP_PAGE_KEYS.contains(&command.id) {
@@ -263,6 +295,9 @@ impl Keymap {
         let mut overrides = write(&self.overrides);
         let mut next = overrides.clone();
         change(&mut next);
+        if next.len() > commands::MAX_OVERRIDES {
+            return false;
+        }
         let snapshot: BTreeMap<_, _> = next.iter().collect();
         if !serde_json::to_string(&snapshot).is_ok_and(enqueue) {
             return false;

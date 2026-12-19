@@ -168,3 +168,33 @@ async fn streaming_across_workspaces_and_recovery() {
     assert!(profile.close().await);
     assert!(marker.finish().await);
 }
+
+#[test]
+fn waiting_pages_cross_spaces_without_sharing_run_contents_or_profiles() {
+    let key = Key {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: 3.into(),
+        run: 4.into(),
+    };
+    let mut row = RunView::new(key, "Review".into());
+    row.live = true;
+    row.needs_page = Some(5.into());
+    let mut all = RunsView::default();
+    all.entries.insert(key.run, Arc::new(row));
+    let other = p::Scope {
+        space: 6.into(),
+        workspace: Some(7.into()),
+        ..key.scope()
+    };
+    let view = all.scoped(other);
+    assert!(view.entries.is_empty());
+    assert_eq!(view.waiting, vec![(key, 5.into())]);
+    assert!(all
+        .scoped(p::Scope {
+            profile: 8.into(),
+            ..other
+        })
+        .waiting
+        .is_empty());
+}

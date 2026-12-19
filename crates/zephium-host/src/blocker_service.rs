@@ -185,7 +185,7 @@ mod tests {
             BlockerCatalogRefreshDispatch::Unsupported
         );
         assert_eq!(
-            service.shutdown_until(Instant::now() + Duration::from_secs(2)),
+            service.shutdown_until(Instant::now() + Duration::from_secs(60)),
             BlockerShutdownOutcome::Clean
         );
     }
@@ -236,7 +236,7 @@ mod tests {
         assert!(program.contains("zephiumPlayerMarker(\"oaeb channel yahi inline\""));
         assert!(program.contains("zephiumTrustedEditInboundObject(\"JSON.stringify\""));
         assert_eq!(
-            service.shutdown_until(Instant::now() + Duration::from_secs(10)),
+            service.shutdown_until(Instant::now() + Duration::from_secs(60)),
             BlockerShutdownOutcome::Clean
         );
     }

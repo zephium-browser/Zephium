@@ -250,6 +250,8 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, w, cx| {
             s.connected.agent.script = None;
             s.new_field(w, cx);
+            // Asked, whatever the field would guess.
+            s.field.agent = Some(true);
             s.type_in_field(words, w, cx);
             s.field.highlight = s
                 .field
@@ -449,9 +451,10 @@ impl<H: Capture> Check<'_, H> {
         ensure!(self.press(ticket, 1).await?);
         ensure!(
             self.wait("download refused", |s| s
-                .pages
-                .borrow()
-                .questions()
+                .store
+                .state
+                .prompts
+                .entries
                 .is_empty()
                 && s.downloads
                     .iter()

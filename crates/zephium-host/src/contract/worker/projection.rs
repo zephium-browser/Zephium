@@ -1,0 +1,524 @@
+use super::*;
+impl Worker {
+    pub(super) async fn enter(
+        &mut self,
+        mut scope: p::Scope,
+        rev: i64,
+        leaving: Option<WorkspaceId>,
+    ) -> Result<State> {
+        let Some(w) = scope.workspace else {
+            return Err(Error::Missing);
+        };
+        let View::Workspace(ws) = self
+            .service
+            .read(
+                p::Scope {
+                    workspace: None,
+                    ..scope
+                },
+                Query::Workspace(w),
+            )
+            .await?
+        else {
+            return Err(Error::Missing);
+        };
+        if ws.day.is_none() {
+            self.sidebar = ws.space;
+        }
+        scope.space = ws.space;
+        self.service
+            .edit(
+                scope,
+                rev,
+                CanvasEdit::Enter {
+                    leaving,
+                    sidebar: self.sidebar,
+                },
+            )
+            .await?;
+        self.load(scope).await
+    }
+    fn date_piece(card: &mut Card, reading: &p::Piece) {
+        let (_, month, day) = civil(reading.captured_ms.div_euclid(86_400_000));
+        let stale = if reading.stale {
+            " · Last available"
+        } else {
+            ""
+        };
+        let month = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ][(month as usize + 11) % 12];
+        card.title = format!("{} · {day} {month}{stale}", card.title);
+    }
+
+    pub(super) async fn load(&mut self, scope: p::Scope) -> Result<State> {
+        let mut snap = self.service.snapshot(scope).await?;
+        if self.sidebar != scope.space {
+            let menu = self
+                .service
+                .snapshot(p::Scope {
+                    space: self.sidebar,
+                    workspace: None,
+                    ..scope
+                })
+                .await?;
+            snap.active = menu.active;
+            snap.removed_workspace = menu.removed_workspace;
+        }
+
+        let raw = snap.canvas.take().ok_or(Error::Missing)?;
+        let revision = snap.revision;
+        let View::Visits(visits) = self
+            .service
+            .read(
+                Scope {
+                    workspace: None,
+                    ..scope
+                },
+                Query::Visits,
+            )
+            .await?
+        else {
+            return Err(Error::Unavailable);
+        };
+        let places = Places {
+            visits: Arc::new(visits.into_iter().collect()),
+            revision,
+            space: self.sidebar,
+            spaces: snap.spaces,
+            apps: snap.apps,
+            active: snap.active.iter().map(WorkspaceRow::from).collect(),
+            removed_workspace: snap.removed_workspace,
+        };
+        let mut canvas = CanvasView {
+            scope,
+            revision,
+            workspace: raw.workspace,
+            groups: Arc::new(raw.groups),
+            connections: Arc::new(raw.connections),
+            cards: Default::default(),
+            positions: Default::default(),
+            addresses: Default::default(),
+            files: Default::default(),
+            bindings: Arc::new(runs::Window {
+                scope: Some(scope),
+                ..Default::default()
+            }),
+            run_cards: Default::default(),
+            boards: Default::default(),
+            pieces: Default::default(),
+            searches: Default::default(),
+            search_places: Default::default(),
+        };
+        let mut cards = Vec::with_capacity(raw.cards.len());
+        for mut c in raw.cards {
+            if self.details(&mut canvas, &mut c).await? {
+                cards.push(Arc::new(c));
+            }
+        }
+        canvas.cards = cards.into();
+        self.anonymous(&mut canvas).await?;
+        let attention = self.attention(scope, revision).await?;
+        Ok(State {
+            revision,
+            places: Arc::new(places),
+            canvas: Arc::new(canvas),
+            attention: Arc::new(attention),
+        })
+    }
+
+    async fn attention(&self, scope: Scope, revision: Revision) -> Result<Attention> {
+        let mut state = Attention {
+            revision,
+            ..Default::default()
+        };
+        let View::WindowTasks(rows) = self
+            .service
+            .read(
+                Scope {
+                    workspace: None,
+                    ..scope
+                },
+                Query::WindowTasks,
+            )
+            .await?
+        else {
+            return Err(Error::Unavailable);
+        };
+        for row in rows {
+            let id = row.task.id;
+            if let Some(space) = row.space {
+                state.spaces.insert(id, space);
+            }
+            if let Some(outcome) = row.outcome {
+                state.outcomes.insert(id, outcome);
+            }
+            state.tasks.insert(id, (row.task, row.workspace));
+        }
+        let View::Knowledge(facts) = self.service.read(scope, Query::Knowledge).await? else {
+            return Err(Error::Unavailable);
+        };
+        for f in facts {
+            let workspace = match f.applies {
+                p::AppliesTo::Space(s) if s != scope.space => continue,
+                p::AppliesTo::Workspace(id) if Some(id) != scope.workspace => continue,
+                p::AppliesTo::Workspace(id) => Some(id),
+                _ => None,
+            };
+            state.facts.insert(f.id, (f, workspace));
+        }
+        let View::Workflows(flows) = self.service.read(scope, Query::Workflows).await? else {
+            return Err(Error::Unavailable);
+        };
+        state.workflows = flows.into_iter().map(|w| (w.id, w)).collect();
+        state.suggestions = self.suggestions(scope).await?;
+
+        Ok(state)
+    }
+    async fn suggestions(&self, scope: Scope) -> Result<IndexMap<ResourceId, Suggestion>> {
+        let rows = self.service.proposals_in_space(scope).await?;
+        Ok(rows.into_iter().map(|s| (s.id, s)).collect())
+    }
+    pub(super) async fn suggest(&self, state: &mut State) -> Result<()> {
+        let next = self.suggestions(state.canvas.scope).await?;
+        if next != state.attention.suggestions {
+            Arc::make_mut(&mut state.attention).suggestions = next;
+        }
+        Ok(())
+    }
+    async fn anonymous(&mut self, state: &mut CanvasView) -> Result<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.service
+            .edit(
+                state.scope,
+                0,
+                CanvasEdit::AnonymousPages(Box::new(move |ids| {
+                    let _ = tx.send(ids);
+                })),
+            )
+            .await?;
+        Arc::make_mut(&mut state.bindings).anonymous = rx
+            .await
+            .map_err(|_| Error::Unavailable)?
+            .into_iter()
+            .collect();
+        Ok(())
+    }
+
+    async fn details(&self, v: &mut CanvasView, c: &mut Card) -> Result<bool> {
+        let scope = v.scope;
+        let card = c.id;
+        let bindings = Arc::make_mut(&mut v.bindings);
+        bindings.cards.insert(card, c.changed);
+        if matches!(
+            c.kind,
+            CardKind::AgentSession(_) | CardKind::Answer(_) | CardKind::WorkflowBoard(_)
+        ) || (matches!(c.kind, CardKind::Search(_)) && matches!(c.origin, Origin::Agent(_)))
+        {
+            Arc::make_mut(&mut v.run_cards).insert(card, c.clone());
+        }
+        match c.kind {
+            CardKind::Page(id) => {
+                bindings.pages.insert(card);
+                let View::Page {
+                    url, scroll, zoom, ..
+                } = self.service.read(scope, Query::Page(id)).await?
+                else {
+                    return Err(Error::Missing);
+                };
+                let position = (
+                    id,
+                    PagePosition {
+                        scroll: scroll.clamp(0, i32::MAX as i64) as i32,
+                        zoom_percent: zephium_core::zoom::percent(zoom),
+                    },
+                );
+                if v.positions.get(&card) != Some(&position) {
+                    Arc::make_mut(&mut v.positions).insert(card, position);
+                }
+                if v.addresses.get(&card) != Some(&url) {
+                    Arc::make_mut(&mut v.addresses).insert(card, url);
+                }
+            }
+            CardKind::Piece(id) => match self.service.read(scope, Query::Piece(id)).await {
+                Ok(View::Piece(reading)) => {
+                    Self::date_piece(c, &reading);
+                    if v.pieces.get(&card) != Some(&reading) {
+                        Arc::make_mut(&mut v.pieces).insert(card, reading);
+                    }
+                }
+                Err(Error::Missing) => {}
+                _ => return Err(Error::Unavailable),
+            },
+            CardKind::File(id) => {
+                let View::Resource(record) = self.service.read(scope, Query::Resource(id)).await?
+                else {
+                    return Err(Error::Missing);
+                };
+                if let ResourceContent::Media { asset } = record.draft.content
+                    && v.files.get(&card) != Some(&asset.bytes.into())
+                {
+                    Arc::make_mut(&mut v.files).insert(card, asset.bytes.into());
+                }
+            }
+            CardKind::Search(id) => {
+                let View::Search { query, results } =
+                    self.service.read(scope, Query::Search(id)).await?
+                else {
+                    return Err(Error::Missing);
+                };
+                let subject = results
+                    .and_then(|body| zephium_search::Subject::restore(&query, &body).ok())
+                    .map(Arc::new);
+                if let Some(subject) = subject {
+                    Arc::make_mut(&mut v.search_places).entry(c.id).or_default();
+                    Arc::make_mut(&mut v.searches).insert(c.id, subject);
+                } else {
+                    Arc::make_mut(&mut v.search_places).remove(&c.id);
+                    Arc::make_mut(&mut v.searches).remove(&c.id);
+                }
+            }
+            CardKind::WorkflowBoard(id) => {
+                if let View::Workflow(detail) =
+                    self.service.read(scope, Query::Workflow(id)).await?
+                    && let Some(board) = detail.last_good
+                {
+                    Arc::make_mut(&mut v.boards).insert(card, board);
+                }
+                return Ok(false);
+            }
+            CardKind::Note(_) | CardKind::Image(_) => {}
+            CardKind::Answer(_)
+            | CardKind::Table(_)
+            | CardKind::AgentSession(_)
+            | CardKind::Objective(_)
+            | CardKind::Artifact { .. } => return Ok(false),
+        }
+        Ok(true)
+    }
+    pub(super) async fn patch(&mut self, state: &mut State, op: Operation) -> Result<()> {
+        if op.revision <= state.revision {
+            return Ok(());
+        }
+        let scope = state.canvas.scope;
+        if op.revision != state.revision + 1 {
+            *state = self.load(scope).await?;
+            return Ok(());
+        }
+        let mut menu = false;
+        let mut attention = false;
+        let mut changes = op.changes;
+        let mut refresh = Vec::new();
+        for change in &changes {
+            if let Change::Workflow(id) = change {
+                let v = &state.canvas;
+                for card in v
+                    .run_cards
+                    .values()
+                    .filter(|c| c.kind == CardKind::WorkflowBoard(*id))
+                {
+                    refresh.push(Change::Card(v.workspace.id, card.id));
+                }
+                if !v.pieces.is_empty()
+                    && state.attention.workflows.contains_key(id)
+                    && let View::Workflow(detail) =
+                        self.service.read(scope, Query::Workflow(*id)).await?
+                {
+                    for (card, piece) in v.pieces.iter() {
+                        if detail.workflow.collects.iter().any(|c| c.id == piece.id) {
+                            refresh.push(Change::Card(v.workspace.id, *card));
+                        }
+                    }
+                }
+            }
+        }
+        changes.extend(refresh);
+        for change in changes {
+            match change {
+                Change::Task(_)
+                | Change::Knowledge(_)
+                | Change::Learned(_)
+                | Change::Workflow(_) => attention = true,
+                Change::Resource(_) => {}
+                Change::Space(_) => {
+                    menu = true;
+                    attention = true;
+                }
+                Change::App(_) => menu = true,
+                Change::Visit(w, ms) => {
+                    let places = Arc::make_mut(&mut state.places);
+                    Arc::make_mut(&mut places.visits).insert(w, ms);
+                    places.revision = op.revision;
+                }
+                Change::Groups(w) => {
+                    if Some(w) == scope.workspace {
+                        let raw = self
+                            .service
+                            .snapshot(scope)
+                            .await?
+                            .canvas
+                            .ok_or(Error::Missing)?;
+                        let v = Arc::make_mut(&mut state.canvas);
+                        if *v.groups != raw.groups {
+                            v.groups = Arc::new(raw.groups)
+                        }
+                        if *v.connections != raw.connections {
+                            v.connections = Arc::new(raw.connections)
+                        }
+                        let mut cards = Vec::new();
+                        let old: BTreeMap<_, _> =
+                            v.cards.iter().map(|c| (c.id, c.clone())).collect();
+                        for mut card in raw.cards {
+                            if let Some(c) = old.get(&card.id)
+                                && c.changed == card.changed
+                                && c.group == card.group
+                            {
+                                cards.push(c.clone());
+                            } else if self.details(v, &mut card).await? {
+                                cards.push(Arc::new(card))
+                            }
+                        }
+                        v.cards = cards.into();
+                        v.revision = op.revision;
+                    }
+                }
+                Change::Card(w, id) => {
+                    if Some(w) != scope.workspace {
+                        continue;
+                    }
+                    let View::Card(card) = self.service.read(scope, Query::Card(id)).await? else {
+                        return Err(Error::Unavailable);
+                    };
+                    let v = Arc::make_mut(&mut state.canvas);
+                    v.revision = op.revision;
+                    let index = v.cards.iter().position(|c| c.id == id);
+                    if let Some(mut c) = card {
+                        if matches!(c.kind, CardKind::Page(_))
+                            && (!v.bindings.cards.contains_key(&id)
+                                || v.bindings.anonymous.contains(&id))
+                        {
+                            self.anonymous(v).await?;
+                        }
+                        if !self.details(v, &mut c).await? {
+                            continue;
+                        }
+                        if v.pieces.contains_key(&id)
+                            && index.is_some_and(|i| v.cards[i].changed == c.changed)
+                        {
+                            c.changed = op.revision;
+                        }
+                        if !v.groups.iter().any(|g| g.id == c.group) {
+                            Arc::make_mut(&mut v.groups).push(Group {
+                                id: c.group,
+                                name: String::new(),
+                            });
+                        }
+                        if let Some(i) = index {
+                            Arc::make_mut(&mut v.cards)[i] = Arc::new(c);
+                        } else {
+                            let mut cards = v.cards.to_vec();
+                            cards.push(Arc::new(c));
+                            v.cards = cards.into();
+                        }
+                    } else {
+                        let bindings = Arc::make_mut(&mut v.bindings);
+                        bindings.cards.remove(&id);
+                        bindings.pages.remove(&id);
+                        bindings.anonymous.remove(&id);
+                        if v.positions.contains_key(&id) {
+                            Arc::make_mut(&mut v.positions).remove(&id);
+                        }
+                        if v.addresses.contains_key(&id) {
+                            Arc::make_mut(&mut v.addresses).remove(&id);
+                        }
+                        if v.files.contains_key(&id) {
+                            Arc::make_mut(&mut v.files).remove(&id);
+                        }
+                        if v.searches.contains_key(&id) {
+                            Arc::make_mut(&mut v.search_places).remove(&id);
+                            Arc::make_mut(&mut v.searches).remove(&id);
+                        }
+                        if v.pieces.contains_key(&id) {
+                            Arc::make_mut(&mut v.pieces).shift_remove(&id);
+                        }
+                        if v.run_cards.contains_key(&id) {
+                            Arc::make_mut(&mut v.run_cards).shift_remove(&id);
+                        }
+                        if v.boards.contains_key(&id) {
+                            Arc::make_mut(&mut v.boards).shift_remove(&id);
+                        }
+                        if index.is_some() {
+                            v.cards = v.cards.iter().filter(|c| c.id != id).cloned().collect();
+                        }
+                    }
+                }
+                Change::Workspace(id) => {
+                    if Some(id) == scope.workspace {
+                        let View::Workspace(ws) =
+                            self.service.read(scope, Query::Workspace(id)).await?
+                        else {
+                            return Err(Error::Missing);
+                        };
+                        attention |= state.canvas.workspace.name != ws.name;
+                        if let Some(i) = state.places.active.iter().position(|w| w.id == id)
+                            && state.places.active[i].name != ws.name
+                        {
+                            let places = Arc::make_mut(&mut state.places);
+                            places.active[i] = WorkspaceRow::from(&ws);
+                            places.revision = op.revision;
+                        }
+                        if state.canvas.workspace != ws {
+                            let v = Arc::make_mut(&mut state.canvas);
+                            v.workspace = ws;
+                            v.revision = op.revision;
+                        }
+                    } else {
+                        attention |= state
+                            .attention
+                            .tasks
+                            .values()
+                            .any(|(_, ws)| ws.as_ref().is_some_and(|(w, _)| *w == id));
+                        menu = true
+                    }
+                }
+            }
+        }
+        if attention {
+            let mut next = self.attention(scope, op.revision).await?;
+            next.revision = state.attention.revision;
+            if next != *state.attention {
+                next.revision = op.revision;
+                state.attention = Arc::new(next);
+            }
+        }
+        if menu {
+            self.menu(state).await?
+        }
+        state.revision = op.revision;
+        Ok(())
+    }
+    pub(super) async fn menu(&self, state: &mut State) -> Result<()> {
+        let snap = self
+            .service
+            .snapshot(Scope {
+                workspace: None,
+                space: self.sidebar,
+                ..state.canvas.scope
+            })
+            .await?;
+        let mut next = Places {
+            visits: state.places.visits.clone(),
+            revision: state.places.revision,
+            space: self.sidebar,
+            spaces: snap.spaces,
+            active: snap.active.iter().map(WorkspaceRow::from).collect(),
+            removed_workspace: snap.removed_workspace,
+            apps: snap.apps,
+        };
+        if *state.places != next {
+            next.revision = snap.revision;
+            state.places = Arc::new(next);
+        }
+        Ok(())
+    }
+}

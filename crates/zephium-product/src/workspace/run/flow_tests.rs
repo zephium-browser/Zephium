@@ -42,6 +42,13 @@ impl Host for Web {
     fn reads_results(&self) -> bool {
         true
     }
+    async fn picture(&self, _: Key, _: String) -> Result<Vec<u8>> {
+        use base64::Engine as _;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok(base64::engine::general_purpose::STANDARD
+            .decode(DOT)
+            .unwrap())
+    }
     async fn read_result(&self, _: Key, _: Option<CardId>, url: String) -> Result<Found> {
         self.read.lock().unwrap().push(url.clone());
         let now = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
@@ -55,7 +62,7 @@ impl Host for Web {
         Ok(Found {
             title: format!("Kettle {n} tested"),
             dated: Some("2026-11-02".into()),
-            picture: None,
+            picture: Some(format!("https://site{n}.example.com/kettle.gif")),
             passages: vec![Passage {
                 heading: false,
                 text: format!(
@@ -66,6 +73,9 @@ impl Host for Web {
         })
     }
 }
+
+/// The smallest picture there is.
+const DOT: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
 type Reply = (u64, Vec<(&'static str, Value)>);
 
@@ -236,6 +246,13 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     assert!(
         at(|e| matches!(e, Event::Step(Activity::Search(_)))) < at(|e| matches!(e, Event::Plan(_)))
     );
+    // Looking can search and open an address; that is all it needs.
+    let offered: Vec<_> = script.1.lock().unwrap()[0]
+        .tools
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    assert_eq!(offered, ["look", "web_fetch"]);
     assert!(run.host.most.load(Ordering::SeqCst) >= 3);
     let read = run.host.read.lock().unwrap().clone();
     let mut once = read.clone();
@@ -333,6 +350,15 @@ async fn unsupported_claims_cost_one_more_turn_and_never_reach_the_answer() {
         run.advance(&lead).await.unwrap();
     }
     assert_eq!(script.1.lock().unwrap().len(), 4);
+    let View::RunResult(board) = run
+        .product
+        .read(run.key().scope(), Query::RunResult(run.key().run))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(board.summary, "Kettle 2");
     assert_eq!(run.status_now(), TaskState::Done);
     let parts: Vec<_> = run.answer().blocks().iter().map(|b| &b.part).collect();
     assert!(parts
@@ -431,4 +457,254 @@ fn one_call_carries_several_parts_and_each_stands_on_its_own() {
     assert!(matches!(&rows[0][2], Cell::Observed(f) if f.source == 4));
     assert!(matches!(&rows[1][1], Cell::Observed(f) if f.text == "2 minutes"));
     assert!(matches!(&rows[1][2], Cell::Label(t) if t == "—"));
+}
+
+#[tokio::test]
+async fn a_page_lends_its_picture_to_the_answer() {
+    let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
+    while run.pages() < 3 || run.turn.is_none() {
+        run.advance(&lead).await.unwrap();
+    }
+    let n = source_of(&run, "Kettle 2");
+    run.turn = None;
+    script.0.lock().unwrap().push((
+        5,
+        vec![(
+            "publish",
+            json!({"done":true,"blocks":[
+                {"id":1,"part":{"kind":"text","title":"Kettle 2","text":"It boils in 2 minutes.","sources":[n]}},
+                {"id":2,"part":{"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":n}]}},
+                {"id":3,"part":{"kind":"image","source":n,"alt":"Kettle 2"}},
+            ]}),
+        )],
+    ));
+    while !run.state.status.closed() {
+        run.advance(&lead).await.unwrap();
+    }
+    assert_eq!(run.status_now(), TaskState::Done);
+    let shown = run.answer().blocks().iter().find_map(|b| match b.part {
+        Part::Image { source, .. } => Some(source),
+        _ => None,
+    });
+    let picture = run
+        .source(shown.expect("the picture is in the answer"))
+        .unwrap();
+    assert!(matches!(picture.kind, CardKind::Image(_)));
+    // It still leads to the page it is from, and is not counted as a page.
+    assert!(picture.page.as_ref().unwrap().0.contains("site2"));
+    assert!(run.pages() >= 3 && run.pages() < run.state.sources.len());
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn a_search_under_way_is_not_cut_off_by_the_pages_already_read() {
+    let seconds = |pages, searching| flow::patience(pages, searching).as_secs();
+    assert_eq!((seconds(9, false), seconds(9, true)), (3, 10));
+    assert_eq!((seconds(0, false), seconds(0, true)), (40, 40));
+}
+
+#[test]
+fn a_cost_table_is_worked_out_to_its_total_or_sent_back() {
+    let sources = [
+        page("The median fare is €179. Expect from 60 to 140 € per night."),
+        page("A day ticket costs 7.25 euros."),
+    ];
+    let sum = |words: &str| json!({"calculated":words,"unit":"EUR"});
+    let table = |room: &str| {
+        let part: Part = serde_json::from_value(json!({"kind":"table","title":"Two nights",
+            "columns":["","Cost","Basis"],"rows":[
+            [{"label":"Flights"}, sum("2 * s1(\"€179\")"), {"label":"Median fare"}],
+            [{"label":"Transit"}, sum("4 * s2(\"7.25 euros\")"), {"label":"Day tickets"}],
+            [{"label":"Room"}, sum(&format!("2 * s1(\"{room}\")")), {"label":"Low end, a night"}],
+            [{"label":"Room"}, sum("2 * s1(\"140 €\")"), {"label":"High end, a night"}],
+            [{"label":"Total"}, sum(&format!("2 * s1(\"€179\") + 4 * s2(\"7.25 euros\") + 2 * s1(\"{room}\")")), {"label":"Low end"}],
+        ]}))
+        .unwrap();
+        part
+    };
+    let mut part = table("60 €");
+    answer::fit(&mut part);
+    assert!(answer::unworked(&part, &sources).is_none());
+    assert!(answer::prune(&mut part, &sources).unwrap().is_empty());
+    let mut answer = Answer::default();
+    answer.put(Block { id: 1, part }).unwrap();
+    let out = answer.render(&sources, "Lisbon for two").unwrap();
+    let Output::Table(rows, _) = &out[&1] else {
+        panic!("no table")
+    };
+    assert_eq!(rows[2][..2], ["Room, low end", "€120"]);
+    assert_eq!(rows[3][..2], ["Room, high end", "€280"]);
+    assert_eq!(rows[4][1], "€507");
+
+    // An amount the page does not give: the total goes with it.
+    let mut part = table("45 €");
+    let (lack, total) = answer::unworked(&part, &sources).unwrap();
+    assert!(
+        total && lack.contains("\"Total\"") && lack.contains("45 €"),
+        "{lack}"
+    );
+    // And what is left has no dash in it.
+    answer::prune(&mut part, &sources).unwrap();
+    let Part::Table { rows, .. } = &mut part else {
+        panic!("no table")
+    };
+    assert_eq!(rows.len(), 3);
+    // Three costs nobody added up are sent back too.
+    assert!(answer::unworked(&part, &sources).is_some());
+
+    let mut text: Part = serde_json::from_value(json!({"kind":"figures","items":[
+        {"label":"Night","fact":{"text":"60 to 140 €","source":1}},
+        {"label":"Ticket","fact":{"text":"7.25 euros","source":2}},
+    ]}))
+    .unwrap();
+    answer::one_way(&mut text);
+    let mut answer = Answer::default();
+    answer
+        .put(Block {
+            id: 1,
+            part: text.clone(),
+        })
+        .unwrap();
+    answer.render(&sources, "Lisbon").unwrap();
+    assert!(matches!(&text, Part::Figures { items }
+        if items[0].fact.as_ref().unwrap().text == "€60–140"
+            && items[1].fact.as_ref().unwrap().text == "€7.25"));
+}
+
+#[test]
+fn a_lead_is_two_sentences_a_cell_a_few_words_and_a_downside_a_fault() {
+    let mut lead: Part = serde_json::from_value(json!({"kind":"text","title":"Take it",
+        "text":"It costs $249.99 vs. $300. It folds flat. Batteries last 30 hours.","sources":[]}))
+    .unwrap();
+    assert_eq!(
+        answer::brief(&mut lead).as_deref(),
+        Some("Batteries last 30 hours.")
+    );
+    assert!(matches!(&lead, Part::Text { text, .. } if text.ends_with("It folds flat.")));
+    assert!(answer::brief(&mut lead).is_none());
+
+    let sources = [page(
+        "The case is bulky. 3.8 out of 5 Customer Rating. Costs $79.",
+    )];
+    let cell = |t: &str| json!({"observed":{"text":t,"source":1}});
+    let mut table: Part = serde_json::from_value(json!({"kind":"table","columns":["","A","B","C"],"rows":[
+        [{"label":"Price"}, cell("$79"), cell("$79"), cell("$79")],
+        [{"label":"Downside"}, cell("3.8 out of 5 Customer Rating"), cell("Case is bulky"), cell("The case is bulky")],
+        [{"label":"Main downside"}, cell("3.8 out of 5"), cell("3.8 out of 5"), cell("Case is bulky")],
+    ]}))
+    .unwrap();
+    assert!(answer::wordy(&table).is_none());
+    answer::prune(&mut table, &sources).unwrap();
+    let Part::Table { rows, .. } = &table else {
+        panic!("no table")
+    };
+    assert_eq!(rows.len(), 2);
+    assert!(matches!(&rows[1][1], Cell::Label(t) if t == "—"));
+    assert!(matches!(&rows[1][2], Cell::Observed(_)));
+}
+
+fn page(text: &str) -> Source {
+    Source {
+        card: CardId::generate(),
+        kind: CardKind::Page(zephium_core::ids::ItemId::generate()),
+        page: Some(("https://example.com/".into(), "Lisbon".into())),
+        text: text.into(),
+        changed: 1,
+        detail: None,
+        dated: None,
+        picture: None,
+        extraction: zephium_core::work::WorkArtifactId::generate(),
+    }
+}
+
+#[test]
+fn a_promised_fact_is_searched_and_a_slip_costs_no_turn() {
+    let queries = |searches: Value| -> Vec<String> {
+        let call = WorkModelToolCall {
+            id: "1".into(),
+            name: "look".into(),
+            arguments: json!({"name":"Cars","steps":["Compare energy use",
+                "Check German electricity and fuel rates"],"searches":searches}),
+        };
+        model::parse(call)
+            .ok()
+            .unwrap()
+            .into_iter()
+            .filter_map(|(t, _)| match t {
+                Ok(Tool::WebSearch { query }) => Some(query),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        queries(json!(["Tesla Model 3 price", "ID.3 consumption"]))[2],
+        "German electricity and fuel rates"
+    );
+    assert_eq!(
+        queries(json!(["electricity rates German households"])).len(),
+        1
+    );
+
+    let block = |id: u16, part: Value| -> Block {
+        serde_json::from_value(json!({"id":id,"part":part})).unwrap()
+    };
+    let text = |words: &str| json!({"kind":"text","title":"Verdict","text":words,"sources":[]});
+    let lead = "The available figures come from different tests without a German electricity price";
+    let mut answer = Answer::default();
+    let control =
+        json!({"kind":"control","label":"Distance","input":{"number":{"min":1,"max":9}},"value":3});
+    answer.put(block(1, control)).unwrap();
+    // The control's number taken for a text: the text gets its own.
+    assert_eq!(answer.place(&block(1, text(lead))), Some(101));
+    answer.put(block(2, text(lead))).unwrap();
+    let again =
+        "Available figures come from different tests, and a German electricity price is missing";
+    assert_eq!(answer.place(&block(3, text(again))), None);
+    assert_eq!(answer.place(&block(2, text(again))), Some(2));
+    assert_eq!(
+        answer.place(&block(3, text("Book the early flight and stay in Graça"))),
+        Some(3)
+    );
+
+    let mut table: Part = serde_json::from_value(json!({"kind":"table","columns":["","A","B"],"rows":[
+        [{"label":"Drawing"},
+         {"observed":{"text":"draws it directly on the GPU, without Virtual DOM diffing","source":1}},
+         {"observed":{"text":"Comfortable for an hour or so, but heavy after that","source":1}}],
+    ]}))
+    .unwrap();
+    answer::fit(&mut table);
+    let Part::Table { rows, .. } = &table else {
+        panic!("no table")
+    };
+    assert!(matches!(&rows[0][1], Cell::Observed(f) if f.text == "draws it directly on the GPU"));
+    assert!(matches!(&rows[0][2], Cell::Observed(f) if f.text.ends_with("heavy after that")));
+}
+
+#[test]
+fn what_was_not_found_is_no_fact_and_nothing_is_cut_in_half() {
+    let sources = [page(
+        "No specific flaw was found in the case. Hotels range from €80 to €200 per night. Alfama at sunset.",
+    )];
+    let mut table: Part =
+        serde_json::from_value(json!({"kind":"table","columns":["","A","B","C"],"rows":[
+            [{"label":"Downside"},
+             {"observed":{"text":"Hotels range","source":1}},
+             {"observed":{"text":"Alfama at sunset","source":1}},
+             {"observed":{"text":"No specific flaw found","source":1}}],
+        ]}))
+        .unwrap();
+    answer::prune(&mut table, &sources).unwrap();
+    assert!(matches!(&table, Part::Table { rows, .. } if matches!(&rows[0][3], Cell::Label(_))));
+    let mut figures: Part = serde_json::from_value(json!({"kind":"figures","items":[
+        {"label":"Hotel","fact":{"text":"€80 to €200 per night","source":1}},
+        {"label":"Hotel","fact":{"text":"€80 to €200 per night in season","source":1}}]}))
+    .unwrap();
+    answer::prune(&mut figures, &sources).unwrap();
+    assert!(matches!(&figures, Part::Figures { items }
+        if items[1].fact.as_ref().unwrap().text == "€80 to €200"));
+    let mut plan: Part = serde_json::from_value(json!({"kind":"plan","days":true,"items":[
+        {"text":"Day 1: Alfama at sunset","source":1}]}))
+    .unwrap();
+    answer::fit(&mut plan);
+    assert!(matches!(&plan, Part::Plan { items, .. } if items[0].text == "Alfama at sunset"));
 }

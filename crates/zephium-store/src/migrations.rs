@@ -387,6 +387,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         60 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 48,
         61 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 59,
         62 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 61,
+        63 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 66,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -3107,13 +3108,14 @@ pub(crate) fn verify_product(db: &Connection) -> rusqlite::Result<()> {
 /// rebuild the whole schema in memory. The older ones are dropped once the
 /// newest is asked for, since nothing asks for them after an upgrade.
 fn product_manifest(version: i64) -> rusqlite::Result<Vec<SchemaObject>> {
-    const STEPS: [(i64, &str); 6] = [
+    const STEPS: [(i64, &str); 7] = [
         (57, include_str!("hub/product/edits.sql")),
         (58, include_str!("hub/product/window.sql")),
         (59, include_str!("hub/product/workflow_spaces.sql")),
         (60, include_str!("hub/product/checkpoints.sql")),
         (61, include_str!("hub/product/records.sql")),
         (62, include_str!("hub/product/drafts.sql")),
+        (63, include_str!("hub/product/today.sql")),
     ];
     const LATEST: i64 = STEPS[STEPS.len() - 1].0;
     static MANIFESTS: Mutex<Vec<(i64, Vec<SchemaObject>)>> = Mutex::new(Vec::new());
@@ -3154,12 +3156,12 @@ mod tests {
 
     #[test]
     fn product_schemas_answer_in_any_order_and_refuse_unknown_versions() {
-        let newest = product_manifest(62).unwrap();
+        let newest = product_manifest(63).unwrap();
         let first = product_manifest(56).unwrap();
         assert_ne!(first, newest);
-        assert_eq!(product_manifest(62).unwrap(), newest);
+        assert_eq!(product_manifest(63).unwrap(), newest);
         assert_eq!(product_manifest(56).unwrap(), first);
-        for version in [55, 63, -1] {
+        for version in [55, 64, -1] {
             assert!(product_manifest(version).is_err());
         }
     }

@@ -1,0 +1,319 @@
+use super::*;
+impl CardPages {
+    /// Retire the exact discarded view without sending a second close.
+    pub fn observe(&mut self, event: &EngineEvent) -> Option<CardId> {
+        use EngineEvent::*;
+        let id = match event {
+            // Card views have no extension tab surface. Never infer authority
+            // to mutate the workspace or disclose history from a native ID.
+            ExtensionBrowserRequested { request } => {
+                use zephium_core::extensions::{
+                    ExtensionBrowserRequestRejection, ExtensionBrowserRequestSettlement,
+                };
+                let _ = self.engine.settle_extension_browser_request(
+                    request.profile(),
+                    request.id(),
+                    ExtensionBrowserRequestSettlement::Rejected(
+                        ExtensionBrowserRequestRejection::Unsupported,
+                    ),
+                    None,
+                );
+                return None;
+            }
+            WebExtensionDataRequested(request) => {
+                let _ = self.engine.answer_web_extension_data(
+                    request.profile,
+                    request.request,
+                    zephium_core::extension_data::ExtensionDataReply::Unavailable,
+                );
+                return None;
+            }
+            WebExtensionAccessRequested(request) => {
+                let _ = self.engine.answer_web_extension_access(
+                    request.profile,
+                    request.request,
+                    false,
+                );
+                return None;
+            }
+            WebExtensionAccessRemoved(removal) if removal.profile == self.partition.profile() => {
+                webext::access_removed(&self.extensions, removal.as_ref().clone());
+                return None;
+            }
+            FindResult { id, .. }
+            | ZoomSettled { id, .. }
+            | ZoomGesture { id, .. }
+            | MediaChanged { id, .. }
+            | DocumentRead { id, .. } => {
+                if let Some(p) = self.live.values_mut().find(|p| p.item == *id) {
+                    p.tools.observe(event)
+                }
+                return None;
+            }
+            UrlChanged { id, .. }
+            | PresentationPending { id, .. }
+            | PresentationReady { id, .. }
+            | LoadingChanged { id, .. }
+            | TitleChanged { id, .. }
+            | MediaCaptureChanged { id, .. }
+            | AudioChanged { id, .. }
+            | DiscardSafety { id, .. }
+            | ViewDiscarded { id, .. }
+            | ViewDiscardRefused { id, .. }
+            | PermissionRequested { id, .. }
+            | HttpAuthRequested { id, .. }
+            | HttpAuthEnded { id, .. }
+            | DownloadPermissionRequested { id, .. }
+            | DownloadPermissionEnded { id, .. }
+            | NavigationFailureReported { id, .. }
+            | PageResponsiveness { id, .. } => *id,
+            _ => return None,
+        };
+        let Some((&card, p)) = self.live.iter_mut().find(|(_, p)| p.item == id) else {
+            match event {
+                PermissionRequested {
+                    profile, request, ..
+                } => {
+                    let _ = self.engine.settle_page_permission_request(
+                        *profile,
+                        id,
+                        request.id,
+                        PagePermissionRequestSettlement::Deny,
+                    );
+                }
+                HttpAuthRequested { prompt, .. } => {
+                    self.deny(id, &Question::SignIn(prompt.clone()));
+                }
+                DownloadPermissionRequested { prompt, .. } => {
+                    self.deny(id, &Question::Download(prompt.clone()));
+                }
+                _ => {}
+            }
+            return None;
+        };
+        let anonymous = p.anonymous;
+        let profile = self.partition.profile();
+        if matches!(event,UrlChanged{url,..} if url!=&p.url)
+            || matches!(event,PresentationPending{navigation,..}|PresentationReady{navigation,..} if Some(*navigation)!=p.document)
+        {
+            p.acknowledged = false;
+            self.visible.revoke(id)
+        }
+        if anonymous {
+            match event {
+                HttpAuthRequested { prompt, .. } => {
+                    self.deny(id, &Question::SignIn(prompt.clone()));
+                    return None;
+                }
+                DownloadPermissionRequested { prompt, .. } => {
+                    self.deny(id, &Question::Download(prompt.clone()));
+                    return None;
+                }
+                NavigationFailureReported { .. } => return None,
+                _ => {}
+            }
+        }
+        let record = |url: &str| {
+            if anonymous
+                || matches!(self.partition, Partition::Ephemeral(_))
+                || url.len() > 8 * 1024
+                || !navigation::is_allowed_str(url)
+                || url == "about:blank"
+            {
+                return None;
+            }
+            let scope = self.visible.history_scope(card)?;
+            self.history
+                .upgrade()?
+                .record(scope, card, url.to_owned())
+                .ok()
+        };
+        let q = match event {
+            LoadingChanged { loading: true, .. } if p.panel.is_some() => None,
+            UrlChanged { url, .. } => {
+                if p.url == *url {
+                    return None;
+                }
+                p.tools.reset();
+                p.url = url.clone();
+                p.document = None;
+                p.visit = record(url);
+                None
+            }
+            TitleChanged { title, .. } => {
+                if !anonymous
+                    && title.len() <= 4096
+                    && let Some(visit) = &p.visit
+                    && let Some(history) = self.history.upgrade()
+                {
+                    let _ = history.title(visit.clone(), title.clone());
+                }
+                return None;
+            }
+            PresentationPending {
+                navigation, url, ..
+            }
+            | PresentationReady {
+                navigation, url, ..
+            } => {
+                if &p.url != url || p.document == Some(*navigation) {
+                    return None;
+                }
+                if p.document.is_some() {
+                    // A reload can commit a new document at the identical address.
+                    p.visit = record(url);
+                }
+                p.capturing = false;
+                p.document = Some(*navigation);
+                p.tools.document(&self.engine, navigation.into_raw(), url);
+                None
+            }
+            MediaCaptureChanged {
+                navigation, state, ..
+            } if p.document == Some(*navigation) => {
+                p.capturing = state.is_capturing();
+                self.sleep_hidden();
+                return None;
+            }
+            AudioChanged { audible, .. } => {
+                p.audible = *audible;
+                self.sleep_hidden();
+                return None;
+            }
+            DiscardSafety {
+                probe, can_discard, ..
+            } => {
+                if p.probe == Some(*probe)
+                    && (!can_discard
+                        || !self.settings.borrow().value.may_sleep(&p.url)
+                        || p.visible
+                        || p.audible
+                        || p.capturing
+                        || p.prompt.is_some()
+                        || p.picker.available_permits() == 0
+                        || self.visible.in_use(id)
+                        || !self.engine.discard_view(id, *probe))
+                {
+                    p.probe = None
+                }
+                return None;
+            }
+            ViewDiscardRefused { probe, .. } => {
+                if p.probe == Some(*probe) {
+                    p.probe = None
+                }
+                return None;
+            }
+            ViewDiscarded { profile: owner, .. }
+                if *owner
+                    == if anonymous {
+                        self.public.profile()
+                    } else {
+                        profile
+                    } =>
+            {
+                self.discarded.insert(card, (*owner, id));
+                const RESTING_BYTES: usize = 64 * 1024;
+                while self.discarded.len() * size_of::<(CardId, ProfileId, ItemId)>()
+                    > RESTING_BYTES
+                {
+                    if let Some((&old, _)) = self.discarded.first() {
+                        self.release_resting(old);
+                    }
+                }
+                self.forget(card);
+                return Some(card);
+            }
+            PermissionRequested {
+                profile: owner,
+                navigation,
+                request,
+                ..
+            } => {
+                let origin = Url::parse(&p.url)
+                    .ok()
+                    .and_then(|u| PageOrigin::from_url(&u).ok());
+                let valid = *owner == profile
+                    && self.active
+                    && p.visible
+                    && Some(*navigation) == p.document
+                    && origin.as_ref() == Some(&request.origin)
+                    && !request.blocked_by_system;
+                let mut granted = 0;
+                let catalog = self.permissions.borrow_and_update();
+                let mut denied = !valid || catalog.is_none();
+                for grant in catalog
+                    .iter()
+                    .flat_map(|catalog| catalog.grants())
+                    .filter(|g| g.origin == request.origin && request.kind.contains(g.kind))
+                {
+                    if grant.decision == RememberedPagePermission::Deny {
+                        denied = true
+                    } else {
+                        granted += 1
+                    }
+                }
+                if denied || granted == request.kind.len() {
+                    let answer = if denied {
+                        PagePermissionRequestSettlement::Deny
+                    } else {
+                        PagePermissionRequestSettlement::Allow
+                    };
+                    let _ = self
+                        .engine
+                        .settle_page_permission_request(*owner, id, request.id, answer);
+                    return None;
+                }
+                p.permission_revision = catalog.as_ref().map(|c| c.revision());
+                Some(Question::Permission(request.clone()))
+            }
+            HttpAuthRequested { prompt, .. } => Some(Question::SignIn(prompt.clone())),
+            DownloadPermissionRequested { prompt, .. } => Some(Question::Download(prompt.clone())),
+            HttpAuthEnded { request, .. } if matches!(&p.prompt,Some((_,_,Question::SignIn(q))) if q.request==*request) =>
+            {
+                p.prompt = None;
+                self.publish_prompts();
+                return None;
+            }
+            DownloadPermissionEnded { request, .. } if matches!(&p.prompt,Some((_,_,Question::Download(q))) if q.request==*request) =>
+            {
+                p.prompt = None;
+                self.publish_prompts();
+                return None;
+            }
+            NavigationFailureReported {
+                reason: NavigationFailureReason::Certificate(problem),
+                url: Some(url),
+                ..
+            } => {
+                let url = Url::parse(url).ok().filter(navigation::is_allowed)?;
+                p.tools.certificate_failed(&self.engine, &url, *problem);
+                Some(Question::Certificate {
+                    can_continue: certificates::may_continue(&url),
+                    url,
+                    problem: *problem,
+                })
+            }
+            PageResponsiveness {
+                responding: false, ..
+            } if p.visible && p.prompt.is_none() => Some(Question::Unresponsive),
+            PageResponsiveness {
+                responding: true, ..
+            } if matches!(p.prompt, Some((_, _, Question::Unresponsive))) => None,
+            _ => return None,
+        };
+        p.panel.take();
+        let old = p.prompt.take();
+        if let Some(q) = q {
+            self.serial += 1;
+            p.prompt = Some((Ticket(self.serial), Instant::now(), q));
+        }
+        if old.is_some() || p.prompt.is_some() {
+            self.publish_prompts();
+        }
+        if let Some((_, _, old)) = old {
+            self.deny(id, &old);
+        }
+        None
+    }
+}

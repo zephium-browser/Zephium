@@ -69,7 +69,7 @@ impl Stage {
 #[derive(Clone)]
 enum Line {
     Head(Stage, usize),
-    Task(TaskRow),
+    Task(Box<TaskRow>),
 }
 
 /// Every line in reading order.
@@ -89,7 +89,7 @@ fn lines(tasks: &[TaskRow], today: Date, done_open: bool) -> Vec<Line> {
         }
         lines.push(Line::Head(stage, rows.len()));
         if stage != Stage::Done || done_open {
-            lines.extend(rows.into_iter().cloned().map(Line::Task));
+            lines.extend(rows.into_iter().cloned().map(Box::new).map(Line::Task));
         }
     }
     lines

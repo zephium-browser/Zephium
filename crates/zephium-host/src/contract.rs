@@ -7,8 +7,16 @@ use tokio::sync::{broadcast, oneshot, watch};
 use zephium_core::{product::*, resources::ResourceContent};
 use zephium_product::CanvasEdit;
 
+use crate::owner;
+mod services;
+pub use crate::settings::SettingChange;
+#[derive(Default)]
+pub struct Prompts {
+    pub revision: u64,
+    pub entries: Vec<crate::cards::Prompt>,
+}
 mod pages;
-pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView};
+pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
 pub use runs::{RunAsk, RunsView};
 mod saves;
 mod worker;
@@ -22,7 +30,16 @@ mod tests;
 
 type Result<T> = std::result::Result<T, Error>;
 pub type Feed<T> = watch::Receiver<Arc<T>>;
+#[derive(Clone)]
 pub struct Feeds {
+    pub settings: Feed<owner::State<crate::settings::Settings>>,
+    pub sites: Feed<owner::State<crate::sites::SiteState>>,
+    pub extensions: Feed<owner::State<crate::extensions::Extensions>>,
+    pub downloads: Feed<owner::State<crate::downloads::Downloads>>,
+    pub credentials: Feed<crate::credentials::Credentials>,
+    pub updates: Feed<crate::updates::Status>,
+    pub prompts: Feed<Prompts>,
+
     pub runs: Feed<RunsView>,
     pub pages: Feed<PagesView>,
     pub places: Feed<Places>,
@@ -37,6 +54,7 @@ pub struct Places {
     pub space: SpaceId,
     pub spaces: Vec<Space>,
     pub active: Vec<WorkspaceRow>,
+    pub visits: Arc<BTreeMap<WorkspaceId, i64>>,
     pub removed_workspace: Option<WorkspaceId>,
     pub apps: Vec<App>,
 }
@@ -65,6 +83,8 @@ impl From<&Workspace> for WorkspaceRow {
 pub struct Attention {
     pub revision: Revision,
     pub tasks: IndexMap<ResourceId, (Task, Option<(WorkspaceId, String)>)>,
+    pub spaces: IndexMap<ResourceId, (SpaceId, String)>,
+    pub outcomes: IndexMap<ResourceId, RunOutcome>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
     pub workflows: IndexMap<ResourceId, Workflow>,
     /// What agents would like to remember or watch, waiting for the person.
@@ -111,6 +131,11 @@ impl CanvasView {
 
 #[derive(Clone)]
 pub enum Ask {
+    Set(SettingChange),
+    Site(crate::sites::SiteAsk),
+    Extension(crate::extensions::ExtensionAsk),
+    Download(crate::downloads::DownloadAsk),
+    CheckUpdates,
     Run(RunAsk),
     Edit(Intent),
     Note {
@@ -209,9 +234,17 @@ pub struct PendingView {
     pub warning: Option<&'static str>,
 }
 
-/// The four latest values, taken together at a frame boundary.
+/// The latest values, taken together at a frame boundary.
 #[derive(Clone)]
 pub struct Frame {
+    pub settings: Arc<owner::State<crate::settings::Settings>>,
+    pub sites: Arc<owner::State<crate::sites::SiteState>>,
+    pub extensions: Arc<owner::State<crate::extensions::Extensions>>,
+    pub downloads: Arc<owner::State<crate::downloads::Downloads>>,
+    pub credentials: Arc<crate::credentials::Credentials>,
+    pub updates: Arc<crate::updates::Status>,
+    pub prompts: Arc<Prompts>,
+
     pub(crate) window: zephium_core::ids::WindowId,
     pub runs: Arc<RunsView>,
     pub pages: Arc<PagesView>,
@@ -222,6 +255,7 @@ pub struct Frame {
     pub pending: Arc<PendingView>,
 }
 pub struct Window {
+    credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     runs: Arc<runs::Book>,
     service: Product,
     media: Arc<crate::cards::MediaStore>,
@@ -326,6 +360,50 @@ impl Window {
             service.read(scope, q).await
         }
     }
+    /// Only the image referenced by this issued result, in its own space.
+    pub fn outcome_picture(
+        &self,
+        run: ResourceId,
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send + 'static {
+        let attention = &self.issued.attention;
+        let picture = attention.outcomes.get(&run).and_then(|row| row.picture);
+        let space = attention.spaces.get(&run).map(|row| row.0);
+        let allowed =
+            crate::door::window_scope(self.queue.id, self.issued.window, picture.is_some());
+        let profile = self.issued.canvas.scope.profile;
+        let service = self.service.clone();
+        let media = self.media.clone();
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            let scope = Scope {
+                profile,
+                space: space.ok_or(Error::Missing)?,
+                workspace: None,
+            };
+            let View::Resource(record) = service
+                .read(scope, Query::Resource(picture.ok_or(Error::Missing)?))
+                .await?
+            else {
+                return Err(Error::Missing);
+            };
+            let ResourceContent::Media { asset } = record.draft.content else {
+                return Err(Error::Invalid);
+            };
+            if asset.kind != zephium_core::resources::MediaKind::Image {
+                return Err(Error::Invalid);
+            }
+            media
+                .read(
+                    profile,
+                    &asset.digest,
+                    zephium_core::resources::MAX_MEDIA_IMAGE_BYTES as usize,
+                )
+                .ok_or(Error::Missing)
+        }
+    }
+
     pub fn content(&self, id: CardId) -> impl Future<Output = Result<Content>> + Send + 'static {
         let canvas = &self.issued.canvas;
         let resource = canvas.card(id).and_then(|c| match c.kind {

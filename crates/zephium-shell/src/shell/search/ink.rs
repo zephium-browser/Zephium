@@ -1,5 +1,5 @@
-//! Drawing helpers of the look before this one, for the answers and the
-//! workflow board until those screens move over. Nothing new uses them.
+//! Drawing helpers of the look before this one, for the workflow
+//! board until it moves over. Nothing new uses them.
 
 use std::sync::Arc;
 
@@ -9,8 +9,7 @@ use gpui::{
     canvas, div, point, px, AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Pixels,
     RenderImage, SharedString, Styled,
 };
-use zephium_canvas::model::{Point, Rect};
-use zephium_ui::look::{Look, TextStep};
+use zephium_ui::look::Look;
 
 /// A picture with its own proportions.
 #[derive(Clone)]
@@ -53,41 +52,6 @@ pub(in crate::shell) struct Ink {
 }
 
 impl Ink {
-    /// Words on a step of the type scale, at this zoom.
-    pub(in crate::shell) fn step(
-        &self,
-        s: impl Into<SharedString>,
-        step: TextStep,
-        lines: usize,
-        color: Hsla,
-        weight: FontWeight,
-    ) -> AnyElement {
-        self.text(
-            s,
-            f32::from(step.size),
-            f32::from(step.line),
-            lines,
-            color,
-            weight,
-        )
-    }
-
-    /// A site's mark at this zoom: its icon, or its first letter.
-    pub(in crate::shell) fn site_mark(
-        &self,
-        icon: Option<std::sync::Arc<gpui::RenderImage>>,
-        site: &str,
-        size: Pixels,
-    ) -> AnyElement {
-        let size = self.z.of(size);
-        match icon {
-            Some(icon) => {
-                zephium_ui::Glyph::Image(icon).render(size, self.look.palette.text.primary)
-            }
-            None => zephium_ui::Glyph::letter(site).render(size, self.look.palette.text.primary),
-        }
-    }
-
     pub(in crate::shell) fn text(
         &self,
         s: impl Into<SharedString>,
@@ -199,140 +163,4 @@ pub(in crate::shell) fn spark(series: Vec<f32>, color: Hsla, fill: bool) -> impl
         },
     )
     .size_full()
-}
-
-pub(in crate::shell) struct Line {
-    from: Point,
-    to: Point,
-    color: Hsla,
-    bends: Option<[Point; 2]>,
-}
-
-/// Use an empty channel between the cards or around their outside edges.
-/// If a card is boxed in, leave just the highlight.
-pub(in crate::shell) fn source_line(
-    a: Rect,
-    b: Rect,
-    others: impl Iterator<Item = Rect>,
-    color: Hsla,
-) -> Option<Line> {
-    let mut blocked: Vec<_> = others.map(|r| r.expand(Point::new(4., 4.))).collect();
-    blocked.extend([a, b]);
-    let all = blocked.iter().copied().fold(a, super::super::join);
-    let mut best = None;
-    let mut length = f32::INFINITY;
-    for vertical in [true, false] {
-        let axis = |p: Point| if vertical { p.x } else { p.y };
-        let cross = |p: Point| if vertical { p.y } else { p.x };
-        let point = |u, v| {
-            if vertical {
-                Point::new(u, v)
-            } else {
-                Point::new(v, u)
-            }
-        };
-        let mid = (axis(a.center()) + axis(b.center())) * 0.5;
-        let edge = |r: Rect, u: f32| {
-            if u < axis(r.center()) {
-                axis(r.origin)
-            } else {
-                axis(r.end())
-            }
-        };
-        let channels = [
-            (edge(a, mid) + edge(b, mid)) * 0.5,
-            axis(all.origin) - 12.,
-            axis(all.end()) + 12.,
-            axis(a.origin).min(axis(b.origin)) - 12.,
-            axis(a.end()).max(axis(b.end())) + 12.,
-        ];
-        for u in channels {
-            let v = cross(a.center());
-            let w = cross(b.center());
-            let from = point(edge(a, u), v);
-            let to = point(edge(b, u), w);
-            let bends = [point(u, v), point(u, w)];
-            let distance = (axis(from) - u).abs() + (v - w).abs() + (u - axis(to)).abs();
-            if distance >= length
-                || [from, bends[0], bends[1], to]
-                    .windows(2)
-                    .any(|s| blocked.iter().any(|r| segment_hits(s[0], s[1], *r)))
-            {
-                continue;
-            }
-            best = Some(Line {
-                from,
-                to,
-                bends: Some(bends),
-                color,
-            });
-            length = distance;
-        }
-    }
-    best
-}
-
-fn segment_hits(a: Point, b: Point, r: Rect) -> bool {
-    a.x.max(b.x) > r.origin.x
-        && a.x.min(b.x) < r.end().x
-        && a.y.max(b.y) > r.origin.y
-        && a.y.min(b.y) < r.end().y
-}
-
-#[test]
-fn a_citation_goes_around_the_middle_card() {
-    let a = Rect::new(0., 0., 100., 100.);
-    let b = Rect::new(400., 0., 100., 100.);
-    let card = Rect::new(200., -50., 100., 200.);
-    let l = source_line(a, b, [card].into_iter(), gpui::black()).unwrap();
-    let [x, y] = l.bends.unwrap();
-    assert!(x.y == y.y && (x.y < -50. || x.y > 150.));
-    assert!(source_line(a, b, [a].into_iter(), gpui::black()).is_none());
-}
-
-pub(in crate::shell) fn lines_element(lines: Vec<Line>) -> AnyElement {
-    canvas(
-        |_, _, _| {},
-        move |b, _, window, _| {
-            for l in &lines {
-                let o = b.origin;
-                let a = point(o.x + px(l.from.x), o.y + px(l.from.y));
-                let e = point(o.x + px(l.to.x), o.y + px(l.to.y));
-                let dx = (l.to.x - l.from.x) * 0.5;
-                let dy = (l.to.y - l.from.y) * 0.5;
-                // Leave along the longer direction, so lines read as calm arcs.
-                let (c1, c2) = if dx.abs() >= dy.abs() {
-                    (point(a.x + px(dx), a.y), point(e.x - px(dx), e.y))
-                } else {
-                    (point(a.x, a.y + px(dy)), point(e.x, e.y - px(dy)))
-                };
-                let mut path = gpui::PathBuilder::stroke(zephium_ui::tokens::line::link());
-                path.move_to(a);
-                if l.bends.is_some() {
-                    for v in l.bends.iter().flatten() {
-                        path.line_to(point(o.x + px(v.x), o.y + px(v.y)));
-                    }
-                    path.line_to(e);
-                } else {
-                    path.cubic_bezier_to(e, c1, c2);
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, l.color);
-                }
-                let r = zephium_ui::tokens::line::link() * 2.;
-                let mut dot = gpui::PathBuilder::fill();
-                dot.move_to(point(e.x + r, e.y));
-                dot.arc_to(point(r, r), px(0.), false, true, point(e.x - r, e.y));
-                dot.arc_to(point(r, r), px(0.), false, true, point(e.x + r, e.y));
-                if let Ok(path) = dot.build() {
-                    window.paint_path(path, l.color);
-                }
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-    .into_any_element()
 }

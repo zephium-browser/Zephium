@@ -5,7 +5,7 @@ use crate::{
     owner::{Feed, Owner, Receipt, Result, STALE},
 };
 use std::{
-    sync::{mpsc, Arc, Weak},
+    sync::{mpsc, Arc},
     time::Duration,
 };
 pub use zephium_core::downloads::DownloadCall as DownloadAsk;
@@ -13,7 +13,6 @@ use zephium_core::{
     downloads::*,
     ports::engine::{Engine, Partition},
 };
-use zephium_engine::WebviewEngine;
 
 #[derive(Default, Clone)]
 pub struct Downloads {
@@ -57,12 +56,9 @@ impl Library {
         let settled = self.task.await.is_ok();
         self.owner.drain().await && settled
     }
-    pub(crate) fn new(
-        engine: Weak<WebviewEngine>,
-        partition: Partition,
-        events: async_channel::Sender<Event>,
-    ) -> Self {
+    pub(crate) fn new(native: crate::profiles::Native, partition: Partition) -> Self {
         let owner = Owner::new(Downloads::default(), move |req: Request, old| {
+            let (engine, events) = native.get().ok_or("Downloads aren’t ready.")?;
             let engine = engine.upgrade().ok_or(crate::owner::CLOSED)?;
             admit(old, &req.call)?;
             let (tx, rx) = mpsc::sync_channel(1);
@@ -94,7 +90,7 @@ impl Library {
                     next.next = cursor;
                     next.loaded = true;
                     let update = next.merge(entries, Vec::new(), cleanup, first);
-                    super::cards::emit(&events, Event::Downloads(update));
+                    super::cards::emit(events, Event::Downloads(update));
                     DownloadResponse::Applied
                 }
                 DownloadResponse::Updates {
@@ -103,7 +99,7 @@ impl Library {
                     cleanup,
                 } => {
                     let update = next.merge(entries, removed, cleanup, false);
-                    super::cards::emit(&events, Event::Downloads(update));
+                    super::cards::emit(events, Event::Downloads(update));
                     DownloadResponse::Applied
                 }
                 r @ DownloadResponse::Preferences { .. } => {
