@@ -8113,7 +8113,7 @@ dependencies = [
 name = "zephium-page-assist"
 version = "0.1.0"
 dependencies = [
- "cssparser 0.37.0",
+ "cssparser 0.38.0",
  "proptest",
  "zephium-ipc",
 ]
