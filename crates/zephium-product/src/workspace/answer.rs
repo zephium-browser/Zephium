@@ -1,10 +1,13 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
+mod schedule;
+mod sums;
 mod verdict;
 use super::comparison::{around, as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
 use super::money::measured;
 use super::*;
+pub(crate) use schedule::Schedule;
 use std::collections::{BTreeMap, HashSet};
 pub(crate) use verdict::{Choice, Design};
 use zephium_core::work::{artifact::*, comparison::*, context::truncate};
@@ -496,7 +499,14 @@ pub enum Output {
     },
 }
 
+pub(super) const PAUSED: &str = "I couldn’t verify the answer from these pages. You can try again.";
+
 impl Answer {
+    pub(super) fn clear_pause(&mut self) {
+        self.blocks
+            .retain(|b| !matches!(&b.part,Part::Text {text,..} if b.id==100 && text==PAUSED));
+    }
+
     pub(super) fn language(&self) -> &str {
         self.design.as_ref().map_or("en", |d| &d.language)
     }
@@ -675,7 +685,7 @@ impl Answer {
             return Ok(None);
         };
         let decided = self.design.as_ref().map(|d| d.choice);
-        if decided == Some(Choice::None) {
+        if matches!(decided, Some(Choice::None | Choice::Plan)) {
             *pick = None;
             return Ok(None);
         }
@@ -956,10 +966,8 @@ impl<'a> Context<'a> {
                     .any(|op| matches!(op, Value { .. } | Money { .. } | Control(_))),
         )?;
         self.left = self.left.checked_sub(expr.len()).ok_or(Error::Capacity)?;
-        let mut stack = Vec::<i128>::with_capacity(expr.len());
-        let pop = |s: &mut Vec<i128>| s.pop().ok_or(Error::Invalid);
-        for op in expr {
-            let n = match op {
+        Self::calculate(expr, |_, op| {
+            Ok(match op {
                 Constant(n) => i128::from(*n) * ONE,
                 Millionths(n) => i128::from(*n),
                 Control(id) => {
@@ -998,7 +1006,6 @@ impl<'a> Context<'a> {
                         why(format!("{text} is not one amount; copy a single number"))
                     })?
                 }
-                Unit(_) => continue,
                 Least | Most => return Err(Error::Invalid),
                 Field(label) => {
                     let v = row
@@ -1009,6 +1016,25 @@ impl<'a> Context<'a> {
                         .map(|n| i128::from(n) * ONE)
                         .ok_or(Error::Invalid)?
                 }
+                _ => return Err(Error::Invalid),
+            })
+        })
+    }
+
+    fn calculate(expr: &Formula, input: impl Fn(usize, &Op) -> Result<i128>) -> Result<i128> {
+        use Op::*;
+        let mut stack = Vec::<i128>::with_capacity(expr.len());
+        let pop = |s: &mut Vec<i128>| s.pop().ok_or(Error::Invalid);
+        for (i, op) in expr.iter().enumerate() {
+            let n = match op {
+                Unit(_) => continue,
+                Constant(_)
+                | Millionths(_)
+                | Control(_)
+                | Value { .. }
+                | Money { .. }
+                | Field(_) => input(i, op)?,
+                Least | Most => return Err(Error::Invalid),
                 If => {
                     let no = pop(&mut stack)?;
                     let yes = pop(&mut stack)?;
@@ -1222,6 +1248,11 @@ impl<'a> Context<'a> {
                                     totals.push((i, value));
                                 }
                                 match expr.last() {
+                                    Some(Op::Unit(unit))
+                                        if design.is_some_and(|d| d.choice == Choice::Plan) =>
+                                    {
+                                        formula::precise(value, unit, language, false)
+                                    }
                                     Some(Op::Unit(unit)) => formula::written(value, unit, language),
                                     _ => formula::shown(
                                         value,

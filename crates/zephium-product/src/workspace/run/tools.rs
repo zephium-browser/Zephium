@@ -214,7 +214,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Command::Stop => {
                 self.halt();
-                self.close_early().await;
+                self.close_early(false).await;
                 self.status(TaskState::Cancelled).await?;
                 self.log(Activity::Stopped);
             }
@@ -474,6 +474,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 if design.as_ref().is_some_and(|d| !d.valid()) {
                     return Err(why("provide a language code, up to three short controls and either no options or two to eleven distinct names under 64 bytes".into()));
+                }
+                let mut design = design;
+                if let Some(d) = &mut design {
+                    d.controls_for(&self.state.words())?;
                 }
                 self.state.answer.design = design;
                 self.state.plan = steps.clone();
@@ -800,6 +804,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.answer().check_context(&block)?;
                 self.publish_checked(block).await?;
             }
+            Tool::Schedule(schedule) => {
+                let design = self.answer().design.as_ref().ok_or(Error::Invalid)?;
+                let answer = schedule.build(design, &self.state.sources, &self.state.words())?;
+                let values = answer.render(&self.state.sources, &self.state.request.words)?;
+                self.show_answer(answer, values, 4).await?;
+            }
             Tool::Insufficient { sources } => {
                 require(
                     !sources.is_empty()
@@ -838,14 +848,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         "publish a cited text lead with a short title, matching the pick".into(),
                     ));
                 }
-                // An answer from several pages is built, not only written.
+                // A cited explanation can stand alone, including a gap
+                // documented across the relevant pages.
                 let pages = self.pages();
                 let built = self
                     .answer()
                     .blocks()
                     .iter()
                     .any(|b| !matches!(b.part, Part::Control { .. } | Part::Text { .. }));
-                if pages >= 2 && !built && !self.answer().insufficient() {
+                let cited_text = self.answer().design.as_ref().is_some_and(|d| d.choice == Choice::None)
+                    && self.answer().blocks().iter().any(|b| matches!(&b.part,Part::Text{sources,..} if sources.iter().any(|s| Some(s) != sources.first())));
+                if pages >= 2 && !built && !self.answer().insufficient() && !cited_text {
                     return Err(why(
                         "publish the table, plan, diagram or chart the question needs".into(),
                     ));
@@ -1056,7 +1069,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
-    async fn publish_checked(&mut self, mut block: Block) -> Result<()> {
+    pub(super) async fn publish_checked(&mut self, mut block: Block) -> Result<()> {
         if let Part::Image { source, .. } = block.part
             && !matches!(self.state.source(source)?.kind, CardKind::Image(_))
         {
@@ -1146,7 +1159,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         answer::unsupported(&block.part, &self.state.sources, &self.state.words())?;
         let mut answer = self.answer().clone();
         answer.put(block.clone())?;
-        let mut values = match answer.refresh(&self.state.sources, &self.state.request.words) {
+        self.answer()
+            .check_sums(&block.part, &self.state.sources, &self.state.words())?;
+        let values = match answer.refresh(&self.state.sources, &self.state.request.words) {
             // A quote is a garnish: one that cannot stand is left out.
             Err(Error::Invalid) if matches!(block.part, Part::Excerpt { .. }) => {
                 self.dropped = Some(
@@ -1163,6 +1178,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .into(),
             ));
         }
+        self.show_answer(answer, values, block.id).await
+    }
+
+    async fn show_answer(
+        &mut self,
+        answer: Answer,
+        mut values: BTreeMap<u16, Output>,
+        changed: u16,
+    ) -> Result<()> {
         if self.state.card.is_none() {
             let title = truncate(&self.state.request.words, 160).0;
             let draft = ResourceDraft {
@@ -1209,14 +1233,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let old = std::mem::replace(&mut self.state.answer, answer);
         for (i, b) in self.state.answer.blocks().iter().enumerate() {
             let output = values.remove(&b.id).ok_or(Error::Invalid)?;
-            if b.id == block.id
+            if b.id == changed
                 || old.blocks().get(i) != Some(b)
                 || before.get(&b.id) != Some(&output)
             {
                 self.events.push(Event::Part(b.clone(), output));
             }
         }
-        self.log(Activity::Part(block.id));
+        self.log(Activity::Part(changed));
         Ok(())
     }
 }

@@ -1074,3 +1074,104 @@ fn the_recommendation_is_cited_and_follows_the_budget_without_prose() {
         );
     }
 }
+
+#[test]
+fn calculated_results_must_use_each_input_and_balance_units() {
+    let sources = [page("Subscription $9/month. Setup $5. Parcel 8 kg.")];
+    let mut answer = Answer::default();
+    answer.put(serde_json::from_value(json!({"id":1,"part":{"kind":"control","label":"Term","unit":"months","input":{"number":{"min":1,"max":60}},"value":24}})).unwrap()).unwrap();
+    let check = |expression: &str, unit: &str| {
+        let part = serde_json::from_value(json!({"kind":"table","columns":["","Cost"],"rows":[[{"label":"Charge"},{"calculated":expression,"unit":unit}]]})).unwrap();
+        take_why();
+        answer.check_sums(&part, &sources, "")
+    };
+    check(r#"s1("$9/month") * c1 + s1("$5")"#, "USD").unwrap();
+    for (formula, input) in [
+        (r#"s1("$9/month") * c1 / 9"#, "$9"),
+        (r#"s1("$9/month") * c1 / s1("$9/month")"#, "$9"),
+        (r#"s1("$5") * c1 / c1"#, "c1"),
+        (r#"s1("$5") + 0 * s1("$9/month")"#, "$9"),
+    ] {
+        assert_eq!(check(formula, "USD"), Err(Error::Invalid));
+        assert!(take_why().unwrap().contains(input));
+    }
+    for (formula, unit) in [
+        (r#"s1("$9/month") * c1"#, "EUR"),
+        (r#"s1("$9/month") / c1"#, "USD"),
+        (r#"s1("$9/month") * s1("8 kg")"#, "USD"),
+        (r#"s1("$9")"#, "USD"),
+        (r#"s1("$5") + s1("8 kg")"#, "USD"),
+    ] {
+        assert!(check(formula, unit).is_err(), "{formula}");
+    }
+}
+
+#[test]
+fn a_rate_is_not_transferable_between_customers_or_dates() {
+    let sources = [page("July 9, 2022\nCapacity: 9 litres.\nNew customers pay $17 in March 2025.\n| Class | Effective from 8 May 2023 |\n| Adult | 3.25% |")];
+    let check = |label: &str, amount: &str, request: &str| {
+        let part = serde_json::from_value(json!({"kind":"table","columns":["","Rate"],"rows":[[{"label":label},{"observed":{"text":amount,"source":1}}]]})).unwrap();
+        Answer::default().check_sums(&part, &sources, request)
+    };
+    check("Capacity", "9 litres", "").unwrap();
+    assert!(check("March 2025", "$17", "").is_err());
+    check("New customers, March 2025", "$17", "").unwrap();
+    assert!(check("New customers, March 2025", "$17", "March 2024").is_err());
+    assert!(check("Annual rate", "3.25%", "January 2024").is_err());
+}
+
+#[test]
+fn an_unpriced_item_survives_and_the_partial_budget_recalculates() {
+    let sources = [page("A workshop. Clay is $18 per person. Bring a smock.")];
+    let design = Design {
+        choice: Choice::Plan,
+        controls: vec!["People".into(), "Limit".into()],
+        options: vec![],
+        language: "en".into(),
+    };
+    let schedule:answer::Schedule=serde_json::from_value(json!({
+        "title":"Workshop","first":{"text":"Reserve the workshop.","source":1},
+        "heading":"Steps","days":false,"steps":[{"text":"Bring a smock.","source":1},{"text":"Collect the clay.","source":1}],
+        "currency":"USD","limit":2,"controls":[
+            {"label":"People","unit":"people","min":1,"max":10,"value":3},
+            {"label":"Limit","unit":"USD","min":0,"max":500,"value":80}],
+        "costs":[{"label":"Clay","formula":"s1(\"$18\") * c1"},{"label":"Smock","formula":""}],
+        "labels":{"item":"Item","cost":"Cost","total":"Total","partial":"Partial total","remaining":"Left","unknown":"Price missing"}
+    })).unwrap();
+    let mut answer = schedule.build(&design, &sources, "").unwrap();
+    for (people, total, left) in [(3, "$54", "$26"), (5, "$90", "−$10")] {
+        answer.set(1, people).unwrap();
+        let values = answer.render(&sources, "").unwrap();
+        let Output::Table(rows, None) = &values[&5] else {
+            panic!()
+        };
+        assert_eq!(rows[1], ["Smock", "Price missing"]);
+        assert_eq!(rows[2], ["Partial total", total]);
+        assert_eq!(rows[3], ["Left", left]);
+    }
+}
+
+#[tokio::test]
+async fn a_paused_plan_explains_the_gap_without_becoming_a_finished_answer() {
+    let (_directory, service, mut run, lead, _) = run(vec![]).await;
+    run.state.sources.push(page("No opening times."));
+    run.state.answer.design = Some(Design {
+        choice: Choice::Plan,
+        controls: vec![],
+        options: vec![],
+        language: "en".into(),
+    });
+    run.stalls = 3;
+    while run.status_now() == TaskState::Running {
+        if let Err(e) = run.advance(&lead).await {
+            assert_eq!(e, Error::Capacity);
+            break;
+        }
+    }
+    assert_eq!(run.status_now(), TaskState::Waiting);
+    assert!(matches!(&run.answer().blocks()[0].part,Part::Text{sources,..} if sources==&[1]));
+    let resumed = service.resume(run.key()).await.unwrap();
+    assert!(resumed.answer().blocks().is_empty());
+    assert!(resumed.answer().missing_parts().is_some());
+    service.product.close().await.unwrap();
+}

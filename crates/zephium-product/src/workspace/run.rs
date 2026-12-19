@@ -666,6 +666,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             }
         } else {
             require(!run.state.status.closed())?;
+            run.state.answer.clear_pause();
             run.log(Activity::Continued);
             run.save().await?;
             run.status(TaskState::Running).await?;
@@ -958,6 +959,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             if !self.state.dispatching
                 && matches!(e, Error::Model(_) | Error::Capacity | Error::Unavailable)
             {
+                if !self.state.acts()
+                    && self.host.reads_results()
+                    && self.pages() > 0
+                    && self
+                        .answer()
+                        .blocks()
+                        .iter()
+                        .all(|b| matches!(b.part, Part::Control { .. }))
+                {
+                    self.close_early(true).await;
+                }
                 self.log(Activity::Paused);
                 self.save().await?;
                 self.status(TaskState::Waiting).await?;

@@ -7,6 +7,7 @@ use super::*;
 pub(crate) enum Choice {
     None,
     Recommend,
+    Plan,
     Least,
     Most,
 }
@@ -29,6 +30,55 @@ impl Design {
             && safe(&self.language, 16)
     }
 
+    pub(crate) fn controls_for(&mut self, request: &str) -> Result<()> {
+        if self.choice == Choice::Recommend
+            && self.controls.is_empty()
+            && let Some(limit) = request
+                .split_whitespace()
+                .find(|w| w.contains(['€', '$', '£']) && formula::amount(w).is_some())
+        {
+            self.controls.push(limit.to_owned());
+        }
+        // A single, dimensioned quantity outside the option names is usage.
+        // Repeated specifications belong to the options, not the person.
+        if self.ranked()
+            && let Some((_, quantity)) = self.usage(request)
+            && self.controls.is_empty()
+        {
+            self.controls.push(quantity);
+        }
+        if self.controls.iter().any(|label| !safe(label, 100)) {
+            return Err(why("Use short labels for quantities.".into()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn usage(&self, request: &str) -> Option<(i128, String)> {
+        let words = request.split_whitespace().collect::<Vec<_>>();
+        let mut quantities = words.windows(2).filter_map(|pair| {
+            let unit = pair[1].trim_end_matches(|c: char| !c.is_alphabetic());
+            if !matches!(
+                unit.to_ascii_lowercase().as_str(),
+                "km" | "mi"
+                    | "miles"
+                    | "kwh"
+                    | "litres"
+                    | "liters"
+                    | "gallons"
+                    | "hours"
+                    | "rides"
+                    | "trips"
+            ) {
+                return None;
+            }
+            let n = formula::amount(pair[0])?;
+            let label = format!("{} {unit}", pair[0]);
+            (n > 0 && !self.options.iter().any(|o| o.contains(&label))).then_some((n, label))
+        });
+        let quantity = quantities.next()?;
+        quantities.next().is_none().then_some(quantity)
+    }
+
     pub(crate) fn ranked(&self) -> bool {
         matches!(self.choice, Choice::Least | Choice::Most)
     }
@@ -46,12 +96,20 @@ impl Answer {
     }
 
     pub(crate) fn insufficient(&self) -> bool {
-        self.design.as_ref().is_some_and(Design::ranked) && !self.has_verdict()
+        self.design.as_ref().is_some_and(|d| d.ranked() || d.choice == Choice::None) && !self.has_verdict()
             && self.blocks.iter().any(|b| matches!(&b.part, Part::Text { text, .. } if text == language::unknown(self.language())))
     }
 
     pub(crate) fn abstain(&self, sources: Vec<Citation>) -> Result<Block> {
-        require(self.design.as_ref().is_some_and(Design::ranked) && !self.has_verdict())?;
+        require(
+            self.design
+                .as_ref()
+                .is_some_and(|d| d.ranked() || d.choice == Choice::None)
+                && self
+                    .blocks
+                    .iter()
+                    .all(|b| matches!(b.part, Part::Control { .. })),
+        )?;
         Ok(Block {
             id: 100,
             part: Part::Text {
@@ -110,6 +168,11 @@ impl Answer {
         let Some(plan) = &self.design else {
             return Ok(true);
         };
+        if plan.choice == Choice::Plan || self.insufficient() {
+            return Err(why(
+                "Use schedule for the complete plan, or stop after insufficient.".into(),
+            ));
+        }
         match &block.part {
             Part::Text { .. } if plan.ranked() => {
                 return Err(why("The verdict is calculated. Omit text.".into()))
@@ -167,7 +230,19 @@ impl Answer {
                 missing.push(format!("control {id} ({label}) used as c{id} in a formula"));
             }
         }
-        if d.choice != Choice::None
+        if d.choice == Choice::Plan {
+            if !self
+                .blocks
+                .iter()
+                .any(|b| matches!(b.part, Part::Plan { .. }))
+                || !self
+                    .blocks
+                    .iter()
+                    .any(|b| matches!(b.part, Part::Text { .. }))
+            {
+                missing.push("the schedule with costs and first decision".into());
+            }
+        } else if d.choice != Choice::None
             && !self
                 .blocks
                 .iter()

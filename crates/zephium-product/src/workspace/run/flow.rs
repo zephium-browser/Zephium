@@ -792,7 +792,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.carry_out(tool, true, false).await?;
                 }
                 Ok(Tool::Explain { .. }) => {}
-                Ok(tool @ Tool::Insufficient { .. }) => {
+                Ok(tool @ (Tool::Insufficient { .. } | Tool::Schedule(_))) => {
                     turn.finish = true;
                     self.carry_out(tool, true, false).await?;
                 }
@@ -967,7 +967,32 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if self.answer().has_verdict() && !turn.look {
             turn.finish = turn.explaining && (turn.done || self.stalls >= 1);
         }
-        if self.answer().insufficient() {
+        // After repeated rejected comparisons, stop at the evidence. Never
+        // turn a transport error or a failed action into a completed answer.
+        if !reading
+            && !turn.look
+            && !turn.reasons.is_empty()
+            && (self.stalls >= 2 || self.calls >= 4)
+            && self.answer().design.as_ref().is_some_and(Design::ranked)
+            && !self.answer().has_verdict()
+            && !self.answer().insufficient()
+            && !self.state.acts()
+            && self.pages() > 0
+        {
+            self.execute(Tool::Insufficient {
+                sources: self.read_pages(),
+            })
+            .await?;
+        }
+        if self.answer().insufficient()
+            || (self
+                .answer()
+                .design
+                .as_ref()
+                .is_some_and(|d| d.choice == Choice::Plan)
+                && self.answer().missing_parts().is_none())
+        {
+            turn.broken = false;
             turn.finish = true;
         }
         if turn.finish && !reading {
@@ -1094,18 +1119,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.publish(block).await
     }
 
-    /// Leaves what was found behind when the person stops a run before its
-    /// answer is written, and says what it rests on.
-    pub(super) async fn close_early(&mut self) {
-        let pages: Vec<Citation> = self
-            .state
+    fn read_pages(&self) -> Vec<Citation> {
+        self.state
             .sources
             .iter()
             .enumerate()
             .filter(|(_, s)| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
             .map(|(i, _)| i as Citation + 1)
             .take(16)
-            .collect();
+            .collect()
+    }
+
+    /// Keep a person's stop distinct from an evidence-based answer.
+    pub(super) async fn close_early(&mut self, paused: bool) {
+        let pages = self.read_pages();
         if pages.is_empty() {
             return;
         }
@@ -1115,8 +1142,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         let blocks = self.answer().blocks();
         let written = blocks.iter().any(|b| matches!(b.part, Part::Text { .. }));
-        let id = blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
-        let (title, text) = if written {
+        let Some(id) = (100..=164).find(|id| !blocks.iter().any(|b| b.id == *id)) else {
+            return;
+        };
+        let (title, text) = if paused {
+            ("", answer::PAUSED.to_owned())
+        } else if written {
             (
                 "Stopped before it was finished",
                 format!("What is here rests on the {count} read until then."),
@@ -1138,6 +1169,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             },
         };
         // Stopping never waits on whether this can be added.
-        let _ = self.publish(block).await;
+        let _ = self.publish_checked(block).await;
     }
 }

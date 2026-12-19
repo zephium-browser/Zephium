@@ -58,6 +58,9 @@ async fn locked_interrupted_then_reopened() {
     assert!(store.flush());
     store.record_visit(id, url.into(), "Article".into());
     assert!(store.set_app_setting("zoom.default".into(), "125".into()));
+    // The first visit opens and migrates the profile database. Wait for
+    // durability before starting the interactive bookmark request's timeout.
+    assert!(store.flush());
     assert!(matches!(
         store.bookmarks(
             id,

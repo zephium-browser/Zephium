@@ -66,6 +66,7 @@ pub(super) enum Tool {
         disagreement: String,
         sources: Vec<Citation>,
     },
+    Schedule(Box<answer::Schedule>),
     Insufficient {
         sources: Vec<Citation>,
     },
@@ -88,6 +89,7 @@ impl Tool {
             Self::Publish { .. } => "publish",
             Self::Learned { .. } => "learned",
             Self::Explain { .. } => "explain",
+            Self::Schedule(_) => "schedule",
             Self::Insufficient { .. } => "insufficient",
             Self::Finish {} => "finish",
         }
@@ -128,10 +130,10 @@ fn tools(results: bool, look: bool) -> Vec<WorkModelTool> {
         json!({
             "name":string,
             "language":string,
-            "choice":{"type":"string","enum":["least","most","recommend","none"]},
+            "choice":{"type":"string","enum":["least","most","recommend","plan","none"],"description":"Use most for higher or longer, least for lower or shorter. Use plan to arrange a visit or project."},
             "options":{"type":"array","items":string,"maxItems":11},
-            "inputs":{"type":"string","enum":["fixed","adjustable"],"description":"fixed for measurements, published terms and per-unit comparisons. adjustable only for a user scenario."},
-            "controls":{"type":"array","items":string,"maxItems":3,"description":"Empty for fixed comparisons. Only assumptions shared across options, never the fact sought."},
+            "shared_rate":{"type":"string","description":"Label for an adjustable price per unit shared by alternatives when computing running costs. Empty for fixed facts, distinct prices or no common rate."},
+            "controls":{"type":"array","items":string,"maxItems":3,"description":"Short numeric labels. Include the user’s numeric quantities and spending cap. Omit the separate shared_rate."},
             "steps":{"type":"array","items":string,"minItems":2,"description":"At least two short strings, one per fact","maxItems":4},
             "searches":{"type":"array","minItems":1,"maxItems":4,"items":{
                 "type":"object",
@@ -213,16 +215,18 @@ const RULES: &str = "You work inside Zephium, a browser that answers on a canvas
 /// Turn one: decide what to find out. Reading follows without a model.
 const LOOK: &str = r#"
 If given an address, open it with web_fetch. Otherwise call look once. A search for the person's words is already running.
-language: answer language code. name: a short folder name. choice: least or most for a single deciding measure, recommend for choosing by needs, none for explanation, planning, breakdown or comparison without a winner. For least/most options must contain every named alternative in order, one short name per option. Otherwise options [].
-inputs: fixed and controls: [] by default. Published facts and their ratios are fixed even when calculated. Never turn a measure, option, test condition or comparison period into a control.
-For a personal scenario choose adjustable and list only the shared assumptions the person can change (up to three short labels): quantities of use and common variable rates for ongoing costs, group size, duration and spending limit for a plan, or budget for a recommendation. If specific controls are requested, use just those.
+language: answer language code. name: a short folder name. Choose by the requested outcome:
+plan = arrange an activity, itinerary or project (even just a place, time and budget). Use adjustable controls for headcount, duration and spending limit as applicable, never preferences or dates.
+least/most = compare a single deciding measure, including historical or uncertain questions. List every alternative in options in order, short names. For all other choices options [].
+recommend = pick by preferences, with budget if given. none = explain or compare without choosing.
+A quantity of use given by the person is adjustable even when precise. For running costs include BOTH usage and the shared variable rate, e.g. controls: ["Hours"], shared_rate: "Hourly wage". Keep published specs, option sizes, conversions and fixed comparison terms fixed (controls: []). Up to three controls.
 steps: always give a JSON array with 2 to 4 separate strings, one for each fact to establish, e.g. ["Check the test conditions","Find the results"]. Cover all inputs. searches: one precise local query per step with its step number from 1, using relevant names, dates, places and units. trust: domains of primary and independent sources. open: up to two certain public HTTPS sources. For follow-ups seek only what the earlier answer lacks. Correct any refusal."#;
 
 const CALCULATE: &str = r#"
-Publish blocks {"id":n,"part":{...}} from numbered pages. Replace refused parts under their original ids. Start with design.controls in order from id 1, then one table. Use all controls. Give numeric controls their real values, unit and decimal places (0 to 6), starting at the person's input or a cited observation. Examples:
+Publish blocks {"id":n,"part":{...}} from numbered pages. Replace refused parts under their original ids. Start with design.controls in order from id 1, then one table. Use all controls. Keep applicable conditions and dates in row labels of six words or fewer. Give numeric controls their real values, unit and decimal places (0 to 6), starting at the person's input or a cited observation. Examples:
 {"kind":"control","label":"Sheets","unit":"","decimals":0,"input":{"number":{"min":1,"max":500}},"value":80}
 {"kind":"control","label":"Paper rate","unit":"EUR/sheet","decimals":4,"input":{"range":{"min":0,"max":1,"step":0.0001}},"value":0.0235}
-c1, c2 are actual values. Formulas use + - * / < <= == and if(condition,yes,no). s3("16 g") copies a single number with its unit exactly from page 3. Use this for every measured input. Only counts, conversions and user inputs may be constants. Cite page defaults in an observed row. An observed cell is {"observed":{"text":"16 g","source":3}} with six words at most. Use sN only inside formulas.
+Use base units for quantities and totals, units with / for rates. c1, c2 are actual values. Formulas use + - * / < <= == and if(condition,yes,no). s3("16 g") copies a single number with its unit exactly from page 3. Use this for every measured input. Constants are counts and conversions only. Never cancel an input. Use a single currency code for a money total. Cite page defaults in an observed row. An observed cell is {"observed":{"text":"16 g","source":3}} with six words at most. Use sN only inside formulas.
 "#;
 
 const RANKED: &str = r#"
@@ -237,13 +241,44 @@ const RECOMMEND: &str = r#"
 Compare options as columns, best fit first. Include price, fit, performance and a drawback. Pick the best eligible column by formula, zero if none. Respect strict limits. Example:
 {"kind":"table","title":"Options","columns":["","A","B"],"rows":[[{"label":"Price"},{"observed":{"text":"$39","source":3}},{"observed":{"text":"$27","source":5}}]],"pick":"if(s3(\"$39\") < c1, 1, if(s5(\"$27\") < c1, 2, 0))"}"#;
 
+const SCHEDULE: &str = r#"
+Call schedule once in the answer language. First: what to settle before starting. Steps: a practical sequence by day or stage. Cite each. Keep amounts out of prose. Costs: one row per expense in the same currency. Copy one exact price from page N as sN("...") and multiply by the relevant controls c1, c2 etc in design order. Example: {"label":"Materials per attendee","formula":"s4(\"$18\") * c1"}. Put restrictions, rate dates or estimate basis in the label. For a missing price use an empty formula. Never substitute a different date or currency. No totals or pick: code adds up and deducts from the limit. Labels under six words. Use the same currency code for limit and totals."#;
+
+fn schedule_tool() -> WorkModelTool {
+    let words = json!({"type":"string"});
+    let integer = json!({"type":"integer"});
+    let fact = json!({"type":"object","properties":{"text":words,"source":integer},"required":["text","source"]});
+    let props = json!({
+        "title":words,"first":fact,"heading":words,"days":{"type":"boolean"},
+        "steps":{"type":"array","items":fact,"minItems":2,"maxItems":24},
+        "controls":{"type":"array","maxItems":3,"description":"In design order. Numeric values and bounds in whole units.","items":{
+            "type":"object","properties":{"label":words,"unit":words,"value":integer,"min":integer,"max":integer},"required":["label","unit","value","min","max"]}},
+        "currency":words,"limit":{"type":"integer","description":"1-based id of spending limit control, 0 if absent"},
+        "costs":{"type":"array","maxItems":12,"items":{"type":"object","properties":{"label":words,"formula":words},"required":["label","formula"]}},
+        "labels":{"type":"object","description":"Translate these labels for the table.",
+            "properties":{"item":words,"cost":words,"unknown":words,"total":words,"partial":{"type":"string","description":"Translate Partial total, explicitly indicating that some costs are missing."},"remaining":words},
+            "required":["item","cost","unknown","total","partial","remaining"]}
+    });
+    let required = props
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.keys())
+        .collect::<Vec<_>>();
+    WorkModelTool {
+        name: "schedule".into(),
+        description: "Give the complete plan and itemized costs.".into(),
+        strict: false,
+        schema: json!({"type":"object","properties":props,"required":required,"additionalProperties":false}),
+    }
+}
+
 const TOTAL: &str = r#"
 Show the calculations without a pick. Label partial estimates and range endpoints. Sum known costs and subtract the same total from any spending limit. Example:
 {"kind":"table","title":"Print job","columns":["Item","Cost"],"rows":[[{"label":"Total"},{"calculated":"c1 * c2 + s2(\"€6\")","unit":"EUR"}]]}"#;
 
 const ANSWER: &str = r#"
 Publish only new, useful blocks {"id":n,"part":{...}}. Correct refused parts under the same ids. Finish with done:true. Build on earlier answers, citing the underlying pages. Use plain words in the answer language and its currency conventions. Meet every condition. Prefer comparable, recent primary evidence. Identify gaps, assumptions and disagreements. Every fact is {"text":"...","source":n} from numbered page n. Copy numbers and names exactly. Never invent them.
-The first text is the lead. Give a clear answer in its short title and explain why in two sentences. For a recommendation the lead already follows the pick. Add only supporting context. Never repeat a published table. Add the useful supporting parts for this question.
+If the pages cannot settle the question call insufficient with the page numbers. The first text is the lead. Give a clear answer in its short title and explain why in two sentences. For a recommendation the lead already follows the pick. Add only supporting context. Never repeat a published table. Add the useful supporting parts for this question.
 text {"kind":"text","title":"...","text":"...","sources":[1],"cases":[{"when":"formula","title":"...","text":"..."}],"values":[{"value":"formula","unit":"EUR"}]}. Optional cases override title and text at first match. Optional values replace {1}, {2}. No markdown.
 table {"kind":"table","title":"...","columns":["","A","B"],"rows":[[{"label":"Finish"},{"observed":{"text":"Matte","source":3}},{"observed":{"text":"Gloss","source":5}}]]}. Compare on distinct criteria with short cells.
 plan {"kind":"plan","title":"...","days":false,"items":[{"text":"...","source":4}],"tasks":false}. Write specific steps in your own words. Use days:true for a schedule grouped by day, tasks:true for actionable tasks.
@@ -285,6 +320,7 @@ pub(super) fn request(
     let acts = !results || offers || run.acts();
     let design = run.answer.design.as_ref();
     let ranked = design.is_some_and(Design::ranked);
+    let planning = design.is_some_and(|d| d.choice == Choice::Plan);
     let explaining = run.answer.has_verdict() && matches!(stage, Stage::Write { call: 1.., .. });
     let inputs = !acts
         && !ranked
@@ -293,6 +329,7 @@ pub(super) fn request(
     let system = vec![WorkModelSystemBlock {
         text: match (look, acts) {
             (true, _) => format!("{RULES}\n{LOOK}"),
+            (false, _) if planning => format!("{RULES}\n{SCHEDULE}"),
             (false, _) if explaining => format!("{RULES}\n{EXPLAIN}"),
             (false, _) if ranked => format!("{RULES}\n{CALCULATE}{RANKED}"),
             (false, _) if building => {
@@ -342,7 +379,9 @@ pub(super) fn request(
             tools.retain(|t| t.name != "web_fetch");
         }
     }
-    if explaining {
+    if planning && !look {
+        tools = vec![schedule_tool()];
+    } else if explaining {
         let words = json!({"type":"string"});
         tools = vec![WorkModelTool {
             name: "explain".into(),
@@ -355,6 +394,8 @@ pub(super) fn request(
         }];
     } else if ranked && !look {
         tools.retain(|t| matches!(t.name.as_str(), "publish" | "web_search" | "read_results"));
+    }
+    if !look && !explaining && design.is_some_and(|d| d.ranked() || d.choice == Choice::None) {
         tools.push(WorkModelTool {
             name: "insufficient".into(), description: "Comparable figures were not found. Identify the missing evidence without a winner or amount.".into(), strict:false,
             schema:json!({"type":"object","properties":{"sources":{"type":"array","items":{"type":"integer"}}},"required":["sources"],"additionalProperties":false}),
@@ -425,6 +466,7 @@ pub(super) fn request(
     }
     if let (true, Stage::Write { call, .. }) = (results, stage) {
         let next = match call {
+            _ if planning => "Supply the entire schedule now, including unpriced items.",
             _ if explaining => "Give the cited context now.",
             _ if ranked => "Complete the deciding table or report insufficient evidence.",
             _ if building => "Publish the controls and main table only. done:false",
@@ -435,7 +477,11 @@ pub(super) fn request(
             0 => "Start with the lead and build the answer.",
             _ => "Finish what is missing. done:true",
         };
-        let check = if dig && call == 0 { MISSING } else { "" };
+        let check = if !planning && dig && call == 0 {
+            MISSING
+        } else {
+            ""
+        };
         context["next"] = json!(format!("{check}{next}"));
     }
     parts.push(Text(boundary.evidence(context.to_string())));
@@ -464,7 +510,7 @@ pub(super) fn request(
         }),
         native_search: false,
         parallel_tools: true,
-        tool_choice: if !explaining && matches!(stage, Stage::Write { stuck: true, .. }) {
+        tool_choice: if design.is_none() && matches!(stage, Stage::Write { stuck: true, .. }) {
             WorkModelToolChoice::Named("publish".into())
         } else {
             WorkModelToolChoice::Required
@@ -591,11 +637,14 @@ pub(super) fn parse(call: WorkModelToolCall) -> Result<Vec<Asked>> {
         "look" => {
             let steps = list(arguments["steps"].take());
             let searches = served(&steps, &list(arguments["searches"].take()));
-            let controls = if arguments["inputs"] == "fixed" {
-                vec![]
-            } else {
-                list(arguments["controls"].take())
-            };
+            let mut controls = list(arguments["controls"].take());
+            if let Some(rate) = arguments["shared_rate"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                && !controls.iter().any(|c| c == rate)
+            {
+                controls.push(json!(rate));
+            }
             let design = arguments.get("choice").cloned().map(|choice| json!({
                 "choice":choice, "options":list(arguments["options"].take()), "controls":controls, "language":arguments["language"].take()
             }));
