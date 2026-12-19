@@ -5,16 +5,28 @@ import {
   type WebExtensionStoreButtonState,
   type WebExtensionView,
 } from "$shared/ipc/bindings";
+import { readRegistry } from "./registry-list";
 import { events } from "$shared/ipc/native-events";
+import { IS_MAC, IS_WINDOWS } from "$shared/platform";
+import { panel_action_failed } from "$shared/i18n/messages/panel_action_failed.js";
+import { settings_save_error } from "$shared/i18n/messages/settings_save_error.js";
 
-let available = $state<boolean | null>(null);
+let available = $state(false);
+let listing = $state(false);
+let registryFailed = $state(false);
+// Undefined before the first profile projection, null after it is retired.
+let listProfile: string | null | undefined;
+let profileEpoch = 0;
 let installed = $state<WebExtensionView[]>([]);
 let pendingReview = $state<WebExtensionReview | null>(null);
 let preparing = $state(false);
 let confirming = $state(false);
 // The extension just added, until it has started.
 let settling = $state<string | null>(null);
+let confirmationRead = 0;
+let retryableStartupRead = 0;
 let failure = $state<string | null>(null);
+let startUnknown = $state(false);
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 // The Shell answers each list read with the registry as it was when the read
 // ran, so a read that settles late can be older than one already applied.
@@ -31,13 +43,18 @@ let removalTimer: ReturnType<typeof setTimeout> | undefined;
 // the Extensions page asks to confirm.
 let removalRequested = $state<string | null>(null);
 
-export const isAvailable = () => available === true;
+export const isAvailable = () => available;
+// Opening the manager can retry a failed read without enabling store actions.
+export const canManage = () => available || ((listing || registryFailed) && (IS_MAC || IS_WINDOWS));
+export const isListing = () => listing;
+export const listFailed = () => registryFailed;
 export const list = () => installed;
 export const review = () => pendingReview;
 export const isPreparing = () => preparing;
 export const isConfirming = () => confirming;
 export const isInstalling = () => preparing || confirming || settling !== null;
-export const error = () => failure;
+export const error = () =>
+  failure ?? (startUnknown && !pendingReview && !preparing ? settings_save_error() : null);
 export const accessRequest = () => accessQueue[0] ?? null;
 export const isAnswering = () => answering;
 export const accessError = () => accessFailure;
@@ -49,6 +66,29 @@ export const settleRemovalAsk = () => (removalAsked = null);
 export const requestRemoval = (id: string) => (removalRequested = id);
 export const isRemovalRequested = (id: string) => removalRequested === id;
 export const settleRemovalRequest = () => (removalRequested = null);
+
+// Only a confirmed list from this profile can survive a failed reload.
+export async function refreshProfile(profile: string | null): Promise<void> {
+  if (listProfile !== profile) {
+    listProfile = profile;
+    ++profileEpoch;
+    ++listRead;
+    if (pendingReview && !confirming) discardReview(pendingReview.review_id);
+    pendingReview = null;
+    clearTimeout(refreshTimer);
+    clearTimeout(removalTimer);
+    available = false;
+    listing = false;
+    registryFailed = false;
+    installed = [];
+    settling = null;
+    startUnknown = false;
+    failure = null;
+    removalAsked = null;
+    removalRequested = null;
+  }
+  if (profile !== null) await refresh();
+}
 
 /** What the store's in-page button shows on the listing `extensionId` in
  * `tabId`; native shows it only on that listing in front. */
@@ -102,39 +142,69 @@ export async function answerAccess(allowed: boolean): Promise<void> {
 export async function refresh(): Promise<void> {
   // Only the newest read may publish, whole: a slower, older answer must not
   // replace a newer list or restart its follow-up from stale rows.
+  if (listProfile === null) return;
+  listing = true;
   const read = ++listRead;
-  const result = await commands.webExtensionList();
+  clearTimeout(refreshTimer);
+  const result = await readRegistry();
+  // Give an incomplete first snapshot after confirmation exactly one more poll.
+  if (result.status === "incomplete" && read === confirmationRead) {
+    if (read === listRead) followStartup();
+    return;
+  }
   if (read !== listRead) return;
-  if (result.status === "ok") {
+  listing = false;
+  const wrongProfile =
+    result.status === "ok" &&
+    listProfile !== undefined &&
+    result.data.some((row) => row.profile_id !== listProfile);
+  registryFailed = result.status !== "ok" || wrongProfile;
+  if (result.status === "ok" && !wrongProfile) {
+    startUnknown = false;
     available = true;
     installed = result.data;
     if (settling !== null && named(settling)?.state !== "starting") settling = null;
-    // Extensions start in the background after a change; follow them until
-    // every one has settled.
-    clearTimeout(refreshTimer);
-    if (installed.some((extension) => extension.state === "starting")) {
-      refreshTimer = setTimeout(() => void refresh(), 600);
+    // A fresh starting row can survive one missed poll. A retained row
+    // must not keep scheduling reads while the registry is unavailable.
+    if (installed.some((row) => row.state === "starting")) {
+      retryableStartupRead = read + 1;
+      followStartup();
     }
   } else {
+    if (settling !== null) startUnknown = true;
     settling = null;
-    if (available === null) available = false;
+    if (read === retryableStartupRead) followStartup();
   }
 }
 
 type Reviewed =
   { status: "ok"; data: WebExtensionReview | null } | { status: "error"; error: string };
 
+function followStartup() {
+  refreshTimer = setTimeout(() => void refresh().catch(() => {}), 600);
+}
+
 // Every way of installing ends in the same review; one runs at a time.
 async function reviewing(request: () => Promise<Reviewed>): Promise<void> {
   if (preparing) return;
+  const epoch = profileEpoch;
   preparing = true;
   failure = null;
-  const result = await request();
-  preparing = false;
-  if (result.status === "ok") {
-    pendingReview = result.data;
-    failure = null;
-  } else failure = result.error;
+  try {
+    const result = await request();
+    if (epoch !== profileEpoch) {
+      if (result.status === "ok" && result.data) discardReview(result.data.review_id);
+      return;
+    }
+    if (result.status === "ok") {
+      pendingReview = result.data;
+      failure = null;
+    } else failure = result.error;
+  } catch {
+    if (epoch === profileEpoch) failure = panel_action_failed();
+  } finally {
+    preparing = false;
+  }
 }
 
 export const prepare = (tabId: string) => reviewing(() => commands.webExtensionPrepare(tabId));
@@ -152,15 +222,29 @@ export function listenForDrops(accept: () => boolean = () => true): Promise<() =
 export async function confirm(reviewId: string): Promise<void> {
   const current = pendingReview;
   if (current === null || current.review_id !== reviewId || confirming) return;
+  const epoch = profileEpoch;
   confirming = true;
-  const result = await commands.webExtensionConfirm(current.id, current.review_id);
-  confirming = false;
+  let result;
+  try {
+    result = await commands.webExtensionConfirm(current.id, current.review_id);
+  } catch {
+    if (pendingReview?.review_id === current.review_id) {
+      // The registry may have changed before we lost the reply. Never replay a confirmation.
+      failure = settings_save_error();
+      void refresh();
+    }
+    return;
+  } finally {
+    confirming = false;
+  }
+  if (epoch !== profileEpoch) return;
   if (result.status === "ok") {
     if (pendingReview?.review_id === current.review_id) {
       pendingReview = null;
       failure = null;
     }
     settling = current.id;
+    confirmationRead = listRead + 1;
     await refresh();
   } else if (pendingReview?.review_id === current.review_id) {
     failure = result.error;
@@ -171,7 +255,12 @@ export function cancel(reviewId: string): void {
   if (pendingReview?.review_id !== reviewId || confirming) return;
   pendingReview = null;
   failure = null;
-  void commands.webExtensionCancel(reviewId);
+  discardReview(reviewId);
+}
+
+function discardReview(reviewId: string): void {
+  // Dismissal grants nothing. A late cleanup failure must not reopen an old sheet.
+  void commands.webExtensionCancel(reviewId).catch(() => {});
 }
 
 export async function setEnabled(id: string, enabled: boolean): Promise<void> {

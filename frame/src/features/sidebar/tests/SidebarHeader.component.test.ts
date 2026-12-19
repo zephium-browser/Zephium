@@ -17,6 +17,7 @@ const native = vi.hoisted(() => ({
   home: "",
   kind: "default" as "default" | "incognito",
   available: false,
+  failed: false,
   actions: [] as unknown[],
   invoke: vi.fn(async (..._args: unknown[]) => {}),
 }));
@@ -25,7 +26,12 @@ vi.mock("$domain/blocker", async (original) => ({
   ...(await original<typeof import("$domain/blocker")>()),
   blocker: { status: () => ({ protection: "unavailable", applied_enabled: null, site: null }) },
 }));
-vi.mock("$domain/webext", () => ({ webext: { isAvailable: () => native.available } }));
+vi.mock("$domain/webext", () => ({
+  webext: {
+    isAvailable: () => native.available,
+    canManage: () => native.available || native.failed,
+  },
+}));
 vi.mock("$domain/extensions", () => ({
   extensions: { activeActions: () => native.actions, invoke: native.invoke },
 }));
@@ -56,6 +62,7 @@ afterEach(() => {
   native.home = "";
   native.kind = "default";
   native.available = false;
+  native.failed = false;
   native.actions = [];
   // A hold from a test never reaches the next one.
   window.dispatchEvent(new CustomEvent("zephium:popover-closed"));
@@ -81,6 +88,14 @@ async function rail(over: Parameters<typeof tabFixture>[0]) {
 
 // x, y, siteProtected, canHide, canClearData, extensions, manageExtensions
 const offersClearData = (call: unknown[]) => call[4];
+
+test("the collapsed rail can still open the manager after a failed list read", async () => {
+  native.failed = true;
+  native.actions = [menuAction(true)];
+  const call = await rail({ url: "https://example.com/" });
+  expect(call[5]).toEqual([]);
+  expect(call[6]).toBe(true);
+});
 
 test("the rail's menu offers to clear the data of a web page's site", async () => {
   expect(offersClearData(await rail({ url: "https://example.com/a" }))).toBe(true);
@@ -198,7 +213,8 @@ test("a popup chosen from the rail menu holds the column out until it closes", a
   await uiCommands.init();
   native.available = true;
   native.actions = [menuAction(true)];
-  await rail({ url: "https://example.com/" });
+  const call = await rail({ url: "https://example.com/" });
+  expect(call[5]).toEqual([{ id: "install-a", label: "Dark Reader", icon: null, enabled: true }]);
   emitNativeEvent("uiCommand", "extension.action=install-a");
   await expect.poll(() => native.invoke.mock.calls.length).toBe(1);
   // The popup takes the keyboard, so the column stays out until it closes.
@@ -212,7 +228,18 @@ test("a popup chosen from the rail menu holds the column out until it closes", a
   expect(native.invoke).toHaveBeenCalledTimes(1);
   expect(attention.wanted()).toBe(false);
 
+  // A registry can become unavailable between showing the menu and choosing the action.
+  native.actions = [menuAction(true)];
+  native.available = false;
+  native.failed = true;
+  emitNativeEvent("uiCommand", "extension.action=install-a");
+  await Promise.resolve();
+  expect(native.invoke).toHaveBeenCalledTimes(1);
+  expect(attention.wanted()).toBe(false);
+
   // An action that dispatches instead of presenting a popup holds nothing.
+  native.available = true;
+  native.failed = false;
   native.actions = [menuAction(false)];
   emitNativeEvent("uiCommand", "extension.action=install-a");
   await expect.poll(() => native.invoke.mock.calls.length).toBe(2);
