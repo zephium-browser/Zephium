@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { scene, skyEdgeLight, skyPlacement } from "$shared/sky";
+  import { scene, skyEdgeLight, skyPlacement } from "$shared/sky/light";
 
   /** Whether a new tab is in front, so the window takes the sky's light. */
   let { shown }: { shown: boolean } = $props();
