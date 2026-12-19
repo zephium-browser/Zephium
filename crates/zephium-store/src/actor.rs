@@ -264,6 +264,27 @@ impl WriteRetry {
     }
 }
 
+// A full mailbox consumes the same deadline as the reply.
+fn retry_admission(deadline: Instant) -> bool {
+    #[cfg(test)]
+    let now = tests::ADMISSION_TIME.get().unwrap_or_else(Instant::now);
+    #[cfg(not(test))]
+    let now = Instant::now();
+    let wait = deadline
+        .saturating_duration_since(now)
+        .min(Duration::from_millis(1));
+    if wait.is_zero() {
+        return false;
+    }
+    #[cfg(test)]
+    if tests::ADMISSION_TIME.get().is_some() {
+        tests::ADMISSION_TIME.set(Some(now + wait));
+        return true;
+    }
+    thread::sleep(wait);
+    true
+}
+
 fn retry_delay(failures: u32) -> Duration {
     SAVE_RETRY_INITIAL
         .saturating_mul(1_u32 << failures.min(5))
@@ -322,6 +343,8 @@ enum Cmd {
         zephium_agentic::AgentWorkArtifactCompletion,
     ),
     SaveWake,
+    #[cfg(test)]
+    AgeSession(SessionState),
     VisitWake,
     SettingWake,
     Load(Sender<SessionLoad>),
@@ -815,11 +838,9 @@ impl SqliteStore {
                 Err(mpsc::TrySendError::Disconnected(_)) => return false,
                 Err(mpsc::TrySendError::Full(returned)) => {
                     command = returned;
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
+                    if !retry_admission(deadline) {
                         return false;
                     }
-                    thread::sleep(remaining.min(Duration::from_millis(1)));
                 }
             }
         }
@@ -859,11 +880,9 @@ impl SqliteStore {
                     }
                     Err(mpsc::TrySendError::Full(returned)) => {
                         command = returned;
-                        let remaining = deadline.saturating_duration_since(Instant::now());
-                        if remaining.is_zero() {
+                        if !retry_admission(deadline) {
                             return StoreShutdownOutcome::RetryableFailure;
                         }
-                        thread::sleep(remaining.min(Duration::from_millis(1)));
                     }
                 }
             }
@@ -1956,11 +1975,9 @@ impl Store for SqliteStore {
                 }
                 Err(mpsc::TrySendError::Full(returned)) => {
                     command = returned;
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
+                    if !retry_admission(deadline) {
                         return ProfileDeletionAuthorizeOutcome::NotAdmitted;
                     }
-                    thread::sleep(remaining.min(Duration::from_millis(1)));
                 }
             }
         }
@@ -1990,11 +2007,9 @@ impl Store for SqliteStore {
                 }
                 Err(mpsc::TrySendError::Full(returned)) => {
                     command = returned;
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
+                    if !retry_admission(deadline) {
                         return ProfileDeletionFinalizeOutcome::NotAdmitted;
                     }
-                    thread::sleep(remaining.min(Duration::from_millis(1)));
                 }
             }
         }
@@ -2150,6 +2165,13 @@ fn actor(
                 let _ = activity.flush(&mut hub, &mut pending, false);
             }
             Some(Cmd::SaveWake) => {}
+            #[cfg(test)]
+            Some(Cmd::AgeSession(state)) => {
+                let now = Instant::now();
+                let mut save = PendingSession::new(state, now);
+                save.first -= MAX_PENDING_AGE;
+                pending = Some(save);
+            }
             Some(Cmd::VisitWake) => {}
             Some(Cmd::SettingWake) => {}
             Some(Cmd::Load(reply)) => {

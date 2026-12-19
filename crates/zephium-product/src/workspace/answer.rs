@@ -1,7 +1,8 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
-use super::comparison::{as_written, contains_value};
+use super::comparison::{around, as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
+use super::money::tidy;
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 use zephium_core::work::{artifact::*, comparison::*, context::truncate};
@@ -210,12 +211,18 @@ fn formula<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Formul
         Number(i64),
         Written(String),
         Ops(Formula),
+        /// One amount of a page, given as the fact it is.
+        Amount(Fact),
     }
     match Given::deserialize(d) {
         Ok(Given::Number(n)) => Ok(vec![Op::Constant(n)]),
         Ok(Given::Written(text)) => formula::parse(&text).map_err(D::Error::custom),
         Ok(Given::Ops(ops)) => Ok(ops),
-        Err(_) => Err(D::Error::custom(
+        Ok(Given::Amount(f)) if f.source > 0 => Ok(vec![Op::Money {
+            source: f.source,
+            text: f.text,
+        }]),
+        _ => Err(D::Error::custom(
             "a formula is text such as \"s4(\\\"$349.99\\\") * c2\"",
         )),
     }
@@ -550,6 +557,24 @@ impl Answer {
         Ok(())
     }
 
+    /// The id a block goes under. One already used for another kind of part
+    /// is taken as a slip and gets its own; `None` when a text only repeats
+    /// another. Controls keep theirs, since formulas name it.
+    pub(super) fn place(&self, block: &Block) -> Option<u16> {
+        let kind = |b: &Block| std::mem::discriminant(&b.part);
+        let old = self.blocks.iter().find(|b| b.id == block.id);
+        let clash = old.is_some_and(|b| kind(b) != kind(block))
+            && !matches!(block.part, Part::Control { .. });
+        if (old.is_none() || clash) && self.blocks.iter().any(|b| repeats(&b.part, &block.part)) {
+            return None;
+        }
+        if clash {
+            let used = self.blocks.iter().map(|b| b.id).max().unwrap_or(0);
+            return Some(used.max(100) + 1);
+        }
+        Some(block.id)
+    }
+
     /// Settings a person would try on each control: its ends and its middle.
     fn settings(input: &Input) -> Vec<i64> {
         match input {
@@ -752,6 +777,13 @@ impl<'a> Context<'a> {
                     )?;
                     i128::from(*number) * ONE
                 }
+                Money { source, text }
+                    if self
+                        .source(*source)
+                        .is_ok_and(|s| ends_a_range(&s.text, text)) =>
+                {
+                    formula::amount(text).ok_or(Error::Invalid)?
+                }
                 Money { source, text } => {
                     self.check(
                         &Fact {
@@ -953,16 +985,21 @@ impl<'a> Context<'a> {
                     for (i, cell) in row.iter().enumerate() {
                         cells.push(match cell {
                             Cell::Observed(f) => {
-                                self.check(f, true)?;
+                                if !self.source(f.source).is_ok_and(|s| tells(&s.text, &f.text)) {
+                                    self.check(f, true)?;
+                                }
                                 f.text.clone()
                             }
                             Cell::Calculated(expr) => {
-                                let unit = match expr.last() {
-                                    Some(Op::Unit(unit)) => unit,
-                                    _ => units.get(i).map_or("", String::as_str),
-                                };
-                                formula::shown(self.eval(expr, None)?, unit)
-                                    .ok_or(Error::Invalid)?
+                                let value = self.eval(expr, None)?;
+                                match expr.last() {
+                                    Some(Op::Unit(unit)) => formula::written(value, unit),
+                                    _ => formula::shown(
+                                        value,
+                                        units.get(i).map_or("", String::as_str),
+                                    ),
+                                }
+                                .ok_or(Error::Invalid)?
                             }
                             Cell::Label(text) => {
                                 require(safe(text, 64))?;
@@ -1338,6 +1375,43 @@ pub(super) fn unsupported(part: &Part, sources: &[Source], request: &str) -> Res
     Ok(())
 }
 
+/// Two rows of one name are told apart by the words that differ in them:
+/// "Room, two nights, low end".
+fn name_apart(rows: &mut [Vec<Cell>]) {
+    let name = |row: &Vec<Cell>| match row.first() {
+        Some(Cell::Label(t)) => Some(t.trim().to_lowercase()),
+        _ => None,
+    };
+    let note = |row: &Vec<Cell>| {
+        row.iter().skip(1).rev().find_map(|c| match c {
+            Cell::Label(t) if !nothing(t) => Some(t.clone()),
+            _ => None,
+        })
+    };
+    let names: Vec<_> = rows.iter().map(name).collect();
+    let notes: Vec<_> = rows.iter().map(note).collect();
+    for i in 0..rows.len() {
+        let same = |j: &usize| *j != i && names[*j].is_some() && names[*j] == names[i];
+        let mut others = (0..rows.len()).filter(same).peekable();
+        if others.peek().is_none() || others.any(|j| notes[j] == notes[i]) {
+            continue;
+        }
+        if let (Some(note), Some(Cell::Label(t))) = (&notes[i], rows[i].first_mut()) {
+            let short = note.split([',', ';', '(']).next().unwrap_or(note).trim();
+            let mut first = short.chars();
+            let short: String = first
+                .next()
+                .into_iter()
+                .flat_map(char::to_lowercase)
+                .chain(first)
+                .collect();
+            if t.len() + short.len() <= 60 {
+                *t = format!("{}, {short}", t.trim());
+            }
+        }
+    }
+}
+
 /// Shortens what is only a little too long and squares a table's rows, so
 /// that its shape is never why a supported part is missing.
 pub(super) fn fit(part: &mut Part) {
@@ -1379,6 +1453,11 @@ pub(super) fn fit(part: &mut Part) {
                 row.truncate(n);
                 row.resize(n, Cell::Label("—".into()));
                 for cell in row.iter_mut() {
+                    if let Cell::Observed(f) = cell
+                        && let Some(short) = clause(&f.text)
+                    {
+                        f.text = short;
+                    }
                     if let Cell::Label(text) = cell {
                         short(text, 64);
                         if text.trim().is_empty() {
@@ -1387,6 +1466,7 @@ pub(super) fn fit(part: &mut Part) {
                     }
                 }
             }
+            name_apart(rows);
             units.truncate(n);
             units.iter_mut().for_each(|u| short(u, 24));
             if let Some([Op::Constant(0)]) = pick.as_deref() {
@@ -1434,7 +1514,21 @@ pub(super) fn fit(part: &mut Part) {
                         .all(|id| nodes.iter().any(|n| n.id == **id))
             });
         }
-        Part::Plan { title, .. } => short(title, 80),
+        Part::Plan {
+            title, items, days, ..
+        } => {
+            short(title, 80);
+            // The day stands beside its text already.
+            for (i, item) in items.iter_mut().enumerate().filter(|_| *days) {
+                let day = format!("Day {}", i + 1);
+                if let Some(rest) = item.text.strip_prefix(&day) {
+                    let rest = rest.trim_start_matches([':', '.', ',', '-', '–', '—', ' ']);
+                    if rest.len() + day.len() < item.text.len() && !rest.is_empty() {
+                        item.text = rest.to_owned();
+                    }
+                }
+            }
+        }
         Part::Control { label, .. } => short(label, 100),
         _ => {}
     }
@@ -1455,6 +1549,12 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                 !(pages && list(s)) && safe(words, 2048) && contains_value(&s.text, words)
             })
     };
+    let told = |n: Citation, words: &str| {
+        sources
+            .get(usize::from(n).wrapping_sub(1))
+            .is_some_and(|s| !(pages && list(s)) && safe(words, 2048) && tells(&s.text, words))
+    };
+    let said = |f: &Fact| holds(f.source, &f.text) || told(f.source, &f.text);
     // Words copied from one read page but numbered as another are cited to
     // the page that says them, and written as that page writes them. Numbers
     // are not: the same price on another page may be another thing's.
@@ -1500,6 +1600,13 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                     }
                     if let Cell::Observed(f) = cell {
                         cite(f);
+                        // Said in other words: cited to a page that says it.
+                        if !said(f)
+                            && let Some(at) =
+                                (1..=sources.len()).find(|i| told(*i as Citation, &f.text))
+                        {
+                            f.source = at as Citation;
+                        }
                     }
                 }
             }
@@ -1519,6 +1626,14 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                         }
                         kept.push_str(word);
                     }
+                    // "€80 to €200 per" has lost its night.
+                    for end in [
+                        " per", " a", " an", " for", " to", " and", " /", " in", " from",
+                    ] {
+                        if let Some(whole) = kept.strip_suffix(end) {
+                            kept.truncate(whole.len());
+                        }
+                    }
                     if kept.bytes().any(|b| b.is_ascii_digit()) && holds(f.source, &kept) {
                         f.text = kept;
                     }
@@ -1535,13 +1650,7 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
         _ => {}
     }
     let fact = |f: &Fact| holds(f.source, &f.text);
-    let formula = |ops: &Formula| {
-        ops.iter().all(|op| match op {
-            Op::Value { source, number } => holds(*source, &number.to_string()),
-            Op::Money { source, text } => holds(*source, text),
-            _ => true,
-        })
-    };
+    let formula = |ops: &Formula| missing(ops, sources).is_none();
     let mut out = Vec::new();
     let mut note = |what: &str| {
         if out.len() < 6 {
@@ -1552,13 +1661,23 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
         Part::Table { rows, pick, .. } => {
             let before = rows.len();
             rows.retain_mut(|row| {
+                // A sum nobody can work out takes its row with it; a dash
+                // would hide that it is missing.
+                if row
+                    .iter()
+                    .any(|c| matches!(c, Cell::Calculated(ops) if !formula(ops)))
+                {
+                    return false;
+                }
                 let (mut cells, mut blank) = (0, 0);
+                let fault = matches!(row.first(), Some(Cell::Label(t)) if faults(t));
                 for (i, cell) in row.iter_mut().enumerate() {
                     // A row heading is the lead's own word, not a claim.
                     let heading = i == 0 && matches!(cell, Cell::Observed(_));
                     let bad = match &*cell {
-                        Cell::Observed(f) if !fact(f) => Some(f.text.clone()),
-                        Cell::Calculated(ops) if !formula(ops) => Some("a calculation".into()),
+                        Cell::Observed(f) if fault && rating(&f.text) => Some(String::new()),
+                        Cell::Observed(f) if nothing(&f.text) => Some(String::new()),
+                        Cell::Observed(f) if !said(f) => Some(f.text.clone()),
                         Cell::Label(words) if i > 0 && nothing(words) => Some(String::new()),
                         _ => None,
                     };
@@ -1578,8 +1697,22 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                     }
                 }
                 // A row that says nothing about most options decides nothing.
-                cells == 0 || blank * 2 <= cells
+                cells == 0 || blank * 2 < cells
             });
+            // A sentence that stands under every option tells none apart.
+            let alike = |row: &Vec<Cell>| {
+                let mut options = row.iter().skip(1).map(|c| match c {
+                    Cell::Observed(f) => Some(f.text.as_str()),
+                    _ => None,
+                });
+                let first = options.next().flatten();
+                first.is_some_and(|f| f.split_whitespace().count() > 4)
+                    && row.len() > 2
+                    && options.all(|o| o == first)
+            };
+            if rows.iter().filter(|r| !alike(r)).count() >= 2 {
+                rows.retain(|r| !alike(r));
+            }
             if pick.as_ref().is_some_and(|p| !formula(p)) {
                 *pick = None;
                 note("the pick");
@@ -1592,7 +1725,11 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
             }
         }
         Part::Figures { items } => items.retain(|f| {
-            let ok = f.fact.as_ref().is_none_or(fact)
+            let number = |f: &Fact| f.text.bytes().any(|b| b.is_ascii_digit());
+            let ok = f
+                .fact
+                .as_ref()
+                .is_none_or(|f| fact(f) && number(f) && f.text.len() <= 24)
                 && f.amount.as_ref().is_none_or(|a| formula(&a.value));
             if !ok {
                 note(&f.label);
@@ -1640,10 +1777,344 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
     Ok(out)
 }
 
+/// The first amount of a sum that the page it names does not give.
+fn missing(ops: &Formula, sources: &[Source]) -> Option<String> {
+    let list = |s: &Source| s.page.is_none() && matches!(s.kind, CardKind::Search(_));
+    let pages = sources.iter().any(|s| !list(s));
+    ops.iter().find_map(|op| {
+        let (source, text) = match op {
+            Op::Value { source, number } => (*source, number.to_string()),
+            Op::Money { source, text } => (*source, text.clone()),
+            _ => return None,
+        };
+        let page = sources
+            .get(usize::from(source).wrapping_sub(1))
+            .filter(|s| !(pages && list(s)));
+        let held = page.is_some_and(|s| {
+            safe(&text, 2048)
+                && (contains_value(&s.text, &text)
+                    || (matches!(op, Op::Money { .. }) && ends_a_range(&s.text, &text)))
+        });
+        (!held).then(|| {
+            let text = truncate(&text, 60).0;
+            match page.and_then(|s| around(&s.text, &text)) {
+                Some(near) => {
+                    format!("source {source} does not say \"{text}\", it says \"{near}\"")
+                }
+                None => format!("source {source} does not say \"{text}\""),
+            }
+        })
+    })
+}
+
+/// What a table of sums lacks: the rows that cannot be worked out and why,
+/// and whether the total, the point of the table, is among them.
+pub(super) fn unworked(part: &Part, sources: &[Source]) -> Option<(String, bool)> {
+    let Part::Table { rows, .. } = part else {
+        return None;
+    };
+    // What each row is worked out from.
+    let from: Vec<Vec<&Op>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .filter_map(|c| match c {
+                    Cell::Calculated(ops) => Some(ops),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|op| matches!(op, Op::Money { .. } | Op::Value { .. } | Op::Control(_)))
+                .collect()
+        })
+        .collect();
+    // A total is worked out from what two other rows are, and more.
+    let total = |i: usize| {
+        let mut parts: Vec<&Vec<&Op>> = Vec::new();
+        for (j, other) in from.iter().enumerate() {
+            if j != i
+                && !other.is_empty()
+                && other.len() < from[i].len()
+                && other.iter().all(|op| from[i].contains(op))
+                && !parts.contains(&other)
+            {
+                parts.push(other);
+            }
+        }
+        parts.len() >= 2
+    };
+    let (mut lost, mut whole) = (Vec::new(), false);
+    for (i, row) in rows.iter().enumerate() {
+        let why = row.iter().find_map(|c| match c {
+            Cell::Calculated(ops) => missing(ops, sources),
+            _ => None,
+        });
+        if let Some(why) = why {
+            whole |= total(i);
+            if lost.len() < 4 {
+                let name = match row.first() {
+                    Some(Cell::Label(t)) => truncate(t, 40).0,
+                    _ => format!("row {}", i + 1),
+                };
+                lost.push(format!("\"{name}\": {why}"));
+            }
+        }
+    }
+    if !lost.is_empty() {
+        return Some((
+            format!(
+                "these rows cannot be worked out: {}. Copy one amount as it stands there, or take the row out and say in the lead what is missing",
+                lost.join("; ")
+            ),
+            whole,
+        ));
+    }
+    // Costs listed one under another are there to be added up.
+    let sums = |c: &Cell| matches!(c, Cell::Calculated(ops) if matches!(ops.last(), Some(Op::Unit(u)) if matches!(u.as_str(), "EUR" | "USD" | "GBP" | "€" | "$" | "£")));
+    let wide = rows.first().map_or(0, Vec::len);
+    let columns = (0..wide).filter(|i| rows.iter().any(|r| r.get(*i).is_some_and(sums)));
+    (columns.count() == 1
+        && rows.iter().flatten().filter(|c| sums(c)).count() >= 3
+        && !(0..rows.len()).any(total))
+    .then(|| {
+        (
+            "the costs are not added up; end the table with a calculated total, and what is left of the budget if there is one".into(),
+            false,
+        )
+    })
+}
+
+/// Writes every amount of money in a part the same way. A quotation keeps
+/// its own.
+pub(super) fn one_way(part: &mut Part) {
+    let set = |words: &mut String| *words = tidy(words, true);
+    match part {
+        Part::Text {
+            title, text, cases, ..
+        } => {
+            set(title);
+            set(text);
+            for c in cases {
+                set(&mut c.title);
+                set(&mut c.text);
+            }
+        }
+        Part::Figures { items } => {
+            for f in items {
+                set(&mut f.label);
+                if let Some(f) = &mut f.fact {
+                    set(&mut f.text);
+                }
+            }
+        }
+        Part::Table {
+            title,
+            columns,
+            rows,
+            ..
+        } => {
+            set(title);
+            columns.iter_mut().for_each(set);
+            for cell in rows.iter_mut().flatten() {
+                match cell {
+                    Cell::Label(t) => set(t),
+                    Cell::Observed(f) => set(&mut f.text),
+                    Cell::Calculated(_) => {}
+                }
+            }
+        }
+        Part::Plan { title, items, .. } => {
+            set(title);
+            items.iter_mut().for_each(|f| set(&mut f.text));
+        }
+        Part::Chart { title, points, .. } => {
+            set(title);
+            points.iter_mut().for_each(|p| set(&mut p.label.text));
+        }
+        Part::Diagram { title, nodes, .. } => {
+            set(title);
+            nodes.iter_mut().for_each(|n| set(&mut n.note));
+        }
+        _ => {}
+    }
+}
+
+/// Whether two texts say the same in other words.
+fn repeats(a: &Part, b: &Part) -> bool {
+    let stems = |p: &Part| -> Option<HashSet<String>> {
+        let Part::Text { title, text, .. } = p else {
+            return None;
+        };
+        Some(
+            format!("{title} {text}")
+                .to_lowercase()
+                .split(|c: char| !(c.is_alphanumeric() || c == '.'))
+                .filter(|w| w.chars().count() > 3)
+                .map(|w| w.chars().take(5).collect())
+                .collect(),
+        )
+    };
+    let (Some(a), Some(b)) = (stems(a), stems(b)) else {
+        return false;
+    };
+    let shared = a.intersection(&b).count();
+    shared >= 8 && shared * 100 >= a.len().min(b.len()) * 42
+}
+
+/// The first part of a long cell that stands on its own: "draws it directly
+/// on the GPU" of "draws it directly on the GPU, without ...". What turns
+/// the meaning is never cut off.
+fn clause(words: &str) -> Option<String> {
+    const TURNS: [&str; 13] = [
+        "but", "not", "no", "however", "except", "only", "unless", "if", "although", "though",
+        "when", "until", "than",
+    ];
+    let count = |s: &str| s.split_whitespace().count();
+    if count(words) <= 7 {
+        return None;
+    }
+    words
+        .match_indices([',', ';', '('])
+        .rev()
+        .map(|(at, _)| words.split_at(at))
+        .filter(|(head, _)| (2..=7).contains(&count(head)))
+        .find(|(_, tail)| {
+            !tail
+                .to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| TURNS.contains(&w))
+        })
+        .map(|(head, _)| head.trim().to_owned())
+}
+
+/// A row of what speaks against each option.
+fn faults(heading: &str) -> bool {
+    let heading = heading.to_lowercase();
+    [
+        "downside",
+        "drawback",
+        "weakness",
+        "weak point",
+        "dislike",
+        "complaint",
+    ]
+    .iter()
+    .any(|w| heading.contains(w))
+}
+
+/// A score says how good a thing is, not what is wrong with it.
+fn rating(words: &str) -> bool {
+    let words = words.to_lowercase();
+    words.bytes().any(|b| b.is_ascii_digit())
+        && ["out of 5", "out of 10", "/5", "/10", "star", "rating"]
+            .iter()
+            .any(|w| words.contains(w))
+}
+
+/// Cells that are sentences where a few words belong.
+pub(super) fn wordy(part: &Part) -> Option<String> {
+    let Part::Table { rows, .. } = part else {
+        return None;
+    };
+    let long: Vec<String> = rows
+        .iter()
+        .flatten()
+        .filter_map(|c| match c {
+            Cell::Observed(Fact { text, .. }) | Cell::Label(text)
+                if text.split_whitespace().count() > 7 =>
+            {
+                Some(format!("\"{}\"", truncate(text, 70).0))
+            }
+            _ => None,
+        })
+        .take(4)
+        .collect();
+    (!long.is_empty()).then(|| {
+        format!(
+            "say these cells in at most 6 words each: {}",
+            long.join(", ")
+        )
+    })
+}
+
+/// Keeps a lead to two sentences and gives back what was left out.
+pub(super) fn brief(part: &mut Part) -> Option<String> {
+    let Part::Text { text, cases, .. } = part else {
+        return None;
+    };
+    let mut rest = None;
+    for words in std::iter::once(text).chain(cases.iter_mut().map(|c| &mut c.text)) {
+        let mut ends = words.match_indices(['.', '!', '?']).filter(|(at, _)| {
+            let word = words[..*at].rsplit([' ', '(']).next().unwrap_or("");
+            let mut after = words[at + 1..].chars();
+            // "vs. the", "St. George", "e.g. Alfama" end nothing.
+            after.next() == Some(' ')
+                && after.next().is_some_and(|c| !c.is_lowercase())
+                && !matches!(word, "St" | "Dr" | "Mr" | "Ms" | "vs" | "approx" | "No")
+                && !word.contains('.')
+        });
+        if let Some((end, _)) = ends.nth(1) {
+            let cut = words.split_off(end + 1);
+            rest.get_or_insert_with(|| truncate(cut.trim(), 300).0);
+        }
+    }
+    rest
+}
+
 /// Words that stand for a missing value.
 fn nothing(words: &str) -> bool {
+    let words = words.trim().to_lowercase();
+    // "No specific flaw found", "None reported".
+    let first = words.split(' ').next().unwrap_or("");
+    if words.len() <= 48
+        && matches!(first, "no" | "none" | "nothing")
+        && [
+            "found",
+            "reported",
+            "mentioned",
+            "listed",
+            "named",
+            "shown",
+            "stated",
+            "given",
+        ]
+        .iter()
+        .any(|w| words.trim_end_matches('.').ends_with(w))
+    {
+        return true;
+    }
+    // "Not shown", "Price not verified": the lead saying it found nothing.
+    if words.len() <= 48 {
+        let mut said = words
+            .split([' ', ',', ';', '.'])
+            .skip_while(|w| *w != "not");
+        if said.next().is_some()
+            && said.next().is_some_and(|w| {
+                matches!(
+                    w,
+                    "shown"
+                        | "stated"
+                        | "listed"
+                        | "specified"
+                        | "confirmed"
+                        | "found"
+                        | "given"
+                        | "provided"
+                        | "available"
+                        | "established"
+                        | "detailed"
+                        | "reported"
+                        | "mentioned"
+                        | "verified"
+                        | "disclosed"
+                        | "covered"
+                )
+            })
+        {
+            return true;
+        }
+    }
     matches!(
-        words.trim().to_lowercase().as_str(),
+        words.as_str(),
         "—" | "-"
             | "–"
             | "?"

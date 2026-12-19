@@ -12,7 +12,7 @@ mod needs;
 mod picture;
 mod subject;
 
-pub use cable::{cables, Cable};
+pub use cable::{cables, paint_cable, Cable};
 pub use entry::{Film, Line, Past, Plate, Remark, Shelf, View, ViewKind};
 pub use figures::{Paper, Series};
 pub use goods::{Offer, Product};

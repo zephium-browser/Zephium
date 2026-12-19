@@ -100,10 +100,7 @@ async fn newest_text_survives_backpressure_and_a_rejected_store_transaction() {
     let (card, id) = note(&mut link, "first").await;
     let invalid = link.ask(change(id, &"x".repeat(65537)));
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(5), invalid.settled)
-            .await
-            .unwrap()
-            .unwrap(),
+        invalid.settled.await.unwrap(),
         Outcome::Refused(Refusal::Invalid)
     ));
     let pending = link.feeds().pending.borrow().clone();
@@ -228,18 +225,15 @@ async fn busy_store_retries_the_last_keystroke_on_quit() {
         .unwrap();
     let mut pending = link.feeds().pending.clone();
     let before = link.ask(change(id, "before"));
-    tokio::time::timeout(
-        Duration::from_secs(12),
-        pending.wait_for(|v| {
+    pending
+        .wait_for(|v| {
             v.warning.is_some()
                 && v.entries.iter().any(|e| {
                     e.ticket == before.ticket && matches!(e.state, PendingState::Failed(_))
                 })
-        }),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+        })
+        .await
+        .unwrap();
     let after = link.ask(change(id, "after"));
     drop(lock);
     drop(connection);
@@ -329,13 +323,10 @@ async fn queued_edits_are_durable_before_the_window_receiver_drains() {
         .await
         .unwrap();
     let mut canvas = link.feeds().canvas.clone();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        canvas.wait_for(|v| v.revision >= op.revision),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    canvas
+        .wait_for(|v| v.revision >= op.revision)
+        .await
+        .unwrap();
     link.advance();
     let camera = Camera {
         x: 45,
@@ -507,13 +498,7 @@ async fn a_background_rename_after_the_issued_frame_is_a_conflict() {
         .await
         .unwrap();
     let mut feed = link.feeds().canvas.clone();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        feed.wait_for(|v| v.revision >= op.revision),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    feed.wait_for(|v| v.revision >= op.revision).await.unwrap();
     let stale = link.ask(Ask::Edit(Intent::RenameWorkspace("Three".into())));
     assert!(matches!(
         stale.settled.await,
@@ -737,14 +722,17 @@ async fn settings_are_shared_between_windows_and_only_confirmed_changes_survive(
         ))
     };
     let keys = a.current().settings.value.keymap.clone();
-    let mut changes = b.changes();
+    let mut settings = b.feeds().settings.clone();
     done(&mut a, zoom(125)).await;
-    tokio::time::timeout(Duration::from_secs(3), changes.changed())
-        .await
-        .unwrap()
-        .unwrap();
+    settings.wait_for(|s| s.value.zoom() == 125).await.unwrap();
     assert_eq!(b.advance().settings.value.zoom(), 125);
     done(&mut b, zoom(150)).await;
+    a.feeds()
+        .settings
+        .clone()
+        .wait_for(|s| s.value.zoom() == 150)
+        .await
+        .unwrap();
     let frame = a.advance();
     assert_eq!(frame.settings.value.zoom(), 150);
     assert!(Arc::ptr_eq(&frame.settings, &b.current().settings));
@@ -776,5 +764,106 @@ async fn settings_are_shared_between_windows_and_only_confirmed_changes_survive(
     assert!(profile.close().await);
     let (profile, link, writer) = reopen(&temp).await;
     assert_eq!(link.current().settings.value.zoom(), 150);
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_quit() {
+    let (temp, profile, mut link, writer) = open().await;
+    let home = link.current().canvas.scope;
+    done(&mut link, Ask::NewSpace("Studio".into())).await;
+    assert_eq!(link.current().canvas.scope.workspace, home.workspace);
+    assert!(link.current().places.visits.is_empty());
+    done(
+        &mut link,
+        Ask::Edit(Intent::CreateWorkspace("Report".into())),
+    )
+    .await;
+    let work = link.current().canvas.scope;
+    let workspace = work.workspace.unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 2)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = png.into_inner();
+    let card = done(
+        &mut link,
+        Ask::Media("map.png".into(), bytes.clone(), (0, 0)),
+    )
+    .await
+    .card
+    .unwrap();
+    let CardKind::Image(picture) = link.current().canvas.card(card).unwrap().kind else {
+        panic!()
+    };
+    let service = profile.product();
+    let op = service
+        .submit(
+            work,
+            link.current().revision,
+            Intent::StartRun {
+                owner: Owner::Agent,
+                title: "Find a route".into(),
+                cards: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let Change::Task(run) = op.changes[0] else {
+        panic!()
+    };
+    assert!(!link.current().places.visits.contains_key(&workspace));
+    done(&mut link, Ask::Today(home.space)).await;
+    let visit = link.current().places.visits[&workspace];
+    service
+        .submit(
+            work,
+            link.current().revision,
+            Intent::SetRun {
+                run,
+                state: TaskState::Done,
+                result: Some(ResultBoard {
+                    summary: "Take the ferry".into(),
+                    picture: Some(picture),
+                    pieces: vec![],
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    link.feeds()
+        .attention
+        .clone()
+        .wait_for(|a| a.outcomes.contains_key(&run))
+        .await
+        .unwrap();
+    let frame = link.advance();
+    assert_eq!(frame.places.visits[&workspace], visit);
+    assert_eq!(frame.attention.spaces[&run], (work.space, "Studio".into()));
+    assert_eq!(
+        frame.attention.tasks[&run].1,
+        Some((workspace, "Report".into()))
+    );
+    assert_eq!(frame.attention.outcomes[&run].line, "Take the ferry");
+    assert!(frame.attention.outcomes[&run].finished_ms.is_some());
+    assert_eq!(frame.attention.outcomes[&run].picture, Some(picture));
+    assert_eq!(link.outcome_picture(run).await.unwrap(), bytes);
+    assert!(link.outcome_picture(picture).await.is_err());
+    assert!(link.read(Query::WindowTasks).await.is_err());
+    done(&mut link, Ask::Enter(workspace)).await;
+    assert_eq!(link.current().places.space, work.space);
+    done(&mut link, Ask::Edit(Intent::Reviewed(run))).await;
+    assert!(!link.current().attention.outcomes.contains_key(&run));
+    assert!(link.outcome_picture(run).await.is_err());
+    done(&mut link, Ask::Edit(Intent::CreateWorkspace("Last".into()))).await;
+    let last = link.current().canvas.workspace.id;
+    assert!(!link.current().places.visits.contains_key(&last));
+    assert!(writer.finish().await);
+    drop(service);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert!(link.current().places.visits.contains_key(&last));
+    assert!(!link.current().attention.outcomes.contains_key(&run));
     assert!(writer.finish().await && profile.close().await);
 }

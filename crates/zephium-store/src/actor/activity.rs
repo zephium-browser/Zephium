@@ -76,6 +76,8 @@ impl ActivityWrite {
 #[derive(Default)]
 pub(super) struct ActivityAdmission {
     pub(super) commands: usize,
+    #[cfg(test)]
+    pub(super) idle: Option<std::sync::mpsc::Sender<()>>,
     tally_slots: usize,
     site_bytes: usize,
     scopes: HashMap<ActivityScope, usize>,
@@ -156,6 +158,12 @@ impl Drop for ActivityWritePermit {
         );
         if let Some((commands, (tally_slots, site_bytes))) = remaining {
             state.commands = commands;
+            #[cfg(test)]
+            if commands == 0
+                && let Some(idle) = state.idle.take()
+            {
+                let _ = idle.send(());
+            }
             state.tally_slots = tally_slots;
             state.site_bytes = site_bytes;
             let scope_count = state

@@ -1,0 +1,415 @@
+//! An answer and the run that made it, drawn on the canvas. The canvas grows
+//! and shrinks, so everything here takes a [`Scale`] and multiplies the
+//! look's own lengths. Values come in as they are shown; nothing here works
+//! anything out.
+
+mod chart;
+mod control;
+mod diagram;
+mod lead;
+mod options;
+mod page;
+mod plan;
+mod quote;
+mod table;
+mod work;
+
+pub use chart::{Bar, Bars};
+pub use control::{Dial, Setting};
+pub use diagram::{Diagram, Joint};
+pub use lead::{Figure, Figures, Lead, Told, PAD};
+pub use options::{Choice, Options};
+pub use page::{PageFace, PageTile};
+pub use plan::{Plan, Step as PlanStep};
+pub use quote::Quote;
+pub use table::{Grid, GridCell};
+pub use work::{Asked, WorkLine};
+
+pub use super::found::Scale;
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, App, Div, Hsla, InteractiveElement, KeyDownEvent, ParentElement, Pixels, RenderImage,
+    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+};
+
+use super::{Handler, Typed as _};
+use crate::material::{mix, Lit as _, Reach, Relief};
+use crate::tokens::{radius, space, text, Depth, Look, Step};
+
+/// The place of a source in the answer, from 1.
+pub type Cite = u16;
+
+/// Whether words of this size are drawn as letters. Smaller ones are a tone,
+/// and only cost.
+fn reads(step: Step, scale: Scale) -> bool {
+    f32::from(scale.of(step.size)) >= 2.4
+}
+
+/// Words at this scale, on at most `lines` lines. From far off they stay
+/// words, as on a page seen from far off.
+pub fn words(
+    words: impl Into<SharedString>,
+    step: Step,
+    lines: usize,
+    ink: Hsla,
+    scale: Scale,
+) -> Div {
+    let (size, line) = (scale.of(step.size), scale.of(step.line));
+    let words = words.into();
+    if !reads(step, scale) {
+        let long = words.chars().count() as f32 * f32::from(size) * 0.5;
+        let full = lines.max(1) as f32;
+        return div()
+            .h(line * full)
+            .flex()
+            .flex_col()
+            .children((0..lines.min(3)).map(|_| {
+                div().h(line).flex().items_center().child(
+                    div()
+                        .w(gpui::px(long))
+                        .max_w_full()
+                        .h(size * 0.5)
+                        .bg(ink.opacity(ink.a * 0.22)),
+                )
+            }));
+    }
+    div()
+        .min_w_0()
+        .step(Step {
+            size,
+            line,
+            weight: step.weight,
+        })
+        .text_color(ink)
+        .map(|el| match lines {
+            1 => el.one_line(),
+            _ => el.line_clamp(lines).text_ellipsis(),
+        })
+        .child(words)
+}
+
+/// How wide words are on one line, at their natural size.
+fn wide(words: &str, step: Step, cx: &App) -> f32 {
+    let run = gpui::TextRun {
+        len: words.len(),
+        font: step.font(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let system = gpui::WindowTextSystem::new(cx.text_system().clone());
+    let line = system.shape_line(words.to_owned().into(), step.size, &[run], None);
+    f32::from(line.width())
+}
+
+/// The ground of what fits best: a piece of the sheet, lifted a little.
+pub(super) fn lifted(corner: Pixels, look: &Look) -> Div {
+    div()
+        .size_full()
+        .bg(look.tone.raised)
+        .shadow(look.shadow(Depth::Control))
+        .lit(corner, look.edge(Relief::Raised, Reach::Control))
+}
+
+/// The name of a part, where its line ends.
+pub fn part_name(name: impl Into<SharedString>, look: &Look, scale: Scale) -> Div {
+    words(name, text::title(), 2, look.ink.primary, scale)
+}
+
+pub type Hears<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+
+/// What pointing at something does: it says which source it came from.
+#[derive(Clone)]
+pub struct Trace {
+    /// The source being pointed at, here or anywhere in the answer.
+    pub lit: Option<Cite>,
+    pub over: Hears<Option<Cite>>,
+    pub open: Hears<Cite>,
+}
+
+impl Trace {
+    pub fn is(&self, source: Option<Cite>) -> bool {
+        source.is_some() && self.lit == source
+    }
+
+    /// Makes `el` lead to its source.
+    pub fn wire(
+        &self,
+        el: Stateful<Div>,
+        source: Option<Cite>,
+        name: SharedString,
+        corner: Pixels,
+        look: &Look,
+    ) -> Stateful<Div> {
+        let Some(source) = source else { return el };
+        let (over, open, key) = (self.over.clone(), self.open.clone(), self.open.clone());
+        let ring = look.focus;
+        el.role(Role::Link)
+            .aria_label(name)
+            .tab_index(0)
+            .cursor_pointer()
+            .rounded(corner)
+            .focus_visible(move |el| {
+                el.shadow(vec![gpui::BoxShadow {
+                    color: ring,
+                    offset: gpui::point(gpui::px(0.), gpui::px(0.)),
+                    blur_radius: gpui::px(0.),
+                    spread_radius: crate::tokens::line::focus(),
+                    inset: false,
+                }])
+            })
+            .on_hover(move |inside, window, cx| over(inside.then_some(source), window, cx))
+            .on_click(move |_, window, cx| open(source, window, cx))
+            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "enter" {
+                    cx.stop_propagation();
+                    key(source, window, cx);
+                }
+            })
+    }
+}
+
+/// How new a value is, from 1 as it changes to 0.
+pub type Fresh = f32;
+
+/// The ground behind something that just changed.
+pub(super) fn fresh(new: Fresh, look: &Look) -> Hsla {
+    look.marked.opacity(look.marked.a * new.clamp(0., 1.))
+}
+
+/// Where something in the answer came from.
+#[derive(Clone)]
+pub struct Origin {
+    pub source: Cite,
+    pub icon: Option<Arc<RenderImage>>,
+    pub site: SharedString,
+}
+
+/// The sites a part rests on, in one quiet line. Many are only their marks.
+pub fn origins(list: Vec<Origin>, trace: &Trace, look: &Look, scale: Scale) -> Div {
+    let named = list.len() <= 3;
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_x(scale.of(if named { space::s16() } else { space::s6() }))
+        .gap_y(scale.of(space::s4()))
+        .children(list.into_iter().enumerate().map(|(i, origin)| {
+            let lit = trace.is(Some(origin.source));
+            let ink = if lit {
+                look.ink.primary
+            } else {
+                look.ink.tertiary
+            };
+            let el = div()
+                .id(("origin", (origin.source as usize) << 8 | i))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(scale.of(space::s6()))
+                .when(lit && !named, |el| el.bg(look.fill.quiet_on))
+                .when(!named, |el| {
+                    let name = origin.site.clone();
+                    el.p(scale.of(space::s2()))
+                        .tooltip(move |_, cx| super::Tooltip::new(name.clone()).view(cx))
+                })
+                .child(site_mark(origin.icon, &origin.site, 14., look, scale))
+                .when(named, |el| {
+                    el.child(words(origin.site.clone(), text::small(), 1, ink, scale))
+                });
+            let name = format!("Source: {}", origin.site).into();
+            trace.wire(
+                el,
+                Some(origin.source),
+                name,
+                scale.of(radius::mark()),
+                look,
+            )
+        }))
+}
+
+/// A site's own mark, or the first letter of its name.
+pub fn site_mark(
+    icon: Option<Arc<RenderImage>>,
+    site: &str,
+    side: f32,
+    look: &Look,
+    scale: Scale,
+) -> Div {
+    let at = scale.at(side);
+    let corner = at * 0.24;
+    let place = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(at)
+        .rounded(corner);
+    match icon {
+        Some(icon) => place.child(gpui::img(icon).size(at).rounded(corner)),
+        None => {
+            let letter: String = site
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .map(|c| c.to_uppercase().collect())
+                .unwrap_or_default();
+            place.bg(look.fill.quiet_on).child(
+                div()
+                    .font_family(text::family())
+                    .text_size(at * 0.64)
+                    .line_height(at)
+                    .font_weight(gpui::FontWeight(text::label().weight))
+                    .text_color(look.ink.secondary)
+                    .child(letter),
+            )
+        }
+    }
+}
+
+/// A button that grows with the canvas.
+pub struct Act {
+    pub name: SharedString,
+    pub sign: Option<crate::sign::Sign>,
+    /// Only its sign; the name is read aloud and shown beside it.
+    pub bare: bool,
+    pub main: bool,
+    /// It has been done, and stays as a word.
+    pub done: bool,
+    pub press: Option<Handler>,
+}
+
+impl Act {
+    pub fn new(name: impl Into<SharedString>, press: Handler) -> Self {
+        Self {
+            name: name.into(),
+            sign: None,
+            bare: false,
+            main: false,
+            done: false,
+            press: Some(press),
+        }
+    }
+    pub fn sign(mut self, sign: crate::sign::Sign) -> Self {
+        self.sign = Some(sign);
+        self
+    }
+    pub fn main(mut self) -> Self {
+        self.main = true;
+        self
+    }
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+    /// Its word once it is done, when it can't be pressed again.
+    pub fn done(name: impl Into<SharedString>) -> Self {
+        Self {
+            name: name.into(),
+            sign: Some(crate::sign::Sign::Tick),
+            bare: false,
+            main: false,
+            done: true,
+            press: None,
+        }
+    }
+
+    pub fn draw(self, id: impl Into<gpui::ElementId>, look: &Look, scale: Scale) -> Stateful<Div> {
+        use crate::material::{Reach, Relief};
+        use crate::sign::Glyph;
+        use crate::tokens::{size, Depth};
+        let h = scale.of(size::control_s() + space::s2());
+        let round = h / 2.;
+        let m = look.main;
+        let (ink, sign_ink) = if self.main {
+            (look.ink.on_ink, look.ink.on_ink)
+        } else if self.done {
+            (look.ink.tertiary, look.status.good.text)
+        } else {
+            (look.ink.secondary, look.ink.secondary)
+        };
+        let alone = self.bare && self.sign.is_some();
+        let tip = self.name.clone();
+        let hover = if self.main {
+            m.hover_top
+        } else {
+            look.fill.quiet_hover
+        };
+        let hover_ink = if self.main || self.done {
+            ink
+        } else {
+            look.ink.primary
+        };
+        let lit = !self.main && !self.bare && !self.done;
+        let el = div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(self.name.clone())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(scale.of(space::s6()))
+            .h(h)
+            .rounded(round)
+            .when(alone, |el| el.w(h))
+            .when(!alone && !self.done, |el| el.px(scale.of(space::s12())))
+            .when(self.main, |el| {
+                el.bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(m.top, 0.),
+                    gpui::linear_color_stop(m.bottom, 1.),
+                ))
+                .shadow(look.shadow(Depth::Control))
+            })
+            .when(lit, |el| {
+                el.bg(look.fill.rest).shadow(look.shadow(Depth::Control))
+            })
+            .children(self.sign.map(|sign| {
+                Glyph::new(sign)
+                    .size(scale.of(size::icon_s()))
+                    .color(sign_ink)
+            }))
+            .when(!alone, |el| {
+                el.child(
+                    words(self.name, text::small(), 1, ink, scale)
+                        .font_weight(gpui::FontWeight(text::label().weight)),
+                )
+            });
+        let el = if lit {
+            el.child(crate::material::edge_layer(
+                round,
+                look.edge(Relief::Raised, Reach::Control),
+            ))
+        } else {
+            el
+        };
+        let el = el.when(alone, |el| {
+            el.tooltip(move |_, cx| super::Tooltip::new(tip.clone()).view(cx))
+        });
+        let Some(press) = self.press else { return el };
+        let key = press.clone();
+        el.cursor_pointer()
+            .tab_index(0)
+            .hover(move |el| el.bg(hover).text_color(hover_ink))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                press(window, cx);
+            })
+            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    key(window, cx);
+                }
+            })
+    }
+}
+
+/// A quiet rule between two things on the canvas.
+pub(super) fn rule(look: &Look) -> Hsla {
+    mix(look.guide, look.ink.faint, 0.35)
+}

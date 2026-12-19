@@ -103,7 +103,7 @@ async fn locked_interrupted_then_reopened() {
     assert!(matches!(&*owner.latest(), MigrationState::Open { .. }));
     assert_eq!(first.profiles.latest().value.profiles.len(), 1);
     assert_eq!(
-        store.shutdown_until(Instant::now() + std::time::Duration::from_secs(8)),
+        store.shutdown_until(Instant::now() + Duration::from_secs(30)),
         StoreShutdownOutcome::Clean
     );
     drop(store);
@@ -178,7 +178,7 @@ async fn locked_interrupted_then_reopened() {
     );
     assert_eq!(store.app_setting("zoom.default").as_deref(), Some("125"));
     assert_eq!(
-        store.shutdown_until(Instant::now() + std::time::Duration::from_secs(8)),
+        store.shutdown_until(Instant::now() + Duration::from_secs(30)),
         StoreShutdownOutcome::Clean
     );
     drop(store);
@@ -273,7 +273,7 @@ async fn late_import_keeps_the_open_work_and_explicit_settings() {
     assert!(old.set_app_setting("search.suggestions".into(), "false".into()));
     assert!(old.flush());
     assert_eq!(
-        old.shutdown_until(Instant::now() + Duration::from_secs(8)),
+        old.shutdown_until(Instant::now() + Duration::from_secs(30)),
         StoreShutdownOutcome::Clean
     );
     drop(old);

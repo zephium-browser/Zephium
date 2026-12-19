@@ -359,6 +359,7 @@ impl<'a> Journal<'a> {
             return Err(Error::Conflict);
         }
         let mut board = detail.last_good.unwrap_or(ResultBoard {
+            picture: None,
             summary: String::new(),
             pieces: vec![],
         });
@@ -528,6 +529,11 @@ impl<'a> Journal<'a> {
             self.board.summary = "Stopped before the workflow finished.".into();
             TaskState::Cancelled
         } else {
+            self.board.summary = match self.workflow.collects.as_slice() {
+                [] => format!("Completed {}", self.workflow.name),
+                [first] => format!("Updated {}", first.name),
+                [first, rest @ ..] => format!("Updated {} and {} more", first.name, rest.len()),
+            };
             TaskState::Done
         };
         if let Err(error) = self.publish(state).await {

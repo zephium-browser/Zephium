@@ -705,9 +705,17 @@ mod tests {
         assert!(!store.save_tab_preview(p, 1.into(), url, vec![0; 100]));
         assert!(!store.save_tab_preview(p, 1.into(), url, vec![255, 216, 255, 0, 255, 217]));
         assert!(!store.save_tab_preview(p, 1.into(), url, jpeg(0, 81921)));
-        for i in 0..65 {
-            assert!(store.save_tab_preview(p, (i as u128).into(), url, jpeg(i, 81920)));
-        }
+        // Seed the full cache in one actor turn, independent of the UI's RPC deadline.
+        store
+            .control_request(move |hub| {
+                let address = Sha256::digest(url.as_bytes()).into();
+                for i in 0..64 {
+                    hub.put_preview(p, (i as u128).into(), address, &jpeg(i, 81920))
+                        .unwrap();
+                }
+            })
+            .unwrap();
+        assert!(store.save_tab_preview(p, 64.into(), url, jpeg(64, 81920)));
         assert!(store.saved_tab_preview(p, 0.into(), url).is_none());
         assert!(store
             .saved_tab_preview(p, 64.into(), "https://else.example/")

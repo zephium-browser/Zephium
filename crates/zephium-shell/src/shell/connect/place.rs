@@ -7,6 +7,10 @@ use zephium_host::product as records;
 #[derive(Default)]
 pub(in crate::shell) struct Waiting {
     clock: Option<Task<()>>,
+    pub(super) review: Option<p::ResourceId>,
+    zone: Option<jiff::tz::TimeZone>,
+    loading: HashMap<p::ResourceId, Task<()>>,
+    pictures: HashMap<p::ResourceId, Option<std::sync::Arc<gpui::RenderImage>>>,
     /// Suggestions whose answer is being stored.
     deciding: std::collections::HashSet<p::ResourceId>,
     /// The last task removed, to bring back.
@@ -18,8 +22,21 @@ pub(in crate::shell) struct Waiting {
 impl Shell {
     pub(super) fn read_clock(&mut self, cx: &mut Context<Self>) {
         self.connected.place.clock = Some(cx.spawn(async move |this, cx| loop {
-            if let Ok(Ok((today, _))) = tokio::task::spawn_blocking(wf::Clock::local_minute).await
-                && this.update(cx, |s, cx| s.set_today(today, cx)).is_err()
+            if let Ok((Ok((today, _)), zone)) = tokio::task::spawn_blocking(|| {
+                (wf::Clock::local_minute(), jiff::tz::TimeZone::system())
+            })
+            .await
+                && this
+                    .update(cx, |s, cx| {
+                        if s.places.today != Some(today)
+                            || s.connected.place.zone.as_ref() != Some(&zone)
+                        {
+                            s.connected.place.zone = Some(zone);
+                            s.set_today(today, cx);
+                            s.project_places(cx);
+                        }
+                    })
+                    .is_err()
             {
                 break;
             }
@@ -98,8 +115,76 @@ impl Shell {
         }
     }
 
+    fn outcome_pictures(&mut self, cx: &mut Context<Self>) {
+        let state = &self.store.state;
+        let wanted = state
+            .attention
+            .outcomes
+            .iter()
+            .filter(|_| state.canvas.workspace.day.is_some())
+            .filter_map(|(&run, outcome)| Some((outcome.picture?, run)))
+            .collect::<HashMap<_, _>>();
+        let place = &mut self.connected.place;
+        place.loading.retain(|id, _| wanted.contains_key(id));
+        place.pictures.retain(|id, image| {
+            if wanted.contains_key(id) {
+                return true;
+            }
+            if let Some(old) = image.take() {
+                cx.drop_image(old, None);
+            }
+            false
+        });
+        for (picture, run) in wanted {
+            if place.loading.contains_key(&picture) || place.pictures.contains_key(&picture) {
+                continue;
+            }
+            let read = self.store.link.outcome_picture(run);
+            let limit = self.read_limit.clone();
+            let decode = cx.background_executor().spawn(async move {
+                let _permit = limit.acquire().await.ok()?;
+                media::decode(&read.await.ok()?, 256).map(std::sync::Arc::new)
+            });
+            place.loading.insert(
+                picture,
+                cx.spawn(async move |this, cx| {
+                    let image = decode.await;
+                    let _ = this.update(cx, |s, cx| {
+                        let place = &mut s.connected.place;
+                        if place.loading.remove(&picture).is_some() {
+                            place.pictures.insert(picture, image.clone());
+                            if let Some(image) = image {
+                                let results = &s.store.state.attention.outcomes;
+                                for task in &mut s.places.tasks.tasks {
+                                    if results.get(&task.id).and_then(|r| r.picture)
+                                        == Some(picture)
+                                        && let Some(row) = &mut task.outcome
+                                    {
+                                        row.picture = Some(image.clone());
+                                    }
+                                }
+                                cx.notify();
+                            }
+                        }
+                    });
+                }),
+            );
+        }
+    }
+
     pub(super) fn project_places(&mut self, cx: &mut Context<Self>) {
         self.hand_over(cx);
+        self.outcome_pictures(cx);
+        let date = self.today();
+        let zone = self.connected.place.zone.as_ref();
+        let visits = self
+            .store
+            .state
+            .places
+            .visits
+            .iter()
+            .filter_map(|(&w, &ms)| Some((w, when(ms, date, zone?)?)))
+            .collect();
         let state = &self.store.state;
         let connected: std::collections::HashSet<_> =
             self.connected.grants.iter().map(|g| g.id).collect();
@@ -154,7 +239,21 @@ impl Shell {
                         .map(|r| places::words::say_repeat(r).into()),
                     agent: t.context.owner != p::Owner::Person,
                     run: t.run,
-                    fresh: t.run && t.review && t.state == T::Done && !connected.contains(&id),
+                    fresh: state.attention.outcomes.contains_key(&id) && !connected.contains(&id),
+                    outcome: state
+                        .attention
+                        .outcomes
+                        .get(&id)
+                        .map(|result| places::Outcome {
+                            line: result.line.clone().into(),
+                            picture: result
+                                .picture
+                                .and_then(|id| self.connected.place.pictures.get(&id)?.clone()),
+                            when: result.finished_ms.and_then(|ms| when(ms, date, zone?)),
+                        }),
+                    space: state.attention.spaces.get(&id).and_then(|(space, name)| {
+                        (*space != state.places.space).then(|| name.clone().into())
+                    }),
                 }
             })
             .collect();
@@ -258,6 +357,7 @@ impl Shell {
                     .map(|s| format!("{:02}:{:02}", s.hour, s.minute).into()),
             })
             .collect();
+        self.set_visits(visits, cx);
         self.set_workflows(list, cx);
         self.set_tasks(TasksView { tasks, outside }, cx);
         self.set_known(known, cx);
@@ -422,12 +522,9 @@ impl Shell {
             Teach(words) => self.teach_fact(words.clone()),
             Decide { suggestion, keep } => self.decide(*suggestion, *keep),
             OpenTask(id) => {
-                let Some((task, workspace)) = self.store.state.attention.tasks.get(id) else {
+                let Some((_, workspace)) = self.store.state.attention.tasks.get(id) else {
                     return;
                 };
-                if task.run && task.review {
-                    self.enqueue(m::Ask::Edit(p::Intent::Reviewed(*id)));
-                }
                 if let Some((w, _)) = workspace
                     && Some(*w) != self.workspace()
                 {
@@ -501,11 +598,16 @@ impl Shell {
         if t.context.workspace.is_some() && t.context.workspace != state.canvas.scope.workspace {
             return;
         }
+        let review = t.run && t.review;
         if t.context.owner == p::Owner::Agent {
+            if self.connected.agent.live || self.connected.agent.start.is_some() {
+                return self.notice("Finish the current run first", cx);
+            }
             if self.connected.workflow.busy() {
                 return self.notice("Finish the current workflow first", cx);
             }
-            self.view_agent(id, w, cx);
+            self.connected.place.review = review.then_some(id);
+            return self.view_agent(id, w, cx);
         } else if let p::Owner::Workflow(flow) = t.context.owner {
             if self.connected.workflow.busy() {
                 return self.frame_board(cx);
@@ -530,7 +632,28 @@ impl Shell {
         } else {
             self.show_all(cx)
         }
+        if review {
+            self.enqueue(m::Ask::Edit(p::Intent::Reviewed(id)));
+        }
     }
+}
+
+fn when(ms: i64, today: p::Date, zone: &jiff::tz::TimeZone) -> Option<SharedString> {
+    let time = jiff::Timestamp::from_millisecond(ms)
+        .ok()?
+        .to_zoned(zone.clone());
+    let day = p::Date::new(
+        time.year().try_into().ok()?,
+        time.month() as u8,
+        time.day() as u8,
+    )?;
+    Some(if day == today {
+        format!("{:02}:{:02}", time.hour(), time.minute()).into()
+    } else if day > today {
+        day.to_string().into()
+    } else {
+        places::words::say_day(day, today).into()
+    })
 }
 
 pub(super) fn day_of(ms: i64) -> Option<p::Date> {
@@ -538,4 +661,30 @@ pub(super) fn day_of(ms: i64) -> Option<p::Date> {
     (ms > 0)
         .then(|| p::Date::new(y.try_into().ok()?, m.try_into().ok()?, d.try_into().ok()?))
         .flatten()
+}
+
+#[test]
+fn finish_times_use_local_midnight_and_do_not_describe_the_future_as_recent() {
+    let zone = jiff::tz::TimeZone::fixed(jiff::tz::Offset::constant(1));
+    let today = "2026-12-19".parse().unwrap();
+    let stamp = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_millisecond();
+    assert_eq!(
+        when(stamp("2026-12-18T22:59:59Z"), today, &zone)
+            .unwrap()
+            .as_ref(),
+        "Yesterday"
+    );
+    assert_eq!(
+        when(stamp("2026-12-18T23:00:00Z"), today, &zone)
+            .unwrap()
+            .as_ref(),
+        "00:00"
+    );
+    assert_eq!(
+        when(stamp("2026-12-20T01:00:00Z"), today, &zone)
+            .unwrap()
+            .as_ref(),
+        "2026-12-20"
+    );
+    assert!(when(i64::MAX, today, &zone).is_none());
 }
