@@ -511,6 +511,8 @@ impl WebviewEngine {
                 crate::platform::imp::tab_preview::capture_piece(
                     &view.view,
                     clip,
+                    #[cfg(target_os = "windows")]
+                    view.workflow,
                     Box::new(captured),
                 );
             },
