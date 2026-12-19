@@ -6,6 +6,28 @@ use zephium_search::PageTile;
 
 type Clip = (Url, [u32; 6]);
 
+pub(super) async fn illustrate(
+    page: ResultsPage,
+    started: tokio::time::Instant,
+    capture: impl Future<Output = Vec<PageTile>>,
+) -> zephium_search::IllustratedPage {
+    let tiles = if cfg!(windows) {
+        // Keep the text even when the grid arrived just before the tab limit.
+        let latest = started + zephium_search::TAB_TIMEOUT - Duration::from_millis(100);
+        let now = tokio::time::Instant::now();
+        if now >= latest {
+            return (page, vec![]);
+        }
+        let until = latest.min(now + Duration::from_secs(3));
+        tokio::time::timeout_at(until, capture)
+            .await
+            .unwrap_or_default()
+    } else {
+        capture.await
+    };
+    (page, tiles)
+}
+
 fn region(clips: &mut Vec<Clip>, count: usize) -> Option<ResultsRegion> {
     let [w, h, ..] = clips.first()?.1;
     if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
@@ -38,8 +60,7 @@ fn region(clips: &mut Vec<Clip>, count: usize) -> Option<ResultsRegion> {
 }
 
 pub(super) async fn capture(
-    engine: &WebviewEngine,
-    id: ItemId,
+    read: Read,
     url: String,
     navigation: NavigationPresentationId,
     mut clips: Vec<Clip>,
@@ -49,10 +70,23 @@ pub(super) async fn capture(
         return vec![];
     };
     let (send, recv) = oneshot::channel();
-    engine.results_frame(id, url, navigation, area, move |frame| {
-        let _ = send.send(frame);
-    });
-    let Ok(Ok(Some(frame))) = tokio::time::timeout(Duration::from_millis(650), recv).await else {
+    read.search
+        .engine
+        .results_frame(read.id, url, navigation, area, move |frame| {
+            let _ = send.send(frame);
+        });
+    #[cfg(windows)]
+    let frame = recv.await.ok().flatten();
+    #[cfg(not(windows))]
+    let frame = tokio::time::timeout(Duration::from_millis(650), recv)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+    // Cutting the tiles only needs the pixels. Release the hidden page now.
+    #[cfg(windows)]
+    drop(read);
+    let Some(frame) = frame else {
         return vec![];
     };
     tokio::task::spawn_blocking(move || cut(frame, area, clips))
@@ -188,4 +222,85 @@ fn scaled_clips_stay_inside_the_tile_and_reject_stale_or_unbounded_geometry() {
         .all(|p| p[3] == 255));
     let small = cut(frame(150, 75), area, clips).unwrap();
     assert_eq!(&small[1].rgba[..2], &[99, 1]);
+}
+
+#[cfg(windows)]
+#[tokio::test(start_paused = true)]
+async fn the_grid_can_take_nine_hundred_milliseconds_to_paint() {
+    let url = Url::parse("https://example.org/").unwrap();
+    let page = ResultsPage {
+        url: url.clone(),
+        truncated: false,
+        html: String::new(),
+    };
+    let start = tokio::time::Instant::now();
+    let (_, tiles) = illustrate(page, start, async {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        vec![PageTile {
+            url,
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        }]
+    })
+    .await;
+    assert_eq!(tiles.len(), 1);
+    assert_eq!(start.elapsed(), Duration::from_millis(900));
+}
+
+#[cfg(windows)]
+#[tokio::test(start_paused = true)]
+async fn a_late_or_missing_frame_still_delivers_the_video_titles() {
+    use tokio::time::{sleep, Instant};
+    use zephium_search::{Kind, Mode};
+
+    struct Videos(u64);
+    impl ResultsSource for Videos {
+        fn load(&self, url: Url) -> Reading<Result<ResultsPage, PageFailure>> {
+            let delay = self.0;
+            Box::pin(async move {
+                sleep(Duration::from_millis(delay)).await;
+                Ok(ResultsPage {
+                    url,
+                    truncated: false,
+                    html: include_str!(
+                        "../../../../zephium-map/tests/fixtures/results/google-videos.html"
+                    )
+                    .into(),
+                })
+            })
+        }
+
+        fn illustrated(
+            &self,
+            url: Url,
+            _continuation: bool,
+        ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
+            let started = Instant::now();
+            let page = self.load(url);
+            Box::pin(async move {
+                let (reply, frame) = oneshot::channel();
+                let result =
+                    illustrate(page.await?, started, async move { frame.await.unwrap() }).await;
+                assert!(reply.is_closed());
+                Ok(result)
+            })
+        }
+    }
+
+    for ready in [3700, 7700] {
+        let start = Instant::now();
+        let mut request = Request::new("coast", Mode::Everything);
+        request.parts = vec![Kind::Video];
+        let subject = HiddenPage {
+            reader: &Videos(ready),
+            engine: SearchEngine::Google,
+        }
+        .search(request, Access::Private, |_| {})
+        .await
+        .unwrap();
+        assert_eq!(subject.hits().len(), 2);
+        assert_eq!(subject.hits()[0].first.item.title, "5 Best Shore Walks");
+        assert!(start.elapsed() < Duration::from_millis((ready + 3100).min(8000)));
+    }
 }

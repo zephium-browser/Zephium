@@ -286,7 +286,9 @@ impl EngineHost {
             stage.remove_view(id);
         }
         #[cfg(target_os = "windows")]
-        if let (Some(profile), Some(view)) = (profile, removed) {
+        if let (Some(profile), Some(mut view)) = (profile, removed) {
+            // End painting even if a download keeps the controller alive.
+            view.results_capture.take();
             let view = if let Some(downloads) = &self.downloads {
                 match downloads.retain_closed_view(view) {
                     None => {

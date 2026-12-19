@@ -3963,9 +3963,7 @@ impl Engine for WebviewEngine {
     }
 
     fn read_document(&self, id: ItemId, read: DocumentReadId) -> NativeDispatch {
-        self.run_for_active_item_with_token(id, move |h, token| {
-            h.read_document(id, read, token, false)
-        })
+        self.run_for_active_item_with_token(id, move |h, token| h.read_document(id, read, token, 0))
     }
 
     fn save_page(&self, id: ItemId) -> NativeDispatch {

@@ -223,7 +223,7 @@ impl EngineHost {
         id: ItemId,
         read: DocumentReadId,
         token: Arc<AtomicBool>,
-        prepare_tiles: bool,
+        tile_limit: usize,
     ) {
         let sink = self.sink.clone();
         let request_token = token.clone();
@@ -254,7 +254,7 @@ impl EngineHost {
                     zephium_core::search::SearchEngine::of_results_url(&url)
                 }
             });
-        Self::evaluate_html(view, epoch, engine, prepare_tiles, move |read| {
+        Self::evaluate_html(view, epoch, engine, tile_limit, move |read| {
             let result = read.and_then(|(html, truncated)| {
                 Ok(DocumentSnapshot {
                     navigation: epoch.presentation_id(),
@@ -274,14 +274,14 @@ impl EngineHost {
         let Some(epoch) = view.navigation.current_committed() else {
             return;
         };
-        Self::evaluate_html(view, epoch, None, false, move |read| done(read.ok()));
+        Self::evaluate_html(view, epoch, None, 0, move |read| done(read.ok()));
     }
 
     fn evaluate_html(
         view: &ObservedView,
         epoch: NavigationEpoch,
         engine: Option<zephium_core::search::SearchEngine>,
-        prepare_tiles: bool,
+        tile_limit: usize,
         done: impl FnOnce(HtmlRead) + Send + 'static,
     ) {
         let navigation = view.navigation.clone();
@@ -289,7 +289,7 @@ impl EngineHost {
             return done(Err(DocumentReadRefusal::DocumentChanged));
         }
         let args = match engine {
-            Some(engine) => format!("{MAX_HTML_CHARS},'{}',{prepare_tiles}", engine.id()),
+            Some(engine) => format!("{MAX_HTML_CHARS},'{}',{tile_limit}", engine.id()),
             None => MAX_HTML_CHARS.to_string(),
         };
         let script = EXTRACT_HTML_JS.replace("__MAX__", &args);

@@ -1,6 +1,9 @@
 use super::semantic_screenshot::{BoundedCaptureStream, SharedCaptureStream};
 use crate::platform::preview_image;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
 };
@@ -8,25 +11,80 @@ use windows::Win32::System::Com::IStream;
 use wry::WebViewExtWindows;
 
 type Completion = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
+type LocalCompletion = Box<dyn FnOnce(Option<Vec<u8>>)>;
 
 pub(crate) fn capture_background(view: &wry::WebView, scroll_y: i32, done: Completion) {
     background(view, [0, scroll_y], [960, 640], 0.5, 80 * 1024, 65, done);
+}
+
+// The view owns the paint guard. A DevTools callback that never arrives
+// must not keep the controller alive after the read closes its page.
+pub(crate) struct ResultsCapture {
+    pending: Cell<Option<LocalCompletion>>,
+}
+
+impl ResultsCapture {
+    fn start(
+        set_visible: impl Fn(bool) -> bool + 'static,
+        done: LocalCompletion,
+        request: impl FnOnce(LocalCompletion),
+    ) -> Option<Rc<Self>> {
+        let Some(painting) = PaintsHidden::new(set_visible) else {
+            done(None);
+            return None;
+        };
+        let capture = Rc::new(Self {
+            pending: Cell::new(Some(Box::new(move |bytes| {
+                drop(painting);
+                done(bytes);
+            }))),
+        });
+        let weak = Rc::downgrade(&capture);
+        request(Box::new(move |bytes| {
+            if let Some(capture) = weak.upgrade()
+                && let Some(finish) = capture.pending.take()
+            {
+                finish(bytes);
+            }
+        }));
+        Some(capture)
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.pending.take();
+    }
 }
 
 pub(crate) fn capture_results(
     view: &wry::WebView,
     region: crate::ResultsRegion,
     done: Box<dyn FnOnce(Option<crate::ResultsFrame>) + Send>,
-) {
-    background(
-        view,
-        [region.x as i32, region.y as i32],
-        [region.width, region.height],
-        region.scale(),
-        2 << 20,
-        92,
+) -> Option<Rc<ResultsCapture>> {
+    let controller = view.controller();
+    let mut visible = windows_core::BOOL::default();
+    // Only the controller paints. Leave its hidden host window alone.
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(view.hwnd()) }.as_bool()
+        || unsafe { controller.IsVisible(&mut visible) }.is_err()
+        || visible.as_bool()
+    {
+        done(None);
+        return None;
+    }
+    ResultsCapture::start(
+        visibility(controller),
         Box::new(move |bytes| done(bytes.map(crate::ResultsFrame::Jpeg))),
-    );
+        |finish| {
+            background(
+                view,
+                [region.x as i32, region.y as i32],
+                [region.width, region.height],
+                region.scale(),
+                2 << 20,
+                92,
+                finish,
+            )
+        },
+    )
 }
 
 fn background(
@@ -36,7 +94,7 @@ fn background(
     pixels_per_point: f64,
     limit: usize,
     quality: u32,
-    done: Completion,
+    done: LocalCompletion,
 ) {
     use base64::Engine;
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
@@ -88,7 +146,7 @@ fn background(
             Ok(())
         },
     ));
-    // Capture a compositor clip without showing the background controller.
+    // Capture a compositor clip without showing the host window.
     let params = serde_json::json!({"format":"jpeg","quality":quality,"fromSurface":true,
         "captureBeyondViewport":true,"clip":{"x":x,"y":y,"width":width,"height":height,"scale":scale}})
     .to_string();
@@ -194,20 +252,22 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
 
 /// Lets a page with no place on screen paint until this is dropped. Its
 /// window stays hidden, so nothing appears.
-struct PaintsHidden(ICoreWebView2Controller);
+struct PaintsHidden<F: Fn(bool) -> bool>(F);
 
-impl PaintsHidden {
-    fn new(controller: ICoreWebView2Controller) -> Option<Self> {
-        // SAFETY: the controller belongs to this apartment and is alive.
-        unsafe { controller.SetIsVisible(true) }.ok()?;
-        Some(Self(controller))
+fn visibility(controller: ICoreWebView2Controller) -> impl Fn(bool) -> bool {
+    // SAFETY: the controller stays on this apartment. A closed one returns an error.
+    move |visible| unsafe { controller.SetIsVisible(visible) }.is_ok()
+}
+
+impl<F: Fn(bool) -> bool> PaintsHidden<F> {
+    fn new(set_visible: F) -> Option<Self> {
+        set_visible(true).then(|| Self(set_visible))
     }
 }
 
-impl Drop for PaintsHidden {
+impl<F: Fn(bool) -> bool> Drop for PaintsHidden<F> {
     fn drop(&mut self) {
-        // SAFETY: as above; a closed controller only answers with an error.
-        let _ = unsafe { self.0.SetIsVisible(false) };
+        (self.0)(false);
     }
 }
 
@@ -224,7 +284,7 @@ pub(crate) fn capture_piece(
     let params=serde_json::json!({"format":"png","fromSurface":true,"captureBeyondViewport":true,
         "clip":{"x":clip.x+clip.scroll_x,"y":clip.y+clip.scroll_y,"width":clip.width,"height":clip.height,"scale":1}}).to_string();
     let painting = if background {
-        let Some(painting) = PaintsHidden::new(view.controller()) else {
+        let Some(painting) = PaintsHidden::new(visibility(view.controller())) else {
             done(None);
             return;
         };
@@ -271,5 +331,85 @@ pub(crate) fn capture_piece(
         && let Some((done, _)) = pending.borrow_mut().take()
     {
         done(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Grid {
+        visible: Cell<bool>,
+        reply: Cell<Option<LocalCompletion>>,
+        answers: Cell<usize>,
+    }
+
+    impl Grid {
+        fn capture(self: &Rc<Self>, refuse: bool) -> Rc<ResultsCapture> {
+            let controller = self.clone();
+            let reader = self.clone();
+            ResultsCapture::start(
+                move |visible| {
+                    assert_ne!(controller.visible.replace(visible), visible);
+                    true
+                },
+                Box::new(move |bytes| {
+                    assert!(!reader.visible.get());
+                    assert_eq!(bytes.is_none(), refuse);
+                    reader.answers.set(reader.answers.get() + 1);
+                }),
+                |reply| {
+                    assert!(self.visible.get());
+                    if refuse {
+                        reply(None);
+                    } else {
+                        self.reply.set(Some(reply));
+                    }
+                },
+            )
+            .unwrap()
+        }
+
+        fn answer(&self) {
+            self.reply.take().unwrap()(Some(vec![1]));
+        }
+    }
+
+    #[test]
+    fn results_hide_before_delivering_an_answer_or_an_immediate_refusal() {
+        for refuse in [false, true] {
+            let grid = Rc::new(Grid::default());
+            let capture = grid.capture(refuse);
+            if !refuse {
+                grid.answer();
+            }
+            assert!(!grid.visible.get());
+            assert_eq!(grid.answers.get(), 1);
+            drop(capture);
+        }
+    }
+
+    #[test]
+    fn closing_a_timed_out_results_page_does_not_need_a_reply() {
+        let grid = Rc::new(Grid::default());
+        let page = grid.capture(false);
+        assert!(grid.visible.get());
+        drop(page);
+        assert!(!grid.visible.get());
+        grid.answer();
+        assert_eq!(grid.answers.get(), 0);
+    }
+
+    #[test]
+    fn a_late_results_frame_cannot_hide_a_page_taken_over_by_the_stage() {
+        let grid = Rc::new(Grid::default());
+        let page = grid.capture(false);
+        page.cancel();
+        assert!(!grid.visible.replace(true));
+        grid.answer();
+        drop(page);
+        assert!(grid.visible.get());
+        assert_eq!(grid.answers.get(), 0);
     }
 }
