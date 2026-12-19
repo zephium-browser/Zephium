@@ -1,52 +1,130 @@
 <script lang="ts">
   import { Globe02Icon } from "@hugeicons/core-free-icons";
+  import { onDestroy, tick } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import { tabs } from "$domain/tabs";
   import { favicons } from "$domain/favicons";
   import { commands, type ClosedTabView } from "$shared/ipc/bindings";
   import { observe } from "$shared/lib/observe";
   import * as m from "$shared/i18n/messages";
+  import Button from "$shared/ui/Button";
   import FavIcon from "$shared/ui/FavIcon";
 
   let { profile }: { profile: string } = $props();
 
   const SHOWN = 5;
-  const DEADLINE_MS = 4000;
+  const READ_DEADLINE_MS = 4000;
+  const REOPEN_DEADLINE_MS = 8000;
 
   let closed = $state.raw<ClosedTabView[]>([]);
   let expanded = $state(false);
   const rows = $derived(expanded ? closed : closed.slice(0, SHOWN));
 
-  // What closes or comes back while the panel is open changes the front tab or
-  // the count, so those are what ask again.
+  const opening = new SvelteSet<string>();
+  const lifetime = new AbortController();
+  onDestroy(() => lifetime.abort());
+  let latest: string | undefined;
+  let refused = $state<string>();
+  let unavailable = $state(false);
+  let reading = $state(false);
+  let retry = $state(0);
+  let retryButton: HTMLButtonElement | undefined = $state();
+  let list: HTMLUListElement | undefined = $state();
+
+  // A tab change may arrive before the reopen reply. Read once after the
+  // pending opens settle, even if the active tab and count didn't change.
   $effect(() => {
+    if (opening.size) return;
     const owner = profile;
     void tabs.activeId();
     void tabs.tabs().length;
+    void retry;
     const request = new AbortController();
-    void (async () => {
-      const seen = await observe(
-        commands.historyCall(owner, { kind: "closed_tabs" }),
-        DEADLINE_MS,
-        request.signal,
-      );
-      if (seen.state === "received" && seen.value.kind === "closed_tabs") {
-        closed = seen.value.tabs;
-      }
-    })();
+    void refresh(owner, request.signal);
     return () => request.abort();
   });
 
-  const reopen = (id: string) => commands.historyCall(profile, { kind: "reopen_closed", id });
+  function validRows(rows: ClosedTabView[]) {
+    return (
+      Array.isArray(rows) &&
+      rows.every(
+        (row) =>
+          typeof row?.id === "string" &&
+          row.id !== "" &&
+          typeof row.title === "string" &&
+          typeof row.url === "string",
+      ) &&
+      new Set(rows.map((row) => row.id)).size === rows.length
+    );
+  }
+
+  async function refresh(owner: string, signal: AbortSignal) {
+    reading = true;
+    const seen = await observe(
+      commands.historyCall(owner, { kind: "closed_tabs" }),
+      READ_DEADLINE_MS,
+      signal,
+    );
+    if (signal.aborted) return;
+    reading = false;
+    const result = seen.state === "received" ? seen.value : null;
+    if (result?.kind !== "closed_tabs" || !validRows(result.tabs)) {
+      unavailable = true;
+      return;
+    }
+    const restore = retryButton === document.activeElement;
+    unavailable = false;
+    closed = result.tabs;
+    if (restore) {
+      await tick();
+      if (!signal.aborted && document.activeElement === document.body)
+        list?.querySelector("button")?.focus();
+    }
+  }
+
+  async function reopen(id: string) {
+    if (opening.has(id)) return;
+    opening.add(id);
+    latest = id;
+    refused = undefined;
+    const seen = await observe(
+      commands.historyCall(profile, { kind: "reopen_closed", id }),
+      REOPEN_DEADLINE_MS,
+      lifetime.signal,
+    );
+    if (lifetime.signal.aborted) return;
+    opening.delete(id);
+    if (latest === id && (seen.state !== "received" || seen.value?.kind !== "reopened"))
+      refused = id;
+  }
 </script>
 
-{#if closed.length > 0}
+{#if closed.length > 0 || unavailable}
   <section class="closed" aria-labelledby="closed-title">
     <h2 id="closed-title">{m.history_recently_closed()}</h2>
-    <ul>
+    {#if unavailable}
+      <div class="retry">
+        <span role="alert">{m.panel_load_failed()}</span>
+        <Button
+          size="compact"
+          bind:ref={retryButton}
+          aria-disabled={reading || opening.size > 0}
+          onclick={() => {
+            if (!reading && !opening.size) retry++;
+          }}>{m.surface_retry()}</Button
+        >
+      </div>
+    {/if}
+    <ul bind:this={list}>
       {#each rows as tab (tab.id)}
         {@const site = favicons.mark(tab.icon, tab.url)}
         <li>
-          <button type="button" onclick={() => void reopen(tab.id)}>
+          <button
+            type="button"
+            aria-disabled={opening.has(tab.id)}
+            aria-busy={opening.has(tab.id)}
+            onclick={() => void reopen(tab.id)}
+          >
             <FavIcon
               image={site?.image ?? null}
               tone={site?.tone}
@@ -56,6 +134,9 @@
             />
             <span>{tab.title || tab.url}</span>
           </button>
+          {#if refused === tab.id}
+            <p role="alert">{m.browser_nav_failed()}</p>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -87,6 +168,21 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  .retry,
+  li p {
+    margin: 0;
+    padding: 4px 10px;
+    color: var(--color-muted);
+    font-size: var(--text-label);
+  }
+
+  .retry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
 
   li button {
