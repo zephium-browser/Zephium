@@ -7,7 +7,7 @@
   import Icon from "$shared/ui/Icon";
   import ExtensionActionIcon from "./ExtensionActionIcon.svelte";
   import { holdWhilePopupOpen } from "$session/popup-hold";
-  import { openButtonMenu } from "../lib/button-menu";
+  import { openButtonMenu, pinButton } from "../lib/button-menu";
   import { pinnedButtonAnchor } from "../lib/button-anchor";
 
   let profileId = $derived(tabs.profile()?.id ?? null);
@@ -106,9 +106,10 @@
           type="button"
           class="pin"
           aria-pressed={pinned}
+          disabled={webext.isPinning(installed)}
           aria-label={pinned ? m.webext_unpin() : m.webext_pin()}
           title={pinned ? m.webext_unpin() : m.webext_pin()}
-          onclick={() => void webext.setPinned(installed.id, !pinned)}
+          onclick={() => void pinButton(installed, !pinned)}
         >
           <Icon icon={pinned ? PinOffIcon : PinIcon} size={14} />
         </button>

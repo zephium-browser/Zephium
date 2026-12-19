@@ -12,7 +12,8 @@ const native = vi.hoisted(() => ({
   engineMenu: vi.fn(),
   extensions: new Map<string, Record<string, unknown>>(),
   pinnedCount: 1,
-  setPinned: vi.fn(async () => {}),
+  pinning: false,
+  setPinned: vi.fn<() => Promise<{ kind: string; message?: string } | null>>(async () => null),
   openOptions: vi.fn(async () => {}),
   requestRemoval: vi.fn(),
 }));
@@ -24,6 +25,7 @@ vi.mock("$domain/webext", () => ({
   webext: {
     byInstall: (install: string) => native.extensions.get(install) ?? null,
     pinnedCount: () => native.pinnedCount,
+    isPinning: () => native.pinning,
     setPinned: native.setPinned,
     openOptions: native.openOptions,
     requestRemoval: native.requestRemoval,
@@ -58,6 +60,7 @@ function installed(install: string, overrides: Record<string, unknown> = {}) {
   native.extensions.set(install, {
     id: `extension-${install}`,
     install_id: install,
+    profile_id: "profile",
     name: "Dark Reader",
     enabled: true,
     pinned: true,
@@ -70,6 +73,7 @@ afterEach(() => {
   vi.clearAllMocks();
   native.extensions.clear();
   native.pinnedCount = 1;
+  native.pinning = false;
 });
 
 test("right-clicking a pinned extension opens the browser's own entries under it", async () => {
@@ -114,6 +118,41 @@ test("an unpinned extension always offers to pin, and no options it lacks", asyn
     expect(entries).toEqual(expected);
   }
   expect(native.popup.mock.calls[0]?.slice(2)).toEqual([10, 50]);
+});
+
+test("a pending pin disables just that choice in the native menu", async () => {
+  installed("install-a");
+  native.pinning = true;
+  const { openButtonMenu } = await import("../lib/button-menu");
+  openButtonMenu("profile", action("install-a") as never, new DOMRect());
+  expect(native.popup.mock.calls[0]?.[1]).toMatchObject([
+    { choice: "unpin", enabled: false },
+    { choice: "options", enabled: true },
+    { kind: "separator" },
+    { choice: "manage", enabled: true },
+    { choice: "remove", enabled: true },
+  ]);
+});
+
+test.each([
+  [
+    { kind: "refused", message: "The registry could not be saved." },
+    "The registry could not be saved.",
+  ],
+  [{ kind: "unconfirmed" }, "This change could not be verified. Try again."],
+] as const)("a pin failure is reported after the menu closes (%o)", async (problem, expected) => {
+  installed("install-a");
+  const notices = await import("$session/notice.svelte");
+  native.setPinned.mockResolvedValueOnce(problem);
+  expect(chooseFromButtonMenu("extension.menu=unpin:install-a", vi.fn())).toBe(true);
+  await vi.waitFor(() => expect(notices.notice()?.text).toBe(expected));
+  notices.dismiss(notices.notice()!.id);
+});
+
+test("a pin command from a previous profile cannot target its replacement", () => {
+  installed("install-a", { profile_id: "previous" });
+  expect(chooseFromButtonMenu("extension.menu=unpin:install-a", vi.fn())).toBe(true);
+  expect(native.setPinned).not.toHaveBeenCalled();
 });
 
 test("an extension gone before the right click opens nothing", async () => {

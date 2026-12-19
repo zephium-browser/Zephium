@@ -15,6 +15,38 @@
   let removing = $state(false);
   let editingSites = $state(false);
 
+  let startupIssue = $state.raw<{ row: WebExtensionView; message: string } | null>(null);
+  function sameInstallation(row: WebExtensionView) {
+    return (
+      row.id === extension.id &&
+      row.install_id === extension.install_id &&
+      row.profile_id === extension.profile_id
+    );
+  }
+
+  // A poll for another extension can replace the row without changing its state.
+  $effect.pre(() => {
+    const row = startupIssue?.row;
+    if (
+      row &&
+      (!sameInstallation(row) || row.enabled !== extension.enabled || row.state !== extension.state)
+    )
+      startupIssue = null;
+  });
+
+  async function changeStartup(target: boolean | "retry") {
+    const row = extension;
+    startupIssue = null;
+    const problem = await (target === "retry" ? webext.retry(row) : webext.setEnabled(row, target));
+    if (problem && sameInstallation(row)) {
+      // Startup can finish while the registry is saving this change.
+      startupIssue = {
+        row: extension,
+        message: problem.kind === "refused" ? problem.message : m.settings_save_error(),
+      };
+    }
+  }
+
   let access = $derived(
     extension.access === "click"
       ? m.webext_access_click_short()
@@ -91,8 +123,11 @@
           <span class="status"
             >{m.webext_state_failed()}{#if extension.error}: {extension.error}{/if}</span
           >
-          <button type="button" class="inline" onclick={() => void webext.retry(extension)}
-            >{m.webext_retry()}</button
+          <button
+            type="button"
+            class="inline"
+            disabled={webext.isRetrying() || webext.isChanging(extension)}
+            onclick={() => void changeStartup("retry")}>{m.webext_retry()}</button
           >
         </span>
       {:else if extension.held_update}
@@ -126,7 +161,8 @@
       label={m.webext_turned_on({ name: extension.name })}
       labelHidden
       checked={extension.enabled}
-      onchange={(on) => void webext.setEnabled(extension.id, on)}
+      disabled={webext.isChanging(extension)}
+      onchange={(on) => void changeStartup(on)}
     />
     <Menu
       label={m.webext_more({ name: extension.name })}
@@ -138,6 +174,10 @@
       {#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={16} />{/snippet}
     </Menu>
   </div>
+
+  {#if startupIssue}
+    <p class="startup-error" role="alert">{startupIssue.message}</p>
+  {/if}
 
   {#if removing}
     <div
@@ -283,6 +323,18 @@
   .line :global(.more[data-state="open"]) {
     background: var(--row-active);
     color: var(--color-text);
+  }
+
+  .inline:disabled {
+    color: var(--color-faint);
+    cursor: default;
+  }
+
+  .startup-error {
+    margin: 0 12px 8px 52px;
+    color: var(--color-danger);
+    font-size: var(--text-label);
+    overflow-wrap: anywhere;
   }
 
   .confirm {

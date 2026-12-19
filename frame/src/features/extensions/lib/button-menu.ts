@@ -7,6 +7,8 @@ import {
 } from "$shared/ipc/bindings";
 import { extensions } from "$domain/extensions";
 import { webext } from "$domain/webext";
+import { tabs } from "$domain/tabs";
+import * as notices from "$session/notice.svelte";
 import { IS_MAC } from "$shared/platform";
 import * as m from "$shared/i18n/messages";
 
@@ -33,7 +35,7 @@ function buttonMenuEntries(extension: WebExtensionView | null): ExtensionButtonM
       kind: "item",
       choice: extension.pinned ? "unpin" : "pin",
       label: extension.pinned ? m.webext_unpin() : m.webext_pin(),
-      enabled: true,
+      enabled: !webext.isPinning(extension),
     },
     ...(extension.has_options && extension.enabled
       ? [
@@ -49,6 +51,14 @@ function buttonMenuEntries(extension: WebExtensionView | null): ExtensionButtonM
     manage,
     { kind: "item", choice: "remove", label: `${m.webext_remove()}…`, enabled: true },
   ];
+}
+
+export async function pinButton(extension: WebExtensionView, pinned: boolean) {
+  if (tabs.profile()?.id !== extension.profile_id) return;
+  const error = await webext.setPinned(extension.id, pinned);
+  if (error && tabs.profile()?.id === extension.profile_id) {
+    notices.show(error.kind === "refused" ? error.message : m.settings_save_error(), "data");
+  }
 }
 
 /** A right click on an extension's toolbar button, pinned or in the tray. */
@@ -96,7 +106,7 @@ export function chooseFromButtonMenu(command: string, openExtensions: () => void
   switch (chosen.choice) {
     case "pin":
     case "unpin":
-      void webext.setPinned(extension.id, chosen.choice === "pin");
+      void pinButton(extension, chosen.choice === "pin");
       break;
     case "options":
       void webext.openOptions(extension.id);
