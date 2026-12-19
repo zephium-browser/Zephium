@@ -1,5 +1,5 @@
 //! Live pages: the shell asks for them by card id and places the few it shows.
-//! The window's host implements [`Pages`] over the engine; [`StandIn`] draws
+//! Surfaces hold GPUI attachments. [`StandIn`] draws
 //! made-up pages for previews without one.
 
 use std::collections::{HashMap, HashSet};
@@ -28,216 +28,421 @@ pub struct Live {
     pub order: i32,
 }
 
-/// A page another page opened, waiting to be given a card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Child(pub u64);
-
-/// What pages report. The host delivers these to [`crate::Shell::page_event`].
-#[derive(Clone, Debug)]
-pub enum PageEvent {
-    Address {
-        id: CardId,
-        url: String,
-    },
-    Title {
-        id: CardId,
-        title: String,
-    },
-    /// The site's icon, decoded.
-    Icon {
-        id: CardId,
-        icon: Arc<RenderImage>,
-    },
-    /// A picture of the page as it was last shown, encoded.
-    Picture {
-        id: CardId,
-        bytes: Arc<[u8]>,
-    },
-    Loading {
-        id: CardId,
-        loading: bool,
-    },
-    History {
-        id: CardId,
-        back: bool,
-        forward: bool,
-    },
-    /// A link opened a new page from `opener`.
-    Opened {
-        opener: CardId,
-        child: Child,
-        url: String,
-    },
-    Closed {
-        id: CardId,
-    },
-    Failed {
-        id: CardId,
-        reason: &'static str,
-    },
-    Crashed {
-        id: CardId,
-    },
-    /// A discarded page opens again when shown.
-    Gone {
-        id: CardId,
-    },
-    /// A site's icon, asked for with [`Pages::fetch_icon`].
-    SiteIcon {
-        url: String,
-        icon: Arc<RenderImage>,
-    },
-}
-
 pub struct DownloadProgress(pub zephium_core::downloads::DownloadResponse);
 impl gpui::EventEmitter<DownloadProgress> for crate::Shell {}
 
-pub trait Pages {
-    fn bind_cards(&self, _: std::sync::Arc<runs::Window>) {}
-    fn bind_positions(&mut self, _: &crate::model::Product) {}
-    fn save_positions(&mut self) {}
+use crate::actions::*;
+use std::{cell::RefCell, rc::Rc};
+use zephium_core::geometry::Rect;
+use zephium_host::contract::Window as Link;
+pub use zephium_host::contract::{Child, MainThread, PageEvent};
+use zephium_page_surface::{PageSurface, Placement, Round, Surface};
 
-    fn runs(&self) -> Option<runs::Runs> {
-        None
+#[cfg(all(debug_assertions, feature = "check-app"))]
+#[path = "host/check.rs"]
+mod check;
+#[derive(Default)]
+pub struct Surfaces {
+    main: Option<Rc<RefCell<MainThread>>>,
+    surfaces: HashMap<CardId, (u64, Surface)>,
+    frame: HashSet<CardId>,
+    requested: HashSet<CardId>,
+    pub(crate) drawn: Arc<zephium_host::contract::PagesView>,
+    shell: Option<gpui::WeakEntity<crate::Shell>>,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    frozen: Option<Vec<crate::check::Frame>>,
+    pub pictures: HashMap<CardId, Arc<RenderImage>>,
+    pub tint: HashMap<CardId, Hsla>,
+}
+pub type StandIn = Surfaces;
+fn rect(b: Bounds<Pixels>) -> Rect {
+    Rect::new(
+        f64::from(f32::from(b.origin.x)),
+        f64::from(f32::from(b.origin.y)),
+        f64::from(f32::from(b.size.width)),
+        f64::from(f32::from(b.size.height)),
+    )
+}
+
+impl Surfaces {
+    pub fn new() -> Self {
+        Self::default()
     }
-    fn workflows(
+    pub fn native(main: Rc<RefCell<MainThread>>) -> Self {
+        Self {
+            main: Some(main),
+            ..Self::default()
+        }
+    }
+    pub(crate) fn bind(&mut self, link: &Link, shell: gpui::WeakEntity<crate::Shell>) {
+        self.shell = Some(shell);
+        self.requested.clear();
+        if let Some(main) = &self.main {
+            let mut main = main.borrow_mut();
+            for (id, (_, surface)) in &mut self.surfaces {
+                if !link.current().canvas.bindings.pages.contains(id) {
+                    let _ = surface.hide();
+                }
+            }
+            main.bind(link);
+            self.surfaces
+                .retain(|id, (stage, _)| main.resident(*id).is_some_and(|p| p.stage == *stage));
+        }
+    }
+    pub fn visibility(&mut self, visible: bool) {
+        for id in &self.frame {
+            if let Some((_, s)) = self.surfaces.get_mut(id) {
+                let _ = if visible { s.show() } else { s.hide() };
+            }
+        }
+    }
+    pub fn save_positions(&mut self) {
+        if let Some(m) = &self.main {
+            m.borrow_mut().save_positions()
+        }
+    }
+    pub fn runs(&self) -> Option<runs::Runs> {
+        self.main.as_ref()?.borrow().runs()
+    }
+    pub fn workflows(
         &self,
-        _scope: zephium_core::product::Scope,
-        _card: Option<CardId>,
+        scope: zephium_core::product::Scope,
+        card: Option<CardId>,
     ) -> Option<workflows::Workflows> {
-        None
+        self.main.as_ref()?.borrow().workflows(scope, card)
     }
-
-    fn search_pictures(&self) -> Option<zephium_search::Pictures> {
-        None
+    pub fn search(&self) -> Option<Search> {
+        self.main.as_ref()?.borrow().search()
     }
-    fn search(&self) -> Option<Search> {
-        None
+    pub fn search_pictures(&self) -> Option<zephium_search::Pictures> {
+        self.main.as_ref()?.borrow().search_pictures()
     }
-    fn downloads(
+    pub fn downloads(
         &self,
-        _call: zephium_core::downloads::DownloadCall,
-        _done: zephium_core::downloads::DownloadCompletion,
+        call: zephium_core::downloads::DownloadCall,
+        done: zephium_core::downloads::DownloadCompletion,
     ) -> bool {
-        false
+        self.main
+            .as_ref()
+            .is_some_and(|m| m.borrow().downloads(call, done))
     }
-    fn questions(&self) -> Vec<Prompt> {
-        vec![]
+    pub fn questions(&self) -> Vec<Prompt> {
+        self.main
+            .as_ref()
+            .map(|m| m.borrow().questions())
+            .unwrap_or_default()
     }
-    fn answer(&mut self, _ticket: Ticket, _answer: Answer) -> bool {
-        false
+    pub fn answer(&mut self, ticket: Ticket, answer: Answer) -> bool {
+        let Some(main) = &self.main else { return false };
+        let mut main = main.borrow_mut();
+        // The check can accept a real script dialog. All other affirmative
+        // paths use shell-only tickets that never reach the native host.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if std::env::args_os().any(|a| a == "--check-app")
+            && !matches!(answer, Answer::Deny)
+            && !main.core.questions().iter().any(|q| {
+                q.ticket == ticket
+                    && matches!(
+                        q.question,
+                        crate::pages::Question::Panel(crate::pages::Panel::Dialog { .. })
+                    )
+            })
+        {
+            println!("FAIL unexpected native prompt");
+            return main.core.answer(ticket, Answer::Deny);
+        }
+        main.core.answer(ticket, answer)
     }
-    fn reject(&mut self, _child: Child) {}
-    fn foreground(&self, _id: CardId) -> bool {
-        false
+    pub fn reject(&mut self, child: Child) {
+        if let Some(m) = &self.main {
+            m.borrow_mut().reject(child)
+        }
     }
-    /// Starts a page at `url`, hidden until placed.
-    fn open(&mut self, id: CardId, url: &str) -> bool;
-    /// Gives a page another page opened its card id.
-    fn adopt(&mut self, child: Child, id: CardId) -> bool;
-    fn exists(&self, id: CardId) -> bool;
-    fn navigate(&mut self, id: CardId, url: &str) -> bool;
-    fn back(&mut self, id: CardId);
-    fn forward(&mut self, id: CardId);
-    fn reload(&mut self, id: CardId);
-    fn close(&mut self, id: CardId);
-    /// Asks for a picture of a shown page; it arrives as [`PageEvent::Picture`].
-    fn capture(&mut self, id: CardId) -> bool;
-    /// Whether the page has drawn since it was last shown.
-    fn presented(&self, id: CardId) -> bool;
-    /// Starts a layout of the canvas. Pages not placed before [`Pages::placed`] hide.
-    fn begin_place(&mut self);
+    pub fn fetch_icon(&mut self, url: &str) {
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if std::env::args_os().any(|arg| arg == "--check-app")
+            && std::env::var_os("ZEPHIUM_CHECK_LIVE_ONLY").is_none()
+        {
+            return;
+        }
+        if let Some(m) = &self.main {
+            m.borrow_mut().fetch_icon(url)
+        }
+    }
+    pub fn reload(&mut self, id: CardId) {
+        self.requested.remove(&id);
+        if let Some(m) = &self.main {
+            m.borrow_mut().reload(id)
+        }
+    }
+    pub fn back(&mut self, id: CardId) {
+        if let Some(m) = &self.main {
+            m.borrow_mut().back(id)
+        }
+    }
+    pub fn forward(&mut self, id: CardId) {
+        if let Some(m) = &self.main {
+            m.borrow_mut().forward(id)
+        }
+    }
+    pub fn foreground(&self, id: CardId) -> bool {
+        self.main
+            .as_ref()
+            .is_some_and(|m| m.borrow().foreground(id))
+    }
+    pub fn adopt(&self, child: Child, id: CardId) -> bool {
+        self.main
+            .as_ref()
+            .is_some_and(|m| m.borrow_mut().adopt(child, id))
+    }
+    pub fn navigate(&self, id: CardId, url: &str) -> bool {
+        self.main
+            .as_ref()
+            .is_some_and(|m| m.borrow_mut().navigate(id, url))
+    }
+    pub(crate) fn matches_icon(&self, id: CardId, url: &str) -> bool {
+        self.main
+            .as_ref()
+            .is_none_or(|m| m.borrow().resident(id).is_some_and(|p| p.url == url))
+    }
+    pub(crate) fn matches_picture(
+        &self,
+        id: CardId,
+        stage: u64,
+        nav: zephium_core::ports::engine::NavigationPresentationId,
+    ) -> bool {
+        self.main.as_ref().is_none_or(|m| {
+            m.borrow()
+                .resident(id)
+                .is_some_and(|p| p.stage == stage && p.presented == Some(nav))
+        })
+    }
+    pub fn capture(&self, id: CardId) -> bool {
+        self.main
+            .as_ref()
+            .is_some_and(|m| m.borrow_mut().capture(id))
+    }
+    pub fn presented(&self, id: CardId) -> bool {
+        self.main
+            .as_ref()
+            .map_or_else(|| self.frame.contains(&id), |m| m.borrow().presented(id))
+    }
+    pub fn exists(&self, id: CardId) -> bool {
+        self.main
+            .as_ref()
+            .map_or_else(|| self.frame.contains(&id), |m| m.borrow().exists(id))
+    }
 
-    /// Every page the canvas shows now has its place.
-    fn placed(&mut self);
-    /// Shows a page this frame and returns the element that shows it, laid out
-    /// in window pixels. Prepaint it at the window's origin during prepaint and
-    /// paint it in z-order.
-    fn place(
+    pub fn prepare(&mut self, link: &Link, wanted: &[CardId], window: &mut Window, cx: &mut App) {
+        let Some(main) = &self.main else { return };
+        let mut main = main.borrow_mut();
+        if !main.core.ready() || main.covered {
+            return;
+        }
+        link.visible(&mut main, wanted);
+        for &id in wanted {
+            let Some(page) = link.page(&main, id) else {
+                continue;
+            };
+            if self
+                .surfaces
+                .get(&id)
+                .is_some_and(|(stage, _)| *stage == page.stage)
+            {
+                continue;
+            }
+            let Ok(surface) = Surface::attach(page.engine, page.stage, page.item, window, cx)
+            else {
+                continue;
+            };
+            surface.reserve::<FocusField>();
+            surface.reserve::<NewPage>();
+            surface.reserve::<CloseCard>();
+            surface.reserve::<ToggleSidebar>();
+            surface.reserve::<NextRecent>();
+            surface.reserve::<PreviousRecent>();
+            surface.reserve::<Reload>();
+            surface.reserve::<GoBack>();
+            surface.reserve::<GoForward>();
+
+            self.surfaces.insert(id, (page.stage, surface));
+            window.refresh();
+        }
+    }
+    pub fn begin_place(&mut self, wanted: Vec<CardId>, window: &mut Window) {
+        self.frame.clear();
+        let Some(main) = &self.main else { return };
+        main.borrow_mut().begin_place();
+        self.requested
+            .retain(|id| wanted.contains(id) && !self.surfaces.contains_key(id));
+        if main.borrow().core.ready()
+            && !main.borrow().covered
+            && wanted.iter().any(|id| {
+                !self.requested.contains(id)
+                    && !self.drawn.cards.get(id).is_some_and(|p| p.gone)
+                    && (!self.surfaces.contains_key(id) || !main.borrow().exists(*id))
+            })
+            && let Some(shell) = self.shell.clone()
+        {
+            self.requested.extend(wanted.iter().copied());
+            window.on_next_frame(move |w, cx| {
+                let _ = shell.update(cx, |s, cx| s.prepare_pages(&wanted, w, cx));
+            });
+        }
+    }
+    pub fn place(
         &mut self,
         id: CardId,
         live: Live,
         window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement>;
-    fn end_frame(&mut self, window: &mut Window, cx: &mut App);
-    fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App);
-    /// Undoes typing in the page that holds the keyboard. False when none does.
-    fn undo(&mut self, _redo: bool) -> bool {
-        false
-    }
-    /// Takes the keyboard from a page back to `to`.
-    fn blur(&mut self, id: CardId, to: &FocusHandle, window: &mut Window, cx: &mut App);
-    /// Interface drawn over pages this frame, where pages must not take the mouse.
-    fn overlays(&mut self, regions: &[Bounds<Pixels>]);
-    /// Finds the icon of the site at `url` without showing it.
-    fn fetch_icon(&mut self, _url: &str) {}
-    /// How many pages may show at once on a canvas, besides an open one.
-    fn live_limit(&self) -> usize {
-        2
-    }
-}
-
-/// Made-up pages: a picture per id drawn where the page would show.
-#[derive(Default)]
-pub struct StandIn {
-    pub pictures: HashMap<CardId, Arc<RenderImage>>,
-    pub tint: HashMap<CardId, Hsla>,
-    open: HashSet<CardId>,
-    shown: HashSet<CardId>,
-}
-
-impl StandIn {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl Pages for StandIn {
-    fn open(&mut self, id: CardId, _: &str) -> bool {
-        self.open.insert(id);
-        true
-    }
-    fn adopt(&mut self, _: Child, id: CardId) -> bool {
-        self.open.insert(id);
-        true
-    }
-    fn exists(&self, id: CardId) -> bool {
-        self.open.contains(&id)
-    }
-    fn navigate(&mut self, id: CardId, _: &str) -> bool {
-        self.open.contains(&id)
-    }
-    fn back(&mut self, _: CardId) {}
-    fn forward(&mut self, _: CardId) {}
-    fn reload(&mut self, _: CardId) {}
-    fn close(&mut self, id: CardId) {
-        self.open.remove(&id);
-    }
-    fn capture(&mut self, _: CardId) -> bool {
-        false
-    }
-    fn presented(&self, id: CardId) -> bool {
-        self.open.contains(&id)
-    }
-    fn placed(&mut self) {}
-
-    fn begin_place(&mut self) {
-        self.shown.clear();
-    }
-    fn place(&mut self, id: CardId, live: Live, _: &mut Window, _: &mut App) -> Option<AnyElement> {
-        if !self.open.contains(&id) {
+        _cx: &mut App,
+    ) -> Option<AnyElement> {
+        let Some(main) = &self.main else {
+            self.frame.insert(id);
+            return Some(picture_element(live, self.pictures.get(&id)));
+        };
+        let mut main = main.borrow_mut();
+        let (stage, surface) = self.surfaces.get_mut(&id)?;
+        if main.resident(id)?.stage != *stage {
             return None;
         }
-        self.shown.insert(id);
-        Some(picture_element(live, self.pictures.get(&id)))
+        let placement = Placement {
+            bounds: rect(live.bounds),
+            clip: rect(live.clip),
+            radius: f64::from(live.radius),
+            round: if live.foot { Round::Foot } else { Round::All },
+            scale: f64::from(live.scale),
+            order: live.order,
+        };
+        if surface
+            .place(placement, window)
+            .and_then(|_| {
+                if main.covered {
+                    surface.hide()
+                } else {
+                    surface.show()
+                }
+            })
+            .is_err()
+        {
+            return None;
+        }
+
+        main.placed_page(id);
+        self.frame.insert(id);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if let Some(frames) = &self.frozen {
+            let frame = frames.iter().find(|f| {
+                f.id == id && Some(f.navigation) == main.resident(id).and_then(|p| p.presented)
+            })?;
+            frame.painted.set(true);
+            return Some(crate::pages::picture_element(live, Some(&frame.pixels)));
+        }
+        surface.element().map(|(_, el)| el.into_any_element())
     }
-    fn end_frame(&mut self, _: &mut Window, _: &mut App) {}
-    fn focus(&mut self, _: CardId, _: &mut Window, _: &mut App) {}
-    fn blur(&mut self, _: CardId, to: &FocusHandle, window: &mut Window, cx: &mut App) {
-        to.focus(window, cx);
+
+    pub fn placed(&mut self) {
+        if let Some(m) = &self.main {
+            let mut m = m.borrow_mut();
+            for (id, _) in m.shown_pages() {
+                if !self.frame.contains(&id)
+                    && let Some((_, s)) = self.surfaces.get_mut(&id)
+                {
+                    let _ = s.hide();
+                }
+            }
+            m.placed();
+            self.surfaces.retain(|id, _| m.exists(*id));
+        }
     }
-    fn overlays(&mut self, _: &[Bounds<Pixels>]) {}
+    pub fn end_frame(&mut self, window: &mut Window, _: &mut App) {
+        let Some(main) = &self.main else { return };
+        if !window.is_visible() {
+            return;
+        }
+        let mut drawn = vec![];
+        let refresh = main.borrow_mut().frame(&mut drawn);
+        drawn.retain(|(id, nav)| {
+            self.drawn
+                .cards
+                .get(id)
+                .is_some_and(|p| p.navigation == Some(*nav))
+        });
+        if (refresh || !drawn.is_empty())
+            && let Some(shell) = self.shell.clone()
+        {
+            let main = Rc::downgrade(main);
+            window.on_next_frame(move |w, cx| {
+                if !drawn.is_empty()
+                    && w.is_visible()
+                    && let Some(main) = main.upgrade()
+                {
+                    let _ = shell.update(cx, |s, _| s.ack_pages(&mut main.borrow_mut(), &drawn));
+                }
+                w.refresh();
+            });
+        }
+    }
+    pub fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App) {
+        if let Some(s) = self.surfaces.get(&id).map(|(_, s)| s) {
+            s.focus(window, cx);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn undo(&mut self, redo: bool) -> bool {
+        undo_in_page(redo)
+    }
+
+    pub fn blur(&mut self, id: CardId, to: &FocusHandle, window: &mut Window, cx: &mut App) {
+        match self.surfaces.get(&id).map(|(_, s)| s) {
+            Some(s) => s.blur(to, window, cx),
+            None => to.focus(window, cx),
+        }
+    }
+
+    pub fn overlays(&mut self, regions: &[Bounds<Pixels>]) {
+        let regions: Vec<Rect> = regions.iter().map(|b| rect(*b)).collect();
+        for id in &self.frame {
+            if let Some((_, s)) = self.surfaces.get(id) {
+                s.overlays(&regions);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn undo(&mut self, _redo: bool) -> bool {
+        false
+    }
+}
+#[cfg(target_os = "macos")]
+/// Undoes or redoes typing in the web page that holds the keyboard.
+pub fn undo_in_page(redo: bool) -> bool {
+    use objc2::ClassType;
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_web_kit::WKWebView;
+    // SAFETY: GPUI calls this on the main thread; every receiver is a live
+    // AppKit object and the selectors have these signatures.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let window: Option<Retained<AnyObject>> = msg_send![&*app, keyWindow];
+        let Some(window) = window else { return false };
+        let holder: Option<Retained<AnyObject>> = msg_send![&*window, firstResponder];
+        let Some(holder) = holder else { return false };
+        let page: bool = msg_send![&*holder, isKindOfClass: WKWebView::class()];
+        if !page {
+            return false;
+        }
+        let manager: Option<Retained<AnyObject>> = msg_send![&*holder, undoManager];
+        if let Some(manager) = manager {
+            if redo {
+                let _: () = msg_send![&*manager, redo];
+            } else {
+                let _: () = msg_send![&*manager, undo];
+            }
+        }
+        true
+    }
 }
 
 pub fn picture_element(live: Live, picture: Option<&Arc<RenderImage>>) -> AnyElement {

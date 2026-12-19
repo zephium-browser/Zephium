@@ -29,10 +29,23 @@ impl Clock {
         Ok((today, now.hour() as u16 * 60 + now.minute() as u16))
     }
 
+    // At most one occurrence, even if a laptop slept through several weekdays.
+    pub fn due_since(s: &Schedule, last: Option<(Date, u16)>, now: (Date, u16)) -> bool {
+        let minute = u16::from(s.hour) * 60 + u16::from(s.minute);
+        (0..=7).any(|days| {
+            let Some(date) = now.0.add_days(-days) else {
+                return false;
+            };
+            let when = (date, minute);
+            when <= now
+                && last.map_or(days == 0, |t| t < when)
+                && (s.weekdays.is_empty() || s.weekdays.contains(&(date.weekday() + 1)))
+        })
+    }
+
     pub fn due(&mut self, w: &Workflow, today: Date, minute: u16) -> bool {
         let Some(s) = &w.schedule else { return false };
-        if !s.weekdays.is_empty() && !s.weekdays.contains(&(today.weekday() + 1))
-            || minute < u16::from(s.hour) * 60 + u16::from(s.minute)
+        if !Self::due_since(s, None, (today, minute))
             || self.fired.get(&w.id).is_some_and(|last| *last >= today)
         {
             return false;

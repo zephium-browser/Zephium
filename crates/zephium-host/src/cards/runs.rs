@@ -1,5 +1,10 @@
-//! Window-scoped runs. Only the product worker writes checkpoints.
+//! Profile-scoped runs. Only the product worker writes checkpoints.
+mod owner;
+pub(super) use owner::recover;
+pub(crate) use owner::Book;
+pub use owner::{Fate, RunAsk, RunView, RunsView};
 mod browser;
+mod pages;
 pub(super) use browser::Reader;
 mod model;
 #[cfg(debug_assertions)]
@@ -51,6 +56,7 @@ struct State {
     serial: u64,
     shown: HashMap<CardId, Page>,
     running: HashSet<ResourceId>,
+    readers: HashMap<ItemId, usize>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Page {
@@ -60,8 +66,35 @@ struct Page {
     anonymous: bool,
 }
 #[derive(Clone, Default)]
-pub(super) struct Visible(Arc<Mutex<State>>);
+pub(super) struct Visible(Arc<Mutex<State>>, watch::Sender<()>);
+struct ReadingPage(Visible, ItemId);
+impl Drop for ReadingPage {
+    fn drop(&mut self) {
+        let Visible(state, _) = &self.0;
+        if let Ok(mut s) = state.lock()
+            && let Some(n) = s.readers.get_mut(&self.1)
+        {
+            *n -= 1;
+            if *n == 0 {
+                s.readers.remove(&self.1);
+            }
+        }
+    }
+}
 impl Visible {
+    fn reading(&self, page: Page) -> Result<ReadingPage> {
+        let mut s = self.0.lock().map_err(|_| Error::Stale)?;
+        if !s.active || !s.shown.values().any(|p| *p == page) {
+            return Err(Error::Stale);
+        }
+        *s.readers.entry(page.item).or_default() += 1;
+        Ok(ReadingPage(self.clone(), page.item))
+    }
+    pub(super) fn in_use(&self, item: ItemId) -> bool {
+        self.0
+            .lock()
+            .map_or(true, |s| s.readers.contains_key(&item))
+    }
     pub fn bind(&self, window: Arc<Window>) {
         if let Ok(mut s) = self.0.lock() {
             if s.window.scope != window.scope {
@@ -72,6 +105,7 @@ impl Visible {
             });
             s.window = window;
         }
+        self.1.send_replace(());
     }
     pub(super) fn source(&self, scope: Scope, card: CardId) -> Option<CardId> {
         let s = self.0.lock().ok()?;
@@ -79,6 +113,13 @@ impl Visible {
             return None;
         }
         s.window.cards.contains_key(&card).then_some(card)
+    }
+    pub(super) fn history_scope(&self, card: CardId) -> Option<Scope> {
+        let s = self.0.lock().ok()?;
+        (s.window.cards.contains_key(&card)
+            && s.window.pages.contains(&card)
+            && !s.window.anonymous.contains(&card))
+        .then_some(s.window.scope)?
     }
     pub fn anonymous(&self, card: CardId) -> bool {
         self.0.lock().map_or(true, |s| {
@@ -96,6 +137,7 @@ impl Visible {
             }
             s.active = active;
         }
+        self.1.send_replace(());
     }
     pub fn close(&self) {
         self.bind(Arc::default());
@@ -105,6 +147,7 @@ impl Visible {
         if let Ok(mut s) = self.0.lock() {
             s.shown.retain(|_, p| p.item != item)
         }
+        self.1.send_replace(());
     }
     pub fn touched(&self, item: ItemId) {
         if let Ok(mut s) = self.0.lock() {
@@ -128,6 +171,51 @@ impl Visible {
                 anonymous,
             };
             s.shown.insert(card, page);
+        }
+        self.1.send_replace(());
+    }
+    // A signed-in read needs the exact card a person can currently see.
+    // Reserve its closing event too, so cancellation cannot leave a prompt.
+    async fn wait_for_page(
+        &self,
+        scope: Scope,
+        card: CardId,
+        revision: p::Revision,
+        events: &mpsc::Sender<Update>,
+    ) -> Result<()> {
+        struct Waiting(CardId, Option<mpsc::OwnedPermit<Update>>);
+        impl Drop for Waiting {
+            fn drop(&mut self) {
+                if let Some(permit) = self.1.take() {
+                    permit.send(Update::NeedsPage(self.0, false));
+                }
+            }
+        }
+        let mut shown = self.1.subscribe();
+        let mut waiting = Waiting(card, None);
+        loop {
+            if self.page(scope, card, Some(revision)).is_some() {
+                return Ok(());
+            }
+            {
+                let state = self.0.lock().map_err(|_| Error::Stale)?;
+                if state.window.scope == Some(scope)
+                    && state.window.cards.get(&card) != Some(&revision)
+                {
+                    return Err(Error::Stale);
+                }
+            }
+            if waiting.1.is_none() {
+                let permit = events
+                    .clone()
+                    .try_reserve_owned()
+                    .map_err(|_| Error::Capacity)?;
+                events
+                    .try_send(Update::NeedsPage(card, true))
+                    .map_err(|_| Error::Capacity)?;
+                waiting.1 = Some(permit);
+            }
+            shown.changed().await.map_err(|_| Error::Stale)?;
         }
     }
     pub(super) fn active_scope(&self, scope: Scope) -> bool {
@@ -162,6 +250,7 @@ impl From<Error> for StartError {
 }
 
 pub enum Update {
+    NeedsPage(CardId, bool),
     Found(CardId, usize),
     /// The agent is waiting to read this page: it reads only what is on screen.
     Show(CardId),
@@ -219,6 +308,7 @@ struct Host {
     readers: Mutex<HashMap<CardId, zephium_search::ResultReader>>,
     selected: HashMap<CardId, Page>,
     events: mpsc::Sender<Update>,
+    web: pages::Web,
 }
 struct Owner {
     visible: Visible,
@@ -257,10 +347,10 @@ impl Runs {
         })
     }
     fn current(&self) -> Result<()> {
-        let s = self.visible.0.lock().map_err(|_| Error::Unavailable)?;
-        // A run keeps working while the person is in another app; only a
-        // closed or changed canvas ends it.
-        if s.window.scope != Some(self.scope) || *self.jobs.stopping.borrow() {
+        if self.scope.profile != self.partition.profile()
+            || *self.jobs.stopping.borrow()
+            || !self.jobs.enabled(true)
+        {
             return Err(Error::Stale);
         }
         Ok(())
@@ -287,6 +377,9 @@ impl Runs {
     }
     pub fn selection(&self, id: CardId, quote: Option<String>) -> Result<Selection> {
         self.current()?;
+        if !self.visible.active_scope(self.scope) {
+            return Err(Error::Stale);
+        }
         let changed = self
             .visible
             .0
@@ -316,6 +409,7 @@ impl Runs {
                 selected,
                 offers: Mutex::default(),
                 readers: Mutex::default(),
+                web: pages::Web::default(),
             }),
         )
     }
@@ -345,7 +439,11 @@ impl Runs {
     ) -> std::result::Result<Session, StartError> {
         self.current()?;
         let selected = self.pin(&request)?;
-        let model = self.model().await?;
+        let mut stop = self.jobs.stopping.subscribe();
+        let model = tokio::select! {
+            _ = stop.wait_for(|b| *b) => return Err(Error::Stale.into()),
+            result = self.model() => result?,
+        };
         if self.pin(&request)? != selected {
             return Err(Error::Stale.into());
         }
@@ -359,18 +457,28 @@ impl Runs {
         let mut selected = HashMap::new();
         for selection in &request.selected {
             let id = &selection.card;
-            if s.window.cards.get(id) != Some(&selection.changed) {
+            if s.window.scope != Some(self.scope)
+                || s.window.cards.get(id) != Some(&selection.changed)
+            {
                 return Err(Error::Stale);
             }
             if s.window.pages.contains(id) {
-                selected.insert(selection.card, *s.shown.get(id).ok_or(Error::Stale)?);
+                if let Some(page) = s.shown.get(id) {
+                    selected.insert(selection.card, *page);
+                } else if selection.quote.is_some() {
+                    return Err(Error::Stale);
+                }
             }
         }
         Ok(selected)
     }
     pub async fn continue_run(&self, key: Key) -> std::result::Result<Session, StartError> {
         self.check(key)?;
-        let model = self.model().await?;
+        let mut stop = self.jobs.stopping.subscribe();
+        let model = tokio::select! {
+            _ = stop.wait_for(|b| *b) => return Err(Error::Stale.into()),
+            result = self.model() => result?,
+        };
         Ok(self.launch(Err(key), model, HashMap::new()).await?)
     }
     fn check(&self, key: Key) -> Result<()> {
@@ -446,7 +554,7 @@ impl Runs {
         // refusal must never strand a running task without its session.
         let (start, ready) = oneshot::channel();
         let runs = self.clone();
-        let mut shutdown = self.jobs.stopping.subscribe();
+        let shutdown = self.jobs.until_disabled(true);
         let task = async move {
             let begin = async {
                 runs.current()?;
@@ -477,7 +585,10 @@ impl Runs {
                 adjustments,
             };
             let control = run.control();
-            if start.send(Ok(session)).is_err() || *shutdown.borrow() {
+            if start.send(Ok(session)).is_err()
+                || *runs.jobs.stopping.borrow()
+                || !runs.jobs.enabled(true)
+            {
                 let _ = control.pause();
             }
             let drive = async {
@@ -502,17 +613,23 @@ impl Runs {
             tokio::pin!(drive);
             let cancel = async {
                 tokio::select! {
-                    _ = shutdown.changed() => {},
+                    _ = shutdown => {},
                     _ = tx.closed() => {},
                 }
             };
             let result = tokio::select! {
+                biased;
                 result = &mut drive => result,
                 _ = cancel => {
                     let _ = control.pause();
-                    tokio::time::timeout(Duration::from_secs(16),drive).await.unwrap_or(Err(Error::Unknown))
+                    tokio::time::timeout(Duration::from_secs(5), drive).await.unwrap_or(Err(Error::Unknown))
                 }
             };
+            if *runs.jobs.stopping.borrow() && result.is_err() {
+                runs.jobs
+                    .unsaved
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
             drop(owner);
             terminal.send(Update::End(result));
         };
@@ -539,6 +656,50 @@ impl w::Checkpoints for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_hidden_read_waits_for_its_own_scope_and_blocks_discard() {
+        let visible = Visible::default();
+        let card = CardId::generate();
+        let scope = Scope {
+            profile: 1.into(),
+            space: 2.into(),
+            workspace: Some(3.into()),
+        };
+        let binding = |workspace| {
+            Arc::new(Window {
+                scope: Some(Scope { workspace, ..scope }),
+                cards: [(card, 5)].into(),
+                pages: [card].into(),
+                anonymous: Default::default(),
+            })
+        };
+        visible.bind(binding(Some(4.into())));
+        visible.active(true);
+        let item = ItemId::generate();
+        visible.present(card, item, 6, false);
+        let (tx, mut rx) = mpsc::channel(4);
+        let wait = visible.wait_for_page(scope, card, 5, &tx);
+        tokio::pin!(wait);
+        tokio::select! {
+            _ = &mut wait => panic!("a different workspace disclosed its page"),
+            event = rx.recv() => assert!(matches!(event, Some(Update::NeedsPage(id, true)) if id == card)),
+        }
+        visible.bind(binding(scope.workspace));
+        visible.present(card, item, 7, false);
+        wait.await.unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Update::NeedsPage(id, false)) if id == card));
+        let lease = visible
+            .reading(visible.page(scope, card, Some(5)).unwrap())
+            .unwrap();
+        visible.revoke(item);
+        assert!(visible.in_use(item));
+        drop(lease);
+        assert!(!visible.in_use(item));
+        assert_eq!(
+            visible.wait_for_page(scope, card, 4, &tx).await,
+            Err(Error::Stale)
+        );
+    }
     #[test]
     fn only_a_presented_matching_partition_can_hold_an_action() {
         let visible = Visible::default();
@@ -557,6 +718,8 @@ mod tests {
         }));
         visible.active(true);
         let item = ItemId::generate();
+        assert!(visible.history_scope(card).is_none());
+        assert!(visible.history_scope(CardId::from(1)).is_none());
         let page = || visible.page(scope, card, Some(5));
         visible.present(card, item, 6, false);
         assert!(page().is_none());

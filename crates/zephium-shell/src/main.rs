@@ -32,7 +32,7 @@ use zephium_ui::{
 };
 
 use host::dispatch::Dispatcher;
-use host::Host;
+use zephium_shell::pages::{MainThread as Host, Surfaces};
 
 fn flags() -> impl Iterator<Item = std::ffi::OsString> {
     std::env::args_os().skip(1).take_while(|a| a != "--")
@@ -55,15 +55,15 @@ fn main() -> Result<()> {
     {
         if std::env::args_os()
             .nth(1)
-            .is_some_and(|arg| arg == zephium_engine::RULE_HELPER)
+            .is_some_and(|arg| arg == zephium_host::cards::RULE_HELPER)
         {
             anyhow::ensure!(
-                zephium_engine::compile_piped_rules(),
+                zephium_host::cards::compile_piped_rules(),
                 "rule preparation failed"
             );
             return Ok(());
         }
-        zephium_engine::use_rule_helper();
+        zephium_host::cards::use_rule_helper();
     }
     #[cfg(feature = "measure")]
     println!("MEASURE main");
@@ -146,12 +146,12 @@ fn main() -> Result<()> {
         let profile = Profile::prepare_for_shell(dir).await?;
         #[cfg(feature = "measure")]
         println!("MEASURE profile");
+        let (marker, interrupted) = profile.begin_session().await?;
         let (product, writer) = Product::connect(&profile)
             .await
             .map_err(|_| anyhow::anyhow!("workspace unavailable"))?;
         #[cfg(feature = "measure")]
         println!("MEASURE product");
-        let (marker, interrupted) = profile.begin_session().await?;
         Ok::<_, anyhow::Error>(Startup {
             requests,
             updates,
@@ -300,6 +300,7 @@ struct Session {
 
 impl Session {
     async fn shutdown(self, host: Rc<RefCell<Host>>, deadline: Instant) -> bool {
+        self.core.begin_shutdown();
         let saved = self
             .dispatcher
             .during_shutdown(async {
@@ -426,12 +427,16 @@ impl App {
         let (dispatcher, dispatch) = Dispatcher::new(cx);
         let (core, pages, rx) = CardHost::start(profile, window, dispatch, advisories)?;
         let (pictures_tx, pictures_rx) = async_channel::bounded(64);
-        let host = Host::new(pages, core.search(), pictures_tx);
+        let host = Rc::new(RefCell::new(product.link.main_thread(
+            pages,
+            core.search(),
+            pictures_tx,
+        )?));
         host.borrow().shortcuts();
         host.borrow_mut()
             .set_active(window.is_window_active() && window.is_visible());
-        let pages: Rc<RefCell<dyn zephium_shell::pages::Pages>> = host.clone();
-        let shell = cx.new(|cx| Shell::new(product, pages, Chrome::native(), window, cx));
+        let pages = Rc::new(RefCell::new(Surfaces::native(host.clone())));
+        let shell = cx.new(|cx| Shell::new(product, pages.clone(), Chrome::native(), window, cx));
         if interrupted {
             tokio::task::spawn_blocking(zephium_host::diagnostics::interrupted);
         }
@@ -448,20 +453,22 @@ impl App {
         if let Some(outside) = core.outside() {
             shell.update(cx, |s, cx| s.connect_outside(outside, cx));
         }
-        let visibility = cx.observe_window_visibility(window, |this, visibility, window, cx| {
-            if this.session.is_none() {
-                return;
-            }
-            let visible = visibility.is_visible();
-            this.host.borrow_mut().visibility(visible);
-            this.host
-                .borrow_mut()
-                .set_active(visible && window.is_window_active());
-            if visible {
-                this.shell.update(cx, |_, cx| cx.notify());
-                window.refresh()
-            }
-        });
+        let visibility =
+            cx.observe_window_visibility(window, move |this, visibility, window, cx| {
+                if this.session.is_none() {
+                    return;
+                }
+                let visible = visibility.is_visible();
+                this.host.borrow_mut().visibility(visible);
+                pages.borrow_mut().visibility(visible);
+                this.host
+                    .borrow_mut()
+                    .set_active(visible && window.is_window_active());
+                if visible {
+                    this.shell.update(cx, |_, cx| cx.notify());
+                    window.refresh()
+                }
+            });
         let activation = cx.observe_window_activation(window, |this, window, _cx| {
             this.host
                 .borrow_mut()
@@ -679,7 +686,7 @@ impl App {
                 return;
             }
             let shell = self.shell.downgrade();
-            let host = Rc::downgrade(&self.host);
+            let host = self.shell.read(cx).capture_host();
             self.replay = Some(cx.spawn_in(_window, async move |this, cx| {
                 if zephium_shell::check::run(shell, host, cx).await.is_err() {
                     println!("FAIL incomplete journey");
@@ -749,7 +756,6 @@ impl App {
                 return;
             }
             Event::Pressure(level) => {
-                use zephium_shell::pages::Pages as _;
                 self.host.borrow_mut().save_positions();
                 self.host.borrow_mut().core.pressure(level);
                 return;
@@ -802,7 +808,7 @@ impl App {
             }
             EngineEvent::ProfileRestartRequired { .. } => self.close(cx),
             EngineEvent::ShortcutPressed { command, .. } => {
-                if let Some(command) = Host::command(&command) {
+                if let Some(command) = host::command(&command) {
                     self.shell
                         .update(cx, |s, cx| s.command(command, window, cx));
                 }

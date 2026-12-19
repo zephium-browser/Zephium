@@ -49,33 +49,6 @@ pub fn enforce_runtime_security_floor(
     })
 }
 
-/// Undoes or redoes typing in the web page that holds the keyboard.
-pub fn undo_in_page(redo: bool) -> bool {
-    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-    // SAFETY: GPUI calls this on the main thread; every receiver is a live
-    // AppKit object and the selectors have these signatures.
-    unsafe {
-        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-        let window: Option<Retained<AnyObject>> = msg_send![&*app, keyWindow];
-        let Some(window) = window else { return false };
-        let holder: Option<Retained<AnyObject>> = msg_send![&*window, firstResponder];
-        let Some(holder) = holder else { return false };
-        let page: bool = msg_send![&*holder, isKindOfClass: WKWebView::class()];
-        if !page {
-            return false;
-        }
-        let manager: Option<Retained<AnyObject>> = msg_send![&*holder, undoManager];
-        if let Some(manager) = manager {
-            if redo {
-                let _: () = msg_send![&*manager, redo];
-            } else {
-                let _: () = msg_send![&*manager, undo];
-            }
-        }
-        true
-    }
-}
-
 fn require_bundle_identifier(
     bundle: &NSBundle,
     expected: &str,

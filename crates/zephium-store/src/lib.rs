@@ -29,3 +29,13 @@ pub use hub::WindowsWorkStorage;
 mod work_frames;
 mod work_migration_v2;
 pub use work_frames::{WorkFrameRecord, WorkFrameStore};
+
+/// Exact visit operations, serialized with the store's buffered visit writes.
+pub enum VisitEdit {
+    Record(String),
+    Title(i64, String),
+    Remove(i64),
+    Site(String),
+    Range { start: i64, end: i64 },
+}
+pub use hub::{import_browser, lock_import_destination, lock_legacy_store, BrowserImport};

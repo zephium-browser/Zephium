@@ -1,14 +1,17 @@
-//! Downloads the person started: they no longer ask, so they show as a quiet
-//! corner list while they come in, and step aside when done.
+//! Downloads: a small line at the sidebar's foot while something comes in,
+//! which leaves by itself, and the list of them when the person asks for it.
+//! A file that waits for an answer waits under what needs them.
 
-use gpui::prelude::FluentBuilder as _;
+use std::time::Duration;
+
 use gpui::{
-    div, px, AnyElement, Context, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, Window,
+    div, px, AnyElement, Bounds, Context, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
 };
-use zephium_ui::look::{space, text, Elevation};
-use zephium_ui::style::TextStyled;
-use zephium_ui::{Button, ButtonKind, ButtonSize, Icon, IconName};
+use zephium_ui::material::{Lit as _, Reach, Relief};
+use zephium_ui::parts::{Button, ButtonSize, DownloadRow, Notice, Tone, Typed as _};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{radius, size as sizes, space, text, ActiveLook as _, Depth};
 
 use super::Shell;
 
@@ -89,14 +92,71 @@ pub fn status(d: &Downloading) -> String {
     }
 }
 
+/// How long the line stays once its download has come to an end.
+const LINGERS: Duration = Duration::from_secs(6);
+
+/// What of the downloads shows.
+#[derive(Default)]
+pub struct DownloadsPlace {
+    open: bool,
+    /// The one that just ended, until its line leaves.
+    ended: Option<(SharedString, gpui::Task<()>)>,
+    height: std::rc::Rc<std::cell::Cell<f32>>,
+}
+
+impl Got {
+    fn comes(&self) -> bool {
+        matches!(self, Self::Starting | Self::Coming)
+    }
+}
+
+/// How much of it is here, when that is known.
+fn part(d: &Downloading) -> Option<f32> {
+    let total = d.total.filter(|t| *t > 0)?;
+    matches!(d.got, Got::Coming | Got::Paused)
+        .then(|| (d.received as f32 / total as f32).clamp(0., 1.))
+}
+
 impl Shell {
-    /// The downloads to show, newest first. An empty list hides the corner.
+    /// The downloads, newest first.
     pub fn set_downloads(&mut self, list: Vec<Downloading>, cx: &mut Context<Self>) {
-        self.downloads = list;
+        let before = std::mem::replace(&mut self.downloads, list);
+        self.downloads_moved(&before, cx);
+    }
+
+    /// Opens or closes the list of downloads.
+    pub fn show_downloads(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.downloads_place.open = open;
+        self.downloads_place.ended = None;
         cx.notify();
     }
 
-    fn download_intent(&mut self, i: DownloadIntent, cx: &mut Context<Self>) {
+    pub(super) fn toggle_downloads(&mut self, cx: &mut Context<Self>) {
+        self.show_downloads(!self.downloads_place.open, cx);
+    }
+
+    /// One that came in and has ended says so for a moment. What ended before
+    /// the window was open says nothing.
+    pub(super) fn downloads_moved(&mut self, before: &[Downloading], cx: &mut Context<Self>) {
+        let ended = self.downloads.iter().find(|d| {
+            !d.got.comes()
+                && d.got != Got::Paused
+                && before.iter().any(|old| old.id == d.id && old.got.comes())
+        });
+        if let Some(id) = ended.map(|d| d.id.clone()) {
+            let leave = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LINGERS).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.downloads_place.ended = None;
+                    cx.notify();
+                });
+            });
+            self.downloads_place.ended = Some((id, leave));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn download_intent(&mut self, i: DownloadIntent, cx: &mut Context<Self>) {
         if let DownloadIntent::Dismiss(id) = &i {
             self.downloads.retain(|d| &d.id != id);
             cx.notify();
@@ -104,229 +164,246 @@ impl Shell {
         cx.emit(i);
     }
 
-    /// A small corner list, above everything on the canvas and pages, that
-    /// never takes focus.
+    /// The list, or the line, at the sidebar's foot. Neither takes the
+    /// keyboard, and the line steps aside for anything else that has to be
+    /// answered there.
     pub(super) fn render_downloads(
         &mut self,
         cw: f32,
         ch: f32,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
-        if self.downloads.is_empty() {
+    ) -> Option<(AnyElement, Bounds<Pixels>)> {
+        let busy = self.flow.grab.is_some()
+            || self.flow.recorder.is_some()
+            || self.flow.review.is_some()
+            || self.flow.stop.is_some();
+        let (el, guess) = if self.downloads_place.open {
+            (self.downloads_list(ch, cx), px(ch) / 2.)
+        } else if busy || self.sidebar.target() > 0.5 {
+            // The line stands at the sidebar's foot.
             return None;
-        }
-        let look = self.look;
-        let p = look.palette;
-        let shown: Vec<Downloading> = self.downloads.iter().take(3).cloned().collect();
-        let more = self.downloads.len().saturating_sub(shown.len());
-        let w = 340.;
-        let row = |d: &Downloading| if d.got == Got::Held { 120. } else { 56. };
-        let h = shown.iter().map(row).sum::<f32>() + if more > 0 { 28. } else { 0. } + 8.;
-        let x = cw - w - 16.;
-        let y = ch - h - 16.;
-        let shell = cx.entity().downgrade();
-        let intent = move |i: DownloadIntent| {
-            let shell = shell.clone();
-            move |_: &mut Window, cx: &mut gpui::App| {
-                let _ = shell.update(cx, |this, cx| this.download_intent(i.clone(), cx));
-            }
+        } else {
+            (self.downloads_line(cx)?, sizes::table_row())
         };
-        let rows = shown.into_iter().enumerate().map(|(n, d)| {
-            let (glyph, tint) = match &d.got {
-                Got::Done => (IconName::Tick, p.status.positive),
-                Got::Held | Got::Failed(_) => (IconName::Alert, p.status.warning),
-                Got::Stopped => (IconName::Download, p.text.tertiary),
-                _ => (IconName::Download, p.accent),
-            };
-            let frac = match (&d.got, d.total) {
-                (Got::Coming | Got::Paused, Some(t)) if t > 0 => {
-                    Some((d.received as f32 / t as f32).clamp(0.02, 1.))
-                }
-                _ => None,
-            };
-            let id = d.id.clone();
-            let actions = div().flex_none().flex().items_center().gap(px(2.));
-            let actions = match &d.got {
-                Got::Starting | Got::Coming => actions.child(
-                    Button::icon(("dl-cancel", n), IconName::Cancel, "Stop downloading")
-                        .size(ButtonSize::Regular)
-                        .on_click(intent(DownloadIntent::Cancel(id.clone()))),
-                ),
-                Got::Paused => actions.child(
-                    Button::icon(("dl-resume", n), IconName::Play, "Go on")
-                        .size(ButtonSize::Regular)
-                        .on_click(intent(DownloadIntent::Resume(id.clone()))),
-                ),
-                Got::Held => actions
-                    .w_full()
-                    .justify_end()
-                    .gap(space::S4)
-                    .child(
-                        Button::new(("dl-delete", n), "Delete")
-                            .kind(ButtonKind::Ghost)
-                            .size(ButtonSize::Regular)
-                            .on_click(intent(DownloadIntent::Delete(id.clone()))),
-                    )
-                    .child(
-                        Button::new(("dl-keep", n), "Keep")
-                            .size(ButtonSize::Regular)
-                            .on_click(intent(DownloadIntent::Keep(id.clone()))),
-                    ),
-                Got::Done => actions
-                    .child(
-                        Button::icon(("dl-show", n), IconName::Folder, "Show in folder")
-                            .size(ButtonSize::Regular)
-                            .on_click(intent(DownloadIntent::Show(id.clone()))),
-                    )
-                    .child(
-                        Button::icon(("dl-dismiss", n), IconName::Cancel, "Clear")
-                            .size(ButtonSize::Regular)
-                            .on_click(intent(DownloadIntent::Dismiss(id.clone()))),
-                    ),
-                Got::Stopped | Got::Failed(_) => actions.child(
-                    Button::icon(("dl-dismiss", n), IconName::Cancel, "Clear")
-                        .size(ButtonSize::Regular)
-                        .on_click(intent(DownloadIntent::Dismiss(id.clone()))),
-                ),
-            };
-            let held = d.got == Got::Held;
-            let (actions, below) = if held {
-                (None, Some(actions))
-            } else {
-                (Some(actions), None)
-            };
-            let line = div()
-                .flex()
-                .items_center()
-                .gap(space::S8)
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(32.))
-                        .rounded(px(9.))
-                        .bg(tint.opacity(if look.is_dark() { 0.16 } else { 0.1 }))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(glyph).size(px(16.)).color(tint)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .child(
-                            div()
-                                .one_line()
-                                .text_step(text::CALLOUT)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if d.got == Got::Stopped {
-                                    p.text.secondary
-                                } else {
-                                    p.text.primary
-                                })
-                                .child(d.name.clone()),
-                        )
-                        .child(match frac {
-                            Some(f) => div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S6)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .h(px(3.))
-                                        .rounded(px(2.))
-                                        .bg(p.separator)
-                                        .child(
-                                            div().h_full().w(gpui::relative(f)).rounded(px(2.)).bg(
-                                                if d.got == Got::Paused {
-                                                    p.text.tertiary
-                                                } else {
-                                                    p.accent
-                                                },
-                                            ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_step(text::SUBHEAD)
-                                        .text_color(p.text.tertiary)
-                                        .child(status(&d)),
-                                ),
-                            // The sentence that matters wraps; it is never cut.
-                            None if held => div()
-                                .text_step(text::SUBHEAD)
-                                .text_color(p.text.secondary)
-                                .child(status(&d)),
-                            None => div()
-                                .one_line()
-                                .text_step(text::SUBHEAD)
-                                .text_color(match d.got {
-                                    Got::Held | Got::Failed(_) => p.status.warning,
-                                    _ => p.text.tertiary,
-                                })
-                                .child(status(&d)),
-                        }),
-                )
-                .children(actions);
-            div()
-                .h(px(row(&d)))
-                .px(space::S8)
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(space::S6)
-                .when(n > 0, |el| el.border_t_1().border_color(p.separator))
-                .child(line)
-                .children(below)
-        });
+        let width = sizes::sidebar() + space::s32();
+        let gap = space::s12();
+        let tall = self.downloads_place.height.clone();
+        let height = match tall.get() {
+            h if h > 0. => px(h),
+            _ => guess,
+        };
         let el = div()
-            .id("downloads")
             .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .py(px(4.))
-            .rounded(px(14.))
-            .bg(if look.is_dark() {
-                p.surface.overlay
+            .left(gap)
+            .bottom(gap)
+            .w(width.min(px(cw) - gap * 2.))
+            .child(el)
+            .child(super::ask::measured(tall));
+        let at = gpui::point(gap, px(ch) - gap - height);
+        Some((
+            el.into_any_element(),
+            Bounds::new(at, gpui::size(width, height)),
+        ))
+    }
+
+    /// What comes in now, else what just ended.
+    pub(super) fn downloads_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let coming: Vec<_> = self.downloads.iter().filter(|d| d.got.comes()).collect();
+        let shell = cx.entity().downgrade();
+        let open = move |_: &mut gpui::Window, cx: &mut gpui::App| {
+            let _ = shell.update(cx, |this, cx| this.show_downloads(true, cx));
+        };
+        if let [first, rest @ ..] = coming.as_slice() {
+            let parts: Option<Vec<f32>> = coming.iter().map(|d| part(d)).collect();
+            let mut line = if rest.is_empty() {
+                Notice::new("downloading", Sign::Download, first.name.clone()).detail(status(first))
             } else {
-                p.surface.content
+                Notice::new(
+                    "downloading",
+                    Sign::Download,
+                    format!("{} downloads", coming.len()),
+                )
+                .detail(first.name.clone())
+            };
+            if let Some(parts) = parts {
+                line = line.part(parts.iter().sum::<f32>() / parts.len() as f32);
+            }
+            return Some(line.on_press(open).into_any_element());
+        }
+        let (id, _) = self.downloads_place.ended.as_ref()?;
+        let d = self.downloads.iter().find(|d| &d.id == id)?;
+        let (sign, tone) = look_of(&d.got);
+        let mut line = Notice::new("downloaded", sign, d.name.clone())
+            .tone(tone)
+            .detail(match d.got {
+                Got::Held => "Waits for your answer".to_owned(),
+                _ => status(d),
             })
-            .border_1()
-            .border_color(if look.is_dark() {
-                p.separator
-            } else {
-                p.control.border.opacity(0.6)
-            })
-            .shadow(look.depth(Elevation::Popover))
+            .on_press(open);
+        if let Some((name, intent)) = match d.got {
+            Got::Done => Some(("Show", DownloadIntent::Show(d.id.clone()))),
+            Got::Failed(_) => Some(("Try again", DownloadIntent::Resume(d.id.clone()))),
+            _ => None,
+        } {
+            line = line.action(
+                Button::new("download-next", name)
+                    .size(ButtonSize::Small)
+                    .on_press(self.download_press(intent, cx)),
+            );
+        }
+        Some(line.into_any_element())
+    }
+
+    fn download_press(
+        &self,
+        intent: DownloadIntent,
+        cx: &Context<Self>,
+    ) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+        let shell = cx.entity().downgrade();
+        move |_, cx| {
+            let _ = shell.update(cx, |this, cx| this.download_intent(intent.clone(), cx));
+        }
+    }
+
+    fn downloads_list(&self, ch: f32, cx: &mut Context<Self>) -> AnyElement {
+        let look = cx.look();
+        let rows = self.downloads.iter().enumerate().map(|(n, d)| {
+            let (sign, tone) = look_of(&d.got);
+            let mut row = DownloadRow::new(("download", n), sign, tone, d.name.clone())
+                .detail(status(d), matches!(d.got, Got::Held | Got::Failed(_)));
+            if let Some(part) = part(d) {
+                row = row.part(part);
+            }
+            let id = &d.id;
+            let tool = |key: &'static str, sign, name: &'static str, intent| {
+                Button::icon((key, n), sign, name)
+                    .size(ButtonSize::Small)
+                    .on_press(self.download_press(intent, cx))
+            };
+            let clear = || {
+                tool(
+                    "dl-clear",
+                    Sign::Close,
+                    "Clear",
+                    DownloadIntent::Dismiss(id.clone()),
+                )
+            };
+            match d.got {
+                Got::Starting | Got::Coming => row.action(tool(
+                    "dl-cancel",
+                    Sign::Close,
+                    "Stop downloading",
+                    DownloadIntent::Cancel(id.clone()),
+                )),
+                Got::Paused => row
+                    .action(tool(
+                        "dl-resume",
+                        Sign::Play,
+                        "Go on",
+                        DownloadIntent::Resume(id.clone()),
+                    ))
+                    .action(tool(
+                        "dl-cancel",
+                        Sign::Close,
+                        "Stop downloading",
+                        DownloadIntent::Cancel(id.clone()),
+                    )),
+                Got::Held => row
+                    .answer(
+                        Button::new(("dl-keep", n), "Keep")
+                            .size(ButtonSize::Small)
+                            .kind(zephium_ui::parts::ButtonKind::Bare)
+                            .on_press(self.download_press(DownloadIntent::Keep(id.clone()), cx)),
+                    )
+                    .answer(
+                        Button::new(("dl-delete", n), "Delete")
+                            .size(ButtonSize::Small)
+                            .on_press(self.download_press(DownloadIntent::Delete(id.clone()), cx)),
+                    ),
+                Got::Done => row
+                    .action(tool(
+                        "dl-show",
+                        Sign::Folder,
+                        "Show in folder",
+                        DownloadIntent::Show(id.clone()),
+                    ))
+                    .action(clear()),
+                Got::Failed(_) => row
+                    .action(tool(
+                        "dl-again",
+                        Sign::Reload,
+                        "Try again",
+                        DownloadIntent::Resume(id.clone()),
+                    ))
+                    .action(clear()),
+                Got::Stopped => row.action(clear()),
+            }
+        });
+        let shell = cx.entity().downgrade();
+        let empty = self.downloads.is_empty().then(|| {
+            div()
+                .px(space::s12())
+                .pb(space::s12())
+                .step(text::body())
+                .text_color(look.ink.tertiary)
+                .child("What you download shows here, and lies in your Downloads folder.")
+        });
+        div()
+            .id("downloads")
+            .role(gpui::Role::Group)
+            .aria_label("Downloads")
             .occlude()
             .flex()
             .flex_col()
-            .children(rows)
-            .when(more > 0, |el| {
-                el.child(
-                    div()
-                        .h(px(28.))
-                        .px(space::S8)
-                        .flex()
-                        .items_center()
-                        .border_t_1()
-                        .border_color(p.separator)
-                        .text_step(text::SUBHEAD)
-                        .text_color(p.text.tertiary)
-                        .child(format!("{more} more in Downloads")),
-                )
-            })
-            .into_any_element();
-        Some((
-            el,
-            gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))),
-        ))
+            .max_h(px(ch) * 0.6)
+            .bg(look.tone.overlay)
+            .shadow(look.shadow(Depth::Overlay))
+            .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .pl(space::s12())
+                    .pr(space::s6())
+                    .h(sizes::control_l() + space::s4())
+                    .child(
+                        div()
+                            .flex_1()
+                            .step(text::label())
+                            .text_color(look.ink.primary)
+                            .child("Downloads"),
+                    )
+                    .child(
+                        Button::icon("downloads-close", Sign::Close, "Close downloads")
+                            .size(ButtonSize::Small)
+                            .on_press(move |_, cx| {
+                                let _ = shell.update(cx, |this, cx| this.show_downloads(false, cx));
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("downloads-rows")
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(space::s4())
+                    .pb(space::s4())
+                    .children(rows),
+            )
+            .children(empty)
+            .into_any_element()
+    }
+}
+
+fn look_of(got: &Got) -> (Sign, Tone) {
+    match got {
+        Got::Done => (Sign::File, Tone::Plain),
+        Got::Held => (Sign::Warning, Tone::Wait),
+        Got::Failed(_) => (Sign::Wrong, Tone::Bad),
+        Got::Starting | Got::Coming | Got::Paused | Got::Stopped => (Sign::Download, Tone::Plain),
     }
 }
 

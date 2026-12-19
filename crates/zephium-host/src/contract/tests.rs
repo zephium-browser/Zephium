@@ -524,3 +524,129 @@ async fn a_background_rename_after_the_issued_frame_is_a_conflict() {
     assert!(writer.finish().await);
     assert!(profile.close().await);
 }
+
+fn written(owner: Owner) -> Task {
+    Task {
+        id: ResourceId::generate(),
+        title: "Water the plants".into(),
+        notes: String::new(),
+        due: Some("2026-12-21".parse().unwrap()),
+        due_time: None,
+        deadline: None,
+        repeat: None,
+        project: None,
+        state: TaskState::Ready,
+        run: false,
+        review: false,
+        context: TaskContext {
+            owner,
+            workspace: None,
+            cards: vec![],
+            source: None,
+            watch: None,
+        },
+    }
+}
+async fn refused(link: &Window, ask: Ask) {
+    assert!(matches!(
+        link.ask(ask).settled.await,
+        Ok(Outcome::Refused(Refusal::Scope))
+    ));
+}
+
+#[tokio::test]
+async fn a_window_writes_the_tasks_it_lists_and_no_run() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let save = |task: &Task| Ask::Edit(Intent::SaveTask(Box::new(task.clone())));
+    let task = written(Owner::Agent);
+    done(&mut link, save(&task)).await;
+    // From another workspace, after others have changed things.
+    done(
+        &mut link,
+        Ask::Edit(Intent::CreateWorkspace("Other".into())),
+    )
+    .await;
+    let later = Task {
+        title: "Water them all".into(),
+        ..task.clone()
+    };
+    done(&mut link, save(&later)).await;
+    assert_eq!(
+        link.current().attention.tasks[&task.id].0.title,
+        later.title
+    );
+
+    let mut other = later.clone();
+    other.context.owner = Owner::Person;
+    refused(&link, save(&other)).await;
+    refused(
+        &link,
+        save(&Task {
+            run: true,
+            ..written(Owner::Agent)
+        }),
+    )
+    .await;
+    refused(&link, save(&written(Owner::OutsideAgent(task.id)))).await;
+    refused(&link, Ask::Edit(Intent::Reviewed(task.id))).await;
+    refused(&link, Ask::Edit(Intent::Complete(ResourceId::generate()))).await;
+    done(&mut link, Ask::Edit(Intent::Complete(task.id))).await;
+    assert_eq!(
+        link.current().attention.tasks[&task.id].0.state,
+        TaskState::Done
+    );
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn a_suggestion_is_kept_only_when_the_person_says_so() {
+    use zephium_product::{Learning, Proposal};
+    let (_temp, profile, mut link, writer) = open().await;
+    let scope = link.current().canvas.scope;
+    let mut changes = link.changes();
+    for text in ["Flies from Berlin", "Likes window seats"] {
+        let learning = Learning {
+            text: text.into(),
+            source: "Script".into(),
+            by: Owner::Agent,
+            applies: AppliesTo::Profile,
+            links: vec![],
+        };
+        profile
+            .product()
+            .propose(scope, Proposal::Learn(learning))
+            .await
+            .unwrap();
+    }
+    while link.advance().attention.suggestions.len() < 2 {
+        changes.changed().await.unwrap();
+    }
+    let ids: Vec<_> = link
+        .current()
+        .attention
+        .suggestions
+        .keys()
+        .copied()
+        .collect();
+    assert!(link.current().attention.facts.is_empty());
+    for (suggestion, keep) in [(ids[0], false), (ids[1], true)] {
+        done(&mut link, Ask::Decide { suggestion, keep }).await;
+    }
+    let now = link.current().attention.clone();
+    assert!(now.suggestions.is_empty());
+    assert_eq!(now.facts.len(), 1);
+    let again = Ask::Decide {
+        suggestion: ids[0],
+        keep: true,
+    };
+    refused(&link, again).await;
+    done(&mut link, Ask::Remember("My sister is Marta".into())).await;
+    assert_eq!(link.current().attention.facts.len(), 2);
+    assert!(matches!(
+        link.ask(Ask::Remember(" ".into())).settled.await,
+        Ok(Outcome::Refused(Refusal::Invalid))
+    ));
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}

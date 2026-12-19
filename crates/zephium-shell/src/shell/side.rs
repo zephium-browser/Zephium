@@ -315,6 +315,7 @@ impl Shell {
                 needs_you: self.waiting(),
                 tasks: self.task_count(),
                 open: self.places.open.map(|panel| match panel {
+                    Panel::Needs => FootPlace::NeedsYou,
                     Panel::Tasks => FootPlace::Tasks,
                     Panel::Knows => FootPlace::System,
                 }),
@@ -385,7 +386,9 @@ impl Shell {
             RowKey::Item(_) => None,
         });
         let space_editor = self.editor(Renaming::Space, cx);
+        let download = self.downloads_line(cx);
         let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
+            .over_foot(download)
             .editor(editor)
             .space_editor(space_editor)
             .space_menu(self.space_menu(cx))
@@ -458,7 +461,8 @@ impl Shell {
             on_hide: does(|this, _, cx| this.toggle_sidebar(cx)),
             on_foot: hears(cx, |this, place, _, cx| {
                 let panel = match place {
-                    FootPlace::NeedsYou | FootPlace::Tasks => Panel::Tasks,
+                    FootPlace::NeedsYou => Panel::Needs,
+                    FootPlace::Tasks => Panel::Tasks,
                     FootPlace::System => Panel::Knows,
                 };
                 this.show_panel(Some(panel), cx);
@@ -681,7 +685,7 @@ pub(super) fn run_state(now: &super::answer::Now) -> RunState {
         Now::Working(_) | Now::Stopping => RunState::Working(Turning::Going),
         Now::Stopped(_) => RunState::Stopped,
         Now::Failed { .. } => RunState::Failed,
-        Now::NotSetUp => RunState::Waiting,
+        Now::NotSetUp | Now::NeedsPage(_) => RunState::Waiting,
         Now::Done(_) => RunState::Done,
     }
 }

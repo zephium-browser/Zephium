@@ -17,6 +17,7 @@ const WINDOWS_READER: &str = "crates/zephium-engine/src/platform/windows/browse_
 const PROTOCOL: &str = "crates/zephium-engine/src/platform/agent_semantic_cdp_protocol.rs";
 const HOST: &str = "crates/zephium-engine/src/host/page_reader.rs";
 const WORKFLOW_HOST: &str = "crates/zephium-engine/src/host/workflow.rs";
+const SURFACE_MANIFEST: &str = "crates/zephium-page-surface/Cargo.toml";
 const SHELL_MANIFEST: &str = "crates/zephium-shell/Cargo.toml";
 const CONSTRUCTION: &str = "crates/zephium-engine/src/host/construction.rs";
 const PUBLIC: &str = "crates/zephium-engine/src/page_reader.rs";
@@ -100,6 +101,7 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
         &read(repository, WORKFLOW_HOST)?,
         &read(repository, HOST)?,
         &read(repository, ENGINE_MANIFEST)?,
+        &read(repository, SURFACE_MANIFEST)?,
         &read(repository, SHELL_MANIFEST)?,
     )?;
     check_public(&read(repository, PUBLIC)?)?;
@@ -536,6 +538,7 @@ fn check_fixture(
     workflow: &str,
     host: &str,
     engine_manifest: &str,
+    surface_manifest: &str,
     shell_manifest: &str,
 ) -> Result<(), String> {
     const CFG: &str = "#[cfg(all(debug_assertions,feature=\"check-app\"))]";
@@ -565,10 +568,16 @@ fn check_fixture(
     }
     // Nothing but the shell's own check feature may switch the fixture on.
     let engine_manifest = compact(engine_manifest);
+    let surface_manifest = compact(surface_manifest);
     let shell_manifest = compact(shell_manifest);
     if engine_manifest.matches("check-app").count() != 1
         || !engine_manifest.contains("check-app=[]")
-        || shell_manifest.matches("zephium-engine/check-app").count() != 1
+        || surface_manifest.matches("check-app").count() != 2
+        || !surface_manifest.contains(r#"check-app=["zephium-engine/check-app"]"#)
+        || shell_manifest.matches("check-app").count() != 2
+        || !shell_manifest.contains(
+            r#"check-app=["dep:serde","dep:serde_json","zephium-page-surface/check-app","#,
+        )
         || !shell_manifest.contains("check-app=[\"dep:serde\"")
         || shell_manifest.contains("\"check-app\"")
     {
@@ -770,10 +779,15 @@ mod tests {
     fn a_looser_app_check_exception_is_refused() {
         const CFG: &str = "#[cfg(all(debug_assertions, feature = \"check-app\"))]\n";
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let [workflow, host, engine, shell] =
-            [WORKFLOW_HOST, HOST, ENGINE_MANIFEST, SHELL_MANIFEST]
-                .map(|path| read(&repository, path).unwrap());
-        assert!(check_fixture(&workflow, &host, &engine, &shell).is_ok());
+        let [workflow, host, engine, surface, shell] = [
+            WORKFLOW_HOST,
+            HOST,
+            ENGINE_MANIFEST,
+            SURFACE_MANIFEST,
+            SHELL_MANIFEST,
+        ]
+        .map(|path| read(&repository, path).unwrap());
+        assert!(check_fixture(&workflow, &host, &engine, &surface, &shell).is_ok());
         // Each gate in turn: gone, without the feature, without the debug build.
         for (at, _) in workflow.match_indices(CFG) {
             for gate in [
@@ -782,7 +796,7 @@ mod tests {
                 "#[cfg(feature = \"check-app\")]\n",
             ] {
                 let looser = format!("{}{gate}{}", &workflow[..at], &workflow[at + CFG.len()..]);
-                assert!(check_fixture(&looser, &host, &engine, &shell).is_err());
+                assert!(check_fixture(&looser, &host, &engine, &surface, &shell).is_err());
             }
         }
         for (from, to) in [
@@ -801,15 +815,23 @@ mod tests {
             let looser = workflow.replacen(from, to, 1);
             assert_ne!(looser, workflow);
             assert!(
-                check_fixture(&looser, &host, &engine, &shell).is_err(),
+                check_fixture(&looser, &host, &engine, &surface, &shell).is_err(),
                 "{to}"
             );
         }
-        assert!(check_fixture(&workflow, &host.replacen(CFG, "", 1), &engine, &shell).is_err());
+        assert!(check_fixture(
+            &workflow,
+            &host.replacen(CFG, "", 1),
+            &engine,
+            &surface,
+            &shell
+        )
+        .is_err());
         assert!(check_fixture(
             &workflow,
             &host,
             &engine.replace("[features]", "[features]\ndefault = [\"check-app\"]"),
+            &surface,
             &shell
         )
         .is_err());
@@ -817,6 +839,15 @@ mod tests {
             &workflow,
             &host,
             &engine,
+            &surface.replace("[features]", "[features]\ndefault = [\"check-app\"]"),
+            &shell
+        )
+        .is_err());
+        assert!(check_fixture(
+            &workflow,
+            &host,
+            &engine,
+            &surface,
             &shell.replace("[features]", "[features]\ndefault = [\"check-app\"]")
         )
         .is_err());

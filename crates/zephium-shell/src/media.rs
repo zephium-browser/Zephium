@@ -11,7 +11,8 @@ use crate::model::CardId;
 
 #[derive(Default)]
 pub struct Media {
-    pictures: HashMap<CardId, Arc<RenderImage>>,
+    pictures: indexmap::IndexMap<CardId, Arc<RenderImage>>,
+    picture_bytes: usize,
     icons: HashMap<CardId, Arc<RenderImage>>,
     /// The last icon seen for each site, so a new page there has one at once.
     sites: HashMap<String, Arc<RenderImage>>,
@@ -31,7 +32,24 @@ impl Media {
     }
 
     pub fn set_picture(&mut self, id: CardId, picture: Arc<RenderImage>, cx: &mut App) {
-        if let Some(old) = self.pictures.insert(id, picture) {
+        const PICTURE_BYTES: usize = 96 * 1024 * 1024;
+        let size = picture.as_bytes(0).map_or(0, <[u8]>::len);
+        if size > PICTURE_BYTES {
+            return;
+        }
+        self.forget_picture(id, cx);
+        while self.picture_bytes + size > PICTURE_BYTES {
+            let Some((&old, _)) = self.pictures.first() else {
+                break;
+            };
+            self.forget_picture(old, cx);
+        }
+        self.picture_bytes += size;
+        self.pictures.insert(id, picture);
+    }
+    fn forget_picture(&mut self, id: CardId, cx: &mut App) {
+        if let Some(old) = self.pictures.shift_remove(&id) {
+            self.picture_bytes -= old.as_bytes(0).map_or(0, <[u8]>::len);
             cx.drop_image(old, None);
         }
     }
@@ -71,9 +89,7 @@ impl Media {
     }
 
     pub fn forget(&mut self, id: CardId, cx: &mut App) {
-        if let Some(old) = self.pictures.remove(&id) {
-            cx.drop_image(old, None);
-        }
+        self.forget_picture(id, cx);
         if let Some(old) = self.icons.remove(&id) {
             cx.drop_image(old, None);
         }

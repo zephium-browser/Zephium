@@ -1,4 +1,7 @@
-//! Recognise banner choices without mistaking a purchase or other commitment for consent.
+//! Cookie and consent banners on a page the agent reads. Optional cookies are
+//! refused here, in code; they are never accepted, and a page that opens only
+//! to those who accept is left. A purchase or another commitment is never
+//! mistaken for consent.
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 use zephium_agentic::*;
 
@@ -122,7 +125,7 @@ const SETTINGS: &[&str] = &[
     "installningar",
 ];
 /// Words a banner's own text uses for its topic.
-const TOPIC: [&str; 12] = [
+const TOPIC: &[&str] = &[
     "cookie",
     "cookies",
     "your privacy",
@@ -135,6 +138,25 @@ const TOPIC: [&str; 12] = [
     "consent",
     "tracking technologies",
     "zgody",
+    "evasteita",
+    "evasteet",
+    "cerez",
+    "cerezler",
+    "cerezleri",
+    "informasjonskapsler",
+    "sutiket",
+    "kolacici",
+    "kolacice",
+];
+/// The same word where it takes endings or is written without spaces.
+const TOPIC_INSIDE: &[&str] = &[
+    "クッキー",
+    "쿠키",
+    "cookie를",
+    "cookieを",
+    "cookieの",
+    "файлы cookie",
+    "файлів cookie",
 ];
 /// The largest region still read as one banner, in nodes; a dialog, which
 /// is plainly one thing, may list its purposes at length.
@@ -142,8 +164,29 @@ const BANNER_NODES: usize = 80;
 const DIALOG_NODES: usize = 400;
 
 const REFUSAL_STEMS: &[&str] = &[
-    "reject", "declin", "refus", "deny", "odrzuc", "ablehn", "rechaz", "rifiut", "weiger", "recus",
-    "odmitn", "avvis", "neka",
+    "reject",
+    "declin",
+    "refus",
+    "deny",
+    "odrzuc",
+    "ablehn",
+    "rechaz",
+    "rifiut",
+    "weiger",
+    "recus",
+    "odmitn",
+    "avvis",
+    "neka",
+    "afvis",
+    "hylkaa",
+    "elutasit",
+    "resping",
+    "reddet",
+    "απορριψ",
+    "отклон",
+    "відхил",
+    "odbij",
+    "zavrn",
 ];
 const ACCEPTANCE_STEMS: &[&str] = &[
     "accept",
@@ -168,6 +211,50 @@ const ACCEPTANCE_STEMS: &[&str] = &[
     "permit",
     "consentir",
     "einwillig",
+    "hyvaksy",
+    "salli",
+    "elfogad",
+    "kabul",
+    "izin",
+    "αποδοχ",
+    "αποδεχ",
+    "приня",
+    "прийня",
+    "соглас",
+    "погодж",
+    "prihvat",
+    "sprejm",
+    "godta",
+];
+/// Scripts written without spaces: a choice is the whole name.
+const REFUSE_WHOLE: &[&str] = &[
+    "拒否",
+    "すべて拒否",
+    "すべて拒否する",
+    "拒否する",
+    "必須のみ",
+    "必要なcookieのみ",
+    "必要なcookieのみ使用",
+    "拒绝",
+    "全部拒绝",
+    "拒绝全部",
+    "仅必要",
+    "拒絕",
+    "全部拒絕",
+    "거부",
+    "모두 거부",
+    "필수만",
+];
+const ACCEPT_INSIDE: &[&str] = &[
+    "同意",
+    "許可",
+    "允许",
+    "允許",
+    "接受",
+    "受け入れ",
+    "동의",
+    "수락",
+    "허용",
 ];
 const NECESSARY: &[(&str, &[&str])] = &[
     ("only", &["necessar", "essential"]),
@@ -183,6 +270,17 @@ const NECESSARY: &[(&str, &[&str])] = &[
     ("jen", &["nezbytn", "nutn"]),
     ("endast", &["nodvand", "essentiel"]),
     ("bara", &["nodvand", "essentiel"]),
+    ("kun", &["nodvend"]),
+    ("bare", &["nodvend"]),
+    ("vain", &["valttamat"]),
+    ("csak", &["szukseges"]),
+    ("doar", &["necesar", "esential"]),
+    ("numai", &["necesar", "esential"]),
+    ("yalnizca", &["gerekli", "zorunlu"]),
+    ("sadece", &["gerekli", "zorunlu"]),
+    ("только", &["необходим", "обязательн"]),
+    ("лише", &["необхідн", "обов"]),
+    ("μονο", &["απαραιτητ"]),
 ];
 
 fn stem(name: &str, stems: &[&str]) -> bool {
@@ -195,7 +293,14 @@ fn words(text: &str) -> String {
         .nfd()
         .filter(|ch| !is_combining_mark(*ch))
         .flat_map(char::to_lowercase)
-        .map(|ch| if ch == 'ł' { 'l' } else { ch })
+        // Letters that carry their mark in the shape, which folding keeps.
+        .map(|ch| match ch {
+            'ł' => 'l',
+            'ø' => 'o',
+            'đ' => 'd',
+            'ı' => 'i',
+            ch => ch,
+        })
         .collect();
     folded
         .split(|ch: char| !ch.is_alphanumeric())
@@ -213,6 +318,14 @@ fn names(text: &str, phrases: &[&str]) -> bool {
     phrases
         .iter()
         .any(|phrase| name.contains(&format!(" {phrase} ")))
+}
+
+/// Whether the words are about cookies or consent.
+fn topic(text: &str) -> bool {
+    names(text, TOPIC) || {
+        let name = words(text);
+        TOPIC_INSIDE.iter().any(|part| name.contains(&words(part)))
+    }
 }
 
 fn label(node: &SemanticNode) -> String {
@@ -235,8 +348,11 @@ pub(crate) fn choice(node: &SemanticNode) -> Option<Choice> {
         return None;
     }
     let name = words(&raw);
-    if exactly(&name, &REFUSE) {
+    if exactly(&name, &REFUSE) || REFUSE_WHOLE.iter().any(|whole| name == words(whole)) {
         return Some(Choice::Refuse);
+    }
+    if ACCEPT_INSIDE.iter().any(|part| name.contains(&words(part))) {
+        return Some(Choice::Accept);
     }
     let necessary = NECESSARY.iter().any(|(only, required)| {
         name.split_whitespace().any(|w| w == *only)
@@ -343,7 +459,7 @@ fn is_input(part: &SemanticNode) -> bool {
 }
 
 fn banner(nodes: &[SemanticNode]) -> bool {
-    nodes.iter().any(|part| names(&label(part), &TOPIC)) && !nodes.iter().any(is_input)
+    nodes.iter().any(|part| topic(&label(part))) && !nodes.iter().any(is_input)
 }
 
 /// The consent banner holding `node`, as its subtree's bounds: the nearest
@@ -364,12 +480,11 @@ fn nearby(node: &SemanticNode, snapshot: &SemanticSnapshot) -> Option<(usize, us
         .position(|candidate| candidate.reference() == node.reference())?;
     // The nearest cookie text before the control, or just after it, with no
     // field the person types into between them.
-    let before = (at.saturating_sub(REACH)..at).rev().find(|index| {
-        nodes[*index].parent() == node.parent() && names(&label(&nodes[*index]), &TOPIC)
-    });
-    let after = (at + 1..(at + 4).min(nodes.len())).find(|index| {
-        nodes[*index].parent() == node.parent() && names(&label(&nodes[*index]), &TOPIC)
-    });
+    let before = (at.saturating_sub(REACH)..at)
+        .rev()
+        .find(|index| nodes[*index].parent() == node.parent() && topic(&label(&nodes[*index])));
+    let after = (at + 1..(at + 4).min(nodes.len()))
+        .find(|index| nodes[*index].parent() == node.parent() && topic(&label(&nodes[*index])));
     let (start, end) = match (before, after) {
         (Some(start), _) => (start, at + 1),
         (None, Some(end)) => (at, end + 1),
@@ -413,7 +528,7 @@ fn enclosing(node: &SemanticNode, snapshot: &SemanticSnapshot) -> Option<(usize,
             let page = &snapshot.nodes()[index..end];
             let asks = page
                 .iter()
-                .any(|part| part.role() == SemanticRole::Heading && names(&label(part), &TOPIC))
+                .any(|part| part.role() == SemanticRole::Heading && topic(&label(part)))
                 || snapshot
                     .frame()
                     .origin()
@@ -513,3 +628,70 @@ fn agreement(nodes: &[SemanticNode]) -> bool {
             )
     })
 }
+
+/// How a banner's control was recognised, the surest first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum How {
+    RefuseByList,
+    RefuseByStem,
+    Acknowledge,
+}
+
+/// The control to click on a banner: a visible, enabled refusal, else a plain
+/// acknowledgement of a notice that asks for nothing. Never an accept, and
+/// never the settings, where optional cookies may already be ticked.
+pub fn dismissal(look: &SemanticObservation) -> Option<SemanticReferenceId> {
+    let frame = look.frames().first()?;
+    let document = walled(look);
+    let viewport = ContextOwnedViewport::STANDARD;
+    let dialog = frame.nodes().iter().enumerate().find_map(|(i, n)| {
+        if n.role() != SemanticRole::Dialog {
+            return None;
+        }
+        let end = subtree_end(frame, i);
+        banner(&frame.nodes()[i..end]).then_some(i..end)
+    });
+    let shown = |rect: &SemanticRect| {
+        rect.width() > 0
+            && rect.height() > 0
+            && (document
+                || (rect.x() < i32::from(viewport.width())
+                    && rect.y() < i32::from(viewport.height())
+                    && i64::from(rect.x()) + i64::from(rect.width()) > 0
+                    && i64::from(rect.y()) + i64::from(rect.height()) > 0))
+    };
+    let mut best = None::<(How, SemanticReferenceId)>;
+    for (index, node) in frame.nodes().iter().enumerate() {
+        if choice(node).is_none()
+            || dialog.as_ref().is_some_and(|range| !range.contains(&index))
+            || node.fields_complete() == Some(false)
+            || node.states().contains(SemanticState::Disabled)
+            || !node.operations().contains(SemanticOperationClass::Click)
+            || node.sensitivity() != SemanticSensitivity::Public
+            || !node.geometry().is_some_and(|rect| shown(&rect))
+        {
+            continue;
+        }
+        let name = words(&control_name(node));
+        let how = match banner_choice(node, frame) {
+            Some(Choice::Refuse) if exactly(&name, &REFUSE) => How::RefuseByList,
+            Some(Choice::Refuse) => How::RefuseByStem,
+            Some(Choice::Acknowledge) => How::Acknowledge,
+            Some(Choice::Accept | Choice::Settings) | None => continue,
+        };
+        if best.is_none_or(|(b, _)| how < b) {
+            best = Some((how, node.reference()));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// Whether the page itself asks for consent before it shows anything.
+pub fn walled(look: &SemanticObservation) -> bool {
+    look.frames().first().is_some_and(|frame| {
+        wall_address_reason(frame.frame().origin().as_url()) == Some(WorkReadFailure::Consent)
+    }) || document_wall_heading(look).is_some_and(|h| h.reason() == WorkReadFailure::Consent)
+}
+
+#[cfg(test)]
+mod tests;

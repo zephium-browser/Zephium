@@ -62,7 +62,7 @@ impl Shell {
             .store
             .address(id)
             .map(str::to_owned)
-            .or_else(|| self.info.get(&id).map(|info| info.url.clone()));
+            .or_else(|| self.page_state(id).map(|page| page.url.clone()));
         if let Some(url) = url.filter(|url| !url.is_empty()) {
             let copy = self.item("copy", "Copy the link", cx, move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));

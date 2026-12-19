@@ -1,23 +1,25 @@
 use super::*;
 use flow::{FlowIntent as I, PieceView, Reading, StepKind, Why};
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc;
+use zephium_host::cards::schedules::{Choice, WorkflowAsk, WorkflowView};
 
 #[derive(Default)]
 pub(in crate::shell) struct Workflow {
     action: Option<Task<()>>,
-    halt: Option<tokio::sync::watch::Sender<bool>>,
+    playback: Option<Arc<WorkflowView>>,
     pick: Option<Task<()>>,
     watch: Option<Task<()>>,
     recorder: Option<Rc<wf::Recorder>>,
     draft: Option<wf::Recorded>,
     changes: Option<mpsc::Sender<wf::PickChange>>,
-    pause: Option<wf::Pause>,
+
     pub(in crate::shell) board: Option<p::ResourceId>,
     pub(in crate::shell) rect: Option<Rect>,
     pub(super) problems: Vec<(SharedString, Why)>,
     again: Option<(p::Workflow, p::ResourceId)>,
-    command: SharedString,
+
     pub(in crate::shell) waiting: bool,
     pub(in crate::shell) manual: bool,
     frame: bool,
@@ -25,7 +27,8 @@ pub(in crate::shell) struct Workflow {
 }
 impl Workflow {
     pub(super) fn busy(&self) -> bool {
-        self.action.is_some()
+        self.playback.as_ref().is_some_and(|p| p.live)
+            || self.action.is_some()
             || self.recorder.is_some()
             || self.draft.is_some()
             || self.pick.is_some()
@@ -63,8 +66,10 @@ fn why(e: wf::Error) -> Why {
 
 impl Shell {
     pub(super) fn stop_workflow(&self) {
-        if let Some(halt) = &self.connected.workflow.halt {
-            halt.send_replace(true);
+        if let Some(flow) = &self.connected.workflow.playback {
+            self.enqueue(m::Ask::Run(runs::RunAsk::Workflow(WorkflowAsk::Stop(
+                flow.token,
+            ))));
         }
     }
     pub(super) fn handle_flow(&mut self, i: I, w: &mut Window, cx: &mut Context<Self>) {
@@ -74,23 +79,43 @@ impl Shell {
                     return;
                 }
                 let sent = if let Some(id) = self.connected.agent.permission {
-                    self.connected.agent.control.as_ref().is_some_and(|c| {
-                        if matches!(i, I::Stop) {
-                            c.pause()
-                        } else {
-                            c.decide(id, matches!(i, I::AllowOnce))
-                        }
-                        .is_ok()
-                    })
-                } else if let Some(q) = self.connected.workflow.pause.take() {
-                    let answer = match i {
-                        I::AllowOnce if matches!(q.step, p::Step::Action { .. }) => {
-                            wf::Decision::AllowOnce
-                        }
-                        I::DoItMyself => wf::Decision::HandledByPerson,
-                        _ => wf::Decision::Cancel,
+                    if let Some(key) = self.connected.agent.key {
+                        use runs::RunAsk;
+                        let ask = match i {
+                            I::Stop => RunAsk::Pause(key),
+                            I::AllowOnce => RunAsk::Allow(key, id),
+                            _ => RunAsk::Refuse(key, id),
+                        };
+                        self.then(m::Ask::Run(ask), |s, done, _, cx| {
+                            if done.is_none() {
+                                s.connected.workflow.waiting = false;
+                                s.notice("This request is no longer active", cx)
+                            }
+                        });
+                        true
+                    } else {
+                        false
+                    }
+                } else if let Some(flow) = &self.connected.workflow.playback
+                    && let Some((id, _)) = &flow.question
+                {
+                    let choice = match i {
+                        I::AllowOnce => Choice::AllowOnce,
+                        I::DoItMyself => Choice::Handled,
+                        _ => Choice::Cancel,
                     };
-                    q.reply.send(answer).is_ok()
+                    self.then(
+                        m::Ask::Run(runs::RunAsk::Workflow(WorkflowAsk::Decide(
+                            flow.token, *id, choice,
+                        ))),
+                        |s, d, _, cx| {
+                            if d.is_none() {
+                                s.connected.workflow.waiting = false;
+                                s.notice("This request is no longer active", cx)
+                            }
+                        },
+                    );
+                    true
                 } else {
                     return;
                 };
@@ -254,69 +279,31 @@ impl Shell {
                 }));
             }
             I::Run(id) => {
-                if self.connected.workflow.busy() || self.connected.agent.driver.is_some() {
+                if self.connected.workflow.busy() || self.connected.agent.live {
                     return self.notice("Finish the current run first", cx);
                 }
-                let Some(host) = self.workflows() else {
-                    return self.notice("Workflows need an ordinary workspace", cx);
-                };
                 let Some(workflow) = self.store.state.attention.workflows.get(&id).cloned() else {
                     return;
                 };
                 if self.place != Place::Canvas {
                     self.go_back(w, cx)
                 }
-                let Ok(mut run) = host.run_reviewed(workflow.clone()) else {
-                    return self.notice("Could not start this workflow", cx);
-                };
-                self.set_run(
-                    Some(RunView {
-                        id: 0,
-                        asked: workflow.command.clone().into(),
-                        now: Now::Starting,
-                        pages: Vec::new(),
-                    }),
-                    w,
-                    cx,
-                );
-                let f = &mut self.connected.workflow;
-                f.halt = Some(run.cancellation());
-                f.command = workflow.command.into();
-                f.problems.clear();
-                f.board = Some(workflow.id);
-                f.action = Some(cx.spawn_in(w, async move |this, cx| {
-                    while let Some(event) = run.events.recv().await {
-                        let end = matches!(
-                            event,
-                            wf::Progress::Finished(_)
-                                | wf::Progress::Stopped(_)
-                                | wf::Progress::Failed { .. }
-                        );
-                        if this
-                            .update_in(cx, |s, w, cx| s.workflow_progress(event, w, cx))
-                            .is_err()
-                            || end
-                        {
-                            return;
+                self.then(
+                    m::Ask::Run(runs::RunAsk::Workflow(WorkflowAsk::Start(Arc::new(
+                        workflow,
+                    )))),
+                    |s, d, _, cx| {
+                        if d.is_none() {
+                            s.notice("Could not start this workflow", cx)
                         }
-                    }
-                    let _ = this.update_in(cx, |s, w, cx| {
-                        s.workflow_progress(
-                            wf::Progress::Failed {
-                                why: wf::Error::Unavailable,
-                                outcome: None,
-                            },
-                            w,
-                            cx,
-                        )
-                    });
-                }));
+                    },
+                );
             }
         }
     }
 
     fn record_work(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.connected.workflow.busy() || self.connected.agent.driver.is_some() {
+        if self.connected.workflow.busy() || self.connected.agent.live {
             return;
         }
         if self.open_page_id().is_none() {
@@ -343,7 +330,7 @@ impl Shell {
                 s.connected.workflow.recorder = Some(Rc::new(rec));
                 s.recording(
                     Some(flow::RecorderView {
-                        command: "Recording".into(),
+                        command: "".into(),
                         steps,
                         started: Instant::now(),
                         paused: false,
@@ -404,10 +391,22 @@ impl Shell {
                 }
             })
             .collect();
+        // Named after the page it was done on, until the person says better.
+        let page = self
+            .open_page_id()
+            .and_then(|id| self.card(id))
+            .map(|c| c.title.chars().take(60).collect::<String>())
+            .filter(|title| !title.trim().is_empty());
         if self.place != Place::Canvas {
             self.go_back(w, cx)
         }
-        self.review(&d.workflow().name, &d.workflow().command, steps, w, cx);
+        let name = page.as_ref().unwrap_or(&d.workflow().name);
+        let command = page
+            .as_deref()
+            .and_then(command_for)
+            .map(|command| self.free_command(command))
+            .unwrap_or_else(|| d.workflow().command.clone());
+        self.review(name, &command, steps, w, cx);
         if let Some(r) = &mut self.flow.review {
             r.timed = false;
         }
@@ -424,8 +423,9 @@ impl Shell {
             || "Piece".into(),
             |c| c.title.chars().take(60).collect::<String>(),
         );
+        self.quiet(cx);
         let f = &mut self.connected.workflow;
-        if self.connected.agent.driver.is_some()
+        if self.connected.agent.live
             || f.pick.is_some()
             || f.action.is_some()
             || self.flow.recorder.as_ref().is_some_and(|r| r.paused)
@@ -437,12 +437,17 @@ impl Shell {
         f.changes = Some(tx);
         let rec = f.recorder.clone();
         let again = f.again.take().filter(|(workflow, id)| {
-            workflow
-                .collects
-                .iter()
-                .any(|c| c.id == *id && self.info.get(&card).is_some_and(|p| p.url == c.at.url))
+            workflow.collects.iter().any(|c| {
+                c.id == *id
+                    && self
+                        .store
+                        .state
+                        .pages
+                        .cards
+                        .get(&card)
+                        .is_some_and(|p| p.url == c.at.url)
+            })
         });
-        self.connected.message = None;
         let (ready, mut started) = tokio::sync::oneshot::channel();
         f.pick = Some(cx.spawn_in(w, async move |this, cx| {
             let picker = wf::Picker {
@@ -504,79 +509,84 @@ impl Shell {
         }));
     }
 
-    pub(super) fn workflow_progress(
-        &mut self,
-        event: wf::Progress,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use wf::Progress::*;
+    pub(super) fn project_workflow(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self
+            .store
+            .state
+            .runs
+            .workflow
+            .clone()
+            .filter(|r| r.scope == self.store.state.canvas.scope)
+        else {
+            return;
+        };
         let f = &mut self.connected.workflow;
+        if f.playback.as_ref().is_some_and(|p| Arc::ptr_eq(p, &row)) {
+            return;
+        }
+        let previous = f.playback.replace(row.clone());
+        let attached = previous.is_some_and(|v| v.token == row.token);
+        if !row.live && !attached && row.scheduled {
+            return;
+        }
         f.waiting = false;
-        f.pause = None;
         f.manual = false;
-        self.flow.stop = None;
-        match event {
-            Step { index, .. } => {
-                let text = format!("{} · Step {}", f.command, index + 1);
-                let command = f.command.clone();
-                if self.connected.agent.driver.is_none() {
-                    self.set_run(
-                        Some(RunView {
-                            id: 0,
-                            asked: command,
-                            now: Now::Working(text.into()),
-                            pages: Vec::new(),
-                        }),
-                        w,
-                        cx,
-                    )
+        if !attached {
+            f.problems.clear()
+        }
+        if self.connected.agent.permission.is_none() {
+            self.flow.stop = None
+        }
+        if let Some((_, question)) = &row.question {
+            let (url, step, manual) = match question {
+                p::Step::Action { at, .. } => {
+                    (at.url.as_str(), format!("Press “{}”", at.quote), false)
                 }
+                p::Step::Ask { url, name } => (url.as_str(), name.clone(), true),
+                p::Step::Instruction(name) => ("", name.clone(), true),
+                _ => return,
+            };
+            f.manual = manual;
+            if self.connected.agent.permission.is_none() {
+                self.stop_before(
+                    Some(flow::StopView {
+                        command: row.command.clone().into(),
+                        site: media::site_name(url)
+                            .unwrap_or_else(|| "this step".into())
+                            .into(),
+                        step: step.into(),
+                        kind: flow::Consequence::Irreversible,
+                        target: None,
+                    }),
+                    cx,
+                );
             }
-            Waiting(q) => {
-                let (url, step, manual) = match &q.step {
-                    p::Step::Action { at, .. } => {
-                        (at.url.as_str(), format!("Press “{}”", at.quote), false)
-                    }
-                    p::Step::Ask { url, name } => (url.as_str(), name.clone(), true),
-                    p::Step::Instruction(name) => ("", name.clone(), true),
-                    _ => return,
-                };
-                let site = media::site_name(url).unwrap_or_else(|| "this step".into());
-                let view = flow::StopView {
-                    command: f.command.clone(),
-                    step: step.into(),
-                    site: site.into(),
-                    kind: flow::Consequence::Irreversible,
-                    target: None,
-                };
-                f.manual = manual;
-                f.pause = Some(q);
-                self.stop_before(Some(view), cx)
+        } else if !row.live {
+            if let Some(error) = row.failed {
+                f.problems.push((row.command.clone().into(), why(error)));
             }
-            terminal => {
-                let outcome = match terminal {
-                    Finished(o) | Stopped(o) => Some(o),
-                    Failed { why: e, outcome } => {
-                        f.problems.push((f.command.clone(), why(e)));
-                        outcome
-                    }
-                    _ => None,
-                };
-                let id = f.board;
-                f.halt = None;
-                f.action = None;
-                if self.connected.agent.driver.is_none() {
-                    self.set_run(None, w, cx)
-                }
-                if let Some(id) = id
-                    && outcome.is_some()
-                {
-                    self.show_board(id, w, cx)
-                } else if outcome.is_none() {
-                    self.notice("The workflow could not finish", cx)
-                }
+            if self.running.as_ref().is_some_and(|r| r.view.id == 0) {
+                self.set_run(None, w, cx)
             }
+            if !row.scheduled && self.place == Place::Canvas && row.failed.is_none() {
+                self.show_board(row.workflow, w, cx)
+            } else if row.failed.is_some() {
+                self.notice("The workflow could not finish", cx)
+            }
+        } else if !self.connected.agent.live {
+            let now = row.index.map_or(Now::Starting, |i| {
+                Now::Working(format!("{} · Step {}", row.command, i + 1).into())
+            });
+            self.set_run(
+                Some(RunView {
+                    id: 0,
+                    asked: row.command.clone().into(),
+                    now,
+                    pages: vec![],
+                }),
+                w,
+                cx,
+            );
         }
         cx.notify();
     }
@@ -590,7 +600,7 @@ impl Shell {
     }
     pub(super) fn frame_board(&mut self, cx: &mut Context<Self>) {
         if let Some(rect) = self.connected.workflow.rect {
-            self.look_at(rect, cx)
+            self.look_beside(rect, cx)
         }
     }
     pub(in crate::shell) fn project_pieces(&mut self, cx: &mut Context<Self>) {
@@ -623,8 +633,17 @@ impl Shell {
                 rows.push(view);
             }
             let view = flow::BoardView {
-                command: flow.command.clone().into(),
-                summary: result.summary.clone().into(),
+                command: if flow.name.trim().is_empty() {
+                    flow.command.clone().into()
+                } else {
+                    flow.name.clone().into()
+                },
+                // A run with nothing to add says its own name again.
+                summary: if result.summary == flow.name {
+                    "".into()
+                } else {
+                    result.summary.clone().into()
+                },
                 when: if rows
                     .iter()
                     .any(|r| matches!(r.fresh, flow::Fresh::Stale { .. }))
@@ -693,8 +712,10 @@ impl Shell {
             Some(_) => Reading::Text(piece.value.clone().into()),
             None => Reading::Picture,
         };
-        let (y, m, d) = civil(piece.captured_ms.div_euclid(86400000));
-        let since = format!("{y:04}-{m:02}-{d:02}").into();
+        let since = super::place::day_of(piece.captured_ms).map_or_else(
+            || "earlier".into(),
+            |day| places::words::say_day(day, self.today()).into(),
+        );
         let fresh = if piece.stale {
             flow::Fresh::Stale {
                 since,
@@ -724,4 +745,34 @@ impl Shell {
             history: vec![],
         }
     }
+}
+
+impl Shell {
+    /// The command, with a number behind it when another workflow has it.
+    fn free_command(&self, command: String) -> String {
+        let taken = |c: &str| self.flow.workflows.iter().any(|w| *w.command == *c);
+        if !taken(&command) {
+            return command;
+        }
+        (2..=self.flow.workflows.len() + 2)
+            .map(|n| format!("{command}-{n}"))
+            .find(|c| !taken(c))
+            .unwrap_or(command)
+    }
+}
+
+/// What one could type to run something of this name: its first words.
+fn command_for(name: &str) -> Option<String> {
+    let mut command = String::new();
+    let words = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    for word in words {
+        if command.chars().count() + word.chars().count() > 24 {
+            break;
+        }
+        command.push(if command.is_empty() { '/' } else { '-' });
+        command.push_str(&word.to_lowercase());
+    }
+    (!command.is_empty()).then_some(command)
 }

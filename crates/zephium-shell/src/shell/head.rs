@@ -92,6 +92,9 @@ impl Shell {
                 .map(|el| side::drag_area(el, self.chrome))
                 .children(show)
         };
+        if self.places.open.is_some() {
+            return Some(line(1.).into_any_element());
+        }
         let Some(id) = self.place.card() else {
             // An empty canvas says where you are in its middle.
             let room = (well.size.width - size::field_closed()) / 2. - left - space::s24();
@@ -125,7 +128,7 @@ impl Shell {
         }
         let card = self.card(id)?;
         let page = matches!(card.kind, CardKind::Page(_));
-        let info = self.info.get(&id).cloned().unwrap_or_default();
+        let info = self.page_state(id).cloned().unwrap_or_default();
         let pointing = self.flow.grab.is_some() || self.connected.workflow.pointing;
         let flow = |id: &'static str, sign: Sign, name: &'static str, intent: FlowIntent| {
             let shell = shell.clone();
@@ -183,7 +186,8 @@ impl Shell {
 
     /// How near the canvas is, and the ways to see more or less of it.
     pub(super) fn render_zoom(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.place != Place::Canvas || self.dock.target() < 0.5 || !self.downloads.is_empty() {
+        let canvas = self.place == Place::Canvas && self.places.open.is_none();
+        if !canvas || self.dock.target() < 0.5 {
             return None;
         }
         let near = self.canvas.read(cx).camera().zoom();

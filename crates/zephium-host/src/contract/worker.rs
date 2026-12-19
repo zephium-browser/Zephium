@@ -12,6 +12,7 @@ struct State {
     attention: Arc<Attention>,
 }
 struct Publisher {
+    runs: Feed<RunsView>,
     places: watch::Sender<Arc<Places>>,
     canvas: watch::Sender<Arc<CanvasView>>,
     attention: watch::Sender<Arc<Attention>>,
@@ -23,11 +24,14 @@ impl Publisher {
         let attention = watch::channel(state.attention.clone());
         (
             Self {
+                runs: queue.runs.subscribe(),
                 places: places.0,
                 canvas: canvas.0,
                 attention: attention.0,
             },
             Feeds {
+                runs: queue.runs.subscribe(),
+                pages: queue.pages.subscribe(),
                 places: places.1,
                 canvas: canvas.1,
                 attention: attention.1,
@@ -49,6 +53,11 @@ impl Publisher {
         }
         queue.publish(state.revision, || {
             replace(&self.places, &state.places);
+            if self.canvas.borrow().scope != state.canvas.scope {
+                queue.pages.send_replace(Arc::default());
+                let scoped = self.runs.borrow().scoped(state.canvas.scope);
+                queue.runs.send_replace(Arc::new(scoped));
+            }
             replace(&self.canvas, &state.canvas);
             replace(&self.attention, &state.attention);
         });
@@ -58,6 +67,7 @@ impl Window {
     pub async fn connect(profile: &Profile) -> Result<(Self, Writer)> {
         let service = profile.product();
         let events = service.subscribe();
+        let suggestions = service.suggestions();
         let mut scope = p::Scope {
             profile: profile.id(),
             space: p::SpaceId::generate(),
@@ -116,11 +126,21 @@ impl Window {
         };
         let state = worker.enter(scope, menu.revision).await?;
         let queue = Queue::new(state.revision);
-        let (publisher, feeds) = Publisher::new(&state, &queue);
+        let (mut publisher, feeds) = Publisher::new(&state, &queue);
+        publisher.runs = profile.runs.views.subscribe();
+        queue.project_runs(state.canvas.scope, &publisher.runs.borrow());
         let issued = queue.frame(&feeds);
-        let task = tokio::spawn(worker.run(state, queue.clone(), publisher, events));
+        let task = tokio::spawn(worker.run(
+            state,
+            queue.clone(),
+            publisher,
+            events,
+            suggestions,
+            profile.runs.clone(),
+        ));
         Ok((
             Self {
+                runs: profile.runs.clone(),
                 issued,
                 service,
                 media: Arc::new(profile.media()),
@@ -164,13 +184,16 @@ impl Worker {
         self.load(scope).await
     }
     fn date_piece(card: &mut Card, reading: &p::Piece) {
-        let (y, m, d) = civil(reading.captured_ms.div_euclid(86_400_000));
+        let (_, month, day) = civil(reading.captured_ms.div_euclid(86_400_000));
         let stale = if reading.stale {
             " · Last available"
         } else {
             ""
         };
-        card.title = format!("{} · {y:04}-{m:02}-{d:02}{stale}", card.title);
+        let month = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ][(month as usize + 11) % 12];
+        card.title = format!("{} · {day} {month}{stale}", card.title);
     }
 
     async fn load(&mut self, scope: p::Scope) -> Result<State> {
@@ -299,8 +322,20 @@ impl Worker {
             return Err(Error::Unavailable);
         };
         state.workflows = flows.into_iter().map(|w| (w.id, w)).collect();
+        state.suggestions = self.suggestions(scope).await?;
 
         Ok(state)
+    }
+    async fn suggestions(&self, scope: Scope) -> Result<IndexMap<ResourceId, Suggestion>> {
+        let rows = self.service.proposals_in_space(scope).await?;
+        Ok(rows.into_iter().map(|s| (s.id, s)).collect())
+    }
+    async fn suggest(&self, state: &mut State) -> Result<()> {
+        let next = self.suggestions(state.canvas.scope).await?;
+        if next != state.attention.suggestions {
+            Arc::make_mut(&mut state.attention).suggestions = next;
+        }
+        Ok(())
     }
     async fn anonymous(&mut self, state: &mut CanvasView) -> Result<()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -647,6 +682,7 @@ impl Worker {
         committed: &mut bool,
     ) -> Result<Done> {
         let mut done = Done {
+            run: None,
             card: None,
             workspace: scope.workspace,
             revision: state.revision,
@@ -714,6 +750,32 @@ impl Worker {
                 done.workspace = Some(w);
                 done.revision = snap.revision;
                 return Ok(done);
+            }
+            Ask::Decide { suggestion, keep } => {
+                // It is answered where it was asked, not where the person is.
+                let asked = state
+                    .attention
+                    .suggestions
+                    .get(&suggestion)
+                    .ok_or(Error::Missing)?
+                    .scope;
+                let op = self.service.decide(asked, suggestion, keep).await?;
+                *committed = true;
+                match op {
+                    Some(op) => {
+                        if self.patch(state, op).await.is_err() {
+                            *state = self.load(state.canvas.scope).await?;
+                        }
+                    }
+                    None => self.suggest(state).await?,
+                }
+            }
+            Ask::Remember(text) => {
+                let op = self.service.remember(scope, text).await?;
+                *committed = true;
+                if self.patch(state, op).await.is_err() {
+                    *state = self.load(state.canvas.scope).await?;
+                }
             }
             Ask::Draft(place, body) => self.service.save_draft(scope.profile, place, body).await?,
             Ask::Position(page, url, at) => {
@@ -848,7 +910,10 @@ impl Worker {
                             Intent::UndoRemoveWorkspace
                         })
                     }
-                    Ask::External(_)
+                    Ask::Run(_)
+                    | Ask::External(_)
+                    | Ask::Decide { .. }
+                    | Ask::Remember(_)
                     | Ask::Draft(..)
                     | Ask::Position(..)
                     | Ask::Peek(_)
@@ -939,12 +1004,49 @@ impl Worker {
         tx.publish(state, queue);
         queue.complete(cmd, outcome);
     }
+    async fn consume(
+        &mut self,
+        event: std::result::Result<Operation, broadcast::error::RecvError>,
+        state: &mut State,
+        queue: &Queue,
+        tx: &Publisher,
+    ) -> bool {
+        let reload = match event {
+            Ok(op) if op.revision <= state.revision => return true,
+            Ok(op) => self.patch(state, op).await.is_err(),
+            Err(broadcast::error::RecvError::Closed) => return false,
+            Err(broadcast::error::RecvError::Lagged(_)) => true,
+        };
+        if reload {
+            loop {
+                match self.load(state.canvas.scope).await {
+                    Ok(recovered) => {
+                        *state = recovered;
+                        queue.refreshed();
+                        break;
+                    }
+                    Err(Error::Unavailable | Error::Capacity) => {
+                        // At shutdown drain edits even if refreshing the view is busy.
+                        if !queue.retry_refresh() {
+                            tx.restore(state, queue);
+                            return true;
+                        }
+                        queue.pause().await;
+                    }
+                    Err(_) => return false,
+                }
+            }
+        }
+        true
+    }
     async fn run(
         mut self,
         mut state: State,
         queue: Queue,
         tx: Publisher,
         mut events: broadcast::Receiver<Operation>,
+        mut suggestions: watch::Receiver<u64>,
+        book: Arc<runs::Book>,
     ) -> bool {
         // A stopped subscription must settle every queued ticket, even on cancellation.
         struct Connected(Queue);
@@ -956,46 +1058,126 @@ impl Worker {
         let _connected = Connected(queue.clone());
         let mut midnight = tokio::time::interval(Duration::from_secs(60));
         midnight.tick().await;
-        'work: loop {
+        let mut runs = book.views.subscribe();
+        runs.mark_changed();
+        let mut commands = tokio::task::JoinSet::new();
+        let mut last_edit: Option<oneshot::Receiver<()>> = None;
+        let mut closing = false;
+        loop {
+            if closing && commands.is_empty() {
+                break;
+            }
             tokio::select! {
-                next = queue.next() => {
-                    let Some(entry) = next else { break };
+                next = queue.next(), if !closing => {
+                    let Some(entry) = next else {
+                        closing = true;
+                        continue;
+                    };
+                    if let Ask::Run(ask) = &entry.ask {
+                        if commands.len() >= 16 {
+                            queue.complete(entry, Outcome::Refused(Refusal::Busy));
+                            continue;
+                        }
+                        let ask = ask.clone();
+                        let book = book.clone();
+                        // Preserve the order of answer edits while controls such as Stop
+                        // remain available during model work.
+                        let edit =
+                            matches!(ask, RunAsk::Adjust(..) | RunAsk::Rewrite(..)).then(|| {
+                                let (tx, rx) = oneshot::channel();
+                                (last_edit.replace(rx), tx)
+                            });
+                        queue.start_run();
+                        commands.spawn(async move {
+                            let _turn = if let Some((before, release)) = edit {
+                                if let Some(before) = before {
+                                    let _ = before.await;
+                                }
+                                Some(release)
+                            } else {
+                                None
+                            };
+                            let result = book.apply(entry.scope, ask).await;
+                            (entry, result)
+                        });
+                        continue;
+                    }
                     self.process(&mut state, &queue, entry, &tx).await;
                     continue;
                 }
-                event = events.recv() => {
-                    let reload = match event {
-                        Ok(op) if op.revision <= state.revision => continue,
-                        Ok(op) => self.patch(&mut state, op).await.is_err(),
-                        Err(broadcast::error::RecvError::Closed) => return false,
-                        Err(broadcast::error::RecvError::Lagged(_)) => true,
+                Some(result) = commands.join_next() => {
+                    let Ok((entry, result)) = result else {
+                        return false;
                     };
-                    if reload {
-                        loop {
-                            match self.load(state.canvas.scope).await {
-                                Ok(recovered) => {
-                                    state = recovered;
-                                    queue.refreshed();
-                                    break;
-                                }
-                                Err(Error::Unavailable | Error::Capacity) => {
-                                    // At shutdown drain edits even if refreshing the view is busy.
-                                    if !queue.retry_refresh() {
-                                        tx.restore(&mut state, &queue);
-                                        continue 'work;
-                                    }
-                                    queue.pause().await;
-                                }
-                                Err(_) => return false,
-                            }
+                    // The product broadcasts before replying to a writer. Drain
+                    // that prefix before settling, including a new run's card.
+                    let before = state.revision;
+                    for _ in 0..events.len() {
+                        use broadcast::error::{RecvError, TryRecvError};
+                        let event = match events.try_recv() {
+                            Ok(op) => Ok(op),
+                            Err(TryRecvError::Lagged(n)) => Err(RecvError::Lagged(n)),
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Closed) => return false,
+                        };
+                        if !self.consume(event, &mut state, &queue, &tx).await {
+                            return false;
                         }
                     }
+                    if state.revision != before {
+                        tx.publish(&state, &queue)
+                    }
+                    queue.project_runs(state.canvas.scope, &runs.borrow_and_update());
+                    let outcome = match result {
+                        Ok(run) => Outcome::Done(Done {
+                            run,
+                            card: None,
+                            workspace: entry.scope.workspace,
+                            revision: state.revision,
+                            preview: None,
+                        }),
+                        Err(why) => Outcome::Refused(why),
+                    };
+                    queue.finish_run(entry, outcome);
+                    continue;
+                }
+                Ok(()) = runs.changed() => {
+                    queue.project_runs(state.canvas.scope, &runs.borrow_and_update());
+                    continue;
+                }
+                event = events.recv() => {
+                    // A local edit has already published its own broadcast.
+                    if matches!(&event, Ok(op) if op.revision <= state.revision) {
+                        continue;
+                    }
+                    if !self.consume(event, &mut state, &queue, &tx).await {
+                        return false;
+                    }
+                }
+                asked = suggestions.changed() => {
+                    if asked.is_err() { return false }
+                    // Missed ones are read again with the next change.
+                    let _ = self.suggest(&mut state).await;
                 }
                 _ = midnight.tick() => {
-                    let scope = Scope { space: self.sidebar, workspace: None, ..state.canvas.scope };
-                    let Ok(today) = self.service.submit(scope, state.revision, Intent::Today).await else { continue };
-                    if state.places.active.first().map(|w| w.id) == today.workspace { continue }
-                    if self.menu(&mut state).await.is_err() { continue }
+                    let scope = Scope {
+                        space: self.sidebar,
+                        workspace: None,
+                        ..state.canvas.scope
+                    };
+                    let Ok(today) = self
+                        .service
+                        .submit(scope, state.revision, Intent::Today)
+                        .await
+                    else {
+                        continue;
+                    };
+                    if state.places.active.first().map(|w| w.id) == today.workspace {
+                        continue;
+                    }
+                    if self.menu(&mut state).await.is_err() {
+                        continue;
+                    }
                 }
             }
             tx.publish(&state, &queue);

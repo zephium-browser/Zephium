@@ -66,9 +66,9 @@ impl Render for Shell {
         let head = self.render_head(well, cx);
         let zoom = self.render_zoom(cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
-        let notices = self.render_notices(window, cx);
         let switcher = self.render_switcher(well.size.width, window, cx);
-        let question = (self.top.value() > 0.99)
+        let placed = self.places.open.is_some();
+        let question = (self.top.value() > 0.99 && !placed)
             .then(|| self.render_question(cw, bar, cx))
             .flatten()
             .map(|(el, b)| {
@@ -93,7 +93,12 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        let panel = self.render_panel(cw, ch, cx).map(|(el, b)| {
+        let notices = self.render_notices(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let stopped = self.render_stopped(cx);
+        let panel = self.render_panel(cw, ch, window, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -153,9 +158,11 @@ impl Render for Shell {
                 div()
                     .id("canvas-layer")
                     .when(
-                        self.place
-                            .card()
-                            .is_some_and(|id| self.pages.borrow().presented(id)),
+                        placed
+                            || self
+                                .place
+                                .card()
+                                .is_some_and(|id| self.pages.borrow().presented(id)),
                         |layer| {
                             layer
                                 .role(gpui::Role::Group)
@@ -213,6 +220,7 @@ impl Render for Shell {
                     ),
             )
             .children(offers)
+            .children(panel)
             .children(head)
             .children(zoom);
         let over = place()
@@ -222,9 +230,9 @@ impl Render for Shell {
             .children(grab)
             .children(recorder)
             .children(review)
-            .children(panel)
+            .children(stopped)
             .children(downloads)
-            .child(notices)
+            .children(notices)
             .children(permission);
 
         div()
@@ -247,6 +255,9 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &NextRecent, w, cx| this.cycle_recent(1, w, cx)))
             .on_action(cx.listener(|this, _: &PreviousRecent, w, cx| this.cycle_recent(-1, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &Downloads, w, cx| this.command(Command::Downloads, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &Reload, w, cx| this.command(Command::Reload, w, cx)))
             .on_action(cx.listener(|this, _: &GoBack, w, cx| this.command(Command::Back, w, cx)))
             .on_action(
@@ -269,9 +280,11 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
                 if !this.outside.is_empty()
-                    || (!this.field.focused(window, cx)
-                        && (this.flow_key(key, cx) || key == "enter" && this.accept_question(cx)))
-                    || this.type_on_canvas(&e.keystroke, window, cx)
+                    || this.places.open.is_none()
+                        && (!this.field.focused(window, cx)
+                            && (this.flow_key(key, cx)
+                                || key == "enter" && this.accept_question(cx))
+                            || this.type_on_canvas(&e.keystroke, window, cx))
                 {
                     cx.stop_propagation();
                 }

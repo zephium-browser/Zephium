@@ -274,7 +274,11 @@ impl Keymap {
         store: &SqliteStore,
         change: impl FnOnce(&mut HashMap<String, String>),
     ) -> bool {
-        if !self.try_update(change, |text| store.set_app_setting(SETTING.into(), text)) {
+        if !self.try_update(change, |text| {
+            store.set_app_setting(SETTING.into(), text.clone())
+                && store.flush()
+                && store.app_setting(SETTING) == Some(text)
+        }) {
             eprintln!("keymap: change was not queued");
             return false;
         }

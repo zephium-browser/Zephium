@@ -617,3 +617,7 @@ fn recovery_reason(conn: &Connection) -> rusqlite::Result<Option<String>> {
 fn invalid_data(message: &str) -> rusqlite::Error {
     rusqlite::Error::InvalidParameterName(message.to_owned())
 }
+
+mod carry;
+pub use carry::{import_browser, BrowserImport};
+pub use store_lock::{lock_import_destination, lock_legacy_store};

@@ -245,9 +245,9 @@ impl Shell {
     /// The open card's mark and address: the site plain, the rest quieter.
     /// While the page loads, its mark works.
     fn open_card_line(&self) -> Option<Rest> {
-        let id = self.place.card()?;
+        let id = self.shown_card()?;
         let card = self.card(id)?;
-        let info = self.info.get(&id);
+        let info = self.page_state(id);
         let board = self.board.borrow();
         let site = board.faces.get(&id).and_then(|f| f.site.clone());
         let page = matches!(card.kind, CardKind::Page(_));
