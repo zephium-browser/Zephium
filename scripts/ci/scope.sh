@@ -13,6 +13,7 @@ workflows=false
 while IFS= read -r path; do
   [[ -z "${path}" ]] && continue
   case "${path}" in
+    crates/zephium-app/skills/*) rust=true ;;
     docs/* | *.md | .coderabbit.yaml | .github/ISSUE_TEMPLATE/* | CODEOWNERS | LICENSE*) ;;
     frame/*)
       frontend=true
