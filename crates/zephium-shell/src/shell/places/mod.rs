@@ -10,7 +10,7 @@ use gpui::{
     IntoElement, ParentElement, RenderImage, SharedString, Styled, UniformListScrollHandle, Window,
 };
 use gpui_component::input::InputState;
-pub(in crate::shell) use settings_owned::what;
+pub(in crate::shell) use settings_owned::about;
 use zephium_core::tasks::Date;
 use zephium_ui::parts::place::column;
 use zephium_ui::tokens::{radius, size, space, ActiveLook as _};

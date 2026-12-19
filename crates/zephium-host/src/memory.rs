@@ -4,10 +4,12 @@
 use crate::{door::Product, owner::Owner};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use zephium_core::{bookmarks::*, ports::store::Store, product::*};
-use zephium_store::SqliteStore;
+use zephium_store::{SqliteStore, VisitSpan};
 
 /// Bookmarks beyond this many, newest first, are found in their own place.
 const BOOKMARKS: u32 = 4000;
+/// Visits beyond this many, newest first, are found in history.
+const VISITS: u32 = 4000;
 /// Visits to a site before its front page is offered without one of its own.
 const KNOWN_SITE: f32 = 2.5;
 
@@ -238,16 +240,37 @@ fn origin(url: &str) -> Option<String> {
         .then(|| origin.ascii_serialization() + "/")
 }
 
+/// Where the person has been, newest first.
+fn visits(store: &SqliteStore, profile: ProfileId) -> Vec<FieldEntry> {
+    let span = VisitSpan {
+        query: String::new(),
+        start: i64::MIN,
+        end: i64::MAX,
+        before: None,
+        limit: VISITS,
+    };
+    let visits = store.visits_by_time(profile, span).unwrap_or_default();
+    let entry = |v: zephium_core::ports::store::HistoryVisit| FieldEntry {
+        title: v.title,
+        address: v.url,
+        target: FieldTarget::History,
+    };
+    visits.into_iter().map(entry).collect()
+}
+
 pub(crate) fn new(store: Arc<SqliteStore>, product: Product) -> Memories {
     Owner::new(Memory::default(), move |MemoryAsk(scope), _| {
         const READ: &str = "Couldn’t read what you have open.";
         let rows = tokio::runtime::Handle::current().block_on(async {
             tokio::time::timeout(Duration::from_secs(4), product.read(scope, Query::Field)).await
         });
-        let Ok(Ok(View::Field(rows))) = rows else {
+        let Ok(Ok(View::Field(mut rows))) = rows else {
             return Err(READ);
         };
-        // Without its bookmarks the rest is still worth having.
+        // The workspaces' own rows hold no history; its store does. Without
+        // it or the bookmarks the rest is still worth having.
+        rows.retain(|row| row.target != FieldTarget::History);
+        rows.extend(visits(&store, scope.profile));
         let kept =
             match store.bookmarks(scope.profile, BookmarkRequest::Recent { limit: BOOKMARKS }) {
                 BookmarkReply::Entries(rows) => rows,
@@ -288,6 +311,35 @@ mod tests {
         assert!(!bad.expect("found by its title").goes);
         // Once is not a habit.
         assert!(!first(&memory, "bad").goes);
+    }
+
+    #[tokio::test]
+    async fn the_field_knows_where_the_person_has_been() {
+        use crate::contract::{Ask, Outcome, Window};
+        let (dir, temp) = crate::ProfileDirectory::throwaway().unwrap();
+        let root = temp.path().to_owned();
+        drop(dir);
+        let profile = crate::cards::Profile::prepare(crate::ProfileDirectory::open(root).unwrap())
+            .await
+            .unwrap();
+        let visit = zephium_core::ports::store::ImportedVisit {
+            url: "https://walks.example/murals".into(),
+            title: "Murals of Lisbon".into(),
+            visited_at: 100,
+        };
+        profile
+            .fixture_store()
+            .import_history(profile.id(), vec![visit])
+            .unwrap();
+        let (window, writer) = Window::connect(&profile).await.unwrap();
+        let scope = window.latest().canvas.scope;
+        let asked = window.ask(Ask::Memory(MemoryAsk(scope)));
+        assert!(matches!(asked.settled.await.unwrap(), Outcome::Done(_)));
+        let memory = profile.memory.feed().borrow().value.clone();
+        assert_eq!(first(&memory, "mur").page.title, "Murals of Lisbon");
+        drop(window);
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
     }
 
     #[test]

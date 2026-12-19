@@ -99,7 +99,21 @@ impl<H: Capture> Check<'_, H> {
         self.wait("two pages", both).await?;
         self.wait("second page in use", |s| s.front_card() == Some(first))
             .await?;
+        // A page that has just come back has no picture yet.
+        self.pause(1200).await;
         self.picture("24-beside", Some(first)).await?;
+        // A press in the other page takes the field there.
+        let url = format!("{}long", self.url);
+        let host = self.host.upgrade().context("missing host")?;
+        host.borrow().click(second, &url, 420.)?;
+        self.wait("a press moves the field", |s| {
+            s.front_card() == Some(second) && s.field_side() == -1.
+        })
+        .await?;
+        self.picture("24-beside-pressed", Some(second)).await?;
+        self.update(|s, w, cx| s.enter_side(first, w, cx))?;
+        self.wait("the field comes back", |s| s.field_side() == 1.)
+            .await?;
         // Closing the one in use leaves the other in front, alone.
         self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
         self.wait("one page again", |s| {

@@ -38,12 +38,22 @@ impl Shell {
         }
     }
 
+    /// The room the tools take at each end of the line, with the window's own
+    /// buttons and the air before the field.
+    pub(super) fn tools_room(&self) -> (Pixels, Pixels) {
+        let (left, right) = self.window_buttons();
+        let tools = size::control_m() * (4. + self.away());
+        (
+            left + tools + space::s24(),
+            right + size::control_m() * 4. + space::s24(),
+        )
+    }
+
     /// What the field leaves free on each side while it is closed. The same
     /// in every place, so it never changes its width between them.
     pub(super) fn beside(&self) -> Pixels {
-        let (left, right) = self.window_buttons();
-        let tools = size::control_m() * (4. + self.away());
-        (left + tools).max(right + size::control_m() * 4.) + space::s24()
+        let (left, right) = self.tools_room();
+        left.max(right)
     }
 
     /// The line itself, in the canvas's own coordinates.

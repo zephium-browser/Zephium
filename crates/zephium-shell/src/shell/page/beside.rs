@@ -6,9 +6,10 @@ use gpui::{
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Role,
     StatefulInteractiveElement as _, Styled, Window,
 };
-use zephium_ui::parts::{Menu, MenuItem};
+use zephium_ui::movement::Spring;
+use zephium_ui::parts::{field, Menu, MenuItem};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{line, radius, size, space, ActiveLook as _};
+use zephium_ui::tokens::{line, motion, radius, size, space, ActiveLook as _};
 
 use crate::model::{CardId, CardKind};
 use crate::shell::{head, Place, Shell};
@@ -38,7 +39,72 @@ fn within(part: f32, wide: Pixels) -> f32 {
     part.clamp(least, 1. - least)
 }
 
+/// How far the field's way to a side is, in the spring's own steps.
+const SIDE: f32 = 1000.;
+
+pub(super) struct Way(Spring);
+
+impl Default for Way {
+    fn default() -> Self {
+        Self(Spring::at(0., motion::open()))
+    }
+}
+
 impl Shell {
+    /// Which side the field belongs to: -1 the first, 1 the second, 0 neither.
+    pub(in crate::shell) fn field_side(&self) -> f32 {
+        let open = matches!(self.place, Place::Open(_) | Place::Opening(_));
+        match &self.front.beside {
+            Some(beside) if open && beside.there => 1.,
+            Some(_) if open => -1.,
+            _ => 0.,
+        }
+    }
+
+    /// Where the field lies closed in a canvas `wide`: over the page it
+    /// belongs to, as near its middle as the tools on the line leave room.
+    /// Also whether it is still on its way there.
+    pub(in crate::shell) fn over_side(
+        &mut self,
+        wide: Pixels,
+        free: Pixels,
+        now: std::time::Instant,
+    ) -> (Option<(Pixels, Pixels)>, bool) {
+        let aim = self.field_side() * SIDE;
+        let reduce = self.reduce();
+        let spring = &mut self.front.field.0;
+        if spring.target() != aim {
+            spring.aim(aim, motion::open(), reduce);
+        }
+        let moving = spring.step(now);
+        let way = spring.value() / SIDE;
+        let ends = self.tools_room();
+        if way == 0. {
+            return (None, moving);
+        }
+        let whole = field::closed(wide, free);
+        let middle = ((wide - whole) / 2., (wide + whole) / 2.);
+        let first = self.first_width(wide);
+        let (from, to) = if way < 0. {
+            (ends.0, first)
+        } else {
+            (first + gap(), wide - ends.1)
+        };
+        // Never so short that the site can't be read.
+        let width = whole.min((to - from).max(size::field_closed() / 2.));
+        let side = if way < 0. {
+            let left = (first - width) / 2.;
+            left.max(from)
+        } else {
+            let left = first + gap() + (wide - first - gap() - width) / 2.;
+            left.min(to - width)
+        };
+        let side = side.round();
+        let mix = |a: Pixels, b: Pixels| a + (b - a) * way.abs();
+        let over = (mix(middle.0, side), mix(middle.1, side + width));
+        (Some(over), moving)
+    }
+
     /// The page the person is in, of one or two.
     pub(in crate::shell) fn front_card(&self) -> Option<CardId> {
         match &self.front.beside {
@@ -325,7 +391,7 @@ impl Shell {
             .w(front.size.width)
             .h(line::coming())
             .rounded_full()
-            .bg(look.ink.secondary);
+            .bg(look.ink.tertiary);
         let mut covers = vec![grip];
         let mut el = div()
             .absolute()

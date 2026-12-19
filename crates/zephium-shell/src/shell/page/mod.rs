@@ -35,6 +35,8 @@ pub(super) struct Front {
     site: site::Site,
     read: reading::Read,
     pub beside: Option<beside::Beside>,
+    /// The field's way to the side it belongs to.
+    field: beside::Way,
 }
 
 /// How far a page seems to have come. Its engine only says when it begins and
@@ -361,16 +363,16 @@ mod tests {
     fn the_light_only_goes_forward_and_ends() {
         let mut coming = Coming::default();
         let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        let (first, unseen, _) = coming.step(true, at(0), false).unwrap_or_default();
+        let at = |s: f32| start + Duration::from_secs_f32(s);
+        let (first, unseen, _) = coming.step(true, at(0.), false).unwrap_or_default();
         assert_eq!(unseen, 0.);
-        let (later, strong, moving) = coming.step(true, at(3000), false).unwrap_or_default();
+        let (later, strong, moving) = coming.step(true, at(3.), false).unwrap_or_default();
         assert!(later > first && later < 1. && strong == 1. && moving);
-        let (end, ..) = coming.step(false, at(3200), false).unwrap_or_default();
+        let (end, ..) = coming.step(false, at(3.2), false).unwrap_or_default();
         assert!(end >= later);
-        assert!(coming.step(false, at(5000), false).is_none());
+        assert!(coming.step(false, at(5.), false).is_none());
         // One that was there at once never shows.
-        coming.step(true, at(6000), false);
-        assert!(coming.step(false, at(6050), false).is_none());
+        coming.step(true, at(6.), false);
+        assert!(coming.step(false, at(6.05), false).is_none());
     }
 }

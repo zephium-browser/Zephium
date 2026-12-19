@@ -129,6 +129,11 @@ impl Host {
                 window.windowNumber(), None, 1, 1, 1.,
             ).context("missing event")?;
             if kind == NSEventType::LeftMouseDown {
+                // The window gives what is pressed the keyboard first.
+                ensure!(
+                    window.makeFirstResponder(Some(&hit)),
+                    "the page keeps no keyboard"
+                );
                 hit.mouseDown(&event);
             } else {
                 hit.mouseUp(&event);

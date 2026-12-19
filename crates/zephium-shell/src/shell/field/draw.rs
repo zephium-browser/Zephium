@@ -129,6 +129,8 @@ impl Shell {
             self.field.tall.aim(high, motion::open(), reduce);
         }
         moving |= self.field.tall.step(now);
+        let (over, gliding) = self.over_side(well.size.width, beside, now);
+        moving |= gliding;
         if moving {
             window.request_animation_frame();
         }
@@ -138,6 +140,7 @@ impl Shell {
             open,
             tall: px(self.field.tall.value()),
             beside,
+            over,
         };
         let typed = !self.field.text(cx).is_empty();
         let writing = Writing {

@@ -221,8 +221,8 @@ impl Shell {
             } else if let Some(app) = page.app {
                 (Pick::App(app), Some("App".into()))
             } else {
-                let tag = page.kept.then(|| "Bookmark".into());
-                (Pick::Go(page.url.clone()), tag)
+                let tag = if page.kept { "Bookmark" } else { "History" };
+                (Pick::Go(page.url.clone()), Some(tag.into()))
             };
             let named = page.title != page.address;
             found.push(Match {

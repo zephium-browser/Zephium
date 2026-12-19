@@ -4,7 +4,7 @@
 use gpui::{
     div, Anchor, AnyElement, Context, IntoElement, ParentElement, Pixels, SharedString, Styled,
 };
-use zephium_core::permissions::PageOrigin;
+use zephium_core::permissions::{PageOrigin, RememberedPagePermission};
 use zephium_host::contract::Ask;
 use zephium_host::sites::SiteAsk;
 use zephium_ui::parts::{Body, Button, ButtonKind, ButtonSize, Chip, Opens, Switch, Typed as _};
@@ -189,25 +189,32 @@ impl Shell {
                 .into_any_element(),
         );
 
-        // What it was allowed, each to be taken back.
+        // What was decided for it, each to be taken back.
         let given = known.as_ref().map(|k| k.permissions.clone());
         let given = given.unwrap_or_default();
-        for pair in given
-            .iter()
-            .take(GIVEN)
-            .enumerate()
-            .collect::<Vec<_>>()
-            .chunks(2)
-        {
-            let chips = pair.iter().map(|(n, one)| {
-                let back = (*one).clone();
-                Chip::new(("site-given", *n), crate::shell::places::what(one))
-                    .removable()
-                    .on_press(
-                        self.on_shell(cx, move |this, _, cx| this.take_back_here(back.clone(), cx)),
-                    )
-            });
-            rows.push(line().children(chips).into_any_element());
+        let given: Vec<_> = given.iter().take(GIVEN).enumerate().collect();
+        for (said, decision) in [
+            ("Allowed", RememberedPagePermission::Allow),
+            ("Not allowed", RememberedPagePermission::Deny),
+        ] {
+            let these: Vec<_> = given.iter().filter(|g| g.1.decision == decision).collect();
+            for (row, pair) in these.chunks(2).enumerate() {
+                let chips =
+                    pair.iter().map(|(n, one)| {
+                        let back = (*one).clone();
+                        Chip::new(("site-given", *n), crate::shell::places::about(one))
+                            .removable()
+                            .on_press(self.on_shell(cx, move |this, _, cx| {
+                                this.take_back_here(back.clone(), cx)
+                            }))
+                    });
+                rows.push(
+                    line()
+                        .child(name(if row == 0 { said } else { "" }))
+                        .children(chips)
+                        .into_any_element(),
+                );
+            }
         }
 
         // What it keeps here.

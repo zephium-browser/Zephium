@@ -21,7 +21,7 @@ use zephium_host::cards::Profile;
 use zephium_host::contract::{Ask, Outcome, PageState};
 use zephium_host::history::HistoryAsk;
 use zephium_host::page_tools::{PagePassage, PageRole, PageState as Tools, Reading};
-use zephium_host::product::{CardId, Intent, Open, Origin};
+use zephium_host::product::{App, CardId, Intent, Open, Origin, ResourceId};
 use zephium_host::settings::SettingChange;
 use zephium_shell::ask::Question;
 use zephium_shell::downloads::{Downloading, Got};
@@ -76,6 +76,27 @@ const SITES: [(&str, &str, u32); 12] = [
     ),
 ];
 
+/// More pages that begin with the same two letters: two the person was on, and
+/// one opened on the canvas. Their front page is an app.
+const MORE: [(&str, &str, u32); 4] = [
+    (
+        "https://walks.example/murals",
+        "Murals of Lisbon, a walk",
+        0x9C4A2F,
+    ),
+    (
+        "https://news.example/museums-free-on-sunday",
+        "Museums that are free on Sunday",
+        0xC8553D,
+    ),
+    (
+        "https://museum.example/tickets",
+        "Museum of Fado, tickets",
+        0x2E6F73,
+    ),
+    ("https://music.example/", "Music", 0x6B4E71),
+];
+
 /// A Chrome folder with two profiles, written as Chrome writes it.
 fn make_up(home: &Path) -> anyhow::Result<()> {
     let root = home.join("Library/Application Support/Google/Chrome");
@@ -121,6 +142,14 @@ fn make_up(home: &Path) -> anyhow::Result<()> {
     );
     for (n, (url, name, _)) in SITES.iter().enumerate() {
         sql += &format!("INSERT INTO urls VALUES({}, '{url}', '{name}');", n + 1);
+    }
+    for (n, (url, name, _)) in MORE[..2].iter().enumerate() {
+        let id = SITES.len() + n + 1;
+        let chrome = (now - 20 * 86_400 - n as i64 * 5_000 + 11_644_473_600) * 1_000_000;
+        sql += &format!(
+            "INSERT INTO urls VALUES({id}, '{url}', '{name}');\
+             INSERT INTO visits(url, visit_time) VALUES({id}, {chrome});"
+        );
     }
     for n in 0..260i64 {
         // A morning, an afternoon and an evening, for about three weeks.
@@ -375,6 +404,26 @@ async fn prepare(
         Outcome::Done(done) => done.card,
         refused => anyhow::bail!("no page: {refused:?}"),
     };
+    if shot == Shot::Field("mu") {
+        let (url, title, _) = MORE[2];
+        let opened = product.link.ask(Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: url.into(),
+                title: title.into(),
+            },
+            origin: Origin::Field,
+        }));
+        let (url, title, _) = MORE[3];
+        let app = product.link.ask(Ask::Edit(Intent::SaveApp(App {
+            id: ResourceId::generate(),
+            title: title.into(),
+            url: url.into(),
+            order: 0,
+        })));
+        for asked in [opened, app] {
+            ensure!(matches!(asked.settled.await?, Outcome::Done(_)));
+        }
+    }
     drop(product);
     ensure!(writer.finish().await, "could not finish setup");
     let set = async |what, to| settle(profile.settings.ask(SettingChange::Set(what, to))).await;
@@ -695,7 +744,7 @@ fn render(
         Ok(())
     };
     act(&mut cx, &|s, w, cx| {
-        for (url, _, colour) in SITES {
+        for (url, _, colour) in SITES.into_iter().chain(MORE) {
             s.page_event(
                 PageEvent::SiteIcon {
                     url: url.into(),
@@ -798,7 +847,12 @@ fn render(
                 }
                 "site" | "site-clear" | "menu" => {
                     draw(&mut cx)?;
-                    let at = if which == "menu" { 1408. } else { 1042. };
+                    let at = match (which, narrow) {
+                        ("menu", false) => 1408.,
+                        ("menu", true) => 728.,
+                        (_, false) => 1042.,
+                        (_, true) => 486.,
+                    };
                     let press = |cx: &mut HeadlessAppContext, at: f32, y: f32| {
                         let (position, button) = (point(px(at), px(y)), MouseButton::Left);
                         cx.update_window(any, |_, window, cx| {
@@ -826,7 +880,7 @@ fn render(
                     })?;
                     if which == "site-clear" {
                         pass(&mut cx, 2)?;
-                        press(&mut cx, 1009., 226.)?;
+                        press(&mut cx, at - 33., 226.)?;
                         pass(&mut cx, 4)?;
                     }
                 }

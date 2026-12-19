@@ -24,7 +24,8 @@ type Row = (String, AnyElement);
 /// How many sites are listed before the rest is asked for.
 const SITES: usize = 6;
 
-pub(in crate::shell) fn what(given: &SitePermission) -> String {
+/// What a decision is about, whichever way it went.
+pub(in crate::shell) fn about(given: &SitePermission) -> String {
     use SitePermissionKind as K;
     let name = match given.kind {
         K::Camera => "Camera",
@@ -43,9 +44,15 @@ pub(in crate::shell) fn what(given: &SitePermission) -> String {
             None => "Opens other apps",
         },
     };
-    match given.decision {
-        RememberedPagePermission::Allow => name.to_owned(),
-        RememberedPagePermission::Deny => format!("No {}", name.to_lowercase()),
+    name.to_owned()
+}
+
+fn what(given: &SitePermission) -> String {
+    let name = about(given);
+    match (given.decision, given.kind) {
+        (RememberedPagePermission::Allow, _) => name,
+        (_, SitePermissionKind::AppLinks) => format!("Never {}", name.to_lowercase()),
+        _ => format!("No {}", name.to_lowercase()),
     }
 }
 
