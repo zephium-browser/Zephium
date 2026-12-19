@@ -23,7 +23,7 @@ class Witness(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        world = self.world = check.World(Path(folder.name), "quiet123", "test")
+        world = self.world = check.World(Path(folder.name).resolve(), "quiet123", "test")
         self.site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), check.pages(Site, world))
         self.addCleanup(self.site.server_close)
         self.addCleanup(self.site.shutdown)
