@@ -32,6 +32,7 @@ pub async fn run(shell: WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Resul
                 println!("MEASURE cards");
             }
             "pair" => {
+                let base = std::env::var("ZEPHIUM_MEASURE_URL")?;
                 let live = pair(&shell, &base, cx).await?;
                 println!("MEASURE pair {live}");
             }
