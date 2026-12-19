@@ -5,6 +5,7 @@ use super::{
     Profile,
 };
 use crate::contract::Refusal;
+use crate::door::Product;
 use std::{
     collections::HashMap,
     sync::{
@@ -16,7 +17,6 @@ use std::{
 use tokio::sync::watch;
 use zephium_core::{ports::engine::Partition, product::*};
 use zephium_engine::WebviewEngine;
-use zephium_product::ProductService;
 
 #[derive(Clone)]
 pub enum WorkflowAsk {
@@ -169,7 +169,7 @@ impl Book {
 }
 
 struct Schedules {
-    service: ProductService,
+    service: Product,
     partition: Partition,
     jobs: Arc<Jobs>,
     engine: Arc<WebviewEngine>,

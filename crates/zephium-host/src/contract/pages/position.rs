@@ -104,3 +104,59 @@ impl MainThread {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::{Done, Outcome};
+    use crate::ProfileDirectory;
+    use zephium_core::product::{Open, Origin};
+
+    async fn done(link: &mut Window, ask: Ask) -> Done {
+        let Outcome::Done(done) = link.ask(ask).settled.await.unwrap() else {
+            panic!("write failed")
+        };
+        link.advance();
+        done
+    }
+
+    #[tokio::test]
+    async fn a_page_opened_again_returns_to_its_saved_place() {
+        let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = crate::cards::Profile::prepare(dir).await.unwrap();
+        let (mut link, writer) = Window::connect(&profile).await.unwrap();
+        let home = link.current().canvas.workspace.id;
+        let url = "https://example.org/".to_owned();
+        let open = Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: url.clone(),
+                title: "Page".into(),
+            },
+            origin: Origin::Field,
+        });
+        let card = done(&mut link, open).await.card.unwrap();
+        let page = link.current().canvas.positions[&card].0;
+        let at = PagePosition {
+            scroll: 900,
+            zoom_percent: 125,
+        };
+        let mut positions = Positions::default();
+        positions.bind(&link);
+        assert_eq!(positions.restore(card, &url), None);
+        link.positions().save(page, url.clone(), at);
+
+        // Elsewhere nothing of the page is held, so only the store has it.
+        done(
+            &mut link,
+            Ask::Edit(Intent::CreateWorkspace("Other".into())),
+        )
+        .await;
+        positions.bind(&link);
+        assert_eq!(positions.restore(card, &url), None);
+        done(&mut link, Ask::Enter(home)).await;
+        positions.bind(&link);
+        assert_eq!(positions.restore(card, &url), Some((url, at)));
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
+    }
+}

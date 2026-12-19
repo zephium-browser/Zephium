@@ -38,7 +38,7 @@ struct Glide {
 #[derive(Default)]
 pub(super) struct Laid {
     /// Around the subject, whose top left corner is the origin.
-    pub map: SearchMap,
+    pub map: Arc<SearchMap>,
     pub arms: Vec<LaidArm>,
     glide: Option<Glide>,
 }
@@ -262,7 +262,7 @@ impl SearchLayer {
         let said = e
             .pictures
             .first()
-            .and_then(|p| Some(p.width? as f32 / p.height? as f32));
+            .and_then(|p| Some(p.width? as f32 / p.height.filter(|h| *h > 0)? as f32));
         said.or_else(|| match self.entry_seen(e) {
             Seen::Ready(url) => Some(crate::media::aspect(self.reads.ready(&url)?.0)),
             _ => None,
@@ -406,7 +406,7 @@ impl SearchLayer {
             .map_or(1., |card| card.height(search::SUBJECT, cx));
         let past = self.trail.len();
         let shown = past.min(self.past_shown() + 1);
-        let map = search::search_map(&SearchPlan {
+        let plan = SearchPlan {
             subject,
             parts: self.parts().count(),
             part: PartRow::HEIGHT,
@@ -418,7 +418,10 @@ impl SearchLayer {
             } else {
                 0
             },
-        });
+        };
+        let Some(map) = self.now.as_ref().and_then(|n| n.places.place(plan)) else {
+            return;
+        };
         self.laid.map = map;
         self.laid.arms = arms;
         self.laid.glide = None;

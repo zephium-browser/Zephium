@@ -26,6 +26,7 @@ use gpui::{Context, Entity, EventEmitter, RenderImage, SharedString, Subscriptio
 use zephium_canvas::model::search::Spot;
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
+use zephium_host::cards::SearchPlaces;
 use zephium_host::product::CardId;
 use zephium_search::{Details, Error, Story, Subject, Topic};
 use zephium_ui::movement::Opening;
@@ -165,6 +166,7 @@ struct Now {
     subject: Option<Arc<Subject>>,
     details: Details,
     story: Story,
+    places: SearchPlaces,
     /// The topics shown in full.
     unfolded: HashSet<Topic>,
     /// Which column each topic was given when it was first there.
@@ -182,14 +184,36 @@ impl Now {
 }
 
 /// An earlier search, folded to its name.
-struct Folded {
+pub(super) struct Folded {
     search: Search,
-    card: Option<CardId>,
+    pub(super) card: Option<CardId>,
     subject: Arc<Subject>,
+    places: SearchPlaces,
     details: Details,
     name: SharedString,
     count: usize,
     face: Option<Arc<RenderImage>>,
+}
+
+impl Folded {
+    /// A search from before this window was opened.
+    pub(super) fn stored(
+        card: CardId,
+        search: Search,
+        subject: Arc<Subject>,
+        places: SearchPlaces,
+    ) -> Self {
+        Self {
+            name: search.query.clone(),
+            count: subject.hits().len(),
+            search,
+            card: Some(card),
+            subject,
+            places,
+            details: Details::default(),
+            face: None,
+        }
+    }
 }
 
 /// The most earlier searches that stand beside the current one; the rest are
@@ -321,6 +345,7 @@ impl SearchLayer {
             subject: None,
             details: Details::default(),
             story: Story::default(),
+            places: SearchPlaces::default(),
             unfolded: HashSet::new(),
             sides: HashMap::new(),
             moved: HashSet::new(),
@@ -362,6 +387,7 @@ impl SearchLayer {
             search: now.search,
             card: now.card,
             details: now.details,
+            places: now.places,
             subject,
             face,
         });
@@ -384,29 +410,18 @@ impl SearchLayer {
         }
     }
 
-    /// Searches from before this window was opened, the oldest first. The
-    /// last one is opened.
+    /// Puts the searches kept here back, the oldest first. The last one is
+    /// opened.
     pub(super) fn restore(
         &mut self,
-        searches: Vec<(CardId, Search, Arc<Subject>)>,
+        searches: Vec<Folded>,
         origin: Point,
         narrow: bool,
         cx: &mut Context<Self>,
     ) {
         self.clear(cx);
         self.narrow = narrow;
-        self.trail = searches
-            .into_iter()
-            .map(|(card, search, subject)| Folded {
-                name: search.query.clone(),
-                count: subject.hits().len(),
-                search,
-                card: Some(card),
-                details: Details::default(),
-                subject,
-                face: None,
-            })
-            .collect();
+        self.trail = searches;
         if let Some(last) = self.trail.pop() {
             self.open(last, origin, cx);
         }
@@ -424,6 +439,7 @@ impl SearchLayer {
             subject: Some(past.subject),
             details: past.details,
             story: Story::default(),
+            places: past.places,
             unfolded: HashSet::new(),
             sides: HashMap::new(),
             moved: HashSet::new(),
@@ -474,9 +490,16 @@ impl SearchLayer {
     }
 
     /// Takes what has been found so far. What was shown keeps its place.
-    pub fn fill(&mut self, card: Option<CardId>, subject: Arc<Subject>, cx: &mut Context<Self>) {
+    pub fn fill(
+        &mut self,
+        card: Option<CardId>,
+        subject: Arc<Subject>,
+        places: SearchPlaces,
+        cx: &mut Context<Self>,
+    ) {
         let Some(now) = &mut self.now else { return };
         now.card = card;
+        now.places = places;
         now.subject = Some(subject);
         self.tell(cx);
     }
@@ -570,22 +593,6 @@ impl SearchLayer {
             self.reopen(i, cx);
         }
         at.is_some()
-    }
-
-    /// Which things on the map lead to `url`, for cards kept in an earlier
-    /// run, which know only their address.
-    pub(super) fn keys_of(&self, url: &str) -> Option<u64> {
-        let story = &self.now.as_ref()?.story;
-        let about = &story.about;
-        if about.url.as_ref().is_some_and(|u| u.as_str() == url) {
-            return Some(self.subject_key());
-        }
-        story
-            .branches
-            .iter()
-            .flat_map(|b| &b.entries)
-            .find(|e| e.url.as_ref().is_some_and(|u| u.as_str() == url))
-            .map(|e| key(&e.id))
     }
 
     /// The cards kept from this search, and where they are now.

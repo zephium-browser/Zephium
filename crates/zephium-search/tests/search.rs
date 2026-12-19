@@ -195,9 +195,17 @@ fn a_story_is_about_what_was_searched_and_keeps_what_was_shown() {
         Some("crates.example.org")
     );
     assert_eq!(last.branch(Topic::Other).unwrap().entries.len(), 2);
+    // Pictures came first, but stand under what there is to read.
+    let reading = |t: &Topic| !matches!(t, Topic::Pictures | Topic::Other);
+    let order = |s: &Story| s.branches.iter().map(|b| b.topic).collect::<Vec<_>>();
+    let pictures = order(last).iter().position(|t| *t == Topic::Pictures);
+    let read = order(last).iter().rposition(reading);
+    assert!(pictures.unwrap() > read.unwrap());
     for pair in stories.windows(2) {
-        for (was, now) in pair[0].branches.iter().zip(&pair[1].branches) {
-            assert_eq!(was.topic, now.topic);
+        let of = |s| order(s).into_iter().filter(reading).collect::<Vec<_>>();
+        assert!(of(&pair[1]).starts_with(&of(&pair[0])));
+        for was in &pair[0].branches {
+            let now = pair[1].branch(was.topic).unwrap();
             for (was, now) in was.entries.iter().zip(&now.entries) {
                 assert_eq!(was.id, now.id);
             }

@@ -32,7 +32,7 @@ fn setup() -> (tempfile::TempDir, ProductStore, Scope) {
     let dir = tempfile::tempdir().unwrap();
     let mut s = scope();
     let path = dir.path().join(format!("product-{}.sqlite", s.profile));
-    migrate::create(&path, s.profile, None).unwrap();
+    migrate::create(&path, s.profile, None, std::sync::Arc::new(|| true)).unwrap();
     let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
     apply(
         &mut store,
@@ -326,7 +326,13 @@ fn migration_preserves_session_and_desk_and_rolls_back_bad_profile() {
     let good = json(&desk).unwrap();
     db.execute("UPDATE work_environments SET body='{}'", [])
         .unwrap();
-    assert!(migrate::create(&path, s.profile, Some(source.path())).is_err());
+    assert!(migrate::create(
+        &path,
+        s.profile,
+        Some(source.path()),
+        std::sync::Arc::new(|| true)
+    )
+    .is_err());
     assert!(!path.exists());
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
@@ -335,7 +341,13 @@ fn migration_preserves_session_and_desk_and_rolls_back_bad_profile() {
     );
     db.execute("UPDATE work_environments SET body=?1", [good])
         .unwrap();
-    migrate::create(&path, s.profile, Some(source.path())).unwrap();
+    migrate::create(
+        &path,
+        s.profile,
+        Some(source.path()),
+        std::sync::Arc::new(|| true),
+    )
+    .unwrap();
     let mut store = ProductStore::open(dest.path(), s.profile, None).unwrap();
     apply(
         &mut store,
@@ -376,7 +388,7 @@ fn an_import_before_the_first_space_is_claimed_only_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = scope();
     let path = dir.path().join(format!("product-{}.sqlite", s.profile));
-    migrate::create(&path, s.profile, None).unwrap();
+    migrate::create(&path, s.profile, None, std::sync::Arc::new(|| true)).unwrap();
     let old = filesystem::open_database(&path).unwrap();
     let w = Workflow {
         id: ResourceId::generate(),

@@ -15,6 +15,7 @@ pub(crate) type Native = Arc<OnceLock<(Weak<WebviewEngine>, async_channel::Sende
 
 pub enum ProfileAsk {
     Refresh,
+    Publish(crate::migration::Ready),
     Create(String),
     Rename(ProfileId, String),
     Move(ProfileId, usize),
@@ -131,12 +132,36 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId, native: Native) -> Res
     let initial = view(&store, id)?;
     Ok(Owner::new(initial, move |ask, old| {
         let mut state = read(&store)?;
-        if state.profiles != old.profiles && !matches!(ask, ProfileAsk::Refresh) {
+        if state.profiles != old.profiles
+            && !matches!(ask, ProfileAsk::Refresh | ProfileAsk::Publish(_))
+        {
             return Err(STALE);
         }
         let rows = &mut state.profiles;
         let index = |id| rows.iter().position(|p| p.id == id).ok_or(STALE);
         match ask {
+            ProfileAsk::Publish(ready) => {
+                if ready
+                    .staged
+                    .profiles()
+                    .iter()
+                    .any(|added| rows.iter().any(|p| p.id == added.id))
+                {
+                    return Err(crate::migration::DUPLICATE);
+                }
+                if rows.len() + ready.staged.profiles().len() > MAX_SESSION_PROFILES {
+                    return Err("There isn’t room for that many profiles.");
+                }
+                if !store.publish_import(zephium_store::ImportPlan {
+                    current: id,
+                    default_apps: &crate::contract::DEFAULT_APPS,
+                    staged: ready.staged,
+                    report: ready.report,
+                }) {
+                    return Err("Couldn’t save the new profiles.");
+                }
+                return view(&store, id).map_err(|_| crate::migration::REGISTERED);
+            }
             ProfileAsk::Refresh => return view(&store, id),
             ProfileAsk::Create(value) => {
                 if rows.len() >= MAX_SESSION_PROFILES {

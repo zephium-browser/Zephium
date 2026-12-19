@@ -303,8 +303,6 @@ pub struct Shell {
     /// How high the open question came out, for the part of a page it covers.
     sheet_height: Rc<std::cell::Cell<f32>>,
     outside: std::collections::VecDeque<(u64, zephium_host::cards::outside::Permission)>,
-    /// Search results pulled out as cards: result to card.
-    pulled: HashMap<u64, CardId>,
     /// Sheets shown for a live page: card, sheet, and the page's own ticket.
     tickets: Vec<(CardId, u64, crate::pages::Ticket)>,
     question_serial: u64,
@@ -508,7 +506,6 @@ impl Shell {
             asking: Vec::new(),
             sheet_height: Default::default(),
             outside: Default::default(),
-            pulled: HashMap::new(),
             tickets: Vec::new(),
             question_serial: 0,
             search,
@@ -659,9 +656,8 @@ impl Shell {
     /// Tells the search where the cards pulled out of it are now.
     fn link_search(&mut self, cx: &mut Context<Self>) {
         let rects: HashMap<u64, Rect> = self
-            .pulled
-            .iter()
-            .filter_map(|(found, card)| Some((*found, self.card(*card)?.bounds.rect())))
+            .kept()
+            .filter_map(|(key, card)| Some((key, self.card(card)?.bounds.rect())))
             .collect();
         self.search.update(cx, |l, cx| l.set_pulled(rects, cx));
     }
@@ -673,8 +669,8 @@ impl Shell {
         let Some(mut b) = self.search.read(cx).bounds() else {
             return;
         };
-        for card in self.pulled.values() {
-            if let Some(c) = self.card(*card) {
+        for (_, card) in self.kept() {
+            if let Some(c) = self.card(card) {
                 b = join(b, c.bounds.rect());
             }
         }

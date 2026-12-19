@@ -60,8 +60,8 @@ impl Shell {
         Some(self.pages.borrow().search()?.workspace(scope, rev))
     }
 
-    pub fn subject(&self, id: CardId) -> Option<&zephium_search::Subject> {
-        self.store.subject(id)
+    pub fn subject(&self, id: CardId) -> Option<zephium_host::cards::SearchView<'_>> {
+        self.store.state.canvas.search(id)
     }
 
     pub fn piece(&self, card: CardId) -> Option<&zephium_core::product::Piece> {
@@ -474,7 +474,6 @@ impl Shell {
     pub(super) fn result_saved(
         &mut self,
         search: CardId,
-        found: u64,
         keep: bool,
         done: Option<Done>,
         window: &mut Window,
@@ -484,7 +483,6 @@ impl Shell {
         if let Some(id) = card
             && self.current_search(search)
         {
-            self.pulled.insert(found, id);
             self.link_search(cx);
             if !keep {
                 self.open_result_page(id, window, cx)

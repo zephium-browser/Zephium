@@ -345,7 +345,7 @@ impl Edit<'_> {
                 Open::Picture { url, title, bytes } => {
                     use zephium_core::resources::{MediaOrigin, ResourceContent, ResourceDraft};
                     require(
-                        matches!(origin, Origin::Search(_))
+                        matches!(origin, Origin::Search(_) | Origin::Result(..))
                             && valid_url(&url)
                             && bounded(&title, 4096),
                     )?;

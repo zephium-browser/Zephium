@@ -15,8 +15,21 @@ pub struct FileGrantIssuer {
     files: ControlFiles,
     program: PathBuf,
     live: Mutex<HashMap<GrantId, Access>>,
+    closed: std::sync::atomic::AtomicBool,
 }
 impl FileGrantIssuer {
+    pub fn close(&self) {
+        let mut live = self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.closed
+            .store(true, std::sync::atomic::Ordering::Release);
+        for (id, _) in live.drain() {
+            let _ = self.registry.revoke(&id.0);
+            let _ = self.files.delete_grant(&id.0);
+        }
+    }
     pub fn bundled(
         registry: Arc<dyn ClientRegistry>,
         files: ControlFiles,
@@ -38,6 +51,7 @@ impl FileGrantIssuer {
             files,
             program: bundled_cli,
             live: Default::default(),
+            closed: Default::default(),
         }
     }
 }
@@ -64,6 +78,9 @@ impl GrantIssuer for FileGrantIssuer {
             return Err(GrantRefusal::Store);
         }
         let mut live = self.live.lock().unwrap();
+        if self.closed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(GrantRefusal::Disabled);
+        }
         live.retain(|id, access| {
             access.borrow().is_some() && access.has_changed().is_ok()
                 || self.files.delete_grant(&id.0).is_err()
@@ -146,9 +163,6 @@ impl GrantIssuer for FileGrantIssuer {
 }
 impl Drop for FileGrantIssuer {
     fn drop(&mut self) {
-        for (id, _) in self.live.get_mut().unwrap().drain() {
-            let _ = self.registry.revoke(&id.0);
-            let _ = self.files.delete_grant(&id.0);
-        }
+        self.close();
     }
 }

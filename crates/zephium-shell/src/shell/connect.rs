@@ -18,7 +18,8 @@ pub(super) struct Connected {
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
 
-    outside: Option<outside::Outside>,
+    pub(super) outside: Option<outside::Outside>,
+    pub(super) setting: Option<Task<()>>,
     grants: Vec<outside::Granted>,
     listener: Option<Task<()>>,
     pub(super) permission_reply: Option<Task<()>>,
@@ -78,7 +79,6 @@ impl Shell {
         self.board.borrow_mut().runs.clear();
         self.show_answer(None, cx);
         self.set_run(None, window, cx);
-        self.pulled.clear();
         self.search.update(cx, |l, cx| l.clear(cx));
         self.show_panel(None, cx);
         self.connected.permission_reply = None;
@@ -115,13 +115,14 @@ impl Shell {
         }
     }
     pub fn connect_outside(&mut self, outside: outside::Outside, cx: &mut Context<Self>) {
-        let mut changed = outside.control.grant_changes();
+        let mut changed = outside.changes();
         self.connected.outside = Some(outside.clone());
         self.connected.listener = Some(cx.spawn(async move |this, cx| loop {
             if let Ok(rows) = outside.grants().await
                 && this
                     .update(cx, |s, cx| {
                         s.connected.grants = rows;
+                        cx.notify();
                         s.project_places(cx);
                     })
                     .is_err()

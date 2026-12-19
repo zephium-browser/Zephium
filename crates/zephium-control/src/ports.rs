@@ -83,9 +83,11 @@ pub trait Pairing: Send + Sync + 'static {
     async fn decide(
         &self,
         peer_pid: u32,
+        client: &str,
         pair: &Pair,
         profile: Option<&Profile>,
     ) -> Result<PairApproval, Error>;
+    fn finished(&self, _client: &str, _registered: bool) {}
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]

@@ -71,7 +71,7 @@ async fn reopen(directory: &tempfile::TempDir, p: ProductService, scope: Scope) 
 #[tokio::test]
 async fn connections_cannot_cross_spaces_or_keep_a_withdrawn_grant() {
     let (dir, product, s) = setup().await;
-    let (control, mut runs) = WorkspaceControl::new(s.profile, product.clone());
+    let (control, mut runs) = WorkspaceControl::new(s.profile, product.clone(), authority::admit);
     let registry = Arc::new(MemoryRegistry::default());
     let token = Token::generate().unwrap();
     let id = ResourceId::generate().to_string();
@@ -142,6 +142,7 @@ async fn connections_cannot_cross_spaces_or_keep_a_withdrawn_grant() {
         client: id.clone(),
         space: s.space,
         change: true,
+        pages: false,
         workflows: vec![workflow],
     };
     control.grant(grant.clone()).await.unwrap();
