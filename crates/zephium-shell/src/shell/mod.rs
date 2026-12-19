@@ -1142,7 +1142,11 @@ impl Shell {
                 if let Some(id) = self.remove_after.take() {
                     self.remove(vec![id], window, cx);
                 }
-                self.focus_canvas(window, cx);
+                // Any travel ends here, also one that only brought a new note
+                // into view while the person was already writing in it.
+                if !self.writing(window, cx) {
+                    self.focus_canvas(window, cx);
+                }
             }
         }
         cx.notify();
@@ -1191,6 +1195,15 @@ impl Shell {
         self.recent.retain(|r| *r != id);
         self.recent.insert(0, id);
         self.recent.truncate(12);
+    }
+
+    /// Whether the keyboard is in the field or in a note.
+    fn writing(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.field.focused(window, cx)
+            || self.notes.values().any(|(note, _)| {
+                let text = &note.read(cx).state;
+                text.read(cx).focus_handle(cx).is_focused(window)
+            })
     }
 
     fn focus_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {

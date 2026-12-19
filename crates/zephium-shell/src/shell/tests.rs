@@ -187,3 +187,60 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
         )
     })
 }
+
+#[test]
+fn a_view_that_comes_to_rest_leaves_the_keyboard_with_the_words() -> anyhow::Result<()> {
+    run(|b| {
+        let (id, _) = notes(b, 1)?[0];
+        b.update(|s, w, cx| s.enter_card(id, w, cx))?;
+        b.settle(|_| true, |s| s.notes.contains_key(&id))?;
+        let writing = |s: &Shell, w: &Window, cx: &gpui::App| {
+            let state = s.notes[&id].0.read(cx).state.read(cx);
+            state.focus_handle(cx).is_focused(w)
+        };
+        b.update(|s, w, cx| {
+            s.enter_card(id, w, cx);
+            assert!(writing(s, w, cx));
+            s.arrived(None, w, cx);
+            assert!(writing(s, w, cx), "the note lost the keyboard");
+
+            s.field.focus(w, cx);
+            s.arrived(None, w, cx);
+            assert!(s.field.focused(w, cx), "the field lost the keyboard");
+
+            s.focus.focus(w, cx);
+            s.arrived(None, w, cx);
+            assert!(s.canvas.read(cx).focus_handle(cx).is_focused(w));
+        })
+    })
+}
+
+#[test]
+fn letters_typed_after_a_new_note_go_into_it() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.new_note("Coastal walk".into());
+        })?;
+        b.settle(|_| true, |s| !s.notes.is_empty() && s.focus_note.is_none())?;
+        for _ in 0..3 {
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+            b.cx.run_until_parked();
+        }
+        let text = |b: &mut Bench| {
+            b.update(|s, w, cx| {
+                let (note, _) = s.notes.values().next().expect("a note");
+                let state = note.read(cx).state.read(cx);
+                (
+                    state.focus_handle(cx).is_focused(w),
+                    state.text().to_string(),
+                )
+            })
+        };
+        assert_eq!(text(b)?, (true, "Coastal walk".into()));
+        let key = gpui::Keystroke::parse("s")?;
+        b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+        assert_eq!(text(b)?.1, "Coastal walks");
+        Ok(())
+    })
+}
