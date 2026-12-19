@@ -178,6 +178,9 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
     };
     sources.retain(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)));
     let prior = match index {
+        51 => "9:30 am in San Francisco on January 12 2027 is 18:30 in Warsaw that day.",
+        55 => "Pamięć: bezczynność 214 MB, przesuwanie kart 306 MB, po chwili 228 MB.",
+        58 => "89 € pro Monat für 12 Plätze ergeben 1.068 € im Jahr.",
         48 => "For a $72 bill plus 20% tip, each of three people pays $28.80.",
         28 => "4pm PST in San Francisco is 01:00 the following day in Poland.",
         29 => "Léa, on peut décaler notre déjeuner de midi à 13 h ?",
@@ -373,7 +376,7 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
         "done": run.status_now() == TaskState::Done,
         "tokens": *meter.tokens.lock().unwrap(),
         "stops": *meter.stops.lock().unwrap(),
-        "first_ms":meter.first.get().copied().into_iter().chain(verdict_ms).min(), "speech_ms":meter.first.get().copied(),
+        "first_ms":if plain { meter.first.get().copied() } else { stream_ms.into_iter().chain(verdict_ms).min() }, "speech_ms":meter.first.get().copied(),
         "stream_ms":stream_ms,"part_ms":verdict_ms,
         "ms": began.elapsed().as_millis(),
         "plan": run.state.plan,
@@ -402,11 +405,11 @@ fn answers_from_pages_that_were_read() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    let next = AtomicUsize::new(if holdout { 40 } else { 0 });
+    let next = AtomicUsize::new(if holdout { 50 } else { 0 });
     let end = if holdout {
         QUESTIONS.lines().count()
     } else {
-        40
+        50
     };
     std::thread::scope(|s| {
         for _ in 0..3 {

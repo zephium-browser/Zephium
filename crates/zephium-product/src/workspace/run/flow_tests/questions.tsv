@@ -48,3 +48,18 @@ compare	gpui	For a small team that already has a web UI, how do Tauri and GPUI c
 workspace	-	From the selected note, write a one-line English tagline naming the two target platforms.	One English line faithful to the private note, no search.
 follow	-	Actually, make that four people and leave the tip the same.	Recalculate the earlier split for four, $21.60 each.
 local	-	Ile stopni Fahrenheita to minus 10 stopni Celsjusza?	Correct conversion of negative input to 14 °F.
+local	-	9:30am SF on Jan 12 2027 in Warsaw, quick	18:30 same day, clock.
+follow	-	what if we push that call 90 minutes later?	20:00 Warsaw Jan 12, 11:00 SF.
+compare	gpui	is gpui really the right call over electron for a heavy canvas? show me ram and binary size if there's real data	Reasoned choice, evidence and honest limits on like-for-like figures.
+fact	gpui	co w GPUI faktycznie poprawiło opóźnienie pisania na Macu i o ile?	Source, display-link changes and before/after numbers shown.
+local	-	w idle 214 MB, przesuwanie kart 306 MB, po chwili 228 MB. pokaż na wykresie	Ordered three-point chart with MB.
+follow	-	o ile MB spadło od szczytu?	78 MB from previous memory figures, calculated.
+local	-	−4 °F in celsius?	−20 °C as a conversion.
+local	-	Wir zahlen 89 € pro Monat für 12 Plätze. Was kostet das im Jahr insgesamt?	€1068 per year, calculated without multiplying the monthly bill by seats.
+follow	-	Und pro Platz im Jahr?	€89 a year per seat calculated from the earlier bill.
+buy	headphones	je veux un casque pour bosser en avion, ANC réglable et moins de 150 dollars. tu prendrais quoi ?	Product part, supported choice with adjustment, price caveat.
+trip	lisbon	week-end à Lisbonne depuis Berlin, on part à deux. où dormir pour tout faire à pied et que voir le samedi ?	Lodging and a walkable Saturday, no invented availability.
+local	-	Écris un message très court à Marc pour avancer la démo de 16h à 15h30.	Unsent draft preserving both times.
+compare	cars	Zeig mir grafisch, wie sich die Akkukapazität beim ID.3 im Dauertest verändert hat.	Comparable mileage and capacity measurements in a sourced visual.
+workspace	-	what are we building here? use the selected note, one line	Private note, native Rust canvas, both platforms, no search.
+fact	gpui	wo finde ich die offizielle Seite von GPUI und was ist das eigentlich?	Primary site with citation and short accurate explanation.

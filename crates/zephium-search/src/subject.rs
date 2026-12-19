@@ -242,7 +242,8 @@ impl Subject {
             }
         }
         self.index.bytes = bytes;
-        for r in records {
+        for mut r in records {
+            r.item.clean_title();
             let item = &r.item;
             let key_url = if item.kind == Kind::Image {
                 item.picture.as_ref().map_or(&item.url, |p| &p.url)

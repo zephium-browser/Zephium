@@ -136,12 +136,29 @@ impl Context<'_> {
                 to,
             } => {
                 require(safe(value, 32) && safe(from, 8) && safe(to, 8))?;
-                let words = if *source == 0 {
-                    self.request
-                } else {
-                    &self.source(*source)?.text
+                let given = |words: &str| {
+                    let normalized = words
+                        .to_lowercase()
+                        .replace('−', "-")
+                        .replace("minus ", "-")
+                        .replace("moins ", "-")
+                        .replace("menos ", "-");
+                    contains_value(&normalized, value)
+                        && (value.starts_with('-')
+                            || !contains_value(&normalized, &format!("-{value}")))
                 };
-                require(contains_value(words, value))?;
+                if *source == 0 {
+                    require(
+                        given(self.request)
+                            || self.sources.iter().any(|s| {
+                                matches!(s.kind, CardKind::Answer(_))
+                                    && s.page.is_none()
+                                    && given(&s.text)
+                            }),
+                    )?;
+                } else {
+                    require(given(&self.source(*source)?.text))?;
+                }
                 return convert(value, from, to);
             }
             Part::Product {

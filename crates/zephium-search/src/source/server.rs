@@ -97,6 +97,7 @@ impl Server<'_> {
         if original.keep == Keep::Session {
             item.keep = Keep::Session;
         }
+        item.clean_title();
         Ok(item)
     }
 }
@@ -230,10 +231,11 @@ impl ResultReader {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let item: Item = json(&bytes)?;
+        let mut item: Item = json(&bytes)?;
         if !item.valid() || item.kind != kind || item.url != *url {
             return Err(Error::Protocol);
         }
+        item.clean_title();
         Ok(item)
     }
 }

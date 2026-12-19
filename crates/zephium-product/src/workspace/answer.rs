@@ -980,7 +980,7 @@ impl<'a> Context<'a> {
                 Millionths(n) => i128::from(*n),
                 _ => return false,
             };
-            numbers(self.request).any(|n| n == value)
+            input_number(self.request, self.sources, value)
         };
         require(
             row.is_some()
@@ -1683,9 +1683,28 @@ pub(super) fn numbers(text: &str) -> impl Iterator<Item = i128> + '_ {
     text.split_whitespace().filter_map(formula::amount)
 }
 
+// Only answer cards brought along by this run count as prior input.
+// A web rate or price still needs its own explicit quote.
+fn input_number(request: &str, sources: &[Source], value: i128) -> bool {
+    let given = |text: &str| {
+        text.split_whitespace().any(|word| {
+            formula::amount(word).is_some_and(|n| {
+                n == value
+                    || (word.contains('%')
+                        && n % 100 == 0
+                        && [n / 100, ONE + n / 100, ONE - n / 100].contains(&value))
+            })
+        })
+    };
+    given(request)
+        || sources
+            .iter()
+            .any(|s| matches!(s.kind, CardKind::Answer(_)) && s.page.is_none() && given(&s.text))
+}
+
 /// A number typed into a calculation instead of copied from a page. Counts
 /// and unit changes are the lead's own; prices, rates and measures are not.
-fn typed_number(ops: &Formula, request: &str) -> Option<String> {
+fn typed_number(ops: &Formula, request: &str, sources: &[Source]) -> Option<String> {
     const CHANGES: [i64; 8] = [120, 180, 240, 360, 365, 1000, 8760, 10_000];
     const PARTS: [i64; 7] = [
         10_000, 100_000, 250_000, 500_000, 750_000, 1_500_000, 2_500_000,
@@ -1694,12 +1713,12 @@ fn typed_number(ops: &Formula, request: &str) -> Option<String> {
         Op::Constant(n)
             if n.unsigned_abs() > 100
                 && !CHANGES.contains(&n.saturating_abs())
-                && !numbers(request).any(|r| r == i128::from(*n) * ONE) =>
+                && !input_number(request, sources, i128::from(*n) * ONE) =>
         {
             Some(n.to_string())
         }
         Op::Millionths(n)
-            if !PARTS.contains(n) && !numbers(request).any(|r| r == i128::from(*n)) =>
+            if !PARTS.contains(n) && !input_number(request, sources, i128::from(*n)) =>
         {
             Some((*n as f64 / 1e6).to_string())
         }
@@ -1745,7 +1764,10 @@ pub(super) fn unsupported(part: &Part, sources: &[Source], request: &str) -> Res
         Part::Chart { points, .. } => points.iter().map(|p| &p.value).collect(),
         _ => vec![],
     };
-    if let Some(n) = sums.into_iter().find_map(|f| typed_number(f, request)) {
+    if let Some(n) = sums
+        .into_iter()
+        .find_map(|f| typed_number(f, request, sources))
+    {
         return Err(why(format!(
             "{n} was typed into a calculation; copy it from the page that says it, as sN(\"...\")"
         )));
@@ -1967,7 +1989,7 @@ pub(super) fn chart_labels(part: &mut Part, sources: &[Source], request: &str) {
 /// Takes out what the sources do not say, so one unsupported fact costs
 /// only itself: an item or point is left out, a cell shows a dash, and a row
 /// that is mostly dashes goes. Returns what was taken out, for the lead.
-pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> {
+pub(super) fn prune(part: &mut Part, sources: &[Source], request: &str) -> Result<Vec<String>> {
     // A result list says where to look; what it says is cited only when no
     // page could be read.
     let list = |s: &Source| {
@@ -2029,6 +2051,7 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                         && let Cell::Label(words) = &*cell
                         && !nothing(words)
                         && !worked_out
+                        && (!sources.is_empty() || !contains_value(request, words))
                     {
                         *cell = Cell::Observed(Fact {
                             source: 0,
@@ -2036,6 +2059,10 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                         });
                     }
                     if let Cell::Observed(f) = cell {
+                        if sources.is_empty() && f.source == 0 && contains_value(request, &f.text) {
+                            *cell = Cell::Label(std::mem::take(&mut f.text));
+                            continue;
+                        }
                         // A single quoted observation may arrive in the same
                         // notation as a formula. It still needs its own page.
                         if f.text.starts_with('s')

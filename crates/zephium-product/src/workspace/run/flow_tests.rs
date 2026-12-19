@@ -404,7 +404,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     let mut cell: Part = serde_json::from_value(json!({"kind":"table","columns":["","A"],
         "rows":[[{"label":"Price"},{"observed":{"text":"$39.50","source":1}}]]}))
     .unwrap();
-    answer::prune(&mut cell, before).unwrap();
+    answer::prune(&mut cell, before, "").unwrap();
     let Part::Table { rows, .. } = &cell else {
         panic!("no table")
     };
@@ -614,13 +614,13 @@ fn what_was_not_found_is_no_fact_and_nothing_is_cut_in_half() {
              {"observed":{"text":"No specific flaw found","source":1}}],
         ]}))
         .unwrap();
-    answer::prune(&mut table, &sources).unwrap();
+    answer::prune(&mut table, &sources, "").unwrap();
     assert!(matches!(&table, Part::Table { rows, .. } if matches!(&rows[0][3], Cell::Label(_))));
     let mut figures: Part = serde_json::from_value(json!({"kind":"figures","items":[
         {"label":"Hotel","fact":{"text":"€80 to €200 per night","source":1}},
         {"label":"Hotel","fact":{"text":"€80 to €200 per night in season","source":1}}]}))
     .unwrap();
-    answer::prune(&mut figures, &sources).unwrap();
+    answer::prune(&mut figures, &sources, "").unwrap();
     assert!(matches!(&figures, Part::Figures { items }
         if items[1].fact.as_ref().unwrap().text == "€80 to €200"));
     let mut plan: Part = serde_json::from_value(json!({"kind":"plan","days":true,"items":[
@@ -825,7 +825,7 @@ fn a_chart_keeps_the_source_of_each_measurement_and_a_listing_its_own_price() {
         points[1].label.text = "Longer name Model 3".into();
     }
     answer::chart_labels(&mut chart, &sources, "compare Model 3 and ID.3");
-    answer::prune(&mut chart, &sources).unwrap();
+    answer::prune(&mut chart, &sources, "").unwrap();
     let mut answer = Answer::default();
     answer.check_sums(&chart, &sources, "compare").unwrap();
     answer
@@ -840,7 +840,7 @@ fn a_chart_keeps_the_source_of_each_measurement_and_a_listing_its_own_price() {
     if let Part::Chart { points, .. } = &mut chart {
         points[0].label.source = 2;
     }
-    assert!(answer::prune(&mut chart, &sources).is_err());
+    assert!(answer::prune(&mut chart, &sources, "").is_err());
     let listing = |price: &str| {
         let mut answer = Answer::default();
         answer
@@ -992,6 +992,18 @@ async fn listings_never_copy_a_neighbouring_price_or_a_model_picture() {
     let listing = doc.listing(doc.answer.blocks()[1].id).unwrap();
     assert_eq!(listing.site, "example.com");
     assert_eq!(listing.picture, Some("https://example.com/kettle.png"));
+    let id = doc.answer.blocks()[1].id;
+    run.state.sources.push(page("Kettle B: $47"));
+    run.listings(
+        &json!([{"source":2,"words":"Kettle B","price":"$47"}]),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.answer().blocks().len(), 4);
+    assert!(
+        matches!(&run.answer().blocks()[1],Block{id:after,part:Part::Product{source:2,price:Some(p),..}} if *after==id && p=="$47")
+    );
     service.product.close().await.unwrap();
 }
 
@@ -1030,5 +1042,98 @@ async fn distance_changes_both_bills_and_the_difference_but_not_the_rate() {
     assert_eq!(bills(&doc), ["€672", "€756", "€84"]);
     doc.recalculate(1, 6000).unwrap();
     assert_eq!(bills(&doc), ["€336", "€378", "€42"]);
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn arithmetic_needs_an_input_and_conversions_keep_its_sign() {
+    let answer = |name: &str, arguments: Value| {
+        let Tool::Publish { block } = model::parse(WorkModelToolCall {
+            id: "1".into(),
+            name: name.into(),
+            arguments,
+        })
+        .unwrap() else {
+            panic!()
+        };
+        let mut a = Answer::default();
+        a.put(block).unwrap();
+        a
+    };
+    let mut previous = page("For a $72 bill plus 20% tip, each of three people pays $28.80.");
+    previous.kind = CardKind::Answer(ResourceId::generate());
+    previous.page = None;
+    let split = answer(
+        "show_calculation",
+        json!({"formula":"72*(1+20/100)/4","unit":"USD"}),
+    );
+    let question = "Actually, make that four people and leave the tip the same.";
+    assert!(split.render(&[], question).is_err());
+    let values = split.render(&[previous], question).unwrap();
+    assert!(matches!(&values[&1],Output::Table(rows,_) if rows[0][1]=="$21.60"));
+
+    let shifted = answer(
+        "show_time",
+        json!({"at":"2026-03-08T01:30","from":"America/Los_Angeles","to":"UTC","shift_minutes":60}),
+    );
+    assert!(
+        matches!(&shifted.render(&[],"An hour later").unwrap()[&1],Output::Time{origin,destination,..} if origin.local=="2026-03-08 03:30" && destination.local=="2026-03-08 10:30")
+    );
+    let convert = |n: i32| answer("show_conversion", json!({"value":n,"from":"C","to":"F"}));
+    for words in ["minus 10 stopni Celsjusza", "−10 °C"] {
+        assert!(
+            matches!(&convert(-10).render(&[],words).unwrap()[&1],Output::Conversion(v) if v=="14")
+        );
+        assert!(convert(10).render(&[], words).is_err());
+    }
+    assert!(convert(-10).render(&[], "10 °C").is_err());
+}
+
+#[tokio::test]
+async fn the_mobile_comparison_survives_a_lost_second_reading() {
+    // Saved comparison, with the addresses replaced by test origins.
+    let draft = "**Short answer:** Tauri is the practical fit if you want to reuse your existing web UI.
+
+| | Tauri | GPUI |
+|---|---|---|
+| **Reuse your UI** | Built to pair a web frontend with native app capabilities, so you can likely carry over much of your existing UI. | A Rust UI framework with its own rendering and component model; expect to rebuild the interface rather than wrap your web app. |
+| **Mobile readiness** | Tauri 2 targets iOS and Android. You’ll still need to test mobile-specific behavior and handle platform differences. | The GPUI project lists iOS as experimental; its creators warn to expect missing features and rough edges. |
+
+## Sources
+- [Tauri 2](https://example.com/)
+- GPUI https://example.com/gpui
+- [Unseen](https://example.com:444/)";
+    let (_dir, service, mut run, lead, _) = run(vec![
+        (0, vec![("prepare_answer", json!({"draft":draft}))]),
+        (0, vec![("disconnect", Value::Null)]),
+    ])
+    .await;
+    for i in 0..6 {
+        let mut source = page("Mobile readiness");
+        if i == 1 {
+            source.page.as_mut().unwrap().0.push_str("gpui");
+        }
+        run.state.sources.push(source);
+    }
+    while !run.state.status.closed() {
+        for event in tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            assert!(!matches!(event,Event::Text(t) if !t.is_empty()));
+        }
+    }
+    let restored = service.load(run.key()).await.unwrap();
+    let blocks = restored.answer.blocks();
+    assert!(matches!(&blocks[0].part,Part::Text{text,..} if text.starts_with("Short answer:")));
+    assert!(
+        matches!(&blocks[1].part,Part::Table{columns,rows,..} if columns.len()==3 && rows.len()>2 && rows.iter().flatten().any(|c|matches!(c,Cell::Label(s) if s.ends_with("rough edges."))))
+    );
+    assert!(
+        matches!(&blocks[2].part,Part::Plan{title,items,..} if title=="Sources" && items.iter().map(|i|i.source).collect::<Vec<_>>()==[1,2,0])
+    );
+    let saved = serde_json::to_string(&restored.answer).unwrap();
+    assert!(!saved.contains("https:") && !saved.contains("**") && !saved.contains('|'));
     service.product.close().await.unwrap();
 }

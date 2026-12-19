@@ -259,6 +259,13 @@ fn facts(facts: &[Fact]) -> bool {
         })
 }
 impl Item {
+    pub(crate) fn clean_title(&mut self) {
+        self.title = crate::page_title(&self.title);
+        if self.title.is_empty() {
+            self.title = self.url.host_str().unwrap_or_default().to_owned();
+        }
+    }
+
     pub(crate) fn valid(&self) -> bool {
         bounded(&self.id, 256)
             && bounded(&self.title, 4096)
