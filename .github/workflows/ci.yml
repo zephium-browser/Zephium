@@ -187,6 +187,33 @@ jobs:
           cargo deny --locked check || failed=1
           exit "$failed"
 
+  bundle:
+    name: Bundle and launch (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHON: ${{ matrix.os == 'windows-2025' && 'python' || 'python3' }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        run: choco install nsis -y --no-progress
+      - name: Package the shipping shell
+        run: ${{ env.PYTHON }} scripts/release/bundle.py
+      - name: Open twice and verify Today after quit
+        timeout-minutes: 10
+        run: ${{ env.PYTHON }} scripts/release/smoke.py
+
   native:
     name: Rust (${{ matrix.host }})
     strategy:

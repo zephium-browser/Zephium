@@ -125,11 +125,8 @@ impl Shell {
             let kept: HashMap<u64, CardId> = self
                 .cards()
                 .iter()
-                .filter(|c| matches!(c.origin, Origin::Card(from) if from == id))
-                .filter_map(|c| match self.store.content(c.kind)? {
-                    Content::Page { url } => Some((layer.keys_of(&url)?, c.id)),
-                    _ => None,
-                })
+                .filter(|c| c.origin.parent() == Some(id))
+                .filter_map(|c| Some((layer.keys_of(self.store.address(c.id)?)?, c.id)))
                 .collect();
             self.pulled = kept;
         }
@@ -140,7 +137,7 @@ impl Shell {
             return;
         }
         if let Some(card) = self.connected.map.current {
-            if self.store.state.bindings.cards.contains_key(&card) {
+            if self.store.state.canvas.bindings.cards.contains_key(&card) {
                 return;
             }
             self.connected.map.current = None;
@@ -150,7 +147,8 @@ impl Shell {
             .cards()
             .iter()
             .filter_map(|c| {
-                let subject = self.store.subject(c.id)?;
+                self.store.subject(c.id)?;
+                let subject = self.store.state.canvas.searches.get(&c.id)?.clone();
                 let request = subject.request();
                 let mode = match request.mode {
                     M::Everything if request.parts == [Kind::Image] => Mode::Pictures,
@@ -165,7 +163,7 @@ impl Shell {
                     query: request.query.clone().into(),
                     mode,
                 };
-                Some((c.id, search, Arc::new(subject.clone())))
+                Some((c.id, search, subject))
             })
             .collect();
         let Some((card, ..)) = searches.last() else {
@@ -217,8 +215,6 @@ impl Shell {
             bounds = bounds.translated(Point::new(0., -430.))
         }
         let pos = Bounds::from_rect(bounds);
-        let after = m::After::Result(id, e.key, e.keep);
-        let scope = self.store.state.scope;
         let subject = layer.subject().cloned();
         let picture = e.picture.as_ref().zip(subject.as_ref());
         if let Some((item_id, subject)) = picture
@@ -228,7 +224,7 @@ impl Shell {
             if hit.first.item.keep != zephium_search::Keep::Always {
                 // These pixels may not be stored, so their address is kept.
                 if let Ok(edit) = subject.image_link(id, item_id, pos) {
-                    self.enqueue(scope, m::Job::Native(edit), after);
+                    self.save_result(id, e.key, e.keep, edit);
                 }
                 return;
             }
@@ -252,14 +248,8 @@ impl Shell {
                         return;
                     }
                     if let Ok(p::Intent::Open { content, origin }) = edit {
-                        s.enqueue(
-                            s.store.state.scope,
-                            m::Job::Native(p::Intent::Open {
-                                content: p::Open::Batch(vec![(content, Some(pos))]),
-                                origin,
-                            }),
-                            m::After::Result(id, key, true),
-                        );
+                        let content = p::Open::Batch(vec![(content, Some(pos))]);
+                        s.save_result(id, key, true, p::Intent::Open { content, origin });
                     } else {
                         s.notice("Couldn’t keep the picture", cx);
                     }
@@ -272,13 +262,18 @@ impl Shell {
             url: e.url.clone(),
             title: e.title.to_string(),
         };
-        self.enqueue(
-            scope,
-            m::Job::Native(p::Intent::Open {
-                content: p::Open::Batch(vec![(page, Some(pos))]),
-                origin: p::Origin::Search(id),
-            }),
-            after,
-        );
+        let edit = p::Intent::Open {
+            content: p::Open::Batch(vec![(page, Some(pos))]),
+            origin: p::Origin::Search(id),
+        };
+        self.save_result(id, e.key, e.keep, edit);
+    }
+
+    /// Makes a card of something on the map, and opens it unless it is only
+    /// kept.
+    fn save_result(&mut self, search: p::CardId, key: u64, keep: bool, edit: p::Intent) {
+        self.then(m::Ask::Edit(edit), move |this, done, w, cx| {
+            this.result_saved(search, key, keep, done, w, cx)
+        });
     }
 }

@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+indexmap = "2"
+ropey = "=2.0.0-beta.1"
 async-channel = "2"
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream", "system-proxy"] }
 async-trait = "=0.1.89"
@@ -15,6 +17,8 @@ zephium-agents.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp"] }
 tokio = { workspace = true, features = ["time", "net", "io-util", "process"] }
 zephium-core.workspace = true
+zephium-credentials.workspace = true
+zephium-updater.workspace = true
 zephium-search.workspace = true
 zephium-control.workspace = true
 zephium-account.workspace = true
@@ -50,3 +54,6 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
+
+[dev-dependencies]
+rusqlite.workspace = true

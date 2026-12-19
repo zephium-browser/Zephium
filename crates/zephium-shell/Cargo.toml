@@ -1,6 +1,6 @@
 [package]
 name = "zephium-shell"
-version.workspace = true
+version = "2.0.0"
 edition = "2024"
 license.workspace = true
 publish = false
@@ -54,10 +54,13 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebV
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wry.workspace = true
+gpui_platform = { workspace = true, features = ["windows-manifest-provided-by-host"] }
 windows-version = "0.1"
 
 [dev-dependencies]
-rusqlite.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["headless-renderer", "text-system", "font-kit", "runtime_shaders"] }
 zephium-public-fetch = { path = "../zephium-public-fetch", version = "=0.1.0" }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "=3.0.12"

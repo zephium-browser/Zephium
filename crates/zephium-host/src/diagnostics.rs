@@ -11,30 +11,95 @@ const CRASH_REPORT: &str = "last-crash.txt";
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
-/// Records the log folder and installs the crash hook. With `panic = "abort"`
-/// the default hook's message goes to a stderr nobody may be reading, or into
-/// a pipe that never drains before the abort; this one also writes a small
-/// file synchronously.
-pub fn install(dir: PathBuf) {
-    if LOG_DIR.set(dir).is_err() {
+const LIMIT: u64 = 64 * 1024;
+#[derive(Clone, Copy, Debug)]
+enum Event {
+    Started,
+    Interrupted,
+    CleanQuit,
+    Unsaved,
+    Panic,
+}
+
+fn record(dir: &Path, event: Event) -> std::io::Result<()> {
+    use std::{fs, io::Write, time::SystemTime};
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let line = format!("{now} {event:?}\n");
+    if matches!(event, Event::Interrupted) && !dir.join(CRASH_REPORT).exists() {
+        write_private(&dir.join(CRASH_REPORT), line.as_bytes())?;
+    }
+    let file = dir.join("session.log");
+    let mut log = vec![];
+    if fs::symlink_metadata(&file)
+        .is_ok_and(|m| m.is_file() && m.len() + line.len() as u64 <= LIMIT)
+    {
+        use std::io::Read;
+        fs::File::open(&file)?.take(LIMIT).read_to_end(&mut log)?;
+        // Never propagate free-form text left by another writer.
+        if !valid(&log) || log.len() + line.len() > LIMIT as usize {
+            log.clear()
+        }
+    }
+    log.write_all(line.as_bytes())?;
+    write_private(&file, &log)
+}
+
+fn valid(log: &[u8]) -> bool {
+    std::str::from_utf8(log).is_ok_and(|text| {
+        text.lines().all(|s| {
+            s.split_once(' ').is_some_and(|(stamp, event)| {
+                stamp.parse::<u64>().is_ok()
+                    && matches!(
+                        event,
+                        "Started" | "Interrupted" | "CleanQuit" | "Unsaved" | "Panic"
+                    )
+            })
+        })
+    })
+}
+
+pub fn install(root: PathBuf, version: &'static str) {
+    let Ok(dir) = crate::ProfileDirectory::private(root.join("Logs")) else {
+        return;
+    };
+    if LOG_DIR.set(dir.path.clone()).is_err() {
         return;
     }
     let _ = STARTED.set(Instant::now());
-    std::panic::set_hook(Box::new(|info| {
-        let location = info
-            .location()
-            .map(|at| format!("{}:{}:{}", at.file(), at.line(), at.column()))
-            .unwrap_or_else(|| "an unknown place".to_owned());
+    std::panic::set_hook(Box::new(move |info| {
+        // A panic payload, thread name, backtrace and source paths can all contain secrets.
+        let line = info.location().map_or(0, |l| l.line());
         let report = format!(
-            "Zephium {} stopped at {location}\n{}\n",
-            env!("CARGO_PKG_VERSION"),
-            std::backtrace::Backtrace::force_capture()
+            "Zephium {version} stopped at line {line} after {} seconds\n",
+            uptime().unwrap_or_default().as_secs()
         );
-        let _ = std::io::Write::write_all(&mut std::io::stderr(), report.as_bytes());
-        if let Some(dir) = LOG_DIR.get() {
+        if let Some(dir) = log_dir() {
+            let _ = record(dir, Event::Panic);
             let _ = write_private(&dir.join(CRASH_REPORT), report.as_bytes());
         }
     }));
+    let _ = record(&dir.path, Event::Started);
+}
+
+pub fn interrupted() {
+    if let Some(dir) = log_dir() {
+        let _ = record(dir, Event::Interrupted);
+    }
+}
+pub fn finish(clean: bool) {
+    if let Some(dir) = log_dir() {
+        let _ = record(
+            dir,
+            if clean {
+                Event::CleanQuit
+            } else {
+                Event::Unsaved
+            },
+        );
+    }
 }
 
 /// The folder holding the log and the crash report, once the log is set up.
@@ -49,26 +114,28 @@ pub fn uptime() -> Option<Duration> {
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc_nofollow());
-    }
-    options.open(path)?.write_all(bytes)
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+    file.write_all(bytes)?;
+    file.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
-#[cfg(unix)]
-fn libc_nofollow() -> i32 {
-    #[cfg(target_os = "macos")]
-    {
-        libc::O_NOFOLLOW
+#[test]
+fn diagnostics_reject_free_text_and_rotate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("session.log");
+    std::fs::write(&file, b"1 https://example.test/secret?token=key page text").unwrap();
+    record(tmp.path(), Event::Interrupted).unwrap();
+    for p in [&file, &tmp.path().join(CRASH_REPORT)] {
+        assert!(valid(&std::fs::read(p).unwrap()));
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        0
-    }
+    std::fs::File::create(&file)
+        .unwrap()
+        .set_len(LIMIT)
+        .unwrap();
+    record(tmp.path(), Event::CleanQuit).unwrap();
+    assert!(std::fs::metadata(file).unwrap().len() < LIMIT);
 }
 
 /// Opens the log folder in Finder or Explorer.

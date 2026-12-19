@@ -78,6 +78,10 @@ impl Canvas {
             visible.push(id);
             self.culling.near.insert(id);
         }
+        if visible != self.visible {
+            self.visible.clone_from(&visible);
+            cx.emit(Visible(visible.clone()));
+        }
         self.views.retain(|id, _| self.culling.near.contains(id));
         let detail = |id| {
             if Some(id) == opened {

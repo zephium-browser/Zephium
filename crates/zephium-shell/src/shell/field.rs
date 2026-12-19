@@ -21,7 +21,7 @@ use zephium_ui::{Glyph, Icon, IconName, Keys};
 
 use super::search::Mode;
 use super::{Chrome, Place, SearchAsked, Shell};
-use crate::model::{CardId, CardKind, Origin, ResourceId, WorkspaceId};
+use crate::model::{CardId, CardKind, Origin, ResourceId, Title, WorkspaceId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
@@ -313,11 +313,7 @@ impl Shell {
             } else {
                 text
             };
-            self.enqueue(
-                self.store.state.scope,
-                crate::model::Job::Draft(place, body),
-                crate::model::After::Sync,
-            );
+            self.enqueue(crate::model::Ask::Draft(place, body));
         }
     }
 
@@ -333,11 +329,7 @@ impl Shell {
 
     fn sent_field(&mut self, at: FieldPlace, words: &str, window: &mut Window, cx: &mut gpui::App) {
         if self.field.forget(at, words, window, cx) {
-            self.enqueue(
-                self.store.state.scope,
-                crate::model::Job::Draft(at, String::new()),
-                crate::model::After::Sync,
-            );
+            self.enqueue(crate::model::Ask::Draft(at, String::new()));
         }
     }
 
@@ -550,7 +542,7 @@ impl Shell {
                     if hay.contains(&lower) && rows.len() < 6 {
                         let glyph = match board.icon(c.id, face.site.as_deref()) {
                             Some(icon) => Glyph::Image(icon),
-                            None => card_icon(c.kind).into(),
+                            None => card_icon(&c.kind).into(),
                         };
                         rows.push(Row {
                             pick: Pick::Card(c.id),
@@ -560,7 +552,7 @@ impl Shell {
                         });
                     }
                 }
-                for w in &self.store.state.snapshot.active {
+                for w in &self.store.state.places.active {
                     if w.title().to_lowercase().contains(&lower)
                         && Some(w.id) != self.workspace()
                         && rows.len() < 7
@@ -577,7 +569,7 @@ impl Shell {
                         });
                     }
                 }
-                for a in &self.store.state.snapshot.apps {
+                for a in &self.store.state.places.apps {
                     if a.title.to_lowercase().starts_with(&lower) && rows.len() < 8 {
                         let site = crate::media::site(&a.url);
                         rows.push(Row {
@@ -676,19 +668,26 @@ impl Shell {
         }
         let typed = self.field.text(cx);
         self.field.close(window, cx);
-        use crate::model::{After, Draft, Intent, Job, Open};
-        let create = |this: &mut Self, intent, after, words, cx: &mut Context<Self>| {
-            if this
-                .store
-                .send(
-                    this.store.state.scope,
-                    Job::Edit(intent),
-                    After::Sent(at, words, Box::new(after)),
-                )
-                .is_err()
-            {
-                this.notice("Couldn’t save. Your words are still in the field", cx);
-            }
+        use crate::model::{Ask, Intent, Open};
+        let create = |this: &mut Self, ask, words: String, cx: &mut Context<Self>| {
+            let page = matches!(&ask, Ask::Edit(Intent::Open { .. }));
+            let asked = this.store.link.from_field(at, ask);
+            this.track(
+                asked,
+                false,
+                Some(Box::new(move |this, done, w, cx| {
+                    if done.is_some() {
+                        this.accepted_creation(at, &words, w, cx);
+                        if page {
+                            this.page_saved(Origin::Field, None, done, w, cx)
+                        } else {
+                            this.note_saved(done, w, cx)
+                        }
+                    } else {
+                        this.notice("Couldn’t save. Your words are still in the field", cx)
+                    }
+                })),
+            );
             cx.notify();
         };
         // Sent words stop being a draft once what they asked for is under way;
@@ -702,14 +701,13 @@ impl Shell {
             (Pick::Go(url) | Pick::Search { url, .. }, Target::New) => {
                 return create(
                     self,
-                    Intent::Open {
+                    Ask::Edit(Intent::Open {
                         content: Open::Page {
                             url,
                             title: String::new(),
                         },
                         origin: Origin::Field,
-                    },
-                    After::Page(Origin::Field, None),
+                    }),
                     typed,
                     cx,
                 );
@@ -736,8 +734,10 @@ impl Shell {
             (Pick::Note(text), _) => {
                 return create(
                     self,
-                    Intent::CreateObject(Draft::Note { text }),
-                    After::Note,
+                    Ask::Note {
+                        note: None,
+                        text: text.into(),
+                    },
                     typed,
                     cx,
                 )
@@ -785,7 +785,7 @@ impl Shell {
             .map(|c| c.id);
         if let Some(id) = existing {
             self.open_card(id, window, cx);
-        } else if let Some(app) = self.store.state.snapshot.apps.iter().find(|a| a.id == app) {
+        } else if let Some(app) = self.store.state.places.apps.iter().find(|a| a.id == app) {
             self.open_page(app.url.clone(), Origin::App(app.id));
         }
     }
@@ -1159,14 +1159,8 @@ impl Shell {
         let left = ((w - col) / 2.).round();
         let items = self.today_items();
         // Today is named by its date; any other empty workspace by its name.
-        let named = self
-            .store
-            .state
-            .snapshot
-            .canvas
-            .as_ref()
-            .filter(|c| c.workspace.day.is_none())
-            .map(|c| c.workspace.title().to_owned());
+        let named = (self.store.state.canvas.workspace.day.is_none())
+            .then(|| self.store.state.canvas.workspace.title().to_owned());
         let title = named.clone().unwrap_or_else(today_line);
         let subtitle = if named.is_some() {
             "Nothing here yet. What you search, open or ask lands on this canvas."
@@ -1471,14 +1465,8 @@ impl Shell {
     /// walk it.
     pub(super) fn today_items(&self) -> Vec<TodayItem> {
         let mut items = Vec::new();
-        let workspace = self
-            .store
-            .state
-            .snapshot
-            .canvas
-            .as_ref()
-            .filter(|c| c.workspace.day.is_none())
-            .map(|c| c.workspace.title().to_owned());
+        let workspace = (self.store.state.canvas.workspace.day.is_none())
+            .then(|| self.store.state.canvas.workspace.title().to_owned());
         let day = workspace.is_none();
         // A name nobody chose says nothing to start from.
         let named = workspace.filter(|n| !n.starts_with("New workspace"));
@@ -1559,7 +1547,7 @@ impl Shell {
         let glyph = b
             .icon(id, site.as_deref())
             .map(Glyph::Image)
-            .unwrap_or_else(|| card_icon(card.kind).into());
+            .unwrap_or_else(|| card_icon(&card.kind).into());
         let url = self
             .info
             .get(&id)
@@ -1631,7 +1619,7 @@ impl Shell {
         let mut list: Vec<_> = self
             .store
             .state
-            .snapshot
+            .places
             .active
             .iter()
             .filter(|w| Some(w.id) != self.workspace())
@@ -1773,12 +1761,18 @@ fn path_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn card_icon(kind: CardKind) -> IconName {
+pub fn card_icon(kind: &CardKind) -> IconName {
     match kind {
         CardKind::Search(_) | CardKind::Page(_) => IconName::Globe,
         CardKind::Note(_) => IconName::Note,
         CardKind::Image(_) | CardKind::Piece(_) => IconName::Image,
-        CardKind::File(_) => IconName::File,
+        CardKind::File(_)
+        | CardKind::Answer(_)
+        | CardKind::AgentSession(_)
+        | CardKind::WorkflowBoard(_)
+        | CardKind::Table(_)
+        | CardKind::Objective(_)
+        | CardKind::Artifact { .. } => IconName::File,
     }
 }
 
@@ -1816,16 +1810,4 @@ fn today_line() -> String {
     format!("{weekday}, {d} {month}")
 }
 
-/// Days since 1970-01-01 to a calendar date.
-pub fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
+pub use zephium_host::contract::civil;

@@ -105,9 +105,9 @@ def rust_packages() -> dict[tuple[str, str], dict]:
         by_id = {package["id"]: package for package in metadata["packages"]}
         nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
         members = set(metadata["workspace_members"])
-        root = next(id for id in members if by_id[id]["name"] == "zephium-shell")
-        # Only normal dependencies end up in the shipped binary.
-        stack, seen = [root], {root}
+        roots = {id for id in members if by_id[id]["name"] in ("zephium-shell", "zephium-cli")}
+        # Only normal dependencies end up in the shipped binaries.
+        stack, seen = list(roots), roots
         while stack:
             for dep in nodes[stack.pop()]["deps"]:
                 if any(kind["kind"] is None for kind in dep["dep_kinds"]) and dep["pkg"] not in seen:

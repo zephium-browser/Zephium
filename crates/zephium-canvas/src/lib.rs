@@ -125,6 +125,8 @@ pub enum Intent {
 }
 
 impl EventEmitter<Intent> for Canvas {}
+pub struct Visible(pub Vec<Id>);
+impl EventEmitter<Visible> for Canvas {}
 
 struct Travel {
     start: Instant,
@@ -141,6 +143,7 @@ pub struct Canvas {
     pub style: Style,
     pub selection: Selection,
     scene: Scene,
+    visible: Vec<Id>,
     cards: Box<dyn Cards>,
     camera: Camera,
     viewport: Rect,
@@ -189,6 +192,7 @@ impl Canvas {
         Self {
             style,
             scene,
+            visible: Vec::new(),
             cards: Box::new(cards),
             images,
             focus,
@@ -236,21 +240,71 @@ impl Canvas {
                     self.moves.insert(id, (old, now));
                 }
             }
-            let old: HashMap<(Id, usize), Rect> = self
-                .scene
-                .shapes
-                .iter()
-                .map(|s| (s.key, self.shown_shape(s)))
-                .collect();
-            for shape in &scene.shapes {
-                if let Some(from) = old.get(&shape.key)
-                    && *from != shape.rect
-                {
-                    self.shape_moves.insert(shape.key, (*from, now));
-                }
-            }
+            self.slide_shapes(&scene.shapes, now);
         }
         self.scene = scene;
+        cx.notify();
+    }
+
+    fn slide_shapes(&mut self, shapes: &[Shape], now: Instant) {
+        let old: HashMap<(Id, usize), Rect> = self
+            .scene
+            .shapes
+            .iter()
+            .map(|s| (s.key, self.shown_shape(s)))
+            .collect();
+        for shape in shapes {
+            if let Some(from) = old.get(&shape.key)
+                && *from != shape.rect
+            {
+                self.shape_moves.insert(shape.key, (*from, now));
+            }
+        }
+    }
+
+    /// Keep the index, paint order and active gestures for unaffected cards.
+    pub fn update_scene(
+        &mut self,
+        changed: &[(Id, Rect)],
+        removed: &[Id],
+        shapes: Vec<Shape>,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Instant::now();
+        if !removed.is_empty() {
+            self.cancel();
+        }
+        for &id in removed {
+            self.scene.cards.remove(id);
+            self.views.remove(&id);
+            self.moves.remove(&id);
+            self.selection.ids.remove(&id);
+            if self.selection.focus == Some(id) {
+                self.selection.focus = None;
+            }
+            if let Some((open, back)) = self.opened
+                && open == id
+            {
+                self.set_camera(back, cx)
+            }
+        }
+        for &(id, to) in changed {
+            if !self.style.travel.is_zero()
+                && let Some(from) = self.shown(id)
+                && from != to
+            {
+                self.moves.insert(id, (from, now));
+            }
+            self.scene.cards.set(id, to);
+        }
+        if !self.style.travel.is_zero() {
+            self.slide_shapes(&shapes, now)
+        }
+        self.scene.shapes = shapes;
+        cx.notify();
+    }
+    pub fn refresh_view(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.views.remove(&id);
         cx.notify();
     }
 

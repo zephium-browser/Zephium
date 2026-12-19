@@ -487,7 +487,7 @@ impl<H: Capture> Check<'_, H> {
             self.wait("workflow saved", |s| s.flow.review.is_none()
                 && !s.flow.workflows.is_empty()
                 && s.connected.workflow.rect.is_some()
-                && s.store.state.pieces.keys().any(|id| s
+                && s.store.state.canvas.pieces.keys().any(|id| s
                     .card(*id)
                     .is_some_and(|c| c.origin == Origin::Card(page))))
                 .await?
@@ -495,6 +495,7 @@ impl<H: Capture> Check<'_, H> {
         let count = |s: &Shell| {
             let p = &s.store;
             p.state
+                .attention
                 .tasks
                 .values()
                 .filter(|(t, _)| {
@@ -510,6 +511,7 @@ impl<H: Capture> Check<'_, H> {
                 && s.running.is_none()
                 && s.store
                     .state
+                    .canvas
                     .pieces
                     .values()
                     .any(|v| !v.stale && v.value.contains("Coastal walks")))
@@ -644,6 +646,7 @@ impl<H: Capture> Check<'_, H> {
                 s.show_panel(Some(Panel::Knows), cx);
                 s.store
                     .state
+                    .attention
                     .facts
                     .iter()
                     .find_map(|(&k, (f, _))| (f.text == "Prefer coastal walks").then_some(k))
@@ -664,6 +667,7 @@ impl<H: Capture> Check<'_, H> {
             self.wait("knowledge corrected", |s| s
                 .store
                 .state
+                .attention
                 .facts
                 .get(&id)
                 .is_some_and(|(f, _)| f.text == "Prefer short walks"))
@@ -672,7 +676,7 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, w, cx| s.place_intent(PlaceIntent::Forget(id), w, cx))?;
         ensure!(
             self.wait("knowledge forgotten", |s| !s.has_places().1
-                && !s.store.state.facts.contains_key(&id))
+                && !s.store.state.attention.facts.contains_key(&id))
                 .await?
         );
         self.update(|s, _, cx| s.show_panel(None, cx))

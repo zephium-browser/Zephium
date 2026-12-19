@@ -1476,19 +1476,6 @@ fn s(x: &str) -> SharedString {
     x.to_owned().into()
 }
 
-fn fig(a: &str, b: &str) -> (SharedString, SharedString) {
-    (s(a), s(b))
-}
-
-fn series(seed: u32, n: usize, trend: f32) -> Vec<f32> {
-    (0..n)
-        .map(|i| {
-            let t = i as f32;
-            100. + trend * t + 6. * (t * 0.37 + seed as f32).sin() + 3. * (t * 1.3).cos()
-        })
-        .collect()
-}
-
 fn workflows() -> Vec<flow::WorkflowItem> {
     vec![
         flow::WorkflowItem {

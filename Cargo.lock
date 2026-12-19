@@ -10233,6 +10233,7 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "image",
+ "indexmap",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -10240,6 +10241,8 @@ dependencies = [
  "objc2-service-management",
  "raw-window-handle",
  "reqwest",
+ "ropey",
+ "rusqlite",
  "serde",
  "serde_json",
  "specta",
@@ -10254,12 +10257,14 @@ dependencies = [
  "zephium-blocker-service",
  "zephium-control",
  "zephium-core",
+ "zephium-credentials",
  "zephium-engine",
  "zephium-page-assist",
  "zephium-product",
  "zephium-public-fetch",
  "zephium-search",
  "zephium-store",
+ "zephium-updater",
  "zephium-webext",
  "zephium-webext-macos",
  "zephium-workflows",
@@ -10308,28 +10313,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zephium-native"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "gpui-fast",
- "gpui-fast-platform",
- "libc",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "objc2-web-kit",
- "raw-window-handle",
- "tempfile",
- "tokio",
- "windows 0.61.3",
- "wry",
- "zephium-core",
- "zephium-engine",
- "zephium-page-surface",
-]
-
-[[package]]
 name = "zephium-notes"
 version = "0.1.0"
 dependencies = [
@@ -10363,17 +10346,24 @@ name = "zephium-page-surface"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "gpui-fast",
+ "gpui-fast-platform",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "objc2-web-kit",
  "raw-window-handle",
+ "tempfile",
+ "tokio",
  "webview2-com",
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-core 0.62.2",
  "windows-numerics 0.2.0",
+ "wry",
  "zephium-core",
  "zephium-engine",
 ]
@@ -10463,10 +10453,11 @@ dependencies = [
 
 [[package]]
 name = "zephium-shell"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "embed-resource",
  "gpui-base",
  "gpui-component",
  "gpui-fast",
@@ -10477,7 +10468,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "raw-window-handle",
- "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -10548,6 +10538,7 @@ name = "zephium-updater"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "libc",
  "minisign-verify",
  "reqwest",
  "semver",

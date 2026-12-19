@@ -81,7 +81,7 @@ impl ControlFiles {
             wire::REQUEST_BYTES,
         )?)?)
     }
-    pub(crate) fn publish(&self, d: &Discovery) -> io::Result<()> {
+    pub fn publish(&self, d: &Discovery) -> io::Result<()> {
         atomic(
             &self.dir.join("endpoint.json"),
             &wire::encode(d, wire::REQUEST_BYTES).map_err(io::Error::other)?,
