@@ -69,19 +69,22 @@ impl<H: Capture> Check<'_, H> {
 
         self.beside(first, second).await?;
 
-        // One address of the open web, when the person running this names
-        // it. The reader keeps out of addresses of this computer.
+        // The reader stays out of private windows, like this one, except for
+        // the page the check made for it.
+        let walks = self.enter(&format!("{}workflow", self.url)).await?;
+        self.update(|s, _, cx| s.ask_page(PageAsk::Reader, cx))?;
+        self.wait("reader", |s| {
+            matches!(s.front.tools.reading, Some(Reading::Reader(_)))
+        })
+        .await?;
+        self.picture("25-reader", None).await?;
+        self.put_away(walks, "reader closed alone").await?;
+
+        // One address of the open web, when the person running this names it.
         if let Ok(site) = std::env::var("ZEPHIUM_CHECK_SITE") {
             let article = self.enter(&site).await?;
             self.pause(2500).await;
-            self.picture("25-site", None).await?;
-            self.update(|s, _, cx| s.read_page(cx))?;
-            self.wait("reader", |s| {
-                matches!(s.front.tools.reading, Some(Reading::Reader(_)))
-            })
-            .await?;
-            self.picture("26-reader", None).await?;
-            self.put_away(article, "reader closed alone").await?;
+            self.picture("26-site", None).await?;
             self.update(|s, w, cx| s.open_both(article, second, w, cx))?;
             self.pause(2500).await;
             self.picture("27-site-beside", None).await?;
@@ -103,9 +106,12 @@ impl<H: Capture> Check<'_, H> {
         self.pause(1200).await;
         self.picture("24-beside", Some(first)).await?;
         // A press in the other page takes the field there.
-        let url = format!("{}long", self.url);
         let host = self.host.upgrade().context("missing host")?;
-        host.borrow().click(second, &url, 420.)?;
+        let pressed = host.borrow().press(second, 420.);
+        if let Err(why) = &pressed {
+            eprintln!("press in the second page: {why}");
+        }
+        record("press in the second page", pressed.is_ok());
         self.wait("a press moves the field", |s| {
             s.front_card() == Some(second) && s.field_side() == -1.
         })

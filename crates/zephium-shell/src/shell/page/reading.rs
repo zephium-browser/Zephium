@@ -68,6 +68,9 @@ impl Shell {
         self.ask_page(if open { PageAsk::CloseReading } else { ask }, cx);
     }
     pub(in crate::shell) fn read_page(&mut self, cx: &mut Context<Self>) {
+        if self.store.link.private {
+            return self.notice("The reader stays out of private pages.", cx);
+        }
         self.turns_reading(PageAsk::Reader, cx)
     }
     pub(in crate::shell) fn read_source(&mut self, cx: &mut Context<Self>) {

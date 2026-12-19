@@ -112,33 +112,44 @@ pub fn configure_frame(window: &Window) -> Result<()> {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Host {
+    /// Straight to the page, whatever lies over it.
     pub(super) fn click(&self, x: f64, y: f64) -> Result<()> {
-        use objc2_app_kit::{NSEvent, NSEventType};
-        use objc2_foundation::NSProcessInfo;
-        let window = self.scaler.window().context("missing window")?;
-        ensure!(window.isKeyWindow());
         let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
-        let point = self.scaler.convertPoint_toView(local, None);
         let hit = self
             .scaler
             .hitTest(self.scaler.convertPoint_toView(local, Some(&self.root)))
             .context("no page")?;
-        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
-            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-                kind, point, objc2_app_kit::NSEventModifierFlags::empty(), NSProcessInfo::processInfo().systemUptime(),
-                window.windowNumber(), None, 1, 1, 1.,
-            ).context("missing event")?;
-            if kind == NSEventType::LeftMouseDown {
-                // The window gives what is pressed the keyboard first.
-                ensure!(
-                    window.makeFirstResponder(Some(&hit)),
-                    "the page keeps no keyboard"
-                );
-                hit.mouseDown(&event);
-            } else {
-                hit.mouseUp(&event);
-            }
+        let [down, up] = self.mouse(local)?;
+        hit.mouseDown(&down);
+        hit.mouseUp(&up);
+        Ok(())
+    }
+
+    /// Through the window, as a person's press comes.
+    pub(super) fn press(&self, x: f64, y: f64) -> Result<()> {
+        let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
+        let window = self.scaler.window().context("missing window")?;
+        for event in self.mouse(local)? {
+            window.sendEvent(&event);
         }
         Ok(())
+    }
+
+    fn mouse(&self, local: NSPoint) -> Result<[Retained<objc2_app_kit::NSEvent>; 2]> {
+        use objc2_app_kit::{NSEvent, NSEventType};
+        use objc2_foundation::NSProcessInfo;
+        let window = self.scaler.window().context("missing window")?;
+        ensure!(window.isKeyWindow());
+        let point = self.scaler.convertPoint_toView(local, None);
+        let event = |kind| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, point, objc2_app_kit::NSEventModifierFlags::empty(), NSProcessInfo::processInfo().systemUptime(),
+                window.windowNumber(), None, 1, 1, 1.,
+            ).context("missing event")
+        };
+        Ok([
+            event(NSEventType::LeftMouseDown)?,
+            event(NSEventType::LeftMouseUp)?,
+        ])
     }
 }

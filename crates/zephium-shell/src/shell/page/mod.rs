@@ -278,6 +278,7 @@ impl Shell {
             item("page-find", "Find in page…", Sign::Search, "find.show")
                 .on_press(self.on_shell(cx, |this, window, cx| this.find_words(window, cx))),
             item("page-read", "Reader", Sign::Answer, "page.reader")
+                .disabled(self.store.link.private)
                 .on_press(self.on_shell(cx, |this, _, cx| this.read_page(cx))),
             item("page-pip", "Picture in picture", Sign::Pip, "")
                 .on_press(ask(|| PageAsk::PictureInPicture)),
