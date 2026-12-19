@@ -16,7 +16,6 @@
   import type { TabSelection } from "../lib/tab-selection.svelte";
 
   let { selection }: { selection: TabSelection } = $props();
-  let busy = $state(false);
   const selected = $derived(tabs.tabs().filter((tab) => selection.value.ids.includes(tab.id)));
   const pinnedIds = $derived(
     new Set(
@@ -44,23 +43,28 @@
   const spaces = $derived(tabs.spaces().filter((space) => space.id !== tabs.activeSpaceId()));
 
   async function run(ids: readonly string[], action: (id: string) => Promise<Settlement>) {
-    if (busy) return;
-    busy = true;
+    const batch = selection.beginBatch();
+    if (!batch) return;
     try {
       // Snapshot the targets before the first projection from native can prune them.
-      const results = await Promise.allSettled(ids.map(async (id) => action(id)));
+      const results = await Promise.allSettled(
+        ids.map(async (id) => {
+          if (batch.current()) return action(id);
+        }),
+      );
       if (
+        batch.current() &&
         results.some(
           (result) =>
             result.status === "rejected" ||
-            result.value.outcome === "failed" ||
-            result.value.outcome === "rejected",
+            result.value?.outcome === "failed" ||
+            result.value?.outcome === "rejected",
         )
       ) {
         notice.show(m.tab_selection_failed(), "data");
       }
     } finally {
-      busy = false;
+      batch.finish();
     }
   }
 </script>
@@ -83,7 +87,7 @@
         <Icon icon={Cancel01Icon} size={14} />
       </button>
     </div>
-    <fieldset class="selection-actions" disabled={busy}>
+    <fieldset class="selection-actions" disabled={selection.busy}>
       <legend class="sr-only">{m.tab_selection_actions()}</legend>
       <button
         type="button"

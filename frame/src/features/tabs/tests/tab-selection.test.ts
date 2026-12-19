@@ -67,10 +67,28 @@ describe("tab selection", () => {
 
   test("pruning removes missing tabs and anchors without reseeding the active tab", () => {
     const state = { ids: ["a", "b", "c"], anchor: "b" };
-    const pruned = pruneSelection(state, new Set(["a", "c"]));
+    const open = [{ id: "c" }, { id: "b" }, { id: "a" }];
+    const pruned = pruneSelection(state, ["a", "c"], open);
     expect(pruned).toEqual({ ids: ["a", "c"], anchor: null });
-    expect(pruneSelection(pruned, new Set(["a", "c"]))).toBe(pruned);
-    expect(pruneSelection(pruned, new Set(["a"]))).toEqual({ ids: ["a"], anchor: null });
-    expect(pruneSelection(state, new Set())).toEqual(emptySelection());
+    expect(pruneSelection(pruned, ["c", "a"], open)).toBe(pruned);
+    expect(pruneSelection(pruned, ["a", "c"], [{ id: "a" }])).toEqual({ ids: ["a"], anchor: null });
+    expect(pruneSelection(state, [], open)).toEqual(emptySelection());
+  });
+
+  test("a plain anchor must still be both open and visible", () => {
+    const state = plainSelection("a");
+    const open = [{ id: "a" }];
+    expect(pruneSelection(state, ["a"], open)).toBe(state);
+    expect(pruneSelection(state, ["a"], [])).toEqual(emptySelection());
+    expect(pruneSelection(state, [], open)).toEqual(emptySelection());
+  });
+
+  test("ignore hidden and closing rows without rearranging a selection", () => {
+    const state = { ids: ["b", "hidden", "a", "closed"], anchor: "closed" };
+    const open = [{ id: "a" }, { id: "b" }, { id: "hidden" }];
+    expect(pruneSelection(state, ["closed", "a", "b"], open)).toEqual({
+      ids: ["b", "a"],
+      anchor: null,
+    });
   });
 });
