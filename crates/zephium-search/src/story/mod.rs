@@ -11,7 +11,7 @@ pub(crate) use words::head;
 pub use words::{when, when_short};
 
 use crate::{Detail, Kind, Mode, Money, Part, Picture, Subject};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use url::Url;
 
 /// What the pages behind the results said about themselves. `None` is a page
@@ -143,6 +143,8 @@ pub struct Story {
     pub branches: Vec<Branch>,
     /// Pages worth reading for more, the most wanted first.
     pub wants: Vec<Url>,
+    /// Results that now speak for the subject itself.
+    taken: HashSet<String>,
 }
 
 /// The most pages read for one search.
@@ -162,6 +164,7 @@ impl Story {
             about,
             branches,
             wants,
+            taken: sorted.taken,
         }
     }
 
@@ -182,17 +185,24 @@ impl Story {
         let mut branches: Vec<Branch> = Vec::new();
         for old in &before.branches {
             let mut entries = Vec::new();
-            for was in &old.entries {
+            // What the subject took since is not shown beside it as well.
+            for was in old.entries.iter().filter(|e| !self.taken.contains(&e.id)) {
                 let now = self.branches.iter_mut().find_map(|b| {
                     let at = b.entries.iter().position(|e| e.id == was.id)?;
                     Some(b.entries.remove(at))
                 });
-                entries.push(now.unwrap_or_else(|| was.clone()));
+                // Nothing more comes for what is no longer told.
+                entries.push(now.unwrap_or_else(|| Entry {
+                    waiting: false,
+                    ..was.clone()
+                }));
             }
-            branches.push(Branch {
-                topic: old.topic,
-                entries,
-            });
+            if !entries.is_empty() {
+                branches.push(Branch {
+                    topic: old.topic,
+                    entries,
+                });
+            }
         }
         for new in std::mem::take(&mut self.branches) {
             if new.entries.is_empty() {
@@ -249,4 +259,39 @@ pub(crate) fn pending(subject: &Subject, kind: Kind) -> bool {
 
 pub(crate) fn shopping(subject: &Subject) -> bool {
     subject.request().mode == Mode::Shopping
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(id: &str) -> Story {
+        let entry = Entry {
+            id: id.into(),
+            waiting: true,
+            ..Default::default()
+        };
+        Story {
+            branches: vec![Branch {
+                topic: Topic::Views,
+                entries: vec![entry],
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn nothing_waits_once_it_is_no_longer_told() {
+        let before = told("article");
+        let mut gone = Story::default();
+        gone.follow(&before);
+        assert!(!gone.entry("article").unwrap().waiting);
+
+        let mut taken = Story {
+            taken: HashSet::from(["article".to_owned()]),
+            ..Default::default()
+        };
+        taken.follow(&before);
+        assert!(taken.branches.is_empty());
+    }
 }
