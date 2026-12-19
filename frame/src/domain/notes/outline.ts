@@ -1,9 +1,9 @@
+import { noteOpening } from "$shared/lib/note-opening";
+
 /** A note's title and preview as the list shows them while it is being
  *  edited, before the saved file's own description comes back. It runs on
  *  every keystroke, so it reads only as many lines as a preview needs. */
 const PREVIEW_CHARS = 180;
-const FRONT_MATTER = /^---\r?\n(?:[\s\S]*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
-const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*\r?$/u;
 
 /** Remove paired emphasis runs, leaving underscores inside identifiers alone. */
 function emphasis(text: string, tail: string): string {
@@ -35,23 +35,29 @@ function emphasis(text: string, tail: string): string {
 }
 
 function plain(line: string): string {
-  // A destination can extend beyond the preview. Skip it before looking
-  // for closing underscores so the URL cannot supply a delimiter.
-  let end = 4 * PREVIEW_CHARS;
-  const clipped = line.slice(0, end);
-  const text = clipped.replace(/!?\[([^[\]]*)\]\([^)]*$/u, (match, label: string) => {
-    const close = line.indexOf(")", end);
-    if (close === -1) return match;
+  // A destination may be larger than the preview (e.g. an embedded image).
+  // Skip it without losing the caption that follows it on the same line.
+  const limit = 4 * PREVIEW_CHARS;
+  let end = 0;
+  let text = "";
+  while (end < line.length && text.length < limit) {
+    const clipped = line.slice(end, end + limit - text.length);
+    const link = /!?\[((?:\\.|[^[\]\\])*)\]\(/u.exec(clipped);
+    const close = link ? line.indexOf(")", end + link.index + link[0].length) : -1;
+    if (!link || close < 0) {
+      text += clipped;
+      end += clipped.length;
+      break;
+    }
+    text += clipped.slice(0, link.index) + link[1]!;
     end = close + 1;
-    return label;
-  });
+  }
   return emphasis(
     text
       .replace(
         /!?\[\[([^\]|]*)\|?([^\]]*)\]\]/gu,
         (_all, target: string, alias: string) => alias || target,
       )
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
       .replace(/^\s{0,3}(?:[-+*]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/u, "")
       .replace(/^\s{0,3}>\s?/u, ""),
     line.slice(end),
@@ -59,17 +65,6 @@ function plain(line: string): string {
     .replace(/[*~`]+/gu, "")
     .replace(/\\(.)/gu, "$1")
     .trim();
-}
-
-/** Whether a line reads as paragraph text. A `===` or `---` under it then
- *  underlines a heading; under a list, quote, fence, rule, definition or HTML
- *  block it does not. */
-function paragraph(line: string): boolean {
-  if (!/^ {0,3}\S/u.test(line)) return false;
-  if (/^\s{0,3}(?:[-*_][ \t]*){3,}\s*$/u.test(line)) return false;
-  return !/^\s{0,3}(?:[-+*](?:\s|$)|\d{1,9}[.)](?:\s|$)|>|`{3,}|~{3,}|#{1,6}(?:\s|$)|\[[^\]]*\]:|<[!?]|<\/?(?:address|article|aside|blockquote|body|div|footer|form|h[1-6]|head|header|hr|html|li|main|nav|ol|p|pre|script|section|style|table|ul)(?=[\s/>])|<\/?[a-zA-Z][\w-]*\s*\/?>\s*$)/u.test(
-    line,
-  );
 }
 
 function* lines(text: string, from: number): Generator<string> {
@@ -83,49 +78,15 @@ function* lines(text: string, from: number): Generator<string> {
 }
 
 export function outline(markdown: string): { heading: string | null; preview: string } {
-  const front =
-    markdown.startsWith("---\n") || markdown.startsWith("---\r\n")
-      ? FRONT_MATTER.exec(markdown)
-      : null;
-  let heading: string | null = null;
-  let seen = false;
-  // The first non-blank line waits for the next one, which may underline it.
-  let held: string | null = null;
+  const { title, body } = noteOpening(markdown);
+  const heading = title ? plain(title) || null : null;
   let preview = "";
-  let full = false;
-  const keep = (line: string): void => {
-    if (/^\s*(?:```|~~~|---\s*$)/u.test(line)) return;
-    // A single enormous line needs no more than a preview's worth of cleaning.
+  for (const line of lines(markdown, body)) {
+    if (/^\s*(?:```|~~~|---\s*$)/u.test(line)) continue;
     const text = plain(line.replace(/^\s{0,3}#{1,6}\s+/u, ""));
     if (text) preview += (preview ? " " : "") + text;
-    full = preview.length > PREVIEW_CHARS;
-  };
-  for (const line of lines(markdown, front ? front[0].length : 0)) {
-    if (!seen) {
-      if (line.trim() === "") continue;
-      seen = true;
-      const title = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/u.exec(line);
-      if (title) {
-        heading = plain(title[1]!) || null;
-        continue;
-      }
-      held = line;
-      continue;
-    }
-    if (held !== null) {
-      const first = held;
-      held = null;
-      if (paragraph(first) && SETEXT.test(line)) {
-        heading = plain(first) || null;
-        continue;
-      }
-      keep(first);
-      if (full) break;
-    }
-    keep(line);
-    if (full) break;
+    if (preview.length > PREVIEW_CHARS) break;
   }
-  if (held !== null) keep(held);
   const chars = [...preview];
   return {
     heading,

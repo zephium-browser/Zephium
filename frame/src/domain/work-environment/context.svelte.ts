@@ -11,6 +11,10 @@ import { events } from "$shared/ipc/native-events";
 import { observe } from "$shared/lib/observe";
 import { listenAll } from "$shared/lib/lifecycle";
 import { sameProjection, validRevision } from "$domain/work";
+import { noteCover, type NotePicture } from "$shared/lib/note-picture";
+
+// Each cover can decode to 1024 × 1024 pixels. Never retain all 64 note bodies.
+const MAX_NOTE_COVERS = 8;
 
 /** How long the first read of an opening may wait for the others. */
 const PUBLISH_WITHIN = 250;
@@ -28,6 +32,7 @@ export class WorkEnvironmentContext {
    */
   readonly pages = new SvelteMap<string, WorkPageV1[]>();
   notes = $state.raw<NoteSummary[]>([]);
+  readonly noteCovers = new SvelteMap<string, NotePicture>();
   /** Admitted media assets for resource elements that are not notes. */
   readonly media = new SvelteMap<string, MediaAssetV1>();
   /** Each media record's revision: the identity Rust checks when one is context. */
@@ -117,6 +122,8 @@ export class WorkEnvironmentContext {
     );
     if (noteIds.join(":") !== this.noteIds.join(":")) {
       this.noteIds = noteIds;
+      for (const id of this.noteCovers.keys())
+        if (!noteIds.includes(id)) this.noteCovers.delete(id);
       if (this.active) void this.readNotes();
     }
     this.pump();
@@ -298,6 +305,7 @@ export class WorkEnvironmentContext {
     const read = ++this.noteRead;
     const ids = [...this.noteIds];
     const rows: NoteSummary[] = [];
+    const covers: [string, NotePicture][] = [];
     const others: string[] = [];
     // Notes are Markdown files; a reference that is not one may be media.
     for (const id of ids.slice(0, 64)) {
@@ -312,11 +320,25 @@ export class WorkEnvironmentContext {
           ? response.value.response
           : null;
       if (reply?.kind === "record") {
-        if (!reply.record.summary.trashed) rows.push(reply.record.summary);
+        const { summary, markdown } = reply.record;
+        if (summary.id !== id || summary.trashed) continue;
+        rows.push(summary);
+        if (covers.length < MAX_NOTE_COVERS) {
+          // The revision is the hash of the Markdown. Keep the same image on unrelated edits.
+          const cached = this.noteCovers.get(id);
+          const picture =
+            cached &&
+            this.notes.some((note) => note.id === id && note.revision === summary.revision)
+              ? cached
+              : noteCover(markdown);
+          if (picture) covers.push([id, picture]);
+        }
       } else others.push(id);
     }
     if (!this.active || read !== this.noteRead) return;
     this.notes = rows;
+    this.noteCovers.clear();
+    for (const [id, picture] of covers) this.noteCovers.set(id, picture);
     for (const id of [...this.media.keys()])
       if (!ids.includes(id)) {
         this.media.delete(id);
@@ -361,5 +383,6 @@ export class WorkEnvironmentContext {
     this.pages.clear();
     this.unavailable.clear();
     this.notes = [];
+    this.noteCovers.clear();
   }
 }

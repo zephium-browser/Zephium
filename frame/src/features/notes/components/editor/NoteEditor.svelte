@@ -8,6 +8,7 @@
   import { noteSchemaExtensions } from "../../lib/markdown/schema";
   import { behaviour, triggerKey, type Trigger } from "../../lib/editor/behaviour";
   import { applyBlock, commandsFor } from "../../lib/editor/blocks";
+  import { picturePaste, type PictureError } from "../../lib/editor/pictures";
   import { nodeViews, wikiTargets } from "../../lib/editor/views";
   import FormatBar from "./FormatBar.svelte";
   import Suggestions, { type Suggestion } from "./Suggestions.svelte";
@@ -46,6 +47,8 @@
   let host: HTMLDivElement;
   let editor = $state.raw<Editor | null>(null);
   let revision = $state(0);
+  let pictureError = $state<PictureError>(null);
+  let editingSession = 0;
   let focused = $state(false);
   let selecting = $state(false);
   let linking = $state(false);
@@ -163,7 +166,10 @@
 
   onMount(() => {
     const document = new MarkdownDocument(source);
-    const views = nodeViews({ check: m.note_check(), kept: m.note_markdown_kept() }, onopennote);
+    const views = nodeViews(
+      { check: m.note_check(), kept: m.note_markdown_kept(), image: m.note_image() },
+      onopennote,
+    );
     const withViews = noteSchemaExtensions().map((extension) => {
       const view = views[extension.name];
       return view && extension.type === "node"
@@ -188,6 +194,11 @@
       ],
       content: document.json,
       editorProps: {
+        handlePaste: picturePaste(
+          document,
+          () => editingSession,
+          (error) => (pictureError = error),
+        ),
         attributes: {
           class: "note-document",
           role: "textbox",
@@ -205,6 +216,7 @@
         },
       },
       onUpdate: ({ editor: current }) => {
+        pictureError = null;
         // A document never changes once made, so reading it later, after
         // more typing or after this editor is gone, still gives this text.
         const doc = current.state.doc;
@@ -224,6 +236,7 @@
       onBlur: ({ event }) => {
         // Focus moving into the bar (its link field) keeps the bar.
         if (!(event.relatedTarget as HTMLElement | null)?.closest(".note-format, .note-float")) {
+          editingSession++;
           focused = false;
           linking = false;
           onleave?.();
@@ -263,6 +276,10 @@
   });
 
   $effect(() => {
+    if (!editable) {
+      editingSession++;
+      pictureError = null;
+    }
     editor?.setEditable(editable, false);
   });
 
@@ -271,7 +288,11 @@
   }
 </script>
 
-<div class="note-editor" data-density={density} data-editable={editable} bind:this={host}></div>
+<div class="note-editor" data-density={density} data-editable={editable} bind:this={host}>
+  {#if pictureError}<p class="note-picture-error" role="alert">
+      {pictureError === "size" ? m.note_image_no_room() : m.note_image_paste_failed()}
+    </p>{/if}
+</div>
 {#if editor && showBar}<FormatBar {editor} {revision} bind:linking />{/if}
 {#if editable && editor && trigger}<Suggestions
     {editor}

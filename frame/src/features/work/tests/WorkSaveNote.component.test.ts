@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { noteSession } from "$domain/notes";
 import { WorkEnvironmentSession } from "$domain/work-environment";
 import * as tools from "$session/tools.svelte";
@@ -9,11 +9,17 @@ import type { NoteCall, WorkCallV1, WorkRuntimeProjection } from "$shared/ipc/bi
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
 import { documentMarkdown, WorkNotes } from "../lib/work-notes";
 
-const native = vi.hoisted(() => ({ work: vi.fn(), note: vi.fn(), resource: vi.fn() }));
+const native = vi.hoisted(() => ({
+  work: vi.fn(),
+  note: vi.fn(),
+  resource: vi.fn(),
+  modal: vi.fn(),
+}));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockComposerBindings } = await import("./composer-fixtures");
   return mockComposerBindings({
     workCall: native.work,
+    chromeModal: native.modal,
     noteCall: native.note,
     resourceCall: native.resource,
     sidebarSetHidden: async () => {},
@@ -29,6 +35,7 @@ async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
   const { notesTestServer } = await import("$shared/testing/notes/server");
   const { resourceTestServer } = await import("$shared/testing/resources/server");
   const notes = notesTestServer(snapshot.profile);
+  native.modal.mockClear().mockResolvedValue(undefined);
   native.note.mockImplementation(notes.call);
   native.resource.mockImplementation(resourceTestServer(snapshot.profile).call);
   const state = structuredClone(projection);
@@ -152,6 +159,186 @@ test.each(["Blocks", "Notes"])(
     }
   },
 );
+
+function picture() {
+  const bytes = Uint8Array.from(
+    atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgBAAAAwACS/Xd6gAAAABJRU5ErkJggg==",
+    ),
+    (c) => c.charCodeAt(0),
+  );
+  return new File([bytes], "private-name.png", { type: "image/png" });
+}
+
+function pasteFiles(target: HTMLElement, ...files: File[]) {
+  const data = new DataTransfer();
+  for (const file of files) data.items.add(file);
+  data.setData("text/plain", "https://example.test/clipboard");
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: data });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+async function focusCanvas(screen: Awaited<ReturnType<typeof workspace>>["screen"]) {
+  const canvas = () => screen.container.querySelector<HTMLElement>(".work-canvas");
+  await expect.poll(canvas, { timeout: 5000 }).not.toBeNull();
+  canvas()!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+}
+
+const pictureDialog = () =>
+  page.getByRole("dialog", { name: "Save this picture in Notes and add it to this canvas?" });
+
+test("an editor inside the canvas keeps a paste delivered to the window", async () => {
+  const { screen, close } = await workspace();
+  try {
+    await focusCanvas(screen);
+    const input = document.createElement("textarea");
+    screen.container.querySelector(".work-canvas")!.append(input);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    expect(pasteFiles(document.body, picture())).toBe(false);
+    await expect.element(pictureDialog()).not.toBeInTheDocument();
+  } finally {
+    await close();
+  }
+});
+
+test("pasting a picture waits for confirmation on the active canvas", async () => {
+  const { screen, environment, notes, close } = await workspace();
+  try {
+    const add = vi.spyOn(environment, "edit").mockResolvedValue(false);
+    const file = picture();
+    expect(pasteFiles(document.body, file)).toBe(false);
+    await focusCanvas(screen);
+    const input = document.createElement("textarea");
+    screen.container.append(input);
+    expect(pasteFiles(input, file)).toBe(false);
+    input.remove();
+    expect(pasteFiles(document.body, file, picture())).toBe(false);
+    expect(pasteFiles(document.body, new File(["text"], "plain.txt"))).toBe(false);
+    expect(pasteFiles(document.body, file)).toBe(true);
+    const preview = pictureDialog().getByRole("img", { name: "Image" });
+    await expect.element(preview).toBeVisible();
+    expect(preview.element().getAttribute("src")).toMatch(/^data:image\/png;base64,/u);
+    expect(notes.notes.size).toBe(0);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(pictureDialog()).not.toBeInTheDocument();
+    await expect.poll(() => native.modal.mock.calls).toEqual([[true], [false]]);
+    expect(notes.notes.size).toBe(0);
+    expect(add).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+test("a rejected picture creates neither a file nor a link", async () => {
+  const { screen, environment, notes, close } = await workspace();
+  try {
+    const add = vi.spyOn(environment, "edit").mockResolvedValue(false);
+    await focusCanvas(screen);
+    expect(pasteFiles(document.body, new File(["broken"], "bad.png", { type: "image/png" }))).toBe(
+      true,
+    );
+    await expect.element(pictureDialog().getByRole("alert")).toBeVisible();
+    await pictureDialog().getByRole("button", { name: "Close" }).click();
+    expect(notes.notes.size).toBe(0);
+    expect(add).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+test("a picture retry reuses the saved file after a lost reply", async () => {
+  const { screen, environment, notes, close } = await workspace();
+  try {
+    vi.spyOn(environment, "flushView").mockResolvedValue(true);
+    const add = vi.spyOn(environment, "edit").mockResolvedValue(true);
+    let lost = false;
+    native.note.mockImplementation(async (profile: string, call: NoteCall) => {
+      const result = await notes.call(profile, call);
+      if (call.kind !== "create" || lost) return result;
+      lost = true;
+      return { profile, response: { kind: "error", error: "outcome_unknown" } };
+    });
+    await focusCanvas(screen);
+    expect(pasteFiles(document.body, picture())).toBe(true);
+    const save = pictureDialog().getByRole("button", { name: "Save as note" });
+    await expect.element(save).toBeVisible();
+    (save.element() as HTMLButtonElement).click();
+    (save.element() as HTMLButtonElement).click();
+    await expect.element(pictureDialog().getByRole("alert")).toHaveTextContent("Check Notes");
+    expect(notes.notes.size).toBe(1);
+    expect(add).not.toHaveBeenCalled();
+    const [id] = notes.notes.keys();
+    await save.click();
+    await expect.element(pictureDialog()).not.toBeInTheDocument();
+    expect(notes.notes.size).toBe(1);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(add.mock.calls[0]?.[0]).toMatchObject({
+      kind: "add",
+      reference: { kind: "resource", resource: id },
+    });
+  } finally {
+    await close();
+  }
+});
+
+test("a picture whose placement failed can be added without writing the note again", async () => {
+  const { screen, environment, notes, close } = await workspace();
+  try {
+    vi.spyOn(environment, "flushView").mockResolvedValue(true);
+    const add = vi.spyOn(environment, "edit").mockResolvedValueOnce(false).mockResolvedValue(true);
+    await focusCanvas(screen);
+    expect(pasteFiles(document.body, picture())).toBe(true);
+    await pictureDialog().getByRole("button", { name: "Save as note" }).click();
+    await expect.element(pictureDialog().getByRole("alert")).toHaveTextContent("Saved in Notes");
+    const [saved] = [...notes.notes.values()];
+    expect(saved?.markdown).toMatch(
+      /^# Image\n\n!\[\]\(data:image\/png;base64,[A-Za-z0-9+/=]+\)\n$/u,
+    );
+    await pictureDialog().getByRole("button", { name: "Add to canvas" }).click();
+    await expect.element(pictureDialog()).not.toBeInTheDocument();
+    expect(notes.notes.size).toBe(1);
+    expect(add).toHaveBeenCalledTimes(2);
+    for (const [command] of add.mock.calls)
+      expect(command).toMatchObject({
+        kind: "add",
+        reference: { kind: "resource", resource: saved?.summary.id },
+      });
+  } finally {
+    await close();
+  }
+});
+
+test("a picture saved after leaving the canvas cannot place a card in another Work", async () => {
+  const { screen, environment, notes, editor, close } = await workspace();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    const add = vi.spyOn(environment, "edit").mockResolvedValue(false);
+    native.note.mockImplementation(async (profile: string, call: NoteCall) => {
+      const result = await notes.call(profile, call);
+      if (call.kind === "create") await pending;
+      return result;
+    });
+    await focusCanvas(screen);
+    expect(pasteFiles(document.body, picture())).toBe(true);
+    await pictureDialog().getByRole("button", { name: "Save as note" }).click();
+    await expect.poll(() => notes.notes.size).toBe(1);
+    environment.snapshot = null;
+    await expect.element(pictureDialog()).not.toBeInTheDocument();
+    release();
+    expect(await editor.flush()).toBe(true);
+    await new Promise(requestAnimationFrame);
+    expect(add).not.toHaveBeenCalled();
+  } finally {
+    release();
+    await close();
+  }
+});
 
 test("New note cannot place an older note when leaving its editor needs a retry", async () => {
   const { screen, environment, editor, notes, close } = await workspace();
