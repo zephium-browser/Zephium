@@ -190,6 +190,38 @@ fn cells(body: &Body, width: f32) -> Vec<Rect> {
     }
 }
 
+/// The place nearest to `wanted` that covers none of `taken`, with `gap`
+/// around it.
+pub fn free_place(wanted: Rect, taken: &[Rect], gap: f32) -> Rect {
+    let taken: Vec<Rect> = taken
+        .iter()
+        .map(|r| r.expand(Point::new(gap, gap)))
+        .collect();
+    let free = |r: &Rect| !taken.iter().any(|t| t.overlaps(*r));
+    if free(&wanted) {
+        return wanted;
+    }
+    // The nearest one touches something on one side at least.
+    let mut xs = vec![wanted.origin.x];
+    let mut ys = vec![wanted.origin.y];
+    for t in &taken {
+        xs.extend([t.origin.x - wanted.size.x, t.end().x]);
+        ys.extend([t.origin.y - wanted.size.y, t.end().y]);
+    }
+    let far = |r: &Rect| {
+        let off = r.origin - wanted.origin;
+        off.x * off.x + off.y * off.y
+    };
+    xs.iter()
+        .flat_map(|x| {
+            ys.iter()
+                .map(|y| Rect::new(*x, *y, wanted.size.x, wanted.size.y))
+        })
+        .filter(free)
+        .min_by(|a, b| far(a).total_cmp(&far(b)))
+        .unwrap_or(wanted)
+}
+
 /// How much of a column an arm takes, with the room after it.
 pub fn arm_height(arm: &Arm) -> f32 {
     let cells = cells(&arm.body, COLUMN);

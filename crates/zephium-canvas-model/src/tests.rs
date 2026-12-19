@@ -185,3 +185,15 @@ fn overlapping_cards_keep_stored_order_even_with_identical_low_bits() {
     assert_eq!(selection.focus, Some(back));
     assert_eq!(selection.cards(&index), [(back, bounds), (front, bounds)]);
 }
+
+#[test]
+fn a_dropped_card_lands_beside_what_is_there() {
+    let taken = [
+        Rect::new(0., 0., 100., 100.),
+        Rect::new(120., 0., 100., 300.),
+    ];
+    let free = Rect::new(400., 0., 50., 50.);
+    assert_eq!(search::free_place(free, &taken, 10.), free);
+    let moved = search::free_place(Rect::new(40., 90., 50., 50.), &taken, 10.);
+    assert_eq!(moved, Rect::new(40., 110., 50., 50.));
+}

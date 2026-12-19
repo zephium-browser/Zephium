@@ -573,6 +573,20 @@ impl SearchLayer {
         Some(self.world(self.laid.map.bounds()))
     }
 
+    /// Every part of the canvas something of the map stands on.
+    pub fn taken(&self) -> Vec<Rect> {
+        if self.now.is_none() {
+            return Vec::new();
+        }
+        let map = &self.laid.map;
+        let mut all = vec![map.subject];
+        all.extend(map.needs);
+        all.extend(&map.parts);
+        all.extend(map.arms.iter().map(|a| a.bounds()));
+        all.extend(map.past.iter().map(|p| p.0));
+        all.into_iter().map(|r| self.world(r)).collect()
+    }
+
     /// What should be in view when a search starts: the room for the subject
     /// and its first branches, whether they are there yet or not, and the
     /// searches before it.

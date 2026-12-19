@@ -62,6 +62,14 @@ impl<H: Capture> Check<'_, H> {
         }
         let kept = self.until(12, |s, _| s.kept().count() > before).await;
         record(&format!("search {n} picture carried out"), kept);
+        let covers = self.update(|s, _, cx| {
+            let taken = s.search.read(cx).taken();
+            let cards: Vec<CardId> = s.kept().map(|(_, id)| id).collect();
+            let cards = cards.iter().filter_map(|id| s.card(*id));
+            let mut places = cards.map(|c| c.bounds.rect());
+            places.any(|r| taken.iter().any(|t| t.overlaps(r)))
+        })?;
+        record(&format!("search {n} kept card covers nothing"), !covers);
         self.pause(600).await;
         self.picture(&format!("real-{n}-d2-kept"), None).await
     }

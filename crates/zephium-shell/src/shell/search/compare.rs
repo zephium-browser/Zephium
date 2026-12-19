@@ -69,6 +69,27 @@ fn lowest(entries: &[Entry]) -> Option<usize> {
     }
 }
 
+/// What to call one beside the others: its name, or where all are one thing
+/// only what sets it apart.
+fn which(e: &Entry, all: &[Entry]) -> String {
+    let Some(short) = &e.short else {
+        return e.title.clone();
+    };
+    if all.iter().any(|o| o.short.is_none()) {
+        return e.title.clone();
+    }
+    let apart = e
+        .traits
+        .iter()
+        .filter(|t| !all.iter().all(|o| o.traits.contains(t)));
+    let apart: Vec<&str> = apart.map(|(_, v)| v.as_str()).collect();
+    if apart.is_empty() {
+        short.clone()
+    } else {
+        apart.join(" · ")
+    }
+}
+
 impl SearchLayer {
     /// All that can be said of a thing beside another.
     fn compared(&self, e: &Entry) -> Vec<(String, String)> {
@@ -126,16 +147,30 @@ impl SearchLayer {
                         cx,
                     )),
             )
+            .when(self.comparing, |el| {
+                el.child(
+                    Button::new("close-compare", "Close")
+                        .on_press(act(|this, cx| this.compare(false, cx), cx)),
+                )
+            })
             .when(pages > 0 && pages == n, |el| {
                 let words = if n == 1 { "Keep" } else { "Keep all" };
-                el.child(Button::new("keep-marks", words).on_press(act(Self::keep_marked, cx)))
-            })
-            .when(n > 1, |el| {
-                let words = if self.comparing { "Fold" } else { "Compare" };
+                let kind = if self.comparing {
+                    ButtonKind::Main
+                } else {
+                    ButtonKind::Usual
+                };
                 el.child(
-                    Button::new("compare-marks", words)
+                    Button::new("keep-marks", words)
+                        .kind(kind)
+                        .on_press(act(Self::keep_marked, cx)),
+                )
+            })
+            .when(n > 1 && !self.comparing, |el| {
+                el.child(
+                    Button::new("compare-marks", "Compare")
                         .kind(ButtonKind::Main)
-                        .on_press(act(|this, cx| this.compare(!this.comparing, cx), cx)),
+                        .on_press(act(|this, cx| this.compare(true, cx), cx)),
                 )
             });
         let table = (self.comparing && n > 1).then(|| self.table(&entries, view, &look));
@@ -184,36 +219,53 @@ impl SearchLayer {
                 .flex_none()
                 .w(px(NAMES))
         };
-        // Pictures only where each has one, so nothing stands across a hole.
+        let alike = entries.iter().all(|e| e.short.is_some());
         let stills: Vec<Still> = entries
             .iter()
             .map(|e| self.seen_still(self.entry_seen(e)))
             .collect();
-        let pictured = stills.iter().all(|s| !s.is_none());
-        let pictures = pictured.then(|| {
-            line()
-                .pt(space::s16())
-                .child(label(String::new()))
-                .children(stills.into_iter().map(|still| {
-                    cell().child(div().h(px(column * 0.5)).child(Pane {
+        let pictured = stills.iter().any(|s| !s.is_none());
+        let heads = line()
+            .pt(space::s16())
+            .pb(space::s8())
+            .child(label(String::new()))
+            .children(entries.iter().zip(stills).map(|(e, still)| {
+                let corner = radius::badge();
+                let face = if still.is_none() {
+                    // Who sells it stands where the others are seen.
+                    let from = e.source.clone().unwrap_or_default();
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(corner)
+                        .bg(look.fill.quiet)
+                        .child(say(from, text::small(), 1, look.ink.tertiary, one))
+                        .into_any_element()
+                } else {
+                    Pane {
                         still,
-                        corner: radius::badge(),
+                        corner,
                         scale: one,
-                    }))
-                }))
-        });
-        // Where all are one thing, the rows say which is which.
-        let alike = entries.iter().all(|e| e.short.is_some());
-        let heads = (!alike).then(|| {
-            line()
-                .pt(space::s16())
-                .pb(space::s8())
-                .child(label(String::new()))
-                .children(entries.iter().map(|e| {
-                    let name = e.title.clone();
-                    cell().child(say(name, text::label(), 2, look.ink.primary, one))
-                }))
-        });
+                    }
+                    .into_any_element()
+                };
+                cell()
+                    .flex()
+                    .flex_col()
+                    .gap(space::s8())
+                    .when(pictured, |el| {
+                        el.child(div().flex_none().h(px(column * 0.5)).child(face))
+                    })
+                    .child(say(
+                        which(e, entries),
+                        text::label(),
+                        2,
+                        look.ink.primary,
+                        one,
+                    ))
+            }));
         let told = apart.into_iter().map(|row| {
             let price = row.name == "Price";
             let step = if price { text::title() } else { text::body() };
@@ -257,7 +309,7 @@ impl SearchLayer {
         let same = (!same.is_empty()).then(|| {
             line()
                 .py(space::s4())
-                .child(label("The same".into()))
+                .child(label("The same in all".into()))
                 .child(cell().w(room).child(say(
                     same.join(" · "),
                     text::body(),
@@ -267,9 +319,7 @@ impl SearchLayer {
                 )))
         });
         let list: Div = div()
-            .children(pictures)
-            .children(heads)
-            .when(alike && !pictured, |el| el.pt(space::s12()))
+            .child(heads)
             .children(told)
             .children(says)
             .children(same)
