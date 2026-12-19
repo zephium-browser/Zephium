@@ -118,6 +118,7 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
 
   function home() {
     mode = "rest";
+    base = 0;
     soft = false;
     motion.x = 0;
     motion.v = 0;
@@ -151,6 +152,10 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
   }
 
   function run(to: number) {
+    if (reducedMotion()) {
+      home();
+      return;
+    }
     target = to;
     mode = "spring";
     last = performance.now();
@@ -183,7 +188,7 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       motion.x = Math.max(-spread(), Math.min(spread(), base + reading.offset));
       motion.v = launch(reading.velocity);
       run(-reading.step * spread());
-    }
+    } else if (mode !== "rest") home();
     waiting = setTimeout(() => recover(request), ARRIVAL);
     void Promise.resolve(current.step(reading.step)).then(
       (accepted) => {
@@ -193,9 +198,19 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
     );
   }
 
+  function releaseTrack() {
+    if (mode !== "track") return;
+    motion.x = pending;
+    motion.v = 0;
+    run(0);
+  }
+
   function apply(reading: Reading) {
     if (reading.kind === "track") {
-      if (reducedMotion()) return;
+      if (reducedMotion()) {
+        if (mode !== "rest") home();
+        return;
+      }
       wake();
       if (mode !== "track") {
         mode = "track";
@@ -207,12 +222,13 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       current.sheet()?.style.setProperty("will-change", "transform");
       if (!frame) frame = requestAnimationFrame(tick);
     } else if (reading.kind === "commit") commit(reading);
-    else if (reading.kind === "cancel") {
-      if (reducedMotion() || mode !== "track") return;
-      motion.x = pending;
-      motion.v = 0;
-      run(0);
-    }
+    else if (reading.kind === "cancel") releaseTrack();
+  }
+
+  function finishWheel() {
+    clearTimeout(idle);
+    idle = undefined;
+    apply(tracker.idle());
   }
 
   function watch() {
@@ -223,8 +239,7 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
         idle = setTimeout(check, IDLE - quiet);
         return;
       }
-      idle = undefined;
-      apply(tracker.idle());
+      finishWheel();
     }, IDLE);
   }
 
@@ -233,13 +248,14 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
   let scrollingPins = false;
   const sink: SwipeSink = {
     began(dx, dy, time) {
-      scrollingPins = host.querySelector("[data-pins-overflow]:hover") !== null;
-      if (held || scrollingPins) return;
       clearTimeout(idle);
       idle = undefined;
       clearTimeout(lost);
+      releaseTrack();
+      scrollingPins = host.querySelector("[data-pins-overflow]:hover") !== null;
+      if (held || scrollingPins) return;
       // A sheet still settling is taken up from where it is.
-      base = mode === "spring" ? motion.x : mode === "track" ? pending : 0;
+      base = mode === "spring" ? motion.x : 0;
       tracker.begin();
       if (dx !== 0 || dy !== 0) sink.moved(dx, dy, time);
     },
@@ -266,7 +282,10 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       event.target.closest("input, textarea, select, [data-pins-overflow]")
     )
       return;
-    heard = performance.now();
+    // On a busy frame the next gesture can arrive before the idle timer runs.
+    const now = performance.now();
+    if (idle !== undefined && now - heard >= IDLE) finishWheel();
+    heard = now;
     const natural = event.webkitDirectionInvertedFromDevice !== false;
     const fingers = natural ? -event.deltaX : event.deltaX;
     // A sheet still settling is taken up from where it is.
