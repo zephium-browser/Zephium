@@ -1,14 +1,18 @@
 <script lang="ts" generics="P extends Record<string, unknown>">
   import type { Component, Snippet } from "svelte";
   import RenderBoundary from "../RenderBoundary";
+  import { loadView } from "./load";
   let {
     loader,
+    loaderKey,
     children,
     loadingLabel,
     failureLabel,
     retryLabel,
   }: {
     loader: () => Promise<{ default: Component<P> }>;
+    /** Stable page identity when each mount creates a new loader function. */
+    loaderKey?: object;
     children: Snippet<[Component<P>]>;
     loadingLabel: string;
     failureLabel: string;
@@ -19,12 +23,13 @@
   let attempt = $state(0);
   $effect(() => {
     const load = loader;
+    const key = loaderKey ?? load;
     void attempt;
     let current = true;
     component = null;
     failed = false;
     void Promise.resolve()
-      .then(() => (current ? load() : null))
+      .then(() => (current ? loadView(load, key) : null))
       .then(
         (module) => {
           if (current && module) component = module.default;
