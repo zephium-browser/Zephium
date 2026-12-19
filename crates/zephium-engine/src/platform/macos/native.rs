@@ -285,10 +285,10 @@ pub fn configure(
         identifier,
         expected_ephemeral_store.is_some(),
     )?;
-    if let Some(expected) = expected_ephemeral_store {
-        if objc2::rc::Retained::as_ptr(&data_store) != objc2::rc::Retained::as_ptr(expected) {
-            return Err("private WKWebView did not use its profile-owned data store".into());
-        }
+    if let Some(expected) = expected_ephemeral_store
+        && objc2::rc::Retained::as_ptr(&data_store) != objc2::rc::Retained::as_ptr(expected)
+    {
+        return Err("private WKWebView did not use its profile-owned data store".into());
     }
 
     unsafe { wk.setInspectable(true) };
@@ -1871,12 +1871,10 @@ mod capture_menu {
                     && weak
                         .load()
                         .is_some_and(|v| v.window().is_some_and(|w| w.isKeyWindow()))
-                {
-                    if let Some(text) =
+                    && let Some(text) =
                         unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSString>())
-                    {
-                        deliver(title.clone(), bounded_text(text, 4000));
-                    }
+                {
+                    deliver(title.clone(), bounded_text(text, 4000));
                 }
             });
             unsafe {

@@ -12,10 +12,10 @@ fn frames() -> &'static Mutex<HashMap<ContextId, Arc<WorkBrowserFrame>>> {
 }
 
 pub(crate) fn store(id: ContextId, frame: WorkBrowserFrame) {
-    if let Ok(mut map) = frames().lock() {
-        if map.len() < zephium_agentic::MAX_LIVE_CONTEXTS || map.contains_key(&id) {
-            map.insert(id, Arc::new(frame));
-        }
+    if let Ok(mut map) = frames().lock()
+        && (map.len() < zephium_agentic::MAX_LIVE_CONTEXTS || map.contains_key(&id))
+    {
+        map.insert(id, Arc::new(frame));
     }
 }
 

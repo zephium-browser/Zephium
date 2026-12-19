@@ -662,10 +662,9 @@ impl WorkNativeResource {
                 .history_back
                 .as_ref()
                 .and_then(|pending| pending.ticket)
+                && let Some(view) = self.view.as_mut()
             {
-                if let Some(view) = self.view.as_mut() {
-                    let _ = view.refuse_history_back(ticket);
-                }
+                let _ = view.refuse_history_back(ticket);
             }
             if let Some(gate) = self.view.as_ref().and_then(|view| view.work_navigation()) {
                 gate.refuse();
@@ -907,10 +906,10 @@ impl EngineHost {
                 .as_ref()
                 .and_then(|view| view.work_navigation())
                 .and_then(|gate| gate.settled_target());
-            if let (Some(view), Some(target)) = (resource.view.as_mut(), settled) {
-                if view.enroll_handed_on_document(target).is_err() {
-                    dispatched = false;
-                }
+            if let (Some(view), Some(target)) = (resource.view.as_mut(), settled)
+                && view.enroll_handed_on_document(target).is_err()
+            {
+                dispatched = false;
             }
         }
         if dispatched {

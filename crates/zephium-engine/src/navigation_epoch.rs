@@ -500,10 +500,10 @@ impl NavigationEpochTracker {
         if state.revoked || !state.auth_cleanup_owned {
             fence.revoke();
         }
-        if let Some(previous) = state.auth_cleanup_fence.replace(fence.clone()) {
-            if previous != fence {
-                previous.revoke();
-            }
+        if let Some(previous) = state.auth_cleanup_fence.replace(fence.clone())
+            && previous != fence
+        {
+            previous.revoke();
         }
     }
 

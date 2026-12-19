@@ -250,12 +250,13 @@ impl WorkNativeResource {
                 failure
             });
             read.retirement_ready();
-            if read.dispatched && !read.callback_returned {
-                if let Some(runtime) = self.view.as_ref().and_then(|view| view.semantic()) {
-                    if runtime.timeout(read.correlation.invocation()) && !handed_on {
-                        self.guard.fail();
-                    }
-                }
+            if read.dispatched
+                && !read.callback_returned
+                && let Some(runtime) = self.view.as_ref().and_then(|view| view.semantic())
+                && runtime.timeout(read.correlation.invocation())
+                && !handed_on
+            {
+                self.guard.fail();
             }
         }
     }
@@ -482,10 +483,10 @@ impl EngineHost {
                 SemanticRuntimePortFailure::NotReady
             });
         }
-        if let Some(wake) = &read.wake {
-            if wake.drained() {
-                read.wake = None;
-            }
+        if let Some(wake) = &read.wake
+            && wake.drained()
+        {
+            read.wake = None;
         }
         if read.refusal.is_none() && read.outcome.is_none() {
             if read.awaiting_presentation && present {
@@ -551,21 +552,19 @@ impl EngineHost {
             }
         }
         if read.refusal.is_some() || read.outcome.is_some() {
-            if read.dispatched && !read.callback_returned {
-                if let Some(runtime) = resource.view.as_ref().and_then(|view| view.semantic()) {
-                    if runtime.timeout(read.correlation.invocation()) {
-                        guard.fail();
-                    }
-                }
+            if read.dispatched
+                && !read.callback_returned
+                && let Some(runtime) = resource.view.as_ref().and_then(|view| view.semantic())
+                && runtime.timeout(read.correlation.invocation())
+            {
+                guard.fail();
             }
             let preserve = read.refusal.is_none()
                 && read.outcome.as_ref().is_some_and(|outcome| outcome.is_ok())
                 && resource.revocation.is_none()
                 && resource.destruction.is_none();
-            if preserve {
-                if let Some(wake) = &mut read.wake {
-                    wake.cancel();
-                }
+            if preserve && let Some(wake) = &mut read.wake {
+                wake.cancel();
             }
             let retired = preserve || read.retirement_ready();
             if read

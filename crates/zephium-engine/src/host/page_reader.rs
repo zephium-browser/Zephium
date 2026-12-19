@@ -70,10 +70,10 @@ pub(super) fn back_forward(slot: &Weak<RefCell<Option<Reader>>>, back_forward: b
     let Some(slot) = slot.upgrade() else {
         return;
     };
-    if let Ok(reader) = slot.try_borrow() {
-        if let Some(reader) = reader.as_ref() {
-            reader.back_forward(back_forward);
-        }
+    if let Ok(reader) = slot.try_borrow()
+        && let Some(reader) = reader.as_ref()
+    {
+        reader.back_forward(back_forward);
     };
 }
 
@@ -83,10 +83,10 @@ pub(super) fn attempt(slot: &Weak<RefCell<Option<Reader>>>, target: &str) {
         return;
     };
     let admitted = admits(target);
-    if let Ok(reader) = slot.try_borrow() {
-        if let Some(reader) = reader.as_ref() {
-            reader.attempt(admitted, target);
-        }
+    if let Ok(reader) = slot.try_borrow()
+        && let Some(reader) = reader.as_ref()
+    {
+        reader.attempt(admitted, target);
     };
 }
 
@@ -107,10 +107,10 @@ pub(super) fn commit(slot: &Weak<RefCell<Option<Reader>>>, epoch: u64, url: &str
     let Some(slot) = slot.upgrade() else {
         return;
     };
-    if let Ok(reader) = slot.try_borrow() {
-        if let Some(reader) = reader.as_ref() {
-            reader.commit(epoch, url);
-        }
+    if let Ok(reader) = slot.try_borrow()
+        && let Some(reader) = reader.as_ref()
+    {
+        reader.commit(epoch, url);
     };
 }
 
@@ -274,10 +274,10 @@ impl EngineHost {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
         for view in self.views.values() {
-            if let Ok(reader) = view.page_reader.try_borrow() {
-                if let Some(reader) = reader.as_ref() {
-                    reader.set_enabled(on);
-                }
+            if let Ok(reader) = view.page_reader.try_borrow()
+                && let Some(reader) = reader.as_ref()
+            {
+                reader.set_enabled(on);
             }
         }
         if !on {

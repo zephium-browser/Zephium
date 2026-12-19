@@ -1084,12 +1084,11 @@ fn native_error_codes(error: &NSError) -> Vec<(&'static str, isize)> {
             "other"
         };
         out.push((label, error.code()));
-        if remaining > 0 {
-            if let Some(inner) = unsafe { error.userInfo().objectForKey(NSUnderlyingErrorKey) }
+        if remaining > 0
+            && let Some(inner) = unsafe { error.userInfo().objectForKey(NSUnderlyingErrorKey) }
                 .and_then(|inner| inner.downcast_ref::<NSError>().map(Retained::from))
-            {
-                append(&inner, remaining - 1, out);
-            }
+        {
+            append(&inner, remaining - 1, out);
         }
     }
     let mut out = Vec::with_capacity(5);

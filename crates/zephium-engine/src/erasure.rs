@@ -380,10 +380,10 @@ pub(crate) fn prepare_profile_directory(root: &Path, profile: ProfileId) -> io::
             // The canonical parent already exists; create exactly one typed
             // child so a final-component symlink can never be traversed by a
             // recursive directory creator.
-            if let Err(create_error) = fs::create_dir(&path) {
-                if create_error.kind() != io::ErrorKind::AlreadyExists {
-                    return Err(create_error);
-                }
+            if let Err(create_error) = fs::create_dir(&path)
+                && create_error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(create_error);
             }
         }
         Err(error) => return Err(error),

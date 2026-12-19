@@ -1362,20 +1362,15 @@ impl EngineHost {
                 // Title callbacks carry no navigation identifier. Do not let
                 // an inactive spare, transitional document, or callback
                 // queued by the prior document publish directly into chrome.
-                if let Some(epoch) = title_navigation.current_committed() {
-                    if title_navigation.is_current(epoch) {
-                        let id = title_id.get();
-                        let queued_permit = title_permit.clone();
-                        let queued_navigation = title_navigation.clone();
-                        with_title_observation(id, move |host| {
-                            host.emit_title_observation(
-                                id,
-                                &queued_permit,
-                                &queued_navigation,
-                                epoch,
-                            );
-                        });
-                    }
+                if let Some(epoch) = title_navigation.current_committed()
+                    && title_navigation.is_current(epoch)
+                {
+                    let id = title_id.get();
+                    let queued_permit = title_permit.clone();
+                    let queued_navigation = title_navigation.clone();
+                    with_title_observation(id, move |host| {
+                        host.emit_title_observation(id, &queued_permit, &queued_navigation, epoch);
+                    });
                 }
             });
 

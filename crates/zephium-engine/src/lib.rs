@@ -1031,10 +1031,10 @@ impl RetirementGate {
     }
 
     fn cancel_discard(&mut self, id: ItemId, probe: DiscardProbeId) {
-        if let Some(binding) = self.tracked_items.get_mut(&id) {
-            if binding.pending_discard == Some(probe) {
-                binding.pending_discard = None;
-            }
+        if let Some(binding) = self.tracked_items.get_mut(&id)
+            && binding.pending_discard == Some(probe)
+        {
+            binding.pending_discard = None;
         }
     }
 
@@ -1405,10 +1405,10 @@ fn dispatch_layout_turn(
                             .remove(&window);
                         let applied = host.set_content(window, tree, region, active, hint);
                         #[cfg(any(target_os = "macos", target_os = "windows"))]
-                        if let Some(id) = focus.filter(|_| applied) {
-                            if !host.focus_page(id) {
-                                eprintln!("engine: a page was in no window to take the keyboard");
-                            }
+                        if let Some(id) = focus.filter(|_| applied)
+                            && !host.focus_page(id)
+                        {
+                            eprintln!("engine: a page was in no window to take the keyboard");
                         }
                         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                         let _ = focus;
@@ -1681,10 +1681,10 @@ impl Drop for UserContentDispatchPermit {
             return;
         };
         state.retained_bytes = retained_bytes;
-        if !self.scope_committed {
-            if let Some(profile) = self.provisional_profile {
-                state.known_profile_scopes.remove(&profile);
-            }
+        if !self.scope_committed
+            && let Some(profile) = self.provisional_profile
+        {
+            state.known_profile_scopes.remove(&profile);
         }
     }
 }
@@ -1849,15 +1849,14 @@ impl PendingLayout {
             self.active,
             self.focus,
         );
-        if let Some((id, request)) = self.preview_after {
-            if applied
-                && self
-                    .item_tokens
-                    .iter()
-                    .any(|(item, token)| *item == id && token.load(Ordering::Acquire))
-            {
-                capture(&request, host);
-            }
+        if let Some((id, request)) = self.preview_after
+            && applied
+            && self
+                .item_tokens
+                .iter()
+                .any(|(item, token)| *item == id && token.load(Ordering::Acquire))
+        {
+            capture(&request, host);
         }
         applied
     }
@@ -2525,16 +2524,12 @@ impl WebviewEngine {
                     f(host, done);
                 }
             });
-            if !admitted {
-                if let Some(done) = take(&queued_slot) {
-                    refused(done);
-                }
-            }
-        });
-        if !queued {
-            if let Some(done) = take(&slot) {
+            if !admitted && let Some(done) = take(&queued_slot) {
                 refused(done);
             }
+        });
+        if !queued && let Some(done) = take(&slot) {
+            refused(done);
         }
     }
 
@@ -3262,18 +3257,14 @@ impl Engine for WebviewEngine {
                         first_url_after_reply,
                     );
                 });
-                if !admitted {
-                    if let Some(id) = page {
-                        sink(EngineEventIngress::global(
-                            EngineEvent::ExtensionPageClosed { profile, id },
-                        ));
-                    }
+                if !admitted && let Some(id) = page {
+                    sink(EngineEventIngress::global(
+                        EngineEvent::ExtensionPageClosed { profile, id },
+                    ));
                 }
             });
-            if !scheduled {
-                if let Some((id, token)) = page.zip(token) {
-                    lock_retirement_gate(&self.retirement).forget_item_if_token(id, &token);
-                }
+            if !scheduled && let Some((id, token)) = page.zip(token) {
+                lock_retirement_gate(&self.retirement).forget_item_if_token(id, &token);
             }
             NativeDispatch::from_scheduled(scheduled)
         }
@@ -4252,14 +4243,12 @@ impl Engine for WebviewEngine {
             {
                 host::shutdown(done);
             }
-        }) {
-            if let Some(done) = completion
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take()
-            {
-                done(false);
-            }
+        }) && let Some(done) = completion
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            done(false);
         }
     }
 }

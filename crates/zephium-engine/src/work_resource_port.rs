@@ -393,10 +393,11 @@ impl WorkResourceGuard {
             .map(|deadline| deadline.min(original))
     }
     pub(crate) fn construction_timed_out(&self) {
-        if self.construction_current() && self.is_healthy() {
-            if let Some(health) = &self.health {
-                health.construction_timed_out();
-            }
+        if self.construction_current()
+            && self.is_healthy()
+            && let Some(health) = &self.health
+        {
+            health.construction_timed_out();
         }
     }
     pub(crate) fn document_policy(&self) -> zephium_agentic::WorkBrowserDocumentPolicy {
@@ -1357,11 +1358,10 @@ impl WorkObservationTask {
     }
     fn deliver(&mut self, owner: zephium_agentic::WorkBrowserObservationCompletion) {
         self.guard.read_terminal_begin();
-        if let Some(completion) = self.completion.take() {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| completion(owner))).is_err()
-            {
-                self.guard.fail();
-            }
+        if let Some(completion) = self.completion.take()
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| completion(owner))).is_err()
+        {
+            self.guard.fail();
         }
         self.guard.read_terminal_end();
         self.permit.release();
@@ -1444,13 +1444,12 @@ impl EngineAgentBrowserPort {
         };
         // A group's pages share one run; each still opens in its own store
         // (the run's anonymous one, or the person's session for its site).
-        if let Some(group) = &self.admission.group {
-            if group
+        if let Some(group) = &self.admission.group
+            && group
                 .upgrade()
                 .is_none_or(|group| group.work != request.resource().identity().work())
-            {
-                return reject(request, ContextPortFailure::NativeRefused);
-            }
+        {
+            return reject(request, ContextPortFailure::NativeRefused);
         }
         let health = request.take_resource_health_reporter();
         let health_permit = if health.is_some() {
@@ -1555,8 +1554,8 @@ impl EngineAgentBrowserPort {
                             host.handle_work_lifecycle_task(task)
                         });
                     }
-                }) {
-                    if let Some(task) = slot
+                })
+                    && let Some(task) = slot
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .take()
@@ -1567,7 +1566,6 @@ impl EngineAgentBrowserPort {
                         }
                         task.complete(Outcome::Refused);
                     }
-                }
             }))
         })
         .unwrap_or(false);
@@ -1648,14 +1646,12 @@ impl EngineAgentBrowserPort {
                             host.handle_work_observation_task(task)
                         });
                     }
-                }) {
-                    if let Some(task) = slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take()
-                    {
-                        task.refuse(SemanticRuntimePortFailure::Shutdown);
-                    }
+                }) && let Some(task) = slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
+                    task.refuse(SemanticRuntimePortFailure::Shutdown);
                 }
             }))
         })

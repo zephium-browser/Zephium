@@ -152,13 +152,12 @@ fn over_budget<K: Copy>(mut frames: Vec<(K, usize, Instant)>, budget: usize) -> 
 fn reframe_cover(view: &NSView, frame: NSRect) {
     let size = view.frame().size;
     view.setFrame(frame);
-    if (size.width - frame.size.width).abs() >= 0.01
-        || (size.height - frame.size.height).abs() >= 0.01
+    if ((size.width - frame.size.width).abs() >= 0.01
+        || (size.height - frame.size.height).abs() >= 0.01)
+        && let Some(layer) = view.layer()
     {
-        if let Some(layer) = view.layer() {
-            // SAFETY: clearing layer contents on the AppKit main thread.
-            unsafe { layer.setContents(None) };
-        }
+        // SAFETY: clearing layer contents on the AppKit main thread.
+        unsafe { layer.setContents(None) };
     }
 }
 
@@ -655,10 +654,10 @@ impl ContentStage {
         let animation = translation(from, to, SLIDE_SECONDS);
         let stage = Weak::from_retained(&self.retain());
         let arrived = block2::RcBlock::new(move || {
-            if let Some(stage) = stage.load() {
-                if stage.ivars().motion_generation.get() == generation {
-                    stage.settle_motion();
-                }
+            if let Some(stage) = stage.load()
+                && stage.ivars().motion_generation.get() == generation
+            {
+                stage.settle_motion();
             }
         });
         CATransaction::begin();
@@ -1292,10 +1291,10 @@ impl ContentStage {
         if !attached {
             return true;
         }
-        if let Ok(views) = self.ivars().views.try_borrow() {
-            if let Some(view) = views.get(&id) {
-                view.presentation_permit.store(false, Ordering::Release);
-            }
+        if let Ok(views) = self.ivars().views.try_borrow()
+            && let Some(view) = views.get(&id)
+        {
+            view.presentation_permit.store(false, Ordering::Release);
         }
         let serial = self.ivars().document_serial.get().wrapping_add(1);
         self.ivars().document_serial.set(serial);
@@ -1438,17 +1437,15 @@ impl ContentStage {
         CATransaction::setDisableActions(true);
         view.setFrame(frame);
         CATransaction::commit();
-        if created {
-            if let Some(layer) = view.layer() {
-                let fade = CABasicAnimation::animationWithKeyPath(Some(ns_string!("opacity")));
-                // SAFETY: opacity takes NSNumber values.
-                unsafe {
-                    fade.setFromValue(Some(&NSNumber::new_f64(0.0)));
-                    fade.setToValue(Some(&NSNumber::new_f64(1.0)));
-                }
-                fade.setDuration(0.14);
-                layer.addAnimation_forKey(&fade, Some(ns_string!("zephium.preview.fade")));
+        if created && let Some(layer) = view.layer() {
+            let fade = CABasicAnimation::animationWithKeyPath(Some(ns_string!("opacity")));
+            // SAFETY: opacity takes NSNumber values.
+            unsafe {
+                fade.setFromValue(Some(&NSNumber::new_f64(0.0)));
+                fade.setToValue(Some(&NSNumber::new_f64(1.0)));
             }
+            fade.setDuration(0.14);
+            layer.addAnimation_forKey(&fade, Some(ns_string!("zephium.preview.fade")));
         }
     }
 
@@ -1536,12 +1533,11 @@ impl ContentStage {
         let seconds = motion_seconds();
         let stage = Weak::from_retained(&self.retain());
         let arrived = block2::RcBlock::new(move || {
-            if let Some(stage) = stage.load() {
-                if stage.ivars().preview_generation.get() == generation {
-                    if let Some(layer) = stage.layer() {
-                        layer.setMasksToBounds(false);
-                    }
-                }
+            if let Some(stage) = stage.load()
+                && stage.ivars().preview_generation.get() == generation
+                && let Some(layer) = stage.layer()
+            {
+                layer.setMasksToBounds(false);
             }
         });
         CATransaction::begin();
@@ -1631,11 +1627,11 @@ impl ContentStage {
         for view in views {
             view.removeFromSuperview();
         }
-        if let Some((tab, _)) = displaced.as_deref() {
-            if let Some(layer) = self.page_layer(*tab) {
-                layer.removeAnimationForKey(ns_string!("zephium.preview.x"));
-                layer.removeAnimationForKey(ns_string!("zephium.preview.y"));
-            }
+        if let Some((tab, _)) = displaced.as_deref()
+            && let Some(layer) = self.page_layer(*tab)
+        {
+            layer.removeAnimationForKey(ns_string!("zephium.preview.x"));
+            layer.removeAnimationForKey(ns_string!("zephium.preview.y"));
         }
         if let Some(layer) = self.layer() {
             layer.setMasksToBounds(false);
@@ -1825,11 +1821,11 @@ impl ContentStage {
             let borrowed = unsafe { event.as_ref() };
             if borrowed.keyCode() == 53 {
                 let canceled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if let Some(stage) = weak.load() {
-                        if stage.ivars().drag_generation.get() == generation {
-                            stage.cancel_split_drag(false);
-                            return true;
-                        }
+                    if let Some(stage) = weak.load()
+                        && stage.ivars().drag_generation.get() == generation
+                    {
+                        stage.cancel_split_drag(false);
+                        return true;
                     }
                     false
                 }))
@@ -1852,10 +1848,10 @@ impl ContentStage {
                 let Some(mtm) = MainThreadMarker::new() else {
                     return;
                 };
-                if let Some(stage) = weak.get(mtm).load() {
-                    if stage.ivars().drag_generation.get() == generation {
-                        stage.cancel_split_drag(false);
-                    }
+                if let Some(stage) = weak.get(mtm).load()
+                    && stage.ivars().drag_generation.get() == generation
+                {
+                    stage.cancel_split_drag(false);
                 }
             }));
         });
@@ -2642,10 +2638,8 @@ impl ContentStage {
                 parked.remove(&id);
             }
         });
-        if !started {
-            if let Ok(mut parking) = self.ivars().parking.try_borrow_mut() {
-                parking.remove(&id);
-            }
+        if !started && let Ok(mut parking) = self.ivars().parking.try_borrow_mut() {
+            parking.remove(&id);
         }
     }
 

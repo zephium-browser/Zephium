@@ -842,22 +842,23 @@ impl WorkNativeResource {
             let projection_current = guard.frame_projection_current();
             #[cfg(not(target_os = "windows"))]
             let projection_current = guard.is_healthy();
-            if projection_current && document_current {
-                if let Some((width, height, png)) = encoded {
-                    super::work_frames::store(
-                        id,
-                        zephium_agentic::WorkBrowserFrame {
-                            generation,
-                            width,
-                            height,
-                            png: Arc::new(png),
-                        },
-                    );
-                    // Windows finishes byte encoding after the observation's
-                    // normal application wake. Publish this replacement through
-                    // the original resource receiver as soon as it is ready.
-                    guard.notify_frame_projection();
-                }
+            if projection_current
+                && document_current
+                && let Some((width, height, png)) = encoded
+            {
+                super::work_frames::store(
+                    id,
+                    zephium_agentic::WorkBrowserFrame {
+                        generation,
+                        width,
+                        height,
+                        png: Arc::new(png),
+                    },
+                );
+                // Windows finishes byte encoding after the observation's
+                // normal application wake. Publish this replacement through
+                // the original resource receiver as soon as it is ready.
+                guard.notify_frame_projection();
             }
             #[cfg(target_os = "windows")]
             drop(frame_rendering_guard);
@@ -1607,10 +1608,10 @@ impl EngineHost {
                 if let Some(task) = task {
                     task.complete(Outcome::Destroyed);
                 }
-            } else if !resource.retirement_clean || resource.deadline_expired {
-                if let Some(task) = resource.destruction.take() {
-                    task.complete(Outcome::Refused);
-                }
+            } else if (!resource.retirement_clean || resource.deadline_expired)
+                && let Some(task) = resource.destruction.take()
+            {
+                task.complete(Outcome::Refused);
             }
             return;
         }
@@ -1767,21 +1768,20 @@ impl EngineHost {
                     // Start the existing native quiet interval concurrently;
                     // never consume its ready ticket or sample a URL until the
                     // original visual capture has returned.
-                    if let Some(gate) = &finalizing {
-                        if resource.document_finalization_wake.is_none()
-                            && resource.document_finalization_ready.is_none()
-                            && !matches!(
-                                resource.progress_document_finalization(gate),
-                                DocumentFinalizationProgress::Pending
-                            )
-                        {
-                            #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
-                            guard.record_failure_cause(
-                                ResourceFailureCause::DocumentFinalizationRefused,
-                            );
-                            guard.fail();
-                            resource.retire_construction();
-                        }
+                    if let Some(gate) = &finalizing
+                        && resource.document_finalization_wake.is_none()
+                        && resource.document_finalization_ready.is_none()
+                        && !matches!(
+                            resource.progress_document_finalization(gate),
+                            DocumentFinalizationProgress::Pending
+                        )
+                    {
+                        #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
+                        guard.record_failure_cause(
+                            ResourceFailureCause::DocumentFinalizationRefused,
+                        );
+                        guard.fail();
+                        resource.retire_construction();
                     }
                     return;
                 }

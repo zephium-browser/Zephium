@@ -256,16 +256,16 @@ impl WorkPublicSearchProvider for BrowserSearch {
             if !self.mine(scope) || limits.validate().is_err() {
                 return Err(WorkPublicSearchError::NotDispatched(WorkError::Invalid));
             }
-            if let Some(WorkSearchPage::Results(hits)) = page {
-                if let Some(evidence) = self.evidence(hits) {
-                    if !BROWSER_SEARCH_USAGE.within(limits) {
-                        return Err(WorkPublicSearchError::NotDispatched(WorkError::Capacity));
-                    }
-                    return Ok(WorkPublicSearchResult {
-                        evidence,
-                        usage: BROWSER_SEARCH_USAGE,
-                    });
+            if let Some(WorkSearchPage::Results(hits)) = page
+                && let Some(evidence) = self.evidence(hits)
+            {
+                if !BROWSER_SEARCH_USAGE.within(limits) {
+                    return Err(WorkPublicSearchError::NotDispatched(WorkError::Capacity));
                 }
+                return Ok(WorkPublicSearchResult {
+                    evidence,
+                    usage: BROWSER_SEARCH_USAGE,
+                });
             }
             self.fall_back(scope, limits).await
         })

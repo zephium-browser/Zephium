@@ -84,10 +84,8 @@ fn report_find_refusal(
     request: Option<FindRequest>,
     report: impl FnOnce(String, u32, Option<u32>),
 ) {
-    if !accepted {
-        if let Some(request) = request {
-            report(request.query, 0, None);
-        }
+    if !accepted && let Some(request) = request {
+        report(request.query, 0, None);
     }
 }
 

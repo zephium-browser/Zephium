@@ -1662,15 +1662,15 @@ fn enqueue_bounded_pending(pending: &mut VecDeque<QueuedHostTask>, queued: Queue
     // for the same native object even across intervening work. This overload
     // escape hatch prevents one object from crowding itself out; ordinary
     // operation above preserves every ordering barrier.
-    if let Some(key) = queued.key {
-        if let Some(index) = pending.iter().rposition(|task| task.key == Some(key)) {
-            if queued.priority < pending[index].priority {
-                return true;
-            }
-            pending.remove(index);
-            pending.push_back(queued);
+    if let Some(key) = queued.key
+        && let Some(index) = pending.iter().rposition(|task| task.key == Some(key))
+    {
+        if queued.priority < pending[index].priority {
             return true;
         }
+        pending.remove(index);
+        pending.push_back(queued);
+        return true;
     }
 
     let replace = match queued.priority {
@@ -1822,14 +1822,13 @@ pub(crate) fn shutdown(done: Box<dyn FnOnce(bool) + Send>) {
             host.shutdown(done);
         }
     });
-    if !admitted {
-        if let Some(done) = completion
+    if !admitted
+        && let Some(done) = completion
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
-        {
-            done(false);
-        }
+    {
+        done(false);
     }
 }
 

@@ -97,10 +97,10 @@ impl super::EngineHost {
     /// Lets extensions hear what the manager reports to the shell, once per
     /// turn of the main loop and only for profiles whose extensions listen.
     pub(crate) fn watch_extension_downloads(&self) {
-        if let Some(downloads) = &self.downloads {
-            if !WATCHED.with(|watched| watched.replace(true)) {
-                watch(downloads);
-            }
+        if let Some(downloads) = &self.downloads
+            && !WATCHED.with(|watched| watched.replace(true))
+        {
+            watch(downloads);
         }
     }
 }

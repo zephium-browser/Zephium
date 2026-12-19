@@ -354,7 +354,8 @@ impl EngineAgentBrowserPort {
         if accepted || executed.load(Ordering::Acquire) {
             return WorkBrowserHistoryBackDispatch::Scheduled;
         }
-        let rejected = match slot
+
+        match slot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
@@ -365,8 +366,7 @@ impl EngineAgentBrowserPort {
                 self.admission.fail_invariant();
                 WorkBrowserHistoryBackDispatch::Scheduled
             }
-        };
-        rejected
+        }
     }
     pub(in crate::agent_context_port) fn schedule_work_navigation(
         &self,
@@ -428,14 +428,12 @@ impl EngineAgentBrowserPort {
                             host.handle_work_navigation_task(task)
                         });
                     }
-                }) {
-                    if let Some(task) = slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take()
-                    {
-                        task.complete(Err(ContextPortFailure::Shutdown));
-                    }
+                }) && let Some(task) = slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
+                    task.complete(Err(ContextPortFailure::Shutdown));
                 }
             }))
         })

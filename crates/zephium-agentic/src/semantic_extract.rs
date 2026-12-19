@@ -1792,35 +1792,34 @@ pub(crate) fn extract_semantic_read_inner<'a>(
                 if media_probe.is_some() && media.len() >= 12 {
                     media_probe_incomplete = true;
                 }
-                if media.len() < 12 {
-                    if let Some(SemanticExtractedValue::Text(name)) =
+                if media.len() < 12
+                    && let Some(SemanticExtractedValue::Text(name)) =
                         row.fields().first().map(SemanticExtractedField::value)
-                    {
-                        let span = name.source_span();
-                        let identity = sources[usize::from(span.start)
-                            ..usize::from(span.start) + usize::from(span.len)]
-                            .iter()
-                            .map(|source| source.fragment().id())
-                            .collect::<Vec<_>>();
-                        let identity = read.record_identity_sources(&identity);
-                        #[cfg(feature = "probe-harness")]
-                        if media_probe.is_some() {
-                            for id in &identity {
-                                if media_probe_sources.len() >= 128 {
-                                    media_probe_incomplete = true;
-                                    break;
-                                }
-                                if let Some(source) = read.media_probe_source(record, *id) {
-                                    media_probe_sources.push(source);
-                                } else {
-                                    media_probe_incomplete = true;
-                                }
+                {
+                    let span = name.source_span();
+                    let identity = sources
+                        [usize::from(span.start)..usize::from(span.start) + usize::from(span.len)]
+                        .iter()
+                        .map(|source| source.fragment().id())
+                        .collect::<Vec<_>>();
+                    let identity = read.record_identity_sources(&identity);
+                    #[cfg(feature = "probe-harness")]
+                    if media_probe.is_some() {
+                        for id in &identity {
+                            if media_probe_sources.len() >= 128 {
+                                media_probe_incomplete = true;
+                                break;
+                            }
+                            if let Some(source) = read.media_probe_source(record, *id) {
+                                media_probe_sources.push(source);
+                            } else {
+                                media_probe_incomplete = true;
                             }
                         }
-                        read.count_media_relations(&identity, &mut media_diagnostics);
-                        if let Some(plan) = read.media_for_record(record, &identity, result_guard) {
-                            media.push(plan);
-                        }
+                    }
+                    read.count_media_relations(&identity, &mut media_diagnostics);
+                    if let Some(plan) = read.media_for_record(record, &identity, result_guard) {
+                        media.push(plan);
                     }
                 }
                 record = record.saturating_add(1);
@@ -1948,19 +1947,17 @@ fn admit_fields<'a>(
                         .find(|f| f.name() == *name)
                         .map(SemanticExtractedField::value)
                 })
-            {
-                if !observed
+                && !observed
                     .get("price")
                     .and_then(Option::as_ref)
                     .is_some_and(|fact| {
                         crate::semantic_money::single_currency_amount(price.as_str())
                             == Some(fact.value.as_str())
                     })
-                {
-                    for key in ["price_basis", "nightly_rate"] {
-                        if let Some(fact) = observed.get_mut(key) {
-                            *fact = None;
-                        }
+            {
+                for key in ["price_basis", "nightly_rate"] {
+                    if let Some(fact) = observed.get_mut(key) {
+                        *fact = None;
                     }
                 }
             }
@@ -2003,29 +2000,22 @@ fn admit_fields<'a>(
         {
             continue;
         }
-        if observed.contains_key("offer_basis") {
-            if let RawValue::Money {
+        if observed.contains_key("offer_basis")
+            && let RawValue::Money {
                 amount,
                 currency,
                 sources: cited,
             } = &raw_field.value
-            {
-                if observed.contains_key(field_schema.name())
-                    && !observed
-                        .get(field_schema.name())
-                        .and_then(Option::as_ref)
-                        .is_some_and(|offer| {
-                            offer.sources.iter().any(|token| cited.contains(token))
-                                && crate::semantic_money::supports_money(
-                                    &offer.value,
-                                    amount,
-                                    currency,
-                                )
-                        })
-                {
-                    continue;
-                }
-            }
+            && observed.contains_key(field_schema.name())
+            && !observed
+                .get(field_schema.name())
+                .and_then(Option::as_ref)
+                .is_some_and(|offer| {
+                    offer.sources.iter().any(|token| cited.contains(token))
+                        && crate::semantic_money::supports_money(&offer.value, amount, currency)
+                })
+        {
+            continue;
         }
         let kept = (sources.len(), counters.clone());
         let value = match admit_value(
@@ -2059,10 +2049,11 @@ fn admit_fields<'a>(
             Err(error) => return Err(error),
         };
         present[schema_index] = true;
-        if record && subject.is_none() {
-            if let SemanticExtractedValue::Text(text) = &value {
-                (subject, observed) = bind(text, sources);
-            }
+        if record
+            && subject.is_none()
+            && let SemanticExtractedValue::Text(text) = &value
+        {
+            (subject, observed) = bind(text, sources);
         }
         fields.push(SemanticExtractedField {
             name: field_schema.name().to_owned(),
@@ -3076,42 +3067,40 @@ fn resolve_source_url(
         (!preview.truncated() && exact_public_url(preview.text()))
             .then(|| (preview.text().to_owned(), fragment.id().model_token()))
     };
-    if field == crate::SemanticReadField::ImageSource {
-        if let Some(subject) = subject {
-            let candidates = read.images_for_record(&subject.sources);
-            if let Some(found) = candidates
-                .iter()
-                .copied()
-                .filter_map(observed)
-                .find(|(url, _)| proposed == Some(url.as_str()))
-                .or_else(|| candidates.iter().copied().find_map(observed))
-            {
-                return Ok(found);
-            }
-            if subject
-                .sources
-                .first()
-                .and_then(|id| read.fragment(*id))
-                .is_some_and(|name| {
-                    name.record_root()
-                        .is_some_and(|root| read.property_cards.contains(&root))
-                        || name
-                            .provenance()
-                            .origin()
-                            .as_url()
-                            .domain()
-                            .is_some_and(|host| {
-                                host == "booking.com" || host.ends_with(".booking.com")
-                            })
-                })
-            {
-                return Err(SemanticExtractionError::SourceInvalid {
-                    check: SemanticSourceCheck::CardImage,
-                });
-            }
-            // Native matching is optional enrichment. The existing observed,
-            // cited/labelled URL path below supplies candidates, never pixels.
+    if field == crate::SemanticReadField::ImageSource
+        && let Some(subject) = subject
+    {
+        let candidates = read.images_for_record(&subject.sources);
+        if let Some(found) = candidates
+            .iter()
+            .copied()
+            .filter_map(observed)
+            .find(|(url, _)| proposed == Some(url.as_str()))
+            .or_else(|| candidates.iter().copied().find_map(observed))
+        {
+            return Ok(found);
         }
+        if subject
+            .sources
+            .first()
+            .and_then(|id| read.fragment(*id))
+            .is_some_and(|name| {
+                name.record_root()
+                    .is_some_and(|root| read.property_cards.contains(&root))
+                    || name
+                        .provenance()
+                        .origin()
+                        .as_url()
+                        .domain()
+                        .is_some_and(|host| host == "booking.com" || host.ends_with(".booking.com"))
+            })
+        {
+            return Err(SemanticExtractionError::SourceInvalid {
+                check: SemanticSourceCheck::CardImage,
+            });
+        }
+        // Native matching is optional enrichment. The existing observed,
+        // cited/labelled URL path below supplies candidates, never pixels.
     }
     let subject = subject.map(|subject| subject.name.as_str());
     if field == crate::SemanticReadField::DocumentAddress {
@@ -3209,13 +3198,12 @@ fn resolve_source_url(
             return Ok(found);
         }
     }
-    if field == crate::SemanticReadField::LinkDestination {
-        if let Some(found) = cited
+    if field == crate::SemanticReadField::LinkDestination
+        && let Some(found) = cited
             .iter()
             .find_map(|fragment| address_in_text(*fragment, proposed, subject))
-        {
-            return Ok(found);
-        }
+    {
+        return Ok(found);
     }
     Err(SemanticExtractionError::SourceInvalid {
         check: if field == crate::SemanticReadField::ImageSource {

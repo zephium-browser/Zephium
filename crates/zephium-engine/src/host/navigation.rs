@@ -68,22 +68,22 @@ fn navigation_observation_events(
     // A single native notification produces at most these two bounded events,
     // and duplicate Source/History/KVO notifications become no-ops.
     let mut events = Vec::with_capacity(2);
-    if let Some(url) = url.filter(|url| navigation::is_browser_target_str(url)) {
-        if previous.url.as_deref() != Some(url) {
-            let url = url.to_owned();
-            previous.url = Some(url.clone());
-            events.push(EngineEvent::UrlChanged { id, url });
-        }
+    if let Some(url) = url.filter(|url| navigation::is_browser_target_str(url))
+        && previous.url.as_deref() != Some(url)
+    {
+        let url = url.to_owned();
+        previous.url = Some(url.clone());
+        events.push(EngineEvent::UrlChanged { id, url });
     }
-    if let Some((can_go_back, can_go_forward)) = history {
-        if previous.history != Some((can_go_back, can_go_forward)) {
-            previous.history = Some((can_go_back, can_go_forward));
-            events.push(EngineEvent::NavState {
-                id,
-                can_go_back,
-                can_go_forward,
-            });
-        }
+    if let Some((can_go_back, can_go_forward)) = history
+        && previous.history != Some((can_go_back, can_go_forward))
+    {
+        previous.history = Some((can_go_back, can_go_forward));
+        events.push(EngineEvent::NavState {
+            id,
+            can_go_back,
+            can_go_forward,
+        });
     }
     events
 }
@@ -280,10 +280,8 @@ impl EngineHost {
             .get(&id)
             .is_some_and(|view| view.presentable && view.title_ready == Some(epoch))
             && self.navigation_is_attributed(id, source_permit, source_navigation, epoch);
-        if still_current {
-            if let Some(title) = title {
-                source_permit.emit(&self.sink, EngineEvent::TitleChanged { id, title });
-            }
+        if still_current && let Some(title) = title {
+            source_permit.emit(&self.sink, EngineEvent::TitleChanged { id, title });
         }
     }
 

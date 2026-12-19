@@ -1214,14 +1214,14 @@ impl AgentCommittedProviderInput {
         if u64::from(measurement.tokens()) > self.input_token_limit {
             return Err(AgentProviderRequestError::ProviderInputBudget);
         }
-        if let Some(existing) = self.metrics.structured_input_tokens {
-            if matches!(
+        if let Some(existing) = self.metrics.structured_input_tokens
+            && matches!(
                 existing.quality(),
                 SemanticTokenCountQuality::ExactLocal | SemanticTokenCountQuality::ProviderExact
-            ) && existing.tokens() != measurement.tokens()
-            {
-                return Err(AgentProviderRequestError::ProviderInputCountMismatch);
-            }
+            )
+            && existing.tokens() != measurement.tokens()
+        {
+            return Err(AgentProviderRequestError::ProviderInputCountMismatch);
         }
         self.metrics.structured_input_tokens =
             Some(AgentProviderInputTokenCount::from_measurement(measurement));
@@ -7406,15 +7406,14 @@ fn model_reported_reservation(body: &[u8]) -> Result<u32, AgentProviderRequestEr
     fn image_bytes(value: &Value, images: &mut u32, bytes: &mut usize) {
         match value {
             Value::Object(object) => {
-                if object.get("type").and_then(Value::as_str) == Some("input_image") {
-                    if let Some(url) = object
+                if object.get("type").and_then(Value::as_str) == Some("input_image")
+                    && let Some(url) = object
                         .get("image_url")
                         .and_then(Value::as_str)
                         .filter(|url| url.starts_with("data:"))
-                    {
-                        *images = images.saturating_add(1);
-                        *bytes = bytes.saturating_add(url.len());
-                    }
+                {
+                    *images = images.saturating_add(1);
+                    *bytes = bytes.saturating_add(url.len());
                 }
                 object
                     .values()

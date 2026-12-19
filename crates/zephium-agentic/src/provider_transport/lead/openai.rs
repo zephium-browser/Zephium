@@ -108,10 +108,9 @@ pub(super) fn body(
     if matches!(
         request.model.provider,
         WorkModelProvider::OpenAi | WorkModelProvider::Cloud
-    ) {
-        if let Some(key) = &request.cache_key {
-            body.insert("prompt_cache_key".into(), json!(key));
-        }
+    ) && let Some(key) = &request.cache_key
+    {
+        body.insert("prompt_cache_key".into(), json!(key));
     }
     body.insert("max_output_tokens".into(), json!(request.max_output_tokens));
     if let Some(calls) = target.search_calls.filter(|_| native_search) {
