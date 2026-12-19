@@ -3608,6 +3608,7 @@
   "native_extensions_more": "Extensions…",
   "native_refresh": "Refresh",
   "native_duplicate_tab": "Duplicate Tab",
+  "native_sleep_tab": "Sleep Tab",
   "native_copy_link": "Copy Link",
   "native_autofill_password_more": "AutoFill Password…",
   "native_bookmark_tab": "Bookmark Tab",

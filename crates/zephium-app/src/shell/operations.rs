@@ -180,9 +180,6 @@ impl Shell {
         }
     }
 
-    /// The person asked this tab's page to go now. The request joins the same
-    /// probe-guarded discard path as the automatic sleeping model, so running
-    /// media, a kept-awake site or the page's own veto still wins.
     fn operation_sleep_tab(&mut self, id: ItemId) -> OperationDisposition {
         if self.request_manual_sleep(id) {
             operation_result(

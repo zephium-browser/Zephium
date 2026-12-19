@@ -231,7 +231,6 @@ pub enum TabAction {
     CloseOthers,
     /// Closes the open tabs listed after this one.
     CloseBelow,
-    /// Lets go of the page now instead of after the idle grace.
     Sleep,
 }
 

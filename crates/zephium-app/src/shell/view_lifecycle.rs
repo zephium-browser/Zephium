@@ -224,8 +224,6 @@ pub(super) struct ResidencyState {
     pub(super) discard_protected_until: std::collections::HashMap<ItemId, std::time::Instant>,
     /// While a warm spare may be waiting, the last browsing activity.
     pub(super) spare_activity: Option<std::time::Instant>,
-    /// Hidden tabs the person asked to put to sleep now. Cleared when the tab
-    /// is shown again or its view retires.
     manual_sleep: std::collections::HashSet<ItemId>,
 }
 
@@ -562,10 +560,6 @@ impl Shell {
         }
     }
 
-    /// The person asked this tab's page to go now. It joins the same
-    /// probe-guarded discard path as the automatic model, skipping only the
-    /// idle grace and the warm set. A tab in front, a kept-awake site and
-    /// running media still win, and the page's own veto is unchanged.
     pub(super) fn request_manual_sleep(&mut self, id: ItemId) -> bool {
         if !self.items.tab(id).is_some_and(TabState::has_view)
             || self.discard_protected_leaves().contains(&id)
@@ -1079,7 +1073,6 @@ impl Shell {
         if self.site_kept_awake(id, false) || self.keeps_running(id) {
             return false;
         }
-        // A manual request skips only the idle grace and the warm set.
         if self.residency.manual_sleep.contains(&id) {
             return true;
         }
@@ -1152,9 +1145,6 @@ impl Shell {
             id,
             std::time::Instant::now() + self.residency.discard_protected_retry,
         );
-        // A manual request that was refused or timed out is asked once: the
-        // page has said no for now, and retrying would wake it again and
-        // again. The person can ask again from the tab menu.
         self.residency.manual_sleep.remove(&id);
     }
 
@@ -1565,8 +1555,6 @@ impl Shell {
 
     pub(super) fn touch(&mut self, id: ItemId) {
         self.cancel_discard_probe(id);
-        // Showing the tab answers a manual sleep request; it must not be
-        // discarded again as soon as it hides.
         self.residency.manual_sleep.remove(&id);
         self.residency
             .last_focus
