@@ -97,7 +97,11 @@ impl Shell {
         }
         let Some(id) = self.place.card() else {
             // An empty canvas says where you are in its middle.
-            let room = (well.size.width - size::field_closed()) / 2. - left - space::s24();
+            // The open field is wider, and the name gives way to it.
+            let open = size::field_open().min(well.size.width - space::s32() * 2.);
+            let closed = size::field_closed();
+            let field = closed + (open - closed).max(px(0.)) * self.field_part();
+            let room = (well.size.width - field) / 2. - left - space::s24();
             let room = room - size::control_m() * away;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
