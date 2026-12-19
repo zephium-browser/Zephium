@@ -62,6 +62,7 @@ const defaults = {
   "ui.font-size": "13",
   "ui.code-font": "system",
   "ui.theme-contrast": "50",
+  "tabs.preview-size": "390x844",
   "tabs.archive": "never",
   "tabs.external-position": "new-tab",
   "tabs.close-button": "hover",

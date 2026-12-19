@@ -73,6 +73,7 @@ pub(crate) fn labels(app: &tauri::AppHandle) -> Vec<String> {
 enum Routed {
     Act(MiniAction),
     EditAddress,
+    Unavailable,
 }
 
 fn routed(id: &str) -> Option<Routed> {
@@ -84,6 +85,12 @@ fn routed(id: &str) -> Option<Routed> {
         "mini.openInMain" => Routed::Act(MiniAction::OpenInMain),
         "mini.keepOnTop" => Routed::Act(MiniAction::KeepOnTop(None)),
         "url.focus" => Routed::EditAddress,
+        // A preview cannot resize the main tab behind this window.
+        "page.togglePreview"
+        | "page.rotatePreview"
+        | "page.previewPhone"
+        | "page.previewLargePhone"
+        | "page.previewTablet" => Routed::Unavailable,
         _ => return None,
     })
 }
@@ -115,6 +122,7 @@ pub(crate) fn route_page_key(
 fn carry_out(app: &tauri::AppHandle, window: u64, route: Routed) -> OperationAdmission {
     match route {
         Routed::EditAddress => crate::ui_admission(edit_address(app, window)),
+        Routed::Unavailable => crate::ui_admission(false),
         Routed::Act(action) => act(app, window, action),
     }
 }
@@ -752,6 +760,15 @@ mod tests {
         assert_eq!(act("mini.openInMain"), Some(MiniAction::OpenInMain));
         assert_eq!(act("mini.keepOnTop"), Some(MiniAction::KeepOnTop(None)));
         assert_eq!(routed("url.focus"), Some(Routed::EditAddress));
+        for id in [
+            "page.togglePreview",
+            "page.rotatePreview",
+            "page.previewPhone",
+            "page.previewLargePhone",
+            "page.previewTablet",
+        ] {
+            assert_eq!(routed(id), Some(Routed::Unavailable));
+        }
         // The main window's own commands still reach it.
         for id in [
             "tab.new",

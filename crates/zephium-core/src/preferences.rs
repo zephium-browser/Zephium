@@ -61,6 +61,7 @@ pub const KEYS: &[&str] = &[
     "ui.font-size",
     "ui.code-font",
     "tabs.archive",
+    "tabs.preview-size",
     "tabs.external-position",
     "tabs.close-button",
     "ui.theme-contrast",
@@ -251,6 +252,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         "tabs.external-position" => {
             matches!(value, "new-tab" | "end" | "after-current" | "mini")
         }
+        "tabs.preview-size" => crate::layout::PagePreview::from_setting(value).is_some(),
         // How long a Today tab may sit unused before it closes into History.
         "tabs.archive" => matches!(value, "never" | "12h" | "1d" | "7d"),
         "tabs.close-button" => matches!(value, "hover" | "always"),
@@ -456,6 +458,21 @@ mod tests {
         assert!(value_allowed("time.retention", "365"));
         assert!(!value_allowed("time.retention", "7"));
         assert!(value_allowed("time.track", "false"));
+    }
+
+    #[test]
+    fn preview_dimensions_are_a_single_canonical_pair() {
+        let key = "tabs.preview-size";
+        assert!(KEYS.contains(&key));
+        for value in ["1x9999", "390x844", "1280x720", "9999x1"] {
+            assert!(value_allowed(key, value), "{value:?}");
+        }
+        for value in [
+            "", "x", "0x844", "390x0", "390x", "x100", "1x1x2", "390X844", "1.5x3", "-9x5",
+            "1x+20", "12x0001", "3x 4", "10000x1", "1x10000",
+        ] {
+            assert!(!value_allowed(key, value), "{value:?}");
+        }
     }
 
     #[test]
