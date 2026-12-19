@@ -1,0 +1,156 @@
+//! The live profile writer never crosses the host boundary. Long-lived
+//! drivers get their own protocol, without an accessor to the writer.
+use super::Profile;
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::{broadcast, mpsc, watch};
+use zephium_core::session::PersistedProfile;
+use zephium_product::{
+    connected::{WorkflowRequest, WorkspaceControl},
+    workspace::{self as w, Checkpoints, Key},
+    *,
+};
+use zephium_workflows as flow;
+
+#[derive(Clone)]
+pub(crate) struct Product {
+    id: ProfileId,
+    writer: ProductService,
+}
+
+impl Product {
+    pub(crate) async fn open(path: PathBuf, profile: PersistedProfile) -> Result<Self, Error> {
+        Ok(Self {
+            id: profile.id,
+            writer: ProductService::open(path, profile, None).await?,
+        })
+    }
+    pub(crate) async fn close(self) -> Result<(), Error> {
+        self.writer.close().await
+    }
+    pub(crate) fn runs<H: w::Host + Checkpoints + 'static>(
+        &self,
+        host: Arc<H>,
+    ) -> w::RunService<H> {
+        w::RunService::new(self.writer.clone(), host)
+    }
+    pub(crate) fn runner(
+        &self,
+        scope: Scope,
+        browser: flow::Browser,
+        pauses: mpsc::Sender<flow::Pause>,
+    ) -> Result<flow::Runner, flow::Error> {
+        self.check(scope.profile)?;
+        flow::Runner::new(scope, self.writer.clone(), browser, pauses)
+    }
+    pub(crate) fn control(&self) -> (WorkspaceControl, mpsc::Receiver<WorkflowRequest>) {
+        WorkspaceControl::new(self.id, self.writer.clone(), Profile::admit)
+    }
+    pub(crate) fn sessions(&self) -> outside::Sessions {
+        outside::Sessions::new(
+            self.writer.clone(),
+            zephium_agents::HostConfig::Native(Default::default()),
+        )
+    }
+    fn check(&self, id: ProfileId) -> Result<(), Error> {
+        if self.id == id {
+            Ok(())
+        } else {
+            Err(Error::Invalid)
+        }
+    }
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Operation> {
+        self.writer.subscribe()
+    }
+    pub(crate) fn suggestions(&self) -> watch::Receiver<u64> {
+        self.writer.suggestions()
+    }
+    pub(crate) async fn resume(&self) -> Result<Option<(SpaceId, WorkspaceId)>, Error> {
+        self.writer.resume().await
+    }
+    pub(crate) async fn read(&self, scope: Scope, q: Query) -> Result<View, Error> {
+        self.check(scope.profile)?;
+        self.writer.read(scope, q).await
+    }
+    pub(crate) async fn snapshot(&self, scope: Scope) -> Result<Snapshot, Error> {
+        self.check(scope.profile)?;
+        self.writer.snapshot(scope).await
+    }
+    pub(crate) async fn proposals_in_space(&self, scope: Scope) -> Result<Vec<Pending>, Error> {
+        self.check(scope.profile)?;
+        self.writer.proposals_in_space(scope).await
+    }
+    pub(crate) async fn field_drafts(
+        &self,
+        id: ProfileId,
+    ) -> Result<Vec<(FieldPlace, String)>, Error> {
+        self.check(id)?;
+        self.writer.field_drafts(id).await
+    }
+    pub(crate) async fn save_draft(
+        &self,
+        id: ProfileId,
+        place: FieldPlace,
+        body: String,
+    ) -> Result<(), Error> {
+        self.check(id)?;
+        self.writer.save_draft(id, place, body).await
+    }
+    pub(crate) async fn save_position(
+        &self,
+        id: ProfileId,
+        page: ItemId,
+        url: String,
+        at: PagePosition,
+    ) -> Result<bool, Error> {
+        self.check(id)?;
+        self.writer.save_position(id, page, url, at).await
+    }
+    pub(crate) async fn propose(
+        &self,
+        scope: Scope,
+        proposal: Proposal,
+    ) -> Result<ResourceId, Error> {
+        self.check(scope.profile)?;
+        self.writer.propose(scope, proposal).await
+    }
+    pub(crate) async fn decide(
+        &self,
+        scope: Scope,
+        id: ResourceId,
+        allow: bool,
+    ) -> Result<Option<Operation>, Error> {
+        self.check(scope.profile)?;
+        self.writer.decide(scope, id, allow).await
+    }
+    pub(crate) async fn remember(&self, scope: Scope, text: String) -> Result<Operation, Error> {
+        self.check(scope.profile)?;
+        self.writer.remember(scope, text).await
+    }
+    pub(crate) async fn submit(
+        &self,
+        scope: Scope,
+        rev: Revision,
+        intent: Intent,
+    ) -> Result<Operation, Error> {
+        self.edit(scope, rev, CanvasEdit::Intent(intent)).await
+    }
+    pub(crate) async fn edit(
+        &self,
+        scope: Scope,
+        rev: Revision,
+        change: CanvasEdit,
+    ) -> Result<Operation, Error> {
+        self.check(scope.profile)?;
+        self.writer.edit(scope, rev, change).await
+    }
+}
+impl Checkpoints for Product {
+    async fn load(&self, key: Key) -> w::Result<Vec<u8>> {
+        self.check(key.profile)?;
+        self.writer.load(key).await
+    }
+    async fn replace(&self, key: Key, previous: u64, bytes: Vec<u8>) -> w::Result<()> {
+        self.check(key.profile)?;
+        self.writer.replace(key, previous, bytes).await
+    }
+}

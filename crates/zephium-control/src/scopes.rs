@@ -68,6 +68,18 @@ pub struct ScopeSet {
 }
 
 impl ScopeSet {
+    pub fn workspace(change: bool) -> Self {
+        use Scope::*;
+        let mut global = BTreeSet::from([DeskRead, TasksRead, NotesRead]);
+        if change {
+            global.extend([DeskWrite, TasksWrite, NotesWrite, TabsWrite]);
+        }
+        Self {
+            global,
+            bound: None,
+            browser_access: change,
+        }
+    }
     pub fn command_line(browser_access: bool) -> Self {
         use Scope::*;
         let mut global = BTreeSet::from(COMMON_READ);

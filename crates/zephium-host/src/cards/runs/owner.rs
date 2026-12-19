@@ -151,6 +151,7 @@ impl Book {
     pub(crate) async fn apply(
         self: Arc<Self>,
         scope: Scope,
+        base: Option<p::Revision>,
         ask: RunAsk,
     ) -> Admission<Option<Key>> {
         use RunAsk::*;
@@ -304,7 +305,11 @@ impl Book {
         })
         .map_err(|_| Refusal::Busy)?;
         let (words, session) = match ask {
-            Start(request) => (request.words.clone(), runs.start_request(request).await),
+            Start(request) => (
+                request.words.clone(),
+                runs.start_request(request, base.ok_or(Refusal::Scope)?)
+                    .await,
+            ),
             Continue(k) => (String::new(), runs.continue_run(k).await),
             #[cfg(debug_assertions)]
             Script(script, words, resume) => (
@@ -601,7 +606,7 @@ impl RunView {
 // An interrupted process owns no live driver. Keep the checkpoint intact,
 // including the in-flight action fence checked again by RunService::resume.
 pub(in crate::cards) async fn recover(
-    service: &ProductService,
+    service: &Product,
     profile: zephium_core::ids::ProfileId,
 ) -> std::result::Result<(), p::Error> {
     let mut scope = Scope {

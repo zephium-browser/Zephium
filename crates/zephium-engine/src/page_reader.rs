@@ -373,9 +373,14 @@ pub enum PageActFailure {
     Failed,
 }
 
+struct ActionGuard {
+    check: Box<dyn Fn() -> bool + Send + Sync>,
+    prepared: std::sync::atomic::AtomicBool,
+}
+
 /// The read a step is planned on: its passages' nodes, as observed.
 pub struct PageRead {
-    guard: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
+    guard: std::sync::OnceLock<ActionGuard>,
     id: u64,
     epoch: u64,
     observation: zephium_agentic::SemanticObservation,
@@ -384,12 +389,23 @@ pub struct PageRead {
 }
 
 impl PageRead {
-    /// Checked after the fresh native observation, immediately before dispatch.
+    /// Recheck both the native observation and the eventual handoff. A
+    /// retained action may wait for the page to request the recipe.
     pub fn guard_action(&self, guard: impl Fn() -> bool + Send + Sync + 'static) -> bool {
-        self.guard.set(Box::new(guard)).is_ok()
+        self.guard
+            .set(ActionGuard {
+                check: Box::new(guard),
+                prepared: Default::default(),
+            })
+            .is_ok()
     }
     pub(crate) fn admitted(&self) -> bool {
-        self.guard.get().is_none_or(|guard| guard())
+        self.guard.get().is_some_and(|g| (g.check)())
+    }
+    fn reserve_action(&self) -> bool {
+        self.guard
+            .get()
+            .is_some_and(|g| !g.prepared.swap(true, std::sync::atomic::Ordering::AcqRel))
     }
 
     /// Its identity, as its readout carries it.
@@ -917,6 +933,9 @@ pub(crate) mod read {
         if !stored.admitted() {
             return Err(PageActFailure::Refused);
         }
+        if !stored.reserve_action() {
+            return Err(PageActFailure::Refused);
+        }
         zephium_agentic::PersonDirectedAction::prepare(
             &prepared,
             zephium_agentic::SemanticActionAttemptId::new(attempt).ok_or(PageActFailure::Failed)?,
@@ -1065,6 +1084,17 @@ pub(crate) mod read {
             assert_ne!(planned, later);
             let bound = super::super::planned_read(tab, planned).expect("bound read");
             assert_eq!(bound.id(), planned);
+            assert!(!bound.admitted());
+            let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let check = live.clone();
+            assert!(bound.guard_action(move || check.load(std::sync::atomic::Ordering::Acquire)));
+            assert!(bound.admitted());
+            assert!(bound.reserve_action());
+            assert!(bound.admitted());
+            assert!(!bound.reserve_action());
+            live.store(false, std::sync::atomic::Ordering::Release);
+            assert!(!bound.admitted());
+            assert!(!bound.guard_action(|| true));
             for sequence in 3..=9 {
                 publish(sequence, "More reads");
             }

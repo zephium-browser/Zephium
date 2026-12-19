@@ -226,18 +226,18 @@ impl Runner {
                     if let Some(report) = &self.progress {
                         report(j.run, index, step);
                     }
+                    let shown = self.browser.pin(self.scope, w.id, step);
                     let decision = j.decision(index, approvals, &self.pauses, cancel).await?;
                     match (decision, step) {
                         (Decision::Cancel, _) => return Ok(true),
                         (Decision::HandledByPerson, _) => {}
                         (Decision::AllowOnce, Step::Action { at, .. }) => {
-                            let page = tokio::select! {
-                                biased;
-                                _ = cancel.wait_for(|b| *b) => return Ok(true),
-                                page = self.browser.visit(&at.url) => page.map_err(|e|e.at(index))?,
-                            };
+                            let page = shown.ok_or(Error::Step {
+                                index,
+                                why: Reason::Invisible,
+                            })?;
                             self.browser
-                                .press(&page, at, cancel)
+                                .press(page, at, cancel)
                                 .await
                                 .map_err(|e| e.at(index))?;
                         }
@@ -410,11 +410,25 @@ impl<'a> Journal<'a> {
         pauses: &mpsc::Sender<Pause>,
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Decision, Error> {
-        if approvals
+        use zephium_product::{
+            authority::{self, Ask, Caller, Decision as Admission},
+            workspace::Effect,
+        };
+        let approved = approvals
             .iter()
-            .any(|a| a.covers(self.scope, &self.workflow, index))
-        {
-            return Ok(Decision::AllowOnce);
+            .any(|a| a.covers(self.scope, &self.workflow, index));
+        let id = self.workflow.id;
+        match authority::admit(
+            Caller::Workflow(id),
+            &Ask::Step {
+                workflow: id,
+                effect: Effect::Irreversible,
+                approved,
+            },
+        ) {
+            Admission::Allowed => return Ok(Decision::AllowOnce),
+            Admission::Refused(_) => return Err(Error::InvalidApproval),
+            Admission::NeedsYou(_) => {}
         }
         let step = self
             .workflow
@@ -429,7 +443,7 @@ impl<'a> Journal<'a> {
             _ = cancel.wait_for(|b| *b) => Decision::Cancel,
             answer = async {
                 pauses.send(Pause { run: self.run, index, step, reply }).await.ok()?;
-                rx.await.ok()
+                tokio::time::timeout(std::time::Duration::from_secs(120),rx).await.ok()?.ok()
             } => answer.unwrap_or(Decision::Cancel),
         };
         if !matches!(decision, Decision::Cancel) {

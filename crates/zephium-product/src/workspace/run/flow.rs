@@ -370,7 +370,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if mode == ReadMode::Public {
             s.changed = item.changed;
         }
-        require(self.state.admits(s.card) && item.changed == s.changed)?;
+        require(self.state.admits(&item) && item.changed == s.changed)?;
         if let Some(selected) = self
             .state
             .request
@@ -384,7 +384,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // again is for what can be done on it, which only the live page has.
         let mut words = None;
         let from = match item.origin {
-            Origin::Card(id) | Origin::Search(id) => Some(id),
+            Origin::Card(id) | Origin::Search(id) | Origin::Result(id, _) => Some(id),
             _ => None,
         };
         if let CardKind::Page(id) = item.kind
@@ -441,7 +441,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 if failed
                     && !search
                     && mode == ReadMode::Public
-                    && let Origin::Search(list) | Origin::Card(list) = origin
+                    && let Origin::Search(list) | Origin::Result(list, _) | Origin::Card(list) =
+                        origin
                 {
                     self.choose(list, 1).await?;
                 }

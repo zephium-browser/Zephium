@@ -2165,26 +2165,10 @@ impl WebviewEngine {
         }
     }
 
-    /// Runs one step the person directed on `tab`'s document at `epoch`,
-    /// through the same fixed recipes as Work; `done` says whether it took.
+    /// Obtain before sharing the engine with page surfaces.
     #[cfg(feature = "agentic-browser")]
-    pub fn page_act(
-        &self,
-        tab: ItemId,
-        epoch: u64,
-        read: u64,
-        proposal: zephium_agentic::SemanticActionProposal,
-        done: impl FnOnce(Result<(), page_reader::PageActFailure>) + Send + 'static,
-    ) {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let _ = self.run(move || {
-            host::try_with(move |host| host.page_act(tab, epoch, read, proposal, Box::new(done)));
-        });
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            let _ = (tab, epoch, read, proposal);
-            done(Err(page_reader::PageActFailure::Failed));
-        }
+    pub fn page_actions(&mut self) -> PageActions {
+        PageActions(self.dispatch.clone())
     }
 
     /// Scrolls `tab`'s document at `epoch` to `quote` and marks it, without
@@ -4319,6 +4303,32 @@ pub fn run_windows_semantic_action_guard_probe(
     request_id: u64,
 ) -> Result<[bool; 5], zephium_agentic::WindowsSemanticProbeFailure> {
     platform::windows::run_semantic_action_guard_probe(request_id)
+}
+
+#[cfg(feature = "agentic-browser")]
+pub struct PageActions(MainThreadDispatch);
+#[cfg(feature = "agentic-browser")]
+impl PageActions {
+    /// Runs one step the person directed on `tab`'s document at `epoch`,
+    /// through the same fixed recipes as Work; `done` says whether it took.
+    pub fn page_act(
+        &self,
+        tab: ItemId,
+        epoch: u64,
+        read: u64,
+        proposal: zephium_agentic::SemanticActionProposal,
+        done: impl FnOnce(Result<(), page_reader::PageActFailure>) + Send + 'static,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = (self.0)(Box::new(move || {
+            host::try_with(move |host| host.page_act(tab, epoch, read, proposal, Box::new(done)));
+        }));
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (tab, epoch, read, proposal);
+            done(Err(page_reader::PageActFailure::Failed));
+        }
+    }
 }
 
 #[cfg(test)]

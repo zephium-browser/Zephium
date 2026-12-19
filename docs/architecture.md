@@ -71,7 +71,7 @@ The owner is the only writer. The interface reads a feed and asks through `Windo
 The six live feeds are immutable latest values.
 
 - `places` holds the sidebar space, spaces, ordered workspace rows, last removal and apps.
-- `canvas` holds the current scope and workspace, shared cards, groups, connections, page addresses and positions, and file sizes. Card locations, workflow boards, pieces and search subjects remain here.
+- `canvas` holds the current scope and workspace, shared cards, groups, connections, page addresses and positions, and file sizes. Card locations, workflow boards, pieces and search subjects remain here. A live or restored `SearchView` carries a shared `SearchPlaces`. The view measures text and pictures and passes a `SearchPlan` to `place`. The host keeps the latest plan and shares its `SearchMap` until the measurements change. `CanvasView::kept` joins saved pages and pictures by their parent search and result key, even after navigation. Earlier cards with only a search origin have no recorded key.
 - `pages` maps resident cards in this workspace to shared address, title, loading, history arrows, sound, failure, crash and navigation state. The host sends pictures separately with the stage and navigation that produced them. Only GPUI surfaces and decoded display images live in the shell.
 - `runs` holds shared run rows with state, plan, activity, page readings, requests for permission and the answer with its calculated outputs. The profile keeps live drivers and up to sixteen recent rows. Opening an older answer loads its checkpoint. Workflow playback carries the workspace, step and single-use question id.
 - `attention` holds tasks with workspace labels, knowledge in scope and workflows.
@@ -80,6 +80,8 @@ The six live feeds are immutable latest values.
 `Window::changes` wakes the shell. Once per frame `advance` takes the six pointers and the latest product revision. Individual feeds keep the revision at which their content changed. The shell applies the frame before resuming the asking view. `Window::content` reads visible note and picture resources on demand. The shell keeps display helpers and ticketed gestures in `model.rs`.
 
 The clock follows scheduled workflows in all spaces. A scheduled run uses the last run’s workspace if it is still active and undated, otherwise Today in that space. The clock reads the local date again on wake. It keeps only one missed occurrence and admits a run only after checking the stored workflow again.
+
+The profile exposes the window link without a product writer. The app check and gallery can obtain a small fixture interface only on a throwaway profile. A window id stays with the issued frame and its queue. A run given the workspace can read cards up to the revision the person saw, plus its own new cards.
 
 The following sketch shows the full target, including the services in moves 6 and 8 and window records in move 10. Product types come from `zephium_core::product`.
 
@@ -153,11 +155,12 @@ A card kind: (1) the variant in `core::product::CardKind` and its record in `sto
 
 ## 5. Agents and pages
 
-- **One door.** Every change, from anyone, is an `Ask` with a `Caller`: `Person(WindowId)`, `Agent(run Key)`, `Outside { client, grant }`, `Workflow(id)`. `Profile::admit(caller, &ask)` in `zephium-host/src/door.rs` decides with the pure rules in `zephium-product/src/authority.rs`: allowed, refused, or `NeedsYou` with a prompt. Only the door holds the product writer and the engine's action calls, so nothing can go around it. **Today** the same decision is made in three places (`contract::Frame::allows`, `runs::Visible`, `WorkspaceControl::target`); they share the writer but not the rule.
+- **One door.** `Profile::admit(caller, &ask)` in `zephium-host/src/door.rs` applies `zephium-product/src/authority.rs` to a window id, run key, authenticated client and grant, or workflow id. A caller and request without an explicit rule are refused. The door owns the profile writer and constructs the run, workflow and control services. Only the door holds the engine's page action handle. The shared engine can read a document but cannot dispatch a semantic step.
 - **What each caller may do.** A person: anything in their window's scope. Zephium's agent: its run's workspace, the cards it opened or was given at the revision the person saw. An outside agent: what its grant names (space, change, pages, workflows), ended the moment the grant is. A workflow: its reviewed steps; a step that sends or changes stops unless that step was allowed.
 - **Checked twice.** Admission decides; then, just before the native act, the host re-checks the document epoch, that the page is still shown, that the person has not touched it, and that the offer is under two minutes old. An effect class (`Local`, `Send`, `Publish`, `Pay`, `Delete`, `Irreversible`) comes from the host's own fresh reading of the page. Anything but `Local` asks the person, in plain words, once. A lost receipt is "unknown", never retried.
 - **Page content is data.** Pages have no message channel to the application. Their text enters only through the isolated reader: bounded, refused on sensitive sites, with recognised secrets removed, and typed as a reading. A reading cannot become an `Ask`; only a model's tool call can, and it enters the door as `Caller::Agent`. Page-supplied strings are never command names, never opened without `navigation::is_allowed`, and never logged.
-- **Outside agents use the same path.** The control server (command line and MCP) is mounted when a profile opens and turns each call into an `Ask` from `Caller::Outside`. **Today** nothing mounts it in the running application.
+- **Outside agents use the same path.** An ordinary profile watches the Outside agents setting in What Zephium knows. The default is off. A temporary profile has no listener. A local command line or MCP client pairs for the current space with the person's approval. The setting persists. Grants end on revocation, disable or profile close. The worker checks the same grant generation again before committing or releasing content. Revocation interrupts a pending read, watch or workflow. Opening a second endpoint for the same identity fails.
+- **Native dispatch.** The host pins the displayed document before asking. A fresh semantic reading must still resolve the target. A single-use guard checks the presentation, input serial, document, age and cancellation at the native handoff. On macOS this happens when the page pulls the action. On Windows it happens immediately before invoking it.
 
 ## 6. Performance rules
 
@@ -183,8 +186,9 @@ Each move lands alone with the application running. Moves on one line of the lis
 | 6a | Host pages by card, native attachment in the shell | Most of `shell/host/mod.rs`, `PageInfo` and the `Pages` trait |
 | 6b | Profile drivers, scoped run feed and calculated documents | Event handling in `connect/agent.rs` and the evaluator in `answer.rs` |
 | 6c | Profile clock and workflow playback | Window timer |
-| 6d–e | Downloads and search geometry | The join in `connect.rs`, the second layout in `search.rs` and results found again by address |
-| 7 | The door: `Caller`, `admit`, control server mounted per profile, writer private to the host | Three separate scope checks |
+| 6d | Downloads | The join in `connect.rs` |
+| 6e (host done) | Search geometry and stored result keys. The map view still needs to pass its measurements and use the keys. | Duplicate host layout. The map integration removes address matching. |
+| 7 (done) | The door: `Caller`, `admit`, control server mounted per profile, writer private to the host | Three separate scope checks |
 | 8 | Shared parts on the contract: settings and keymap from `core::commands`, one prompt queue, the collection view. Then features, one by one, as in section 4 | Both hard-coded key tables, `pull_questions` polling |
 | 9 | Split the shell by screen and by card kind; the kit leaves its manifest. After the look lane | The `#[path]` includes, 2,000-line files |
 | 10 | Window records, second window, private window, profile switch. After the engine trial in section 8 | The single fixed window |

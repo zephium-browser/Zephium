@@ -1,0 +1,391 @@
+//! Admission and native actions for one profile.
+pub(crate) mod presentation;
+mod product;
+use crate::{
+    cards::Profile,
+    contract::{Ask, Frame, RunAsk},
+};
+pub(crate) use product::Product;
+use zephium_core::{ids::WindowId, product::*};
+use zephium_product::authority::{self, Caller, Decision};
+
+impl Profile {
+    pub(crate) fn admit(caller: Caller<'_>, ask: &authority::Ask) -> Decision {
+        authority::admit(caller, ask)
+    }
+}
+
+pub(crate) fn window_id() -> WindowId {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<FieldPlace>) -> bool {
+    if !clear.is_none_or(|place| {
+        frame.field(place)
+            && matches!(
+                ask,
+                Ask::Note { note: None, .. }
+                    | Ask::Edit(Intent::Open {
+                        origin: Origin::Field,
+                        ..
+                    })
+            )
+    }) {
+        return false;
+    }
+
+    let c = &frame.canvas;
+    let has = |id: &CardId| c.bindings.cards.contains_key(id);
+    let active = |id: &WorkspaceId| frame.places.active.iter().any(|w| w.id == *id);
+    let in_scope = match ask {
+        Ask::Run(RunAsk::Workflow(crate::cards::schedules::WorkflowAsk::Start(w))) => {
+            frame.attention.workflows.get(&w.id) == Some(w.as_ref())
+        }
+        Ask::Run(RunAsk::Start(request)) => {
+            request
+                .selected
+                .iter()
+                .all(|s| c.bindings.cards.get(&s.card) == Some(&s.changed))
+                && request
+                    .workflows
+                    .iter()
+                    .all(|id| frame.attention.workflows.contains_key(id))
+        }
+        Ask::Run(cmd) => cmd.key().is_none_or(|k| {
+            k.scope() == c.scope
+                && c.run_cards
+                    .values()
+                    .any(|v| v.kind == CardKind::AgentSession(k.run))
+                && frame.attention.tasks.get(&k.run).is_some_and(|(t, _)| {
+                    t.run
+                        && t.context.owner == Owner::Agent
+                        && t.context.workspace == c.scope.workspace
+                })
+        }),
+        Ask::Edit(intent) => {
+            return Profile::admit(
+                Caller::Person(id),
+                &authority::Ask::Edit {
+                    issued: frame.window,
+                    intent,
+                    facts: &authority::WindowFacts {
+                        space: frame.places.space,
+                        apps: &frame.places.apps,
+                        cards: &c.bindings.cards,
+                        pages: &c.bindings.pages,
+                        active: &|id| active(&id),
+                        search: &|id| {
+                            matches!(c.card(id).map(|v| &v.kind), Some(CardKind::Search(_)))
+                        },
+                        known: &|id| frame.attention.facts.contains_key(&id),
+                        task: &|id| frame.attention.tasks.get(&id).map(|(task, _)| task),
+                    },
+                },
+            ) == Decision::Allowed
+        }
+        Ask::AddTask { answer, .. } => c
+            .run_cards
+            .get(answer)
+            .is_some_and(|c| matches!(c.kind, CardKind::Answer(_))),
+        Ask::Decide { suggestion, .. } => frame.attention.suggestions.contains_key(suggestion),
+        Ask::Draft(place, _) => frame.field(*place),
+        Ask::Note { note, .. } => {
+            note.is_none_or(|id| c.cards.iter().any(|v| v.kind == CardKind::Note(id)))
+        }
+        Ask::Position(page, ..) => c.positions.values().any(|v| v.0 == *page),
+        Ask::Place(moves) => moves.len() <= MAX_SELECTION && moves.iter().all(|(id, _)| has(id)),
+        Ask::Remove(cards) => cards.len() <= MAX_SELECTION && cards.iter().all(has),
+        Ask::Visit(id, changed) => {
+            c.bindings.anonymous.contains(id) && c.bindings.cards.get(id) == Some(changed)
+        }
+        Ask::Enter(w) => {
+            active(w)
+                || frame
+                    .attention
+                    .tasks
+                    .values()
+                    .any(|(_, ws)| ws.as_ref().is_some_and(|(id, _)| id == w))
+        }
+        Ask::Peek(w) | Ask::Reorder { workspace: w, .. } | Ask::RemoveWorkspace(w) => active(w),
+        Ask::RestoreWorkspace(w) => frame.places.removed_workspace == Some(*w),
+        Ask::Today(s) => frame.places.spaces.iter().any(|space| space.id == *s),
+        Ask::Remember(_) | Ask::Undo | Ask::External(_) | Ask::NewSpace(_) | Ask::Media(..) => true,
+    };
+    window_scope(id, frame.window, in_scope)
+}
+
+pub(crate) fn window_scope(id: WindowId, issued: WindowId, in_scope: bool) -> bool {
+    Profile::admit(
+        Caller::Person(id),
+        &authority::Ask::Window { issued, in_scope },
+    ) == Decision::Allowed
+}
+impl Frame {
+    fn field(&self, place: FieldPlace) -> bool {
+        place.workspace == self.canvas.workspace.id
+            && place
+                .page
+                .is_none_or(|id| self.canvas.bindings.pages.contains(&id))
+    }
+}
+
+/// Seed data is available only in the throwaway gallery and app check.
+#[derive(Clone)]
+pub struct Fixture(pub(crate) Product);
+impl Fixture {
+    pub async fn edit(
+        &self,
+        scope: Scope,
+        revision: Revision,
+        edit: zephium_product::CanvasEdit,
+    ) -> Result<Operation, Error> {
+        self.0.edit(scope, revision, edit).await
+    }
+    pub async fn snapshot(&self, scope: Scope) -> Result<Snapshot, Error> {
+        self.0.snapshot(scope).await
+    }
+    pub async fn propose(
+        &self,
+        scope: Scope,
+        proposal: zephium_product::Proposal,
+    ) -> Result<ResourceId, Error> {
+        self.0.propose(scope, proposal).await
+    }
+}
+
+use presentation::{Page, Presentation};
+use std::time::{Duration, Instant};
+use tokio::sync::{oneshot, watch};
+use zephium_agentic::SemanticActionProposal;
+use zephium_engine::{
+    page_reader::{self, PageActFailure, PageRead},
+    PageActions, WebviewEngine,
+};
+use zephium_product::workspace::{Effect, Error as RunError, Key};
+
+use zephium_core::work::runtime::WorkConfirmCategoryV1 as Category;
+use zephium_page_assist::{
+    actions::Verb,
+    steps::{self, StepEffect, StepRequest},
+};
+
+pub(crate) fn plan(
+    item: zephium_core::ids::ItemId,
+    epoch: u64,
+    step: &StepRequest,
+) -> Result<(steps::PlannedStep, Effect), RunError> {
+    let read = page_reader::planned_read(item, step.read)
+        .filter(|r| r.epoch() == epoch)
+        .ok_or(RunError::Stale)?;
+    let target = match step.target {
+        Some(id) => Some(read.reference(id).ok_or(RunError::Invalid)?),
+        None => None,
+    };
+    let plan = steps::plan(read.observation(), read.frame(), target, step)
+        .map_err(|_| RunError::Invalid)?;
+    // A site can attach arbitrary effects even to a navigation-looking control.
+    let effect = match plan.resolved.effect {
+        StepEffect::Read if step.verb == Verb::Scroll => Effect::Local,
+        StepEffect::Commit(Category::Communication)
+            if plan
+                .resolved
+                .label
+                .split(|c: char| !c.is_alphabetic())
+                .any(|word| {
+                    word.eq_ignore_ascii_case("publish") || word.eq_ignore_ascii_case("post")
+                }) =>
+        {
+            Effect::Publish
+        }
+        StepEffect::Commit(Category::Communication) => Effect::Send,
+        StepEffect::Commit(Category::Destructive) => Effect::Delete,
+        StepEffect::Commit(Category::Purchase) => Effect::Pay,
+        _ => Effect::Irreversible,
+    };
+    Ok((plan, effect))
+}
+pub(crate) struct Native {
+    pages: Presentation,
+    actions: PageActions,
+}
+pub(crate) struct Offered {
+    pub key: Key,
+    pub card: CardId,
+    pub changed: Option<Revision>,
+    pub page: Page,
+    pub url: String,
+    pub issued: Instant,
+    pub effect: Effect,
+    pub approved: bool,
+    pub cancel: Option<watch::Receiver<bool>>,
+}
+
+impl Native {
+    pub(crate) fn new(engine: &mut WebviewEngine, pages: Presentation) -> Self {
+        Self {
+            actions: engine.page_actions(),
+            pages,
+        }
+    }
+
+    pub(crate) async fn agent(
+        &self,
+        offer: Offered,
+        read: &PageRead,
+        proposal: SemanticActionProposal,
+    ) -> Result<(), RunError> {
+        let Offered {
+            key,
+            card,
+            changed,
+            page,
+            url,
+            issued,
+            effect,
+            approved,
+            cancel,
+        } = offer;
+        if Profile::admit(
+            Caller::Agent(key),
+            &authority::Ask::Act {
+                owner: key.run,
+                effect,
+                approved,
+            },
+        ) != Decision::Allowed
+        {
+            return Err(RunError::Invalid);
+        }
+        let pages = self.pages.clone();
+        let valid = move || {
+            cancel
+                .as_ref()
+                .is_none_or(|c| !*c.borrow() && c.has_changed().is_ok())
+                && pages.current(
+                    key.scope(),
+                    card,
+                    changed,
+                    page,
+                    issued.elapsed(),
+                    page_reader::matches_document(page.item, page.epoch, &url),
+                )
+        };
+        if read.epoch() != page.epoch || !valid() || !read.guard_action(valid) {
+            return Err(RunError::Stale);
+        }
+        let (tx, rx) = oneshot::channel();
+        self.actions
+            .page_act(page.item, page.epoch, read.id(), proposal, move |r| {
+                let _ = tx.send(r);
+            });
+        match tokio::time::timeout(Duration::from_secs(12), rx).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(PageActFailure::Refused | PageActFailure::Unsuitable))) => {
+                Err(RunError::Invalid)
+            }
+            _ => Err(RunError::Unknown),
+        }
+    }
+}
+
+use zephium_workflows::{Error as FlowError, Reason, Shown};
+
+impl zephium_workflows::Actions for Native {
+    fn pin(&self, scope: Scope, workflow: ResourceId, at: &PagePlace) -> Option<Shown> {
+        let (card, changed, page) = {
+            let state = self.pages.0.lock().ok()?;
+            if !state.active || state.window.scope != Some(scope) {
+                return None;
+            }
+            let mut matching = state.shown.iter().filter(|(_, p)| {
+                !p.anonymous && page_reader::matches_document(p.item, p.epoch, &at.url)
+            });
+            let (&card, &page) = matching.next()?;
+            if matching.next().is_some() {
+                return None;
+            }
+            (card, *state.window.cards.get(&card)?, page)
+        };
+        let pages = self.pages.clone();
+        let issued = Instant::now();
+        let url = at.url.clone();
+        Some(Shown {
+            workflow,
+            item: page.item,
+            epoch: page.epoch,
+            valid: Box::new(move || {
+                pages.current(
+                    scope,
+                    card,
+                    Some(changed),
+                    page,
+                    issued.elapsed(),
+                    page_reader::matches_document(page.item, page.epoch, &url),
+                )
+            }),
+        })
+    }
+
+    fn press(
+        &self,
+        shown: Shown,
+        read: u64,
+        passage: u16,
+        cancel: watch::Receiver<bool>,
+        done: oneshot::Sender<Result<(), FlowError>>,
+    ) {
+        let step = StepRequest {
+            verb: Verb::Click,
+            read,
+            target: Some(passage),
+            direction: None,
+            value: None,
+        };
+        let Ok((plan, effect)) = plan(shown.item, shown.epoch, &step) else {
+            let _ = done.send(Err(Reason::ButtonChanged.into()));
+            return;
+        };
+        let proposal = plan.proposal;
+        // The workflow driver only transfers the pinned page on AllowOnce.
+        let valid = move || {
+            Profile::admit(
+                Caller::Workflow(shown.workflow),
+                &authority::Ask::Step {
+                    workflow: shown.workflow,
+                    effect,
+                    approved: true,
+                },
+            ) == Decision::Allowed
+                && !*cancel.borrow()
+                && cancel.has_changed().is_ok()
+                && (shown.valid)()
+        };
+        if !valid()
+            || !page_reader::planned_read(shown.item, read)
+                .is_some_and(|p| p.epoch() == shown.epoch && p.guard_action(valid))
+        {
+            let _ = done.send(Err(Reason::DocumentChanged.into()));
+            return;
+        }
+        self.actions
+            .page_act(shown.item, shown.epoch, read, proposal, move |result| {
+                let _ = done.send(match result {
+                    Ok(())
+                        if matches!(
+                            effect,
+                            Effect::Send | Effect::Pay | Effect::Delete | Effect::Publish
+                        ) =>
+                    {
+                        Err(FlowError::IncompleteReceipt)
+                    }
+                    Ok(()) => Ok(()),
+                    Err(PageActFailure::Refused | PageActFailure::Unsuitable) => {
+                        Err(Reason::ButtonChanged.into())
+                    }
+                    _ => Err(FlowError::IncompleteReceipt),
+                });
+            });
+    }
+}

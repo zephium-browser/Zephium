@@ -9,6 +9,7 @@ pub mod workflows;
 pub use pages::*;
 pub use search::*;
 
+use crate::door::Product;
 use crate::{blocker_service, profile, webext, ProfileDirectory, ShutdownOutcome};
 use anyhow::{ensure, Context, Result};
 use raw_window_handle::HasWindowHandle;
@@ -28,7 +29,6 @@ use zephium_core::{
     session::{PersistedProfile, SessionState},
 };
 use zephium_engine::{InitialUserContent, WebviewEngine};
-use zephium_product::ProductService;
 pub use zephium_store::MediaStore;
 use zephium_store::SqliteStore;
 
@@ -67,7 +67,7 @@ pub struct Profile {
     sites: Arc<BlockerSitePreferences>,
     pub controls: crate::sites::Sites,
     permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
-    product: ProductService,
+    product: Product,
     jobs: Arc<workflows::Jobs>,
     pub(crate) runs: Arc<runs::Book>,
 }
@@ -402,7 +402,7 @@ impl Profile {
         } else {
             Partition::Persistent(profile.id)
         };
-        let product = ProductService::open(dir.path.join("product"), profile, None)
+        let product = Product::open(dir.path.join("product"), profile)
             .await
             .map_err(|_| anyhow::anyhow!("product database"))?;
         let validator = Arc::new(OnceLock::new());
@@ -553,7 +553,12 @@ impl Profile {
     pub fn id(&self) -> ProfileId {
         self.partition.profile()
     }
-    pub fn product(&self) -> ProductService {
+    pub fn fixture(&self) -> Option<crate::door::Fixture> {
+        self.dir
+            .temporary
+            .then(|| crate::door::Fixture(self.product()))
+    }
+    pub(crate) fn product(&self) -> Product {
         self.product.clone()
     }
     pub fn media(&self) -> MediaStore {
@@ -597,31 +602,39 @@ impl CardHost {
         let sink = tx.clone();
         let hidden = HiddenReads::default();
         let reads = hidden.clone();
-        let engine = Arc::new(
-            zephium_engine::install(
-                window.window_handle()?.as_raw(),
-                dispatch,
-                profile.dir.path.join("web-content"),
-                advisories,
-                InitialUserContent::new(
-                    UserContentGeneration::new(1).context("generation")?,
-                    UserContent {
-                        scripts: vec![],
-                        styles: profile::initial_styles(),
-                    },
-                ),
-                move |event| {
-                    if !reads.route(&event) {
-                        emit(&sink, Event::Page(event))
-                    }
+        let mut engine = zephium_engine::install(
+            window.window_handle()?.as_raw(),
+            dispatch,
+            profile.dir.path.join("web-content"),
+            advisories,
+            InitialUserContent::new(
+                UserContentGeneration::new(1).context("generation")?,
+                UserContent {
+                    scripts: vec![],
+                    styles: profile::initial_styles(),
                 },
-                |_| {
-                    eprintln!("Native page security boundary failed");
-                    std::process::abort()
-                },
-            )
-            .map_err(anyhow::Error::msg)?,
-        );
+            ),
+            move |event| {
+                if !reads.route(&event) {
+                    emit(&sink, Event::Page(event))
+                }
+            },
+            |_| {
+                eprintln!("Native page security boundary failed");
+                std::process::abort()
+            },
+        )
+        .map_err(anyhow::Error::msg)?;
+        let visible = runs::Presentation::default();
+        ensure!(profile
+            .jobs
+            .actions
+            .set(Arc::new(crate::door::Native::new(
+                &mut engine,
+                visible.clone()
+            )))
+            .is_ok());
+        let engine = Arc::new(engine);
         ensure!(profile.validator.set(Arc::downgrade(&engine)).is_ok());
         engine.set_proxy(profile.settings.latest().value.proxy());
         ensure!(profile
@@ -653,7 +666,6 @@ impl CardHost {
         let public = engine
             .public_card_partition()
             .context("anonymous card storage")?;
-        let visible = runs::Visible::default();
         let touched = visible.clone();
         // Install before the first navigation. Open documents cannot be
         // retrofitted with the isolated reader.
@@ -679,7 +691,13 @@ impl CardHost {
             visible.clone(),
             Arc::downgrade(&downloads),
         );
-        let search = Search::new(&profile, hidden, engine.clone(), pages.ready.clone());
+        let search = Search::new(
+            &profile,
+            hidden,
+            visible.clone(),
+            engine.clone(),
+            pages.ready.clone(),
+        );
         let outside = (!profile.dir.temporary).then(|| {
             outside::Owner::start(
                 &profile,

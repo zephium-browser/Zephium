@@ -1,0 +1,279 @@
+use crate::cards::runs::Update;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
+use tokio::sync::{mpsc, watch};
+use zephium_core::ids::ItemId;
+use zephium_product::{
+    self as p,
+    workspace::{Error, Result},
+    CardId, ResourceId, Scope,
+};
+#[derive(Clone, Default)]
+pub struct Window {
+    pub scope: Option<Scope>,
+    pub cards: BTreeMap<CardId, p::Revision>,
+    pub anonymous: HashSet<CardId>,
+    pub pages: HashSet<CardId>,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub(crate) window: Arc<Window>,
+    pub(crate) active: bool,
+    pub(crate) serial: u64,
+    pub(crate) shown: HashMap<CardId, Page>,
+    pub(crate) running: HashSet<ResourceId>,
+    readers: HashMap<ItemId, usize>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Page {
+    pub(crate) item: ItemId,
+    pub(crate) epoch: u64,
+    pub(crate) serial: u64,
+    pub(crate) anonymous: bool,
+}
+#[derive(Clone, Default)]
+pub(crate) struct Presentation(pub(crate) Arc<Mutex<State>>, watch::Sender<()>);
+pub(crate) struct ReadingPage(Presentation, ItemId);
+impl Drop for ReadingPage {
+    fn drop(&mut self) {
+        let Presentation(state, _) = &self.0;
+        if let Ok(mut s) = state.lock()
+            && let Some(n) = s.readers.get_mut(&self.1)
+        {
+            *n -= 1;
+            if *n == 0 {
+                s.readers.remove(&self.1);
+            }
+        }
+    }
+}
+impl Presentation {
+    pub(crate) fn reading(&self, page: Page) -> Result<ReadingPage> {
+        let mut s = self.0.lock().map_err(|_| Error::Stale)?;
+        if !s.active || !s.shown.values().any(|p| *p == page) {
+            return Err(Error::Stale);
+        }
+        *s.readers.entry(page.item).or_default() += 1;
+        Ok(ReadingPage(self.clone(), page.item))
+    }
+    pub(crate) fn in_use(&self, item: ItemId) -> bool {
+        self.0
+            .lock()
+            .map_or(true, |s| s.readers.contains_key(&item))
+    }
+    pub fn bind(&self, window: Arc<Window>) {
+        if let Ok(mut s) = self.0.lock() {
+            if s.window.scope != window.scope {
+                s.shown.clear()
+            }
+            s.shown.retain(|card, p| {
+                window.cards.contains_key(card) && window.anonymous.contains(card) == p.anonymous
+            });
+            s.window = window;
+        }
+        self.1.send_replace(());
+    }
+    pub(crate) fn source(&self, scope: Scope, card: CardId) -> Option<CardId> {
+        let s = self.0.lock().ok()?;
+        if !s.active || s.window.scope != Some(scope) || s.window.anonymous.contains(&card) {
+            return None;
+        }
+        s.window.cards.contains_key(&card).then_some(card)
+    }
+    pub(crate) fn history_scope(&self, card: CardId) -> Option<Scope> {
+        let s = self.0.lock().ok()?;
+        (s.window.cards.contains_key(&card)
+            && s.window.pages.contains(&card)
+            && !s.window.anonymous.contains(&card))
+        .then_some(s.window.scope)?
+    }
+    pub fn anonymous(&self, card: CardId) -> bool {
+        self.0.lock().map_or(true, |s| {
+            !s.window.cards.contains_key(&card) || s.window.anonymous.contains(&card)
+        })
+    }
+    pub fn active(&self, active: bool) {
+        if let Ok(mut s) = self.0.lock() {
+            if !active {
+                s.serial += 1;
+                let serial = s.serial;
+                for p in s.shown.values_mut() {
+                    p.serial = serial
+                }
+            }
+            s.active = active;
+        }
+        self.1.send_replace(());
+    }
+    pub fn close(&self) {
+        self.bind(Arc::default());
+        self.active(false)
+    }
+    pub fn revoke(&self, item: ItemId) {
+        if let Ok(mut s) = self.0.lock() {
+            s.shown.retain(|_, p| p.item != item)
+        }
+        self.1.send_replace(());
+    }
+    pub fn touched(&self, item: ItemId) {
+        if let Ok(mut s) = self.0.lock() {
+            s.serial += 1;
+            let serial = s.serial;
+            for p in s.shown.values_mut().filter(|p| p.item == item) {
+                p.serial = serial
+            }
+        }
+    }
+    pub fn present(&self, card: CardId, item: ItemId, epoch: u64, anonymous: bool) {
+        if let Ok(mut s) = self.0.lock()
+            && s.window.pages.contains(&card)
+            && s.window.anonymous.contains(&card) == anonymous
+        {
+            s.serial += 1;
+            let page = Page {
+                item,
+                epoch,
+                serial: s.serial,
+                anonymous,
+            };
+            s.shown.insert(card, page);
+        }
+        self.1.send_replace(());
+    }
+    // A signed-in read needs the exact card a person can currently see.
+    // Reserve its closing event too, so cancellation cannot leave a prompt.
+    pub(crate) async fn wait_for_page(
+        &self,
+        scope: Scope,
+        card: CardId,
+        revision: p::Revision,
+        events: &mpsc::Sender<Update>,
+    ) -> Result<()> {
+        struct Waiting(CardId, Option<mpsc::OwnedPermit<Update>>);
+        impl Drop for Waiting {
+            fn drop(&mut self) {
+                if let Some(permit) = self.1.take() {
+                    permit.send(Update::NeedsPage(self.0, false));
+                }
+            }
+        }
+        let mut shown = self.1.subscribe();
+        let mut waiting = Waiting(card, None);
+        loop {
+            if self.page(scope, card, Some(revision)).is_some() {
+                return Ok(());
+            }
+            {
+                let state = self.0.lock().map_err(|_| Error::Stale)?;
+                if state.window.scope == Some(scope)
+                    && state.window.cards.get(&card) != Some(&revision)
+                {
+                    return Err(Error::Stale);
+                }
+            }
+            if waiting.1.is_none() {
+                let permit = events
+                    .clone()
+                    .try_reserve_owned()
+                    .map_err(|_| Error::Capacity)?;
+                events
+                    .try_send(Update::NeedsPage(card, true))
+                    .map_err(|_| Error::Capacity)?;
+                waiting.1 = Some(permit);
+            }
+            shown.changed().await.map_err(|_| Error::Stale)?;
+        }
+    }
+    pub(crate) fn active_scope(&self, scope: Scope) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|s| s.active && s.window.scope == Some(scope))
+    }
+    /// `changed: None` takes the card at any revision: a page the agent
+    /// opened retitles itself while it loads.
+    pub(crate) fn page(
+        &self,
+        scope: Scope,
+        card: CardId,
+        changed: Option<p::Revision>,
+    ) -> Option<Page> {
+        let s = self.0.lock().ok()?;
+        if !s.active || s.window.scope != Some(scope) {
+            return None;
+        }
+        let revision = s.window.cards.get(&card)?;
+        if changed.is_some_and(|c| c != *revision) {
+            return None;
+        }
+        s.shown.get(&card).copied()
+    }
+    pub(crate) fn window_scope(&self) -> Option<Scope> {
+        self.0.lock().ok()?.window.scope
+    }
+    pub(super) fn current(
+        &self,
+        scope: Scope,
+        card: CardId,
+        revision: Option<p::Revision>,
+        page: Page,
+        age: std::time::Duration,
+        document: bool,
+    ) -> bool {
+        let now = self.page(scope, card, revision);
+        p::authority::current(age, document, now.is_some(), now == Some(page))
+    }
+}
+
+#[test]
+fn the_last_check_rejects_an_expired_changed_hidden_or_touched_page() {
+    use std::time::Duration;
+    let scope = Scope {
+        profile: 1.into(),
+        space: 2.into(),
+        workspace: Some(3.into()),
+    };
+    let card = CardId::generate();
+    let item = ItemId::generate();
+    let shown = Presentation::default();
+    shown.bind(Arc::new(Window {
+        scope: Some(scope),
+        pages: [card].into(),
+        cards: [(card, 7)].into(),
+        ..Window::default()
+    }));
+    shown.active(true);
+    let pin = || {
+        shown.present(card, item, 4, false);
+        shown.page(scope, card, Some(7)).unwrap()
+    };
+    let valid = |page, seconds, document| {
+        shown.current(
+            scope,
+            card,
+            Some(7),
+            page,
+            Duration::from_secs(seconds),
+            document,
+        )
+    };
+    let first = pin();
+    assert!(valid(first, 119, true));
+    assert!(!valid(first, 120, true));
+    assert!(!valid(first, 1, false));
+    shown.touched(item);
+    assert!(!valid(first, 1, true));
+    let second = pin();
+    shown.active(false);
+    assert!(!valid(second, 1, true));
+    shown.active(true);
+    assert!(!valid(second, 1, true));
+    let third = pin();
+    shown.present(card, item, 5, false);
+    assert!(!valid(third, 1, true));
+    let fourth = pin();
+    shown.revoke(item);
+    assert!(!valid(fourth, 1, true));
+}
