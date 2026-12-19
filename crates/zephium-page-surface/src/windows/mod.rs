@@ -113,6 +113,10 @@ impl Target {
         };
         let v = p.native_frame();
         let radius = (p.radius.min(p.bounds.width.min(p.bounds.height) / 2.) * dpi) as f32;
+        let top = match p.round {
+            Round::All => radius,
+            Round::Foot => 0.,
+        };
         // The GPUI portal clips to the visible intersection. Round the full
         // document inside it, so panning never rounds a freshly cut edge.
         unsafe {
@@ -122,10 +126,10 @@ impl Target {
             self.clip.SetTop2(0.)?;
             self.clip.SetRight2((v.width * dpi) as f32)?;
             self.clip.SetBottom2((v.height * dpi) as f32)?;
-            self.clip.SetTopLeftRadiusX2(radius)?;
-            self.clip.SetTopLeftRadiusY2(radius)?;
-            self.clip.SetTopRightRadiusX2(radius)?;
-            self.clip.SetTopRightRadiusY2(radius)?;
+            self.clip.SetTopLeftRadiusX2(top)?;
+            self.clip.SetTopLeftRadiusY2(top)?;
+            self.clip.SetTopRightRadiusX2(top)?;
+            self.clip.SetTopRightRadiusY2(top)?;
             self.clip.SetBottomLeftRadiusX2(radius)?;
             self.clip.SetBottomLeftRadiusY2(radius)?;
             self.clip.SetBottomRightRadiusX2(radius)?;

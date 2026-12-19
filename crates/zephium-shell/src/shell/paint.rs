@@ -106,15 +106,3 @@ pub fn contain(window: &mut Window, slot: Bounds<Pixels>, radius: Pixels, image:
 pub fn shadows(window: &mut Window, b: Bounds<Pixels>, radius: Pixels, layers: &[BoxShadow]) {
     window.paint_drop_shadows(b, Corners::all(radius), layers);
 }
-
-pub fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
-    let a = a.to_rgb();
-    let b = b.to_rgb();
-    gpui::Rgba {
-        r: a.r + (b.r - a.r) * t,
-        g: a.g + (b.g - a.g) * t,
-        b: a.b + (b.b - a.b) * t,
-        a: a.a + (b.a - a.a) * t,
-    }
-    .into()
-}

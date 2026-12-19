@@ -1,27 +1,30 @@
 //! The field: type an address or words, or find a card, workspace or app.
 
+mod draw;
+mod find;
+mod today;
+
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ops::Range;
-use zephium_core::product::{FieldPlace, MAX_FIELD_DRAFTS};
+use std::rc::Rc;
 
-use gpui::prelude::FluentBuilder as _;
-use gpui::Focusable as _;
-use gpui::StatefulInteractiveElement as _;
 use gpui::{
-    div, px, AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, SharedString, Styled, Subscription,
-    Window,
+    px, AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, Pixels,
+    SharedString, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
-use zephium_ui::activity::{AgentState, StateMark};
-use zephium_ui::field::{self as ui, measure, FieldRow};
-use zephium_ui::look::{radius, space, text, Elevation};
-use zephium_ui::style::TextStyled;
-use zephium_ui::{Glyph, Icon, IconName, Keys};
+use zephium_core::product::{FieldPlace, MAX_FIELD_DRAFTS};
+use zephium_ui::movement::{Opening, Spring};
+use zephium_ui::parts::Lead;
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{motion, size};
 
 use super::search::Mode;
-use super::{Chrome, Place, SearchAsked, Shell};
-use crate::model::{CardId, CardKind, Origin, ResourceId, Title, WorkspaceId};
+use super::{Place, SearchAsked, Shell};
+use crate::model::{CardId, CardKind, Origin, ResourceId, WorkspaceId};
+
+pub use today::civil;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
@@ -49,11 +52,13 @@ pub enum Pick {
     Result,
 }
 
+/// One thing Return or a press does.
 pub struct Row {
     pub pick: Pick,
-    pub glyph: Glyph,
-    pub title: SharedString,
-    pub detail: SharedString,
+    lead: Lead,
+    name: SharedString,
+    /// The words it is about, or where it is.
+    detail: SharedString,
 }
 
 /// What was typed and not sent, with where the caret and selection were.
@@ -69,10 +74,14 @@ pub struct FieldState {
     pub target: Target,
     pub rows: Vec<Row>,
     pub highlight: usize,
-    /// The place to continue that the arrow keys reached, on an empty Today.
+    /// The keyboard chose the row, not the pointer.
+    by_keys: bool,
+    /// What the words would do with the switch the other way.
+    other: Option<Pick>,
+    /// The offer of an empty workspace that the keyboard or pointer is on.
     pub tile: Option<usize>,
-    /// Shown over an open page.
-    pub shown: bool,
+    /// The person is in the field. A menu of it may have the keyboard.
+    pub open: bool,
     /// The search mode chosen with Tab, over the one the words suggest.
     pub mode: Option<Mode>,
     /// Searching or the agent, when chosen over what the words suggest.
@@ -81,8 +90,14 @@ pub struct FieldState {
     pub run_open: bool,
     /// The suggestions put away with Escape, the words kept.
     pub folded: bool,
-    /// The field opening and closing.
-    pub motion: ui::Motion,
+    opening: Opening,
+    tall: Spring,
+    /// What it last opened into, drawn until it has closed.
+    shows: draw::Shows,
+    /// How high a run's panel was laid out.
+    pub(super) panel: Rc<Cell<f32>>,
+    /// Holds everything in the field, its menus too.
+    within: FocusHandle,
     /// Whether the field shows the decision a run waits for, so the sheet
     /// under it stays away.
     pub hosts_stop: bool,
@@ -97,21 +112,38 @@ pub struct FieldState {
 }
 
 impl FieldState {
+    /// How far down it reaches once it has come to rest, when it stays open
+    /// over the canvas: for a run, not for a moment's typing.
+    pub fn settled(&self) -> Pixels {
+        match self.shows {
+            draw::Shows::Run | draw::Shows::Stop if self.opening.heads_open() => {
+                px(self.tall.target())
+            }
+            _ => size::field_bar(),
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Shell>, subs: &mut Vec<Subscription>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search, open or ask"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(""));
         subs.push(cx.subscribe_in(&input, window, Shell::field_event));
         Self {
             input,
             target: Target::New,
             rows: Vec::new(),
             highlight: 0,
+            by_keys: false,
+            other: None,
             tile: None,
-            shown: false,
+            open: false,
             mode: None,
             agent: None,
             run_open: false,
             folded: false,
-            motion: ui::Motion::default(),
+            opening: Opening::field(),
+            tall: Spring::at(0., motion::open()),
+            shows: draw::Shows::Line,
+            panel: Rc::default(),
+            within: cx.focus_handle(),
             hosts_stop: false,
             at: None,
             drafts: VecDeque::new(),
@@ -139,7 +171,10 @@ impl FieldState {
         self.drafts.remove(i).map(|v| v.1)
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
+    pub fn focus(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        // Only the open field has an editor to take the keys.
+        self.open = true;
+        self.folded = false;
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
 
@@ -154,8 +189,8 @@ impl FieldState {
     /// Puts the field away. What was typed stays, as the draft of where it
     /// was typed; an open page's own address is not a draft.
     pub fn close(&mut self, _: &mut Window, _: &mut gpui::App) {
-        self.shown = false;
-        self.rows.clear();
+        // What it found is drawn until it has closed.
+        self.open = false;
         self.highlight = 0;
         self.tile = None;
         self.mode = None;
@@ -272,18 +307,18 @@ impl Shell {
             InputEvent::Change => {
                 self.save_field(cx);
                 self.field.folded = false;
+                self.field.open |= self.field.focused(window, cx);
                 self.suggest(cx)
             }
             // Cmd/Ctrl+Return gives the words to the agent.
             InputEvent::PressEnter {
                 secondary: true, ..
             } => {
-                let ask = self
-                    .field
-                    .rows
-                    .iter()
-                    .find(|r| matches!(r.pick, Pick::Agent(_)))
-                    .map(|r| r.pick.clone());
+                let rows = self.field.rows.iter().map(|r| &r.pick);
+                let ask = rows
+                    .chain(&self.field.other)
+                    .find(|pick| matches!(pick, Pick::Agent(_)))
+                    .cloned();
                 match ask {
                     Some(pick) => self.pick(pick, window, cx),
                     None => self.accept_field(window, cx),
@@ -291,15 +326,21 @@ impl Shell {
             }
             InputEvent::PressEnter { .. } => self.accept_field(window, cx),
             InputEvent::Blur => {
-                if self.place != Place::Canvas && self.field.shown {
-                    self.field.close(window, cx);
-                } else {
-                    self.field.rows.clear();
-                }
+                // One of the field's own menus may have the keyboard now. It
+                // is known once the menu has been drawn.
                 cx.notify();
+                cx.on_next_frame(window, |_, window, cx| {
+                    cx.on_next_frame(window, |this, window, cx| {
+                        if this.field.open && !this.field.within.contains_focused(window, cx) {
+                            this.field.close(window, cx);
+                            cx.notify();
+                        }
+                    });
+                });
             }
             InputEvent::Focus => {
                 self.field.folded = false;
+                self.field.open = true;
                 self.suggest(cx);
             }
         }
@@ -356,15 +397,11 @@ impl Shell {
         if let Some(id) = self.open_page_id() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
             let url = self
-                .store
-                .state
-                .pages
-                .cards
-                .get(&id)
+                .page_state(id)
                 .map(|i| i.url.clone())
                 .unwrap_or_default();
             self.field.target = Target::Page(id);
-            self.field.shown = true;
+            self.field.open = true;
             self.sync_field(window, cx);
             let draft = self.field.typed(cx);
             if !draft {
@@ -390,7 +427,7 @@ impl Shell {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
         self.field.target = Target::New;
-        self.field.shown = self.place != Place::Canvas;
+        self.field.open = true;
         self.sync_field(window, cx);
         self.field.focus(window, cx);
         self.suggest(cx);
@@ -436,180 +473,18 @@ impl Shell {
     pub(super) fn suggest(&mut self, cx: &mut Context<Self>) {
         let typed = self.field.text(cx);
         let words = typed.trim();
-        let mut rows = Vec::new();
-        let can_ask = self.field.target == Target::New;
-        if words.is_empty() && can_ask && self.result_ready() {
-            rows.push(Row {
-                pick: Pick::Result,
-                glyph: IconName::TaskDone.into(),
-                title: self.result_name().unwrap_or_default(),
-                detail: "Result".into(),
-            });
-        }
-        if !words.is_empty() && words.len() <= 4096 {
-            let lower = words.to_lowercase();
-            // A workflow answers to its command, and to its name.
-            if self.field.target == Target::New {
-                let slash = lower.strip_prefix('/');
-                for w in &self.flow.workflows {
-                    let hit = match slash {
-                        Some(c) => w
-                            .command
-                            .to_lowercase()
-                            .trim_start_matches('/')
-                            .starts_with(c),
-                        None => lower.len() >= 3 && w.name.to_lowercase().contains(&lower),
-                    };
-                    if hit && rows.len() < 4 {
-                        rows.push(Row {
-                            pick: Pick::Workflow(w.id),
-                            glyph: IconName::Play.into(),
-                            title: w.name.clone(),
-                            detail: w.command.clone(),
-                        });
-                    }
-                }
-                if slash.is_some_and(|c| "record".starts_with(c) || c.is_empty()) {
-                    rows.push(Row {
-                        pick: Pick::Record,
-                        glyph: IconName::Stop.into(),
-                        title: "Record a workflow".into(),
-                        detail: "Workflow".into(),
-                    });
-                }
-                if slash.is_some() {
-                    self.field.rows = rows;
-                    self.field.highlight = 0;
-                    cx.notify();
-                    return;
-                }
-            }
-            let mut agent_first = false;
-            if let Some(url) = zephium_core::navigation::classify(words) {
-                let url = url.to_string();
-                if zephium_core::navigation::is_query(words) {
-                    rows.push(Row {
-                        pick: Pick::Search {
-                            url,
-                            words: words.to_owned(),
-                        },
-                        glyph: IconName::Search.into(),
-                        title: words.to_owned().into(),
-                        detail: "Search".into(),
-                    });
-                    if can_ask {
-                        let product = &self.store;
-                        let profile = product.scope().0.profile;
-                        let field = zephium_search::Field::new(profile, []);
-                        agent_first = matches!(
-                            field.understand(profile, words),
-                            Ok(zephium_search::Action::Question(_))
-                        );
-                    }
-                } else {
-                    rows.push(Row {
-                        glyph: IconName::Globe.into(),
-                        title: crate::media::site(&url)
-                            .map(|s| format!("{s}{}", path_of(&url)))
-                            .unwrap_or_else(|| url.clone())
-                            .into(),
-                        pick: Pick::Go(url),
-                        detail: "Site".into(),
-                    });
-                }
-            }
-            if can_ask {
-                let agent = Row {
-                    pick: Pick::Agent(words.to_owned()),
-                    glyph: IconName::Task.into(),
-                    title: words.to_owned().into(),
-                    detail: "Agent".into(),
-                };
-                if agent_first {
-                    rows.insert(0, agent)
-                } else {
-                    rows.insert(rows.len().min(1), agent)
-                }
-            }
-            if self.field.target == Target::New {
-                let board = self.board.borrow();
-                for c in self.cards() {
-                    let Some(face) = board.faces.get(&c.id) else {
-                        continue;
-                    };
-                    let hay = format!(
-                        "{} {}",
-                        face.title.to_lowercase(),
-                        face.url.as_deref().unwrap_or("").to_lowercase()
-                    );
-                    if hay.contains(&lower) && rows.len() < 6 {
-                        let glyph = match board.icon(c.id, face.site.as_deref()) {
-                            Some(icon) => Glyph::Image(icon),
-                            None => card_icon(&c.kind).into(),
-                        };
-                        rows.push(Row {
-                            pick: Pick::Card(c.id),
-                            glyph,
-                            title: face.title.clone(),
-                            detail: "Card".into(),
-                        });
-                    }
-                }
-                for w in &self.store.state.places.active {
-                    if w.title().to_lowercase().contains(&lower)
-                        && Some(w.id) != self.workspace()
-                        && rows.len() < 7
-                    {
-                        rows.push(Row {
-                            pick: Pick::Workspace(w.id),
-                            glyph: if w.day.is_some() {
-                                IconName::Today.into()
-                            } else {
-                                IconName::Canvas.into()
-                            },
-                            title: w.title().to_owned().into(),
-                            detail: "Workspace".into(),
-                        });
-                    }
-                }
-                for a in &self.store.state.places.apps {
-                    if a.title.to_lowercase().starts_with(&lower) && rows.len() < 8 {
-                        let site = crate::media::site(&a.url);
-                        rows.push(Row {
-                            pick: Pick::App(a.id),
-                            glyph: match board.site_icon(site.as_deref().unwrap_or("")) {
-                                Some(icon) => Glyph::Image(icon),
-                                None => Glyph::letter(&a.title),
-                            },
-                            title: a.title.clone().into(),
-                            detail: "App".into(),
-                        });
-                    }
-                }
-                drop(board);
-                rows.push(Row {
-                    pick: Pick::Note(words.to_owned()),
-                    glyph: IconName::Note.into(),
-                    title: words.to_owned().into(),
-                    detail: "Note".into(),
-                });
-            }
-        }
-        // The switch puts searching or the agent first, over the guess.
-        if let Some(agent) = self.field.agent
-            && let Some(i) = rows.iter().position(|r| {
-                if agent {
-                    matches!(r.pick, Pick::Agent(_))
-                } else {
-                    matches!(r.pick, Pick::Search { .. } | Pick::Go(_))
-                }
-            })
-        {
-            let row = rows.remove(i);
-            rows.insert(0, row);
-        }
+        let here = self.field.target == Target::New;
+        self.field.other = None;
+        let rows = match words {
+            "" if here => self.offer_recent(),
+            "" => Vec::new(),
+            words if words.len() > 4096 => Vec::new(),
+            words if here && words.starts_with('/') => self.commands(words),
+            words => self.offer(words, here),
+        };
         self.field.rows = rows;
         self.field.highlight = 0;
+        self.field.by_keys = true;
         cx.notify();
     }
 
@@ -621,17 +496,12 @@ impl Shell {
             .unwrap_or_default()
     }
 
-    /// Whether the field offers a search drawn on the canvas.
-    fn offers_modes(&self) -> bool {
-        self.draw_searches
-            && self.field.target == Target::New
-            && matches!(
-                self.field.rows.first(),
-                Some(Row {
-                    pick: Pick::Search { .. },
-                    ..
-                })
-            )
+    /// Whether the words can go to either, so there is something to switch.
+    fn can_turn(&self) -> bool {
+        let first = self.field.rows.first().map(|r| &r.pick);
+        let either =
+            |pick: &Pick| matches!(pick, Pick::Agent(_) | Pick::Search { .. } | Pick::Go(_));
+        self.field.other.is_some() && first.is_some_and(either)
     }
 
     /// Whether the agent is first: the switch stands on Agent.
@@ -662,7 +532,6 @@ impl Shell {
                 super::search::Search {
                     query: query.clone().into(),
                     mode,
-                    about: None,
                 },
                 cx,
             );
@@ -798,7 +667,7 @@ impl Shell {
     /// Escape in the field: first the suggestions go, the words and the focus
     /// stay; then the field closes and the focus goes back where it was.
     pub(super) fn field_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.field.folded && !self.field.rows.is_empty() && !self.field.text(cx).is_empty() {
+        if self.field.open && !self.field.folded && self.field.typed(cx) {
             self.field.folded = true;
         } else {
             self.field.close(window, cx);
@@ -816,9 +685,9 @@ impl Shell {
         let n = self.field.rows.len();
         let key = e.keystroke.key.as_str();
         // With the run opened, keys belong to its line to steer it; Escape
-        // folds it away.
-        if self.field.run_open && !self.field.focused(window, cx) {
-            if key == "escape" {
+        // folds it away. A menu of the field has its own keys.
+        if !self.field.focused(window, cx) {
+            if key == "escape" && self.field.run_open && !self.field.open {
                 self.field.run_open = false;
                 self.return_focus(window, cx);
                 cx.stop_propagation();
@@ -826,43 +695,7 @@ impl Shell {
             }
             return;
         }
-        // On an empty workspace the arrow keys walk what it offers.
-        if n == 0
-            && self.field.text(cx).is_empty()
-            && self.place == Place::Canvas
-            && self.dock.target() < 0.5
-        {
-            let items = self.today_items();
-            let last = items.len().saturating_sub(1);
-            let tile = self.field.tile;
-            let next = match (key, tile) {
-                ("down" | "right", None) if !items.is_empty() => Some(Some(0)),
-                ("down" | "right", Some(i)) => Some(Some((i + 1).min(last))),
-                ("up" | "left", Some(0)) => Some(None),
-                ("up" | "left", Some(i)) => Some(Some(i - 1)),
-                ("enter", Some(i)) => {
-                    if let Some(item) = items.get(i).cloned() {
-                        cx.stop_propagation();
-                        self.take_item(item, window, cx);
-                        return;
-                    }
-                    None
-                }
-                _ => None,
-            };
-            if let Some(next) = next {
-                self.field.tile = next;
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-        }
-        let agent_row = self
-            .field
-            .rows
-            .iter()
-            .any(|r| matches!(r.pick, Pick::Agent(_)));
-        if key == "tab" && agent_row && !self.field.folded {
+        if key == "tab" && self.can_turn() && !self.field.folded {
             // Tab switches between searching and the agent.
             self.field.agent = Some(!self.agent_first());
             self.suggest(cx);
@@ -876,10 +709,12 @@ impl Shell {
                 } else {
                     self.field.highlight = (self.field.highlight + 1) % n;
                 }
+                self.field.by_keys = true;
                 cx.stop_propagation();
             }
             "up" if n > 0 && !self.field.folded => {
                 self.field.highlight = (self.field.highlight + n - 1) % n;
+                self.field.by_keys = true;
                 cx.stop_propagation();
             }
             "escape" => {
@@ -890,932 +725,14 @@ impl Shell {
         }
         cx.notify();
     }
-
-    /// The room the field leaves on each side of it.
-    fn field_room(&self) -> f32 {
-        room(self.sidebar.target() < 0.5, self.chrome)
-    }
-
-    /// The field's width in a content area `w` wide.
-    pub(super) fn field_width(&self, w: f32) -> f32 {
-        ui::width(w, self.field_room())
-    }
-
-    /// The field: a piece joined to the top edge of the content, the same in
-    /// every place and the same width whatever it shows. It opens downward
-    /// into the switch and suggestions, a run's detail, or a decision the
-    /// run waits for.
-    pub(super) fn render_field(
-        &mut self,
-        w: f32,
-        h: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
-        self.sync_field(window, cx);
-        let look = self.look;
-        let over_page = self.place != Place::Canvas;
-        let focused = self.field.focused(window, cx);
-        let typed = self.field.text(cx);
-        let empty = typed.is_empty();
-        let open_card = self.place.card();
-        // The run in this workspace speaks through the field.
-        let line = (!over_page && !focused).then(|| self.run_line()).flatten();
-        let width = self.field_width(w);
-        let x = ((w - width) / 2.).round();
-        let shell = cx.entity().downgrade();
-
-        // What the bar says: the open card's address, the run, or the words.
-        let address = (over_page && !focused)
-            .then(|| open_card.and_then(|id| self.address_of(id)))
-            .flatten();
-        let bar = if let Some((glyph, host, rest)) = address {
-            ui::address_bar(glyph, host, rest)
-        } else if let Some(line) = &line {
-            self.run_bar(line, width, cx)
-        } else {
-            let end = if focused {
-                None
-            } else if empty {
-                Some(Keys(super::side::keys("L")).into_any_element())
-            } else {
-                let shell = shell.clone();
-                Some(
-                    zephium_ui::Button::icon("field-clear", IconName::Cancel, "Clear")
-                        .size(zephium_ui::ButtonSize::Regular)
-                        .on_click(move |window, cx| {
-                            let _ = shell.update(cx, |this, cx| {
-                                this.field.close(window, cx);
-                                this.field.clear(window, cx);
-                                this.save_field(cx);
-                                cx.notify();
-                            });
-                        })
-                        .into_any_element(),
-                )
-            };
-            ui::input_bar(ui::field_input(&self.field.input), focused, end)
-        };
-
-        // What it opens into.
-        let mut parts: Vec<AnyElement> = Vec::new();
-        let mut tall = 0.;
-        self.field.hosts_stop = false;
-        if focused && !self.field.folded {
-            let agent_row = self
-                .field
-                .rows
-                .iter()
-                .any(|r| matches!(r.pick, Pick::Agent(_)));
-            let agent_first = self.agent_first();
-            if agent_row && !empty {
-                let modes: Vec<(SharedString, bool)> = if self.offers_modes() {
-                    let now = self.field_mode(cx);
-                    Mode::ALL
-                        .iter()
-                        .map(|m| (SharedString::from(m.name()), *m == now))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let on_agent = {
-                    let shell = shell.clone();
-                    ui::value_handler(move |agent: bool, _, cx| {
-                        let _ = shell.update(cx, |this, cx| {
-                            this.field.agent = Some(agent);
-                            this.suggest(cx);
-                        });
-                    })
-                };
-                let on_mode = {
-                    let shell = shell.clone();
-                    ui::value_handler(move |i: usize, _, cx| {
-                        let _ = shell.update(cx, |this, cx| {
-                            if let Some(m) = Mode::ALL.get(i) {
-                                this.field.mode = Some(*m);
-                                this.field.agent = Some(false);
-                                this.suggest(cx);
-                            }
-                        });
-                    })
-                };
-                parts.push(ui::switch_row(agent_first, Some(on_agent)));
-                tall += measure::SWITCH;
-                if !agent_first && !modes.is_empty() {
-                    parts.push(ui::modes_row(modes, Some(on_mode)));
-                    tall += measure::MODES;
-                }
-            }
-            if !empty && self.search.read(cx).offline() {
-                parts.push(ui::note_row(
-                    IconName::WifiOff,
-                    "The last search couldn’t connect. Check your connection.",
-                ));
-                tall += measure::NOTE;
-            }
-            if !self.field.rows.is_empty() {
-                let rows = self.field_rows(&typed, cx);
-                let n = rows.len();
-                let on_pick = {
-                    let shell = shell.clone();
-                    ui::value_handler(move |i: usize, window, cx| {
-                        let _ = shell.update(cx, |this, cx| {
-                            if let Some(pick) = this.field.rows.get(i).map(|r| r.pick.clone()) {
-                                this.pick(pick, window, cx)
-                            }
-                        });
-                    })
-                };
-                parts.push(ui::rows(rows, self.field.highlight, Some(on_pick)));
-                tall += ui::rows_height(n);
-            }
-        } else if let Some(line) = &line {
-            if line.decides()
-                && let Some((panel, h)) = self.stop_panel(width, cx)
-            {
-                self.field.hosts_stop = true;
-                parts.push(panel);
-                tall += h;
-            } else if self.field.run_open
-                && let Some((panel, h)) = self.run_panel(line, width, cx)
-            {
-                parts.push(panel);
-                tall += h;
-            }
-        }
-        let reduce = look.reduce_motion;
-        self.field.motion.aim(ui::open_height(tall), reduce);
-        if self.field.motion.step(cx.background_executor().now()) {
-            window.request_animation_frame();
-        }
-        let motion = self.field.motion;
-        let height = motion.height();
-        let lifted = focused || !parts.is_empty() || motion.moving();
-        let raise = if lifted {
-            ui::Raise::Lifted
-        } else if over_page {
-            ui::Raise::Quiet
-        } else {
-            ui::Raise::Rest
-        };
-        let field = ui::Field::new(width, bar)
-            .motion(&motion)
-            .raise(raise)
-            .panel(parts);
-
-        let has_line = line.is_some();
-        let piece = div()
-            .id("field")
-            .key_context("Field")
-            .absolute()
-            .left(px(x - measure::SHOULDER))
-            .top_0()
-            .occlude()
-            .child(field)
-            .capture_key_down(cx.listener(Self::field_key))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    if this.place != Place::Canvas && !this.field.focused(window, cx) {
-                        this.edit_field(window, cx);
-                    } else if has_line {
-                        // The run's line and panel take their own clicks.
-                    } else if !this.field.focused(window, cx) {
-                        this.field.focus(window, cx);
-                    }
-                }),
-            );
-
-        let mut layer = div().absolute().top_0().left_0().size_full();
-        // An empty workspace says where you are and offers a start, in the
-        // middle of the canvas; it fades when the first card arrives, and
-        // steps back while the field is open over it.
-        let open = ((height - measure::BAR) / 80.).clamp(0., 1.);
-        let leaving = (1. - self.dock.value().clamp(0., 1.)) * (1. - 0.75 * open);
-        if leaving > 0.01 && !over_page {
-            layer = layer.child(self.welcome(w, h, leaving, empty, cx));
-        }
-        let layer = layer.child(piece);
-        let bounds = gpui::Bounds::new(
-            gpui::point(px(x - measure::SHOULDER), px(0.)),
-            gpui::size(px(width + measure::SHOULDER * 2.), px(height + 24.)),
-        );
-        Some((layer.into_any_element(), bounds))
-    }
-
-    /// The suggestions as the field draws them: the part that matches what
-    /// was typed in bold, and what Return does on each.
-    fn field_rows(&self, typed: &str, cx: &gpui::App) -> Vec<FieldRow> {
-        let modes = self.offers_modes();
-        let mode = self.field_mode(cx);
-        let key = if cfg!(target_os = "macos") {
-            "⌘↩"
-        } else {
-            "Ctrl ↩"
-        };
-        let agent_first = self.agent_first();
-        self.field
-            .rows
-            .iter()
-            .map(|row| {
-                let echo = row.title.trim() == typed.trim();
-                let mut r = FieldRow::new(row.glyph.clone(), row.title.clone())
-                    .kind(row.detail.clone())
-                    .verb(match &row.pick {
-                        Pick::Agent(_) => "Ask the agent".to_string(),
-                        Pick::Search { .. } if modes && mode != Mode::Everything => {
-                            format!("Search {}", mode.name().to_lowercase())
-                        }
-                        Pick::Search { .. } => "Search".into(),
-                        Pick::Note(_) => "Write a note".into(),
-                        Pick::Workflow(_) => "Run".into(),
-                        Pick::Record => "Record".into(),
-                        Pick::Workspace(_) => "Switch".into(),
-                        Pick::Card(_) if self.place == Place::Canvas => "Show".into(),
-                        _ => "Open".into(),
-                    });
-                if !echo {
-                    r = r.matching(typed);
-                }
-                if matches!(row.pick, Pick::Go(_)) {
-                    r = r.address();
-                }
-                if matches!(row.pick, Pick::Agent(_)) && !agent_first {
-                    r = r.key(key);
-                }
-                r
-            })
-            .collect()
-    }
-
-    /// What an empty workspace shows in the middle of its canvas: where you
-    /// are, what waits for you, what you were doing, and a few good starts.
-    fn welcome(
-        &self,
-        w: f32,
-        h: f32,
-        fade: f32,
-        empty: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let look = self.look;
-        let p = look.palette;
-        let col = (w - 96.).clamp(320., 760.);
-        let left = ((w - col) / 2.).round();
-        let items = self.today_items();
-        // Today is named by its date; any other empty workspace by its name.
-        let named = (self.store.state.canvas.workspace.day.is_none())
-            .then(|| self.store.state.canvas.workspace.title().to_owned());
-        let title = named.clone().unwrap_or_else(today_line);
-        let subtitle = if named.is_some() {
-            "Nothing here yet. What you search, open or ask lands on this canvas."
-        } else {
-            "A new day. What you open or ask today lands here, and stays."
-        };
-        let lit = |i: usize| self.field.tile == Some(i);
-        let section = |label: &'static str, count: Option<usize>| {
-            div()
-                .flex()
-                .items_baseline()
-                .gap(space::S6)
-                .mb(space::S8)
-                .child(
-                    div()
-                        .text_step(text::CALLOUT)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text.secondary)
-                        .child(label),
-                )
-                .children(count.map(|n| {
-                    div()
-                        .text_step(text::CALLOUT)
-                        .text_color(p.text.tertiary)
-                        .child(n.to_string())
-                }))
-        };
-
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .w(px(col))
-            .child(
-                div()
-                    .text_size(text::LARGE_TITLE.size)
-                    .line_height(text::LARGE_TITLE.line)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text.primary)
-                    .one_line()
-                    .child(title),
-            )
-            .child(
-                div()
-                    .mt(space::S6)
-                    .text_step(text::READING)
-                    .text_color(p.text.secondary)
-                    .child(subtitle),
-            );
-
-        if empty {
-            // What waits for you comes first.
-            let waiting: Vec<(usize, super::places::TaskRow)> = items
-                .iter()
-                .enumerate()
-                .filter_map(|(i, it)| match it {
-                    TodayItem::Task(t) => self.places_task(*t).map(|row| (i, row)),
-                    _ => None,
-                })
-                .collect();
-            if !waiting.is_empty() {
-                let n = waiting.len();
-                body = body.child(
-                    div()
-                        .mt(px(36.))
-                        .child(section("Needs you", Some(n)))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .rounded(radius::PANEL)
-                                .bg(if look.is_dark() {
-                                    p.surface.content
-                                } else {
-                                    p.surface.overlay
-                                })
-                                .border_1()
-                                .border_color(p.separator)
-                                .shadow(look.depth(Elevation::Flat))
-                                .overflow_hidden()
-                                .children(waiting.into_iter().take(4).enumerate().map(
-                                    |(k, (i, t))| {
-                                        let id = t.id;
-                                        let failed = t.state == super::places::TaskState::Failed;
-                                        div()
-                                            .id(zephium_ui::element_id(
-                                                b"wait",
-                                                u128::from_be_bytes(id.bytes()),
-                                            ))
-                                            .role(gpui::Role::Button)
-                                            .aria_label(t.title.clone())
-                                            .flex()
-                                            .items_center()
-                                            .gap(space::S12)
-                                            .h(px(52.))
-                                            .px(space::S16)
-                                            .when(k > 0, |el| {
-                                                el.border_t_1().border_color(p.separator)
-                                            })
-                                            .cursor_pointer()
-                                            .when(lit(i), |el| el.bg(p.selection.inactive))
-                                            .hover(move |s| s.bg(p.control.fill))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.field.tile = None;
-                                                this.place_intent(
-                                                    super::places::PlaceIntent::OpenTask(id),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(StateMark::new(if failed {
-                                                AgentState::Failed
-                                            } else {
-                                                AgentState::Waiting
-                                            }))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .child(
-                                                        div()
-                                                            .one_line()
-                                                            .text_step(text::BODY)
-                                                            .medium()
-                                                            .text_color(p.text.primary)
-                                                            .child(t.title.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .one_line()
-                                                            .text_step(text::CALLOUT)
-                                                            .text_color(p.text.secondary)
-                                                            .child(t.detail.clone()),
-                                                    ),
-                                            )
-                                            .children(t.workspace.map(|(_, name)| {
-                                                div()
-                                                    .flex_none()
-                                                    .max_w(px(180.))
-                                                    .one_line()
-                                                    .text_step(text::CALLOUT)
-                                                    .text_color(p.text.tertiary)
-                                                    .child(name)
-                                            }))
-                                            .child(
-                                                Icon::new(IconName::ArrowRight)
-                                                    .size(px(14.))
-                                                    .color(p.text.tertiary),
-                                            )
-                                    },
-                                )),
-                        ),
-                );
-            }
-
-            // What you were doing, as pictures of each workspace.
-            let continuing: Vec<(usize, WorkspaceId)> = items
-                .iter()
-                .enumerate()
-                .filter_map(|(i, it)| match it {
-                    TodayItem::Continue(w) => Some((i, *w)),
-                    _ => None,
-                })
-                .collect();
-            if !continuing.is_empty() {
-                body = body.child(
-                    div()
-                        .mt(px(36.))
-                        .child(section("Pick up where you left off", None))
-                        .child(self.continue_tiles(&continuing, col, cx)),
-                );
-            }
-
-            // A few things that work at once, each put in the field to send
-            // or change. No tour.
-            let starts: Vec<(usize, Start)> = items
-                .iter()
-                .enumerate()
-                .filter_map(|(i, it)| match it {
-                    TodayItem::Start(s) => Some((i, s.clone())),
-                    _ => None,
-                })
-                .collect();
-            let gap = 12.;
-            let card_w = ((col - gap * 2.) / 3.).floor();
-            body = body.child(
-                div().mt(px(36.)).child(section("Start", None)).child(
-                    div()
-                        .flex()
-                        .gap(px(gap))
-                        .children(starts.into_iter().map(|(i, start)| {
-                            let (icon, kind) = match start.kind {
-                                StartKind::Ask => (IconName::Task, "Agent"),
-                                StartKind::Search => (IconName::Search, "Search the web"),
-                                StartKind::Open => (IconName::Globe, "Open the site"),
-                                StartKind::Note => (IconName::Note, "Write a note"),
-                            };
-                            let on = lit(i);
-                            let text = start.text.clone();
-                            div()
-                                .id(("start", i))
-                                .role(gpui::Role::Button)
-                                .aria_label(text.clone())
-                                .w(px(card_w))
-                                .h(px(104.))
-                                .p(px(14.))
-                                .flex()
-                                .flex_col()
-                                .justify_between()
-                                .rounded(radius::WINDOW)
-                                .bg(if look.is_dark() {
-                                    p.surface.content
-                                } else {
-                                    p.surface.overlay
-                                })
-                                .border_1()
-                                .border_color(p.separator)
-                                .shadow(look.depth(if on {
-                                    Elevation::Popover
-                                } else {
-                                    Elevation::Flat
-                                }))
-                                .when(on, |el| el.shadow(look.focus_ring()))
-                                .cursor_pointer()
-                                .hover(move |s| s.border_color(p.control.border))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.field.tile = None;
-                                    this.take_start(&start, window, cx);
-                                }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(space::S6)
-                                        .child(row_tile(icon.into(), &look))
-                                        .child(
-                                            div()
-                                                .text_step(text::CALLOUT)
-                                                .text_color(p.text.tertiary)
-                                                .child(kind),
-                                        ),
-                                )
-                                .child(
-                                    div().h(px(38.)).flex().items_end().child(
-                                        div()
-                                            .text_step(text::BODY)
-                                            .medium()
-                                            .text_color(p.text.primary)
-                                            .line_clamp(2)
-                                            .child(text),
-                                    ),
-                                )
-                        })),
-                ),
-            );
-
-            // The keys worth knowing, once, quietly.
-            let keys_line = |k: SharedString, what: &'static str| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S6)
-                    .child(Keys(k))
-                    .child(what)
-            };
-            body = body.child(
-                div()
-                    .mt(px(32.))
-                    .flex()
-                    .flex_wrap()
-                    .gap(space::S20)
-                    .text_step(text::CALLOUT)
-                    .text_color(p.text.tertiary)
-                    .child(keys_line(super::side::keys("L"), "Search, open or ask"))
-                    .child(keys_line(
-                        super::side::keys("\\"),
-                        "Show or hide the sidebar",
-                    ))
-                    .child(keys_line("↓".into(), "Choose from here")),
-            );
-        }
-
-        let top = (h * 0.15).clamp(72., 150.);
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .child(
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .opacity(fade)
-                    .child(body),
-            )
-            .into_any_element()
-    }
-
-    /// Everything an empty workspace offers, in the order the arrow keys
-    /// walk it.
-    pub(super) fn today_items(&self) -> Vec<TodayItem> {
-        let mut items = Vec::new();
-        let workspace = (self.store.state.canvas.workspace.day.is_none())
-            .then(|| self.store.state.canvas.workspace.title().to_owned());
-        let day = workspace.is_none();
-        // A name nobody chose says nothing to start from.
-        let named = workspace.filter(|n| !n.starts_with("New workspace"));
-        if day {
-            items.extend(
-                self.places_waiting()
-                    .into_iter()
-                    .take(4)
-                    .map(TodayItem::Task),
-            );
-            items.extend(self.continue_list().into_iter().map(TodayItem::Continue));
-        }
-        let starts = match named {
-            Some(name) => vec![
-                Start {
-                    kind: StartKind::Search,
-                    text: format!("Search for {name}").into(),
-                },
-                Start {
-                    kind: StartKind::Ask,
-                    text: format!("What should I know about {name}?").into(),
-                },
-                Start {
-                    kind: StartKind::Note,
-                    text: format!("Notes on {name}").into(),
-                },
-            ],
-            None => vec![
-                Start {
-                    kind: StartKind::Ask,
-                    text: "Best espresso machine under $300?".into(),
-                },
-                Start {
-                    kind: StartKind::Search,
-                    text: "Weekend in Lisbon in March".into(),
-                },
-                Start {
-                    kind: StartKind::Open,
-                    text: "wikipedia.org".into(),
-                },
-            ],
-        };
-        items.extend(starts.into_iter().map(TodayItem::Start));
-        items
-    }
-
-    /// Takes one of an empty workspace's offers.
-    pub(super) fn take_item(
-        &mut self,
-        item: TodayItem,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.field.tile = None;
-        match item {
-            TodayItem::Task(id) => {
-                self.place_intent(super::places::PlaceIntent::OpenTask(id), window, cx)
-            }
-            TodayItem::Continue(w) => self.switch_workspace(w, window, cx),
-            TodayItem::Start(start) => self.take_start(&start, window, cx),
-        }
-    }
-
-    fn take_start(&mut self, start: &Start, window: &mut Window, cx: &mut Context<Self>) {
-        match start.kind {
-            StartKind::Note => self.new_note(start.text.to_string()),
-            _ => self.type_in_field(&start.text, window, cx),
-        }
-    }
-
-    /// The open card's mark and address, as the field shows it at rest: the
-    /// site plain, the rest of the address quieter.
-    fn address_of(&self, id: CardId) -> Option<(Glyph, SharedString, SharedString)> {
-        let card = self.card(id)?;
-        let page = matches!(card.kind, CardKind::Page(_));
-        let b = self.board.borrow();
-        let site = b.faces.get(&id).and_then(|f| f.site.clone());
-        let glyph = b
-            .icon(id, site.as_deref())
-            .map(Glyph::Image)
-            .unwrap_or_else(|| card_icon(&card.kind).into());
-        let url = self
-            .store
-            .state
-            .pages
-            .cards
-            .get(&id)
-            .map(|i| i.url.clone())
-            .unwrap_or_default();
-        let plain = || Some((glyph.clone(), card.title.clone().into(), "".into()));
-        if !page {
-            return plain();
-        }
-        let Some(pretty) = super::view::pretty_url(&url) else {
-            return plain();
-        };
-        let cut = pretty.find('/').unwrap_or(pretty.len());
-        let (host, rest) = pretty.split_at(cut);
-        Some((glyph, host.to_owned().into(), rest.to_owned().into()))
-    }
 }
 
-/// Height of the field at rest.
-pub(super) const FIELD_H: f32 = measure::BAR;
-
-/// The room the field leaves on each side of it for the buttons beside it,
-/// the same in every place so it never changes width between them.
-pub(super) fn room(sidebar_hidden: bool, chrome: Chrome) -> f32 {
-    let mac = chrome == Chrome::Mac;
-    // An open page's buttons: show sidebar, canvas, back, forward, reload.
-    let lead = if sidebar_hidden && mac { 78. } else { 8. };
-    let left: f32 = lead + if sidebar_hidden { 26. } else { 0. } + 114.;
-    // Record and Grab at the right, and the window's own buttons.
-    let caption = if mac { 8. } else { 138. };
-    let right = caption + 132.;
-    // The corner standing in for a hidden sidebar on the canvas.
-    let corner = if sidebar_hidden { 80. + 120. } else { 0. };
-    left.max(right).max(corner) + space::S12.as_f32()
-}
-
-/// A suggestion's mark on a small quiet tile: the site's picture, or a
-/// glyph in the secondary tone.
-pub(super) fn row_tile(glyph: Glyph, look: &zephium_ui::Look) -> AnyElement {
-    let p = look.palette;
-    let tile = div()
-        .flex_none()
-        .size(px(26.))
-        .rounded(radius::CONTROL)
-        .flex()
-        .items_center()
-        .justify_center();
-    match glyph {
-        Glyph::Image(image) => tile
-            .bg(if look.is_dark() {
-                p.control.fill
-            } else {
-                p.surface.content
-            })
-            .border_1()
-            .border_color(p.separator)
-            .child(Glyph::Image(image).render(px(16.), p.text.primary))
-            .into_any_element(),
-        glyph => tile
-            .bg(p.control.fill)
-            .child(glyph.render(px(14.), p.text.secondary))
-            .into_any_element(),
-    }
-}
-
-impl Shell {
-    /// Workspaces worth going back to from an empty Today, latest first.
-    pub(super) fn continue_list(&self) -> Vec<WorkspaceId> {
-        let mut list: Vec<_> = self
-            .store
-            .state
-            .places
-            .active
-            .iter()
-            .filter(|w| Some(w.id) != self.workspace())
-            .map(|w| (w.changed, w.id))
-            .collect();
-        list.sort_by(|a, b| b.cmp(a));
-        list.into_iter()
-            .map(|(_, id)| id)
-            .filter(|id| !self.peek(*id).cards.is_empty())
-            .take(3)
-            .collect()
-    }
-
-    fn continue_tiles(
-        &self,
-        list: &[(usize, WorkspaceId)],
-        width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let look = self.look;
-        let p = look.palette;
-        let gap = 12.;
-        let tile_w = ((width - gap * 2.) / 3.).floor();
-        let tiles = list.iter().map(|&(i, w)| {
-            let peek = self.peek(w);
-            let lit = self.field.tile == Some(i);
-            let count = match peek.cards.len() {
-                1 => "1 card".to_string(),
-                n => format!("{n} cards"),
-            };
-            let cards = peek.cards.clone();
-            div()
-                .id(zephium_ui::element_id(
-                    b"cont",
-                    u128::from_be_bytes(w.bytes()),
-                ))
-                .role(gpui::Role::Button)
-                .aria_label(SharedString::from(peek.name.clone()))
-                .w(px(tile_w))
-                .flex()
-                .flex_col()
-                .rounded(radius::WINDOW)
-                .bg(if look.is_dark() {
-                    p.surface.content
-                } else {
-                    p.surface.overlay
-                })
-                .border_1()
-                .border_color(p.separator)
-                .overflow_hidden()
-                .shadow(look.depth(if lit {
-                    Elevation::Popover
-                } else {
-                    Elevation::Flat
-                }))
-                .when(lit, |el| el.shadow(look.focus_ring()))
-                .cursor_pointer()
-                .hover(move |s| s.border_color(p.control.border))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.field.tile = None;
-                    this.switch_workspace(w, window, cx);
-                }))
-                .child(
-                    div()
-                        .h(px((tile_w * 0.56).round()))
-                        .bg(if look.is_dark() {
-                            p.control.fill
-                        } else {
-                            p.surface.canvas
-                        })
-                        .border_b_1()
-                        .border_color(p.separator)
-                        .child(
-                            gpui::canvas(
-                                |_, _, _| {},
-                                move |area, _, window, cx| {
-                                    super::side::paint_cover(area, &cards, &look, window, cx)
-                                },
-                            )
-                            .size_full(),
-                        ),
-                )
-                .child(
-                    div()
-                        .px(px(14.))
-                        .py(px(11.))
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .gap(space::S6)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .one_line()
-                                .text_step(text::BODY)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text.primary)
-                                .child(peek.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_step(text::CALLOUT)
-                                .text_color(p.text.tertiary)
-                                .child(count),
-                        ),
-                )
-        });
-        div().flex().gap(px(gap)).children(tiles).into_any_element()
-    }
-}
-
-/// One offer of an empty workspace.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum TodayItem {
-    Task(ResourceId),
-    Continue(WorkspaceId),
-    Start(Start),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Start {
-    kind: StartKind,
-    text: SharedString,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum StartKind {
-    Ask,
-    Search,
-    Open,
-    Note,
-}
-
-fn path_of(url: &str) -> String {
-    url::Url::parse(url)
-        .ok()
-        .map(|u| u.path().trim_end_matches('/').to_owned())
-        .unwrap_or_default()
-}
-
-pub fn card_icon(kind: &CardKind) -> IconName {
+pub(super) fn card_sign(kind: &CardKind) -> Sign {
     match kind {
-        CardKind::Search(_) | CardKind::Page(_) => IconName::Globe,
-        CardKind::Note(_) => IconName::Note,
-        CardKind::Image(_) | CardKind::Piece(_) => IconName::Image,
-        CardKind::File(_)
-        | CardKind::Answer(_)
-        | CardKind::AgentSession(_)
-        | CardKind::WorkflowBoard(_)
-        | CardKind::Table(_)
-        | CardKind::Objective(_)
-        | CardKind::Artifact { .. } => IconName::File,
+        CardKind::Search(_) => Sign::Search,
+        CardKind::Page(_) => Sign::Page,
+        CardKind::Note(_) => Sign::Note,
+        CardKind::Image(_) | CardKind::Piece(_) => Sign::Picture,
+        _ => Sign::File,
     }
 }
-
-/// The day, as a person says it.
-fn today_line() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let days = now.div_euclid(86_400);
-    let (y, m, d) = civil(days);
-    let weekday = [
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-    ][days.rem_euclid(7) as usize];
-    let month = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ][(m - 1) as usize];
-    let _ = y;
-    format!("{weekday}, {d} {month}")
-}
-
-pub use zephium_host::contract::civil;

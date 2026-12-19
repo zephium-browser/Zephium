@@ -72,6 +72,18 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
         })?;
         Ok(rx)
     }
+    /// A window can outlive shutdown. Its setting control must not hold the mailbox open.
+    pub(crate) fn weak_ask(&self) -> impl Fn(A) -> Result<Receipt> + Send + Sync + use<A, T> {
+        let send = self.send.downgrade();
+        move |ask| {
+            let (tx, rx) = oneshot::channel();
+            send.upgrade()
+                .ok_or(CLOSED)?
+                .try_send((ask, tx))
+                .map_err(|_| BUSY)?;
+            Ok(rx)
+        }
+    }
     /// For a background worker that must go through this owner's serial queue.
     pub(crate) fn submitter(&self) -> impl Fn(A) -> Result<u64> + Send + Sync + use<A, T> {
         let send = self.send.clone();

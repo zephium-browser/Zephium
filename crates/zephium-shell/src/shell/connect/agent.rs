@@ -631,12 +631,10 @@ impl Shell {
             && let Some(id) = row.show
             && let Some(card) = self.card(id)
         {
-            let at = card.bounds;
+            let at = card.bounds.rect();
             self.connected.agent.shown = Some(id);
             if self.place == Place::Canvas {
-                let doc = self.board.borrow().doc_width;
-                let width = f32::from(at.width).max(1.);
-                self.look_near(at.rect(), (board::READABLE * doc * 1.1 / width).min(1.), cx)
+                self.follow_card(at, cx)
             }
         }
         let Some(parent) = cards
@@ -737,7 +735,7 @@ impl Shell {
         let first = self.answer_layer.read(cx).question.is_none();
         // Once the run is at a page, that is what there is to see.
         if first && agent.live && agent.shown.is_none() && self.place == Place::Canvas {
-            self.look_near(Rect::new(question.at.x, question.at.y, 360., 240.), 0.8, cx);
+            self.follow(Rect::new(question.at.x, question.at.y, 360., 240.), 0.8, cx);
         }
         self.answer_layer.update(cx, |l, cx| {
             l.question = Some(question);
@@ -767,20 +765,23 @@ impl Shell {
         }
         if answer.is_some() && answer == row.answer {
             self.draw_answer(cx);
-            if frame_answer && self.place == Place::Canvas {
-                self.frame_answer(cx)
+            if frame_answer && let Some(rect) = self.answer_head(cx) {
+                self.follow(rect, 0.8, cx)
             }
         } else {
             self.show_answer(None, cx)
         }
     }
-    /// Brings the whole answer into view, its top first when it is tall.
+    /// The answer, or as much of its top as fits when it is tall.
+    fn answer_head(&self, cx: &gpui::App) -> Option<Rect> {
+        let mut rect = self.answer_bounds(cx)?;
+        let room = (self.area().free.size.y / 0.8 - 80.).max(200.);
+        rect.size.y = rect.size.y.min(room);
+        Some(rect)
+    }
+    /// Brings the answer into view, as the person asks for it.
     fn frame_answer(&mut self, cx: &mut Context<Self>) {
-        if let Some(mut rect) = self.answer_bounds(cx) {
-            rect.size.y = rect
-                .size
-                .y
-                .min((self.area().free.size.y / 0.8 - 80.).max(200.));
+        if let Some(rect) = self.answer_head(cx) {
             self.look_near(rect, 0.8, cx)
         }
     }

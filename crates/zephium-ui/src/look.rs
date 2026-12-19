@@ -3,13 +3,24 @@
 
 use std::time::Duration;
 
-use gpui::{point, px, App, BoxShadow, Global, Hsla, Pixels, Rgba};
+use gpui::{point, px, App, BoxShadow, Global, Hsla, Pixels};
+
+use crate::tokens;
 
 /// Light or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Appearance {
     Light,
     Dark,
+}
+
+impl From<Appearance> for tokens::Mode {
+    fn from(appearance: Appearance) -> Self {
+        match appearance {
+            Appearance::Light => Self::Light,
+            Appearance::Dark => Self::Dark,
+        }
+    }
 }
 
 /// Text and glyph colours, strongest first.
@@ -85,142 +96,55 @@ pub struct Palette {
     pub scrim: Hsla,
 }
 
-/// The colours the platform decides for one appearance.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SystemColors {
-    pub accent: Hsla,
-    pub selection: Hsla,
-    pub focus: Hsla,
-}
-
-impl SystemColors {
-    /// What a Mac shows with the blue accent, for when the platform says nothing.
-    pub fn fallback(appearance: Appearance) -> Self {
-        match appearance {
-            Appearance::Light => Self {
-                accent: hex(0x007aff),
-                selection: hex(0x0064e1),
-                focus: hexa(0x007aff, 0.5),
-            },
-            Appearance::Dark => Self {
-                accent: hex(0x0a84ff),
-                selection: hex(0x0058d0),
-                focus: hexa(0x0a84ff, 0.5),
-            },
-        }
-    }
-}
-
-fn hex(value: u32) -> Hsla {
-    Rgba {
-        r: ((value >> 16) & 0xff) as f32 / 255.,
-        g: ((value >> 8) & 0xff) as f32 / 255.,
-        b: (value & 0xff) as f32 / 255.,
-        a: 1.,
-    }
-    .into()
-}
-
-fn hexa(value: u32, alpha: f32) -> Hsla {
-    hex(value).opacity(alpha)
-}
-
-fn black(alpha: f32) -> Hsla {
-    hexa(0x000000, alpha)
-}
-
-fn white(alpha: f32) -> Hsla {
-    hexa(0xffffff, alpha)
-}
-
 impl Palette {
-    pub fn light(system: Option<SystemColors>) -> Self {
-        let s = system.unwrap_or(SystemColors::fallback(Appearance::Light));
+    /// The same roles in the colours of the look file.
+    fn of(look: &tokens::Look) -> Self {
+        let tokens::Look {
+            tone,
+            ink,
+            fill,
+            status,
+            ..
+        } = *look;
         Self {
             text: TextColors {
-                primary: black(0.85),
-                secondary: black(0.5),
-                tertiary: black(0.26),
-                quaternary: black(0.1),
-                on_accent: hex(0xffffff),
+                primary: ink.primary,
+                secondary: ink.secondary,
+                tertiary: ink.tertiary,
+                quaternary: ink.faint,
+                on_accent: ink.on_ink,
             },
             surface: Surfaces {
-                content: hex(0xffffff),
-                chrome: hex(0xf5f5f5),
-                canvas: hex(0xf5f5f5),
-                overlay: hex(0xffffff),
+                content: tone.raised,
+                chrome: tone.material,
+                canvas: tone.well,
+                overlay: tone.overlay,
             },
-            separator: black(0.1),
+            separator: fill.quiet,
             control: Controls {
-                fill: black(0.07),
-                hover: black(0.1),
-                pressed: black(0.13),
-                border: black(0.15),
+                fill: fill.quiet,
+                hover: fill.quiet_hover,
+                pressed: fill.quiet_on,
+                border: fill.quiet_on,
             },
             selection: Selection {
-                // #DCDCDC over white, kept translucent for the sidebar material.
-                inactive: black(0.137),
-                active: s.selection,
+                inactive: fill.slip,
+                active: look.main.top,
             },
-            accent: s.accent,
-            accent_tint: s.accent.opacity(0.12),
-            focus: s.focus,
-            link: hex(0x0068da),
+            accent: look.main.top,
+            accent_tint: fill.quiet_on,
+            focus: look.focus,
+            link: look.accent.text,
             status: Status {
-                positive: hex(0x248a3d),
-                warning: hex(0xb25f00),
-                danger: hex(0xd70015),
-                positive_tint: hexa(0x248a3d, 0.12),
-                warning_tint: hexa(0xb25f00, 0.12),
-                danger_tint: hexa(0xd70015, 0.1),
+                positive: status.good.text,
+                warning: status.wait.text,
+                danger: status.bad.text,
+                positive_tint: status.good.wash,
+                warning_tint: status.wait.wash,
+                danger_tint: status.bad.wash,
             },
-            shadow: hex(0x000000),
-            scrim: black(0.2),
-        }
-    }
-
-    pub fn dark(system: Option<SystemColors>) -> Self {
-        let s = system.unwrap_or(SystemColors::fallback(Appearance::Dark));
-        Self {
-            text: TextColors {
-                primary: white(0.85),
-                secondary: white(0.55),
-                tertiary: white(0.25),
-                quaternary: white(0.1),
-                on_accent: hex(0xffffff),
-            },
-            surface: Surfaces {
-                content: hex(0x1e1e1e),
-                chrome: hex(0x252525),
-                canvas: hex(0x141414),
-                overlay: hex(0x2a2a2a),
-            },
-            separator: white(0.12),
-            control: Controls {
-                fill: white(0.08),
-                hover: white(0.11),
-                pressed: white(0.15),
-                border: white(0.15),
-            },
-            selection: Selection {
-                // #464646 over #1E1E1E.
-                inactive: white(0.178),
-                active: s.selection,
-            },
-            accent: s.accent,
-            accent_tint: s.accent.opacity(0.2),
-            focus: s.focus,
-            link: hex(0x419cff),
-            status: Status {
-                positive: hex(0x30d158),
-                warning: hex(0xff9f0a),
-                danger: hex(0xff453a),
-                positive_tint: hexa(0x30d158, 0.16),
-                warning_tint: hexa(0xff9f0a, 0.16),
-                danger_tint: hexa(0xff453a, 0.16),
-            },
-            shadow: hex(0x000000),
-            scrim: black(0.45),
+            shadow: gpui::black(),
+            scrim: gpui::black().opacity(if look.is_dark() { 0.45 } else { 0.2 }),
         }
     }
 }
@@ -239,44 +163,18 @@ const fn step(size: f32, line: f32) -> TextStep {
     }
 }
 
-/// The type ramp on the system's own face: SF Pro on macOS, Segoe UI
-/// Variable on Windows. Measured from `NSFont.preferredFont`, macOS 27.2.1.
+/// The type ramp of the screens before this look, in its typeface.
 pub mod text {
-    use std::sync::OnceLock;
-
     use super::{step, TextStep};
 
-    static FAMILY: OnceLock<&'static str> = OnceLock::new();
-    static MONO: OnceLock<&'static str> = OnceLock::new();
-
-    /// The interface face.
-    pub fn family() -> &'static str {
-        FAMILY.get().copied().unwrap_or(".SystemUIFont")
-    }
+    pub use crate::tokens::text::family;
 
     /// The face for code and addresses typed by hand.
     pub fn mono() -> &'static str {
-        MONO.get()
-            .copied()
-            .unwrap_or(if cfg!(windows) { "Consolas" } else { "Menlo" })
-    }
-
-    /// Picks the faces once, from what the system has.
-    pub(crate) fn choose(installed: impl Fn(&str) -> bool) {
         if cfg!(windows) {
-            let _ = FAMILY.set(if installed("Segoe UI Variable Text") {
-                "Segoe UI Variable Text"
-            } else {
-                ".SystemUIFont"
-            });
-            let _ = MONO.set(if installed("Cascadia Mono") {
-                "Cascadia Mono"
-            } else {
-                "Consolas"
-            });
+            "Consolas"
         } else {
-            let _ = FAMILY.set(".SystemUIFont");
-            let _ = MONO.set("Menlo");
+            "Menlo"
         }
     }
 
@@ -398,8 +296,6 @@ pub enum Elevation {
 /// What the platform says about the person's settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Platform {
-    pub light: Option<SystemColors>,
-    pub dark: Option<SystemColors>,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
 }
@@ -425,10 +321,7 @@ impl Look {
     pub fn with(appearance: Appearance, platform: &Platform) -> Self {
         Self {
             appearance,
-            palette: match appearance {
-                Appearance::Light => Palette::light(platform.light),
-                Appearance::Dark => Palette::dark(platform.dark),
-            },
+            palette: Palette::of(&tokens::Look::new(appearance.into())),
             reduce_motion: platform.reduce_motion,
             reduce_transparency: platform.reduce_transparency,
             material: false,

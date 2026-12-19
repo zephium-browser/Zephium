@@ -493,6 +493,36 @@ impl CanvasCut {
     }
 }
 
+/// Closes `tone` over the square corners of something that cannot round its
+/// own, like a live page.
+pub fn round_off(bounds: Bounds<Pixels>, radius: Pixels, tone: Hsla, window: &mut Window) {
+    let grid = Grid::of(window);
+    let (x0, y0) = (grid.to(bounds.left()), grid.to(bounds.top()));
+    let (x1, y1) = (grid.to(bounds.right()), grid.to(bounds.bottom()));
+    let r = grid
+        .to(radius)
+        .min((x1 - x0) / 2.)
+        .min((y1 - y0) / 2.)
+        .floor();
+    if r < 1. {
+        return;
+    }
+    let corners = [
+        (x1 - r, y1 - r),
+        (x0 + r, y1 - r),
+        (x0 + r, y0 + r),
+        (x1 - r, y0 + r),
+    ];
+    for (quarter, (x, y)) in corners.into_iter().enumerate() {
+        let turn = Turn {
+            radius: r as u16,
+            quarter: quarter as _,
+            hollow: true,
+        };
+        place(corners::fill(turn, tone), x, y, turn, grid, window);
+    }
+}
+
 /// An edge laid over its parent's bounds. The parent must be `relative`.
 pub fn edge_layer(radius: Pixels, edge: Edge) -> impl IntoElement {
     canvas(

@@ -7,7 +7,6 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 use zephium_agents::{self as agent, SessionEvent};
-use zephium_control::grants::GrantIssuer;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::WebviewEngine;
 use zephium_product::{
@@ -17,7 +16,6 @@ use zephium_product::{
 };
 
 pub struct Access {
-    pub issuer: Arc<dyn GrantIssuer>,
     pub change: bool,
     pub pages: bool,
     pub workflows: Vec<ResourceId>,
@@ -34,7 +32,9 @@ pub struct Launch {
 
 #[derive(Clone)]
 pub struct Granted {
-    pub session: Session,
+    pub id: ResourceId,
+    pub space: zephium_product::SpaceId,
+    pub label: Option<String>,
     pub pages: bool,
     pub change: bool,
     pub workflows: Vec<ResourceId>,
@@ -53,11 +53,25 @@ enum Command {
 
 #[derive(Clone)]
 pub struct Outside {
-    pub control: WorkspaceControl,
+    control: WorkspaceControl,
+    listener: Arc<listener::Local>,
     commands: mpsc::Sender<Command>,
 }
 
+mod listener;
 impl Outside {
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.control.grant_changes()
+    }
+    pub fn enabled(&self) -> bool {
+        self.listener.enabled()
+    }
+    pub fn failed(&self) -> bool {
+        self.listener.failed()
+    }
+    pub async fn enable(&self, on: bool) -> Result<(), Error> {
+        self.listener.enable(on).await
+    }
     pub async fn grants(&self) -> Result<Vec<Granted>, Error> {
         let (tx, rx) = oneshot::channel();
         self.commands
@@ -67,13 +81,14 @@ impl Outside {
         rx.await.map_err(|_| Error::Unavailable)
     }
     pub async fn cut(&self, grant: &Granted) -> Result<(), Error> {
+        // Invalidate calls immediately, even when the session driver is busy.
+        self.listener.cut(grant).await?;
+        if grant.label.is_some() {
+            return Ok(());
+        }
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send(Command::Cut(
-                grant.client.clone(),
-                grant.session.scope.space,
-                tx,
-            ))
+            .send(Command::Cut(grant.client.clone(), grant.space, tx))
             .await
             .map_err(|_| Error::Unavailable)?;
         rx.await.map_err(|_| Error::Unavailable)?
@@ -98,6 +113,7 @@ impl Outside {
 
 struct Choice {
     allow: bool,
+    change: bool,
     receipt: oneshot::Sender<bool>,
 }
 pub struct Permission {
@@ -105,6 +121,7 @@ pub struct Permission {
     pub run: ResourceId,
     pub detail: String,
     pub can_allow: bool,
+    pub pairing: bool,
     reply: Option<oneshot::Sender<Choice>>,
 }
 impl Permission {
@@ -112,9 +129,13 @@ impl Permission {
         self.reply.as_ref().is_none_or(|tx| !tx.is_closed())
     }
     pub fn answer(&mut self, allow: bool) -> Option<oneshot::Receiver<bool>> {
+        self.choose(allow, false)
+    }
+    pub fn choose(&mut self, allow: bool, change: bool) -> Option<oneshot::Receiver<bool>> {
         let (receipt, rx) = oneshot::channel();
         let _ = self.reply.take()?.send(Choice {
             allow: allow && self.can_allow,
+            change: change && self.pairing,
             receipt,
         });
         Some(rx)
@@ -171,6 +192,7 @@ fn describe(request: &agent::Request) -> (String, Option<String>) {
 
 pub(super) struct Owner {
     pub outside: Outside,
+    server: JoinHandle<()>,
     sessions: JoinHandle<bool>,
     workflows: JoinHandle<()>,
 }
@@ -178,7 +200,7 @@ impl Owner {
     pub fn start(
         profile: &Profile,
         engine: Arc<WebviewEngine>,
-        visible: runs::Visible,
+        visible: runs::Presentation,
         search: Search,
         public: Partition,
         events: async_channel::Sender<Event>,
@@ -204,15 +226,15 @@ impl Owner {
                 )
             }
         }));
-        let (control, mut requests) = WorkspaceControl::new(profile.id(), product.clone());
+        let (control, mut requests) = product.control();
         let control = control.with_reader(Arc::new(reader));
+        let (listener, server) =
+            listener::Local::mount(profile, control.clone(), visible.clone(), events.clone());
         let (commands, rx) = mpsc::channel(16);
         let sessions = tokio::spawn(pump(
-            Sessions::new(
-                product.clone(),
-                agent::HostConfig::Native(Default::default()),
-            ),
+            product.sessions(),
             control.clone(),
+            listener.clone(),
             visible.clone(),
             rx,
             events.clone(),
@@ -251,14 +273,19 @@ impl Owner {
             }
         });
         Self {
-            outside: Outside { control, commands },
+            outside: Outside {
+                control,
+                commands,
+                listener,
+            },
+            server,
             sessions,
             workflows,
         }
     }
     pub async fn join(self) -> bool {
-        let (sessions, flows) = tokio::join!(self.sessions, self.workflows);
-        matches!(sessions, Ok(true)) && flows.is_ok()
+        let (sessions, flows, server) = tokio::join!(self.sessions, self.workflows, self.server);
+        matches!(sessions, Ok(true)) && flows.is_ok() && server.is_ok()
     }
 }
 
@@ -267,7 +294,7 @@ async fn drive(
     mut run: workflows::Run,
     mut cancel: watch::Receiver<bool>,
     events: &async_channel::Sender<Event>,
-    visible: &runs::Visible,
+    visible: &runs::Presentation,
 ) {
     use workflows::{Decision, Progress};
     loop {
@@ -299,6 +326,7 @@ async fn drive(
                 scope,
                 run: pause.run,
                 detail,
+                pairing: false,
                 can_allow: true,
                 reply: Some(reply),
             }),
@@ -335,7 +363,8 @@ enum Input {
 async fn pump(
     mut sessions: Sessions,
     control: WorkspaceControl,
-    visible: runs::Visible,
+    listener: Arc<listener::Local>,
+    visible: runs::Presentation,
     mut commands: mpsc::Receiver<Command>,
     events: async_channel::Sender<Event>,
     mut stop: watch::Receiver<bool>,
@@ -367,13 +396,16 @@ async fn pump(
                                 .iter()
                                 .find(|g| g.client == client && g.space == session.scope.space)?;
                             Some(Granted {
-                                session,
+                                id: session.run,
+                                space: session.scope.space,
+                                label: None,
                                 client,
                                 pages,
                                 change: grant.change,
                                 workflows: grant.workflows.clone(),
                             })
                         })
+                        .chain(listener.grants())
                         .collect();
                     let _ = tx.send(list);
                 }
@@ -394,13 +426,21 @@ async fn pump(
                     let _ = tx.send(Err(Error::Invalid));
                     continue;
                 }
-                let access = access.map(|a| Connection {
-                    control: control.clone(),
-                    issuer: a.issuer,
-                    change: a.change,
-                    pages: a.pages,
-                    workflows: a.workflows,
-                });
+                let access = if let Some(a) = access {
+                    let Some(issuer) = listener.issuer() else {
+                        let _ = tx.send(Err(Error::Unavailable));
+                        continue;
+                    };
+                    Some(Connection {
+                        control: control.clone(),
+                        issuer,
+                        change: a.change,
+                        pages: a.pages,
+                        workflows: a.workflows,
+                    })
+                } else {
+                    None
+                };
                 let result = sessions
                     .launch(scope, spec, words, selected, share_library, access)
                     .await;
@@ -463,6 +503,7 @@ async fn pump(
                             scope: key.scope,
                             run: key.run,
                             detail,
+                            pairing: false,
                             can_allow: once.is_some(),
                             reply: Some(reply),
                         }),

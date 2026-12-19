@@ -259,7 +259,7 @@ impl Runs {
                         let Ok(View::Page { url, .. }) = self.shown(key, card).await else {
                             return;
                         };
-                        match self.refuse_cookies(page, &page_url(&url)).await {
+                        match self.refuse_cookies(key, card, page, &page_url(&url)).await {
                             Ok(false) => {}
                             // Refused, or there is no way to refuse.
                             _ => return,
@@ -293,7 +293,13 @@ impl Runs {
     /// Refuses optional cookies on an anonymous page the run opened. Never
     /// accepts: a page that opens only to those who do is `Consent`. Says
     /// whether there was something to refuse.
-    pub(super) async fn refuse_cookies(&self, page: Page, url: &str) -> Result<bool> {
+    pub(super) async fn refuse_cookies(
+        &self,
+        key: Key,
+        card: CardId,
+        page: Page,
+        url: &str,
+    ) -> Result<bool> {
         let (mut walled, mut refused) = (false, false);
         for _ in 0..3 {
             let read = self.observe(page).await?;
@@ -320,22 +326,29 @@ impl Runs {
             if !matches!(plan.resolved.effect, StepEffect::Read) {
                 break;
             }
-            let url = url.to_owned();
-            let same = move || page_reader::matches_document(page.item, page.epoch, &url);
-            if !self.untouched(page).await || !same() || !kept.guard_action(same) {
-                break;
+            if !self.untouched(page).await {
+                return Err(Error::Stale);
             }
-            let (send, recv) = oneshot::channel();
-            self.engine
-                .page_act(page.item, page.epoch, read.read, plan.proposal, move |r| {
-                    let _ = send.send(r);
-                });
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(6), recv).await,
-                Ok(Ok(Ok(())))
-            ) {
-                break;
-            }
+            self.jobs
+                .actions
+                .get()
+                .ok_or(Error::Stale)?
+                .agent(
+                    crate::door::Offered {
+                        key,
+                        card,
+                        changed: None,
+                        page,
+                        url: url.to_owned(),
+                        issued: Instant::now(),
+                        effect: Effect::Local,
+                        approved: false,
+                        cancel: None,
+                    },
+                    &kept,
+                    plan.proposal,
+                )
+                .await?;
             refused = true;
             #[cfg(debug_assertions)]
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {

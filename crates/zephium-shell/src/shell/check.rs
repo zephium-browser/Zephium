@@ -3,6 +3,7 @@
 use super::*;
 mod a11y;
 mod look;
+mod searches;
 mod work;
 use anyhow::{ensure, Context as _, Result};
 use ask::{Access, Answer, Question};
@@ -47,7 +48,7 @@ pub trait Capture {
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
-    fn product(&self) -> Result<zephium_host::product::ProductService>;
+    fn product(&self) -> Result<zephium_host::product::Fixture>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
     /// Ends the page as choosing to end an unresponsive one does.
@@ -78,6 +79,33 @@ fn record(label: &str, passed: bool) -> bool {
     passed
 }
 
+/// What the window shows, for a wait that gave up.
+fn seen(s: &Shell, cx: &gpui::App) -> String {
+    let pages = s.pages.borrow();
+    let cards = s.cards().iter().map(|card| {
+        let (id, b) = (card.id, card.bounds);
+        let shown = (pages.exists(id), pages.presented(id));
+        format!(
+            "{} {shown:?} at {},{} {}x{}",
+            card.title, b.x, b.y, b.width, b.height
+        )
+    });
+    let camera = s.canvas.read(cx).camera();
+    format!(
+        "line {:?}, decision {}, place {}, view {:?} {:.2}, cards {:?}",
+        s.run_line().map(|line| (line.word(), line.step())),
+        s.flow.stop.is_some(),
+        if s.place == Place::Canvas {
+            "canvas"
+        } else {
+            "card"
+        },
+        camera.center,
+        camera.zoom(),
+        cards.collect::<Vec<_>>(),
+    )
+}
+
 impl<H: Capture> Check<'_, H> {
     fn update<R>(
         &mut self,
@@ -98,6 +126,7 @@ impl<H: Capture> Check<'_, H> {
         let start = Instant::now();
         while !self.shell.read_with(self.cx, |s, _| condition(s))? {
             if start.elapsed() > Duration::from_secs(8) {
+                println!("SEEN {}", self.shell.read_with(self.cx, seen)?);
                 return Ok(record(label, false));
             }
             self.pause(35).await;
@@ -269,6 +298,13 @@ impl<H: Capture> Check<'_, H> {
         else {
             return Ok(false);
         };
+        self.click(position)?;
+        self.pause(60).await;
+        self.shell
+            .read_with(self.cx, |s, _| !s.asking.iter().any(|q| q.id == id))
+    }
+    /// A press of the left button, as a person makes it.
+    fn click(&mut self, position: gpui::Point<gpui::Pixels>) -> Result<()> {
         self.cx.update(|w, cx| {
             let button = MouseButton::Left;
             w.dispatch_event(
@@ -290,10 +326,7 @@ impl<H: Capture> Check<'_, H> {
                 }),
                 cx,
             );
-        })?;
-        self.pause(60).await;
-        self.shell
-            .read_with(self.cx, |s, _| !s.asking.iter().any(|q| q.id == id))
+        })
     }
     async fn sheets(&mut self, page: CardId) -> Result<()> {
         let answers = Rc::new(RefCell::new(None));
@@ -773,6 +806,12 @@ pub async fn run<H: Capture>(
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
     check.picture("01-start", None).await?;
+    // Only these searches, read from the service the window is set to.
+    if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
+        check.searches(&asked).await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     // Only the real questions, for work on the agent itself.
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
         && std::env::var_os("ZEPHIUM_CHECK_LIVE_ONLY").is_some()

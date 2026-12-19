@@ -601,9 +601,11 @@ impl MainThread {
             .filter(|c| !c.is_control())
             .take(200)
             .collect();
+        // A page that opens again has no title at first. It keeps the one it had.
         if !title.trim().is_empty()
             && let Some(p) = self.pages.get_mut(&id)
             && title != p.state.title
+            && (title != "Untitled" || p.state.title.is_empty())
         {
             Arc::make_mut(&mut p.state).title = title;
             self.save(id);

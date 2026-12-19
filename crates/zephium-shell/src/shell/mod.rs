@@ -1,18 +1,19 @@
 //! The shell: one view holding the sidebar, the canvas, the open card and the field.
 
 pub mod answer;
-mod arrange;
 pub mod ask;
 #[path = "../host/binding.rs"]
 mod binding;
 mod board;
 mod camera;
+mod captions;
 #[path = "../host/canvas.rs"]
 mod cards;
 mod connect;
 pub mod downloads;
 mod field;
 pub mod flow;
+mod head;
 mod icons;
 mod menu;
 mod note;
@@ -21,7 +22,9 @@ mod paint;
 pub mod places;
 pub mod search;
 mod side;
+mod sight;
 mod status;
+mod switcher;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -38,6 +41,7 @@ use gpui::{
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::{Canvas, Intent as CanvasIntent, Scene, Shape, Style};
 use zephium_ui::look::{ActiveLook, Look};
+use zephium_ui::tokens::{motion, size, text};
 
 use crate::media;
 use crate::model::{
@@ -100,8 +104,6 @@ macro_rules! key {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub mod check;
-#[cfg(feature = "gallery")]
-pub mod gallery;
 #[cfg(feature = "measure")]
 pub mod measure;
 
@@ -277,11 +279,15 @@ pub struct Shell {
     side: SideState,
     sidebar: Spring,
     dock: Spring,
-    menu: Option<menu::OpenMenu>,
+    menu: Option<menu::Pointed>,
     /// The window is too narrow for the sidebar beside the canvas.
     narrow: bool,
     /// The sidebar stepped aside for a narrow window, not by the person.
     side_aside: bool,
+    /// What the view went along to last, and from how near at least.
+    followed: Option<(Rect, f32)>,
+    /// How far down the field reached when the view last kept clear of it.
+    cleared: gpui::Pixels,
     material: Option<crate::material::Material>,
     top: Spring,
     place: Place,
@@ -298,8 +304,6 @@ pub struct Shell {
     /// How high the open question came out, for the part of a page it covers.
     sheet_height: Rc<std::cell::Cell<f32>>,
     outside: std::collections::VecDeque<(u64, zephium_host::cards::outside::Permission)>,
-    /// Search results pulled out as cards: result to card.
-    pulled: HashMap<u64, CardId>,
     /// Sheets shown for a live page: card, sheet, and the page's own ticket.
     tickets: Vec<(CardId, u64, crate::pages::Ticket)>,
     question_serial: u64,
@@ -344,8 +348,6 @@ fn join(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, e.x - x, e.y - y)
 }
 
-const SIDEBAR: f32 = 240.;
-
 impl Shell {
     pub fn new(
         store: Product,
@@ -382,7 +384,7 @@ impl Shell {
         zephium_ui::theme::set_caret_live(window.is_window_active(), cx);
         let search = {
             let canvas = canvas.clone();
-            cx.new(|cx| search::SearchLayer::new(canvas, look, cx))
+            cx.new(|cx| search::SearchLayer::new(canvas, cx))
         };
         subs.push(cx.subscribe_in(
             &search,
@@ -392,9 +394,47 @@ impl Shell {
             },
         ));
         subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Reopened, cx| {
+                this.map_reopened(e.0, cx);
+            }),
+        );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Again, cx| {
+                let search = e.0.clone();
+                this.begin_search(search.clone(), cx);
+                cx.emit(SearchAsked {
+                    query: search.query.to_string(),
+                    mode: search.mode,
+                });
+            }),
+        );
+        subs.push(
             cx.subscribe(&search, |this: &mut Self, _, e: &search::Reveal, cx| {
                 let to = camera::reveal(this.canvas.read(cx).camera(), e.0, this.area());
                 this.canvas.update(cx, |c, cx| c.glide(to, cx));
+            }),
+        );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, search, e: &search::Clear, cx| {
+                let was = this.canvas.read(cx).camera();
+                let mut area = this.area();
+                let end = area.view.end().y - e.below - 48.;
+                area.free.size.y = (end - area.free.origin.y).max(120.);
+                // Far apart, they come closer, but stay readable.
+                let fits = e.rect.size.x * was.zoom() <= area.free.size.x
+                    && e.rect.size.y * was.zoom() <= area.free.size.y;
+                let to = if fits {
+                    camera::reveal(was, e.rect, area)
+                } else {
+                    camera::fit(e.rect, area, 0.6, was.zoom())
+                };
+                search.update(cx, |l, _| l.moved_aside(was, to));
+                this.canvas.update(cx, |c, cx| c.glide(to, cx));
+            }),
+        );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Return, cx| {
+                this.canvas.update(cx, |c, cx| c.glide(e.0, cx));
             }),
         );
         let flow_layer = {
@@ -448,6 +488,8 @@ impl Shell {
             menu: None,
             narrow: false,
             side_aside: false,
+            followed: None,
+            cleared: size::field_bar(),
             material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
@@ -465,7 +507,6 @@ impl Shell {
             asking: Vec::new(),
             sheet_height: Default::default(),
             outside: Default::default(),
-            pulled: HashMap::new(),
             tickets: Vec::new(),
             question_serial: 0,
             search,
@@ -494,7 +535,7 @@ impl Shell {
             shell.pages.borrow_mut().fetch_icon(&app.url);
         }
         if empty {
-            shell.field.focus(window, cx);
+            shell.focus_canvas(window, cx);
         }
         shell
     }
@@ -523,7 +564,7 @@ impl Shell {
             cx.notify();
         });
         self.update_shapes(&[], &[], cx);
-        self.search.update(cx, |s, cx| s.set_look(look, cx));
+        self.search.update(cx, |_, cx| cx.notify());
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |s, cx| s.set_look(look, cx));
         cx.notify();
@@ -547,51 +588,63 @@ impl Shell {
         self.draw_searches = on;
     }
 
-    /// Starts drawing `search` on the canvas, beside what is already there,
-    /// and moves the view to it once. Results added later never move it.
+    /// Starts drawing `search` on the canvas and moves the view to it once.
+    /// It stands where the last one did, which folds to a small card over
+    /// it; a first one stands beside what is already there. Results added
+    /// later never move the view.
     pub fn begin_search(&mut self, s: search::Search, cx: &mut Context<Self>) {
-        let mode = s.mode;
+        let layer = self.search.read(cx);
+        let origin = layer
+            .next_origin()
+            .filter(|at| self.map_fits(*at))
+            .unwrap_or_else(|| self.map_origin(cx));
+        let narrow = self.map_narrow();
+        self.search
+            .update(cx, |l, cx| l.begin(s, origin, narrow, cx));
+        self.frame_map(cx);
+    }
+
+    /// Whether a map at `origin` covers none of the cards. Those kept from a
+    /// search lie over it, clear of its subject.
+    fn map_fits(&self, origin: Point) -> bool {
+        let room = Rect::new(origin.x, origin.y - 112., 1200., 848.);
+        !self.cards().iter().any(|c| {
+            // A search's own card is the map itself.
+            self.store.subject(c.id).is_none() && room.overlaps(c.bounds.rect())
+        })
+    }
+
+    /// Where a map stands: beside everything else.
+    fn map_origin(&self, cx: &gpui::App) -> Point {
         let cards = self
             .cards()
             .iter()
+            .filter(|c| self.store.subject(c.id).is_none())
             .map(|c| c.bounds.rect())
             .chain(self.answer_bounds(cx))
             .chain(self.connected.workflow.rect);
-        let origin = match cards.reduce(join) {
+        match cards.reduce(join) {
             Some(all) => Point::new(all.end().x + 160., all.origin.y),
             None => Point::new(0., 0.),
+        }
+    }
+
+    /// Two columns of results would be too small to read.
+    fn map_narrow(&self) -> bool {
+        self.area().free.size.x < 900.
+    }
+
+    /// Glides to the map's first view: as wide as fits, its top at the top.
+    fn frame_map(&mut self, cx: &mut Context<Self>) {
+        let Some(first) = self.search.read(cx).first_view() else {
+            return;
         };
         let area = self.area();
-        let f = area.free;
-        let frame = search::Frame {
-            w: f.size.x,
-            h: f.size.y,
-        };
-        self.search
-            .update(cx, |l, cx| l.begin(s, origin, frame, cx));
-        let to = if mode == search::Mode::Everything {
-            // The map is composed for this view: shown at full size, its
-            // first view filling the free area.
-            let first = self
-                .search
-                .read(cx)
-                .bounds()
-                .unwrap_or(Rect::new(origin.x, origin.y, f.size.x, f.size.y));
-            camera::fit(first, area, 0.7, 1.)
-        } else {
-            let (w, _) = search::SearchLayer::reach(mode);
-            // The head at the top of the free area, the full width in view.
-            let head = Rect::new(origin.x - 28., origin.y - 24., w + 56., 0.);
-            let z = (f.size.x / head.size.x).clamp(0.45, 1.);
-            let target = Point::new(
-                f.origin.x + ((f.size.x - head.size.x * z) / 2.).max(0.),
-                f.origin.y,
-            );
-            Camera::new(
-                head.origin - (target - area.view.center()).scaled(1. / z),
-                z,
-            )
-        };
+        let free = area.free;
+        let z = (free.size.x / first.size.x).clamp(0.6, 1.);
+        let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
+        let from = area.view.center() - Point::new(left, free.origin.y);
+        let to = Camera::new(first.origin + from.scaled(1. / z), z);
         self.canvas.update(cx, |c, cx| c.glide(to, cx));
         cx.notify();
     }
@@ -604,9 +657,8 @@ impl Shell {
     /// Tells the search where the cards pulled out of it are now.
     fn link_search(&mut self, cx: &mut Context<Self>) {
         let rects: HashMap<u64, Rect> = self
-            .pulled
-            .iter()
-            .filter_map(|(found, card)| Some((*found, self.card(*card)?.bounds.rect())))
+            .kept()
+            .filter_map(|(key, card)| Some((key, self.card(card)?.bounds.rect())))
             .collect();
         self.search.update(cx, |l, cx| l.set_pulled(rects, cx));
     }
@@ -614,57 +666,18 @@ impl Shell {
     /// Frames the search on the canvas with the cards pulled out of it, as
     /// its sidebar row does.
     pub fn show_search(&mut self, cx: &mut Context<Self>) {
+        self.canvas.update(cx, |canvas, _| canvas.touch());
         let Some(mut b) = self.search.read(cx).bounds() else {
             return;
         };
-        for card in self.pulled.values() {
-            if let Some(c) = self.card(*card) {
+        for (_, card) in self.kept() {
+            if let Some(c) = self.card(card) {
                 b = join(b, c.bounds.rect());
             }
         }
         // The map stays readable: what does not fit is cut at the edges,
         // never shrunk to grey bars.
         self.look_near(b, 0.85, cx);
-    }
-
-    /// Glides the view to `world` without going below `min` zoom: what does
-    /// not fit is cut at the edges rather than shrunk.
-    pub fn look_near(&mut self, world: Rect, min: f32, cx: &mut Context<Self>) {
-        let to = camera::fit(world.expand(Point::new(40., 40.)), self.area(), min, 1.);
-        self.canvas.update(cx, |c, cx| c.glide(to, cx));
-        cx.notify();
-    }
-
-    /// Shows `world` and the cards beside it when they fit at a size that can
-    /// be read; else it alone from the sidebar's edge, so that nothing next
-    /// to it is left half under the sidebar.
-    pub(super) fn look_beside(&mut self, world: Rect, cx: &mut Context<Self>) {
-        const READS: f32 = 0.8;
-        let area = self.area();
-        let air = Point::new(40., 40.);
-        let all = self
-            .cards()
-            .iter()
-            .map(|c| c.bounds.rect())
-            .fold(world, join)
-            .expand(air);
-        let whole = camera::fit(all, area, 0.05, 1.);
-        let to = if whole.zoom() >= READS {
-            whole
-        } else {
-            let to = camera::fit(world.expand(air), area, READS, 1.);
-            let from = to.project(world, area.view).origin.x - area.free.origin.x;
-            Camera::new(to.center + Point::new(from / to.zoom(), 0.), to.zoom())
-        };
-        self.canvas.update(cx, |c, cx| c.glide(to, cx));
-        cx.notify();
-    }
-
-    /// Glides the view to show `world`, a part of the canvas.
-    pub fn look_at(&mut self, world: Rect, cx: &mut Context<Self>) {
-        let to = camera::fit(world.expand(Point::new(40., 40.)), self.area(), 0.25, 1.);
-        self.canvas.update(cx, |c, cx| c.glide(to, cx));
-        cx.notify();
     }
 
     /// A free place on the canvas to the right of every card, for something
@@ -702,8 +715,8 @@ impl Shell {
     pub fn type_in_field(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.field.input.update(cx, |s, cx| {
             s.set_value(text.to_owned(), window, cx);
-            s.focus(window, cx);
         });
+        self.field.focus(window, cx);
         self.suggest(cx);
         cx.notify();
     }
@@ -757,200 +770,56 @@ impl Shell {
         self.store.state.canvas.card(id)
     }
 
-    /// A tray under each group of more than one card, following its rows.
-    fn shapes(&self) -> Vec<Shape> {
-        let canvas = &self.store.state.canvas;
-        let p = self.look.palette;
-        let tray = paint::mix(
-            p.surface.canvas,
-            p.text.primary,
-            if self.look.is_dark() { 0.035 } else { 0.055 },
-        );
+    /// Whether a run lays this card out, beside its answer.
+    fn is_run_card(&self, card: &m::Card) -> bool {
         let runs = self.run_cards();
-        let run = |c: &&m::Card| {
-            runs.contains_key(&c.id) || c.origin.parent().is_some_and(|p| runs.contains_key(&p))
-        };
-        let mut shapes = Vec::new();
-        for (g, cards) in canvas.outline() {
-            // A run's cards are laid out by the run, beside its answer.
-            if cards.len() < 2 || cards.iter().any(run) {
-                continue;
-            }
-            // A group is named after what started it: the card that
-            // opened the others, or the site they share. Never an address.
-            let unnamed = g.name.trim().is_empty() || g.name == "Group";
-            let name: gpui::SharedString = if unnamed {
-                group_name(&cards, &self.board.borrow()).into()
-            } else {
-                g.name.clone().into()
-            };
-            let rects: Vec<Rect> = cards.iter().map(|c| c.bounds.rect()).collect();
-            for (i, rect) in arrange::tray(&rects, 16.).into_iter().enumerate() {
-                shapes.push(Shape {
-                    key: (u128::from_be_bytes(g.id.bytes()), i),
-                    rect,
-                    color: tray,
-                    radius: 22.,
-                    label: (i == 0 && !name.is_empty()).then(|| (name.clone(), p.text.secondary)),
-                });
-            }
-        }
-        shapes
+        let parent = card.origin.parent();
+        runs.contains_key(&card.id) || parent.is_some_and(|p| runs.contains_key(&p))
+    }
+
+    /// Each group of more than one card: where it begins and what it is called.
+    fn shapes(&self) -> Vec<Shape> {
+        let board = self.board.borrow();
+        let groups = self.store.state.canvas.outline().into_iter();
+        groups
+            .filter(|(_, cards)| cards.len() > 1 && !cards.iter().any(|c| self.is_run_card(c)))
+            .filter_map(|(group, cards)| {
+                Some(Shape {
+                    key: (u128::from_be_bytes(group.id.bytes()), 0),
+                    rect: first_row(&cards)?,
+                    name: name_of_group(group, &cards, &board).into(),
+                    count: cards.len(),
+                })
+            })
+            .collect()
+    }
+
+    /// Which card came out of which: a page from the page its link was on, and
+    /// what the store says belongs together.
+    fn connections(&self) -> Vec<(u128, u128)> {
+        let canvas = &self.store.state.canvas;
+        let opened = canvas
+            .cards
+            .iter()
+            .filter_map(|card| Some((card.origin.parent()?, card.id)));
+        let kept = canvas.connections.iter().copied();
+        let runs = |id: CardId| canvas.card(id).is_none_or(|card| self.is_run_card(card));
+        let mut pairs: Vec<_> = kept.chain(opened).filter(|p| p.0 != p.1).collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        pairs.retain(|(from, to)| !runs(*from) && !runs(*to));
+        // A search's map draws its own lines to what was kept from it.
+        pairs.retain(|(from, _)| self.store.subject(*from).is_none());
+        pairs
+            .into_iter()
+            .map(|(from, to)| (canvas_id(from), canvas_id(to)))
+            .collect()
     }
 
     fn update_shapes(&self, changed: &[(u128, Rect)], removed: &[u128], cx: &mut Context<Self>) {
-        let shapes = self.shapes();
-        self.canvas
-            .update(cx, |v, cx| v.update_scene(changed, removed, shapes, cx));
-    }
-
-    /// The canvas and the part of it nothing covers, as the layout is heading.
-    fn area(&self) -> camera::Area {
-        let (vw, vh) = self.size;
-        let x = SIDEBAR * self.sidebar.target();
-        let view = Rect::new(x, 0., (vw - x).max(1.), vh.max(1.));
-        // Clear of the field hanging from the top edge.
-        let top = field::FIELD_H + 24.;
-        let bottom = 28.;
-        let free = Rect::new(
-            x + 32.,
-            top,
-            (vw - x - 64.).max(160.),
-            (vh - top - bottom).max(160.),
-        );
-        camera::Area { view, free }
-    }
-
-    /// A card and what sits around it: its group, and cards just beside it.
-    fn surroundings(&self, id: CardId) -> Option<(Rect, Rect)> {
-        let card = self.card(id)?;
-        let rect = card.bounds.rect();
-        let reach = rect.expand(Point::new(rect.size.x * 0.7, rect.size.y * 0.5));
-        let near = self
-            .cards()
-            .iter()
-            .filter(|c| c.group == card.group || c.bounds.rect().overlaps(reach))
-            .map(|c| c.bounds.rect())
-            .fold(rect, crate::model::union);
-        Some((rect, near))
-    }
-
-    /// Shows every card, or the start of an empty canvas.
-    fn frame_cards(&mut self, _: &Window, cx: &mut Context<Self>) {
-        let c = self.store.state.canvas.workspace.camera;
-        let saved = (c != m::Camera::default()).then(|| {
-            Camera::new(
-                Point::new(c.x as f32, c.y as f32),
-                c.zoom_milli as f32 / 1000.,
-            )
-        });
-        let camera = saved.unwrap_or_else(|| self.overview(0.4));
-        self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
-    }
-
-    /// Everything at once if it fits above `min`, else the latest group.
-    fn overview(&self, min: f32) -> Camera {
-        let area = self.area();
-        let all = self
-            .cards()
-            .iter()
-            .map(|c| c.bounds.rect())
-            .reduce(crate::model::union);
-        let Some(all) = all else {
-            return camera::fit(Rect::new(-1., -1., 2., 2.), area, 1., 1.);
-        };
-        let whole = camera::fit(all, area, 0.05, 1.);
-        if whole.zoom() >= min {
-            return whole;
-        }
-        let latest = self.cards().iter().max_by_key(|c| c.changed);
-        match latest.and_then(|c| self.surroundings(c.id)) {
-            Some((_, near)) => camera::fit(near, area, min, 1.),
-            None => whole,
-        }
-    }
-
-    /// Cmd+0: the whole canvas.
-    fn show_all(&mut self, cx: &mut Context<Self>) {
-        if self.place != Place::Canvas {
-            return;
-        }
-        let extras = self
-            .answer_bounds(cx)
-            .into_iter()
-            .chain(self.connected.workflow.rect)
-            .chain(self.search.read(cx).bounds())
-            .reduce(join);
-        if let Some(rect) = extras {
-            let all = self
-                .cards()
-                .iter()
-                .fold(rect, |all, c| join(all, c.bounds.rect()));
-            let to = camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.);
-            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
-        } else {
-            let c = self.overview(0.05);
-            self.canvas.update(cx, |canvas, cx| canvas.glide(c, cx));
-        }
-    }
-
-    fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
-        if self.place != Place::Canvas {
-            return;
-        }
-        self.canvas.update(cx, |c, cx| {
-            let now = c.camera();
-            let to = Camera::new(now.center, (now.zoom() * factor).clamp(0.1, 2.));
-            c.glide(to, cx);
-        });
-    }
-
-    /// Goes to one card: framed at a size you can read, centred in the free area.
-    fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
-        let Some(card) = self.card(id).map(|c| c.bounds.rect()) else {
-            return;
-        };
-        let to = camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.);
-        self.canvas.update(cx, |c, cx| {
-            c.selection.select(canvas_id(id), false);
-            c.glide(to, cx);
-        });
-    }
-
-    /// A new card came: the view moves only as far as it must to show it.
-    fn bring_into_view(&mut self, id: CardId, cx: &mut Context<Self>) {
-        let Some((card, _)) = self.surroundings(id) else {
-            return;
-        };
-        let area = self.area();
-        let alone = self.cards().len() == 1;
-        self.canvas.update(cx, |c, cx| {
-            c.selection.select(canvas_id(id), false);
-            let now = c.camera();
-            if alone {
-                c.glide(
-                    camera::fit(card.expand(Point::new(40., 40.)), area, 0.4, 1.),
-                    cx,
-                );
-            } else if !camera::shows(now, card, area) {
-                let to = camera::reveal(now, card.expand(Point::new(24., 24.)), area);
-                c.glide(to, cx);
-            } else {
-                cx.notify();
-            }
-        });
-    }
-
-    /// Leaves the open card for a view that shows it among its neighbours.
-    fn land(&mut self, id: CardId, cx: &mut Context<Self>) {
-        let area = self.area();
-        let target = self.surroundings(id).and_then(|(card, near)| {
-            let before = self.canvas.read(cx).home()?;
-            Some(camera::landing(before, card, near, area))
-        });
-        self.canvas.update(cx, |c, cx| match target {
-            Some(to) => c.back_to(to, cx),
-            None => c.back(cx),
+        let (shapes, connections) = (self.shapes(), self.connections());
+        self.canvas.update(cx, |canvas, cx| {
+            canvas.update_scene(changed, removed, shapes, connections, cx)
         });
     }
 
@@ -985,6 +854,11 @@ impl Shell {
 
     /// A new workspace, unnamed until the person names it or its first card does.
     fn create_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One that was never used is as good as a new one.
+        if let Some(unused) = self.unused_workspace() {
+            self.switch_workspace(unused, window, cx);
+            return;
+        }
         let name = String::new();
         self.leave_workspace(window, cx);
         self.then(m::Ask::Edit(Intent::CreateWorkspace(name)), Self::switched);
@@ -1177,8 +1051,9 @@ impl Shell {
                     self.remove(vec![id], window, cx);
                 }
                 // Any travel ends here, also one that only brought a new note
-                // into view while the person was already writing in it.
-                if !self.writing(window, cx) {
+                // into view while the person was already writing in it, and one
+                // the map made to show what its keys lead to.
+                if !self.writing(window, cx) && !self.search.read(cx).focus().is_focused(window) {
                     self.focus_canvas(window, cx);
                 }
             }
@@ -1463,8 +1338,18 @@ impl Shell {
     }
 
     fn open_page_id(&self) -> Option<CardId> {
-        let id = self.place.card()?;
+        let id = self.shown_card()?;
         matches!(self.card(id)?.kind, CardKind::Page(_)).then_some(id)
+    }
+
+    /// The card that fills the canvas, while nothing lies over it.
+    fn shown_card(&self) -> Option<CardId> {
+        self.place.card().filter(|_| self.places.open.is_none())
+    }
+
+    /// How the page on a card stands, as the host says it.
+    fn page_state(&self, id: CardId) -> Option<&zephium_host::contract::PageState> {
+        self.store.state.pages.cards.get(&id).map(|state| &**state)
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1486,7 +1371,7 @@ impl Shell {
         if self.dismiss_question(cx) {
             return;
         }
-        if self.field.focused(window, cx) {
+        if self.field.open || self.field.focused(window, cx) {
             self.field_escape(window, cx);
             return;
         }
@@ -1500,7 +1385,7 @@ impl Shell {
         }
         if self.place != Place::Canvas {
             self.go_back(window, cx);
-        } else {
+        } else if !self.search.update(cx, |l, cx| l.step_back(window, cx)) {
             self.canvas.update(cx, |c, cx| {
                 c.selection = Default::default();
                 cx.notify();
@@ -1654,7 +1539,8 @@ impl Shell {
 
     /// Left and top of the content area, in window pixels.
     fn content_origin(&self, _: &Window) -> (f32, f32) {
-        (self.sidebar.value() * SIDEBAR, 0.)
+        let at = self.well().origin;
+        (f32::from(at.x), f32::from(at.y))
     }
 }
 
@@ -1666,13 +1552,34 @@ fn canvas_style(look: &Look) -> Style {
         grid: Some(p.text.quaternary),
         connection: p.control.border,
         selection: p.accent,
-        radius: board::RADIUS,
-        text_size: 14.,
+        text_size: f32::from(text::body().size),
         travel: look.duration(zephium_ui::motion::settle_time(zephium_ui::motion::PANE)),
+        lift: look.duration(motion::lift()),
+        drag: size::drag().into(),
+        // Nothing comes of such a line yet.
+        connects: false,
     }
 }
 
-/// What to call a group nobody named.
+/// The room the topmost cards of a group take together: its name stands over
+/// them.
+fn first_row(cards: &[&m::Card]) -> Option<Rect> {
+    let rects = || cards.iter().map(|card| card.bounds.rect());
+    let top = rects().min_by(|a, b| a.origin.y.total_cmp(&b.origin.y))?;
+    let reach = top.origin.y + top.size.y / 2.;
+    rects().filter(|rect| rect.origin.y < reach).reduce(join)
+}
+
+/// What a group is called: its own name, or what started it.
+pub(super) fn name_of_group(group: &m::Group, cards: &[&m::Card], board: &Board) -> String {
+    match group.name.trim() {
+        "" | "Group" => group_name(cards, board),
+        name => name.to_owned(),
+    }
+}
+
+/// What to call a group nobody named: the card that opened the others, or the
+/// site they share. Never an address.
 fn group_name(cards: &[&m::Card], board: &Board) -> String {
     let title = |id: CardId| {
         board

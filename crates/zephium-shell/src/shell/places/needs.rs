@@ -87,7 +87,12 @@ impl Shell {
                 ));
             }
             answers.push((
-                if manual { "I've done it" } else { "I'll do it" }.into(),
+                if manual {
+                    "I’ve done it"
+                } else {
+                    "I’ll do it"
+                }
+                .into(),
                 ButtonKind::Usual,
                 Act::Flow(FlowIntent::DoItMyself),
             ));

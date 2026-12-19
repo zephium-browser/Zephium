@@ -1,0 +1,545 @@
+//! What a card looks like on the canvas: the library's cards, drawn straight
+//! onto the window so that hundreds of them move as one.
+
+use std::sync::Arc;
+
+use gpui::{
+    div, fill, point, px, size as area, AnyElement, App, Bounds, Corners, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled,
+    Window,
+};
+use zephium_canvas::model::Rect;
+use zephium_canvas::{CardFrame, Shape};
+use zephium_ui::material::{mix, round_off, Edge, Outline, Reach, Relief};
+use zephium_ui::parts::ground::paint_link;
+use zephium_ui::parts::{card, RunMark, RunState, Turning, Typed as _};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Look, Step};
+
+use super::{bounds, Board, Face, Kind};
+use crate::shell::{head, paint, CardId};
+
+/// The smallest a name is drawn, however far the view draws back.
+fn least_text() -> Pixels {
+    text::caption().size
+}
+/// Lines of text smaller than this are drawn as bars.
+fn least_line() -> Pixels {
+    space::s6()
+}
+/// The least a card measures, in heights of its name, to show one.
+const NAMED: (f32, f32) = (3.2, 2.6);
+/// The most lines of a note that are drawn from afar.
+const LINES: usize = 6;
+
+/// Where the parts of a card lie, on its way from the canvas to the whole view.
+pub(super) struct Plan {
+    /// How near it is, and how far it is open.
+    near: f32,
+    open: f32,
+    pub card: Bounds<Pixels>,
+    corner: Pixels,
+    /// The height of the line with its name, and whether the name fits.
+    head: Pixels,
+    named: bool,
+    /// Where its page shows, with its corner.
+    pub pane: Bounds<Pixels>,
+    pane_corner: Pixels,
+}
+
+fn between(from: Pixels, to: Pixels, part: f32) -> Pixels {
+    from + (to - from) * part
+}
+
+/// `at` on whole dots of the screen, where a page leaves no seam beside its
+/// card.
+fn whole(at: Bounds<Pixels>, dot: f32) -> Bounds<Pixels> {
+    let on = |v: Pixels| px((f32::from(v) / dot).round() * dot);
+    let (from, to) = (at.origin, at.bottom_right());
+    Bounds::from_corners(point(on(from.x), on(from.y)), point(on(to.x), on(to.y)))
+}
+
+impl Plan {
+    pub fn of(frame: &CardFrame) -> Self {
+        let (near, open) = (frame.scale, frame.opening);
+        let mut at = bounds(frame.bounds);
+        at.origin.y -= px(motion::lift_by() * frame.lift);
+        let at = whole(at, frame.pixel);
+        let least = size::badge();
+        let named = at.size.width > least * NAMED.0 && at.size.height > least * NAMED.1;
+        let rim = card::frame() * near;
+        let head = if named {
+            (card::head() * near).max(least)
+        } else {
+            rim
+        };
+        let corner = radius::card() * near;
+        let inside = rim * (1. - open);
+        let head = between(head, head::bar(), open);
+        let pane = Bounds::new(
+            at.origin + point(inside, head),
+            area(
+                (at.size.width - inside * 2.).max(px(1.)),
+                (at.size.height - head - inside).max(px(1.)),
+            ),
+        );
+        Self {
+            near,
+            open,
+            card: at,
+            corner: between(corner, radius::well(), open),
+            head,
+            named,
+            pane: whole(pane, frame.pixel),
+            pane_corner: (card::pane_corner() * near).max(px(1.)) * (1. - open),
+        }
+    }
+
+    fn text(&self, step: Step) -> Pixels {
+        (step.size * self.near).max(least_text()).min(step.size)
+    }
+
+    /// The middle of the line with its name.
+    fn middle(&self) -> Pixels {
+        self.card.top() + self.head / 2.
+    }
+
+    /// The room at the ends of that line, and the side of a mark in it.
+    fn ends(&self) -> Pixels {
+        ((space::s8() + space::s2()) * self.near).max(space::s6())
+    }
+    fn mark(&self) -> Pixels {
+        (size::mark() * self.near).clamp(least_text(), size::mark())
+    }
+}
+
+/// Text on one line around `middle`.
+struct Words<'a> {
+    words: &'a str,
+    at: (Pixels, Pixels),
+    size: Pixels,
+    weight: FontWeight,
+    ink: Hsla,
+    room: Pixels,
+}
+
+impl Words<'_> {
+    fn paint(self, window: &mut Window, cx: &mut App) {
+        self.paint_wide(window, cx);
+    }
+
+    /// Paints it and says how wide it came out.
+    fn paint_wide(self, window: &mut Window, cx: &mut App) -> Pixels {
+        /// Half the height of a line in its letters' size.
+        const RISE: f32 = 0.65;
+        let style = paint::Text {
+            size: f32::from(self.size),
+            weight: self.weight,
+            color: self.ink,
+            max: f32::from(self.room),
+        };
+        let at = point(self.at.0, self.at.1 - self.size * RISE);
+        px(paint::line(window, cx, self.words, at, style))
+    }
+}
+
+fn site_mark(icon: Arc<RenderImage>, at: Bounds<Pixels>, window: &mut Window) {
+    let corners = Corners::all(radius::mark() * (at.size.width / size::icon_m()));
+    let _ = window.paint_image(at, at, corners, icon, 0, false);
+}
+
+/// The body of a card: its shadow, its ground and, once it is drawn on, its
+/// lit edge with [`edge`].
+fn ground(plan: &Plan, frame: &CardFrame, look: &Look, window: &mut Window) {
+    let lies = 1. - plan.open;
+    if lies > 0. {
+        let mut shadow = look.lifted(frame.lift);
+        for cast in &mut shadow {
+            cast.color = cast.color.opacity(lies);
+            cast.offset = point(cast.offset.x * plan.near, cast.offset.y * plan.near);
+            cast.blur_radius *= plan.near;
+            cast.spread_radius *= plan.near;
+        }
+        paint::shadows(window, plan.card, plan.corner, &shadow);
+    }
+    let tone = mix(look.tone.raised, look.tone.well, plan.open);
+    window.paint_quad(fill(plan.card, tone).corner_radii(plan.corner));
+}
+
+fn edge(plan: &Plan, frame: &CardFrame, look: &Look, window: &mut Window) {
+    let lies = 1. - plan.open;
+    if lies <= 0. {
+        return;
+    }
+    let held = 1. + (look.edge.hover_gain - 1.) * frame.lift;
+    let over = if frame.over { look.edge.hover_gain } else { 1. };
+    let lit = look.edge(Relief::Raised, Reach::Panel);
+    Outline::rounded(plan.card, plan.corner).paint(&lit.gain(held.max(over) * lies), window);
+    if plan.open > 0. || !(frame.selected || frame.focused) {
+        return;
+    }
+    let out = line::focus() + line::focus_gap();
+    let ink = if frame.selected {
+        look.focus
+    } else {
+        look.focus.opacity(0.5)
+    };
+    Outline::rounded(plan.card.dilate(out), plan.corner + out)
+        .paint(&Edge::closed(ink, line::focus()), window);
+}
+
+/// The line at its head: what it is, its name, and what is wrong with it.
+fn name(
+    plan: &Plan,
+    face: &Face,
+    icon: Option<Arc<RenderImage>>,
+    (loads, stopped): (bool, bool),
+    look: &Look,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let seen = 1. - plan.open;
+    if !plan.named || seen <= 0. {
+        return;
+    }
+    let (ends, side, middle) = (plan.ends(), plan.mark(), plan.middle());
+    let mut x = plan.card.left() + ends;
+    let place = Bounds::new(point(x, middle - side / 2.), area(side, side));
+    match icon {
+        // What lies over the card turns in its place.
+        _ if loads => {}
+        Some(icon) => site_mark(icon, place, window),
+        None => {
+            let ink = look.ink.secondary.opacity(seen);
+            Sign::Page.paint(x, middle, side, ink, window, cx);
+        }
+    }
+    x += side + space::s8() * plan.near.max(0.7);
+    let size = plan.text(text::small());
+    let mut right = plan.card.right() - ends;
+    if stopped {
+        let words = "Stopped";
+        let room = size * words.len() as f32 * 0.6;
+        right -= room;
+        Words {
+            words,
+            at: (right, middle),
+            size,
+            weight: FontWeight::NORMAL,
+            ink: look.ink.tertiary.opacity(seen),
+            room,
+        }
+        .paint(window, cx);
+        right -= space::s8();
+    }
+    Words {
+        words: &face.title,
+        at: (x, middle),
+        size,
+        weight: FontWeight::NORMAL,
+        ink: look.ink.primary.opacity(seen),
+        room: right - x,
+    }
+    .paint(window, cx);
+}
+
+/// What stands where a page has no picture yet.
+pub(super) fn plate(
+    at: Bounds<Pixels>,
+    corner: Pixels,
+    icon: Option<Arc<RenderImage>>,
+    near: f32,
+    look: &Look,
+    window: &mut Window,
+    cx: &App,
+) {
+    window.paint_quad(fill(at, look.fill.quiet).corner_radii(corner));
+    let side = (size::control_s() * near).clamp(space::s12(), size::control_s());
+    let place = Bounds::new(at.center() - point(side / 2., side / 2.), area(side, side));
+    match icon {
+        Some(icon) => site_mark(icon, place, window),
+        None => {
+            let (x, middle) = (place.left(), place.center().y);
+            Sign::Page.paint(x, middle, side, look.ink.tertiary, window, cx);
+        }
+    }
+}
+
+fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App) {
+    let pad = (space::s16() * plan.near).max(space::s6());
+    let room = plan.card.size.width - pad * 2.;
+    let (x, foot) = (plan.card.left() + pad, plan.card.bottom() - pad);
+    let title = text::title();
+    let size = plan.text(title);
+    let mut y = plan.card.top() + pad + title.line * (size / title.size) / 2.;
+    Words {
+        words: &face.title,
+        at: (x, y),
+        size,
+        weight: FontWeight::SEMIBOLD,
+        ink: look.ink.primary,
+        room,
+    }
+    .paint(window, cx);
+    y += title.line * (size / title.size) / 2. + space::s6() * plan.near;
+    let body = text::body();
+    let (size, high) = (body.size * plan.near, body.line * plan.near);
+    let lines = face.body.as_deref().unwrap_or("").lines().skip(1);
+    for words in lines.filter(|l| !l.trim().is_empty()).take(LINES) {
+        if y + high > foot {
+            break;
+        }
+        let middle = y + high / 2.;
+        if size >= least_line() {
+            Words {
+                words,
+                at: (x, middle),
+                size,
+                weight: FontWeight::NORMAL,
+                ink: look.ink.secondary,
+                room,
+            }
+            .paint(window, cx);
+        } else {
+            let wide = (size * words.chars().count() as f32 * 0.5).min(room);
+            let bar = Bounds::new(point(x, middle - size * 0.3), area(wide, size * 0.6));
+            window.paint_quad(fill(bar, look.fill.quiet_on).corner_radii(size * 0.3));
+        }
+        y += high;
+    }
+}
+
+fn file(plan: &Plan, face: &Face, about: &str, look: &Look, window: &mut Window, cx: &mut App) {
+    let near = plan.near;
+    let pad = (space::s12() * near).max(space::s6());
+    let tile = (size::control_l() * near).min(plan.card.size.height - pad);
+    let at = point(plan.card.left() + pad, plan.card.center().y - tile / 2.);
+    let place = Bounds::new(at, area(tile, tile));
+    let corner = radius::inner(radius::card(), space::s8()) * near;
+    window.paint_quad(fill(place, look.fill.quiet).corner_radii(corner));
+    let sign = if face.title.to_lowercase().ends_with(".pdf") {
+        Sign::Pdf
+    } else {
+        Sign::File
+    };
+    let side = tile * (size::icon_l() / size::control_l());
+    let x = place.center().x - side / 2.;
+    sign.paint(x, place.center().y, side, look.ink.secondary, window, cx);
+    let x = place.right() + pad;
+    let room = plan.card.right() - pad - x;
+    let size = plan.text(text::label());
+    let small = text::small();
+    // Two lines while there is room for both.
+    let two = plan.card.size.height > size * 3.2 && !about.is_empty();
+    let middle = plan.card.center().y;
+    let rise = if two { size * 0.7 } else { px(0.) };
+    Words {
+        words: &face.title,
+        at: (x, middle - rise),
+        size,
+        weight: FontWeight::MEDIUM,
+        ink: look.ink.primary,
+        room,
+    }
+    .paint(window, cx);
+    if two {
+        Words {
+            words: about,
+            at: (x, middle + size * 0.75),
+            size: size * (small.size / text::label().size),
+            weight: FontWeight::NORMAL,
+            ink: look.ink.tertiary,
+            room,
+        }
+        .paint(window, cx);
+    }
+}
+
+fn picture(
+    plan: &Plan,
+    shown: Option<Arc<RenderImage>>,
+    look: &Look,
+    window: &mut Window,
+    cx: &App,
+) {
+    let Some(shown) = shown else {
+        plate(plan.card, plan.corner, None, plan.near, look, window, cx);
+        return;
+    };
+    if plan.open > 0. {
+        // Open, it stands whole under the line, with air around it.
+        let air = space::s16() * plan.open;
+        let at = plan.pane.inset(air);
+        paint::contain(window, at, plan.corner, shown);
+    } else {
+        paint::cover(window, plan.card, Corners::all(plan.corner), shown);
+    }
+}
+
+/// Paints a card. `live` paints its page and says whether it did; `writes`
+/// says that a note draws its own words.
+pub(super) fn paint_card(
+    frame: &CardFrame,
+    face: &Face,
+    board: &Board,
+    live: impl FnOnce(&mut Window, &mut App) -> bool,
+    writes: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let look = cx.look();
+    let plan = Plan::of(frame);
+    let id = CardId::from(frame.id);
+    ground(&plan, frame, &look, window);
+    match &face.kind {
+        Kind::Page => {
+            let icon = board.icon(id, face.site.as_deref());
+            let state = (board.loading.contains(&id), board.crashed.contains(&id));
+            name(&plan, face, icon.clone(), state, &look, window, cx);
+            let corner = plan.pane_corner;
+            if live(window, cx) {
+                // Its own corners are square; the card closes over them.
+                if plan.open == 0. {
+                    round_off(plan.pane, corner, look.tone.raised, window);
+                }
+            } else {
+                match board.media.picture(id) {
+                    Some(shown) => paint::cover(window, plan.pane, Corners::all(corner), shown),
+                    None => plate(plan.pane, corner, icon, plan.near, &look, window, cx),
+                }
+            }
+            let lies = card::pane_edge(&look).gain(1. - plan.open);
+            if plan.open < 1. {
+                Outline::rounded(plan.pane, corner).paint(&lies, window);
+            }
+        }
+        Kind::Note if !writes => note(&plan, face, &look, window, cx),
+        Kind::Note => {}
+        Kind::Image => picture(&plan, board.media.picture(id), &look, window, cx),
+        Kind::File { size } => file(&plan, face, size, &look, window, cx),
+    }
+    edge(&plan, frame, &look, window);
+}
+
+/// What lies over a card and moves by itself: a page on its way, and what an
+/// agent does here.
+pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> Option<AnyElement> {
+    let id = CardId::from(frame.id);
+    let plan = Plan::of(frame);
+    if !plan.named || plan.open > 0. {
+        return None;
+    }
+    let look = cx.look();
+    let loads = face.kind == Kind::Page && board.loading.contains(&id);
+    let run = board.runs.get(&id);
+    if !loads && run.is_none() {
+        return None;
+    }
+    let rise = px(motion::lift_by() * frame.lift);
+    let line = div()
+        .absolute()
+        .top(-rise)
+        .left_0()
+        .w_full()
+        .h(plan.head)
+        .px(plan.ends())
+        .flex()
+        .items_center()
+        .children(loads.then(|| RunMark::new(RunState::Working(Turning::Going)).size(plan.mark())))
+        .child(div().flex_1())
+        .children(run.map(|(state, words)| {
+            let state = run_state(*state);
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::s6())
+                .max_w(plan.card.size.width / 2.)
+                .pl(space::s8())
+                // The card's name goes on under it.
+                .bg(look.tone.raised)
+                .child(
+                    div()
+                        .min_w_0()
+                        .one_line()
+                        .step(text::small())
+                        .text_size(plan.text(text::small()))
+                        .text_color(look.ink.secondary)
+                        .child(words.clone()),
+                )
+                .child(RunMark::new(state).size(plan.mark()))
+        }));
+    Some(div().id("over").size_full().child(line).into_any_element())
+}
+
+pub(in crate::shell) fn run_state(state: crate::shell::flow::RunState) -> RunState {
+    use crate::shell::flow::RunState as Flow;
+    match state {
+        Flow::Waiting => RunState::Starting,
+        Flow::NeedsYou => RunState::Waiting,
+        Flow::Working => RunState::Working(Turning::Going),
+        Flow::Done => RunState::Done,
+        Flow::Failed => RunState::Failed,
+    }
+}
+
+/// The name over cards that belong together. It keeps its size as the view
+/// draws back, until there is no room between the cards.
+pub(super) fn group(shape: &Shape, at: Rect, near: f32, window: &mut Window, cx: &mut App) {
+    /// Nearer than this there is room for names between groups.
+    const ROOM: f32 = 0.16;
+    let at = bounds(at);
+    if near < ROOM || at.size.width < size::control_l() * 2. {
+        return;
+    }
+    let look = cx.look();
+    let step = text::label();
+    let size = (step.size * near.sqrt()).clamp(least_text(), step.size);
+    let side = size * (size::icon_m() / step.size);
+    let middle = at.top() - (space::s8() + step.line / 2.) * near.sqrt().max(0.7);
+    let mut x = at.left() + space::s4();
+    Sign::Folder.paint(x, middle, side, look.ink.secondary, window, cx);
+    x += side + space::s6();
+    let count: SharedString = shape.count.to_string().into();
+    let tail = size * (count.len() as f32 + 1.);
+    let words = Words {
+        words: &shape.name,
+        at: (x, middle),
+        size,
+        weight: FontWeight::MEDIUM,
+        ink: look.ink.secondary,
+        room: at.right() - x - tail,
+    };
+    let wide = words.paint_wide(window, cx);
+    Words {
+        words: &count,
+        at: (x + wide + space::s6(), middle),
+        size,
+        weight: FontWeight::MEDIUM,
+        ink: look.ink.tertiary,
+        room: tail,
+    }
+    .paint(window, cx);
+}
+
+/// The line from a card to one that came out of it, where they lie beside
+/// each other.
+pub(super) fn link(from: Rect, to: Rect, window: &mut Window, cx: &App) {
+    let (from, to) = (bounds(from), bounds(to));
+    let (start, end) = if to.left() >= from.right() {
+        (from.right(), to.left())
+    } else if to.right() <= from.left() {
+        (from.left(), to.right())
+    } else {
+        return;
+    };
+    let start = point(start, from.center().y);
+    let end = point(end, to.center().y);
+    paint_link(start, end, window, cx);
+    let ink = cx.look().link_end;
+    let side = size::dot();
+    for at in [start, end] {
+        let dot = Bounds::new(at - point(side / 2., side / 2.), area(side, side));
+        window.paint_quad(fill(dot, ink).corner_radii(side / 2.));
+    }
+}

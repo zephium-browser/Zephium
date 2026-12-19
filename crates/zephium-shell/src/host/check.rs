@@ -22,14 +22,15 @@ impl crate::check::Capture for Surfaces {
             .replay_click(100., y)
     }
 
-    fn product(&self) -> Result<zephium_host::product::ProductService> {
+    fn product(&self) -> Result<zephium_host::product::Fixture> {
         Ok(self
             .main
             .as_ref()
             .context("missing host")?
             .borrow()
             .core
-            .product())
+            .fixture()
+            .context("throwaway profile required")?)
     }
 
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()> {

@@ -8,6 +8,7 @@ mod choice;
 mod download;
 pub mod field;
 mod flyout;
+pub mod found;
 pub mod ground;
 mod marks;
 mod menu;
@@ -23,7 +24,7 @@ pub use ask::{Ask, AskFact};
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
 pub use download::DownloadRow;
-pub use flyout::{menu_at, panel_size, Body, Flyout, Opens};
+pub use flyout::{covers, flyouts, menu_at, panel_size, Body, Flyout, Opens};
 pub use marks::{
     site, to_render, AppIcon, AppTile, Avatar, Badge, Dot, KeyHint, Lead, Progress, RunMark,
     RunState, Tone, Turning,
