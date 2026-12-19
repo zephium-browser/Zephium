@@ -40,7 +40,10 @@ impl Shell {
                     board.notes.remove(&c.id);
                     board.crashed.remove(&c.id);
                     board.faces.remove(&c.id);
-                    board.media.forget(c.id, cx);
+                    // What a workspace looked like is still shown elsewhere.
+                    if !switched {
+                        board.media.forget(c.id, cx);
+                    }
                     if self.focus_note == Some(c.id) {
                         self.focus_note = None
                     }

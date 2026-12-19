@@ -475,6 +475,11 @@ impl Canvas {
         }
     }
 
+    /// How far a card is open over the canvas: 0 not at all, 1 all the way.
+    pub fn opening(&self) -> f32 {
+        self.progress
+    }
+
     pub fn image_bytes(&self) -> usize {
         self.images.bytes
     }

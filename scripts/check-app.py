@@ -254,6 +254,9 @@ def run(binary, out, sample=None, windows=False):
                     if len(log) < 4096:
                         line = raw[:512].decode(errors="replace")
                         log.append(line)
+                        # What a failed step found instead.
+                        if line.startswith("SEEN "):
+                            print(line.rstrip()[:600], flush=True)
                         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}\n", line):
                             if line == "PASS journey complete\n":
                                 scenes.clear()

@@ -95,8 +95,22 @@ fn seen(s: &Shell, cx: &gpui::App) -> String {
         )
     });
     let camera = s.canvas.read(cx).camera();
+    // What an Escape goes to before it reaches the canvas.
+    let over = [
+        (!s.outside.is_empty(), "outside"),
+        (s.places.open.is_some(), "panel"),
+        (s.switcher.is_some(), "switcher"),
+        (!s.asking.is_empty(), "question"),
+        (s.field.open, "field"),
+        (s.side.renaming.is_some(), "name"),
+        (s.front.tools.reading.is_some(), "reading"),
+        (s.front.beside.is_some(), "second page"),
+        (matches!(s.place, Place::Closing(_)), "closing"),
+        (s.cards().iter().any(|c| c.open), "saved as open"),
+    ];
+    let over: Vec<_> = over.iter().filter(|o| o.0).map(|o| o.1).collect();
     format!(
-        "line {:?}, decision {}, place {}, view {:?} {:.2}, cards {:?}",
+        "over {over:?}, line {:?}, decision {}, place {}, view {:?} {:.2}, cards {:?}",
         s.run_line().map(|line| (line.word(), line.step())),
         s.flow.stop.is_some(),
         if s.place == Place::Canvas {

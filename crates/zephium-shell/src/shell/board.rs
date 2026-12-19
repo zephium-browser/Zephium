@@ -51,6 +51,15 @@ pub fn unseen(board: Rc<RefCell<Board>>) -> impl IntoElement {
     .absolute()
 }
 
+/// The second of two open pages: where it lies in the window, and what of it
+/// is seen there.
+#[derive(Clone, Copy)]
+pub struct Beside {
+    pub id: CardId,
+    pub at: Bounds<Pixels>,
+    pub seen: Bounds<Pixels>,
+}
+
 /// Paints the second of two open pages, which no card shows either.
 pub fn second(board: Rc<RefCell<Board>>) -> impl IntoElement {
     gpui::canvas(
@@ -109,8 +118,9 @@ pub struct Board {
     pub needed: Option<CardId>,
     /// That page while no card shows it, to be painted at the window's corner.
     pub unseen: Option<AnyElement>,
-    /// The second of two open pages, and where it lies in the window.
-    pub beside: Option<(CardId, Bounds<Pixels>)>,
+    pub beside: Option<Beside>,
+    /// How wide the first of them is laid out while they are on their way.
+    pub first_laid: Option<Pixels>,
     second: Vec<AnyElement>,
 }
 
@@ -134,6 +144,7 @@ impl Board {
             needed: None,
             unseen: None,
             beside: None,
+            first_laid: None,
             second: Vec::new(),
         }
     }
@@ -280,10 +291,10 @@ impl Cards for Painter {
             (c.x - f32::from(center.x)).hypot(c.y - f32::from(center.y))
         };
         let beside = board.beside.filter(|_| entered.is_some());
-        let beside = beside.map(|(id, at)| PagePlacement {
-            id: crate::shell::canvas_id(id),
-            bounds: rect(at),
-            clip: rect(at),
+        let beside = beside.map(|beside| PagePlacement {
+            id: crate::shell::canvas_id(beside.id),
+            bounds: rect(beside.at),
+            clip: rect(beside.seen),
             scale: 1.,
             display_scale: window.scale_factor(),
             order: placements.len(),
@@ -316,7 +327,11 @@ impl Cards for Painter {
         );
         // Making a page takes longer than a frame, so one that isn't there yet
         // comes when the view rests.
-        chosen.retain(|p| !p.moving || pages.at_hand(p.id.into()));
+        let comes = board.first_laid.and(beside).map(|b| b.id);
+        chosen.retain(|p| {
+            let rests = !p.moving && comes != Some(p.id);
+            rests || pages.at_hand(p.id.into())
+        });
 
         let mut shown = HashSet::new();
         let wanted = chosen.iter().map(|p| CardId::from(p.id)).chain(unseen);
@@ -352,8 +367,16 @@ impl Cards for Painter {
             let entered = entered
                 .filter(|e| second || e.id == id)
                 .map(|e| Entered { id, ..e });
-            let slot = bounds(p.bounds);
+            let mut slot = bounds(p.bounds);
             let clip = bounds(p.clip);
+            if let Some(wide) = board.first_laid
+                && entered.is_some()
+                && !second
+                && !p.moving
+            {
+                // The other page moves over it, and it stays as it is.
+                slot.size.width = wide;
+            }
             let wide = match entered {
                 Some(_) => px(board.doc_width),
                 None => slot.size.width,

@@ -611,6 +611,8 @@ impl Shell {
         }
         let typed = self.field.text(cx);
         self.field.close(window, cx);
+        // The choice is made: the keyboard goes back to where the work is.
+        self.return_focus(window, cx);
         use crate::model::{Ask, Intent, Open};
         let create = |this: &mut Self, ask, words: String, cx: &mut Context<Self>| {
             let page = matches!(&ask, Ask::Edit(Intent::Open { .. }));

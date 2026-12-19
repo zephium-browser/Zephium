@@ -79,9 +79,13 @@ impl Shell {
 
     /// Back to the page itself. True when something else was shown.
     pub(in crate::shell) fn end_reading(&mut self, cx: &mut Context<Self>) -> bool {
-        self.open_page_id().is_some()
-            && self.front.tools.reading.is_some()
-            && self.ask_page(PageAsk::CloseReading, cx)
+        let reads = self.open_page_id().is_some() && self.front.tools.reading.is_some();
+        let ends = reads && self.ask_page(PageAsk::CloseReading, cx);
+        if ends {
+            // It is away on the press. The next Escape is for what lay under it.
+            std::sync::Arc::make_mut(&mut self.front.tools).reading = None;
+        }
+        ends
     }
 
     pub(in crate::shell) fn render_reading(
