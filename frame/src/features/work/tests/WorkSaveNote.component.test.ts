@@ -89,6 +89,11 @@ async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
     editor: noteSession(snapshot.profile, `environment:${snapshot.space}`)!,
     notes,
     async close() {
+      // Close the popover while Bits UI can still remove its document listeners.
+      const trigger = screen.container.querySelector<HTMLElement>(
+        '.bar-tool[aria-expanded="true"]',
+      );
+      if (trigger) await page.elementLocator(trigger).click();
       await screen.unmount();
       environment.dispose();
       objective.dispose();
@@ -215,6 +220,73 @@ test("a retried New note places the original file if the first reply went missin
     });
     expect(notes.notes.size).toBe(1);
   } finally {
+    await close();
+  }
+});
+
+function holdPlacement(session: WorkEnvironmentSession) {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => (finish = resolve));
+  const add = vi.spyOn(session, "edit").mockImplementation(async (edit) => {
+    if (edit.kind !== "add") return false;
+    await pending;
+    const snapshot = session.snapshot!;
+    session.snapshot = {
+      ...snapshot,
+      elements: [...snapshot.elements, { id: "card", area: null, reference: edit.reference }],
+    };
+    return true;
+  });
+  return { add, finish };
+}
+
+test.each(["original", "Blocks", "Notes"])(
+  "placing a saved note only closes the original picker (%s)",
+  async (view) => {
+    const { screen, environment, notes, close } = await workspace();
+    const { add, finish } = holdPlacement(environment);
+    try {
+      const existing = notes.seed("# Travel plans");
+      const blocks = screen.getByRole("button", { name: "Blocks", exact: true }).element();
+      await newNoteButton(screen);
+      await page.getByRole("button", { name: /Travel plans/u }).click();
+      await expect.poll(() => add.mock.calls.length).toBe(1);
+      expect(add.mock.calls[0]?.[0]).toMatchObject({
+        kind: "add",
+        reference: { kind: "resource", resource: existing.id },
+      });
+      if (view !== "original") {
+        screen.container.querySelector<HTMLButtonElement>(".note-panel .back")!.click();
+        const note = page.getByRole("button", { name: /^Note/u });
+        await expect.element(note).toBeVisible();
+        if (view === "Notes") await note.click();
+      }
+
+      finish();
+      await new Promise(requestAnimationFrame);
+      expect(blocks.getAttribute("aria-expanded")).toBe(String(view !== "original"));
+    } finally {
+      finish();
+      await close();
+    }
+  },
+);
+
+test("a newly placed note cannot open over a reopened panel", async () => {
+  const { screen, environment, close } = await workspace();
+  const { add, finish } = holdPlacement(environment);
+  try {
+    const blocks = screen.getByRole("button", { name: "Blocks", exact: true });
+    (await newNoteButton(screen)).click();
+    await expect.poll(() => add.mock.calls.length).toBe(1);
+    await expect.element(blocks).toHaveAttribute("aria-expanded", "false");
+    await blocks.click();
+    await expect.element(blocks).toHaveAttribute("aria-expanded", "true");
+    finish();
+    await new Promise(requestAnimationFrame);
+    expect(blocks.element().getAttribute("aria-expanded")).toBe("true");
+  } finally {
+    finish();
     await close();
   }
 });
