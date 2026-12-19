@@ -2,6 +2,51 @@ import { describe, expect, it, vi } from "vitest";
 import { searchSections } from "../lib/settings-model";
 
 describe("settings discovery", () => {
+  it("finds saved site permissions in release search without offering preview controls", async () => {
+    vi.resetModules();
+    vi.stubEnv("DEV", false);
+    try {
+      const { searchSettings, searchSections } = await import("../lib/settings-model");
+      for (const query of [
+        "site settings",
+        "site permissions",
+        "mic settings",
+        "camera",
+        "location",
+        "pop-ups",
+        "links to apps",
+      ]) {
+        expect(
+          searchSettings(query).filter((result) => result.target === "privacy.site-settings"),
+        ).toHaveLength(1);
+        expect(searchSections(query).some((section) => section.id === "privacy")).toBe(true);
+      }
+      expect(searchSettings("microphone").map((result) => result.target)).not.toContain(
+        "privacy.microphone",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+  it.each([true, false])(
+    "only indexes device permissions supported on this platform (Windows %s)",
+    async (windows) => {
+      vi.resetModules();
+      vi.doMock("$shared/platform", () => ({ IS_WINDOWS: windows, IS_MAC: !windows }));
+      try {
+        const { searchSettings } = await import("../lib/settings-model");
+        for (const query of ["MIDI", "fonts on this device", "clipboard", "notifications"]) {
+          expect(
+            searchSettings(query).some((item) => item.target === "privacy.site-settings"),
+          ).toBe(windows);
+        }
+      } finally {
+        vi.doUnmock("$shared/platform");
+        vi.resetModules();
+      }
+    },
+  );
   it("finds nested preferences by their localized vocabulary", () => {
     expect(searchSections("interface language").map((section) => section.id)).toContain("general");
     expect(searchSections("motion").map((section) => section.id)).toContain("appearance");
