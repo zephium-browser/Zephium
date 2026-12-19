@@ -186,7 +186,7 @@ impl Shell {
         window.on_next_frame(move |_, _| {
             let _ = drawn.send(());
         });
-        window.request_animation_frame();
+        cx.notify();
         let task = cx.spawn(async move |this, cx| {
             if wait.await.is_err() {
                 return;

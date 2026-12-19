@@ -320,7 +320,10 @@ def run(binary, out, sample=None, windows=False):
                     if len(log) < 4096:
                         line = raw[:512].decode(errors="replace")
                         log.append(line)
-                        # What a failed step found instead.
+                        # What a failed step found instead, or where the app fell
+                        # over. Only the place: the words can hold an address.
+                        if fell := re.search(r"panicked at ([\w./-]+:\d+)", line):
+                            print("SEEN panic at", fell[1], flush=True)
                         if line.startswith("SEEN "):
                             print(line.rstrip()[:600], flush=True)
                         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}\n", line):
