@@ -63,6 +63,29 @@ test("lists recent pages in the sidebar", async () => {
   await expect.element(page.getByText("Today")).toBeVisible();
 });
 
+test("retries a failed history search without dropping its query", async () => {
+  serve([visit("Rust Book", 60), visit("Release Notes", 120)]);
+  native.history.mockResolvedValueOnce({ kind: "error", error: "unavailable" });
+  const screen = await render(HistoryPanel, { profile: "retry-profile", query: "rust" });
+
+  await expect.element(screen.getByText("History could not be loaded.")).toBeVisible();
+  await screen.getByRole("button", { name: "Try again", exact: true }).click();
+
+  await expect.element(screen.getByText("Rust Book")).toBeVisible();
+  await expect.element(screen.getByText("Release Notes")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("History could not be loaded.")).not.toBeInTheDocument();
+  expect(native.history.mock.calls).toEqual([
+    [
+      "retry-profile",
+      { kind: "page", query: "rust", range: "everything", before: null, limit: 100 },
+    ],
+    [
+      "retry-profile",
+      { kind: "page", query: "rust", range: "everything", before: null, limit: 100 },
+    ],
+  ]);
+});
+
 test("highlights the original title after a lowercase expansion", async () => {
   serve([visit("İstanbul News", 60)]);
   const screen = await render(HistoryPanel, { profile: "unicode-highlight", query: "news" });
@@ -93,6 +116,20 @@ test("opens a page in the window the panel belongs to, not a tab it names", asyn
 
   await vi.waitFor(() => expect(native.open).toHaveBeenCalledWith(only.url, false));
 });
+
+test.each(["Control", "Meta"] as const)(
+  "opens a history visit in a new tab with %s-click",
+  async (modifier) => {
+    const only = visit("Rust Book", 60);
+    serve([only]);
+    render(HistoryPanel, { profile: "profile", query: "" });
+    await expect.element(page.getByText("Rust Book")).toBeVisible();
+
+    await page.getByText("Rust Book").click({ modifiers: [modifier] });
+
+    expect(native.open).toHaveBeenCalledExactlyOnceWith(only.url, true);
+  },
+);
 
 test("says so when a profile has nothing recorded", async () => {
   serve([]);
@@ -140,4 +177,17 @@ test("shows a few closed tabs and the rest on request", async () => {
   await expect.element(page.getByRole("button", { name: "G", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Show fewer" }).click();
   expect(page.getByRole("button", { name: "G", exact: true }).elements()).toHaveLength(0);
+});
+
+test("the recently closed list starts collapsed for each profile", async () => {
+  serve([], ["A", "B", "C", "D", "E", "F"].map(closedTab));
+  const screen = await render(HistoryPanel, { profile: "first", query: "" });
+  await screen.getByRole("button", { name: "Show more" }).click();
+  await expect.element(screen.getByRole("button", { name: "F", exact: true })).toBeVisible();
+
+  await screen.rerender({ profile: "second" });
+  await expect.element(screen.getByRole("button", { name: "Show more" })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "F", exact: true }))
+    .not.toBeInTheDocument();
 });

@@ -369,6 +369,7 @@ pub(crate) struct FakeEngine {
     fills_window_for_fullscreen: std::sync::atomic::AtomicBool,
     fullscreen_exits: Mutex<Vec<ItemId>>,
     layout_regions: Mutex<Vec<Option<Rect>>>,
+    layout_actives: Mutex<Vec<Option<ItemId>>>,
     tab_preview_completions: Mutex<Vec<HeldTabPreview>>,
     site_permission_reply: Mutex<Option<Option<Vec<zephium_core::permissions::SitePermission>>>>,
     data_calls: Mutex<Vec<(Partition, zephium_core::browsing_data::EngineDataCall)>>,
@@ -711,6 +712,7 @@ impl Engine for FakeEngine {
     ) -> NativeDispatch {
         let admission = self.native_admission();
         if admission == NativeDispatch::Scheduled {
+            self.log(format!("extension-actions {profile} {tab}"));
             self.extension_action_requests
                 .lock()
                 .unwrap()
@@ -877,8 +879,10 @@ impl Engine for FakeEngine {
         window: WindowId,
         tree: Option<Pane>,
         region: Option<Rect>,
+        active: Option<ItemId>,
     ) -> NativeDispatch {
         self.layout_regions.lock().unwrap().push(region);
+        self.layout_actives.lock().unwrap().push(active);
         let ids: Vec<String> = match (tree, region) {
             (Some(t), Some(_)) => t.tabs().iter().map(|id| id.to_string()).collect(),
             _ => Vec::new(),
@@ -1215,6 +1219,8 @@ pub(crate) struct FakeStore {
     barrier_order: Mutex<Option<Arc<Mutex<Vec<&'static str>>>>>,
     panic_on_save: std::sync::atomic::AtomicBool,
     panic_on_flush: std::sync::atomic::AtomicBool,
+    setting_reads: std::sync::atomic::AtomicUsize,
+    panic_on_setting_read: std::sync::atomic::AtomicBool,
     panic_on_shutdown: std::sync::atomic::AtomicBool,
     load_failed: Mutex<bool>,
     recovery_reason: Mutex<Option<String>>,
@@ -1806,6 +1812,14 @@ impl Store for FakeStore {
         self.visits.lock().unwrap().push(url);
     }
     fn app_setting(&self, key: &str) -> Option<String> {
+        self.setting_reads
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        assert!(
+            !self
+                .panic_on_setting_read
+                .load(std::sync::atomic::Ordering::Acquire),
+            "injected settings read panic"
+        );
         if key == "work.enabled"
             && self
                 .work_disabled

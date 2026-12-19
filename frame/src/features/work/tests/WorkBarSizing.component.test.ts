@@ -12,16 +12,35 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 afterEach(() => vi.restoreAllMocks());
 
-async function open() {
+async function open(fallback = false) {
+  if (fallback) {
+    const supports = CSS.supports.bind(CSS);
+    vi.spyOn(CSS, "supports").mockImplementation((...args: string[]) =>
+      args[0] === "field-sizing" ? false : supports(args[0]!, args[1]!),
+    );
+  }
   await page.viewport(1000, 800);
   const onsubmit = vi.fn();
   const screen = await render(WorkBar, { placeholder: "Ask for anything", onsubmit });
   const field = screen.getByRole("textbox");
   const input = field.element() as HTMLTextAreaElement;
+  if (fallback) input.style.setProperty("field-sizing", "fixed");
   const bar = screen.container.querySelector<HTMLElement>(".work-bar")!;
   bar.style.transition = "none";
   bar.style.inlineSize = "600px";
   return { screen, field, input, bar, onsubmit };
+}
+
+/** Everything a person could see move when a letter is typed. */
+function geometry(input: HTMLTextAreaElement) {
+  const rect = input.getBoundingClientRect();
+  return {
+    height: rect.height,
+    width: rect.width,
+    top: rect.top,
+    bottom: rect.bottom,
+    clientWidth: input.clientWidth,
+  };
 }
 
 test("wrapped text follows the bar's width without another keystroke", async () => {
@@ -31,47 +50,76 @@ test("wrapped text follows the bar's width without another keystroke", async () 
   const wideHeight = input.clientHeight;
   bar.style.inlineSize = "320px";
   await expect.poll(() => input.clientHeight).toBeGreaterThan(wideHeight);
+  expect(input.clientHeight).toBeLessThan(132);
   expect(input.clientHeight).toBe(input.scrollHeight);
   bar.style.inlineSize = "600px";
   await expect.poll(() => input.clientHeight).toBe(wideHeight);
 });
 
 test.each([false, true])(
-  "typing and programmatic drafts grow, cap and shrink (measured fallback: %s)",
+  "typing never moves the field, at one line or at the cap (measured fallback: %s)",
   async (fallback) => {
-    if (fallback) {
-      const supports = CSS.supports.bind(CSS);
-      vi.spyOn(CSS, "supports").mockImplementation((...args: string[]) =>
-        args[0] === "field-sizing" ? false : supports(args[0]!, args[1]!),
-      );
-    }
-    const { screen, field, input, onsubmit } = await open();
-    if (fallback) input.style.setProperty("field-sizing", "fixed");
+    const { screen, field, input, onsubmit } = await open(fallback);
     await field.fill("Short");
     await expect.poll(() => input.clientHeight).toBe(34);
+    const rest = geometry(input);
+
+    // Words that stay on the first line cannot shift the field at all.
+    await userEvent.keyboard(" words that stay here");
+    expect(input.value).toBe("Short words that stay here");
+    expect(geometry(input)).toEqual(rest);
+
     await field.fill("A line of text. ".repeat(10));
     await expect.poll(() => input.clientHeight).toBeGreaterThan(34);
+    expect(input.clientHeight).toBeLessThan(132);
     expect(input.clientHeight).toBe(input.scrollHeight);
-    // Use short lines so the next keystroke leaves the scroll geometry unchanged.
+
+    // Nor can letters added to a draft already tall enough to scroll.
     const draft = "A short line\n".repeat(12) + "Last line";
     await screen.rerender({ value: draft });
     await expect.poll(() => input.clientHeight).toBe(132);
     await userEvent.keyboard(IS_MAC ? "{Meta>}{ArrowDown}{/Meta}" : "{Control>}{End}{/Control}");
     expect(input.selectionStart).toBe(draft.length);
-    const height = input.scrollHeight;
-    input.scrollTop = height;
-    const top = input.scrollTop;
+    input.scrollTop = input.scrollHeight;
+    const tall = geometry(input);
+    const scrollTop = input.scrollTop;
     await userEvent.keyboard("x");
     await new Promise((resolve) => requestAnimationFrame(resolve));
     expect(input.value).toBe(`${draft}x`);
-    expect(input.clientHeight).toBe(132);
-    expect(input.scrollHeight).toBe(height);
-    expect(input.scrollTop).toBe(top);
+    expect(geometry(input)).toEqual(tall);
+    expect(input.scrollTop).toBe(scrollTop);
+
+    // The scrollbar's gutter is reserved in both states, so crossing the cap
+    // cannot narrow the text and reflow it under the caret.
+    expect(input.clientWidth).toBe(rest.clientWidth);
     await screen.rerender({ value: "Short" });
     await expect.poll(() => input.clientHeight).toBe(34);
     await userEvent.keyboard("{Enter}");
     expect(onsubmit).toHaveBeenCalledOnce();
     await field.fill("");
     await expect.poll(() => input.clientHeight).toBe(34);
+  },
+);
+
+test.each([false, true])(
+  "typing across the scroll cap preserves width and caret position (measured fallback: %s)",
+  async (fallback) => {
+    const { field, input } = await open(fallback);
+    const prefix = "A short line\n".repeat(4) + "Last";
+    const suffix = " line";
+    await field.fill(prefix + suffix);
+    await expect.poll(() => input.clientHeight).toBeGreaterThan(34);
+    expect(input.clientHeight).toBeLessThan(132);
+    expect(input.clientHeight).toBe(input.scrollHeight);
+    const { width, clientWidth } = geometry(input);
+    input.setSelectionRange(prefix.length, prefix.length);
+
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}x");
+    await expect.poll(() => input.clientHeight).toBe(132);
+    expect(input.scrollHeight).toBeGreaterThan(input.clientHeight);
+    expect(geometry(input)).toMatchObject({ width, clientWidth });
+    expect(input.value).toBe(`${prefix}\nx${suffix}`);
+    expect(input.selectionStart).toBe(prefix.length + 2);
+    expect(input.selectionEnd).toBe(prefix.length + 2);
   },
 );

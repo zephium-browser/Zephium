@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import type { WorkServerCheckV1, WorkServerRowV1 } from "$shared/ipc/bindings";
 import { ConnectionsSession } from "$domain/connections";
 import ServerEditor from "../components/connections/ServerEditor.svelte";
@@ -48,6 +48,35 @@ test("a draft previews tools before Save and edits require another check", async
   expect(save).toHaveBeenCalledTimes(1);
   await screen.getByLabelText("Name", { exact: true }).fill("Changed notes");
   await expect.element(screen.getByRole("button", { name: "Check connection" })).toBeVisible();
+});
+
+test("Escape keeps the connection draft while the input method handles it", async () => {
+  const cancel = vi.fn();
+  const screen = await render(ServerEditor, {
+    editing: row,
+    taken: [],
+    saving: false,
+    onpreview: async () => check,
+    onsave: vi.fn(),
+    oncancel: cancel,
+  });
+  const name = screen.getByLabelText("Name", { exact: true });
+  await name.fill("作業ノート");
+
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    const escape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+      ...composition,
+    });
+    expect(name.element().dispatchEvent(escape)).toBe(true);
+  }
+  expect(cancel).not.toHaveBeenCalled();
+  await expect.element(name).toHaveValue("作業ノート");
+
+  await userEvent.keyboard("{Escape}");
+  expect(cancel).toHaveBeenCalledOnce();
 });
 
 test("cancelled OAuth is recoverable and failure is never shown connected", async () => {

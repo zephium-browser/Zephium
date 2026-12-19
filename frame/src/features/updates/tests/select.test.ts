@@ -70,6 +70,16 @@ describe("update notices", () => {
     expect(selectNotices(facts({ seen: "1.0.0", version: null })).card).toBeNull();
   });
 
+  it("announces a version only when it is newer than the one seen", () => {
+    const card = (seen: string, version: string) => selectNotices(facts({ seen, version })).card;
+    expect(card("2.0.0", "1.0.0")).toBeNull();
+    expect(card("1.0.1", "1.0.0")).toBeNull();
+    // Build metadata names another build of the same release, not a new one.
+    expect(card("1.0.1", "1.0.1+7")).toBeNull();
+    // A prerelease still moves forward to its release.
+    expect(card("1.0.1-beta.1", "1.0.1")).toEqual({ kind: "updated", version: "1.0.1" });
+  });
+
   it("puts a platform security update ahead of the version notice", () => {
     expect(selectNotices(facts({ seen: "1.0.0", advisories: behind })).card).toEqual({
       kind: "security",

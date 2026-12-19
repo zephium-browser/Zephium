@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
   import type { ObjectActions, OwnedData, SheetView } from "../../lib/board/types";
   import { Add01Icon, Cancel01Icon } from "./icons";
   /** The person's own table: its headings and cells typed in place, rows and columns added as they go. */
@@ -63,7 +64,7 @@
     );
   }
   function keyed(event: KeyboardEvent, row: number, column: number) {
-    if (event.key !== "Enter") return;
+    if (event.key !== "Enter" || isComposing(event)) return;
     event.preventDefault();
     setCell(row, column, (event.currentTarget as HTMLInputElement).value);
     if (row + 1 < object.rows.length) void focus(row + 1, column);
@@ -88,7 +89,9 @@
           aria-label={column.label}
           maxlength="24"
           onblur={(event) => setLabel(index, event.currentTarget.value)}
-          onkeydown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+          onkeydown={(event) => {
+            if (event.key === "Enter" && !isComposing(event)) event.currentTarget.blur();
+          }}
         />{/each}
       {#if object.columns.length < MAX_COLUMNS}<button
           type="button"

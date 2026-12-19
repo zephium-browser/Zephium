@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { BrowserCommand } from "vitest/node";
-import { ensurePhotos } from "./scripts/canvas-bench/photos";
+import { ensurePhotos } from "./scripts/canvas-bench/photos.ts";
 import type { WebKitFootprint } from "./src/shared/testing/webkit-footprint";
 
 /** Photo-sized JPEGs for the canvas bench, served at /node_modules/.canvas-bench/photos/. */

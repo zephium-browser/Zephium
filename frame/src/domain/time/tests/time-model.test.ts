@@ -75,6 +75,11 @@ describe("focus figures", () => {
 describe("sites", () => {
   it("reduces what is typed to the host native matches", () => {
     expect(normalizeSite("https://www.YouTube.com/watch?v=1")).toBe("youtube.com");
+    expect(normalizeSite("https://www.YouTube.com../watch?v=1")).toBe("youtube.com");
+    // Native keeps a site only when it is already normalized, so one www.
+    // strip is not enough when the host starts with two.
+    expect(normalizeSite("https://www.www.YouTube.com/watch?v=1")).toBe("youtube.com");
+    expect(normalizeSite("..")).toBeNull();
     expect(normalizeSite(" x.com ")).toBe("x.com");
     expect(normalizeSite("mail.google.com/inbox")).toBe("mail.google.com");
     expect(normalizeSite("localhost")).toBeNull();

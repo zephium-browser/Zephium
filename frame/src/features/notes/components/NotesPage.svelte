@@ -21,6 +21,7 @@
   import PinOffIcon from "@hugeicons/core-free-icons/PinOffIcon";
   import * as m from "$shared/i18n/messages";
   import { lagging } from "$shared/lib/lag.svelte";
+  import { isComposing } from "$shared/lib/keyboard";
   import NoteList from "./NoteList.svelte";
   import NoteView from "./NoteView.svelte";
   import NoteNotice from "./NoteNotice.svelte";
@@ -109,6 +110,7 @@
                   kind: "item" as const,
                   id: "delete",
                   label: m.note_delete(),
+                  disabled: session?.trashPending(note.id),
                   icon: Delete02Icon,
                   danger: true,
                   hint: shortcutHint("CmdOrCtrl+Backspace"),
@@ -139,7 +141,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || isComposing(event)) return;
     const target = event.target as HTMLElement;
     const typing = target.closest("input, textarea, [contenteditable='true']");
     if (event.key === "Escape" && typing?.closest(".note-document")) {

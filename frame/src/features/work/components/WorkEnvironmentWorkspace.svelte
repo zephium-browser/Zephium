@@ -31,11 +31,8 @@
   import LazyView from "$shared/ui/LazyView";
   import {
     ComputerTerminal01Icon,
-    File01Icon,
     FolderAddIcon,
     GlobalIcon,
-    Image01Icon,
-    Pdf01Icon,
     PlusSignIcon,
     ShapeCollectionIcon,
     Cursor01Icon,
@@ -56,7 +53,6 @@
   } from "./asks/asks";
   import BarTool from "./bar/BarTool.svelte";
   import { preferences } from "$domain/preferences";
-  import NotePanel from "./bar/NotePanel.svelte";
   import TasksPanel from "./bar/TasksPanel.svelte";
   import BlocksPanel, { type BlockKind } from "./bar/BlocksPanel.svelte";
   import AttachPanel, { type AttachKind } from "./bar/AttachPanel.svelte";
@@ -66,7 +62,8 @@
   import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
   import WorkTabPicker from "./WorkTabPicker.svelte";
   import WorkMediaPicker from "./WorkMediaPicker.svelte";
-  import { mediaSize, mediaUrl } from "$domain/resources";
+  import MediaLift from "./MediaLift.svelte";
+  import { mediaSize } from "$domain/resources";
   import BrowserPane from "./pane/BrowserPane.svelte";
   import Lift from "./Lift.svelte";
   import LiftHeader from "./LiftHeader.svelte";
@@ -120,7 +117,7 @@
   import { failureLine, humanPage, regionOf, type HumanPage } from "../lib/work-human";
   import { openOver, type PaneRect } from "../lib/pane-geometry";
   import { organizeExecution, pendingOrganize, elementFor } from "../lib/organize";
-  import { CanvasPlacing } from "../lib/workspace/placing.svelte";
+  import { appendDroppedFile, CanvasPlacing } from "../lib/workspace/placing.svelte";
   import { dropSpot, freeSpot } from "../lib/free-space";
   import { PictureQueue } from "../lib/workspace/pictures.svelte";
   import { environmentResults, type ResultReference } from "../lib/project-environment-results";
@@ -134,6 +131,7 @@
     spaceName,
     currentTabId = null,
     aiEnabled = true,
+    browsing = false,
     onopen,
     onnewtab,
   }: {
@@ -143,6 +141,7 @@
     /** The Space's current tab, so the picker reads like its tab strip. */
     currentTabId?: string | null;
     aiEnabled?: boolean;
+    browsing?: boolean;
     /** Explicit Browse handoff for one Space tab; the pane is the default way to look at a page. */
     onopen: (id: string) => void;
     onnewtab: () => void;
@@ -632,6 +631,8 @@
     restore: HTMLElement | null;
   } | null>(null);
   let takeoverError = $state<string | null>(null);
+  let releaseError = $state<string | null>(null);
+  let releasing = $state.raw<WorkHumanPageIdV1 | null>(null);
   let takeoverSent: WorkHumanRegionV1 | null = null;
   let takeoverSeen = false;
   let takeoverQueue: Promise<unknown> = Promise.resolve();
@@ -654,11 +655,15 @@
   });
   /** One command at a time: a release and its re-presentation never interleave. */
   function applyTakeover(job: () => Promise<WorkHumanFailure | null>, report: boolean) {
-    const next = takeoverQueue.then(async () => {
-      const failure = await job();
-      if (report) takeoverError = failure ? failureLine(failure) : null;
-    });
-    takeoverQueue = next.catch(() => undefined);
+    const owner = takeover;
+    const next = takeoverQueue.then(job).catch(() => "transport" as const);
+    takeoverQueue = next;
+    if (report)
+      void next.then((failure) => {
+        if (owner && takeover === owner && owner.page !== releasing)
+          takeoverError = failure ? failureLine(failure) : null;
+      });
+    return next;
   }
   /** The work a held page belongs to, by its id. */
   function heldWork(state: HumanPage) {
@@ -712,6 +717,7 @@
     takeoverSeen = false;
     takeoverSent = null;
     takeoverError = null;
+    releaseError = null;
     takeover = {
       work,
       card,
@@ -726,16 +732,36 @@
     const current = takeover;
     takeover = null;
     takeoverError = null;
+    releaseError = null;
     takeoverSeen = false;
     takeoverSent = null;
-    if (current && release) applyTakeover(() => human.release(current.work, current.page), false);
+    if (current && release && releasing !== current.page)
+      void applyTakeover(() => human.release(current.work, current.page), false);
     current?.restore?.focus({ preventScroll: true });
+  }
+  async function skipTakeover() {
+    const current = takeover;
+    if (!current || releasing === current.page) return;
+    releasing = current.page;
+    takeoverError = null;
+    releaseError = null;
+    await applyTakeover(() => human.release(current.work, current.page), false);
+    if (takeover === current) {
+      // The projection closes the pane when the page is handed back. If it
+      // is still held, keep the controls available for another attempt.
+      if (stillHeld(takeoverPage)) releaseError = m.panel_action_failed();
+      else endTakeover(false);
+    }
+    if (releasing === current.page) releasing = null;
+  }
+  function stillHeld(page: HumanPage | null) {
+    return page !== null && page.phase !== "reading" && page.phase !== "released";
   }
   // Once the page is the agent's again the pane has nothing left to hold.
   $effect(() => {
     if (!takeover) return;
     const page = takeoverPage;
-    if (page && page.phase !== "reading" && page.phase !== "released") {
+    if (stillHeld(page)) {
       takeoverSeen = true;
       return;
     }
@@ -746,7 +772,7 @@
   });
   function takeoverRegion(box: PaneRect | null) {
     const current = takeover;
-    if (!current) return;
+    if (!current || releasing === current.page) return;
     const next = box
       ? regionOf(box, { width: window.innerWidth, height: window.innerHeight })
       : null;
@@ -756,7 +782,7 @@
     // that moves later is left alone: Rust keeps the page fitted to the window.
     if (!next || takeoverSent) return;
     takeoverSent = next;
-    applyTakeover(async () => {
+    void applyTakeover(async () => {
       const failure = await human.present(current.work, current.page, next);
       if (failure && takeover === current) takeoverSent = null;
       return failure;
@@ -765,14 +791,16 @@
   /** The person hands the page back; the run goes on without their session. */
   function continueTakeover() {
     const current = takeover;
-    if (!current) return;
+    if (!current || releasing === current.page) return;
     takeoverSent = null;
-    applyTakeover(() => human.continue(current.work, current.page, "anonymous"), true);
+    releaseError = null;
+    void applyTakeover(() => human.continue(current.work, current.page, "anonymous"), true);
   }
   /** A window that goes away hands the page back; the command is already sent. */
   function abandonTakeover() {
     const current = takeover;
-    if (current) void human.release(current.work, current.page);
+    takeover = null;
+    if (current && releasing !== current.page) void human.release(current.work, current.page);
   }
   onMount(() => abandonTakeover);
   function liftSize(item: CanvasItem | undefined) {
@@ -820,6 +848,8 @@
     return () => window.removeEventListener("zephium:work-tool", toolAsked);
   });
   let attachKind = $state<AttachKind>("tabs");
+  // Reopening the panel or swapping toolbars mounts a new form, even for the same kind.
+  const attachmentForm = $derived({ panel, kind: attachKind, aiEnabled });
   let objectivePending = $state(false);
   let composerElement = $state<HTMLElement>();
   let composerSurface = $state<HTMLElement>();
@@ -916,9 +946,7 @@
     },
     at: (x, y) => canvasRef?.flowPosition(x, y) ?? null,
     file: (path) => {
-      const draft = session.composer.trimEnd();
-      if (draft.split(/\s+/u).includes(path)) return;
-      session.composer = draft ? `${draft} ${path}` : path;
+      session.composer = appendDroppedFile(session.composer, path);
     },
   });
   onMount(() => placing.listen());
@@ -930,6 +958,9 @@
     }
   }
   const snapshot = $derived(session.snapshot);
+  const pickerWork = $derived(snapshot?.id);
+  // An outgoing picker can stay mounted until the panel animation finishes.
+  const pickerScope = $derived({ panel, attachKind, blocksView, aiEnabled, pickerWork });
   provideLeadLook(() => session.snapshot?.id);
   // A resource that is neither a note nor a file is one of the person's objects: read it.
   $effect(() => {
@@ -1819,6 +1850,7 @@
   const loadFile = () => import("./WorkFileInspector.svelte");
   /** A new work's first screen, fetched only when a work is empty. */
   const loadStart = () => import("./start/WorkStart.svelte");
+  const loadNotePanel = () => import("./bar/NotePanel.svelte");
   const loadCentre = () => import("./objects/ObjectCentre.svelte");
   const loadModels = () => import("./bar/ModelPicker.svelte");
   const loadSubject = () => import("./WorkSubjectInspector.svelte");
@@ -2008,14 +2040,18 @@
     });
   });
   async function attach(ids: string[]) {
+    const current = session.captureWork();
     for (const tab of ids) {
+      if (!current()) return;
       if (!tabs.some((candidate) => candidate.id === tab)) continue;
       if (!(await session.edit({ kind: "add", reference: { kind: "browser", tab }, area: null })))
         break;
     }
   }
   async function attachResources(ids: string[]) {
+    const current = session.captureWork();
     for (const resource of ids) {
+      if (!current()) return false;
       if (
         snapshot?.elements.some(
           (e) => e.reference.kind === "resource" && e.reference.resource === resource,
@@ -2029,24 +2065,40 @@
           area: null,
         }))
       )
-        break;
+        return false;
     }
-    panel = null;
+    return current();
   }
+  async function closeAfterPlacement(placement: Promise<boolean>) {
+    const form = attachmentForm;
+    const placed = await placement;
+    if (placed && form === attachmentForm) panel = null;
+    return placed;
+  }
+  let creatingNote = $state(false);
+  let failedNoteForm = $state.raw<typeof pickerScope>();
   /** A new note joins the canvas and opens over it, ready to write in. */
   async function createNote() {
-    const current = notes;
-    const environment = session.snapshot?.id;
-    if (!current || busy) return;
-    await current.start();
-    // A note has no file, and so no identity to attach, until it has text.
-    await current.create(`# ${m.note_untitled()}\n`);
-    const id = current.note?.id;
-    if (!id || !(await current.flush()) || environment !== session.snapshot?.id) return;
-    const reference = { kind: "resource" as const, resource: id };
-    if (!(await placing.place(reference, "note", clearSpot(null, NOTE_SIZE)))) return;
-    const element = session.snapshot ? elementFor(session.snapshot, reference) : undefined;
-    if (element) lift(element.id);
+    const here = session.captureWork();
+    if (!notes || creatingNote || busy || !here()) return;
+    const form = pickerScope;
+    creatingNote = true;
+    failedNoteForm = undefined;
+    try {
+      const id = await workNotes.create(form, `# ${m.note_untitled()}\n`, notes);
+      if (!here() || !notes.active || form !== pickerScope) return;
+      if (!id) {
+        failedNoteForm = form;
+        return;
+      }
+      panel = null;
+      const reference = { kind: "resource" as const, resource: id };
+      if (!(await placing.place(reference, "note", clearSpot(null, NOTE_SIZE))) || !here()) return;
+      const element = session.snapshot ? elementFor(session.snapshot, reference) : undefined;
+      if (element) lift(element.id);
+    } finally {
+      creatingNote = false;
+    }
   }
   const NOTE_SIZE = { width: 360, height: 304 } as const;
   /** A block the person puts down: an empty table, checklist or calendar of their own, ready to fill. */
@@ -2449,22 +2501,12 @@
     bind:kind={attachKind}
     {busy}
     folderPending={placing.folderPending}
-    onaddlink={(raw: string) =>
-      placing.addLink(raw).then((placed) => {
-        if (placed) panel = null;
-        return placed;
-      })}
-    onaddfolder={(path: string) =>
-      placing.addFolder(path).then((placed) => {
-        if (placed) panel = null;
-        return placed;
-      })}
-    onchoosefolder={() =>
-      void placing.chooseFolder().then((placed) => {
-        if (placed) panel = null;
-      })}
+    onaddlink={(raw: string) => closeAfterPlacement(placing.addLink(raw))}
+    onaddfolder={(path: string) => closeAfterPlacement(placing.addFolder(path))}
+    onchoosefolder={() => void closeAfterPlacement(placing.chooseFolder())}
     >{#snippet picker()}<WorkTabPicker
         {tabs}
+        {browsing}
         {openTabs}
         onopentabs={(on: boolean) => (openTabs = on)}
         {spaceName}
@@ -2477,26 +2519,33 @@
       />{/snippet}{#snippet media(kind: "document" | "image")}<WorkMediaPicker
         profile={session.profile}
         {kind}
+        scope={() => pickerScope}
         attachedIds={snapshot?.elements.flatMap((element) =>
           element.reference.kind === "resource" ? [element.reference.resource] : [],
         ) ?? []}
         pending={busy}
-        onattach={(ids) => void attachResources(ids)}
+        onattach={(ids) => void closeAfterPlacement(attachResources(ids))}
       />{/snippet}</AttachPanel
   >{/snippet}
-{#snippet notesList(back: () => void)}{#if notes}<NotePanel
-      {notes}
-      placed={snapshot?.elements.flatMap((element) =>
-        element.reference.kind === "resource" ? [element.reference.resource] : [],
-      ) ?? []}
-      {busy}
-      oncreate={() => {
-        panel = null;
-        void createNote();
-      }}
-      onpick={(id) => void placeNote(id)}
-      onback={back}
-    />{/if}{/snippet}
+{#snippet notesList(back: () => void)}{#if notes}
+    <LazyView
+      loader={loadNotePanel}
+      loadingLabel={m.surface_loading()}
+      failureLabel={m.surface_render_failed()}
+      retryLabel={m.surface_retry()}
+      >{#snippet children(NotePanel)}<NotePanel
+          {notes}
+          placed={snapshot?.elements.flatMap((element) =>
+            element.reference.kind === "resource" ? [element.reference.resource] : [],
+          ) ?? []}
+          busy={busy || creatingNote}
+          createFailed={failedNoteForm === pickerScope}
+          oncreate={() => void createNote()}
+          onpick={(id) => void placeNote(id)}
+          onback={back}
+        />{/snippet}</LazyView
+    >
+  {/if}{/snippet}
 {#snippet barTools()}
   {@const hand = pointerTool() === "hand"}
   <BarTool
@@ -2867,33 +2916,15 @@
               {/await}{/if}{/snippet}
         </SourcesLift>
       {:else if liftedElement?.reference.kind === "resource" && liftedItem?.media}
-        {@const asset = liftedItem.media.asset}
-        {@const image =
-          asset.kind === "image" ? mediaUrl(liftedItem.media.profile, asset.digest, 1600) : null}
-        <div class="lift-body lift-media">
-          <LiftHeader
-            kind={liftedItem.kind}
-            title={liftedItem.title}
-            meta={mediaMeta(asset)}
-            icon={asset.kind === "image"
-              ? Image01Icon
-              : asset.kind === "pdf"
-                ? Pdf01Icon
-                : File01Icon}
-          >
-            {#snippet actions()}{#if !image}<Button
-                  size="compact"
-                  onclick={() => {
-                    const id =
-                      liftedElement?.reference.kind === "resource"
-                        ? liftedElement.reference.resource
-                        : null;
-                    if (id) void commands.mediaOpen(session.profile, id);
-                  }}>{m.work_media_open_file()}</Button
-                >{/if}{/snippet}
-          </LiftHeader>
-          {#if image}<div class="lift-picture"><img src={image} alt={liftedItem.title} /></div>{/if}
-        </div>
+        {@const resource = liftedElement.reference.resource}
+        {#key JSON.stringify([session.profile, resource, liftedItem.media.asset.digest])}
+          <MediaLift
+            profile={session.profile}
+            {resource}
+            item={liftedItem}
+            meta={mediaMeta(liftedItem.media.asset)}
+          />
+        {/key}
       {:else if liftedElement?.reference.kind === "resource"}
         <LazyView
           loader={loadNoteHost}
@@ -3030,6 +3061,7 @@
   {#if pane && cardBounds}
     <BrowserPane
       tab={paneTab}
+      {browsing}
       account={pane.account}
       applied={paneLayout}
       bounds={cardBounds}
@@ -3069,10 +3101,11 @@
           url={takeoverView.current.url}
           bounds={takeoverView.bounds}
           page={takeoverView.page}
-          error={takeoverError}
+          error={releaseError ?? takeoverError}
+          closing={releasing === takeoverView.current.page}
           onregion={takeoverRegion}
           oncontinue={continueTakeover}
-          onclose={() => endTakeover(true)}
+          onclose={() => void skipTakeover()}
         />{/snippet}</LazyView
     >
   {/if}
@@ -3298,24 +3331,6 @@
     flex-direction: column;
     gap: 16px;
     min-block-size: 0;
-  }
-
-  .lift-media {
-    block-size: 100%;
-  }
-
-  .lift-picture {
-    display: grid;
-    flex: 1;
-    place-items: center;
-    min-block-size: 0;
-  }
-
-  .lift-picture img {
-    max-inline-size: 100%;
-    max-block-size: 100%;
-    object-fit: contain;
-    border-radius: var(--radius-row);
   }
 
   .lift-plain p {

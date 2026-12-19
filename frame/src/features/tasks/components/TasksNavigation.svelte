@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
+  import { isComposing } from "$shared/lib/keyboard";
   import type { TaskSession } from "$domain/resources";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
@@ -21,9 +22,21 @@
 
   let { session, onclose }: { session: TaskSession; onclose: () => void } = $props();
   let view = $derived(pageView());
-  let editing = $state<{ id: string | null; title: string } | null>(null);
+  let editing = $state<{ id: string | null; title: string; submitted?: string } | null>(null);
   let field = $state<HTMLInputElement>();
   let busy = $state(false);
+  let closed = false;
+  onDestroy(() => {
+    closed = true;
+  });
+  // The page can retry or discard a failed save outside this editor.
+  $effect(() => {
+    const draft = editing;
+    if (busy || !draft?.submitted || session.hasListEdit(draft.submitted, draft.id ?? undefined))
+      return;
+    if (draft.title === draft.submitted) editing = null;
+    else draft.submitted = undefined;
+  });
   const entries = $derived([
     {
       id: "inbox" as const,
@@ -58,13 +71,22 @@
   }
   async function save() {
     if (!editing?.title.trim() || busy) return;
+    const draft = editing;
+    const destination = view;
     busy = true;
-    const list = await session.saveList(editing.title, editing.id ?? undefined);
-    if (list) {
+    try {
+      const id = draft.id ?? undefined;
+      const list = await session.saveList(draft.title, id);
+      if (closed || editing !== draft) return;
+      if (!list) {
+        if (session.hasListEdit(draft.title, id)) draft.submitted = draft.title;
+        return;
+      }
       editing = null;
-      setPageView({ scope: "all", list: list.id, trashed: false });
+      if (view === destination) setPageView({ scope: "all", list: list.id, trashed: false });
+    } finally {
+      busy = false;
     }
-    busy = false;
   }
 </script>
 
@@ -118,7 +140,7 @@
               if (id === "rename") void begin(list.id, list.title);
               else
                 void session.deleteList(list.id).then((deleted) => {
-                  if (deleted && view.list === list.id)
+                  if (deleted && !closed && view.list === list.id)
                     setPageView({ scope: "inbox", list: null, trashed: false });
                 });
             }}>{#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={14} />{/snippet}</Menu
@@ -139,6 +161,7 @@
             bind:value={editing.title}
             disabled={busy}
             onkeydown={(event) => {
+              if (isComposing(event)) return;
               if (event.key === "Escape") editing = null;
             }}
           /><IconButton

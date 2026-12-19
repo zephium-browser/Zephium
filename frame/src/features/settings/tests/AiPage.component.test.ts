@@ -4,6 +4,7 @@ import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import type { WorkLocalServerV1, WorkMoreModelsV1_Serialize } from "$shared/ipc/bindings";
 import { PROFILE, models } from "$shared/testing/work-models";
+import { compatiblePresets } from "$domain/ai";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import AiPage from "../components/sections/AiPage.svelte";
 
@@ -56,6 +57,94 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function renderCustomEditor() {
+  await page.viewport(1100, 1200);
+  native.read.mockResolvedValue(models({}));
+  const screen = await render(AiPage);
+  await screen.getByRole("button", { name: "Set up", exact: true }).click();
+  return screen;
+}
+
+test("Custom server presets fill the address and expose their model hints", async () => {
+  const screen = await renderCustomEditor();
+  const group = screen.getByRole("group", { name: "Suggested servers" });
+  expect(group.getByRole("button").elements()).toHaveLength(compatiblePresets.length);
+
+  for (const preset of compatiblePresets) {
+    const button = group.getByRole("button", { name: preset.label, exact: true });
+    await expect.element(button).toHaveAttribute("title", preset.models.join(", "));
+    await button.click();
+    await expect.element(screen.getByLabelText("Server address")).toHaveValue(preset.base);
+    await expect.element(button).toHaveAttribute("aria-pressed", "true");
+    for (const other of compatiblePresets.filter((row) => row.base !== preset.base)) {
+      await expect
+        .element(group.getByRole("button", { name: other.label, exact: true }))
+        .toHaveAttribute("aria-pressed", "false");
+    }
+  }
+});
+
+test("changing a Custom server address or preset clears the draft key", async () => {
+  const screen = await renderCustomEditor();
+  const address = screen.getByLabelText("Server address");
+  const secret = screen.getByLabelText("API key, if the server needs one");
+  const first = compatiblePresets[0]!;
+  const second = compatiblePresets[1]!;
+
+  await screen.getByRole("button", { name: first.label, exact: true }).click();
+  await secret.fill("draft-before-manual-edit");
+  await address.fill("https://unlisted.example/v1");
+  await expect.element(secret).toHaveValue("");
+  for (const preset of compatiblePresets) {
+    await expect
+      .element(screen.getByRole("button", { name: preset.label, exact: true }))
+      .toHaveAttribute("aria-pressed", "false");
+  }
+
+  await secret.fill("draft-before-preset");
+  await screen.getByRole("button", { name: second.label, exact: true }).click();
+  await expect.element(address).toHaveValue(second.base);
+  await expect.element(secret).toHaveValue("");
+});
+
+test("an async save keeps its endpoint/key pair and preserves edits made while pending", async () => {
+  const screen = await renderCustomEditor();
+  const first = compatiblePresets[0]!;
+  const second = compatiblePresets[1]!;
+  const address = screen.getByLabelText("Server address");
+  const secret = screen.getByLabelText("API key, if the server needs one");
+  const endpoint = deferred<ReturnType<typeof models>>();
+  native.endpoint.mockReturnValue(endpoint.promise);
+  native.set.mockResolvedValue(models({ base: first.base, keys: { compatible: "valid" } }));
+
+  await screen.getByRole("button", { name: first.label, exact: true }).click();
+  await secret.fill("key-for-first-endpoint");
+  const save = screen.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  await expect.poll(() => native.endpoint.mock.calls.length).toBe(1);
+  expect(native.endpoint).toHaveBeenCalledWith(PROFILE, first.base);
+
+  await screen.getByRole("button", { name: second.label, exact: true }).click();
+  await secret.fill("key-for-second-endpoint");
+  endpoint.resolve(models({ base: first.base }));
+
+  await expect.poll(() => native.set.mock.calls.length).toBe(1);
+  expect(native.set).toHaveBeenCalledWith(PROFILE, "compatible", "key-for-first-endpoint");
+  expect(native.set).not.toHaveBeenCalledWith(PROFILE, "compatible", "key-for-second-endpoint");
+  await expect.element(save).toBeEnabled();
+  await expect.element(address).toHaveValue(second.base);
+  await expect.element(secret).toHaveValue("key-for-second-endpoint");
+  await expect.element(save).toBeVisible();
+});
+
 test("a refused key is explained and acceptance makes no billing promise", async () => {
   await page.viewport(1100, 1200);
   native.read.mockResolvedValue(models({ keys: { open_ai: "set" }, lead: "openai/gpt-6-sol" }));
@@ -74,6 +163,26 @@ test("a refused key is explained and acceptance makes no billing promise", async
   await screen.getByRole("button", { name: "Save" }).click();
   await expect.element(screen.getByText("Key accepted")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
+});
+
+test("Escape leaves the compatible server draft intact during composition", async () => {
+  native.read.mockResolvedValue(models({}));
+  const screen = await render(AiPage);
+  await screen.getByRole("button", { name: "Set up", exact: true }).click();
+  const address = screen.getByLabelText("Server address", { exact: true });
+  await address.fill("https://example.com/v1");
+
+  const escape = new KeyboardEvent("keydown", {
+    key: "Escape",
+    bubbles: true,
+    cancelable: true,
+    keyCode: 229,
+  });
+  expect(address.element().dispatchEvent(escape)).toBe(true);
+  await expect.element(address).toHaveValue("https://example.com/v1");
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(address).not.toBeInTheDocument();
 });
 
 test("testing a stored key reports what the provider said", async () => {
@@ -107,20 +216,23 @@ test("a role follows Automatic until the person chooses a model", async () => {
   expect(native.choose).toHaveBeenCalledWith(PROFILE, "lead", "anthropic/claude-sonnet-5-5");
 });
 
-test("a refused model change restores the stored choice and reports the failure", async () => {
-  await page.viewport(1100, 1200);
-  const view = models({ keys: { anthropic: "valid" }, lead: "anthropic/claude-opus-5-5" });
-  native.read.mockResolvedValue(view);
-  native.choose.mockReset().mockResolvedValue({ ...view, fault: "request" });
-  const screen = await render(AiPage);
-  const control = screen.getByLabelText("Work", { exact: true });
-  await control.click();
-  await page.getByRole("option", { name: /Claude Sonnet 5.5/u }).click();
-  await expect
-    .element(screen.getByRole("alert"))
-    .toHaveTextContent("The model couldn’t be changed");
-  await expect.element(control).toHaveTextContent("Automatic · Claude Opus 5.5");
-});
+test.each(["request", "unavailable"])(
+  "a refused model change restores the stored choice and reports the failure (%s)",
+  async (fault) => {
+    await page.viewport(1100, 1200);
+    const view = models({ keys: { anthropic: "valid" }, lead: "anthropic/claude-opus-5-5" });
+    native.read.mockResolvedValue(view);
+    native.choose.mockReset().mockResolvedValue({ ...view, fault });
+    const screen = await render(AiPage);
+    const control = screen.getByLabelText("Work", { exact: true });
+    await control.click();
+    await page.getByRole("option", { name: /Claude Sonnet 5.5/u }).click();
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("The model couldn’t be changed");
+    await expect.element(control).toHaveTextContent("Automatic · Claude Opus 5.5");
+  },
+);
 
 test("billing trouble preserves acceptance and the old Cloud group stays gone", async () => {
   await page.viewport(1100, 1200);

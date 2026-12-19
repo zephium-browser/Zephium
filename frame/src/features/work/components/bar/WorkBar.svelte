@@ -4,6 +4,7 @@
   import { keymap } from "$domain/keymap";
   import { uiCommands } from "$domain/ui-commands";
   import { acceleratorKeys } from "$shared/lib/accelerator";
+  import { isComposing } from "$shared/lib/keyboard";
   import { IS_MAC } from "$shared/platform";
   import { ArrowUp02Icon, Mic01Icon } from "../../lib/icons";
   import * as m from "$shared/i18n/messages";
@@ -95,11 +96,22 @@
   let pressing = false;
   const mode = $derived(engaged ? "focus" : "rest");
 
+  const FIELD_MIN = 34;
+  const FIELD_MAX = 132;
   function grow() {
     const element = textarea;
     if (!element) return;
-    element.style.blockSize = "auto";
-    element.style.blockSize = `${Math.min(element.scrollHeight, 132)}px`;
+    // Measure with the scrollbar and the old height out of the way. Letting
+    // either follow the draft makes the text's width change with its height:
+    // a scrollbar appears, the text rewraps, the height changes back, and the
+    // field shakes on every keystroke. Keeping the measurement at one width
+    // breaks that loop; nothing paints between these two writes.
+    const overflow = element.style.overflowY;
+    element.style.overflowY = "hidden";
+    element.style.blockSize = `${FIELD_MIN}px`;
+    const measured = Math.min(Math.max(element.scrollHeight, FIELD_MIN), FIELD_MAX);
+    element.style.blockSize = `${measured}px`;
+    element.style.overflowY = overflow;
   }
   $effect(() => {
     // Let the engine size the focused field without collapsing it on each key.
@@ -148,7 +160,7 @@
     return keys.length ? `${m.voice_start()} (${keys.join(IS_MAC ? "" : "+")})` : m.voice_start();
   });
   function keydown(event: KeyboardEvent) {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !isComposing(event)) {
       event.preventDefault();
       submit();
     }
@@ -200,13 +212,7 @@
         </div>
       </div>
     {/if}
-    <form
-      class="field"
-      onsubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-    >
+    <div class="field">
       {#if dictating}<div class="row">
           {#await loadVoice() then view}<view.default
               bind:this={voice}
@@ -222,6 +228,7 @@
         <label class="sr-only" for={id}>{placeholder}</label>
         <textarea
           {id}
+          form={`${id}-request`}
           bind:this={textarea}
           bind:value
           rows="1"
@@ -233,7 +240,16 @@
           {#if trailing && engaged}{@render trailing()}
           {:else if model && engaged}<span class="model" title={m.work_bar_model()}>{model}</span
             >{/if}
-          <div class="action" data-send={writing}>
+          <!-- The attachment picker has forms of its own. Only the textarea and Send share this one. -->
+          <form
+            id={`${id}-request`}
+            class="action"
+            data-send={writing}
+            onsubmit={(event) => {
+              event.preventDefault();
+              submit();
+            }}
+          >
             <button
               type="button"
               class="mic"
@@ -254,10 +270,10 @@
             >
               <Icon icon={ArrowUp02Icon} size={16} strokeWidth={2.2} />
             </button>
-          </div>
+          </form>
         </div>
       </div>
-    </form>
+    </div>
     <svg class="edge" aria-hidden="true">
       <defs>
         <linearGradient id="{id}-edge" x1="0" y1="0" x2="0" y2="1">
@@ -464,6 +480,11 @@
     box-sizing: border-box;
     min-block-size: 34px;
     max-block-size: 132px;
+    overflow-y: auto;
+
+    /* The gutter is reserved even before the words overflow, so a scrollbar
+       arriving cannot narrow the text and reflow it under the caret. */
+    scrollbar-gutter: stable;
     padding: 7px 4px;
     border: 0;
     background: transparent;

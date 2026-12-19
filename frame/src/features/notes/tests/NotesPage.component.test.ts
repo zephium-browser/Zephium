@@ -6,6 +6,7 @@ import primitives from "../../../styles/tokens/primitive.css?raw";
 import tokens from "../../../styles/tokens.css?raw";
 import browserCSS from "../../../styles/browser.css?raw";
 import { notesTestServer } from "$shared/testing/notes/server";
+import { IS_MAC } from "$shared/platform";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import PageHost from "./PageHost.svelte";
 
@@ -112,6 +113,32 @@ test("the page lists notes by recency and edits one in a reading column", async 
   await shot("page-note-light");
 });
 
+test("composition Escape keeps the note editor focused", async () => {
+  await page.viewport(1440, 900);
+  const { screen } = await setup();
+  const row = screen.getByRole("option", { name: /^Trip to Lisbon/u });
+  await row.click();
+  const text = screen.getByRole("textbox", { name: "Note" });
+  await text.getByText("Travel light, stay longer.").click();
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    text.element().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        ...composition,
+      }),
+    );
+    await expect.element(text).toHaveFocus();
+  }
+  text
+    .element()
+    .dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  await expect.element(row).toHaveFocus();
+});
+
 test("a new note starts at its title and becomes a file once it says something", async () => {
   await page.viewport(1440, 900);
   document.documentElement.dataset.theme = "dark";
@@ -197,6 +224,104 @@ test("typing that saves promptly does not flash a saving status", async () => {
     .toContain("Then rest.");
   watch.disconnect();
   expect(seen.filter((entry) => entry.includes("Saving"))).toEqual([]);
+});
+
+test("Delete from the list does not open a neighbour over a new untitled note", async () => {
+  await page.viewport(1280, 800);
+  const { screen, server } = await setup();
+  const row = screen.getByRole("option", { name: /^Weekly review/u });
+  await row.click();
+  const field = screen.getByRole("textbox", { name: "Note", exact: true });
+  await expect.element(field).toBeVisible();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  native.call.mockImplementation(async (...args: Parameters<typeof server.call>) => {
+    if (args[1].kind === "trash") await gate;
+    return server.call(...args);
+  });
+  (row.element() as HTMLElement).focus();
+  await userEvent.keyboard(
+    IS_MAC ? "{Meta>}{Backspace}{/Meta}" : "{Control>}{Backspace}{/Control}",
+  );
+  await expect.element(field).toHaveAttribute("contenteditable", "false");
+  await screen.getByRole("button", { name: "New note", exact: true }).click();
+  await expect.element(field).toHaveFocus();
+  const draft = field.element();
+  release();
+  await expect.element(screen.getByRole("button", { name: "Undo" })).toBeVisible();
+  await expect.element(row).not.toBeInTheDocument();
+  expect(field.element()).toBe(draft);
+  await expect.element(field).toHaveFocus();
+});
+
+test("link suggestions cannot change the note while its move to trash is pending", async () => {
+  await page.viewport(1280, 800);
+  const { screen, server } = await setup();
+  const row = screen.getByRole("option", { name: /^Weekly review/u });
+  await row.click();
+  const field = screen.getByRole("textbox", { name: "Note", exact: true });
+  await field.getByText("What moved, what stalled, what to drop.").click();
+  await userEvent.keyboard("{End}{Enter}See [[[[Trip");
+  const suggestions = screen.getByRole("listbox", { name: "Link to a note" });
+  const link = suggestions.getByRole("option", { name: /^Trip to Lisbon/u });
+  await expect.element(link).toBeVisible();
+  await expect.poll(() => server.writes().length, { timeout: 4000 }).toBeGreaterThan(0);
+  const choice = link.element() as HTMLElement;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  native.call.mockImplementation(async (...args: Parameters<typeof server.call>) => {
+    if (args[1].kind === "trash") await gate;
+    return server.call(...args);
+  });
+  (row.element() as HTMLElement).focus();
+  await userEvent.keyboard(
+    IS_MAC ? "{Meta>}{Backspace}{/Meta}" : "{Control>}{Backspace}{/Control}",
+  );
+  const writes = server.writes().length;
+  try {
+    await expect.element(field).toHaveAttribute("contenteditable", "false");
+    choice.click();
+    expect(field.element().querySelector("[data-wiki-link]")).toBeNull();
+    await expect.element(suggestions).not.toBeInTheDocument();
+  } finally {
+    release();
+  }
+  await expect.element(screen.getByRole("button", { name: "Undo" })).toBeVisible();
+  await expect.element(row).not.toBeInTheDocument();
+  expect(server.writes()).toHaveLength(writes);
+});
+
+test("a refused Delete leaves the note and its text in the editor for a retry", async () => {
+  await page.viewport(1280, 800);
+  const { screen, server } = await setup();
+  await screen.getByRole("option", { name: /^Weekly review/u }).click();
+  const field = screen.getByRole("textbox", { name: "Note", exact: true });
+  await expect.element(field).toBeVisible();
+  const before = field.element();
+  const remove = async () => {
+    const bar = screen.container.querySelector<HTMLElement>(".stage-bar")!;
+    await page.elementLocator(bar).getByRole("button", { name: "Note actions" }).click();
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  };
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  native.call.mockImplementation(async (...args: Parameters<typeof server.call>) => {
+    if (args[1].kind !== "trash") return server.call(...args);
+    await gate;
+    return { profile: args[0], response: { kind: "error", error: "read_only" } };
+  });
+  await remove();
+  await expect.element(field).toHaveAttribute("contenteditable", "false");
+  release();
+  await expect.element(screen.getByRole("alert")).toHaveTextContent(/Recently Deleted/u);
+  await expect.element(field).toHaveAttribute("contenteditable", "true");
+  expect(field.element()).toBe(before);
+  await expect.element(field).toHaveTextContent("What moved, what stalled, what to drop.");
+  native.call.mockImplementation(server.call);
+  await remove();
+  await expect.element(screen.getByRole("button", { name: "Undo" })).toBeVisible();
+  await expect.element(field).not.toBeInTheDocument();
+  expect(screen.getByRole("alert").query()).toBeNull();
 });
 
 test("hiding the window saves the open note at once", async () => {

@@ -52,6 +52,28 @@ fn list(
 }
 
 #[test]
+fn a_list_read_puts_the_most_recently_used_fact_before_a_newer_one() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&session()).unwrap();
+    let aisle = remember(&mut hub, "Prefers aisle seats", None, 10);
+    remember(&mut hub, "Anna leads design", None, 20);
+    call(
+        &mut hub,
+        WorkPersonalRequest::Used {
+            ids: vec![aisle.id],
+            now_ms: 30,
+        },
+    )
+    .unwrap();
+    // The digest is the facts used or kept most recently, so a fact a run drew
+    // on comes before one that is merely newer.
+    assert_eq!(
+        list(&mut hub, None, None),
+        ["Prefers aisle seats", "Anna leads design"]
+    );
+}
+
+#[test]
 fn memories_are_kept_once_found_by_their_words_and_edited_or_forgotten() {
     let mut hub = Hub::in_memory().unwrap();
     hub.save(&session()).unwrap();
@@ -236,4 +258,104 @@ fn recent_history_lists_each_page_of_the_day_once_newest_first() {
     }
     .validate()
     .is_err());
+}
+
+#[test]
+fn a_use_never_moves_a_fact_behind_one_used_later() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&session()).unwrap();
+    let aisle = remember(&mut hub, "Prefers aisle seats", None, 10);
+    remember(&mut hub, "Anna prefers design", None, 60);
+    call(
+        &mut hub,
+        WorkPersonalRequest::Used {
+            ids: vec![aisle.id.clone()],
+            now_ms: 100,
+        },
+    )
+    .unwrap();
+    // A use stamped before the last one - a call queued behind a newer one, or
+    // a clock step back - must not undo the later use.
+    call(
+        &mut hub,
+        WorkPersonalRequest::Used {
+            ids: vec![aisle.id],
+            now_ms: 50,
+        },
+    )
+    .unwrap();
+    // Both facts match the word; the one used at 100 stays before the one from 60.
+    assert_eq!(
+        list(&mut hub, Some("prefers"), None),
+        ["Prefers aisle seats", "Anna prefers design"]
+    );
+}
+
+#[test]
+fn recent_history_reads_a_past_window_behind_many_newer_visits() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&session()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let (since, until) = (now - 2 * 86_400, now - 86_400);
+    {
+        let conn = hub.profile_conn(1.into()).unwrap();
+        conn.execute(
+            "INSERT INTO history(url, title, visited_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["https://wanted.example/", "Wanted", since + 60],
+        )
+        .unwrap();
+        let mut insert = conn
+            .prepare("INSERT INTO history(url, title, visited_at) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        for index in 0..300 {
+            insert
+                .execute(rusqlite::params![
+                    format!("https://newer{index}.example/"),
+                    "Newer",
+                    until + 10 + index
+                ])
+                .unwrap();
+        }
+    }
+    let WorkPersonalReply::History(hits) = call(
+        &mut hub,
+        WorkPersonalRequest::RecentHistory {
+            since,
+            until,
+            limit: 10,
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        hits.iter().map(|hit| hit.url.as_str()).collect::<Vec<_>>(),
+        ["https://wanted.example/"]
+    );
+}
+
+#[test]
+fn an_unbounded_page_includes_the_last_timestamp() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&session()).unwrap();
+    hub.profile_conn(1.into())
+        .unwrap()
+        .execute(
+            "INSERT INTO history(url, title, visited_at) VALUES ('https://last.example/', 'Last', ?1)",
+            [i64::MAX],
+        )
+        .unwrap();
+    for query in ["", "Last"] {
+        let page = hub
+            .history_page_checked(1.into(), query, None, None, 10)
+            .unwrap();
+        assert!(page.iter().any(|visit| visit.visited_at == i64::MAX));
+        let bounded = hub
+            .history_page_between(1.into(), query, None, Some(i64::MAX), None, 10)
+            .unwrap();
+        assert!(bounded.iter().all(|visit| visit.visited_at < i64::MAX));
+    }
 }
