@@ -248,7 +248,7 @@ impl Shell {
                     None
                 };
                 self.pages.borrow().bind_cards(state.bindings.clone());
-                product.state = *state;
+                product.settle(*state);
                 self.pages.borrow_mut().bind_positions(product);
                 if switched {
                     self.disconnect_workspace(window, cx);

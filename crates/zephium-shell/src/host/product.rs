@@ -32,7 +32,8 @@ pub(crate) enum Job {
     Edit(Intent),
     Media(String, Vec<u8>, (i32, i32)),
     Remove(Vec<CardId>),
-    Place(Vec<(CardId, Bounds)>),
+    /// Numbered, so the window knows which of its moves are settled.
+    Place(u64, Vec<(CardId, Bounds)>),
     Undo,
     Visit(CardId, Revision),
     Group(Vec<CardId>),
@@ -46,6 +47,8 @@ pub(crate) struct State {
     pub native: p::Scope,
     pub snapshot: Snapshot,
     pub positions: BTreeMap<CardId, (p::ItemId, p::PagePosition)>,
+    /// The last placement saved or refused.
+    placed: u64,
     pub(crate) bindings: crate::pages::runs::Window,
     pub(crate) run_cards: IndexMap<CardId, p::Card>,
     content: BTreeMap<CardKind, Content>,
@@ -73,6 +76,9 @@ pub struct Product {
     pub(crate) state: State,
     pub(crate) drafts: Vec<(p::FieldPlace, String)>,
     queue: Saves,
+    /// Where the person put cards, shown until those places are settled.
+    placing: IndexMap<(WorkspaceId, CardId), (u64, Bounds)>,
+    last_place: u64,
     pub(crate) updates: async_channel::Receiver<Update>,
     peek: Option<Snapshot>,
     requested: std::cell::Cell<Option<WorkspaceId>>,
@@ -152,6 +158,7 @@ impl Product {
             media: Arc::new(profile.media()),
             sidebar: scope.space,
             spaces: snap.spaces,
+            placed: 0,
         };
         let state = worker.enter(scope, menu.revision).await?;
         let queue = Saves::default();
@@ -162,6 +169,8 @@ impl Product {
                 state,
                 drafts,
                 queue: queue.clone(),
+                placing: Default::default(),
+                last_place: 0,
                 updates: updates.clone(),
                 peek: None,
                 requested: Default::default(),
@@ -176,6 +185,41 @@ impl Product {
 
     pub(crate) fn send(&self, scope: Scope, job: Job, after: After) -> Result<()> {
         self.queue.push((scope, job, after))
+    }
+
+    /// Puts cards where the person left them, at once. The saved place takes
+    /// over when the move is settled, also when it was refused.
+    pub(crate) fn place(&mut self, moves: Vec<(CardId, Bounds)>) -> Result<()> {
+        let scope = self.state.scope;
+        let workspace = scope.workspace.ok_or(Error::Missing)?;
+        let serial = self.last_place + 1;
+        self.send(scope, Job::Place(serial, moves.clone()), After::Sync)?;
+        self.last_place = serial;
+        for (card, bounds) in moves {
+            self.placing.insert((workspace, card), (serial, bounds));
+        }
+        self.show_placing();
+        Ok(())
+    }
+
+    pub(crate) fn settle(&mut self, state: State) {
+        self.placing.retain(|_, (serial, _)| *serial > state.placed);
+        self.state = state;
+        self.show_placing();
+    }
+
+    fn show_placing(&mut self) {
+        let Some(canvas) = &mut self.state.snapshot.canvas else {
+            return;
+        };
+        if self.placing.is_empty() {
+            return;
+        }
+        for card in &mut canvas.cards {
+            if let Some((_, bounds)) = self.placing.get(&(canvas.workspace.id, card.id)) {
+                card.bounds = *bounds;
+            }
+        }
     }
 
     pub fn positions(&self) -> &BTreeMap<CardId, (p::ItemId, p::PagePosition)> {
@@ -206,7 +250,7 @@ impl Product {
                 Job::Edit(Intent::Move { cards, .. }) | Job::Group(cards) | Job::Remove(cards) => {
                     cards.contains(&card)
                 }
-                Job::Place(moves) => moves.iter().any(|(id, _)| *id == card),
+                Job::Place(_, moves) => moves.iter().any(|(id, _)| *id == card),
                 Job::Position(page, ..) => self
                     .state
                     .positions
@@ -352,6 +396,7 @@ struct Worker {
     media: Arc<zephium_host::cards::MediaStore>,
     sidebar: p::SpaceId,
     spaces: Vec<p::Space>,
+    placed: u64,
 }
 impl Worker {
     async fn enter(&mut self, mut scope: p::Scope, rev: i64) -> Result<State> {
@@ -416,6 +461,7 @@ impl Worker {
             },
             native: scope,
             positions: Default::default(),
+            placed: self.placed,
             bindings: crate::pages::runs::Window {
                 scope: Some(scope),
                 ..Default::default()
@@ -817,7 +863,7 @@ impl Worker {
                 }))
             }
             Job::Undo => return Ok(CanvasEdit::Undo),
-            Job::Place(moves) => return Ok(CanvasEdit::Place(moves)),
+            Job::Place(_, moves) => return Ok(CanvasEdit::Place(moves)),
             Job::Draft(..) | Job::Position(..) | Job::Peek(_) | Job::Native(_) => {
                 return Err(Error::Invalid)
             }
@@ -1056,7 +1102,10 @@ impl Worker {
                 Ok(Update::Saving)
             }
             job => {
+                let place = job.place();
                 let card = self.apply(state, scope, job, committed).await?;
+                self.placed = place.unwrap_or(self.placed);
+                state.placed = self.placed;
                 Ok(Update::Committed(
                     Box::new(state.clone()),
                     after.clone(),
@@ -1078,6 +1127,7 @@ impl Worker {
         // Move large, one-shot payloads (notably imported images) straight
         // through. Only replayable edits need a copy until acknowledgement.
         let pending = entry.1.retryable().then(|| entry.clone());
+        let place = entry.1.place();
         let (scope, job, after) = Arc::unwrap_or_clone(entry);
         match self
             .execute(state, job, scope, &after, &mut committed)
@@ -1121,10 +1171,12 @@ impl Worker {
                         *state = current;
                         return Update::Committed(Box::new(state.clone()), After::Sync, None);
                     }
+                    self.placed = place.unwrap_or(self.placed);
+                    state.placed = self.placed;
                     if !committed {
                         let quiet = entry.1.quiet();
                         queue.rejected(entry, matches!(error, Error::Missing));
-                        if quiet || matches!(error, Error::Invalid) {
+                        if quiet || (place.is_none() && matches!(error, Error::Invalid)) {
                             return Update::Saving;
                         }
                     } else {
@@ -1626,8 +1678,8 @@ mod tests {
             height: 480,
         };
         for job in [
-            Job::Place(vec![(page, Bounds { x: 100, ..bounds })]),
-            Job::Place(vec![(page, bounds)]),
+            Job::Place(1, vec![(page, Bounds { x: 100, ..bounds })]),
+            Job::Place(2, vec![(page, bounds)]),
             Job::Remove(vec![removed]),
             Job::Edit(Intent::RenameWorkspace("Renamed".into())),
         ] {
