@@ -220,6 +220,7 @@ What makes the answer worth having:
 - Use real prices, rates and dates from the pages. Prefer the newest source ("dated") and the maker, shop, operator or official body. Say the month of a price when it matters.
 - If two sources disagree on something that matters, say so in a short text part titled "Where the sources disagree", with both values. If something important could not be found, say it in the part it belongs to, or in a short text part of its own. Never mention tools, searches, sources by number, or how you worked.
 - Money is written one way: "€7.25", "€60–140 a night".
+- Write every sentence yourself: a row or line of a page is never quoted inside a text.
 - Plain words a friend who knows the subject would use. No filler. Each thing is said once: no part repeats the lead, and a doubt is told once.
 - After a correction from the person, republish the parts it changes under the same id, and say in the lead what you now assume.
 

@@ -670,3 +670,32 @@ fn a_promised_fact_is_searched_and_a_slip_costs_no_turn() {
     assert!(matches!(&rows[0][1], Cell::Observed(f) if f.text == "draws it directly on the GPU"));
     assert!(matches!(&rows[0][2], Cell::Observed(f) if f.text.ends_with("heavy after that")));
 }
+
+#[test]
+fn what_was_not_found_is_no_fact_and_nothing_is_cut_in_half() {
+    let sources = [page(
+        "No specific flaw was found in the case. Hotels range from €80 to €200 per night. Alfama at sunset.",
+    )];
+    let mut table: Part =
+        serde_json::from_value(json!({"kind":"table","columns":["","A","B","C"],"rows":[
+            [{"label":"Downside"},
+             {"observed":{"text":"Hotels range","source":1}},
+             {"observed":{"text":"Alfama at sunset","source":1}},
+             {"observed":{"text":"No specific flaw found","source":1}}],
+        ]}))
+        .unwrap();
+    answer::prune(&mut table, &sources).unwrap();
+    assert!(matches!(&table, Part::Table { rows, .. } if matches!(&rows[0][3], Cell::Label(_))));
+    let mut figures: Part = serde_json::from_value(json!({"kind":"figures","items":[
+        {"label":"Hotel","fact":{"text":"€80 to €200 per night","source":1}},
+        {"label":"Hotel","fact":{"text":"€80 to €200 per night in season","source":1}}]}))
+    .unwrap();
+    answer::prune(&mut figures, &sources).unwrap();
+    assert!(matches!(&figures, Part::Figures { items }
+        if items[1].fact.as_ref().unwrap().text == "€80 to €200"));
+    let mut plan: Part = serde_json::from_value(json!({"kind":"plan","days":true,"items":[
+        {"text":"Day 1: Alfama at sunset","source":1}]}))
+    .unwrap();
+    answer::fit(&mut plan);
+    assert!(matches!(&plan, Part::Plan { items, .. } if items[0].text == "Alfama at sunset"));
+}

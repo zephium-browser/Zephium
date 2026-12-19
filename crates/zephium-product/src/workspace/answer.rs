@@ -1514,7 +1514,21 @@ pub(super) fn fit(part: &mut Part) {
                         .all(|id| nodes.iter().any(|n| n.id == **id))
             });
         }
-        Part::Plan { title, .. } => short(title, 80),
+        Part::Plan {
+            title, items, days, ..
+        } => {
+            short(title, 80);
+            // The day stands beside its text already.
+            for (i, item) in items.iter_mut().enumerate().filter(|_| *days) {
+                let day = format!("Day {}", i + 1);
+                if let Some(rest) = item.text.strip_prefix(&day) {
+                    let rest = rest.trim_start_matches([':', '.', ',', '-', '–', '—', ' ']);
+                    if rest.len() + day.len() < item.text.len() && !rest.is_empty() {
+                        item.text = rest.to_owned();
+                    }
+                }
+            }
+        }
         Part::Control { label, .. } => short(label, 100),
         _ => {}
     }
@@ -1611,6 +1625,14 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                             kept.push(' ');
                         }
                         kept.push_str(word);
+                    }
+                    // "€80 to €200 per" has lost its night.
+                    for end in [
+                        " per", " a", " an", " for", " to", " and", " /", " in", " from",
+                    ] {
+                        if let Some(whole) = kept.strip_suffix(end) {
+                            kept.truncate(whole.len());
+                        }
                     }
                     if kept.bytes().any(|b| b.is_ascii_digit()) && holds(f.source, &kept) {
                         f.text = kept;
@@ -2041,6 +2063,25 @@ pub(super) fn brief(part: &mut Part) -> Option<String> {
 /// Words that stand for a missing value.
 fn nothing(words: &str) -> bool {
     let words = words.trim().to_lowercase();
+    // "No specific flaw found", "None reported".
+    let first = words.split(' ').next().unwrap_or("");
+    if words.len() <= 48
+        && matches!(first, "no" | "none" | "nothing")
+        && [
+            "found",
+            "reported",
+            "mentioned",
+            "listed",
+            "named",
+            "shown",
+            "stated",
+            "given",
+        ]
+        .iter()
+        .any(|w| words.trim_end_matches('.').ends_with(w))
+    {
+        return true;
+    }
     // "Not shown", "Price not verified": the lead saying it found nothing.
     if words.len() <= 48 {
         let mut said = words
