@@ -176,6 +176,14 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
             s.canvas
                 .update(cx, |c, _| c.selection.select(canvas_id(id), false));
         })?;
+        // On Windows these are also the browser's keys for back and forward.
+        b.cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "alt-right",
+                crate::shell::actions::GoForward,
+                Some("Shell"),
+            )]);
+        });
         for _ in 0..3 {
             let key = gpui::Keystroke::parse("alt-right")?;
             b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
@@ -189,29 +197,22 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
 }
 
 #[test]
-fn a_view_that_comes_to_rest_leaves_the_keyboard_with_the_words() -> anyhow::Result<()> {
+fn the_view_settling_leaves_the_keyboard_to_who_is_typing() -> anyhow::Result<()> {
     run(|b| {
-        let (id, _) = notes(b, 1)?[0];
-        b.update(|s, w, cx| s.enter_card(id, w, cx))?;
-        b.settle(|_| true, |s| s.notes.contains_key(&id))?;
-        let writing = |s: &Shell, w: &Window, cx: &gpui::App| {
-            let state = s.notes[&id].0.read(cx).state.read(cx);
-            state.focus_handle(cx).is_focused(w)
-        };
-        b.update(|s, w, cx| {
-            s.enter_card(id, w, cx);
-            assert!(writing(s, w, cx));
+        let typing = b.update(|s, w, cx| {
+            s.type_in_field("wikipedia.org", w, cx);
             s.arrived(None, w, cx);
-            assert!(writing(s, w, cx), "the note lost the keyboard");
-
-            s.field.focus(w, cx);
+            s.field.focused(w, cx)
+        })?;
+        assert!(typing);
+        // Coming back from a page is what hands it to the canvas.
+        let typing = b.update(|s, w, cx| {
+            s.place = Place::Closing(CardId::generate());
             s.arrived(None, w, cx);
-            assert!(s.field.focused(w, cx), "the field lost the keyboard");
-
-            s.focus.focus(w, cx);
-            s.arrived(None, w, cx);
-            assert!(s.canvas.read(cx).focus_handle(cx).is_focused(w));
-        })
+            s.field.focused(w, cx)
+        })?;
+        assert!(!typing);
+        Ok(())
     })
 }
 

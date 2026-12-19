@@ -15,13 +15,14 @@ use zephium_ui::parts::place::column;
 use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
 
 use super::Shell;
-use crate::model::{ResourceId, WorkspaceId};
+use crate::model::{ResourceId, SpaceId, WorkspaceId};
 
 mod needs;
 mod system;
 mod tasks;
 pub mod words;
 
+pub(super) use needs::DayNeed;
 pub use needs::Suggestion;
 pub use system::{Fact, Known, Outside};
 pub use words::Written;
@@ -100,6 +101,10 @@ impl TaskRow {
             outcome: None,
             space: None,
         }
+    }
+
+    pub(super) fn is_over(&self) -> bool {
+        matches!(self.state, TaskState::Done | TaskState::Stopped)
     }
 }
 
@@ -272,15 +277,40 @@ impl Shell {
         self.needs().len()
     }
 
-    /// What waits for the person, newest first, for an empty Today.
-    pub(super) fn places_waiting(&self) -> Vec<ResourceId> {
-        self.places
-            .tasks
-            .tasks
-            .iter()
-            .filter(|t| matches!(t.state, TaskState::Waiting | TaskState::Failed))
-            .map(|t| t.id)
-            .collect()
+    /// Work that ended and has not been looked at, the newest first.
+    pub(super) fn finished(&self) -> Vec<TaskRow> {
+        let tasks = self.places.tasks.tasks.iter();
+        let mut ended: Vec<_> = tasks.filter(|task| task.fresh).cloned().collect();
+        let outcomes = &self.store.state.attention.outcomes;
+        ended.sort_by_key(|task| outcomes.get_index_of(&task.id).unwrap_or(usize::MAX));
+        ended
+    }
+
+    /// What the person has to do today, what is done of it last.
+    pub(super) fn due_today(&self) -> Vec<TaskRow> {
+        let today = self.today();
+        let tasks = self.places.tasks.tasks.iter();
+        let mut due: Vec<_> = tasks
+            .filter(|task| {
+                let over = !task.run && task.state == TaskState::Done && task.due == Some(today);
+                over || tasks::Stage::of(task, today) == tasks::Stage::Today
+            })
+            .cloned()
+            .collect();
+        due.sort_by(|a, b| (a.is_over(), a.due, &a.time).cmp(&(b.is_over(), b.due, &b.time)));
+        due
+    }
+
+    /// The name of a space, unless it is the one shown.
+    pub(super) fn other_space(&self, space: SpaceId) -> Option<SharedString> {
+        let places = &self.store.state.places;
+        if space == places.space {
+            return None;
+        }
+        let mut spaces = places.spaces.iter();
+        spaces
+            .find(|known| known.id == space)
+            .map(|known| known.name.clone().into())
     }
 
     pub(super) fn places_task(&self, id: ResourceId) -> Option<TaskRow> {

@@ -97,11 +97,33 @@ fn saveable_source(read: Option<(String, bool)>) -> Option<String> {
 impl EngineHost {
     #[cfg(target_os = "macos")]
     pub(crate) fn surface_scale(&mut self, id: ItemId, scale: f64) {
-        if let Some(view) = self.views.get_mut(&id)
-            && view.surface_scale != scale
-            && view.zoom(scale * view.applied_zoom.get()).is_ok()
-        {
+        use wry::WebViewExtMacOS;
+        let Some(view) = self.views.get_mut(&id) else {
+            return;
+        };
+        // Who scales a page also draws the edge around it. The page's own
+        // would grow and shrink with it.
+        crate::platform::macos::bare_page(&view.view.webview());
+        if view.surface_scale != scale && view.zoom(scale * view.applied_zoom.get()).is_ok() {
             view.surface_scale = scale;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn still(&self, id: ItemId, done: Box<dyn FnOnce(Option<crate::Still>) + Send>) {
+        use wry::WebViewExtMacOS;
+        match self.views.get(&id) {
+            Some(view) => crate::platform::macos::still::take(&view.view.webview(), done),
+            None => done(None),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn after_presented(&self, id: ItemId, done: Box<dyn FnOnce() + Send>) {
+        use wry::WebViewExtMacOS;
+        match self.views.get(&id) {
+            Some(view) => {
+                crate::platform::macos::still::after_presented(&view.view.webview(), done);
+            }
+            None => done(),
         }
     }
     pub(crate) fn zoom(&mut self, id: ItemId, scale: f64, request: ZoomRequestId) {

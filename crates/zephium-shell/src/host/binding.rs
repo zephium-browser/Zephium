@@ -257,6 +257,13 @@ impl Shell {
         }));
         self.restore_open(window, cx);
     }
+    /// Takes what the host has answered now rather than with the next frame,
+    /// for pictures drawn without a window.
+    pub fn take_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.models.scheduled {
+            self.apply_frame(window, cx);
+        }
+    }
     fn restore_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self
             .cards()
@@ -550,7 +557,6 @@ impl Shell {
             }
         }
         if entered.is_some_and(|id| self.card(id).is_none()) {
-            self.waiting = None;
             self.place = Place::Canvas;
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
@@ -566,6 +572,7 @@ impl Shell {
     ) {
         if done.is_some_and(|d| d.workspace == self.workspace()) {
             self.frame_cards(window, cx);
+            self.come_in(cx);
             self.restore_open(window, cx);
         }
     }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, px, AnyElement, App, Bounds, FocusHandle, Hsla, IntoElement, ParentElement, Pixels,
-    RenderImage, Styled, Window,
+    RenderImage, Size, Styled, Window,
 };
 
 pub use crate::model::CardId;
@@ -25,6 +25,8 @@ pub struct Live {
     /// Only the corners at its foot are round: it lies under a bar.
     pub foot: bool,
     pub scale: f32,
+    /// Set while the page moves: how large it is laid out if it isn't yet.
+    pub laid: Option<Size<Pixels>>,
     pub order: i32,
 }
 
@@ -278,6 +280,10 @@ impl Surfaces {
             window.refresh();
         }
     }
+    /// Whether the page can be shown on this very frame.
+    pub fn at_hand(&self, id: CardId) -> bool {
+        self.main.is_none() || self.surfaces.contains_key(&id)
+    }
     pub fn begin_place(&mut self, wanted: Vec<CardId>, window: &mut Window) {
         self.frame.clear();
         let Some(main) = &self.main else { return };
@@ -317,6 +323,9 @@ impl Surfaces {
         }
         let placement = Placement {
             bounds: rect(live.bounds),
+            laid: live
+                .laid
+                .map(|size| (f64::from(size.width), f64::from(size.height))),
             clip: rect(live.clip),
             radius: f64::from(live.radius),
             round: if live.foot { Round::Foot } else { Round::All },

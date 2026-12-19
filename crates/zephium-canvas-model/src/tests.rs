@@ -104,6 +104,7 @@ fn a_search_map_grows_without_moving_anything_seen() {
         for count in 0..=all.len() {
             let map = search_map(&SearchPlan {
                 subject: 400.,
+                needs: 160.,
                 parts: 4,
                 part: 30.,
                 arms: all[..count].to_vec(),
@@ -121,6 +122,7 @@ fn a_search_map_grows_without_moving_anything_seen() {
                 .iter()
                 .copied()
                 .chain([map.subject])
+                .chain(map.needs)
                 .chain(map.parts.clone())
                 .chain(map.past.iter().map(|p| p.0))
                 .collect();
@@ -145,6 +147,7 @@ fn a_search_map_grows_without_moving_anything_seen() {
     }
     let map = search_map(&SearchPlan {
         subject: 400.,
+        needs: 0.,
         parts: 2,
         part: 30.,
         arms: all[..3].to_vec(),
@@ -181,4 +184,16 @@ fn overlapping_cards_keep_stored_order_even_with_identical_low_bits() {
     selection.marquee(&index, bounds, &Default::default());
     assert_eq!(selection.focus, Some(back));
     assert_eq!(selection.cards(&index), [(back, bounds), (front, bounds)]);
+}
+
+#[test]
+fn a_dropped_card_lands_beside_what_is_there() {
+    let taken = [
+        Rect::new(0., 0., 100., 100.),
+        Rect::new(120., 0., 100., 300.),
+    ];
+    let free = Rect::new(400., 0., 50., 50.);
+    assert_eq!(search::free_place(free, &taken, 10.), free);
+    let moved = search::free_place(Rect::new(40., 90., 50., 50.), &taken, 10.);
+    assert_eq!(moved, Rect::new(40., 110., 50., 50.));
 }

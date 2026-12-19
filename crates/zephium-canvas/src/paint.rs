@@ -172,6 +172,7 @@ impl Canvas {
                         clip: visible,
                         scale,
                         display_scale: window.scale_factor(),
+                        moving: self.travel.is_some() || self.settle.is_some(),
                         order: prepared.len(),
                     });
                 }

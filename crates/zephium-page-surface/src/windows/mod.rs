@@ -22,6 +22,7 @@ use windows::{
         },
     },
 };
+use windows_numerics::Matrix3x2;
 
 mod accessibility;
 mod drag;
@@ -111,8 +112,10 @@ impl Target {
         let Some(c) = p.visible() else {
             return Ok(());
         };
-        let v = p.native_frame();
-        let radius = (p.radius.min(p.bounds.width.min(p.bounds.height) / 2.) * dpi) as f32;
+        let stretch = p.stretch();
+        // The cut is made before the page is drawn larger.
+        let cut = dpi / stretch;
+        let radius = (p.radius.min(p.bounds.width.min(p.bounds.height) / 2.) * cut) as f32;
         let top = match p.round {
             Round::All => radius,
             Round::Foot => 0.,
@@ -120,12 +123,17 @@ impl Target {
         // The GPUI portal clips to the visible intersection. Round the full
         // document inside it, so panning never rounds a freshly cut edge.
         unsafe {
-            self.child.SetOffsetX2(((p.bounds.x - c.x) * dpi) as f32)?;
-            self.child.SetOffsetY2(((p.bounds.y - c.y) * dpi) as f32)?;
+            self.child.SetTransform2(&Matrix3x2 {
+                M11: stretch as f32,
+                M22: stretch as f32,
+                M31: ((p.bounds.x - c.x) * dpi) as f32,
+                M32: ((p.bounds.y - c.y) * dpi) as f32,
+                ..Default::default()
+            })?;
             self.clip.SetLeft2(0.)?;
             self.clip.SetTop2(0.)?;
-            self.clip.SetRight2((v.width * dpi) as f32)?;
-            self.clip.SetBottom2((v.height * dpi) as f32)?;
+            self.clip.SetRight2((p.bounds.width * cut) as f32)?;
+            self.clip.SetBottom2((p.bounds.height * cut) as f32)?;
             self.clip.SetTopLeftRadiusX2(top)?;
             self.clip.SetTopLeftRadiusY2(top)?;
             self.clip.SetTopRightRadiusX2(top)?;

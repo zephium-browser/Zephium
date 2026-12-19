@@ -152,7 +152,7 @@ impl SearchLayer {
 
     /// Marks a thing to be compared, or lets it go.
     pub(super) fn mark(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        if !matches!(spot, Spot::Cell(..)) {
+        if !self.can_compare(spot) {
             return;
         }
         let Some(key) = self.spot_key(spot) else {
@@ -216,6 +216,20 @@ impl SearchLayer {
         cx: &mut Context<Self>,
     ) {
         let Some(now) = &self.now else { return };
+        if let Spot::Cell(arm, i) = spot
+            && let Some(asks) = self.entry(arm, i).and_then(|e| e.asks.clone())
+        {
+            // A name without a page of its own is searched for next.
+            if !keep {
+                let mode = match now.search.mode {
+                    Mode::Companies => Mode::People,
+                    mode => mode,
+                };
+                let query = asks.into();
+                cx.emit(Again(Search { query, mode }));
+            }
+            return;
+        }
         let about = &now.story.about;
         let chosen = match spot {
             Spot::Subject => about

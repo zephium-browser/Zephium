@@ -62,6 +62,8 @@ pub use host::workflow;
 pub use platform::macos::qa_capture::capture_window_png;
 mod pane_geometry;
 mod platform;
+#[cfg(target_os = "macos")]
+pub use platform::macos::still::Still;
 #[cfg(target_os = "windows")]
 pub use platform::windows::{
     bridge_caption_keys, forget_window_caption_offset, record_middle_click,
@@ -2471,6 +2473,26 @@ impl WebviewEngine {
             return NativeDispatch::Rejected;
         }
         self.run_for_active_item(id, move |host| host.surface_scale(id, scale))
+    }
+
+    /// A picture of what a page shows now, as sharp as its window.
+    #[cfg(target_os = "macos")]
+    pub fn still(&self, id: ItemId, done: Box<dyn FnOnce(Option<Still>) + Send>) {
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| host.still(id, done),
+        );
+    }
+
+    /// Calls `done` once a page shows everything asked of it before this.
+    #[cfg(target_os = "macos")]
+    pub fn after_presented(&self, id: ItemId, done: Box<dyn FnOnce() + Send>) {
+        self.answer_on_host(
+            done,
+            |done| done(),
+            move |host, done| host.after_presented(id, done),
+        );
     }
 
     /// Read the committed document only, in page coordinates.
