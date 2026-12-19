@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import type { WorkModelReasoning, WorkModelsReadyV1 } from "$shared/ipc/bindings";
@@ -41,6 +41,21 @@ vi.mock("$shared/ipc/bindings", async () => {
       return { accepted: true, operation_id: null };
     },
   });
+});
+
+beforeEach(() => {
+  native.account.mockResolvedValue({
+    account: accountFixture({ hosted_models: false }),
+    fault: null,
+    retry_after: null,
+  });
+  native.settings = {};
+});
+
+afterEach(async () => {
+  // Close the popover while its trigger is still mounted so Bits UI can remove its listeners.
+  const trigger = document.querySelector<HTMLElement>('.model-trigger[aria-expanded="true"]');
+  if (trigger) await page.elementLocator(trigger).click();
 });
 
 const view = (lead: string, chosen: string | null = null, effort?: WorkModelReasoning) =>
@@ -307,7 +322,6 @@ test("deferred opening autofocus preserves a provider already reached from the r
     expect(document.activeElement).toBe(selected.element());
   } finally {
     prevent.mockRestore();
-    await screen.unmount();
   }
 });
 
