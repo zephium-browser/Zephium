@@ -104,6 +104,8 @@ pub struct PagePlacement {
     pub display_scale: f32,
     /// The view is on its way, so what lies here is about to lie elsewhere.
     pub moving: bool,
+    /// Card and zoom at the end of the camera's travel, before the page inset.
+    pub destination: Option<(Rect, f32)>,
     pub order: usize,
 }
 

@@ -68,6 +68,9 @@ struct Resident {
     tools: crate::page_tools::Tools,
     visit: Option<crate::history::Visit>,
     hidden_since: Instant,
+    /// Wanted on the next resting frame. Hiding another page must not
+    /// suspend this load or make it a candidate for eviction.
+    starting: bool,
     anonymous: bool,
     item: ItemId,
     visible: bool,
@@ -96,6 +99,7 @@ impl Resident {
             tools: crate::page_tools::Tools::new(item, zoom, settings),
             visit: None,
             hidden_since: Instant::now(),
+            starting: false,
             item,
             anonymous,
             visible: false,
@@ -123,6 +127,7 @@ impl Resident {
         let mut page = from.remove(&card)?;
         let item = page.item;
         page.visible = false;
+        page.starting = false;
         page.visibility.send_replace(false);
         page.hidden_since = Instant::now();
         // Keep the native completion and its original deadline. A stale
@@ -386,7 +391,7 @@ impl CardPages {
         );
         ok
     }
-    pub fn open(&mut self, card: CardId, url: &str) -> Option<ItemId> {
+    pub fn open(&mut self, card: CardId, url: &str, viewport: Option<Rect>) -> Option<ItemId> {
         if !self.ready()
             || !navigation::is_allowed_str(url)
             || self.live.contains_key(&card)
@@ -417,24 +422,23 @@ impl CardPages {
             item,
             partition,
             &runs::page_url(url),
-            Rect::new(0., 0., 1200., 800.),
+            viewport.unwrap_or(Rect::new(0., 0., 1200., 800.)),
         ) {
             return None;
         }
         self.discarded.shift_remove(&card);
-        self.attach(card, item, partition == self.public);
+        self.attach(card, item, partition == self.public, viewport.is_some());
         Some(item)
     }
-    fn attach(&mut self, card: CardId, item: ItemId, anonymous: bool) {
+    fn attach(&mut self, card: CardId, item: ItemId, anonymous: bool, starting: bool) {
         let zoom = if anonymous || matches!(self.partition, Partition::Ephemeral(_)) {
             Weak::new()
         } else {
             self.zoom.clone()
         };
-        self.live.insert(
-            card,
-            Resident::new(item, anonymous, zoom, self.settings.clone()),
-        );
+        let mut page = Resident::new(item, anonymous, zoom, self.settings.clone());
+        page.starting = starting;
+        self.live.insert(card, page);
     }
     pub fn adopt(
         &mut self,
@@ -449,7 +453,7 @@ impl CardPages {
             && !self.live.contains_key(&card)
             && self.live.len() < 32;
         if ok {
-            self.attach(card, item, false)
+            self.attach(card, item, false, false)
         }
         lease.finish(ok);
         ok
@@ -502,6 +506,7 @@ impl CardPages {
         if let Some(p) = self.live.get_mut(&card)
             && p.visible != visible
         {
+            p.starting = false;
             p.visible = visible;
             if self.active {
                 self.visible.hold(card, visible);
@@ -549,6 +554,7 @@ impl CardPages {
                 .values()
                 .filter(|p| {
                     !p.visible
+                        && !p.starting
                         && !p.audible
                         && !p.capturing
                         && p.prompt.is_none()
@@ -579,6 +585,7 @@ impl CardPages {
     pub(crate) fn discardable(&self, card: CardId) -> bool {
         self.live.get(&card).is_some_and(|p| {
             !p.visible
+                && !p.starting
                 && self.settings.borrow().value.may_sleep(&p.url)
                 && !p.audible
                 && !p.capturing

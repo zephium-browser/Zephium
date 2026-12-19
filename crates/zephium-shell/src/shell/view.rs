@@ -21,6 +21,21 @@ use crate::model::{CardId, CardKind};
 const NARROW: f32 = 880.;
 
 impl Shell {
+    pub(super) fn opening_page(
+        &self,
+        window: &Window,
+    ) -> Option<(CardId, gpui::Bounds<gpui::Pixels>)> {
+        let id = self.place.card()?;
+        if !matches!(self.card(id)?.kind, CardKind::Page(_)) {
+            return None;
+        }
+        let mut at = ground::well(window.viewport_size(), self.sidebar.target());
+        if self.front.beside.is_some() {
+            at.size.width = self.first_settled(at.size.width);
+        }
+        Some((id, super::board::open_pane(at, window)))
+    }
+
     /// Everything in the window, from the back to the front.
     fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut moving = false;
@@ -129,6 +144,11 @@ impl Shell {
                 seen: (*at + well.origin).intersect(&well),
             });
             board.first_laid = self.first_laid(well.size.width);
+            board.opening = match self.place {
+                Place::Opening(_) => self.opening_page(window),
+                Place::Open(_) if board.first_laid.is_some() => self.opening_page(window),
+                _ => None,
+            };
             if board.first_laid.is_none() && was != (board.beside, None) {
                 // The canvas paints both pages, and at rest is drawn again
                 // only when it is told. On the way its size changes.

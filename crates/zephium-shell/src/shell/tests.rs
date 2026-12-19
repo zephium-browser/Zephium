@@ -654,6 +654,180 @@ fn place(s: &Shell, id: CardId, w: &mut Window, cx: &mut Context<Shell>) {
     s.pages.borrow_mut().place(id, live, w, cx);
 }
 
+// Start far enough away that none of the cards already has a live page.
+fn distant_pages(b: &mut Bench, count: usize) -> anyhow::Result<Vec<CardId>> {
+    b.update(|s, w, cx| {
+        s.set_travel(Duration::from_secs(4), cx);
+        s.canvas.update(cx, |c, cx| {
+            c.set_camera(Camera::new(Point::new(0., 0.), 0.1), cx)
+        });
+        s.focus.focus(w, cx);
+        for n in 0..count {
+            s.open_page(format!("https://a.example/{n}"), Origin::Field);
+        }
+    })?;
+    b.settle(|_| true, |s| s.cards().len() == count)?;
+    Ok(b.read(|s| {
+        s.cards()
+            .iter()
+            .map(|card| {
+                assert!(!s.pages.borrow().exists(card.id));
+                card.id
+            })
+            .collect()
+    }))
+}
+
+fn moving_page(b: &mut Bench) -> anyhow::Result<CardId> {
+    let id = distant_pages(b, 1)?[0];
+    b.update(|s, w, cx| s.open(id, w, cx))?;
+    Ok(id)
+}
+
+fn draw(b: &mut Bench) -> anyhow::Result<()> {
+    b.cx.update_window(b.window, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.draw(cx).clear(cx);
+    })
+}
+
+#[test]
+fn a_canvas_page_loads_at_the_destination_zoom() -> anyhow::Result<()> {
+    run(|b| {
+        let id = distant_pages(b, 1)?[0];
+        b.update(|s, _, cx| {
+            let center = s.cards()[0].bounds.rect().center();
+            s.canvas.update(cx, |c, cx| {
+                c.set_camera(Camera::new(center, 1.), cx);
+                c.glide(Camera::new(center, 1.2), cx);
+            });
+        })?;
+        draw(b)?;
+        let page = b.read(|s| s.pages.borrow().stand_in(id).unwrap());
+        assert!(!b.read(|s| s.pages.borrow().presented(id)));
+        b.update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;
+        draw(b)?;
+        assert!(b.read(|s| s.pages.borrow().presented(id)));
+        assert!(b.read(|s| s.pages.borrow().stand_in(id)) == Some(page));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_moving_card_loads_behind_its_picture() -> anyhow::Result<()> {
+    run(|b| {
+        let id = moving_page(b)?;
+        assert!(b.read(|s| s.pages.borrow().exists(id)));
+        for _ in 0..2 {
+            draw(b)?;
+            b.update(|s, w, cx| {
+                let pages = s.pages.borrow();
+                assert!(pages.exists(id));
+                assert!(!pages.presented(id));
+                assert!(!pages.has_keyboard(id, w, cx));
+            })?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn the_same_page_appears_on_the_first_frame_at_rest() -> anyhow::Result<()> {
+    run(|b| {
+        let id = moving_page(b)?;
+        draw(b)?;
+        assert!(!b.read(|s| s.pages.borrow().presented(id)));
+        let page = b.read(|s| s.pages.borrow().stand_in(id).unwrap());
+        b.update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;
+        draw(b)?;
+        assert!(b.read(|s| s.pages.borrow().presented(id)));
+        b.cx.update_window(b.window, |_, w, cx| w.simulate_next_frame(cx))?;
+        b.update(|s, w, cx| {
+            assert!(s.pages.borrow().has_keyboard(id, w, cx));
+            s.side.focus.focus(w, cx);
+        })?;
+        draw(b)?;
+        b.cx.update_window(b.window, |_, w, cx| w.simulate_next_frame(cx))?;
+        b.update(|s, w, _| {
+            assert!(s.pages.borrow().stand_in(id) == Some(page));
+            assert!(s.side.focus.is_focused(w));
+        })
+    })
+}
+
+#[test]
+fn two_new_pages_wait_for_the_divider_at_their_final_widths() -> anyhow::Result<()> {
+    run(|b| {
+        let ids = distant_pages(b, 2)?;
+        let (first, second) = (ids[0], ids[1]);
+        b.update(|s, w, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.open_both(first, second, w, cx);
+        })?;
+        draw(b)?;
+        b.cx.advance_clock(motion::open() / 4);
+        draw(b)?;
+        let pair = |s: &Shell| {
+            let pages = s.pages.borrow();
+            [first, second].map(|id| (pages.stand_in(id).unwrap(), pages.presented(id)))
+        };
+        let before = b.read(pair);
+        assert!(before.iter().all(|(_, shown)| !shown));
+        b.cx.advance_clock(Duration::from_secs(2));
+        draw(b)?;
+        let after = b.read(pair);
+        for ((start, _), (end, shown)) in before.into_iter().zip(after) {
+            assert!(shown);
+            assert!(start.0 == end.0);
+            assert_eq!(start.1.width, end.1.width);
+            assert_eq!(start.1.height, end.1.height);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn an_interrupted_opening_leaves_the_keyboard_in_the_sidebar() -> anyhow::Result<()> {
+    run(|b| {
+        let id = moving_page(b)?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            s.side.focus.focus(w, cx);
+            s.set_travel(Duration::ZERO, cx);
+        })?;
+        draw(b)?;
+        draw(b)?;
+        b.update(|s, w, _| {
+            assert!(s.pages.borrow().presented(id));
+            assert!(s.side.focus.is_focused(w));
+        })
+    })
+}
+
+#[test]
+fn turning_back_drops_the_unseen_page_without_taking_focus() -> anyhow::Result<()> {
+    run(|b| {
+        let id = moving_page(b)?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            assert!(s.pages.borrow().exists(id));
+            assert!(!s.pages.borrow().presented(id));
+            s.side.focus.focus(w, cx);
+            s.go_back(w, cx);
+            assert!(s.side.focus.is_focused(w));
+        })?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            assert!(!s.pages.borrow().presented(id));
+            assert!(!s.pages.borrow().exists(id));
+            assert!(s.side.focus.is_focused(w));
+            s.set_travel(Duration::ZERO, cx);
+        })?;
+        draw(b)?;
+        b.update(|s, w, _| assert!(s.side.focus.is_focused(w)))
+    })
+}
+
 #[test]
 fn a_new_page_takes_the_keyboard_on_its_first_frame() -> anyhow::Result<()> {
     run(|b| {
@@ -661,7 +835,7 @@ fn a_new_page_takes_the_keyboard_on_its_first_frame() -> anyhow::Result<()> {
         b.settle(|_| true, |s| s.cards().len() == 1)?;
         let id = b.read(|s| s.cards()[0].id);
         b.update(|s, w, cx| {
-            s.pages.borrow_mut().begin_place(vec![id], w);
+            s.pages.borrow_mut().begin_place(vec![id], w, cx);
             s.arrived(Some(id), w, cx);
             place(s, id, w, cx);
             s.pages.borrow_mut().end_frame(w, cx);
@@ -679,7 +853,7 @@ fn a_late_page_cannot_take_the_keyboard_back() -> anyhow::Result<()> {
             for next in [Place::Canvas, Place::Open(second), Place::Open(first)] {
                 s.place = Place::Open(first);
                 s.focus.focus(w, cx);
-                s.pages.borrow_mut().begin_place(vec![first], w);
+                s.pages.borrow_mut().begin_place(vec![first], w, cx);
                 s.pages.borrow_mut().focus(first, w, cx);
                 place(s, first, w, cx);
                 s.place = next;
@@ -701,10 +875,10 @@ fn a_page_no_longer_wanted_cannot_take_the_keyboard_when_it_returns() -> anyhow:
         b.update(|s, w, cx| {
             s.place = Place::Open(id);
             s.focus.focus(w, cx);
-            s.pages.borrow_mut().begin_place(vec![id], w);
+            s.pages.borrow_mut().begin_place(vec![id], w, cx);
             s.pages.borrow_mut().focus(id, w, cx);
-            s.pages.borrow_mut().begin_place(vec![], w);
-            s.pages.borrow_mut().begin_place(vec![id], w);
+            s.pages.borrow_mut().begin_place(vec![], w, cx);
+            s.pages.borrow_mut().begin_place(vec![id], w, cx);
             place(s, id, w, cx);
             s.give_keyboard(w, cx);
             assert!(s.focus.is_focused(w));

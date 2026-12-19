@@ -173,6 +173,10 @@ impl Canvas {
                         scale,
                         display_scale: window.scale_factor(),
                         moving: self.travel.is_some() || self.settle.is_some(),
+                        destination: self.travel.map(|travel| {
+                            let camera = travel.to().camera;
+                            (camera.project(card, self.viewport), camera.zoom())
+                        }),
                         order: prepared.len(),
                     });
                 }

@@ -46,11 +46,17 @@ use zephium_page_surface::{PageSurface, Placement, Round, Surface, Under};
 #[path = "host/check.rs"]
 mod check;
 
+#[derive(PartialEq)]
+enum When {
+    Arrived,
+    Placed,
+    Beside,
+}
+
 struct FocusOnShow {
     card: CardId,
     prior: Option<FocusHandle>,
-    // A side slides in before its surface is requested. Wait for its document.
-    beside: bool,
+    when: When,
 }
 
 #[derive(Default)]
@@ -64,10 +70,12 @@ pub struct Surfaces {
     faults: HashMap<CardId, String>,
     frame: HashSet<CardId>,
     requested: HashSet<CardId>,
+    /// Attached at their destination size, but never placed on screen.
+    starting: HashMap<CardId, Placement>,
     /// One pending hand-off per window, cancelled if focus moves elsewhere.
     focus_on_show: Option<FocusOnShow>,
     #[cfg(test)]
-    stand_ins: HashMap<CardId, FocusHandle>,
+    stand_ins: HashMap<CardId, (FocusHandle, Rect, f64)>,
     pub(crate) drawn: Arc<zephium_host::contract::PagesView>,
     shell: Option<gpui::WeakEntity<crate::Shell>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -130,6 +138,7 @@ impl Surfaces {
         self.focus_on_show
             .take_if(|request| !bound.contains(&request.card));
         self.frame.retain(|id| bound.contains(id));
+        self.keep_starts(|id| bound.contains(id));
         if let Some(main) = &self.main {
             let mut main = main.borrow_mut();
             for (id, (_, surface)) in &mut self.surfaces {
@@ -143,6 +152,9 @@ impl Surfaces {
         }
     }
     pub fn visibility(&mut self, visible: bool) {
+        if !visible {
+            self.keep_starts(|_| false);
+        }
         for id in &self.frame {
             if let Some((_, s)) = self.surfaces.get_mut(id) {
                 let _ = if visible { s.show() } else { s.hide() };
@@ -280,7 +292,7 @@ impl Surfaces {
     /// The keyboard is in this page.
     pub fn has_keyboard(&self, id: CardId, window: &Window, cx: &App) -> bool {
         #[cfg(test)]
-        if let Some(handle) = self.stand_ins.get(&id) {
+        if let Some((handle, ..)) = self.stand_ins.get(&id) {
             return handle.is_focused(window);
         }
         self.surfaces
@@ -349,7 +361,15 @@ impl Surfaces {
         }
         main.presented(id)
     }
+    #[cfg(test)]
+    pub(crate) fn stand_in(&self, id: CardId) -> Option<(FocusHandle, Rect, f64)> {
+        self.stand_ins.get(&id).cloned()
+    }
     pub fn exists(&self, id: CardId) -> bool {
+        #[cfg(test)]
+        if self.stand_ins.contains_key(&id) {
+            return true;
+        }
         self.main
             .as_ref()
             .map_or_else(|| self.frame.contains(&id), |m| m.borrow().exists(id))
@@ -357,6 +377,14 @@ impl Surfaces {
 
     pub fn prepare(&mut self, link: &Link, wanted: &[CardId], window: &mut Window, cx: &mut App) {
         let Some(main) = self.main.clone() else {
+            #[cfg(test)]
+            for &id in wanted {
+                if let Some(p) = self.starting.get(&id) {
+                    self.stand_ins
+                        .entry(id)
+                        .or_insert_with(|| (cx.focus_handle(), p.bounds, p.scale));
+                }
+            }
             return;
         };
         let mut main = main.borrow_mut();
@@ -374,9 +402,13 @@ impl Surfaces {
             return;
         }
         for &id in wanted.iter().take(3) {
+            if !self.requested.contains(&id) {
+                continue;
+            }
+            let start = self.starting.get(&id).copied();
             let claim = self.claim == Some(id);
-            if claim {
-                self.claim = None;
+            if start.is_some() && main.has_page(id) {
+                continue;
             }
             let mut available = true;
             for peer in self.peers.iter().filter_map(|p| p.upgrade()) {
@@ -391,7 +423,7 @@ impl Surfaces {
                 if !other.has_page(id) {
                     continue;
                 }
-                if !claim || !other.transfer(id, &mut main) {
+                if start.is_some() || !claim || !other.transfer(id, &mut main) {
                     available = false;
                     break;
                 }
@@ -399,6 +431,7 @@ impl Surfaces {
                     let _ = surface.hide();
                 }
                 peer.frame.remove(&id);
+                peer.starting.remove(&id);
                 peer.claim = None;
                 peer.cancel_focus(id);
                 if let (Some(handle), Some(shell)) = (peer.window, peer.shell.clone()) {
@@ -411,9 +444,16 @@ impl Surfaces {
                 break;
             }
             if !available {
+                if start.is_some() {
+                    self.starting.remove(&id);
+                    self.requested.remove(&id);
+                }
                 continue;
             }
-            link.visible(&mut main, &[id]);
+            if claim {
+                self.claim = None;
+            }
+            link.prepare_page(&mut main, id, start.and_then(|p| p.viewport().ok()));
             let Some(page) = link.page(&main, id) else {
                 self.cancel_focus(id);
                 continue;
@@ -425,14 +465,28 @@ impl Surfaces {
             {
                 continue;
             }
-            let surface = match Surface::attach(page.engine, page.stage, page.item, window, cx) {
+            let mut surface = match Surface::attach(page.engine, page.stage, page.item, window, cx)
+            {
                 Ok(surface) => surface,
                 Err(error) => {
                     fail(&mut self.faults, id, "attach", &error);
+                    if start.is_some() {
+                        main.abandon(id, page.stage);
+                    }
                     self.cancel_focus(id);
                     continue;
                 }
             };
+            // The composition controller reads this geometry when it binds.
+            // No stage content, element or input until the first real placement.
+            if let Some(p) = start
+                && let Err(error) = surface.place(p, window)
+            {
+                fail(&mut self.faults, id, "size", &error);
+                main.abandon(id, page.stage);
+                self.cancel_focus(id);
+                continue;
+            }
             surface.reserve::<FocusField>();
             surface.reserve::<NewPage>();
             surface.reserve::<NewWindow>();
@@ -468,31 +522,120 @@ impl Surfaces {
             window.refresh();
         }
     }
-    /// Whether the page can be shown on this very frame.
+    /// Only a page already seen may travel with its card.
     pub fn at_hand(&self, id: CardId) -> bool {
+        if self.starting.contains_key(&id) {
+            return false;
+        }
+        #[cfg(test)]
+        if self.main.is_none() {
+            return self.stand_ins.contains_key(&id);
+        }
         self.main.is_none() || self.surfaces.contains_key(&id)
     }
-    pub fn begin_place(&mut self, wanted: Vec<CardId>, window: &mut Window) {
+
+    pub fn open_early(
+        &mut self,
+        link: &Link,
+        id: CardId,
+        at: Bounds<Pixels>,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        if !self.at_hand(id)
+            && !self.drawn.cards.get(&id).is_some_and(|p| p.gone)
+            && self.start(id, at, 1.)
+            && self.requested.insert(id)
+        {
+            self.prepare(link, &[id], w, cx);
+        }
+    }
+
+    pub fn start(&mut self, id: CardId, at: Bounds<Pixels>, scale: f32) -> bool {
+        if self.starting.contains_key(&id) {
+            return true;
+        }
+        if self.starting.len() >= 3 {
+            return false;
+        }
+        // Leave adoption and a move between windows to the actual hand-off.
+        if self.main.as_ref().is_some_and(|m| {
+            let m = m.borrow();
+            m.covered || m.has_page(id)
+        }) || self.peers.iter().filter_map(|p| p.upgrade()).any(|peer| {
+            peer.try_borrow().map_or(true, |s| {
+                s.main.as_ref().is_some_and(|m| m.borrow().has_page(id))
+            })
+        }) {
+            return false;
+        }
+        let bounds = rect(at);
+        let placement = Placement {
+            bounds,
+            clip: bounds,
+            scale: scale.into(),
+            laid: None,
+            radius: 0.,
+            round: Round::All,
+            order: 0,
+            under: None,
+        };
+        if placement.viewport().is_err() {
+            return false;
+        }
+        self.starting.insert(id, placement);
+        true
+    }
+
+    fn keep_starts(&mut self, keep: impl Fn(&CardId) -> bool) {
+        self.starting.retain(|id, _| {
+            if keep(id) {
+                return true;
+            }
+            if let Some((stage, _)) = self.surfaces.remove(id)
+                && let Some(main) = &self.main
+            {
+                main.borrow_mut().abandon(*id, stage);
+            }
+            #[cfg(test)]
+            self.stand_ins.remove(id);
+            self.requested.remove(id);
+            self.focus_on_show.take_if(|r| r.card == *id);
+            false
+        });
+    }
+    pub fn begin_place(&mut self, wanted: Vec<CardId>, window: &mut Window, cx: &mut App) {
         self.frame.clear();
+        self.keep_starts(|id| wanted.contains(id));
         self.focus_on_show
-            .take_if(|r| !r.beside && !wanted.contains(&r.card));
-        let Some(main) = &self.main else { return };
-        main.borrow_mut().begin_place();
+            .take_if(|r| r.when == When::Placed && !wanted.contains(&r.card));
+        if let Some(main) = &self.main {
+            let mut main = main.borrow_mut();
+            main.begin_place();
+            if !main.core.ready() || main.covered {
+                return;
+            }
+        } else if self.starting.is_empty() {
+            return;
+        }
         self.requested
             .retain(|id| wanted.contains(id) && !self.surfaces.contains_key(id));
-        if main.borrow().core.ready()
-            && !main.borrow().covered
-            && wanted.iter().any(|id| {
-                !self.requested.contains(id)
-                    && !self.drawn.cards.get(id).is_some_and(|p| p.gone)
-                    && (!self.surfaces.contains_key(id) || !main.borrow().exists(*id))
-            })
-            && let Some(shell) = self.shell.clone()
+        if wanted.iter().any(|id| {
+            !self.requested.contains(id)
+                && !self.drawn.cards.get(id).is_some_and(|p| p.gone)
+                && (!self.surfaces.contains_key(id) || !self.exists(*id))
+        }) && let Some(shell) = self.shell.clone()
         {
             self.requested.extend(wanted.iter().copied());
-            window.on_next_frame(move |w, cx| {
+            let prepare = move |w: &mut Window, cx: &mut App| {
                 let _ = shell.update(cx, |s, cx| s.prepare_pages(&wanted, w, cx));
-            });
+            };
+            if self.starting.is_empty() {
+                window.on_next_frame(prepare);
+            } else {
+                // Leave paint before registering native views, without waiting a frame.
+                window.defer(cx, prepare);
+            }
         }
     }
     pub fn place(
@@ -503,17 +646,23 @@ impl Surfaces {
         _cx: &mut App,
     ) -> Option<AnyElement> {
         let Some(main) = &self.main else {
+            self.starting.remove(&id);
             #[cfg(test)]
-            self.stand_ins
-                .entry(id)
-                .or_insert_with(|| _cx.focus_handle());
+            {
+                let (_, at, scale) = self
+                    .stand_ins
+                    .entry(id)
+                    .or_insert_with(|| (_cx.focus_handle(), rect(live.bounds), live.scale.into()));
+                *at = rect(live.bounds);
+                *scale = live.scale.into();
+            }
             self.frame.insert(id);
             let page = picture_div(live, self.pictures.get(&id));
             // Give the picture the same blocking hitbox as a Windows page.
             #[cfg(test)]
             let page = {
                 use gpui::InteractiveElement as _;
-                page.occlude().track_focus(&self.stand_ins[&id])
+                page.occlude().track_focus(&self.stand_ins[&id].0)
             };
             return Some(page.into_any_element());
         };
@@ -543,10 +692,14 @@ impl Surfaces {
         });
         if let Err(error) = placed {
             fail(&mut self.faults, id, "place", &error);
+            if self.starting.remove(&id).is_some() {
+                main.abandon(id, *stage);
+            }
             return None;
         }
         self.faults.remove(&id);
 
+        self.starting.remove(&id);
         main.placed_page(id);
         self.frame.insert(id);
         #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -590,7 +743,7 @@ impl Surfaces {
                     .is_some_and(|p| p.gone || p.failed)
         });
         if let Some(r) = &self.focus_on_show
-            && !r.beside
+            && r.when == When::Placed
             && self.frame.contains(&r.card)
             && self.main.as_ref().is_none_or(|m| !m.borrow().covered)
             && let Some(shell) = self.shell.clone()
@@ -629,7 +782,7 @@ impl Surfaces {
             self.focus_on_show = Some(FocusOnShow {
                 card: id,
                 prior: window.focused(cx),
-                beside: false,
+                when: When::Placed,
             });
             return;
         }
@@ -638,23 +791,31 @@ impl Surfaces {
             s.focus(window, cx);
         }
         #[cfg(test)]
-        if let Some(handle) = self.stand_ins.get(&id) {
+        if let Some((handle, ..)) = self.stand_ins.get(&id) {
             handle.focus(window, cx);
         }
+    }
+
+    pub(crate) fn focus_on_arrival(&mut self, card: CardId, window: &Window, cx: &App) {
+        self.focus_on_show = Some(FocusOnShow {
+            card,
+            prior: window.focused(cx),
+            when: When::Arrived,
+        });
     }
 
     pub(crate) fn focus_beside(&mut self, card: CardId, window: &Window, cx: &App) {
         self.focus_on_show = Some(FocusOnShow {
             card,
             prior: window.focused(cx),
-            beside: true,
+            when: When::Beside,
         });
     }
 
     pub(crate) fn waiting_beside(&self) -> Option<CardId> {
         self.focus_on_show
             .as_ref()
-            .filter(|r| r.beside)
+            .filter(|r| r.when == When::Beside)
             .map(|r| r.card)
     }
 
@@ -677,7 +838,7 @@ impl Surfaces {
         {
             return;
         }
-        if request.beside && !self.presented(id) {
+        if request.when == When::Beside && !self.presented(id) {
             self.focus_on_show = Some(request);
             return;
         }
@@ -695,6 +856,9 @@ impl Surfaces {
 
     pub fn blur(&mut self, id: CardId, to: &FocusHandle, window: &mut Window, cx: &mut App) {
         self.cancel_focus(id);
+        if self.starting.contains_key(&id) {
+            return;
+        }
         match self.surfaces.get(&id).map(|(_, s)| s) {
             Some(s) => s.blur(to, window, cx),
             None => to.focus(window, cx),

@@ -112,7 +112,7 @@ impl Shell {
     }
 
     /// How wide the first page is once the sides lie still.
-    fn first_settled(&self, wide: Pixels) -> Pixels {
+    pub(in crate::shell) fn first_settled(&self, wide: Pixels) -> Pixels {
         ((wide - gap()) * within(self.front.sides.part, wide)).round()
     }
 
@@ -303,7 +303,7 @@ impl Shell {
         self.put_beside(second, window, cx);
         if let Some(beside) = &mut self.front.beside {
             beside.there = false;
-            self.pages.borrow_mut().cancel_focus(second);
+            self.pages.borrow_mut().focus_on_arrival(first, window, cx);
         }
     }
 

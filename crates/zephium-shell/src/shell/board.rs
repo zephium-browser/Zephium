@@ -37,6 +37,11 @@ pub const FOLLOWED: f32 = 0.22;
 /// The height of a page nobody sees, as a share of its width.
 const NEEDED_HIGH: f32 = 0.7;
 
+/// Use the same pixel rounding and bar as the card on its last frame.
+pub(super) fn open_pane(at: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    Plan::at(at, 1., 1., 1. / window.scale_factor()).pane
+}
+
 /// Where a page lies that a run needs and nobody sees. It stays alive while a
 /// window shows a point of it, and this one is in the window's round corner,
 /// out of sight and reach.
@@ -118,6 +123,8 @@ pub struct Board {
     pub center: gpui::Point<Pixels>,
     /// The card filling the view, once it has arrived.
     pub open: Option<CardId>,
+    /// The destination of a page opening from the canvas, even before it enters the window.
+    pub opening: Option<(CardId, Bounds<Pixels>)>,
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
     pub loading: HashSet<CardId>,
@@ -150,6 +157,7 @@ impl Board {
             doc_width: 1000.,
             center: point(px(600.), px(400.)),
             open: None,
+            opening: None,
             reveals: HashMap::new(),
             loading: HashSet::new(),
             crashed: HashSet::new(),
@@ -321,6 +329,7 @@ impl Cards for Painter {
             display_scale: window.scale_factor(),
             order: placements.len(),
             moving: false,
+            destination: None,
         });
         let mut chosen: Vec<&PagePlacement> = placements
             .iter()
@@ -347,17 +356,59 @@ impl Cards for Painter {
                 .iter()
                 .filter(|p| entered.is_some_and(|e| e.id == p.id.into())),
         );
-        // Making a page takes longer than a frame, so one that isn't there yet
-        // comes when the view rests.
+        // A new page loads behind its picture. Only a page already at hand
+        // travels with its card, even after the hidden controller attaches.
         let comes = board.first_laid.and(beside).map(|b| b.id);
+        let mut wanted = Vec::with_capacity(3);
+        let pixel = 1. / window.scale_factor();
+        if let Some((id, at)) = board.opening
+            && !pages.at_hand(id)
+            && (board.first_laid.is_some()
+                || !placements
+                    .iter()
+                    .any(|p| CardId::from(p.id) == id && !p.moving))
+            && pages.start(id, at, 1.)
+        {
+            wanted.push(id);
+        }
         chosen.retain(|p| {
+            let id = CardId::from(p.id);
+            if wanted.contains(&id) {
+                return false;
+            }
             let rests = !p.moving && comes != Some(p.id);
-            rests || pages.at_hand(p.id.into())
+            if rests || pages.at_hand(id) {
+                wanted.push(id);
+                return true;
+            }
+            if entered.is_some_and(|e| e.id == id) {
+                return false;
+            }
+            let second = comes == Some(p.id);
+            if second && board.first_laid.is_some_and(|first| !first.comes) {
+                return false;
+            }
+            let at = p.destination.map_or_else(
+                || bounds(p.bounds),
+                |(card, zoom)| Plan::at(bounds(card), zoom, 0., pixel).pane,
+            );
+            let scale = if second {
+                1.
+            } else {
+                (f32::from(at.size.width) / board.doc_width).clamp(0.05, 1.)
+            };
+            if pages.start(id, at, scale) {
+                wanted.push(id);
+            }
+            false
         });
-
+        if let Some(id) = unseen
+            && !wanted.contains(&id)
+        {
+            wanted.push(id);
+        }
         let mut shown = HashSet::new();
-        let wanted = chosen.iter().map(|p| CardId::from(p.id)).chain(unseen);
-        pages.begin_place(wanted.collect(), window);
+        pages.begin_place(wanted, window, cx);
         board.unseen = unseen.and_then(|id| {
             let place = out_of_sight(board.doc_width, window);
             let mut element = pages.place(id, place, window, cx)?;

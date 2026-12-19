@@ -6,6 +6,7 @@ use crate::cards::{CardPages, Search};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
+use zephium_core::geometry::Rect;
 use zephium_core::ids::{CardId, ItemId, WindowId};
 use zephium_core::ports::engine::{
     Engine, EngineEvent, NativeTabAdoption, NavigationFailureReason, NavigationPresentationId,
@@ -567,7 +568,7 @@ impl MainThread {
     pub fn foreground(&self, id: CardId) -> bool {
         self.pages.get(&id).is_some_and(|p| p.foreground)
     }
-    fn open(&mut self, id: CardId, url: &str) -> bool {
+    fn open(&mut self, id: CardId, url: &str, viewport: Option<Rect>) -> bool {
         if self.pages.contains_key(&id) {
             return true;
         }
@@ -575,7 +576,7 @@ impl MainThread {
             return false;
         }
 
-        let Some(item) = self.core.open(id, url) else {
+        let Some(item) = self.core.open(id, url, viewport) else {
             return false;
         };
         let stage = self.stage();
@@ -762,10 +763,26 @@ impl MainThread {
             .page_ask(id, shown.ok_or(crate::owner::STALE)?, ask)
     }
 
+    /// Only the unopened view is going away. The card keeps its reading position.
+    pub fn abandon(&mut self, id: CardId, stage: WindowId) {
+        if self
+            .pages
+            .get(&id)
+            .is_some_and(|p| p.stage == stage && !p.shown && !p.adopted && p.presented.is_none())
+        {
+            self.release(id);
+            self.publish();
+        }
+    }
+
     fn close(&mut self, id: CardId) {
-        self.cancel_icon(id);
         self.positions.forget(id);
         self.stopped.remove(&id);
+        self.release(id);
+    }
+
+    fn release(&mut self, id: CardId) {
+        self.cancel_icon(id);
         if let Some(p) = self.pages.remove(&id) {
             self.items.remove(&p.item);
             self.children.retain(|_, c| c.opener != p.item);
@@ -970,13 +987,11 @@ impl Window {
             && self.issued.canvas.scope == main.canvas.scope
             && self.issued.canvas.bindings.pages.contains(&id)
     }
-    pub fn visible(&self, main: &mut MainThread, wanted: &[CardId]) {
-        for &id in wanted.iter().take(3) {
-            if self.owns(main, id)
-                && let Some(url) = self.issued.canvas.addresses.get(&id)
-            {
-                main.open(id, url);
-            }
+    pub fn prepare_page(&self, main: &mut MainThread, id: CardId, viewport: Option<Rect>) {
+        if self.owns(main, id)
+            && let Some(url) = self.issued.canvas.addresses.get(&id)
+        {
+            main.open(id, url, viewport);
         }
         main.publish();
     }

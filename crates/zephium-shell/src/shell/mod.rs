@@ -1074,6 +1074,21 @@ impl Shell {
                 }
                 self.pages.borrow_mut().claim(id);
                 self.field.close(window, cx);
+                if matches!(card.kind, CardKind::Page(_)) {
+                    self.pages.borrow_mut().focus_on_arrival(id, window, cx);
+                    // Both sides are known at the end of the command. Queue the
+                    // view before the canvas takes its first step.
+                    cx.defer_in(window, move |s, w, cx| {
+                        if s.place == Place::Opening(id)
+                            && w.is_visible()
+                            && let Some((_, at)) = s.opening_page(w)
+                        {
+                            s.pages
+                                .borrow_mut()
+                                .open_early(&s.store.link, id, at, w, cx);
+                        }
+                    });
+                }
                 self.board.borrow_mut().open = None;
                 self.carry(id, cx);
                 self.canvas.update(cx, |c, cx| c.enter(canvas_id(id), cx));
@@ -1122,6 +1137,7 @@ impl Shell {
     fn arrived(&mut self, entered: Option<CardId>, window: &mut Window, cx: &mut Context<Self>) {
         match entered {
             Some(id) => {
+                let opening = self.place == Place::Opening(id);
                 self.place = Place::Open(id);
                 self.board.borrow_mut().open = Some(id);
                 self.top.set(1., self.reduce());
@@ -1129,7 +1145,12 @@ impl Shell {
                     && !self.field.open
                     && !self.asking.iter().any(|a| a.card == id)
                 {
-                    self.pages.borrow_mut().focus(id, window, cx);
+                    let mut pages = self.pages.borrow_mut();
+                    if opening {
+                        pages.give_keyboard(Some(id), window, cx);
+                    } else {
+                        pages.focus(id, window, cx);
+                    }
                 }
                 self.submit(Intent::SetOpen(id, true), window, cx);
                 self.picture_soon(id, Duration::from_millis(1200), cx);
@@ -1150,7 +1171,9 @@ impl Shell {
                 // The view also moves by itself, and the map moves it to what
                 // its keys lead to: who has the keyboard then keeps it.
                 let held = if left.is_some() {
-                    self.search.read(cx).focus().is_focused(window)
+                    window.focused(cx).is_some()
+                        && !self.focus.is_focused(window)
+                        && !self.field.focused(window, cx)
                 } else {
                     window.focused(cx).is_some()
                 };

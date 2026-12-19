@@ -235,7 +235,7 @@ impl Shell {
                 let board = board.borrow();
                 let mut pages = pages.borrow_mut();
                 let needed = board.needed.filter(|needed| *needed != id);
-                pages.begin_place([id].into_iter().chain(needed).collect(), window);
+                pages.begin_place([id].into_iter().chain(needed).collect(), window, cx);
                 let live = Live {
                     bounds: whole,
                     clip: whole,
