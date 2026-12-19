@@ -1605,6 +1605,25 @@ fn an_occurrence_is_claimed_before_playback_even_across_a_restart() {
 }
 
 #[test]
+fn an_agent_names_its_workspace_once_and_never_after_an_address_or_over_a_person() {
+    let (_dir, mut store, mut s) = setup();
+    s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
+    let name = |store: &ProductStore| snapshot(store, s, day()).canvas.unwrap().workspace.name;
+    for (suggested, expected) in [
+        ("www.wikipedia.org", ""),
+        ("https://example.org/a", ""),
+        ("Headphones under $300", "Headphones under $300"),
+        ("Something else", "Headphones under $300"),
+    ] {
+        edit(&mut store, s, CanvasEdit::SuggestName(suggested.into()));
+        assert_eq!(name(&store), expected);
+    }
+    apply(&mut store, s, day(), Intent::RenameWorkspace("Mine".into()));
+    edit(&mut store, s, CanvasEdit::SuggestName("Again".into()));
+    assert_eq!(name(&store), "Mine");
+}
+
+#[test]
 fn outline_and_name_follow_kept_content_not_geometry_searches_or_agent_pages() {
     let (dir, mut store, mut s) = setup();
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
@@ -1645,7 +1664,6 @@ fn outline_and_name_follow_kept_content_not_geometry_searches_or_agent_pages() {
     );
     let source = open(&mut store, page("Source"), Origin::Agent(agent));
     open(&mut store, page("Background"), Origin::Card(source));
-    edit(&mut store, s, CanvasEdit::SuggestName("Plan".into()));
     let canvas = snapshot(&store, s, day()).canvas.unwrap();
     assert_eq!(canvas.outline, [a, agent]);
     assert!(canvas.workspace.name.is_empty());

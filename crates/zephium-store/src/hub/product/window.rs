@@ -334,7 +334,7 @@ impl Edit<'_> {
             }
             CanvasEdit::SuggestName(label) => {
                 require(bounded(&label, 1024))?;
-                home::name(db, w, Some(&label))?;
+                home::suggest(db, w, &label)?;
                 if current.name.is_empty()
                     && !canvas::workspace(db, w, Some(space))?.name.is_empty()
                 {
@@ -409,7 +409,7 @@ impl Edit<'_> {
                     "UPDATE placements SET kept=1 WHERE workspace=?1 AND card=?2",
                     params![w.to_string(), id.to_string()],
                 )?;
-                home::name(db, w, None)
+                home::name(db, w)
             }
             CanvasEdit::Remove(ids) => {
                 require(!ids.is_empty())?;
@@ -588,7 +588,7 @@ impl Edit<'_> {
             )?;
             self.refresh(card)?;
         }
-        home::name(db, w, None)
+        home::name(db, w)
     }
 }
 
