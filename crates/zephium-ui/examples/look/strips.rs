@@ -2,7 +2,7 @@
 //! the same movement turned back half way.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -18,7 +18,7 @@ use crate::controls::{
 };
 use crate::glyph::Sign;
 use crate::material::{edge_layer, Edge};
-use crate::motion::{self, Opening};
+use crate::motion::{self, Arrival, Opening, Shown};
 use crate::studio::Studio;
 use crate::tokens::{glint, line, radius, size, space, text, ActiveLook as _};
 use crate::window::cards::{Hold, NoteCard};
@@ -329,10 +329,10 @@ pub fn write(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Res
         studio,
         &format!("motion-menu-{tag}"),
         area(px(268.), px(212.)),
-        Opening::menu(),
+        Moves::Comes(Arrival::new()),
         ["Menu, opened from its button", "Closed again on the way"],
         ["opened", "closed"],
-        |part| {
+        |shown| {
             let modes = [
                 ("Shopping", Sign::Shopping),
                 ("Pages", Sign::Pdf),
@@ -348,12 +348,12 @@ pub fn write(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Res
                     div().flex().child(
                         MenuButton::new("mode", "Shopping")
                             .sign(Sign::Shopping)
-                            .open(part > 0.),
+                            .open(shown.seen > 0.),
                     ),
                 )
-                .when(part > 0., |el| {
+                .when(shown.seen > 0., |el| {
                     el.child(
-                        Menu::new("modes", px(200.)).open(part).group(
+                        Menu::new("modes", px(200.)).shown(shown).group(
                             modes
                                 .into_iter()
                                 .map(|(name, sign)| MenuItem::new(name, name).sign(sign))
@@ -368,10 +368,10 @@ pub fn write(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Res
         studio,
         &format!("motion-card-{tag}"),
         area(px(290.), px(190.)),
-        Opening::lift(),
+        Moves::Opens(Opening::lift()),
         ["Card, taken in the hand", "Put down again on the way"],
         ["taken", "put down"],
-        |lift| {
+        |shown| {
             div()
                 .size_full()
                 .flex()
@@ -382,7 +382,7 @@ pub fn write(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Res
                     lines: vec!["Has to sit over my glasses and fold into a small bag.".into()],
                     width: window::pictures::CARD,
                     hold: Hold {
-                        lift,
+                        lift: shown.way,
                         ..Hold::default()
                     },
                 })
@@ -419,19 +419,50 @@ fn places(chosen: usize) -> AnyElement {
 
 /// Something that comes and goes, drawn from how far it has come.
 struct Parting {
-    opening: Opening,
-    show: fn(f32) -> AnyElement,
+    moves: Moves,
+    show: fn(Shown) -> AnyElement,
+}
+
+/// How it moves.
+#[derive(Clone, Copy)]
+enum Moves {
+    Opens(Opening),
+    Comes(Arrival),
+}
+
+impl Moves {
+    fn turn(&mut self, on: bool, reduce: bool) {
+        match self {
+            Self::Opens(opening) => opening.turn(on, reduce),
+            Self::Comes(arrival) => arrival.turn(on, reduce),
+        }
+    }
+    fn step(&mut self, now: Instant) -> bool {
+        match self {
+            Self::Opens(opening) => opening.step(now),
+            Self::Comes(arrival) => arrival.step(now),
+        }
+    }
+    fn shown(&self) -> Shown {
+        match self {
+            Self::Opens(opening) => Shown {
+                way: opening.part(),
+                seen: 1.,
+            },
+            Self::Comes(arrival) => arrival.shown(),
+        }
+    }
 }
 
 impl Render for Parting {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.opening.step(cx.background_executor().now()) {
+        if self.moves.step(cx.background_executor().now()) {
             window.request_animation_frame();
         }
         div()
             .size_full()
             .bg(cx.look().tone.well)
-            .child((self.show)(self.opening.part()))
+            .child((self.show)(self.moves.shown()))
     }
 }
 
@@ -439,10 +470,10 @@ fn parting(
     studio: &mut Studio,
     name: &str,
     canvas: Size<Pixels>,
-    opening: Opening,
+    moves: Moves,
     titles: [&'static str; 2],
     words: [&'static str; 2],
-    show: fn(f32) -> AnyElement,
+    show: fn(Shown) -> AnyElement,
 ) -> anyhow::Result<()> {
     let mut strips = Vec::new();
     for (title, moments) in titles.into_iter().zip([
@@ -452,9 +483,9 @@ fn parting(
         let frames = film(
             studio,
             canvas,
-            move |_, cx| cx.new(|_| Parting { opening, show }),
+            move |_, cx| cx.new(|_| Parting { moves, show }),
             |parting, on, _, cx| {
-                parting.opening.turn(on, cx.look().reduce_motion);
+                parting.moves.turn(on, cx.look().reduce_motion);
                 cx.notify();
             },
             &moments,

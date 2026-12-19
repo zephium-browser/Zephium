@@ -472,26 +472,23 @@ impl RenderOnce for AppTile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
-        let pointer = touch.pointer(cx);
+        let warm = touch.warm(window, cx);
         let raised = look.sidebar_pieces == Pieces::Raised;
-        let tone = match pointer {
-            Pointer::Away if self.open && raised => look.raised.tile_hover,
-            Pointer::Away if raised => look.raised.tile,
-            Pointer::Over if raised => look.raised.tile_hover,
-            Pointer::Down if raised => look.raised.tile_pressed,
-            Pointer::Away if self.open => look.fill.quiet_on,
-            Pointer::Away => look.fill.quiet,
-            Pointer::Over => look.fill.quiet_hover,
-            Pointer::Down => look.fill.quiet_pressed,
+        let (fill, piece) = (&look.fill, &look.raised);
+        let (away, open, over, down) = if raised {
+            let warm = piece.tile_hover;
+            (piece.tile, warm, warm, piece.tile_pressed)
+        } else {
+            let (over, down) = (fill.quiet_hover, fill.quiet_pressed);
+            (fill.quiet, fill.quiet_on, over, down)
         };
-        let edge = raised.then(|| match pointer {
-            Pointer::Down => look.edge(Relief::Sunken, Reach::Control),
-            Pointer::Away if !self.open => look
-                .edge(Relief::Raised, Reach::Control)
-                .gain(look.edge.panel_gain),
-            Pointer::Away | Pointer::Over => look
-                .edge(Relief::Raised, Reach::Control)
-                .gain(look.edge.hover_gain),
+        let tone = warm.tone(if self.open { open } else { away }, over, down);
+        let edge = raised.then(|| {
+            let edge = look.edge(Relief::Raised, Reach::Control);
+            let lit = edge.gain(look.edge.hover_gain);
+            let rest = edge.gain(look.edge.panel_gain);
+            let sunken = look.edge(Relief::Sunken, Reach::Control);
+            warm.edge(if self.open { lit } else { rest }, lit, sunken)
         });
         let el = div()
             .id(self.id)
@@ -504,7 +501,7 @@ impl RenderOnce for AppTile {
             .h(self.height)
             .rounded(radius::groove())
             .bg(tone)
-            .when(raised && pointer != Pointer::Down, |el| {
+            .when(raised && !warm.down, |el| {
                 el.shadow(look.shadow(look.slip_depth()))
             })
             .when_some(edge, |el, edge| el.lit(radius::groove(), edge))

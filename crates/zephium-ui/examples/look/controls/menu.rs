@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -7,12 +9,13 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
-use super::flyout::{panel, Corner, Line, Places};
+use super::flyout::{panel, From, Line, Places};
 use super::slip::{Ground, Place, Slip};
 use super::{held, Changed, Handler, Held, KeyHint, Pointer, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{Lit, Reach, Relief};
-use crate::tokens::{opacity, radius, size, space, text, ActiveLook, Depth};
+use crate::motion::{Arrival, Shown};
+use crate::tokens::{motion, opacity, radius, size, space, text, ActiveLook, Depth};
 
 /// One line of a menu.
 #[derive(IntoElement)]
@@ -162,9 +165,8 @@ pub struct Menu {
     id: ElementId,
     width: Pixels,
     groups: Vec<Lines>,
-    /// From 0, as it leaves its button, to 1.
-    open: f32,
-    corner: Corner,
+    shown: Shown,
+    from: From,
     guide: Option<Guide>,
     /// Hears a line that was let go on.
     picked: Option<Changed<usize>>,
@@ -186,8 +188,8 @@ impl Menu {
             id: id.into(),
             width,
             groups: Vec::new(),
-            open: 1.,
-            corner: Corner::default(),
+            shown: Shown::WHOLE,
+            from: From::default(),
             guide: None,
             picked: None,
             tells: None,
@@ -202,8 +204,8 @@ impl Menu {
         self
     }
     /// How far it has come out of its button.
-    pub fn open(mut self, open: f32) -> Self {
-        self.open = open;
+    pub fn shown(mut self, shown: Shown) -> Self {
+        self.shown = shown;
         self
     }
     /// Keeps one highlight, on the line `active`. `moved` hears which line the
@@ -222,8 +224,8 @@ impl Menu {
         self
     }
 
-    pub fn corner(mut self, corner: Corner) -> Self {
-        self.corner = corner;
+    pub(super) fn from(mut self, from: From) -> Self {
+        self.from = from;
         self
     }
     pub(super) fn picked(
@@ -379,7 +381,7 @@ impl RenderOnce for Menu {
             .p(size::menu_pad())
             .children(slip)
             .children(groups);
-        panel(whole, self.open, self.corner, lines, cx)
+        panel(whole, self.shown, self.from, lines, cx)
             .id(self.id)
             .role(Role::Menu)
     }
@@ -405,18 +407,52 @@ impl Tooltip {
     }
 }
 
-/// The kit of the renderer shows help as a view.
-struct Help(Tooltip);
+/// The renderer shows help as a view. It fades in where it stands.
+struct Help {
+    words: Tooltip,
+    arrival: Arrival,
+}
+
+thread_local! {
+    /// When help was last seen. From one button to the next it stays, and
+    /// does not come in anew.
+    static HELPED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
 
 impl Render for Help {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.0.clone()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = cx.background_executor().now();
+        if self.arrival.step(now) {
+            window.request_animation_frame();
+        }
+        let shown = self.arrival.shown();
+        div()
+            .relative()
+            .top(motion::menu_rise() / 2. * (shown.way - 1.))
+            .opacity(shown.seen)
+            .child(self.words.clone())
     }
 }
 
 impl Tooltip {
     pub fn view(self, cx: &mut App) -> AnyView {
-        cx.new(|_| Help(self)).into()
+        let now = cx.background_executor().now();
+        let mut arrival = Arrival::new();
+        if HELPED.get().is_some_and(|at| now < at) {
+            arrival = arrival.arrived();
+        }
+        arrival.turn(true, cx.look().reduce_motion);
+        let help = cx.new(|cx| {
+            cx.on_release(|_: &mut Help, cx| {
+                HELPED.set(Some(cx.background_executor().now() + motion::menu_next()));
+            })
+            .detach();
+            Help {
+                words: self,
+                arrival,
+            }
+        });
+        help.into()
     }
 }
 

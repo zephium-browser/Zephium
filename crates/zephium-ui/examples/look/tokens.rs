@@ -166,6 +166,7 @@ pub struct Cast {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Casts {
+    pub slab: [Cast; 1],
     pub control: [Cast; 2],
     pub card: [Cast; 2],
     pub overlay: [Cast; 2],
@@ -291,6 +292,7 @@ impl Look {
     pub fn shadow(&self, depth: Depth) -> Vec<BoxShadow> {
         let casts: &[Cast] = match depth {
             Depth::Level => &[],
+            Depth::Slab => &self.shadow.slab,
             Depth::Control => &self.shadow.control,
             Depth::Card => &self.shadow.card,
             Depth::Overlay => &self.shadow.overlay,
@@ -310,6 +312,8 @@ impl Look {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Depth {
     Level,
+    /// A piece in a groove.
+    Slab,
     Control,
     Card,
     Overlay,
@@ -528,18 +532,21 @@ numbers! {
         open: Duration,
         close: Duration,
         menu_open: Duration,
+        menu_seen: Duration,
         menu_close: Duration,
-        menu_from: (f32, f32),
-        seen_by: f32,
+        menu_rise: Pixels,
+        menu_light: f32,
+        menu_next: Duration,
+        warm: Duration,
+        cool: Duration,
         fold: Duration,
         lift: Duration,
         lift_by: f32,
         width_ahead: f32,
-        words_by: f32,
-        roll: f32,
+        hint_gone: f32,
+        words_come: f32,
         rows_from: f32,
-        row_stagger: f32,
-        row_rise: f32,
+        rows_by: f32,
         ink_comes: f32,
     }
     glint: Lights {

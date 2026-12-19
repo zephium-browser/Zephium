@@ -26,11 +26,13 @@ pub use slip::{Ground, Place, Slip};
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, FocusHandle, Font, FontWeight, InteractiveElement, KeyDownEvent,
+    App, ElementId, Entity, FocusHandle, Font, FontWeight, Hsla, InteractiveElement, KeyDownEvent,
     MouseButton, StatefulInteractiveElement, Styled, Window,
 };
 
-use crate::tokens::{text, Step};
+use crate::material::{mix, Edge};
+use crate::motion::Opening;
+use crate::tokens::{text, ActiveLook as _, Step};
 
 pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type Changed<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
@@ -42,6 +44,42 @@ pub enum Pointer {
     Away,
     Over,
     Down,
+}
+
+/// A control as the pointer leaves it: under the finger, or somewhere between
+/// cold and warm.
+#[derive(Clone, Copy, Debug)]
+pub struct Warm {
+    pub down: bool,
+    /// From 0, with the pointer away, to 1.
+    pub heat: f32,
+}
+
+impl From<Pointer> for Warm {
+    fn from(pointer: Pointer) -> Self {
+        Self {
+            down: pointer == Pointer::Down,
+            heat: if pointer == Pointer::Away { 0. } else { 1. },
+        }
+    }
+}
+
+impl Warm {
+    /// A press answers at once; the rest comes and goes.
+    pub fn tone(self, away: Hsla, over: Hsla, down: Hsla) -> Hsla {
+        if self.down {
+            down
+        } else {
+            mix(away, over, self.heat)
+        }
+    }
+    pub fn edge(self, away: Edge, over: Edge, down: Edge) -> Edge {
+        if self.down {
+            down
+        } else {
+            away.toward(over, self.heat)
+        }
+    }
 }
 
 /// What every control shares.
@@ -78,6 +116,7 @@ pub(crate) use held;
 /// One control's pointer and focus, kept across frames.
 pub struct Touch {
     pointer: Entity<Pointer>,
+    heat: Entity<Opening>,
     focus: FocusHandle,
     held: Held,
 }
@@ -85,6 +124,7 @@ pub struct Touch {
 impl Touch {
     pub fn new(id: &ElementId, held: Held, window: &mut Window, cx: &mut App) -> Self {
         let pointer = window.use_keyed_state((id.clone(), "pointer"), cx, |_, _| Pointer::Away);
+        let heat = window.use_keyed_state((id.clone(), "heat"), cx, |_, _| Opening::warmth());
         let focus = window
             .use_keyed_state((id.clone(), "focus"), cx, |_, cx| {
                 cx.focus_handle().tab_stop(true)
@@ -93,6 +133,7 @@ impl Touch {
             .clone();
         Self {
             pointer,
+            heat,
             focus,
             held,
         }
@@ -111,11 +152,51 @@ impl Touch {
         self.held.pointer.unwrap_or(*self.pointer.read(cx))
     }
 
+    /// How warm it is now. Asks for frames until it has settled.
+    pub fn warm(&self, window: &mut Window, cx: &mut App) -> Warm {
+        let pointer = self.pointer(cx);
+        if self.held.pointer.is_some() || self.held.disabled {
+            return pointer.into();
+        }
+        let now = cx.background_executor().now();
+        let reduce = cx.look().reduce_motion;
+        let (heat, moving) = self.heat.update(cx, |heat, _| {
+            heat.turn(pointer != Pointer::Away, reduce);
+            let moving = heat.step(now);
+            (heat.part(), moving)
+        });
+        if moving {
+            window.request_animation_frame();
+        }
+        Warm {
+            down: pointer == Pointer::Down,
+            heat,
+        }
+    }
+
     /// The keyboard is here and was used to get here.
     pub fn shows_focus(&self, window: &Window) -> bool {
         !self.held.disabled
             && (self.held.focused
                 || self.focus.is_focused(window) && window.last_input_was_keyboard())
+    }
+
+    /// Only follows the pointer, for a part that has its own keyboard.
+    pub fn near<E: StatefulInteractiveElement>(&self, el: E) -> E {
+        let pointer = self.pointer.clone();
+        el.on_hover(move |inside, _, cx| {
+            let to = if *inside {
+                Pointer::Over
+            } else {
+                Pointer::Away
+            };
+            pointer.update(cx, |pointer, cx| {
+                if *pointer != to {
+                    *pointer = to;
+                    cx.notify();
+                }
+            });
+        })
     }
 
     /// Follows the pointer, takes the keyboard and runs `press` for a click,

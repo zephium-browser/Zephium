@@ -453,8 +453,8 @@ impl Workspace {
         // A canvas too narrow for all of it starts with its left side.
         let middle = well.center().x.max(well.left() + desks::LAID_OUT / 2.);
         Place {
-            x: (middle + card.at.x + pan.x).round(),
-            y: (well.top() + card.at.y + pan.y).round(),
+            x: middle + card.at.x + pan.x,
+            y: well.top() + card.at.y + pan.y,
             w: card.size.width,
             h: card.size.height,
         }

@@ -175,8 +175,8 @@ impl Hang {
             size::field_open().min(room),
             wide,
         );
-        // Both sides stay on whole points, so the edge stays sharp.
-        let half = (width / 2.).round();
+        // At rest both sides lie on whole points; on the way they glide.
+        let half = width / 2.;
         let middle = well.center().x.round();
         CanvasCut {
             well,
@@ -395,16 +395,20 @@ impl RenderOnce for Field {
         let well = self.hang.well;
         let bar = Touch::new(&"field".into(), Held::default(), window, cx);
         let near = open == 0. && bar.pointer(cx) != Pointer::Away;
-        let shown = motion::arrival(open, time::rows_from());
-        // The hint rolls up and out while the words roll in under it, so the
-        // line is never empty and the two never lie over each other. With
-        // nothing typed the hint stays.
-        let typed = if self.typed {
-            motion::arrival((open / time::words_by()).min(1.), 0.)
+        // Everything below the line comes in as one piece, with the foot.
+        let shown = motion::between(open, time::rows_from(), time::rows_by());
+        let rise = time::menu_rise() * (1. - open);
+        // The hint goes before the words come, in the same place, so the two
+        // never lie over each other. With nothing typed the hint stays.
+        let (hint, typed) = if self.typed {
+            let gone = time::hint_gone();
+            (
+                1. - motion::between(open, 0., gone),
+                motion::between(open, gone, time::words_come()),
+            )
         } else {
-            0.
+            (1., 1.)
         };
-        let hint = 1. - typed;
         let line_of = || {
             div()
                 .absolute()
@@ -424,7 +428,6 @@ impl RenderOnce for Field {
             .when(hint > 0., |el| {
                 el.child(
                     line_of()
-                        .top(px(-time::roll() * typed))
                         .opacity(hint)
                         .text_color(if near {
                             look.ink.secondary
@@ -436,20 +439,15 @@ impl RenderOnce for Field {
             })
             .when(open > 0., |el| {
                 el.child(
-                    line_of()
-                        .when(self.typed, |el| {
-                            el.top(px(time::roll() * hint)).opacity(typed)
-                        })
-                        .text_color(look.ink.primary)
-                        .child(
-                            Input::new(&self.input)
-                                .appearance(false)
-                                .px_0()
-                                .py_0()
-                                .h(text::reading().line)
-                                .text_size(text::reading().size)
-                                .aria_label("Search, ask or open"),
-                        ),
+                    line_of().opacity(typed).text_color(look.ink.primary).child(
+                        Input::new(&self.input)
+                            .appearance(false)
+                            .px_0()
+                            .py_0()
+                            .h(text::reading().line)
+                            .text_size(text::reading().size)
+                            .aria_label("Search, ask or open"),
+                    ),
                 )
             });
         let closed = 1. - motion::arrival(open, 0.);
@@ -531,11 +529,14 @@ impl RenderOnce for Field {
             .when(open > 0., |el| {
                 el.child(
                     div()
+                        .relative()
+                        .top(-rise)
+                        .opacity(shown)
                         .flex()
                         .flex_col()
                         .px(pad())
                         .child(div().flex_none().h(space::s4()))
-                        .child(controls.opacity(shown))
+                        .child(controls)
                         .child(div().flex_none().h(space::s12()))
                         .child(
                             div()
@@ -543,26 +544,13 @@ impl RenderOnce for Field {
                                 .flex()
                                 .flex_col()
                                 .mx(-space::s4())
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .size_full()
-                                        .opacity(shown)
-                                        .child(
-                                            Slip::new("found", &place, radius::groove())
-                                                .at_once(at_once),
-                                        ),
-                                )
+                                .child(div().absolute().top_0().left_0().size_full().child(
+                                    Slip::new("found", &place, radius::groove()).at_once(at_once),
+                                ))
                                 .children(rows.into_iter().enumerate().map(|(i, found)| {
-                                    let from = time::rows_from() + time::row_stagger() * i as f32;
-                                    let here = motion::arrival(open, from);
                                     let hover = hover.clone();
                                     div()
                                         .id(("row", i))
-                                        .opacity(here)
-                                        .pt(px(time::row_rise() * (1. - here)))
                                         .on_mouse_move(move |_, _, cx| {
                                             if i != row {
                                                 hover.update(cx, |this, cx| {

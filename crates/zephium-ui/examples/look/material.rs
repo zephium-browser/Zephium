@@ -84,7 +84,36 @@ impl Look {
     }
 }
 
+/// The colour `part` of the way from one to the other. What can't be seen
+/// has no colour of its own to bring.
+pub fn mix(from: Hsla, to: Hsla, part: f32) -> Hsla {
+    let (a, b) = (gpui::Rgba::from(from), gpui::Rgba::from(to));
+    let of = |a: f32, b: f32| a + (b - a) * part;
+    let alpha = of(a.a, b.a);
+    if alpha <= 0. {
+        return gpui::transparent_black();
+    }
+    let seen = |x: f32, y: f32| of(x * a.a, y * b.a) / alpha;
+    gpui::Rgba {
+        r: seen(a.r, b.r),
+        g: seen(a.g, b.g),
+        b: seen(a.b, b.b),
+        a: alpha,
+    }
+    .into()
+}
+
 impl Edge {
+    /// The edge `part` of the way to another of the same width.
+    pub fn toward(self, to: Self, part: f32) -> Self {
+        Self {
+            near: mix(self.near, to.near, part),
+            far: mix(self.far, to.far, part),
+            base: mix(self.base, to.base, part),
+            ..self
+        }
+    }
+
     /// Brighter or quieter, everywhere alike.
     pub fn gain(mut self, gain: f32) -> Self {
         let more = |c: Hsla| Hsla {

@@ -10,7 +10,7 @@ use gpui::{
 
 use super::button::ground;
 use super::slide::{paint_slab, slide, Piece};
-use super::{held, Changed, Handler, Held, Pointer, Touch, Typed};
+use super::{held, Changed, Handler, Held, Pointer, Touch, Typed, Warm};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit};
 use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook};
@@ -156,9 +156,9 @@ impl RenderOnce for Segmented {
                 .collect(),
         );
         let (shown, names) = (inks.clone(), self.segments.clone());
-        // The pointer is on the chosen one.
-        let over = Rc::new(Cell::new(false));
-        let near = over.clone();
+        // How warm the chosen one is under the pointer.
+        let heat = Rc::new(Cell::new(0_f32));
+        let near = heat.clone();
         let groove = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
@@ -172,7 +172,6 @@ impl RenderOnce for Segmented {
                     bounds.origin + gpui::point(at.left(), inset),
                     gpui::size(at.width(), bounds.size.height - inset * 2.),
                 );
-                let lit = near.get() || held_pointer.is_some_and(|p| p != Pointer::Away);
                 paint_slab(
                     &Piece {
                         shade: if disabled {
@@ -183,7 +182,13 @@ impl RenderOnce for Segmented {
                         },
                         bounds: piece,
                         corner: corner - inset,
-                        pointer: if lit { Pointer::Over } else { Pointer::Away },
+                        warm: held_pointer.map_or(
+                            Warm {
+                                down: false,
+                                heat: near.get(),
+                            },
+                            Warm::from,
+                        ),
                         lean: at.lean(),
                         index: None,
                     },
@@ -208,16 +213,10 @@ impl RenderOnce for Segmented {
                 }
             },
         )
+        .absolute()
+        .top_0()
+        .left_0()
         .size_full();
-        // The shadow of the piece ends where the track does.
-        let groove = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .rounded(corner)
-            .overflow_hidden()
-            .child(groove);
         let change = self.change.clone().filter(|_| !self.held.disabled);
         let id = self.id.clone();
         let parts = self.segments.into_iter().enumerate().map(|(i, segment)| {
@@ -238,9 +237,11 @@ impl RenderOnce for Segmented {
             )
             .part();
             let here = i == chosen;
-            if touch.pointer(cx) != Pointer::Away {
-                inks[i].set(look.ink.primary);
-                over.set(over.get() || here);
+            let warm = touch.warm(window, cx);
+            let ink = look.ink.primary;
+            inks[i].set(warm.tone(look.ink.secondary, ink, ink));
+            if here {
+                heat.set(warm.heat);
             }
             let press = change
                 .clone()
@@ -352,17 +353,14 @@ impl RenderOnce for Check {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
-        let pointer = touch.pointer(cx);
+        let warm = touch.warm(window, cx);
         let on = self.checked != Checked::No;
         let next = self.checked != Checked::Yes;
         let press = self
             .change
             .map(|change| -> Handler { Rc::new(move |window, cx| change(next, window, cx)) });
-        let gain = if pointer == Pointer::Away {
-            1.
-        } else {
-            look.edge.hover_gain
-        };
+        let line = Edge::closed(look.check_line(), line::edge());
+        let lit = line.gain(look.edge.hover_gain);
         let side = size::control_s() - space::s8();
         let el = div()
             .id(self.id)
@@ -385,17 +383,17 @@ impl RenderOnce for Check {
                     .items_center()
                     .justify_center()
                     .size(side)
-                    .bg(match (on, pointer) {
-                        (true, Pointer::Down) => look.main.pressed,
-                        (true, _) => look.ink.primary,
-                        (false, _) => look.fill.paper,
+                    .bg(if on {
+                        warm.tone(look.ink.primary, look.ink.primary, look.main.pressed)
+                    } else {
+                        look.fill.paper
                     })
                     .lit(
                         radius::mark(),
                         if on {
                             look.main_edge()
                         } else {
-                            Edge::closed(look.check_line(), line::edge()).gain(gain)
+                            warm.edge(line, lit, lit)
                         },
                     )
                     .when(on, |el| {
@@ -487,13 +485,11 @@ impl RenderOnce for Chip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
-        let pointer = touch.pointer(cx);
-        let ground = ground(pointer, self.on, &look);
-        let words = if self.on || pointer != Pointer::Away {
-            look.ink.primary
-        } else {
-            look.ink.secondary
-        };
+        let warm = touch.warm(window, cx);
+        let ground = ground(warm, self.on, &look);
+        let ink = &look.ink;
+        let words = if self.on { ink.primary } else { ink.secondary };
+        let words = warm.tone(words, ink.primary, ink.primary);
         let round = size::control_s() / 2.;
         let lead = self.sign.is_some() || self.picture.is_some();
         let el = div()

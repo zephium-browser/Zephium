@@ -1,11 +1,11 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, App, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    RenderOnce, SharedString, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
 
-use super::{held, Held, KeyHint, Pointer, Touch, Typed};
+use super::{held, Held, KeyHint, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{Edge, Lit, Reach, Relief};
 use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook};
@@ -66,10 +66,10 @@ impl RenderOnce for TextField {
                 look.fill.paper,
                 Edge::closed(look.accent.solid, line::edge() * 1.5),
             )
-        } else if touch.pointer(cx) == Pointer::Away {
-            (gpui::transparent_black(), level)
         } else {
-            (gpui::transparent_black(), level.gain(look.edge.hover_gain))
+            let lit = level.gain(look.edge.hover_gain);
+            let warm = touch.warm(window, cx);
+            (gpui::transparent_black(), warm.edge(level, lit, lit))
         };
         div()
             .flex()
@@ -114,7 +114,7 @@ impl RenderOnce for TextField {
                     .when_some(self.keys.filter(|_| !typing), |el, keys| {
                         el.child(KeyHint(keys))
                     })
-                    .on_hover(|_, _, _| ()),
+                    .map(|el| touch.near(el)),
             )
             .when_some(self.error, |el, error| {
                 el.child(

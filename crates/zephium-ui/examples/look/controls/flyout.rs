@@ -3,7 +3,8 @@
 //! when they are open, what the keyboard does in them and how they move.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -16,7 +17,7 @@ use gpui_base::{Align, Placement, Popup, Positioner, POPUP_PRIORITY};
 use super::menu::Menu;
 use super::Handler;
 use crate::material::{Lit, Reach, Relief};
-use crate::motion::{arrival, Opening};
+use crate::motion::{Arrival, Shown};
 use crate::tokens::{motion, radius, size, space, ActiveLook, Depth};
 
 /// A submenu that is open beside one of its menu's lines.
@@ -25,7 +26,29 @@ struct Beside {
     line: usize,
     active: Option<usize>,
     by_keys: bool,
-    opening: Opening,
+    opening: Arrival,
+}
+
+/// Where a button or an open menu lies.
+type Spot = Rc<Cell<Bounds<Pixels>>>;
+/// The same, for as long as its owner is there.
+type Lent = Weak<Cell<Bounds<Pixels>>>;
+
+thread_local! {
+    /// The buttons that open something. A press on one of them closes what
+    /// another has open and opens its own at once.
+    static BUTTONS: RefCell<Vec<Lent>> = const { RefCell::new(Vec::new()) };
+    /// When the last flyout closed, and whose it was.
+    static CLOSED: RefCell<Option<(Instant, Lent)>> = const { RefCell::new(None) };
+}
+
+/// The pointer is on a button that opens something.
+fn on_button(at: Point<Pixels>) -> bool {
+    BUTTONS.with_borrow_mut(|buttons| {
+        buttons.retain(|button| button.strong_count() > 0);
+        let mut there = buttons.iter().filter_map(Weak::upgrade);
+        there.any(|button| button.get().contains(&at))
+    })
 }
 
 /// Where the lines of a menu lie, as they were last laid out.
@@ -33,36 +56,41 @@ pub(super) type Places = Rc<RefCell<Vec<Bounds<Pixels>>>>;
 
 /// What a flyout remembers between frames.
 pub struct Flyout {
-    opening: Opening,
+    opening: Arrival,
     open: bool,
     /// Where it comes from when it has no button.
     from: Point<Pixels>,
     active: Option<usize>,
     by_keys: bool,
     beside: Option<Beside>,
+    /// The submenu that is fading away.
+    gone: Option<Beside>,
     pointer: Point<Pixels>,
     focus: FocusHandle,
     /// Who had the keyboard, and gets it back.
     before: Option<FocusHandle>,
-    trigger: Rc<Cell<Bounds<Pixels>>>,
-    submenu: Rc<Cell<Bounds<Pixels>>>,
+    trigger: Spot,
+    submenu: Spot,
     rows: Places,
 }
 
 impl Flyout {
     pub fn new(cx: &mut App) -> Self {
+        let trigger = Spot::default();
+        BUTTONS.with_borrow_mut(|buttons| buttons.push(Rc::downgrade(&trigger)));
         Self {
-            opening: Opening::menu(),
+            opening: Arrival::new(),
             open: false,
             from: Point::default(),
             active: None,
             by_keys: false,
             beside: None,
+            gone: None,
             pointer: Point::default(),
             focus: cx.focus_handle(),
             before: None,
-            trigger: Rc::default(),
-            submenu: Rc::default(),
+            trigger,
+            submenu: Spot::default(),
             rows: Places::default(),
         }
     }
@@ -72,11 +100,23 @@ impl Flyout {
             return;
         }
         self.open = open;
-        self.opening.turn(open, cx.look().reduce_motion);
+        let now = cx.background_executor().now();
+        let reduce = cx.look().reduce_motion;
+        if open && self.follows(now) {
+            self.opening = Arrival::new().arrived();
+        } else {
+            self.opening.turn(open, reduce);
+        }
+        if !open {
+            let mine = Rc::downgrade(&self.trigger);
+            CLOSED.with_borrow_mut(|closed| *closed = Some((now, mine)));
+            self.let_go(reduce);
+        }
         if open {
             self.before = window.focused(cx);
             self.active = None;
             self.beside = None;
+            self.gone = None;
             self.pointer = window.mouse_position();
             window.focus(&self.focus, cx);
         } else if let Some(before) = self.before.take() {
@@ -84,10 +124,31 @@ impl Flyout {
         }
     }
 
+    /// Another flyout has closed a moment ago, and this one takes its place.
+    fn follows(&self, now: Instant) -> bool {
+        CLOSED.with_borrow(|closed| {
+            closed.as_ref().is_some_and(|(at, whose)| {
+                let other = whose
+                    .upgrade()
+                    .is_none_or(|w| !Rc::ptr_eq(&w, &self.trigger));
+                other && now.duration_since(*at) < motion::menu_next()
+            })
+        })
+    }
+
+    /// Lets the submenu fade away.
+    fn let_go(&mut self, reduce: bool) {
+        if let Some(mut beside) = self.beside.take() {
+            beside.opening.turn(false, reduce);
+            self.gone = Some(beside);
+        }
+    }
+
     /// Opens where the pointer is.
     pub fn open_at(&mut self, from: Point<Pixels>, window: &mut Window, cx: &mut App) {
         self.from = from;
         self.open = false;
+        self.opening = Arrival::new();
         self.trigger.set(Bounds::default());
         self.turn(true, window, cx);
     }
@@ -107,65 +168,58 @@ pub enum Body {
     Panel(Size<Pixels>, AnyElement),
 }
 
-/// Which corner stays where it is while the rest comes out.
+/// The side of its button it comes from.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Corner {
-    pub right: bool,
-    pub foot: bool,
+pub enum From {
+    #[default]
+    Above,
+    Below,
+    /// A line of another menu, to its left.
+    Beside,
 }
 
-impl Corner {
+impl From {
     fn of(anchor: Anchor) -> Self {
-        Self {
-            right: matches!(anchor, Anchor::TopRight | Anchor::BottomRight),
-            foot: matches!(anchor, Anchor::BottomLeft | Anchor::BottomRight),
+        match anchor {
+            Anchor::BottomLeft | Anchor::BottomRight => Self::Below,
+            _ => Self::Above,
         }
     }
 }
 
-/// A raised panel, `open` of the way out of its button. It takes its whole
-/// room at once, so nothing around it moves.
+/// A raised panel on its way out of its button. It has its whole size from
+/// the first frame and moves as one piece, while the light on its edge comes
+/// to rest with it.
 pub(super) fn panel(
     whole: Size<Pixels>,
-    open: f32,
-    corner: Corner,
+    shown: Shown,
+    from: From,
     content: impl IntoElement,
     cx: &App,
 ) -> Div {
     let look = cx.look();
-    let grown = |whole: Pixels, from: f32| (whole * (from + (1. - from) * open)).round();
+    let left = 1. - shown.way;
+    let rise = motion::menu_rise() * left;
+    let (x, y) = match from {
+        From::Above => (px(0.), -rise),
+        From::Below => (px(0.), rise),
+        From::Beside => (-rise, px(0.)),
+    };
+    let edge = look.edge(Relief::Raised, Reach::Panel);
     div()
+        .relative()
+        .left(x)
+        .top(y)
         .flex()
         .flex_col()
         .flex_none()
         .w(whole.width)
         .h(whole.height)
-        .when(corner.foot, |el| el.justify_end())
-        .when(corner.right, |el| el.items_end())
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .when(corner.foot, |el| el.justify_end())
-                .when(corner.right, |el| el.items_end())
-                .w(grown(whole.width, motion::menu_from().0))
-                .h(grown(whole.height, motion::menu_from().1))
-                .overflow_hidden()
-                .opacity((open / motion::seen_by()).min(1.))
-                .bg(look.tone.overlay)
-                .shadow(look.shadow(Depth::Overlay))
-                .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .w(whole.width)
-                        .h(whole.height)
-                        .opacity(arrival(open, motion::rows_from()))
-                        .child(content),
-                ),
-        )
+        .opacity(shown.seen)
+        .bg(look.tone.overlay)
+        .shadow(look.shadow(Depth::Overlay))
+        .lit(radius::card(), edge.turned(-motion::menu_light() * left))
+        .child(content)
 }
 
 /// A line of an open menu as the keyboard sees it.
@@ -213,7 +267,14 @@ fn open_beside(flyout: &mut Flyout, line: usize, first: Option<usize>, reduce: b
     if flyout.beside.is_some_and(|beside| beside.line == line) {
         return;
     }
-    let mut opening = Opening::menu();
+    // Back to the one that is fading, or straight to the next one.
+    let back = flyout.gone.take().filter(|gone| gone.line == line);
+    let next = flyout.beside.is_some();
+    let mut opening = match back {
+        Some(back) => back.opening,
+        None if next => Arrival::new().arrived(),
+        None => Arrival::new(),
+    };
     opening.turn(true, reduce);
     flyout.beside = Some(Beside {
         line,
@@ -253,7 +314,7 @@ fn keys(
         }
         "escape" | "left" => {
             flyout.update(cx, |flyout, cx| {
-                flyout.beside = None;
+                flyout.let_go(reduce);
                 cx.notify();
             });
             cx.stop_propagation();
@@ -265,7 +326,10 @@ fn keys(
             if beside.is_none() && !inner[at].inside.is_empty() {
                 let first = next(&inner[at].inside, None, true);
                 flyout.update(cx, |flyout, cx| {
-                    flyout.beside = None;
+                    if let Some(beside) = flyout.beside.as_mut().filter(|b| b.line == at) {
+                        beside.active = first;
+                        beside.by_keys = true;
+                    }
                     open_beside(flyout, at, first, reduce);
                     cx.notify();
                 });
@@ -287,7 +351,7 @@ fn keys(
             _ => {
                 flyout.active = to;
                 flyout.by_keys = true;
-                flyout.beside = None;
+                flyout.let_go(reduce);
             }
         }
         cx.notify();
@@ -316,16 +380,12 @@ fn come_to(flyout: &Entity<Flyout>, at: usize, holds: bool, window: &Window, cx:
         flyout.active = Some(at);
         flyout.by_keys = false;
         if holds {
-            flyout.beside = flyout
-                .beside
-                .filter(|beside| beside.line == at)
-                .map(|beside| Beside {
-                    active: None,
-                    ..beside
-                });
+            if let Some(beside) = flyout.beside.as_mut().filter(|b| b.line == at) {
+                beside.active = None;
+            }
             open_beside(flyout, at, None, reduce);
         } else {
-            flyout.beside = None;
+            flyout.let_go(reduce);
         }
         cx.notify();
     });
@@ -335,20 +395,22 @@ fn come_to(flyout: &Entity<Flyout>, at: usize, holds: bool, window: &Window, cx:
 fn surface(
     flyout: &Entity<Flyout>,
     body: Body,
-    corner: Corner,
+    from: From,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
     let now = cx.background_executor().now();
-    let (shown, moving, beside) = flyout.update(cx, |flyout, _| {
+    let (there, moving, beside, gone) = flyout.update(cx, |flyout, _| {
         let mut moving = flyout.opening.step(now);
-        if let Some(beside) = &mut flyout.beside {
+        for beside in [&mut flyout.beside, &mut flyout.gone].into_iter().flatten() {
             moving |= beside.opening.step(now);
         }
+        flyout.gone = flyout.gone.filter(|gone| gone.opening.shown().seen > 0.);
         (
-            flyout.open || flyout.opening.part() > 0.,
+            flyout.open || flyout.opening.shown().seen > 0.,
             moving,
             flyout.beside,
+            flyout.gone,
         )
     });
     if moving {
@@ -357,13 +419,13 @@ fn surface(
     if beside.is_none() {
         flyout.read(cx).submenu.set(Bounds::default());
     }
-    if !shown {
+    if !there {
         return None;
     }
-    let (open, active, at_once, focus, trigger, submenu) = {
+    let (shown, active, at_once, focus, trigger, submenu) = {
         let flyout = flyout.read(cx);
         (
-            flyout.opening.part(),
+            flyout.opening.shown(),
             flyout.active,
             !flyout.by_keys,
             flyout.focus.clone(),
@@ -373,17 +435,26 @@ fn surface(
     };
     let mut lines = Vec::new();
     let mut inner = None;
+    let mut going = None;
     let content = match body {
-        Body::Panel(size, content) => panel(size, open, corner, content, cx).into_any_element(),
+        Body::Panel(size, content) => panel(size, shown, from, content, cx).into_any_element(),
         Body::Menu(mut menu) => {
             lines = menu.lines();
             let rows = flyout.read(cx).rows.clone();
+            let place = |line: usize| rows.borrow().get(line).copied().unwrap_or_default();
+            if let Some(gone) = gone.filter(|gone| beside.is_none_or(|b| b.line != gone.line)) {
+                going = menu.take_inside(gone.line).map(|menu| {
+                    let menu = menu.shown(gone.opening.shown()).from(From::Beside);
+                    (menu, place(gone.line))
+                });
+            }
             if let Some(beside) = beside {
                 inner = menu.take_inside(beside.line).map(|menu| {
                     let (enter, leave) = (flyout.clone(), flyout.clone());
                     let inside = lines[beside.line].inside.clone();
                     let menu = menu
-                        .open(beside.opening.part())
+                        .shown(beside.opening.shown())
+                        .from(From::Beside)
                         .guided(beside.active, !beside.by_keys, move |at, _, cx| {
                             enter.update(cx, |flyout, cx| {
                                 let Some(beside) = &mut flyout.beside else {
@@ -397,14 +468,13 @@ fn surface(
                             });
                         })
                         .picked(move |at, window, cx| pick(&leave, &inside, at, window, cx));
-                    let row = rows.borrow().get(beside.line).copied();
-                    (menu, row.unwrap_or_default())
+                    (menu, place(beside.line))
                 });
             }
             let (come, take) = (flyout.clone(), flyout.clone());
             let (held, picked) = (lines.clone(), lines.clone());
-            menu.open(open)
-                .corner(corner)
+            menu.shown(shown)
+                .from(from)
                 .tells(rows)
                 .guided(active, at_once, move |at, window, cx| {
                     come_to(&come, at, !held[at].inside.is_empty(), window, cx)
@@ -434,21 +504,21 @@ fn surface(
                 if !out.read(cx).open || on(&trigger) || on(&seen) {
                     return;
                 }
-                // A press outside only closes the menu.
-                cx.stop_propagation();
+                // A press outside only closes the menu, unless it is meant
+                // for another one.
+                if !on_button(event.position) {
+                    cx.stop_propagation();
+                }
                 close(&out, window, cx);
             })
             .child(content)
+            .when_some(going, |el, (menu, row)| {
+                el.child(deferred(at_line(row).child(menu)).with_priority(POPUP_PRIORITY))
+            })
             .when_some(inner, |el, (menu, row)| {
-                // Its first line stands beside the line it belongs to.
-                let beside = Bounds::new(row.origin - point(px(0.), size::menu_pad()), row.size);
                 el.child(
                     deferred(
-                        Positioner::side(beside)
-                            .placement(Placement::Right)
-                            .align(Align::Start)
-                            .offset(size::menu_pad() - space::s4())
-                            .margin(space::s8())
+                        at_line(row)
                             .occlude()
                             .on_position(move |at| submenu.set(at.bounds))
                             .child(menu),
@@ -458,6 +528,16 @@ fn surface(
             })
             .into_any_element(),
     )
+}
+
+/// Where a submenu stands: its first line beside the line it belongs to.
+fn at_line(row: Bounds<Pixels>) -> Positioner {
+    let beside = Bounds::new(row.origin - point(px(0.), size::menu_pad()), row.size);
+    Positioner::side(beside)
+        .placement(Placement::Right)
+        .align(Align::Start)
+        .offset(size::menu_pad() - space::s4())
+        .margin(space::s8())
 }
 
 type Trigger = Box<dyn FnOnce(bool, Handler) -> AnyElement>;
@@ -525,7 +605,7 @@ impl RenderOnce for Opens {
                 cx.stop_propagation();
                 toggle(&press, window, cx)
             });
-        let content = surface(&flyout, self.body, Corner::of(self.anchor), window, cx);
+        let content = surface(&flyout, self.body, From::of(self.anchor), window, cx);
         let popup = Popup::new(self.id, trigger)
             .anchor(self.anchor)
             .offset(space::s4())
@@ -545,7 +625,7 @@ pub fn menu_at(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let from = flyout.read(cx).from;
-    let content = surface(flyout, Body::Menu(menu), Corner::default(), window, cx)?;
+    let content = surface(flyout, Body::Menu(menu), From::default(), window, cx)?;
     Some(
         deferred(
             Positioner::corner(Anchor::TopLeft, from)

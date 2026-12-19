@@ -18,6 +18,9 @@ pub struct Spring {
 }
 
 impl Spring {
+    /// How far into a movement its first frame is.
+    const FIRST: Duration = Duration::from_millis(8);
+
     pub fn at(value: f32, response: Duration) -> Self {
         Self {
             value,
@@ -58,9 +61,11 @@ impl Spring {
 
     /// Moves on to `now` and says whether another frame is needed.
     pub fn step(&mut self, now: Instant) -> bool {
+        // The frame that starts a movement shows it already under way.
         let dt = self
             .last
-            .map_or(0., |last| now.duration_since(last).as_secs_f32());
+            .map_or(Self::FIRST, |last| now.duration_since(last));
+        let dt = dt.as_secs_f32();
         if !self.moving() {
             self.last = None;
             return false;
@@ -166,8 +171,9 @@ impl Opening {
     pub fn field() -> Self {
         Self::new(motion::open(), motion::close())
     }
-    pub fn menu() -> Self {
-        Self::new(motion::menu_open(), motion::menu_close())
+    /// How warm a thing is under the pointer.
+    pub fn warmth() -> Self {
+        Self::new(motion::warm(), motion::cool())
     }
     pub fn fold() -> Self {
         Self::new(motion::fold(), motion::fold())
@@ -209,11 +215,68 @@ impl Opening {
     }
 }
 
+/// How far a menu, a panel or a few words of help have come.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown {
+    /// The part of its way it has made.
+    pub way: f32,
+    /// How much of it is seen.
+    pub seen: f32,
+}
+
+impl Shown {
+    pub const WHOLE: Self = Self { way: 1., seen: 1. };
+}
+
+/// Something that comes out of a button and goes again. It is whole from the
+/// first frame, so nothing in it moves against anything else.
+#[derive(Clone, Copy, Debug)]
+pub struct Arrival {
+    way: Opening,
+    seen: Opening,
+}
+
+impl Arrival {
+    pub fn new() -> Self {
+        Self {
+            way: Opening::new(motion::menu_open(), motion::menu_open()),
+            seen: Opening::new(motion::menu_seen(), motion::menu_close()),
+        }
+    }
+    /// Already there.
+    pub fn arrived(mut self) -> Self {
+        self.way = self.way.opened();
+        self.seen = self.seen.opened();
+        self
+    }
+    pub fn turn(&mut self, open: bool, reduce: bool) {
+        self.way.turn(open, reduce);
+        self.seen.turn(open, reduce);
+    }
+    /// Moves on to `now` and says whether another frame is needed.
+    pub fn step(&mut self, now: Instant) -> bool {
+        let way = self.way.step(now);
+        // Once it is no longer seen, nobody sees where it goes.
+        self.seen.step(now) || way && self.seen.part() > 0.
+    }
+    pub fn shown(&self) -> Shown {
+        Shown {
+            way: self.way.part(),
+            seen: self.seen.part(),
+        }
+    }
+}
+
 /// How much of a part has arrived when the whole is at `progress`, for parts
 /// that come one after another.
 pub fn arrival(progress: f32, from: f32) -> f32 {
     let t = ((progress - from) / (1. - from).max(f32::EPSILON)).clamp(0., 1.);
     t * t * (3. - 2. * t)
+}
+
+/// How much of a part has arrived that comes between two moments.
+pub fn between(progress: f32, from: f32, by: f32) -> f32 {
+    arrival((progress / by).min(1.), from / by)
 }
 
 /// Where the light stands around something that works.

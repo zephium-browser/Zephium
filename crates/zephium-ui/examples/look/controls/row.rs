@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::slip::Place;
-use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed};
+use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed, Warm};
 use crate::glyph::{Glyph, Sign};
 use crate::material::focus_ring;
 use crate::motion::{arrival, Opening};
@@ -117,13 +117,14 @@ impl TabRow {
 }
 
 /// What a row lies on: nothing, a breath of tone under the pointer, or a slip.
-fn ground(slip: bool, chosen: bool, pointer: Pointer, look: &Look) -> Hsla {
-    match (chosen, pointer) {
-        (_, Pointer::Down) => look.fill.quiet_pressed,
-        (true, _) if slip => look.fill.slip,
-        (false, Pointer::Over) => look.fill.quiet.opacity(0.6),
-        _ => gpui::transparent_black(),
-    }
+fn ground(slip: bool, chosen: bool, warm: Warm, look: &Look) -> Hsla {
+    let none = gpui::transparent_black();
+    let (away, over) = match (chosen, slip) {
+        (true, true) => (look.fill.slip, look.fill.slip),
+        (true, false) => (none, none),
+        (false, _) => (none, look.fill.quiet.opacity(0.6)),
+    };
+    warm.tone(away, over, look.fill.quiet_pressed)
 }
 
 impl RenderOnce for TabRow {
@@ -131,15 +132,18 @@ impl RenderOnce for TabRow {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
         let pointer = touch.pointer(cx);
+        let warm = touch.warm(window, cx);
         let here = pointer != Pointer::Away;
-        let words = if self.chosen || here || self.strong {
-            look.ink.primary
-        } else {
-            look.ink.secondary
+        let ink = &look.ink;
+        let inked = |strong: bool| {
+            let rest = if strong { ink.primary } else { ink.secondary };
+            warm.tone(rest, ink.primary, ink.primary)
         };
+        let words = inked(self.chosen || self.strong);
+        let sign_ink = inked(self.chosen);
         // A slip that slides is drawn by the list.
         let slip = self.chosen && self.place.is_none();
-        let tone = ground(slip, self.chosen, pointer, &look);
+        let tone = ground(slip, self.chosen, warm, &look);
         let indent = size::indent() * self.depth as f32;
         let guide = self.guide == Guide::Through && self.depth > 0;
         let el = div()
@@ -183,15 +187,7 @@ impl RenderOnce for TabRow {
                 )
             })
             .when_some(self.sign, |el, sign| {
-                el.child(
-                    Glyph::new(sign)
-                        .size(size::icon_m())
-                        .color(if self.chosen || here {
-                            look.ink.primary
-                        } else {
-                            look.ink.secondary
-                        }),
-                )
+                el.child(Glyph::new(sign).size(size::icon_m()).color(sign_ink))
             })
             .children(self.picture)
             .when_some(self.run, |el, run| {
@@ -370,7 +366,8 @@ impl RenderOnce for ListRow {
         let here = pointer != Pointer::Away || self.chosen || touch.shows_focus(window);
         // A slip that slides is drawn by the list.
         let slip = self.chosen && self.place.is_none();
-        let tone = ground(slip, self.chosen, pointer, &look);
+        let warm = touch.warm(window, cx);
+        let tone = ground(slip, self.chosen, warm, &look);
         let el = div()
             .id(self.id)
             .role(Role::ListItem)

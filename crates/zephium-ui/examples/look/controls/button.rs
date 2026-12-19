@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::menu::Tooltip;
-use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed};
+use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed, Warm};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
 use crate::tokens::{opacity, size, space, text, ActiveLook, Buttons, Depth, Look, Step};
@@ -102,110 +102,98 @@ pub(super) struct Ground {
 
 /// The usual ground of everything that is pressed: a raised piece with a lit
 /// edge, which sinks under the finger.
-pub(super) fn ground(pointer: Pointer, on: bool, look: &Look) -> Ground {
+pub(super) fn ground(warm: Warm, on: bool, look: &Look) -> Ground {
     let fill = &look.fill;
-    if look.buttons == Buttons::Quiet {
-        return Ground {
-            tone: match pointer {
-                Pointer::Away if on => fill.quiet_on,
-                Pointer::Away => fill.quiet,
-                Pointer::Over => fill.quiet_hover,
-                Pointer::Down => fill.quiet_pressed,
-            },
-            edge: None,
-            depth: Depth::Level,
-        };
-    }
+    let quiet = look.buttons == Buttons::Quiet;
+    let (away, over, down) = if quiet {
+        (fill.quiet, fill.quiet_hover, fill.quiet_pressed)
+    } else {
+        (fill.rest, fill.hover, fill.pressed)
+    };
+    let away = match (on, quiet) {
+        (false, _) => away,
+        (true, true) => fill.quiet_on,
+        (true, false) => fill.on,
+    };
     let raised = look.edge(Relief::Raised, Reach::Control);
     let lit = raised.gain(look.edge.hover_gain);
-    let (tone, edge, depth) = match pointer {
-        Pointer::Away if on => (fill.on, lit, Depth::Level),
-        Pointer::Away => (fill.rest, raised, Depth::Control),
-        Pointer::Over => (fill.hover, lit, Depth::Control),
-        Pointer::Down => (
-            fill.pressed,
-            look.edge(Relief::Sunken, Reach::Control),
-            Depth::Level,
-        ),
-    };
+    let sunken = look.edge(Relief::Sunken, Reach::Control);
     Ground {
-        tone,
-        edge: Some(edge),
-        depth,
+        tone: warm.tone(away, over, down),
+        edge: (!quiet).then(|| warm.edge(if on { lit } else { raised }, lit, sunken)),
+        depth: if quiet || on || warm.down {
+            Depth::Level
+        } else {
+            Depth::Control
+        },
     }
 }
 
-pub(super) fn paint(kind: ButtonKind, pointer: Pointer, on: bool, look: &Look) -> Paint {
+pub(super) fn paint(kind: ButtonKind, warm: Warm, on: bool, look: &Look) -> Paint {
     let (fill, ink) = (&look.fill, &look.ink);
+    let sign = warm.tone(
+        if on { ink.primary } else { ink.secondary },
+        ink.primary,
+        ink.primary,
+    );
     match kind {
         ButtonKind::Main => {
             let m = &look.main;
-            let shade = |top: Hsla, bottom: Hsla| {
-                linear_gradient(
+            let top = warm.tone(m.top, m.hover_top, m.pressed);
+            let bottom = warm.tone(m.bottom, m.hover_bottom, m.pressed);
+            Paint {
+                fill: linear_gradient(
                     180.,
                     linear_color_stop(top, 0.),
                     linear_color_stop(bottom, 1.),
-                )
-            };
-            Paint {
-                fill: match pointer {
-                    Pointer::Away => shade(m.top, m.bottom),
-                    Pointer::Over => shade(m.hover_top, m.hover_bottom),
-                    Pointer::Down => m.pressed.into(),
-                },
-                edge: (pointer != Pointer::Down).then(|| look.main_edge()),
+                ),
+                edge: (!warm.down).then(|| look.main_edge()),
                 words: ink.on_ink,
                 sign: ink.on_ink,
-                depth: if pointer == Pointer::Down {
+                depth: if warm.down {
                     Depth::Level
                 } else {
                     Depth::Control
                 },
             }
         }
-        ButtonKind::Usual | ButtonKind::Danger => {
-            let danger = kind == ButtonKind::Danger;
-            let words = if danger {
-                look.status.bad.text
-            } else {
-                ink.primary
-            };
-            let ground = ground(pointer, on, look);
-            let tone = match pointer {
-                Pointer::Over if danger => ground.tone.blend(look.status.bad.wash),
-                _ => ground.tone,
-            };
+        ButtonKind::Usual => {
+            let ground = ground(warm, on, look);
             Paint {
-                fill: tone.into(),
+                fill: ground.tone.into(),
                 edge: ground.edge,
-                words,
-                sign: if danger || on || pointer != Pointer::Away {
-                    words
-                } else {
-                    ink.secondary
-                },
+                words: ink.primary,
+                sign,
+                depth: ground.depth,
+            }
+        }
+        ButtonKind::Danger => {
+            let ground = ground(warm, on, look);
+            let wash = look.status.bad.wash;
+            let wash = warm.tone(wash.opacity(0.), wash, wash.opacity(0.));
+            Paint {
+                fill: ground.tone.blend(wash).into(),
+                edge: ground.edge,
+                words: look.status.bad.text,
+                sign: look.status.bad.text,
                 depth: ground.depth,
             }
         }
         ButtonKind::Bare => Paint {
-            fill: match pointer {
-                Pointer::Away if on => fill.quiet_on,
-                Pointer::Away => gpui::transparent_black(),
-                Pointer::Over => fill.quiet,
-                Pointer::Down => fill.quiet_pressed,
-            }
-            .into(),
+            fill: warm
+                .tone(
+                    if on {
+                        fill.quiet_on
+                    } else {
+                        gpui::transparent_black()
+                    },
+                    fill.quiet,
+                    fill.quiet_pressed,
+                )
+                .into(),
             edge: None,
-            words: if pointer == Pointer::Away && !on {
-                ink.secondary
-            } else {
-                ink.primary
-            },
-            sign: if pointer == Pointer::Away && !on {
-                ink.secondary
-            } else {
-                ink.primary
-            },
+            words: sign,
+            sign,
             depth: Depth::Level,
         },
     }
@@ -301,8 +289,8 @@ impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
-        let pointer = touch.pointer(cx);
-        let mut paint = paint(self.kind, pointer, self.on, &look);
+        let warm = touch.warm(window, cx);
+        let mut paint = paint(self.kind, warm, self.on, &look);
         let h = self.size.height();
         let round = h / 2.;
         let has_sign = self.sign.is_some();
@@ -443,12 +431,12 @@ impl RenderOnce for MenuButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
-        let pointer = if self.open {
-            Pointer::Away
+        let warm = if self.open {
+            Pointer::Away.into()
         } else {
-            touch.pointer(cx)
+            touch.warm(window, cx)
         };
-        let paint = paint(self.kind, pointer, self.open, &look);
+        let paint = paint(self.kind, warm, self.open, &look);
         let h = self.size.height();
         let has_sign = self.sign.is_some();
         let el = div()
@@ -542,51 +530,27 @@ impl RenderOnce for SplitButton {
             Touch::new(&(self.id.clone(), "second").into(), self.held, window, cx),
         );
         // In the gallery one half shows the pointer; alive, each has its own.
-        let shown = |touch: &Touch, mine: bool, cx: &App| match self.held.pointer {
-            Some(_) if !mine => Pointer::Away,
-            _ => touch.pointer(cx),
+        let mut shown = |touch: &Touch, mine: bool| match self.held.pointer {
+            Some(_) if !mine => Pointer::Away.into(),
+            _ => touch.warm(window, cx),
         };
-        let (a, b) = (
-            shown(&first, !self.on_more, cx),
-            shown(&second, self.on_more, cx),
-        );
+        let (a, b) = (shown(&first, !self.on_more), shown(&second, self.on_more));
         let size = ButtonSize::Medium;
         let (h, round) = (size.height(), size.height() / 2.);
-        let rest = paint(self.kind, Pointer::Away, false, &look);
-        let whole = match (a, b) {
-            (Pointer::Away, Pointer::Away) => rest,
-            _ => Paint {
-                edge: paint(self.kind, Pointer::Over, false, &look).edge,
-                ..rest
-            },
+        // The edge is one, and warms with either half.
+        let heat = a.heat.max(b.heat);
+        let whole = Paint {
+            edge: paint(self.kind, Warm { down: false, heat }, false, &look).edge,
+            ..paint(self.kind, Pointer::Away.into(), false, &look)
         };
-        let half = |pointer: Pointer| -> (Hsla, Hsla) {
-            let p = paint(
-                if self.kind == ButtonKind::Main {
-                    ButtonKind::Main
-                } else {
-                    ButtonKind::Usual
-                },
-                pointer,
-                false,
-                &look,
-            );
-            let wash = match (self.kind, pointer) {
-                (_, Pointer::Away) => gpui::transparent_black(),
-                (ButtonKind::Main, Pointer::Over) => look.ink.on_ink.opacity(0.08),
-                (ButtonKind::Main, Pointer::Down) => look.ink.on_ink.opacity(0.16),
-                (_, Pointer::Over) => look.fill.quiet,
-                (_, Pointer::Down) => look.fill.quiet_pressed,
-            };
-            let words = if self.kind == ButtonKind::Main {
-                p.words
-            } else {
-                look.ink.primary
-            };
-            (wash, words)
+        let (words, over, down) = if self.kind == ButtonKind::Main {
+            let ink = look.ink.on_ink;
+            (ink, ink.opacity(0.08), ink.opacity(0.16))
+        } else {
+            (look.ink.primary, look.fill.quiet, look.fill.quiet_pressed)
         };
-        let (wash_a, words) = half(a);
-        let (wash_b, _) = half(b);
+        let wash = |warm: Warm| warm.tone(over.opacity(0.), over, down);
+        let (wash_a, wash_b) = (wash(a), wash(b));
         let part = |el: Div| {
             el.h_full()
                 .flex()
