@@ -28,11 +28,24 @@
     now = performance.now();
     return everyWhileVisible(1000, () => (now = performance.now()));
   });
-  // A seek holds its place until native reports the next state.
+  // A scheduled seek can still leave the page unchanged. Preview it only
+  // until the next report or the end of the command's observation window.
   let sought = $state.raw<{ for: object; seconds: number } | null>(null);
   let position = $derived(
     sought && sought.for === player ? sought.seconds : mediaPlayer.position(now),
   );
+  $effect(() => {
+    const target = sought;
+    if (!target) return;
+    if (target.for !== player) {
+      sought = null;
+      return;
+    }
+    const timeout = setTimeout(() => {
+      if (sought === target) sought = null;
+    }, 5000);
+    return () => clearTimeout(timeout);
+  });
   let duration = $derived(player?.duration ?? null);
   let progress = $derived(fraction(position, duration));
 
@@ -45,11 +58,12 @@
     else mediaPlayer.play();
   }
 
-  function seek(event: Event) {
+  async function seek(event: Event) {
     const seconds = Number((event.currentTarget as HTMLInputElement).value);
     if (!player || !Number.isFinite(seconds)) return;
-    sought = { for: player, seconds };
-    mediaPlayer.seek(seconds);
+    const target = { for: player, seconds };
+    sought = target;
+    if (!(await mediaPlayer.seek(seconds)) && sought === target) sought = null;
   }
 </script>
 
