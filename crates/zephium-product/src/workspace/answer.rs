@@ -644,6 +644,74 @@ impl Answer {
         exprs.iter().map(|e| ctx.eval(e, None).ok()).collect()
     }
 
+    /// A text that calls one option the cheaper one while every cost worked
+    /// out in a table says another is. Returns the text's id, what to say
+    /// about it, and the same part as the sums have it.
+    pub(super) fn belied(&self, sources: &[Source]) -> Option<(u16, String, Part)> {
+        let (columns, sums) = self.blocks.iter().find_map(|b| {
+            let Part::Table { columns, rows, .. } = &b.part else {
+                return None;
+            };
+            let sums: Vec<(&Vec<Cell>, Vec<i128>)> = rows
+                .iter()
+                .filter_map(|row| Some((row, self.worth(sources, &paid(row, columns.len())?)?)))
+                .collect();
+            (columns.len() > 2 && !sums.is_empty()).then_some((columns, sums))
+        })?;
+        let (row, last) = sums.last()?;
+        let low = last.iter().min()?;
+        let least = last.iter().position(|v| v == low)?;
+        if last.iter().filter(|v| *v == low).count() > 1 {
+            return None;
+        }
+        self.blocks.iter().find_map(|b| {
+            let Part::Text {
+                title,
+                text,
+                sources,
+                cases,
+                ..
+            } = &b.part
+            else {
+                return None;
+            };
+            let first = text.split_inclusive(". ").next().unwrap_or(text);
+            let named = called_cheaper(title, &columns[1..])
+                .or_else(|| called_cheaper(first, &columns[1..]))?;
+            if !cases.is_empty() || sums.iter().any(|(_, v)| v.iter().min() == v.get(named)) {
+                return None;
+            }
+            let (says, is) = (&columns[named + 1], &columns[least + 1]);
+            let values: Vec<Amount> = row
+                .iter()
+                .skip(1)
+                .filter_map(|c| match c {
+                    Cell::Calculated(ops) => match ops.split_last()? {
+                        (Op::Unit(unit), sum) => Some(Amount {
+                            value: sum.to_vec(),
+                            unit: unit.clone(),
+                        }),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            let each = columns[1..].iter().enumerate();
+            let each: Vec<_> = each.map(|(i, c)| format!("{c} {{{}}}", i + 1)).collect();
+            Some((
+                b.id,
+                format!("text {} calls {says} the cheaper one, but by the sums in the table it is {is}: write that text again under the same id, with {is} as the cheaper one", b.id),
+                Part::Text {
+                    title: is.clone(),
+                    text: format!("{}.", each.join(", ")),
+                    sources: sources.clone(),
+                    cases: vec![],
+                    values,
+                },
+            ))
+        })
+    }
+
     /// Keeps a table's pick only where there is a choice between options,
     /// and makes one that was written as a number follow the controls.
     /// Returns what the lead has to know.
@@ -688,24 +756,10 @@ impl Answer {
         };
         let moved = |ops: &Formula| ops.iter().any(|op| matches!(op, Op::Control(_)));
         // The last row worked out for every option decides: the least money.
-        let costs = rows.iter().rev().find_map(|row| {
-            let all: Vec<Formula> = row
-                .iter()
-                .skip(1)
-                .filter_map(|c| match c {
-                    Cell::Calculated(ops) => match ops.split_last() {
-                        Some((Op::Unit(u), sum))
-                            if matches!(u.as_str(), "EUR" | "USD" | "GBP" | "€" | "$" | "£") =>
-                        {
-                            Some(sum.to_vec())
-                        }
-                        _ => None,
-                    },
-                    _ => None,
-                })
-                .collect();
-            (all.len() + 1 == columns.len() && all.iter().any(moved)).then_some(all)
-        });
+        let costs = rows
+            .iter()
+            .rev()
+            .find_map(|row| paid(row, columns.len()).filter(|all| all.iter().any(moved)));
         if let Some(costs) = costs {
             let now = self.worth(sources, &costs);
             let least = now.as_ref().and_then(|now| {
@@ -1506,6 +1560,89 @@ pub(super) fn unsupported(part: &Part, sources: &[Source], request: &str) -> Res
 
 const NO_PICK: &str =
     "the pick was left out: write it as a formula that follows the controls, or leave it";
+
+/// The sums of a row that gives every option's cost in money.
+fn paid(row: &[Cell], columns: usize) -> Option<Vec<Formula>> {
+    let money = |c: &Cell| match c {
+        Cell::Calculated(ops) => match ops.split_last() {
+            Some((Op::Unit(u), sum))
+                if matches!(u.as_str(), "EUR" | "USD" | "GBP" | "€" | "$" | "£") =>
+            {
+                Some(sum.to_vec())
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let all: Option<Vec<Formula>> = row.iter().skip(1).map(money).collect();
+    all.filter(|all| !all.is_empty() && all.len() + 1 == columns)
+}
+
+/// The option that `said` calls the cheaper one, where that is plain: the
+/// only one named before the word, or the only one after it.
+fn called_cheaper(said: &str, options: &[String]) -> Option<usize> {
+    const CHEAPER: &[&str] = &[
+        "cheaper",
+        "cheapest",
+        "less expensive",
+        "costs less",
+        "cost less",
+        "costs the least",
+        "lower cost",
+        "lowest cost",
+        "günstiger",
+        "günstigste",
+        "billiger",
+        "billigste",
+        "kostet weniger",
+        "moins cher",
+        "coûte moins",
+        "más barat",
+        "cuesta menos",
+        "più economic",
+        "costa meno",
+        "mais barat",
+        "custa menos",
+        "goedkoper",
+        "tańsz",
+    ];
+    const NOT: &[&str] = &[
+        "not", "isn't", "isn’t", "no", "nicht", "kein", "keine", "pas", "non", "não", "niet", "nie",
+    ];
+    let said = said.to_lowercase();
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_owned())
+            .filter(|w| !w.is_empty())
+            .collect()
+    };
+    if words(&said).iter().any(|w| NOT.contains(&w.as_str())) {
+        return None;
+    }
+    let at = CHEAPER.iter().filter_map(|c| said.find(c)).min()?;
+    let names: Vec<Vec<String>> = options.iter().map(|o| words(o)).collect();
+    // What sets an option's name apart from the others.
+    let own = |i: usize, w: &String| {
+        w.chars().count() > 1
+            && w.chars().any(char::is_alphabetic)
+            && !names
+                .iter()
+                .enumerate()
+                .any(|(j, n)| j != i && n.contains(w))
+    };
+    let only = |part: &str| -> Option<Option<usize>> {
+        let part = words(part);
+        let mut named =
+            (0..names.len()).filter(|&i| names[i].iter().any(|w| own(i, w) && part.contains(w)));
+        match (named.next(), named.next()) {
+            (None, _) => Some(None),
+            (Some(i), None) => Some(Some(i)),
+            _ => None,
+        }
+    };
+    only(&said[..at])?.or(only(&said[at..]).flatten())
+}
 
 /// The column whose sum is the least, none when two are.
 fn cheapest(costs: &[Formula]) -> Option<Formula> {

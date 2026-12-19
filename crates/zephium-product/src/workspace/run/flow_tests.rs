@@ -878,3 +878,44 @@ fn a_workspace_name_is_whole() {
     }
     assert_eq!(tools::whole_name(" "), None);
 }
+
+#[test]
+fn words_do_not_stand_against_the_sums() {
+    let sources = [page(
+        "Model 3 uses 18.52 kWh. ID.3 uses 18.88 kWh. A kWh costs 0.36 €.",
+    )];
+    let block = |id: u16, part: Value| -> Block {
+        serde_json::from_value(json!({"id":id,"part":part})).unwrap()
+    };
+    let mut answer = Answer::default();
+    let year = |used: &str| json!({"calculated":format!("120 * s1(\"{used}\") * s1(\"0.36 €\")"),"unit":"EUR"});
+    let table = json!({"kind":"table","columns":["","Tesla Model 3","VW ID.3"],
+        "rows":[[{"label":"A year"}, year("18.52 kWh"), year("18.88 kWh")]]});
+    answer.put(block(2, table)).unwrap();
+    let mut says = |title: &str, text: &str| {
+        let lead = json!({"kind":"text","title":title,"text":text,"sources":[1]});
+        answer.put(block(1, lead)).unwrap();
+        answer.belied(&sources)
+    };
+    let (id, reason, part) = says("VW ID.3 is slightly cheaper to charge", "It is.").unwrap();
+    assert_eq!(id, 1);
+    assert!(reason.contains("it is Tesla Model 3"));
+    for (title, text) in [
+        ("Model 3 is cheaper than the ID.3", "By a little."),
+        ("The Model 3 wins", "It is the cheaper one to charge."),
+        ("ID.3 is not cheaper", "By a little."),
+        ("ID.3 against Model 3: which is cheaper", "Close."),
+        ("ID.3 has more room", "Both charge fast."),
+    ] {
+        assert!(says(title, text).is_none(), "{title}");
+    }
+    assert!(says("Verdict", "Der ID.3 ist günstiger. Mehr dazu unten.").is_some());
+    // What takes its place passes the same check and says both amounts.
+    answer.put(Block { id, part }).unwrap();
+    assert!(answer.belied(&sources).is_none());
+    let outputs = answer.render(&sources, "").unwrap();
+    let Output::Lead { values, .. } = &outputs[&1] else {
+        panic!("no amounts")
+    };
+    assert!(values.len() == 2 && values[0] < values[1], "{values:?}");
+}

@@ -266,7 +266,7 @@ impl Runs {
                         if wanted.load(Ordering::SeqCst) > 0 {
                             return None;
                         }
-                        let Ok(View::Page { .. }) = self.shown(key, card).await else {
+                        let Ok(View::Page { title, .. }) = self.shown(key, card).await else {
                             return Some(Shown::Clear);
                         };
                         // Taken anew: the window may have drawn it again.
@@ -279,7 +279,14 @@ impl Runs {
                         };
                         match self.refuse_cookies(key, card, page).await {
                             Ok(Banner::Refused) => return Some(Shown::Clear),
+                            // Some checks say so only in their title.
+                            Ok(Banner::None)
+                                if zephium_agentic::WallHeading::classify(&title).is_some() =>
+                            {
+                                now = Shown::Blank
+                            }
                             Ok(Banner::None) => now = Shown::Clear,
+                            Ok(Banner::Shut) => now = Shown::Blank,
                             // Seen twice: it was tried and does not go.
                             Ok(Banner::Stays) if now == Shown::Covered => {
                                 return Some(Shown::Covered)
@@ -361,8 +368,11 @@ impl Runs {
                 .ok_or(Error::Stale)?;
             let look = kept.observation();
             let stays = || {
+                let wall = zephium_agentic::document_wall_heading(look).map(|h| h.reason());
                 if consent::walled(look) {
                     Err(Error::Consent)
+                } else if wall.is_some() {
+                    Ok(Banner::Shut)
                 } else if consent::covered(look) {
                     Ok(Banner::Stays)
                 } else if refused {
@@ -446,6 +456,8 @@ pub(super) enum Banner {
     Refused,
     /// It covers the page and offers no refusal, or kept it.
     Stays,
+    /// No banner: the site shows a check or a refusal in place of the page.
+    Shut,
 }
 
 #[cfg(test)]

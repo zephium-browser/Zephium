@@ -464,6 +464,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             repairs: 0,
             looked: false,
             named: false,
+            belied: false,
             told: false,
             written: false,
             calls: 0,
@@ -730,6 +731,8 @@ pub struct Run<H> {
     /// each once.
     looked: bool,
     named: bool,
+    /// A text was sent back for saying the opposite of the sums.
+    belied: bool,
     told: bool,
     written: bool,
     /// Publish calls behind the answer, and whether more pages were asked

@@ -763,6 +763,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         "publish the table, plan, diagram or chart the question needs".into(),
                     ));
                 }
+                // Words against the sums are written again once; then the
+                // sums speak for themselves.
+                if let Some((id, reason, part)) = self.answer().belied(&self.state.sources) {
+                    if !std::mem::replace(&mut self.belied, true) {
+                        return Err(why(reason));
+                    }
+                    self.publish(Block { id, part }).await?;
+                }
                 // A control that moves nothing is not offered to the person.
                 let mut answer = self.answer().clone();
                 if answer.drop_idle_controls() {
