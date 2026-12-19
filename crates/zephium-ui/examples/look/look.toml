@@ -32,8 +32,11 @@ link_end = "grey 120"
 check_line = 0.4
 # How strong the thin line around a picture is.
 picture_line = 0.08
-# Focus, links, the typing caret and progress, and nothing else.
+# Links, and nothing else.
 accent = { solid = "#4d9ff5", text = "#78b7fa", wash = 0.16 }
+# The ring of keyboard focus, and the ground of marked words.
+focus = "grey 168"
+marked = "white 0.2"
 # The light on the main button.
 main_edge = { near = 1, far = 0, base = 0 }
 
@@ -53,9 +56,6 @@ tertiary = "white 0.47"
 faint = "white 0.16"
 # Words on the main button and on a filled mark.
 on_ink = "grey 14"
-# The line on a switch's slab.
-index_off = "black 0.5"
-index_on = "white 0.9"
 
 [dark.fill]
 # The quiet ground: a button in a bar, a chip, a badge.
@@ -81,7 +81,7 @@ groove = "white 0.1"
 slab = "grey 62"
 slab_hover = "grey 72"
 # The same in a switch, whose groove turns from empty to ink.
-slab_off = "grey 142"
+slab_off = "grey 176"
 slab_on = "grey 26"
 
 [dark.main]
@@ -141,6 +141,8 @@ link_end = "grey 150"
 check_line = 0.52
 picture_line = 0.08
 accent = { solid = "#1670d6", text = "#0f5fb8", wash = 0.1 }
+focus = "grey 92"
+marked = "black 0.13"
 main_edge = { near = 0.4, far = 0, base = 0 }
 
 [light.tone]
@@ -155,8 +157,6 @@ secondary = "black 0.62"
 tertiary = "black 0.56"
 faint = "black 0.16"
 on_ink = "grey 255"
-index_off = "black 0.35"
-index_on = "black 0.8"
 
 [light.fill]
 quiet = "black 0.055"
@@ -291,18 +291,17 @@ badge_pad = 7
 key = 18
 # A key that is drawn.
 key_sign = 12
-switch_w = 40
-switch_slab = 22
-switch_h = 22
+switch_w = 46
+switch_slab = 27
+switch_h = 24
+# How much wider its piece grows under the finger.
+switch_stretch = 4
 # How far a slab stands in from its groove.
 groove_inset = 2
 # And the piece of a choice from its track, the same all round.
 track_inset = 3
 # The room at an option's ends: beside an icon, then beside words.
 segment_pad = [9, 12]
-# The bright line every slab carries: "this is where it stands".
-index_w = 2
-index_h = 8
 channel = 6
 slider_slab_w = 22
 slider_slab_h = 18
@@ -329,7 +328,11 @@ kept = 120
 # A lit edge.
 edge = 1
 # The closed edge of keyboard focus, and of what is chosen on the canvas.
-focus = 2
+focus = 1.5
+# The gap between it and what it goes around.
+focus_gap = 1.5
+# A dot of the canvas.
+dot = 1.5
 # The line between two cards.
 link = 1.25
 # The ring of a working mark.

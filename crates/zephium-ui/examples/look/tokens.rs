@@ -73,7 +73,7 @@ colours! {
     /// are `raised`.
     Tones { well, material, raised, overlay, }
     /// Text and glyphs, strongest first.
-    Ink { primary, secondary, tertiary, faint, on_ink, index_off, index_on, }
+    Ink { primary, secondary, tertiary, faint, on_ink, }
     /// Fills laid over whatever is below, so a control keeps its panel's tone.
     Fills {
         quiet, quiet_hover, quiet_pressed, quiet_on, slip,
@@ -200,7 +200,14 @@ pub struct Look {
     pub edge: Edges,
     pub main: MainFill,
     pub main_edge: EdgeStrength,
+    /// Links, and nothing else.
     pub accent: Tint,
+    /// The ring around what the keyboard is on.
+    #[serde(deserialize_with = "colour")]
+    pub focus: Hsla,
+    /// Behind words that are marked.
+    #[serde(deserialize_with = "colour")]
+    pub marked: Hsla,
     pub status: Status,
     pub raised: Raised,
     pub shadow: Casts,
@@ -499,12 +506,11 @@ numbers! {
         key_sign: Pixels,
         switch_w: Pixels,
         switch_slab: Pixels,
+        switch_stretch: Pixels,
         switch_h: Pixels,
         groove_inset: Pixels,
         track_inset: Pixels,
         segment_pad: (Pixels, Pixels),
-        index_w: Pixels,
-        index_h: Pixels,
         channel: Pixels,
         slider_slab_w: Pixels,
         slider_slab_h: Pixels,
@@ -523,6 +529,8 @@ numbers! {
     line: Lines {
         edge: Pixels,
         focus: Pixels,
+        focus_gap: Pixels,
+        dot: Pixels,
         link: Pixels,
         mark: Pixels,
         icon: f32,

@@ -46,10 +46,10 @@ pub(super) struct Piece {
     pub bounds: Bounds<Pixels>,
     pub corner: Pixels,
     pub warm: Warm,
+    /// Its colour, away from the pointer and under it.
+    pub tones: [Hsla; 2],
     /// How far the light on its edge has turned.
     pub lean: f32,
-    /// The ink of the line that says where it stands.
-    pub index: Option<Hsla>,
 }
 
 pub(super) fn paint_slab(piece: &Piece, look: &Look, window: &mut Window) {
@@ -58,19 +58,16 @@ pub(super) fn paint_slab(piece: &Piece, look: &Look, window: &mut Window) {
         bounds,
         corner,
         warm,
+        tones: [away, over],
         lean,
-        index,
     } = *piece;
     let corners = gpui::Corners::all(corner);
     paint_shadow(shade, bounds, corners, look, window);
-    let tone = warm.tone(look.fill.slab, look.fill.slab_hover, look.fill.slab_hover);
+    let tone = warm.tone(away, over, over);
     window.paint_quad(fill(bounds, tone).corner_radii(corner));
     let edge = look.edge(Relief::Raised, Reach::Control);
     let lit = edge.gain(look.edge.hover_gain);
     Outline::rounded(bounds, corner).paint(&warm.edge(edge, lit, lit).turned(lean), window);
-    if let Some(ink) = index {
-        paint_index(bounds, ink, window);
-    }
 }
 
 /// The shadow of a slab, inside `shade`.
@@ -84,13 +81,6 @@ fn paint_shadow(
     window.with_content_mask(Some(ContentMask { bounds: shade }), |window| {
         window.paint_drop_shadows(slab, corners, &look.shadow(Depth::Slab));
     });
-}
-
-/// The short line in the middle of a slab: "this is where it stands".
-fn paint_index(slab: Bounds<Pixels>, ink: Hsla, window: &mut Window) {
-    let mark = area(size::index_w(), size::index_h());
-    let origin = slab.center() - point(mark.width / 2., mark.height / 2.);
-    window.paint_quad(fill(Bounds::new(origin, mark), ink).corner_radii(size::index_w() / 2.));
 }
 
 /// On or off. On, its groove is full of ink.
@@ -156,7 +146,7 @@ impl RenderOnce for Switch {
                             move |bounds, _, window, cx| {
                                 // Pushed, the slab stretches into its way.
                                 let squeeze = if pointer == Pointer::Down {
-                                    inset
+                                    size::switch_stretch()
                                 } else {
                                     px(0.)
                                 };
@@ -185,8 +175,10 @@ impl RenderOnce for Switch {
                                 let ends = gpui::Corners::all(end);
                                 paint_shadow(bounds, piece, ends, &look, window);
                                 window.paint_quad(fill(piece, tone).corner_radii(end));
-                                let index = mix(look.ink.index_off, look.ink.index_on, part);
-                                paint_index(piece, index, window);
+                                // A piece in the ink needs no light to stand out.
+                                let edge =
+                                    look.edge(Relief::Raised, Reach::Control).gain(1. - part);
+                                Outline::rounded(piece, end).paint(&edge.turned(at.lean()), window);
                             },
                         )
                         .size_full(),
@@ -289,20 +281,20 @@ impl RenderOnce for Slider {
                                 bounds: piece,
                                 corner,
                                 warm,
+                                tones: [look.fill.slab_off; 2],
                                 lean: 0.,
-                                index: Some(look.ink.primary),
                             },
                             &look,
                             window,
                         );
                         if focus {
-                            let out = line::focus() + line::edge();
+                            let out = line::focus() + line::focus_gap();
                             let ring = Bounds::new(
                                 piece.origin - point(out, out),
                                 area(slab.width + out * 2., slab.height + out * 2.),
                             );
                             Outline::rounded(ring, corner + out)
-                                .paint(&Edge::closed(look.accent.solid, line::focus()), window);
+                                .paint(&Edge::closed(look.focus, line::focus()), window);
                         }
                     },
                 )
