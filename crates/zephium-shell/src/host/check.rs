@@ -4,6 +4,29 @@ use anyhow::{ensure, Context, Result};
 use zephium_core::ports::engine::{Engine, TabPreviewTarget, TabPreviewTiming};
 use zephium_core::{ports::engine::NativeDispatch, product::PagePosition};
 
+#[cfg(windows)]
+impl Surfaces {
+    pub(crate) fn presentation_status(&self, id: CardId) -> String {
+        let Some(main) = &self.main else {
+            return "no host".into();
+        };
+        let main = main.borrow();
+        let state = main
+            .resident(id)
+            .map(|p| p.presentation_status())
+            .unwrap_or_default();
+        format!(
+            "{state} covered={} surface={} showing={} fault={:?}",
+            main.covered,
+            self.surfaces.contains_key(&id),
+            self.surfaces
+                .get(&id)
+                .is_some_and(|(_, surface)| surface.showing()),
+            self.faults.get(&id),
+        )
+    }
+}
+
 impl crate::check::Capture for Surfaces {
     fn hold_active(&mut self) {
         if let Some(main) = &self.main {

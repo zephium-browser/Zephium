@@ -1972,6 +1972,13 @@ pub fn downloads_in_progress(done: impl FnOnce(bool) + 'static) -> bool {
 }
 
 impl WebviewEngine {
+    /// A frame inside a WebView2 callback must retry before creating or moving
+    /// a view. Its native stage and visual must both register synchronously.
+    #[cfg(windows)]
+    pub fn surface_busy(&self) -> bool {
+        host::surface_busy()
+    }
+
     /// Register the page's visual on its STA before requesting creation.
     #[cfg(target_os = "windows")]
     pub fn attach_visual(
@@ -1981,7 +1988,7 @@ impl WebviewEngine {
     ) -> bool {
         let attached = std::rc::Rc::new(std::cell::Cell::new(false));
         let result = attached.clone();
-        host::try_with(move |host| result.set(host.attach_visual(id, page)));
+        host::register_surface(move |host| result.set(host.attach_visual(id, page)));
         attached.get()
     }
 
@@ -2003,7 +2010,12 @@ impl WebviewEngine {
         }
         let attached = std::rc::Rc::new(std::cell::Cell::new(false));
         let result = attached.clone();
-        host::try_with(move |host| result.set(host.attach_window(window, handle)));
+        let register =
+            move |host: &mut host::EngineHost| result.set(host.attach_window(window, handle));
+        #[cfg(windows)]
+        host::register_surface(register);
+        #[cfg(target_os = "macos")]
+        host::try_with(register);
         attached.get()
     }
 

@@ -765,6 +765,10 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
                 can_continue,
             },
         ),
+        #[cfg(windows)]
+        From::Panel(Panel::Location { origin }) => {
+            (site(&origin), ask::Question::Access(ask::Access::Location))
+        }
         From::Panel(Panel::Files {
             origin, multiple, ..
         }) => (

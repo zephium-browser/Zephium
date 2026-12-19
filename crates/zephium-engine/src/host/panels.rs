@@ -19,10 +19,12 @@ pub(super) use mac::Delegate;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::install;
+pub(super) use windows::{install, location};
 
 #[derive(Clone)]
 pub enum Panel {
+    #[cfg(windows)]
+    Location { origin: PageOrigin },
     Files {
         origin: PageOrigin,
         directories: bool,
@@ -96,30 +98,31 @@ pub(super) struct Panels {
 }
 
 impl Panels {
-    fn ask(&self, panel: Option<Panel>, done: impl FnOnce(Reply) + 'static) {
-        let (Some(panel), Some(epoch), Some(activity)) = (
-            panel,
-            self.navigation.current_committed(),
-            self.navigation.activity_snapshot(),
-        ) else {
-            return done(Reply::Cancel);
-        };
+    fn validity(&self) -> Option<impl Fn() -> bool + 'static> {
+        let epoch = self.navigation.current_committed()?;
+        let activity = self.navigation.activity_snapshot()?;
         let source = self.clone();
         let item = self.item.get();
         let issued = Instant::now();
-        let valid = move || {
+        Some(move || {
             source.item.get() == item
                 && source.permit.active_token().is_some()
                 && source.visible.load(Ordering::Acquire)
                 && source.navigation.is_current(epoch)
                 && source.navigation.matches_activity(activity)
                 && issued.elapsed() < Duration::from_secs(120)
+        })
+    }
+
+    fn ask(&self, panel: Option<Panel>, done: impl FnOnce(Reply) + 'static) {
+        let (Some(panel), Some(valid)) = (panel, self.validity()) else {
+            return done(Reply::Cancel);
         };
         if !valid() {
             return done(Reply::Cancel);
         }
         (self.handler)(PanelRequest {
-            item,
+            item: self.item.get(),
             panel,
             valid: Box::new(valid),
             done: Some(Box::new(done)),

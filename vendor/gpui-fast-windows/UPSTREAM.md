@@ -25,6 +25,12 @@ up only when the window was dragged or resized.
   cloaking sends the window no message. A window with nothing pending costs
   nothing; an idle visible window still costs no wakes at all.
 - Tests for both in `src/fast/frame_schedule.rs`.
+- In `src/window.rs`, restore a minimized window before activating it. Switch
+  windows on the foreground input queue with `SetActiveWindow` and return
+  keyboard focus to the frame only when no child holds it. In `src/events.rs`,
+  recheck activation on delivery after a nested message loop.
+- Read the native caption in `get_title` in the same file. The default
+  implementation always returned an empty string on Windows.
 
 ## Updating
 

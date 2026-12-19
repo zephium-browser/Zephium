@@ -151,6 +151,7 @@ pub mod measure;
 /// The window's keys. Pages on macOS hand these to the shell first.
 pub fn bind_keys(cx: &mut gpui::App) {
     use actions::*;
+    #[cfg(not(windows))]
     cx.on_action(|_: &Quit, cx| cx.quit());
     places::keys::bind_defaults(cx);
     let at = Some("Shell");

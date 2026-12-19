@@ -229,6 +229,8 @@ fn main() -> Result<()> {
             };
             if !probe {
                 cx.update(|cx| cx.activate(true));
+                #[cfg(windows)]
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
             let Ok(Ok(start)) = startup.await else {
                 eprintln!("Could not open the Zephium profile");
@@ -449,7 +451,7 @@ impl App {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        cx.quit();
+        zephium_shell::request_quit(cx);
     }
     #[cfg(debug_assertions)]
     fn try_replay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {

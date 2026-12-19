@@ -148,9 +148,13 @@ impl Destination {
                 return Err(failed);
             }
         }
-        self.page.replace(Some(Rc::downgrade(&page)));
-        // What draws it now was never told that the view is on screen.
-        if self.presented.get() {
+        let previous = self.page.replace(Some(Rc::downgrade(&page)));
+        // Only a popup awaiting its first visual can already be presented.
+        // Reparenting hides the controller. Its new stage must reveal it and
+        // trigger the pending keyboard handoff, even if the old one was visible.
+        if previous.is_some() {
+            self.presented.set(false);
+        } else if self.presented.get() {
             page.set_presented(true)?;
         }
         Ok(())
@@ -190,5 +194,43 @@ impl WebView2CompositionHost for Destination {
                 detach()
             }
         }))
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn presentation_waits_for_the_new_stage_on_each_move() {
+    #[derive(Default)]
+    struct Visual(Cell<bool>);
+
+    impl WebView2CompositionHost for Visual {
+        fn set_presented(&self, visible: bool) -> windows_core::Result<()> {
+            self.0.set(visible);
+            Ok(())
+        }
+
+        fn attach(
+            self: Rc<Self>,
+            _: &ICoreWebView2Environment,
+            _: &ICoreWebView2Controller,
+        ) -> windows_core::Result<Box<dyn FnOnce()>> {
+            unreachable!("no controller needed for stage notifications")
+        }
+    }
+
+    let target = Destination::default();
+    // A popup can have its first placement before the shell adopts it.
+    target.set_presented(true).unwrap();
+    let first = Rc::new(Visual::default());
+    target.give(first.clone()).unwrap();
+    assert!(first.0.get());
+    drop(first);
+    for _ in 0..2 {
+        let next = Rc::new(Visual::default());
+        target.give(next.clone()).unwrap();
+        assert!(!next.0.get(), "old stage revealed the moved page");
+        target.set_presented(false).unwrap();
+        target.set_presented(true).unwrap();
+        assert!(next.0.get());
     }
 }

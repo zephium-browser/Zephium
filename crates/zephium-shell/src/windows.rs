@@ -219,7 +219,7 @@ impl Desktop {
                 cx.update(|cx| owner.route(event, cx));
             }
             if owner.0.borrow().session.is_some() {
-                cx.update(|cx| cx.quit());
+                cx.update(zephium_shell::request_quit);
             }
         })
         .detach();
@@ -256,6 +256,8 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             let _ = front.update(cx, |_, window, _| host::platform::hide_on_close(window));
         });
+        #[cfg(windows)]
+        desktop.install_quit(cx);
         // GPUI starts its 200 ms timer *after* collecting these callbacks.
         // WM_ENDSESSION may terminate us immediately on return.
         cx.on_app_quit(move |cx| {
@@ -502,13 +504,13 @@ impl Desktop {
             if let Some(link) = last {
                 link.app.update(cx, |app, cx| {
                     if app.host.borrow().core.ready() {
-                        cx.quit()
+                        zephium_shell::request_quit(cx)
                     } else {
                         app.quit_when_ready = true;
                     }
                 })?;
             } else {
-                cx.update(|cx| cx.quit());
+                cx.update(zephium_shell::request_quit);
             }
             return Ok(());
         }
@@ -828,7 +830,7 @@ impl Desktop {
                     return;
                 }
                 Event::Failed => {
-                    cx.quit();
+                    zephium_shell::request_quit(cx);
                     return;
                 }
                 _ => links.extend(s.windows.last()),
@@ -872,7 +874,7 @@ impl Desktop {
             return;
         }
         let Some(other) = other else {
-            cx.quit();
+            zephium_shell::request_quit(cx);
             return;
         };
         for handle in handles {
@@ -894,7 +896,7 @@ impl Desktop {
             return;
         };
         if (s.check || cfg!(windows)) && s.windows.len() == 1 {
-            cx.quit();
+            zephium_shell::request_quit(cx);
             return;
         }
         let Some(i) = s.windows.iter().position(|v| v.handle == id) else {
@@ -962,6 +964,24 @@ impl Desktop {
             let _ = id.update(cx, |_, w, _| w.remove_window());
         })
         .detach();
+    }
+
+    #[cfg(windows)]
+    fn install_quit(&self, cx: &mut gpui::App) {
+        // PostQuitMessage stops the STA pump. Both final position reads
+        // and BrowserProcessExited need that pump until the drain settles.
+        let owner = self.clone();
+        cx.on_action(move |_: &zephium_shell::actions::Quit, cx| {
+            let owner = owner.clone();
+            cx.spawn(async move |cx| {
+                let closing = cx.update(|cx| owner.quit(cx));
+                if let Some(closing) = closing {
+                    closing.exit().await;
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        });
     }
 
     fn quit(&self, cx: &mut gpui::App) -> Option<Closing> {
@@ -1208,4 +1228,50 @@ fn disconnected_monitor_and_smaller_work_area_keep_the_titlebar_reachable() {
         fit([600., 500., 1800., 880.], area, true),
         [-1024., 32., 1024., 720.]
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn quit_keeps_the_foreground_executor_available_for_the_browser_reply() {
+    use std::cell::Cell;
+    let mut app = gpui::HeadlessAppContext::new(gpui_platform::current_text_system());
+    let (reply, receive) = async_channel::bounded(1);
+    let started = Rc::new(Cell::new(false));
+    let finished = Rc::new(Cell::new(false));
+    let closing = Closing::new({
+        let started = started.clone();
+        let finished = finished.clone();
+        async move {
+            started.set(true);
+            receive.recv().await.unwrap();
+            finished.set(true);
+            true
+        }
+    });
+    let desktop = Desktop(Rc::new(RefCell::new(State {
+        session: None,
+        closing: Some(closing),
+        requests: async_channel::bounded(1).1,
+        opening: None,
+        pending: Vec::new(),
+    })));
+    app.update(|cx| desktop.install_quit(cx));
+    let window = app
+        .open_window(size(px(800.), px(600.)), |_, cx| {
+            cx.new(|_| gpui::EmptyView)
+        })
+        .unwrap();
+    // WM_CLOSE arrives inside a window update with that window borrowed.
+    app.update_window(window.into(), |_, _, cx| zephium_shell::request_quit(cx))
+        .unwrap();
+    app.run_until_parked();
+    assert!(started.get() && !finished.get());
+    app.update(|cx| {
+        // A second quit joins the same drain while the reply is queued.
+        cx.dispatch_action(&zephium_shell::actions::Quit);
+        cx.spawn(async move |_| reply.send(()).await.unwrap())
+            .detach();
+    });
+    app.run_until_parked();
+    assert!(finished.get());
 }

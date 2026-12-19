@@ -986,7 +986,7 @@ impl Shell {
     pub(super) fn update_pressed(&mut self, cx: &mut Context<Self>) {
         match self.update_state() {
             // A clean quit puts the new version in place.
-            Some(Update::Ready) => cx.quit(),
+            Some(Update::Ready) => crate::request_quit(cx),
             Some(Update::Idle | Update::Current | Update::Failed) => {
                 self.browse(Ask::CheckUpdates, cx);
             }

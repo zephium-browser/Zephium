@@ -335,9 +335,19 @@ impl Surfaces {
             .is_some_and(|m| m.borrow_mut().capture(id))
     }
     pub fn presented(&self, id: CardId) -> bool {
-        self.main
-            .as_ref()
-            .map_or_else(|| self.frame.contains(&id), |m| m.borrow().presented(id))
+        let Some(main) = &self.main else {
+            return self.frame.contains(&id);
+        };
+        let main = main.borrow();
+        #[cfg(windows)]
+        if !self
+            .surfaces
+            .get(&id)
+            .is_some_and(|(stage, surface)| main.holds(id, *stage) && surface.showing())
+        {
+            return false;
+        }
+        main.presented(id)
     }
     pub fn exists(&self, id: CardId) -> bool {
         self.main
@@ -352,6 +362,15 @@ impl Surfaces {
         let mut main = main.borrow_mut();
         if !main.core.ready() || main.covered {
             self.requested.clear();
+            return;
+        }
+        // WebView2 can pump this frame inside another controller's creation.
+        // Retry from the next layout before consuming a claim or opening a
+        // page that would otherwise be built without its composition visual.
+        #[cfg(windows)]
+        if main.engine.surface_busy() {
+            self.requested.clear();
+            window.refresh();
             return;
         }
         for &id in wanted.iter().take(3) {

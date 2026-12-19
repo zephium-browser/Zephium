@@ -17,6 +17,7 @@ path = "src/main.rs"
 measure = ["gpui/profiler"]
 check-app = [
     "dep:serde", "dep:serde_json",
+    "zephium-host/check-app",
     "zephium-page-surface/check-app",
     "gpui/test-support", "gpui_platform/test-support",
 ]

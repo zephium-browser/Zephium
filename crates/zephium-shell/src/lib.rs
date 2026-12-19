@@ -20,3 +20,12 @@ pub use shell::{
     actions, answer, ask, bind_keys, civil, downloads, flow, places, search, Chrome, Command,
     SearchAsked, Shell,
 };
+
+/// Leave the current window update before asking the desktop to drain all
+/// windows. Windows must keep dispatching native messages during that work.
+pub fn request_quit(cx: &mut gpui::App) {
+    #[cfg(windows)]
+    cx.defer(|cx| cx.dispatch_action(&actions::Quit));
+    #[cfg(not(windows))]
+    cx.quit();
+}

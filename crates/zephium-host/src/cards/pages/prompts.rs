@@ -14,6 +14,18 @@ impl CardPages {
         else {
             return;
         };
+        // The engine also uses ephemeral storage for ordinary temporary
+        // sessions. Only the owning window knows whether it is private.
+        #[cfg(windows)]
+        if let Panel::Location { origin } = &request.panel {
+            let catalog = self.permissions.borrow();
+            let Some(revision) =
+                location_revision(self.private, p.anonymous, catalog.as_deref(), origin)
+            else {
+                return;
+            };
+            p.permission_revision = Some(revision);
+        }
         self.serial += 1;
         p.prompt = Some((
             Ticket(self.serial),
@@ -128,6 +140,16 @@ impl CardPages {
             }
             return self.deny(item, &q) && matches!(answer, Answer::Deny);
         }
+        #[cfg(windows)]
+        if matches!(&q, Question::Panel(Panel::Location { .. }))
+            && self
+                .permissions
+                .borrow()
+                .as_ref()
+                .is_none_or(|c| Some(c.revision()) != p.permission_revision)
+        {
+            return false;
+        }
         if let (Question::Panel(kind), Some(request)) = (&q, panel) {
             let response = match (kind, answer) {
                 (
@@ -192,4 +214,49 @@ impl CardPages {
         };
         status == NativeDispatch::Scheduled
     }
+}
+
+#[cfg(windows)]
+fn location_revision(
+    private: bool,
+    anonymous: bool,
+    catalog: Option<&PagePermissionCatalog>,
+    origin: &PageOrigin,
+) -> Option<PagePermissionCatalogRevision> {
+    let catalog = catalog?;
+    if private
+        || anonymous
+        || catalog.decision(origin, PagePermissionKind::Geolocation)
+            == Some(RememberedPagePermission::Deny)
+    {
+        return None;
+    }
+    Some(catalog.revision())
+}
+
+#[cfg(windows)]
+#[test]
+fn location_respects_private_and_public_cards_and_saved_refusals() {
+    let site = PageOrigin::from_url(&Url::parse("https://site.example/").unwrap()).unwrap();
+    let revision = PagePermissionCatalogRevision::INITIAL;
+    let empty = PagePermissionCatalog::new(revision, vec![]).unwrap();
+    assert_eq!(
+        location_revision(false, false, Some(&empty), &site),
+        Some(revision)
+    );
+    assert_eq!(location_revision(true, false, Some(&empty), &site), None);
+    assert_eq!(location_revision(false, true, Some(&empty), &site), None);
+    assert_eq!(location_revision(false, false, None, &site), None);
+    let refused = PagePermissionCatalog::new(
+        revision,
+        vec![PagePermissionGrant {
+            id: zephium_core::ids::PagePermissionGrantId::generate(),
+            revision: PagePermissionGrantRevision::INITIAL,
+            origin: site.clone(),
+            kind: PagePermissionKind::Geolocation,
+            decision: RememberedPagePermission::Deny,
+        }],
+    )
+    .unwrap();
+    assert_eq!(location_revision(false, false, Some(&refused), &site), None);
 }

@@ -1267,10 +1267,9 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         let permission_presentation = presentation_permit.clone();
         #[cfg(target_os = "windows")]
-        let permission_window = match self.parent.0 {
-            raw_window_handle::RawWindowHandle::Win32(handle) => handle.hwnd.get(),
-            _ => 0,
-        };
+        let permission_source = event_permit.clone();
+        #[cfg(windows)]
+        let card_location = panels.is_some() && !public_card && !workflow;
         #[cfg(target_os = "windows")]
         let navigation_app_link = app_link.clone();
         let mut builder = builder
@@ -1348,11 +1347,15 @@ impl EngineHost {
             })
             // Raw content starts with no device or ambient capabilities. On
             // Windows, a foreground tab's requests go to WebView2's own
-            // origin-labelled prompt; macOS replaces this handler with the
-            // browser-owned broker below.
+            // origin-labelled prompt unless the card handles it below.
+            // macOS replaces this handler with the browser-owned broker.
             .with_permission_handler(move |kind| {
+                #[cfg(windows)]
+                let permission_window =
+                    super::dispatch::permission_window(&permission_source).unwrap_or_default();
                 #[cfg(target_os = "windows")]
-                if matches!(partition, Partition::Ephemeral(_))
+                if (card_location && matches!(kind, wry::PermissionKind::Geolocation))
+                    || matches!(partition, Partition::Ephemeral(_))
                     || !permission_presentation.load(Ordering::Acquire)
                     || !crate::platform::imp::permission_window_is_foreground(permission_window)
                 {
@@ -1719,6 +1722,9 @@ impl EngineHost {
                     }
                     *observed = Some(environment.clone());
                 });
+            if let Some(location) = panels.clone().filter(|_| card_location) {
+                builder = builder.with_geolocation_handler(super::panels::location(location));
+            }
             let observe_clicks = self.downloads.is_some() && !workflow;
             let clicks = super::downloads::Click::default();
             let resource_save = Rc::new(super::page_open::ResourceSave::default());

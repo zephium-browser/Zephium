@@ -257,6 +257,12 @@ impl Surface {
         self.native.has_keyboard(window, cx)
     }
 
+    /// Whether this stage has revealed the controller on screen.
+    #[cfg(windows)]
+    pub fn showing(&self) -> bool {
+        self.active.is_some() && self.native.showing()
+    }
+
     pub fn is_child_window(&self) -> bool {
         #[cfg(target_os = "windows")]
         {

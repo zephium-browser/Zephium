@@ -17,7 +17,8 @@ use windows::{
         Foundation::{HWND, POINT, RECT},
         Graphics::{DirectComposition::*, Gdi::ScreenToClient},
         UI::{
-            Accessibility::IRawElementProviderSimple, Input::KeyboardAndMouse::SetFocus,
+            Accessibility::IRawElementProviderSimple,
+            Input::KeyboardAndMouse::{GetFocus, SetFocus},
             WindowsAndMessaging::*,
         },
     },
@@ -177,6 +178,22 @@ impl Drop for Binding {
     }
 }
 
+// Removing or reparenting a focused child can leave this thread with no
+// focus window. Never take focus from another window or a different child.
+fn may_resume(hwnd: HWND, foreground: HWND, focus: HWND) -> bool {
+    foreground == hwnd && (focus == hwnd || focus.0.is_null())
+}
+
+#[test]
+fn reparenting_can_leave_focus_empty_but_must_not_steal_it() {
+    let owner = HWND(1usize as _);
+    let other = HWND(2usize as _);
+    assert!(may_resume(owner, owner, HWND::default()));
+    assert!(may_resume(owner, owner, owner));
+    assert!(!may_resume(owner, other, HWND::default()));
+    assert!(!may_resume(owner, owner, other));
+}
+
 impl Page {
     fn binding(&self) -> Option<Rc<Binding>> {
         self.binding.try_borrow().ok()?.clone()
@@ -283,6 +300,11 @@ impl Page {
         let exited = FocusChangedEventHandler::create(Box::new(move |_, _| {
             if let Some(page) = weak.upgrade() {
                 page.keyboard.set(false);
+                // Reparenting can complete the old focus loss after the new
+                // window asked for the keyboard, without a WM_SETFOCUS.
+                if unsafe { GetForegroundWindow() == page.hwnd && GetFocus().0.is_null() } {
+                    page.resume();
+                }
             }
             Ok(())
         }));
@@ -321,7 +343,10 @@ impl Page {
         self.focus_update
             .replace(Some(self.window.spawn(async move |cx| {
                 let Some(page) = weak.upgrade() else { return };
-                if page.live().is_none() || !page.keyboard.get() {
+                if page.live().is_none()
+                    || !page.keyboard.get()
+                    || unsafe { GetForegroundWindow() } != page.hwnd
+                {
                     return;
                 }
                 let returned = page
@@ -371,8 +396,7 @@ impl Page {
     /// it once it is there, if the window and GPUI both still designate this
     /// exact page.
     fn resume(&self) {
-        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
-        if !self.showing() || self.keyboard.get() {
+        if !self.showing() {
             return;
         }
         let Some(binding) = self.binding() else {
@@ -386,7 +410,7 @@ impl Page {
                 let _ = cx.update(|window, _| {
                     if window.is_visible()
                         && focus.is_focused(window)
-                        && unsafe { GetForegroundWindow() == hwnd && GetFocus() == hwnd }
+                        && unsafe { may_resume(hwnd, GetForegroundWindow(), GetFocus()) }
                         && let Some(binding) = binding.upgrade()
                     {
                         unsafe {
@@ -426,13 +450,7 @@ impl Page {
         self.shown.get() && self.presented.get() && self.binding().is_some()
     }
 
-    fn visibility(&self) -> Result<()> {
-        // The cutout follows on the next frame.
-        self.window
-            .spawn(async |cx| {
-                let _ = cx.update(|window, _| window.refresh());
-            })
-            .detach();
+    fn visibility(&self, resume: bool) -> Result<()> {
         let visible = self.shown.get() && self.presented.get();
         if !visible {
             self.generation.set(self.generation.get().wrapping_add(1));
@@ -457,12 +475,22 @@ impl Page {
         if let Some(binding) = self.binding() {
             binding.accessibility.show(visible);
         }
+        // Give the designated page its turn to take focus before the next
+        // frame reveals it. A hide cancels the queued handoff above.
+        if visible && resume {
+            self.resume();
+        }
+        self.window
+            .spawn(async |cx| {
+                let _ = cx.update(|window, _| window.refresh());
+            })
+            .detach();
         Ok(())
     }
 
     fn detach(&self) {
         self.presented.set(false);
-        let _ = self.visibility();
+        let _ = self.visibility(false);
         drop(self.binding.take());
     }
 
@@ -605,8 +633,7 @@ impl Host {
         if let Some(page) = &self.page
             && page.shown.replace(shown) != shown
         {
-            page.visibility()?;
-            page.resume();
+            page.visibility(shown)?;
         }
         Ok(())
     }
@@ -617,6 +644,10 @@ impl Host {
             list.clear();
             list.extend_from_slice(regions);
         }
+    }
+
+    pub fn showing(&self) -> bool {
+        self.page.as_ref().is_none_or(|page| page.showing())
     }
 
     pub fn composed(&self) -> bool {
@@ -667,16 +698,23 @@ impl Host {
         // Let the address finish editing even while the document is concealed.
         self.focus.focus(w, cx);
         let Some(page) = &self.page else { return };
+        if unsafe { GetForegroundWindow() } != self.hwnd {
+            return;
+        }
         if let Some(binding) = page.live() {
             let _ = page.enter(&binding, reason);
-        } else if unsafe { GetForegroundWindow() } == self.hwnd {
+        } else {
             // Until this page is there, no other page keeps the keyboard.
             self.blur(w);
         }
     }
     pub fn blur(&self, _: &mut Window) {
         unsafe {
-            let _ = SetFocus(Some(self.hwnd));
+            // SetFocus would also activate this window. A background page
+            // leaving its old window must not undo the switch to its new one.
+            if GetForegroundWindow() == self.hwnd {
+                let _ = SetFocus(Some(self.hwnd));
+            }
         }
     }
     // AcceleratorKeyPressed uses the engine's shared shortcut table for
@@ -711,11 +749,8 @@ impl zephium_engine::WebView2CompositionHost for Page {
         if visible && !was_visible {
             self.returning.set(Some(Instant::now() + RETURNING));
         }
-        self.visibility()
+        self.visibility(visible && !was_visible)
             .map_err(|_| windows::Win32::Foundation::E_FAIL)?;
-        if visible && !was_visible {
-            self.resume();
-        }
         Ok(())
     }
 }
@@ -783,12 +818,15 @@ pub fn configure_frame(window: &Window) -> Result<()> {
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Host {
     pub(super) fn letter(&self, letter: char) -> Result<()> {
-        use windows::Win32::{
-            Foundation::{LPARAM, WPARAM},
-            UI::Input::KeyboardAndMouse::GetFocus,
-        };
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
         let page = self.page.as_ref().context("missing page")?;
-        ensure!(page.keyboard.get() && page.showing() && letter.is_ascii_alphabetic());
+        ensure!(letter.is_ascii_alphabetic());
+        ensure!(page.showing(), "page not shown");
+        ensure!(
+            unsafe { GetForegroundWindow() } == self.hwnd,
+            "window not in front"
+        );
+        ensure!(page.keyboard.get(), "page has no native keyboard focus");
         // Only the focused child of this check window, never global input.
         unsafe {
             let focus = GetFocus();

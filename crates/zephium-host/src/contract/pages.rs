@@ -151,6 +151,14 @@ pub struct Page {
 }
 
 impl Page {
+    #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+    pub fn presentation_status(&self) -> String {
+        format!(
+            "shown={} frames={} presented={:?} pending={:?}",
+            self.shown, self.frames, self.presented, self.pending
+        )
+    }
+
     /// Move the document only after both the issued canvas and the live
     /// partition binding have accepted it. Discard its old surface identity.
     fn transfer(
