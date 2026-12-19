@@ -4,20 +4,22 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, fill, point, px, size as area, AnyElement, App, Bounds, Corners, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled,
-    Window,
+    div, fill, point, px, size as area, AnyElement, App, Bounds, Context, Corners, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels, RenderImage,
+    SharedString, Styled, Window,
 };
 use zephium_canvas::model::{Point, Rect};
 use zephium_canvas::{CardFrame, Shape};
 use zephium_ui::material::{mix, round_off, Edge, Outline, Reach, Relief};
 use zephium_ui::parts::ground::paint_link;
-use zephium_ui::parts::{card, RunMark, RunState, Turning, Typed as _};
+use zephium_ui::parts::{
+    card, Button, ButtonKind, ButtonSize, RunMark, RunState, Turning, Typed as _,
+};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Look, Step};
 
-use super::{bounds, Board, Face, Kind};
-use crate::shell::{head, paint, CardId};
+use super::{bounds, Board, Face, Kind, READABLE};
+use crate::shell::{head, paint, CardId, Shell};
 
 /// The smallest a name is drawn, however far the view draws back.
 fn least_text() -> Pixels {
@@ -477,7 +479,13 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
     let look = cx.look();
     let loads = face.kind == Kind::Page && board.loading.contains(&id);
     let run = board.runs.get(&id);
-    if !loads && run.is_none() {
+    let near = plan.pane.size.width / px(board.doc_width) >= READABLE;
+    let used = board.in_use == Some(id);
+    let tools = face.kind == Kind::Page
+        && near
+        && plan.head >= size::badge()
+        && (used || frame.over && run.is_none());
+    if !loads && run.is_none() && !tools {
         return None;
     }
     let rise = px(motion::lift_by() * frame.lift);
@@ -492,6 +500,7 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
         .items_center()
         .children(loads.then(|| RunMark::new(RunState::Working(Turning::Going)).size(plan.mark())))
         .child(div().flex_1())
+        .children(tools.then(|| tools_for(id, used, board, &look)))
         .children(run.map(|(state, words)| {
             let state = run_state(*state);
             div()
@@ -515,6 +524,38 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
                 .child(RunMark::new(state).size(plan.mark()))
         }));
     Some(div().id("over").size_full().child(line).into_any_element())
+}
+
+/// Using the page where it lies, or opening it whole.
+fn tools_for(id: CardId, used: bool, board: &Board, look: &Look) -> impl IntoElement {
+    let on = |act: fn(&mut Shell, CardId, &mut Window, &mut Context<Shell>)| {
+        let shell = board.shell.clone();
+        move |window: &mut Window, cx: &mut App| {
+            let _ = shell.update(cx, |this, cx| act(this, id, window, cx));
+        }
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .pl(space::s8())
+        // The card's name goes on under it.
+        .bg(look.tone.raised)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            Button::new("use", if used { "Done" } else { "Use here" })
+                .kind(ButtonKind::Bare)
+                .size(ButtonSize::Small)
+                .on_press(on(|this, id, window, cx| {
+                    let used = this.board.borrow().in_use == Some(id);
+                    this.use_here((!used).then_some(id), window, cx)
+                })),
+        )
+        .child(
+            Button::icon("open", Sign::Whole, "Open")
+                .size(ButtonSize::Small)
+                .on_press(on(|this, id, window, cx| this.open_card(id, window, cx))),
+        )
 }
 
 pub(in crate::shell) fn run_state(state: crate::shell::flow::RunState) -> RunState {

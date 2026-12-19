@@ -369,6 +369,7 @@ impl AnswerLayer {
             foot: None,
             far: drawn.map(|r| Far {
                 name: asked,
+                says: SharedString::default(),
                 picture: Still::None,
                 size: (width, r.size.y),
                 part: self.far.part(),
@@ -464,6 +465,7 @@ impl AnswerLayer {
         told.hold = moved;
         let far = drawn.filter(|_| self.far.part() > 0.).map(|r| Far {
             name: doc.says(),
+            says: told.words.clone(),
             picture: match picture.is_none() {
                 true => self.far_picture(doc, cx),
                 false => picture.clone(),

@@ -39,6 +39,8 @@ pub struct Told {
 /// The sheet as it is seen from far off.
 pub struct Far {
     pub name: SharedString,
+    /// What it goes on to say, where no picture fills it.
+    pub says: SharedString,
     pub picture: Still,
     /// How large the sheet is, at its natural size.
     pub size: (f32, f32),
@@ -78,13 +80,14 @@ impl Far {
     /// Its picture and its name fill it, in letters that can be read.
     fn face(self, look: &Look, s: Scale) -> Div {
         let (wide, high) = (self.size.0 * s.0, self.size.1 * s.0);
+        let pictured = !self.picture.is_none();
         let mut step = match wide {
+            w if w >= 190. && !pictured => text::heading(),
             w if w >= 190. => text::title(),
             w if w >= 90. => text::small(),
             _ => text::caption(),
         };
         step.weight = text::title().weight;
-        let pictured = !self.picture.is_none();
         let shown = if pictured { high * 0.58 } else { 0. };
         let pad = (wide * 0.06).clamp(4., 16.);
         let lines = ((high - shown - pad * 2.) / f32::from(step.line)).floor();
@@ -109,8 +112,23 @@ impl Far {
             })
             .when(lines >= 1., |el| {
                 let lines = lines.min(8.) as usize;
-                let name = words(self.name, step, lines, look.ink.primary, one);
-                el.child(div().p(one.at(pad)).child(name))
+                let name = words(self.name, step, lines.min(3), look.ink.primary, one);
+                let more = text::body();
+                let left = high - shown - pad * 2. - f32::from(step.line) * 3.;
+                let left = (left / f32::from(more.line)).floor().max(0.) as usize;
+                let said = !pictured && !self.says.is_empty() && left > 1;
+                el.child(
+                    div()
+                        .p(one.at(pad))
+                        .flex()
+                        .flex_col()
+                        .gap(one.of(space::s8()))
+                        .child(name)
+                        .when(said, |el| {
+                            let ink = look.ink.secondary;
+                            el.child(words(self.says, more, left, ink, one))
+                        }),
+                )
             })
     }
 }

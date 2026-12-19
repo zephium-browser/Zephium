@@ -138,6 +138,7 @@ impl Canvas {
             return;
         }
         self.cancel();
+        self.cards.pressed();
         self.focus.focus(window, cx);
         self.travel = None;
         self.touched = true;

@@ -24,6 +24,8 @@ pub(super) struct Prepared {
     frame: CardFrame,
     view: Option<AnyElement>,
     over: Option<AnyElement>,
+    /// Lies over its page and has the pointer in its place.
+    guard: Option<AnyElement>,
 }
 
 fn join(a: Rect, b: Rect) -> Rect {
@@ -238,9 +240,22 @@ impl Canvas {
                 over.prepaint_as_root(b.origin, b.size.into(), window, cx);
                 over
             });
-            prepared.push(Prepared { frame, view, over });
+            prepared.push(Prepared {
+                frame,
+                view,
+                over,
+                guard: None,
+            });
         }
         self.cards.pages(&pages, self.manipulating(), window, cx);
+        if self.opened.is_none() {
+            for page in pages.iter().filter(|page| !self.cards.in_use(page.id)) {
+                let at = bounds(page.clip);
+                let mut guard = self.guard(cx);
+                guard.prepaint_as_root(at.origin, at.size.into(), window, cx);
+                prepared[page.order].guard = Some(guard);
+            }
+        }
         pages.clear();
         self.placements = pages;
         prepared
@@ -277,7 +292,13 @@ impl Canvas {
                 }
             }
         }
-        for Prepared { frame, view, over } in prepared.drain(..) {
+        for Prepared {
+            frame,
+            view,
+            over,
+            guard,
+        } in prepared.drain(..)
+        {
             let b = bounds(frame.bounds);
             self.cards.paint(&frame, window, cx);
             if let Some(mut view) = view {
@@ -285,8 +306,8 @@ impl Canvas {
                     view.paint(window, cx);
                 });
             }
-            if let Some(mut over) = over {
-                over.paint(window, cx);
+            for mut layer in guard.into_iter().chain(over) {
+                layer.paint(window, cx);
             }
         }
         // Keep only the allocation. Elements belong to this frame.
@@ -319,6 +340,32 @@ impl Canvas {
 }
 
 impl Canvas {
+    /// What keeps the pointer from a page, so that the canvas moves and its
+    /// card can be taken there too.
+    fn guard(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("guard")
+            .size_full()
+            .occlude()
+            .on_scroll(cx.listener(Self::scroll))
+            .on_pinch(cx.listener(Self::pinch))
+            .on_mouse_move(cx.listener(Self::point))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::down))
+            .on_mouse_down(gpui::MouseButton::Middle, cx.listener(Self::down))
+            .when_some(self.hand_shape(), |el, shape| el.cursor(shape))
+            .into_any_element()
+    }
+
+    /// How the pointer looks while the canvas is moved by hand.
+    fn hand_shape(&self) -> Option<gpui::CursorStyle> {
+        match &self.gesture {
+            Some(gesture) if matches!(gesture.kind, input::Kind::Pan(_)) => {
+                Some(gpui::CursorStyle::ClosedHand)
+            }
+            _ => self.moves_by_hand().then_some(gpui::CursorStyle::OpenHand),
+        }
+    }
+
     /// Dots every 24 world pixels, thinned by powers of two as the view zooms out.
     fn paint_grid(&self, area: Bounds<Pixels>, color: Hsla, window: &mut Window) {
         let zoom = self.camera.zoom();
@@ -375,6 +422,7 @@ impl Render for Canvas {
             .when(self.over.is_some_and(|(_, corner)| corner), |el| {
                 el.cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
             })
+            .when_some(self.hand_shape(), |el, shape| el.cursor(shape))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(gpui::MouseButton::Middle, cx.listener(Self::down))
             .on_key_down(cx.listener(Self::key))

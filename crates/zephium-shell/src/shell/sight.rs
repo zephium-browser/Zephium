@@ -72,6 +72,22 @@ impl Shell {
         }
     }
 
+    /// Lets the page on this card have the pointer and the keyboard where it
+    /// lies, or gives both back to the canvas.
+    pub(super) fn use_here(
+        &mut self,
+        card: Option<CardId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.board.borrow_mut().in_use = card;
+        match card {
+            Some(id) => self.pages.borrow_mut().focus(id, window, cx),
+            None => self.focus_canvas(window, cx),
+        }
+        self.canvas.update(cx, |_, cx| cx.notify());
+    }
+
     /// Goes along with a run until the person takes the view themselves. Shows
     /// everything the run has made, calmly from a little way off, or only
     /// `newest` once the whole would be smaller than `least`.

@@ -445,7 +445,7 @@ impl Shell {
         let hidden = matches!(settings.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode == "hidden");
         let look = cx.look();
 
-        let mut board = Board::new(look);
+        let mut board = Board::new(look, cx.weak_entity());
         board.reduce_motion = look.reduce_motion;
         let board = Rc::new(RefCell::new(board));
         let painter = Painter::new(board.clone(), pages.clone());
@@ -1549,6 +1549,10 @@ impl Shell {
             return;
         }
         if self.dismiss_question(cx) {
+            return;
+        }
+        if self.board.borrow().in_use.is_some() {
+            self.use_here(None, window, cx);
             return;
         }
         if std::mem::take(&mut self.island.open) {

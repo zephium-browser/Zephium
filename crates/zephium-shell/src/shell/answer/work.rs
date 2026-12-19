@@ -59,8 +59,11 @@ impl AnswerLayer {
                 RunState::Stopped,
                 "Stopped before the answer was ready".into(),
             ),
-            Some(Now::Stopped(_)) => (RunState::Stopped, "You stopped it".into()),
-            Some(Now::Failed { what, .. }) => (RunState::Failed, what.clone()),
+            Some(Now::Stopped(_)) => (
+                RunState::Stopped,
+                "Stopped before the answer was ready".into(),
+            ),
+            Some(Now::Failed { .. }) => (RunState::Failed, "No answer came of it".into()),
             _ => return None,
         };
         Some(State {
@@ -91,6 +94,8 @@ impl AnswerLayer {
                 .filter(|h| h.fate != Fate::Found)
                 // Once all is done, a page that gave nothing is no part of it.
                 .filter(|h| goes || h.fate != Fate::Failed)
+                // One that lies on the canvas itself is not shown here too.
+                .filter(|h| self.landed.contains_key(&h.url) || !Self::on_canvas(q, &h.url))
                 .filter(|h| shown.insert(&h.url))
                 .collect();
             // In the order they were first opened, whatever comes later.
@@ -288,6 +293,11 @@ impl AnswerLayer {
         rows
     }
 
+    /// Whether the run opened this page as a card of its own.
+    fn on_canvas(q: &QuestionCard, url: &str) -> bool {
+        q.pages.iter().any(|(_, at)| at.as_deref() == Some(url))
+    }
+
     /// Notes when each page was first opened, so it comes in once and stays.
     pub(super) fn note_landed(&mut self, q: &QuestionCard, still: bool) {
         let now = Instant::now();
@@ -297,7 +307,9 @@ impl AnswerLayer {
             now
         };
         let hits = q.searches.iter().flat_map(|f| &f.hits);
-        for (i, hit) in hits.filter(|h| h.fate != Fate::Found).enumerate() {
+        let hits = hits.filter(|h| h.fate != Fate::Found);
+        let hits: Vec<_> = hits.filter(|h| !Self::on_canvas(q, &h.url)).collect();
+        for (i, hit) in hits.into_iter().enumerate() {
             // Opened together, they keep the order they were found in.
             self.landed
                 .entry(hit.url.clone())

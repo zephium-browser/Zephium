@@ -616,6 +616,50 @@ fn a_canvas_page_loads_at_the_destination_zoom() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_page_on_the_canvas_leaves_the_pointer_to_it_until_it_is_used() -> anyhow::Result<()> {
+    run(|b| {
+        let id = distant_pages(b, 1)?[0];
+        b.update(|s, _, cx| {
+            let center = s.cards()[0].bounds.rect().center();
+            s.set_travel(Duration::ZERO, cx);
+            s.canvas
+                .update(cx, |c, cx| c.set_camera(Camera::new(center, 1.), cx));
+        })?;
+        draw(b)?;
+        draw(b)?;
+        assert!(b.read(|s| s.pages.borrow().presented(id)));
+        use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+        let middle = b.update(|s, _, _| s.well().center())?;
+        let press = |b: &mut Bench| -> anyhow::Result<bool> {
+            b.cx.update_window(b.window, |_, w, cx| {
+                let down = MouseDownEvent {
+                    position: middle,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                let up = MouseUpEvent {
+                    position: middle,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                w.dispatch_event(PlatformInput::MouseDown(down), cx);
+                w.dispatch_event(PlatformInput::MouseUp(up), cx);
+            })?;
+            b.update(|s, w, cx| s.pages.borrow().has_keyboard(id, w, cx))
+        };
+        assert!(!press(b)?, "the page took a press meant for its card");
+        b.update(|s, _, cx| {
+            let chosen = s.canvas.read(cx).selection.ids.clone();
+            assert!(chosen.contains(&canvas_id(id)));
+        })?;
+        b.update(|s, w, cx| s.use_here(Some(id), w, cx))?;
+        draw(b)?;
+        assert!(press(b)?, "the page in use did not take the press");
+        Ok(())
+    })
+}
+
+#[test]
 fn a_moving_card_loads_behind_its_picture() -> anyhow::Result<()> {
     run(|b| {
         let id = moving_page(b)?;

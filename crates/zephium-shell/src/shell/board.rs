@@ -124,6 +124,10 @@ pub struct Board {
     pub runs: HashMap<CardId, (super::flow::RunState, gpui::SharedString)>,
     /// The page a run needs. It stays live wherever the view goes.
     pub needed: Option<CardId>,
+    /// The page the person uses in its place on the canvas.
+    pub in_use: Option<CardId>,
+    /// Who answers to a press on a card.
+    pub shell: gpui::WeakEntity<super::Shell>,
     pub beside: Option<Beside>,
     /// How the first of them is laid out while they are on their way.
     pub first_laid: Option<FirstLaid>,
@@ -132,7 +136,7 @@ pub struct Board {
 }
 
 impl Board {
-    pub fn new(look: Look) -> Self {
+    pub fn new(look: Look, shell: gpui::WeakEntity<super::Shell>) -> Self {
         Self {
             faces: HashMap::new(),
             media: Media::default(),
@@ -150,6 +154,8 @@ impl Board {
             icons: Default::default(),
             runs: HashMap::new(),
             needed: None,
+            in_use: None,
+            shell,
             beside: None,
             first_laid: None,
             beyond: Vec::new(),
@@ -272,6 +278,14 @@ impl Cards for Painter {
 
     fn beside(&self) -> Vec<AnyElement> {
         std::mem::take(&mut self.board.borrow_mut().beyond)
+    }
+
+    fn in_use(&self, card: Id) -> bool {
+        self.board.borrow().in_use == Some(card.into())
+    }
+
+    fn pressed(&mut self) {
+        self.board.borrow_mut().in_use = None;
     }
 
     fn pages(

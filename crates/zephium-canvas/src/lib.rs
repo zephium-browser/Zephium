@@ -131,6 +131,13 @@ pub trait Cards: 'static {
     fn page(&self, _card: &CardFrame) -> Option<Rect> {
         None
     }
+    /// Whether the page on this card has the pointer for itself. Otherwise the
+    /// canvas has it there as everywhere.
+    fn in_use(&self, _card: Id) -> bool {
+        true
+    }
+    /// The person pressed the canvas itself.
+    fn pressed(&mut self) {}
     /// Complete visible set, in paint order. Hide attachments missing from it.
     fn pages(
         &mut self,
