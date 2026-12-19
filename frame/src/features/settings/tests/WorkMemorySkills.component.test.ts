@@ -66,6 +66,139 @@ test.each([{ isComposing: true }, { keyCode: 229 }])(
   },
 );
 
+function holdNext(change: typeof native.memory, reply = change.getMockImplementation()!) {
+  let finish!: () => void;
+  const waiting = new Promise<void>((done) => {
+    finish = done;
+  });
+  change.mockImplementationOnce(async (...args) => {
+    await waiting;
+    return reply(...args);
+  });
+  return finish;
+}
+
+test("a refused edit cannot reopen over the next memory", async () => {
+  const { memories } = await import("./work-context-fixtures");
+  const screen = await render(MemoryPage);
+  const finish = holdNext(native.memory, async () => ({
+    version: 1,
+    profile: PROFILE,
+    memories,
+    refused: "lines",
+    error: null,
+  }));
+  await screen.getByRole("button", { name: /Prefers aisle seats/u }).click();
+  const field = screen.getByRole("textbox", { name: "Edit" });
+  await field.fill("Changed preference");
+  await userEvent.keyboard("{Enter}");
+  await screen.getByRole("button", { name: /Anna Kowalska/u }).click();
+  await expect.element(field).toBeDisabled();
+  finish();
+  await expect.element(field).toBeEnabled();
+  expect(field.element()).toHaveValue(memories[1]!.text);
+});
+
+test("adding a memory keeps the next fact typed while the first is saving", async () => {
+  const screen = await render(MemoryPage);
+  const field = screen.getByRole("textbox", { name: "Something for the agent to remember" });
+  await field.fill("First fact");
+  const finish = holdNext(native.memory);
+  await screen.getByRole("button", { name: "Add", exact: true }).click();
+  const forget = screen.getByRole("button", { name: "Forget", exact: true }).first();
+  await expect.element(forget).toBeDisabled();
+  await field.fill("Next fact");
+  finish();
+  await expect.element(forget).toBeEnabled();
+  expect(field.element()).toHaveValue("Next fact");
+});
+
+test.each(["save", "delete"])("a late %s cannot close a new skill", async (action) => {
+  const screen = await render(SkillsPage);
+  const finish = holdNext(native.skill);
+  await screen.getByRole("button", { name: /Weekly review/u }).click();
+  await screen
+    .getByRole("button", { name: action === "save" ? "Save" : "Delete", exact: true })
+    .click();
+  const toggle = screen.getByRole("switch", { name: "Use Trip planning" });
+  await expect.element(toggle).toBeDisabled();
+  await screen.getByRole("button", { name: "New skill" }).click();
+  const field = screen.getByRole("textbox", { name: "Name", exact: true });
+  await field.fill("My next skill");
+  finish();
+  await expect.element(toggle).toBeEnabled();
+  expect(field.element()).toHaveValue("My next skill");
+});
+
+test("changes typed during deletion can be saved as a new skill", async () => {
+  const screen = await render(SkillsPage);
+  const finish = holdNext(native.skill);
+  await screen.getByRole("button", { name: /Weekly review/u }).click();
+  await screen.getByRole("button", { name: "Delete", exact: true }).click();
+  const field = screen.getByRole("textbox", { name: "Instructions" });
+  await field.fill("Read this week's meeting notes");
+  finish();
+  const save = screen.getByRole("button", { name: "Save", exact: true });
+  await expect.element(save).toBeEnabled();
+  expect(field.element()).toHaveValue("Read this week's meeting notes");
+  await save.click();
+  expect(native.skill).toHaveBeenLastCalledWith(PROFILE, {
+    kind: "save",
+    previous: null,
+    text: expect.stringContaining("Read this week's meeting notes"),
+  });
+});
+
+test("a refused rename keeps the original name for the retry", async () => {
+  const screen = await render(SkillsPage);
+  const { skills } = await import("./work-context-fixtures");
+  native.skill.mockResolvedValueOnce({
+    version: 1,
+    profile: PROFILE,
+    skills,
+    text: null,
+    fault: "taken",
+    error: null,
+  });
+  await screen.getByRole("button", { name: /Weekly review/u }).click();
+  const field = screen.getByRole("textbox", { name: "Name", exact: true });
+  const save = screen.getByRole("button", { name: "Save", exact: true });
+  await field.fill("Trip planning");
+  await save.click();
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("You already have a skill with this name.");
+  await field.fill("Monthly review");
+  await save.click();
+  expect(native.skill).toHaveBeenLastCalledWith(PROFILE, {
+    kind: "save",
+    previous: "weekly-review",
+    text: expect.stringContaining("name: monthly-review\n"),
+  });
+});
+
+test("a second rename uses the last saved name without losing newer edits", async () => {
+  const screen = await render(SkillsPage);
+  const finish = holdNext(native.skill);
+  await screen.getByRole("button", { name: /Weekly review/u }).click();
+  const field = screen.getByRole("textbox", { name: "Name", exact: true });
+  const save = screen.getByRole("button", { name: "Save", exact: true });
+  await field.fill("Friday review");
+  await save.click();
+  const toggle = screen.getByRole("switch", { name: "Use Trip planning" });
+  await expect.element(toggle).toBeDisabled();
+  await field.fill("Monday review");
+  finish();
+  await expect.element(toggle).toBeEnabled();
+  expect(field.element()).toHaveValue("Monday review");
+  await save.click();
+  expect(native.skill).toHaveBeenLastCalledWith(PROFILE, {
+    kind: "save",
+    previous: "friday-review",
+    text: expect.stringContaining("name: monday-review\n"),
+  });
+});
+
 test("a fact is edited in place, added, forgotten, and everything can be forgotten after a confirm", async () => {
   await page.viewport(1000, 900);
   const screen = await render(MemoryPage);
@@ -134,6 +267,8 @@ test("skills turn off, a person's skill is saved from its fields, and a customis
 });
 
 afterEach(() => {
+  native.memory.mockClear();
+  native.skill.mockClear();
   vi.restoreAllMocks();
   delete document.documentElement.dataset.reduceMotion;
 });
