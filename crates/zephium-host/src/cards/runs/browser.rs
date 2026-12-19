@@ -523,6 +523,7 @@ impl w::Host for Host {
                             if let Some(local) = model::development(self.runs.partition) {
                                 let (subject, reader) = ConfiguredServer::new(local)
                                     .map_err(|_| Error::Invalid)?
+                                    .by(self.runs.search.routes.clone())
                                     .search_reading(request, &mut update)
                                     .await
                                     .map_err(|_| Error::Unavailable)?;

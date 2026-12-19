@@ -1046,6 +1046,7 @@ impl CardHost {
         engine.prepare_profile(profile.partition);
         let search = Search::new(
             &profile,
+            template.icons.routes.clone(),
             hidden,
             visible.clone(),
             engine.clone(),

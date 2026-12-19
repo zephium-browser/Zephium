@@ -10,6 +10,7 @@ use zephium_core::{
     product::{self, Change, FieldEntry, FieldTarget, Intent, Open, Origin, Scope},
     search::{remote_query_allowed, SearchEngine},
 };
+use zephium_public_fetch::RouteSource;
 use zephium_search::{
     inspect_results, Access, ConfiguredServer, Field, HiddenPage, PageFailure, Reading, Request,
     ResultsPage, ResultsSource, Source, Subject, Suggestion, WebSuggestions,
@@ -138,11 +139,14 @@ pub struct Search {
     index: Arc<tokio::sync::Mutex<Option<Index>>>,
     history: crate::owner::Feed<crate::history::HistoryPage>,
     settings: crate::owner::Feed<crate::settings::Settings>,
+    /// The profile's way to the network, its proxy included.
+    pub(super) routes: RouteSource,
 }
 
 impl Search {
     pub(super) fn new(
         profile: &Profile,
+        routes: RouteSource,
         hidden: HiddenReads,
         visible: runs::Presentation,
         engine: Arc<WebviewEngine>,
@@ -159,6 +163,7 @@ impl Search {
             index: Default::default(),
             history: profile.history.feed(),
             settings: profile.settings.feed(),
+            routes,
         }
     }
     pub(super) fn anonymous(mut self, partition: Partition) -> Self {
@@ -183,6 +188,7 @@ impl Search {
             .map(|s| ConfiguredServer::new(&s))
             .transpose()?;
         if let Some(server) = server {
+            let server = server.by(self.routes.clone());
             return server.search(request, Access::Ordinary, &mut update).await;
         }
         let engine = self.engine_choice();
@@ -306,11 +312,14 @@ impl Search {
         if generation != current() {
             return Ok(());
         }
-        let mut response = reqwest::Client::builder()
+        let client = reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(2))
-            .build()
+            .timeout(Duration::from_secs(2));
+        let mut response = self
+            .routes
+            .client(client)
+            .await
             .map_err(|_| Error::Unavailable)?
             .get(url)
             .header("Accept", "application/json")
@@ -431,7 +440,7 @@ impl WorkspaceSearch {
 /// Reads public pages and pictures with no profile behind it, for a map that
 /// is shown without its window.
 pub async fn public_pictures() -> zephium_search::Pictures {
-    use zephium_public_fetch::{PublicReader, RouteSource};
+    use zephium_public_fetch::PublicReader;
     let routes = RouteSource::new(&tokio::runtime::Handle::current());
     routes.set_app_proxy(None);
     let mut ready = routes.changed();
