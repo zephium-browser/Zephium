@@ -47,7 +47,10 @@ def rows(root):
     if not databases:
         return []
     db, = databases
-    with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
+    # A clean quit leaves one finished file, which is read without its log.
+    closed = not db.with_name(db.name + "-wal").exists()
+    mode = "?mode=ro&immutable=1" if closed else "?mode=ro"
+    with contextlib.closing(sqlite3.connect(db.as_uri() + mode, uri=True, timeout=1)) as con:
         return con.execute("""
             SELECT w.id, w.day, c.id, p.url FROM pages p
             JOIN cards c ON json_extract(c.kind,'$.Page')=p.id
