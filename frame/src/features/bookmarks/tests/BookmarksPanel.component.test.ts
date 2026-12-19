@@ -2,7 +2,16 @@ import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import "$styles/global.css";
-import type { BookmarkCall, BookmarkResponse, BookmarkView } from "$shared/ipc/bindings";
+import type {
+  BookmarkCall,
+  BookmarkResponse,
+  BookmarkView,
+  OperationAdmission,
+} from "$shared/ipc/bindings";
+import { uiCommands } from "$domain/ui-commands";
+import { operations } from "$domain/operations";
+import { emitNativeEvent } from "$shared/testing/native-events";
+import * as notices from "$session/notice.svelte";
 import * as compose from "../lib/compose.svelte";
 import * as reveal from "../lib/reveal.svelte";
 import BookmarksPanel from "../components/BookmarksPanel.svelte";
@@ -25,11 +34,20 @@ const reading = [view("4", "Long read", "https://essay.example/a")];
 
 const native = vi.hoisted(() => ({
   call: vi.fn(),
-  open: vi.fn(async () => ({ operation_id: null, accepted: true })),
+  open: vi.fn(async (): Promise<OperationAdmission> => ({ operation_id: null, accepted: true })),
+  menu: vi.fn(async () => true),
+  status: vi.fn(),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  return mockBindings({ bookmarkCall: native.call, browserOpenUrl: native.open });
+  return mockBindings({
+    bookmarkCall: native.call,
+    browserOpenUrl: native.open,
+    bookmarkMenuPopup: native.menu,
+    operationsReconcile: async () => [],
+    operationStatus: native.status,
+    operationAcknowledge: async () => true,
+  });
 });
 
 function answer(call: BookmarkCall): BookmarkResponse {
@@ -42,9 +60,153 @@ function answer(call: BookmarkCall): BookmarkResponse {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.clearAllMocks();
+  operations.dispose();
+  uiCommands.dispose();
+  notices.dismiss(notices.notice()?.id ?? 0);
   reveal.take();
 });
+
+async function menuPanel() {
+  await uiCommands.init();
+  await operations.init();
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+  const link = screen.getByRole("button", { name: /Rust docs/u });
+  await expect.element(link).toBeVisible();
+  const menu = () => link.element().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+  return { screen, link, menu };
+}
+
+test.each(["rejection", "a transport error"] as const)(
+  "opening a bookmark reports %s without retrying",
+  async (failure) => {
+    const { link } = await menuPanel();
+    if (failure === "rejection")
+      native.open.mockResolvedValueOnce({ accepted: false, operation_id: null });
+    else native.open.mockRejectedValueOnce(new Error("offline"));
+    await link.click();
+    await expect.poll(() => notices.notice()?.text).toBe("Could not open this page. Try again.");
+    expect(native.open).toHaveBeenCalledExactlyOnceWith("https://doc.rust-lang.org/std/", false);
+  },
+);
+
+test("Open in New Tab reports a refusal after admission", async () => {
+  const { menu } = await menuPanel();
+  const id = "000000000000009a";
+  native.open.mockResolvedValueOnce({ accepted: true, operation_id: id });
+  native.status.mockResolvedValueOnce({
+    state: "processed",
+    disposition: { operation_id: id, outcome: "rejected", reason: null },
+  });
+  menu();
+  emitNativeEvent("uiCommand", "bookmark.menu.openNewTab");
+  await expect.poll(() => notices.notice()?.text).toBe("Could not open this page. Try again.");
+  expect(native.status).toHaveBeenCalledWith(id);
+  expect(native.open).toHaveBeenCalledExactlyOnceWith("https://doc.rust-lang.org/std/", true);
+});
+
+test("a refused popup cannot act on its last target", async () => {
+  const { menu } = await menuPanel();
+  native.menu.mockResolvedValueOnce(false);
+  menu();
+  await expect
+    .poll(() => notices.notice()?.text)
+    .toBe("That action could not be completed. Please try again.");
+  emitNativeEvent("uiCommand", "bookmark.menu.open");
+  await new Promise(requestAnimationFrame);
+  expect(native.open).not.toHaveBeenCalled();
+});
+
+test("a late popup error leaves a newer menu on the same row alone", async () => {
+  const { menu } = await menuPanel();
+  let fail!: () => void;
+  native.menu.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((_, reject) => {
+        fail = () => reject(new Error("closed"));
+      }),
+  );
+  menu();
+  menu();
+  fail();
+  await new Promise(requestAnimationFrame);
+  emitNativeEvent("uiCommand", "bookmark.menu.open");
+  await expect.poll(() => native.open.mock.calls.length).toBe(1);
+  expect(notices.notice()).toBeNull();
+});
+
+test("Copy Link reports a clipboard refusal without claiming success", async () => {
+  const { menu } = await menuPanel();
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("blocked"));
+  menu();
+  emitNativeEvent("uiCommand", "bookmark.menu.copyLink");
+  await expect
+    .poll(() => notices.notice()?.text)
+    .toBe("That action could not be completed. Please try again.");
+  expect(write).toHaveBeenCalledExactlyOnceWith("https://doc.rust-lang.org/std/");
+});
+
+test("a refused open cannot overwrite a newer copy confirmation", async () => {
+  const { link, menu } = await menuPanel();
+  let refuse!: () => void;
+  native.open.mockImplementationOnce(
+    () =>
+      new Promise<OperationAdmission>((done) => {
+        refuse = () => done({ accepted: false, operation_id: null });
+      }),
+  );
+  vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await link.click();
+  menu();
+  emitNativeEvent("uiCommand", "bookmark.menu.copyLink");
+  await expect.poll(() => notices.notice()?.text).toBe("Link copied");
+  refuse();
+  await new Promise(requestAnimationFrame);
+  expect(notices.notice()?.text).toBe("Link copied");
+});
+
+test("a lost clipboard reply reports a failure once and ignores a late completion", async () => {
+  const { menu } = await menuPanel();
+  let finish!: () => void;
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockReturnValueOnce(new Promise<void>((done) => (finish = done)));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    menu();
+    emitNativeEvent("uiCommand", "bookmark.menu.copyLink");
+    await vi.advanceTimersByTimeAsync(10_000);
+    const failure = notices.notice();
+    expect(failure?.text).toBe("That action could not be completed. Please try again.");
+    finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(notices.notice()).toBe(failure);
+    expect(write).toHaveBeenCalledExactlyOnceWith("https://doc.rust-lang.org/std/");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(["switching profiles", "closing the panel"])(
+  "a late copy confirmation stays hidden after %s",
+  async (leave) => {
+    const { screen, menu } = await menuPanel();
+    let finish!: () => void;
+    const write = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockImplementation(() => new Promise<void>((done) => (finish = done)));
+    menu();
+    emitNativeEvent("uiCommand", "bookmark.menu.copyLink");
+    await expect.poll(() => write.mock.calls.length).toBe(1);
+    if (leave === "closing the panel") await screen.unmount();
+    else await screen.rerender({ profile: "other", query: "" });
+    finish();
+    await new Promise(requestAnimationFrame);
+    expect(notices.notice()).toBeNull();
+  },
+);
 
 test("browses folders, opens links, and renames in place", async () => {
   native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
