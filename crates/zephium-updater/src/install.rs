@@ -32,6 +32,9 @@ impl Updates {
         let asked = again.clone();
         let task = tokio::spawn(async move {
             loop {
+                // Looks when told: at the start if the person lets it, and
+                // whenever they ask.
+                asked.notified().await;
                 send.send_replace(State::Checking);
                 match prepare(current, root.clone(), &send).await {
                     Ok(Some(item)) => {
@@ -41,8 +44,6 @@ impl Updates {
                     Ok(None) => send.send_replace(State::Current),
                     Err(_) => send.send_replace(State::Failed),
                 };
-                // Looks again only when the person asks.
-                asked.notified().await;
             }
         });
         Self { state, again, task }
