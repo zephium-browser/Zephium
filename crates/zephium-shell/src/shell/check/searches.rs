@@ -21,6 +21,51 @@ impl<H: Capture> Check<'_, H> {
         }
     }
 
+    /// Takes a picture by hand and lets go of it beside the map, where it
+    /// stays as a card.
+    async fn carry_out(&mut self, n: usize) -> Result<()> {
+        let Some(from) = self.update(|s, _, cx| s.search.read(cx).a_picture(cx))? else {
+            return Ok(());
+        };
+        let before = self.update(|s, _, _| s.kept().count())?;
+        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
+        let (from, near) = (at(from.x, from.y), at(from.x + 9., from.y + 9.));
+        let to = at(f32::from(from.x) - 120., f32::from(from.y) + 40.);
+        let (button, modifiers) = (MouseButton::Left, Default::default());
+        let moved = |position| {
+            PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers,
+            })
+        };
+        let events = [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: from,
+                click_count: 1,
+                modifiers,
+                first_mouse: false,
+            }),
+            moved(near),
+            moved(to),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: to,
+                click_count: 1,
+                modifiers,
+            }),
+        ];
+        for event in events {
+            self.cx.update(|w, cx| w.dispatch_event(event, cx))?;
+            self.pause(80).await;
+        }
+        let kept = self.until(12, |s, _| s.kept().count() > before).await;
+        record(&format!("search {n} picture carried out"), kept);
+        self.pause(600).await;
+        self.picture(&format!("real-{n}-d2-kept"), None).await
+    }
+
     pub(super) async fn searches(&mut self, asked: &str) -> Result<()> {
         self.fresh().await?;
         for (i, words) in asked.split('|').enumerate() {
@@ -50,6 +95,8 @@ impl<H: Capture> Check<'_, H> {
             record(&format!("search {n} complete"), done);
             println!("STEP {n} complete {}", start.elapsed().as_millis());
             self.picture(&name("d-map"), None).await?;
+
+            self.carry_out(n).await?;
 
             let map = self.update(|s, _, cx| s.search.read(cx).focus())?;
             self.cx.update(|w, cx| map.focus(w, cx))?;

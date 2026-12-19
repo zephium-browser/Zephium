@@ -94,6 +94,21 @@ impl SearchLayer {
         }
     }
 
+    /// Where the first picture in view is in the window.
+    #[cfg(feature = "check-app")]
+    pub fn a_picture(&self, cx: &gpui::App) -> Option<Point> {
+        let canvas = self.canvas.read(cx);
+        let (camera, view) = (canvas.camera(), canvas.viewport());
+        self.spots().into_iter().find_map(|spot| {
+            self.carried_picture(spot)?;
+            let at = camera.screen(self.world(self.rect(spot)?).center(), view);
+            let inside = view
+                .expand(Point::new(-60., -90.))
+                .overlaps(Rect::new(at.x, at.y, 1., 1.));
+            inside.then_some(at)
+        })
+    }
+
     fn carried_picture(&self, spot: Spot) -> Option<(Still, f32)> {
         let Spot::Cell(arm, i) = spot else {
             return None;
