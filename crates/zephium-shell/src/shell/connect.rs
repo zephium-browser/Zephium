@@ -16,7 +16,6 @@ mod workflows;
 
 #[derive(Default)]
 pub(super) struct Connected {
-    pub(super) message: Option<&'static str>,
     pub(super) agent: agent::Agent,
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
@@ -115,7 +114,7 @@ impl Shell {
         }));
     }
     pub(super) fn disconnect_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.connected.message = None;
+        self.quiet(cx);
         self.connected.agent = Default::default();
         self.connected.workflow = Default::default();
         self.connected.map = Default::default();
@@ -279,9 +278,5 @@ impl Shell {
                 });
             }),
         );
-    }
-    pub(super) fn notice(&mut self, message: &'static str, cx: &mut Context<Self>) {
-        self.connected.message = Some(message);
-        cx.notify();
     }
 }

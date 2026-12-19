@@ -424,6 +424,7 @@ impl Shell {
             || "Piece".into(),
             |c| c.title.chars().take(60).collect::<String>(),
         );
+        self.quiet(cx);
         let f = &mut self.connected.workflow;
         if self.connected.agent.driver.is_some()
             || f.pick.is_some()
@@ -442,7 +443,6 @@ impl Shell {
                 .iter()
                 .any(|c| c.id == *id && self.info.get(&card).is_some_and(|p| p.url == c.at.url))
         });
-        self.connected.message = None;
         let (ready, mut started) = tokio::sync::oneshot::channel();
         f.pick = Some(cx.spawn_in(w, async move |this, cx| {
             let picker = wf::Picker {

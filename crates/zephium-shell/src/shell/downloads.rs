@@ -9,8 +9,7 @@ use gpui::{
     ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
 };
 use zephium_ui::material::{Lit as _, Reach, Relief};
-use zephium_ui::parts::place::DownloadRow;
-use zephium_ui::parts::{Button, ButtonSize, Notice, Tone, Typed as _};
+use zephium_ui::parts::{Button, ButtonSize, DownloadRow, Notice, Tone, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size as sizes, space, text, ActiveLook as _, Depth};
 

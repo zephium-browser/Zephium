@@ -18,12 +18,13 @@ use crate::shell::Shell;
 
 /// A bar or a small panel over the page.
 fn over(look: &Look) -> gpui::Div {
+    // Last, since a lit edge makes its shape relative.
     div()
-        .absolute()
         .occlude()
         .bg(look.tone.overlay)
         .shadow(look.shadow(Depth::Overlay))
         .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
+        .absolute()
 }
 
 impl Shell {

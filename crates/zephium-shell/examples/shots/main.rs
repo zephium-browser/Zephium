@@ -249,6 +249,12 @@ thread_local! {
     static WIDTH: std::cell::Cell<f32> = const { std::cell::Cell::new(1440.) };
 }
 
+/// Lets time pass for what moves by the window's clock and by the real one.
+fn wait(cx: &HeadlessAppContext, time: Duration) {
+    std::thread::sleep(time);
+    cx.advance_clock(time);
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let dir = PathBuf::from(args.get(1).cloned().unwrap_or_else(|| "shots".into()));
@@ -718,7 +724,7 @@ fn render(
             if let Some(id) = first {
                 act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
                 for _ in 0..12 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
             }
@@ -729,7 +735,7 @@ fn render(
             for id in [wiki, first].into_iter().flatten() {
                 act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
                 for _ in 0..10 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
             }
@@ -738,7 +744,7 @@ fn render(
         Shot::Return(i) => {
             act(&mut cx, &|s, w, cx| s.open_app_at(0, w, cx))?;
             for _ in 0..10 {
-                std::thread::sleep(Duration::from_millis(80));
+                wait(&cx, Duration::from_millis(80));
                 draw(&mut cx)?;
             }
             act(&mut cx, &|s, w, cx| {
@@ -747,7 +753,7 @@ fn render(
             })?;
             draw(&mut cx)?;
             let at = [0., 0.3, 0.8, 1.5, 4.5][i as usize];
-            std::thread::sleep(Duration::from_secs_f32(at));
+            wait(&cx, Duration::from_secs_f32(at));
         }
         Shot::Search(..) | Shot::Map(..) => {
             let (mode, stage) = match shot {
@@ -771,7 +777,7 @@ fn render(
                 s.set_travel(Duration::ZERO, cx);
             })?;
             for _ in 0..4 {
-                std::thread::sleep(Duration::from_millis(120));
+                wait(&cx, Duration::from_millis(120));
                 draw(&mut cx)?;
             }
             let layer = cx.update_window(any, |_, _, cx| shell.read(cx).search())?;
@@ -784,7 +790,7 @@ fn render(
                 })
             });
             for _ in 0..4 {
-                std::thread::sleep(Duration::from_millis(120));
+                wait(&cx, Duration::from_millis(120));
                 draw(&mut cx)?;
             }
         }
@@ -796,7 +802,7 @@ fn render(
             if let Some(id) = first {
                 act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
                 for _ in 0..12 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
                 let question = match k {
@@ -904,7 +910,7 @@ fn render(
             cx.update(|cx| layer.update(cx, |l, cx| l.set_pulled([(8, rect)].into(), cx)));
             act(&mut cx, &|s, _, cx| s.look_near(join(area, rect), 0.85, cx))?;
             for _ in 0..6 {
-                std::thread::sleep(Duration::from_millis(100));
+                wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;
             }
         }
@@ -927,7 +933,7 @@ fn render(
             if let Some(&(id, ..)) = target {
                 act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
                 for _ in 0..12 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
                 let grab = if k == 0 {
@@ -942,7 +948,7 @@ fn render(
                 } else {
                     flow::GrabView {
                         card: id,
-                        at: (0.505, 0.19, 0.47, 0.42),
+                        at: (0.512, 0.172, 0.484, 0.415),
                         name: "Latest".into(),
                         preview: "5 headlines".into(),
                         list: Some(7),
@@ -998,7 +1004,7 @@ fn render(
                 s.look_at(area, cx);
             })?;
             for _ in 0..6 {
-                std::thread::sleep(Duration::from_millis(100));
+                wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;
             }
         }
@@ -1006,7 +1012,7 @@ fn render(
             if let Some(&(id, ..)) = made.iter().find(|m| m.1 == Site::Product) {
                 act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
                 for _ in 0..12 {
-                    std::thread::sleep(Duration::from_millis(80));
+                    wait(&cx, Duration::from_millis(80));
                     draw(&mut cx)?;
                 }
                 act(&mut cx, &|s, _, cx| {
@@ -1145,7 +1151,7 @@ fn render(
                 s.show_everything(cx);
             })?;
             for _ in 0..6 {
-                std::thread::sleep(Duration::from_millis(100));
+                wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;
             }
         }
@@ -1260,7 +1266,7 @@ fn render(
                 s.look_near(all, 0.5, cx);
             })?;
             for _ in 0..8 {
-                std::thread::sleep(Duration::from_millis(100));
+                wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;
             }
         }
@@ -1315,7 +1321,7 @@ fn render(
         Shot::Count(_) => {
             act(&mut cx, &|s, _, cx| s.show_everything(cx))?;
             for _ in 0..6 {
-                std::thread::sleep(Duration::from_millis(100));
+                wait(&cx, Duration::from_millis(100));
                 draw(&mut cx)?;
             }
         }
@@ -1327,12 +1333,12 @@ fn render(
                 })?;
                 draw(&mut cx)?;
                 let at = [0., 0.35, 0.8, 1.5][i as usize];
-                std::thread::sleep(Duration::from_secs_f32(at));
+                wait(&cx, Duration::from_secs_f32(at));
             }
         }
     }
     for _ in 0..4 {
-        std::thread::sleep(Duration::from_millis(60));
+        wait(&cx, Duration::from_millis(60));
         draw(&mut cx)?;
     }
     let image = cx.capture_screenshot(any)?;

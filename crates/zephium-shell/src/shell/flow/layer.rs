@@ -260,6 +260,7 @@ fn surface(corner: Pixels, look: &Look) -> gpui::Div {
         .flex()
         .flex_col()
         .rounded(corner)
+        .font_family(text::family())
         .bg(look.tone.raised)
         .shadow(look.lifted(0.))
 }

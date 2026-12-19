@@ -120,12 +120,11 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        if self.connected.message.is_some() {
-            overlays.push(gpui::Bounds::new(
-                point(px(24.), px(50.)),
-                gpui::size(px(390.), px(38.)),
-            ));
-        }
+        let notices = self.render_notices(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let stopped = self.render_stopped(cx);
         let overlays: Vec<_> = overlays
             .into_iter()
             .map(|mut b| {
@@ -226,72 +225,8 @@ impl Render for Shell {
             .children(recorder)
             .children(review)
             .children(downloads)
-            .when(
-                self.place
-                    .card()
-                    .is_some_and(|id| self.board.borrow().crashed.contains(&id)),
-                |el| {
-                    let weak = cx.weak_entity();
-                    el.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::S12)
-                                    .bg(p.surface.overlay)
-                                    .rounded(radius::BUTTON)
-                                    .p(space::S12)
-                                    .occlude()
-                                    .child("This page stopped working.")
-                                    .child(Button::new("reload-stopped", "Reload").on_click(
-                                        move |w, cx| {
-                                            let _ = weak.update(cx, |s, cx| {
-                                                s.command(Command::Reload, w, cx)
-                                            });
-                                        },
-                                    )),
-                            ),
-                    )
-                },
-            )
-            .when_some(self.store.state.pending.warning, |el, message| {
-                el.child(
-                    div()
-                        .absolute()
-                        .bottom(space::S16)
-                        .left(space::S16)
-                        .bg(p.surface.overlay)
-                        .rounded(radius::BUTTON)
-                        .p(space::S12)
-                        .child(message),
-                )
-            })
-            .when_some(self.connected.message, |el, message| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(50.))
-                        .left(px(24.))
-                        .bg(p.surface.overlay)
-                        .rounded(radius::BUTTON)
-                        .occlude()
-                        .child(Button::new("notice", message).on_click({
-                            let weak = cx.weak_entity();
-                            move |_, cx| {
-                                let _ = weak.update(cx, |s, cx| {
-                                    s.connected.message = None;
-                                    cx.notify()
-                                });
-                            }
-                        })),
-                )
-            })
+            .children(stopped)
+            .children(notices)
             .children(permission)
             .children(menu)
             .child(frame_end);

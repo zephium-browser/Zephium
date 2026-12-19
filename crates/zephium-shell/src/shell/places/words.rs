@@ -350,10 +350,7 @@ fn repeat(words: &[Word]) -> Option<(usize, Repeat)> {
     let mut days = 0;
     let mut used = skip;
     let mut i = skip;
-    loop {
-        let Some(day) = weekday(at(i).strip_suffix('s').unwrap_or(at(i)), true) else {
-            break;
-        };
+    while let Some(day) = weekday(at(i).strip_suffix('s').unwrap_or(at(i)), true) {
         days |= 1 << day;
         used = i + 1;
         i = used + usize::from(matches!(at(used), "and" | "&"));

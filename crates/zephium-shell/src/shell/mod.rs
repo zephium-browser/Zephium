@@ -16,6 +16,7 @@ pub mod flow;
 mod icons;
 mod menu;
 mod note;
+mod notices;
 mod paint;
 pub mod places;
 pub mod search;
@@ -314,6 +315,7 @@ pub struct Shell {
     flow: flow::FlowState,
     downloads: Vec<downloads::Downloading>,
     downloads_place: downloads::DownloadsPlace,
+    notices: notices::Notices,
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
     running: Option<answer::Running>,
@@ -478,6 +480,7 @@ impl Shell {
             flow: Default::default(),
             downloads: Vec::new(),
             downloads_place: Default::default(),
+            notices: Default::default(),
             flow_layer,
             answer_layer,
             running: None,
