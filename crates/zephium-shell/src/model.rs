@@ -1,58 +1,16 @@
-//! The window projection. Product owns durable changes.
-#[path = "host/product.rs"]
-mod product;
-pub(crate) use product::{After, Job, Update};
-pub use product::{Product, Saves, Writer};
-pub use zephium_host::product::Error;
-
-use std::collections::BTreeMap;
-
+//! Geometry and display helpers for the host's immutable values.
+use std::{cell::Cell, sync::Arc};
 use zephium_canvas_model::Rect;
-
 pub use zephium_core::product::{
-    App, Bounds, Camera, CardId, Group, GroupId, ItemId, PlacedBy, ResourceId, Revision, SpaceId,
-    WorkspaceId,
+    Bounds, Camera, Card, CardId, CardKind, Destination, Error, Group, GroupId, Intent, Open,
+    Origin, PlacedBy, ResourceId, Revision, SpaceId, Workspace, WorkspaceId,
 };
-
+use zephium_host::contract::{self, CanvasView, Frame, Target, Ticket, WorkspaceRow};
+pub use zephium_host::contract::{Ask, Writer};
 /// Sizes of new cards on the canvas, in world pixels.
 pub mod sizes {
     /// The title strip above a page's picture.
     pub const STRIP: f32 = 34.;
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Scope {
-    pub space: SpaceId,
-    pub workspace: Option<WorkspaceId>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Space {
-    pub id: SpaceId,
-    pub name: String,
-    pub order: i32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Workspace {
-    pub id: WorkspaceId,
-    pub space: SpaceId,
-    /// Empty for a day's Today.
-    pub name: String,
-    /// Set for Today: the day it belongs to, as `YYYY-MM-DD`.
-    pub day: Option<String>,
-    pub camera: Camera,
-    pub changed: Revision,
-}
-
-impl Workspace {
-    pub fn title(&self) -> &str {
-        if self.day.is_some() && self.name.is_empty() {
-            "Today"
-        } else {
-            &self.name
-        }
-    }
 }
 
 pub(crate) trait CanvasBounds {
@@ -79,77 +37,6 @@ impl CanvasBounds for Bounds {
     }
 }
 
-/// What a card came from. A card from another card joins its group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin {
-    Field,
-    External,
-    App(ResourceId),
-    Card(CardId),
-}
-
-impl Origin {
-    pub fn parent(self) -> Option<CardId> {
-        match self {
-            Self::Card(id) => Some(id),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum CardKind {
-    Page(ItemId),
-    Note(ResourceId),
-    Image(ResourceId),
-    Piece(CardId),
-    File(ResourceId),
-    Search(CardId),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Card {
-    pub id: CardId,
-    pub kind: CardKind,
-    pub title: String,
-    pub origin: Origin,
-    pub group: GroupId,
-    pub bounds: Bounds,
-    pub placed_by: PlacedBy,
-    pub open: bool,
-    pub changed: Revision,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Canvas {
-    pub workspace: Workspace,
-    pub cards: Vec<Card>,
-    pub groups: Vec<Group>,
-    pub connections: Vec<(CardId, CardId)>,
-}
-
-impl Canvas {
-    pub fn card(&self, id: CardId) -> Option<&Card> {
-        self.cards.iter().find(|c| c.id == id)
-    }
-    /// Groups in canvas order, top to bottom, then left to right, with their cards
-    /// in the same order.
-    pub fn outline(&self) -> Vec<(&Group, Vec<&Card>)> {
-        let mut groups: Vec<_> = self
-            .groups
-            .iter()
-            .map(|g| {
-                let mut cards: Vec<_> = self.cards.iter().filter(|c| c.group == g.id).collect();
-                cards.sort_by(|a, b| reading(a.bounds, b.bounds));
-                (g, cards)
-            })
-            .filter(|(_, cards)| !cards.is_empty())
-            .collect();
-        groups.sort_by(|a, b| reading(a.1[0].bounds, b.1[0].bounds));
-        groups
-    }
-}
-
 /// The smallest rectangle holding both.
 pub fn union(a: Rect, b: Rect) -> Rect {
     let x = a.origin.x.min(b.origin.x);
@@ -163,96 +50,112 @@ fn reading(a: Bounds, b: Bounds) -> std::cmp::Ordering {
     (a.y / 40).cmp(&(b.y / 40)).then(a.x.cmp(&b.x))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Snapshot {
-    pub revision: Revision,
-    pub spaces: Vec<Space>,
-    /// The workspaces to list, Today first, in their order.
-    pub active: Vec<Workspace>,
-    pub removed_workspace: Option<WorkspaceId>,
-    pub apps: Vec<App>,
-    /// The canvas of the scope's workspace, if it names one.
-    pub canvas: Option<Canvas>,
+pub(crate) trait Title {
+    fn title(&self) -> &str;
 }
-
-impl Snapshot {
-    pub fn cards(&self) -> &[Card] {
-        self.canvas.as_ref().map_or(&[], |c| &c.cards)
+fn title(name: &str, today: bool) -> &str {
+    if today && name.is_empty() {
+        "Today"
+    } else {
+        name
+    }
+}
+impl Title for Workspace {
+    fn title(&self) -> &str {
+        title(&self.name, self.day.is_some())
+    }
+}
+impl Title for WorkspaceRow {
+    fn title(&self) -> &str {
+        title(&self.name, self.day.is_some())
     }
 }
 
-/// What to open as a new card.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Open {
-    Page { url: String, title: String },
+pub(crate) trait Outline {
+    fn outline(&self) -> Vec<(&Group, Vec<&Card>)>;
+}
+impl Outline for CanvasView {
+    fn outline(&self) -> Vec<(&Group, Vec<&Card>)> {
+        let mut rows = std::collections::HashMap::<_, Vec<&Card>>::new();
+        for card in self.cards.iter() {
+            rows.entry(card.group).or_default().push(card);
+        }
+        let mut groups: Vec<_> = self
+            .groups
+            .iter()
+            .filter_map(|g| {
+                let mut cards = rows.remove(&g.id)?;
+                cards.sort_by(|a, b| reading(a.bounds, b.bounds));
+                Some((g, cards))
+            })
+            .collect();
+        groups.sort_by(|a, b| reading(a.1[0].bounds, b.1[0].bounds));
+        groups
+    }
 }
 
-/// Things made before a card shows them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Draft {
-    Note { text: String },
+pub struct Product {
+    pub link: contract::Window,
+    pub(crate) state: Arc<Frame>,
+    pub(crate) placing: std::collections::HashMap<(WorkspaceId, CardId), (Ticket, Bounds)>,
+    pub(crate) camera: Cell<Option<(WorkspaceId, Ticket, Camera)>>,
+    pub(crate) requested: Cell<Option<WorkspaceId>>,
+    pub(crate) previews:
+        indexmap::IndexMap<WorkspaceId, Option<Box<zephium_core::product::Canvas>>>,
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Intent {
-    SaveSpace(Space),
-    /// Makes the scope's workspace today's Today.
-    Today,
-    CreateWorkspace(String),
-    /// The scope's workspace is now the one shown.
-    Enter,
-    RenameWorkspace(String),
-    Camera(Camera),
-    Open {
-        content: Open,
-        origin: Origin,
-    },
-    SetOpen(CardId, bool),
-    PageChanged {
-        card: CardId,
-        url: String,
-        title: String,
-    },
-    CreateObject(Draft),
-    EditNote {
-        note: ResourceId,
-        text: String,
-    },
-    Reorder {
-        workspace: WorkspaceId,
-        to: usize,
-    },
-    RemoveWorkspace(WorkspaceId),
-    UndoRemoveWorkspace(WorkspaceId),
-    /// Takes cards out of this workspace into another, or into a new one.
-    Move {
-        cards: Vec<CardId>,
-        to: MoveTo,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MoveTo {
-    Workspace(WorkspaceId),
-    /// A new workspace in this space, by this name.
-    New(String),
-}
-
-/// A card's content, read on demand.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Content {
-    Page {
-        url: String,
-    },
-    Note {
-        text: String,
-    },
-    Media {
-        name: String,
-        bytes: std::sync::Arc<[u8]>,
-    },
-    File {
-        name: String,
-        bytes: u64,
-    },
+impl Product {
+    pub async fn connect(profile: &zephium_host::cards::Profile) -> Result<(Self, Writer), Error> {
+        let (link, writer) = contract::Window::connect(profile).await?;
+        Ok((
+            Self {
+                state: link.current().clone(),
+                link,
+                placing: Default::default(),
+                camera: Cell::new(None),
+                requested: Cell::new(None),
+                previews: Default::default(),
+            },
+            writer,
+        ))
+    }
+    pub fn scope(&self) -> (zephium_core::product::Scope, Revision) {
+        (self.state.canvas.scope, self.state.revision)
+    }
+    pub fn address(&self, id: CardId) -> Option<&str> {
+        self.state.canvas.addresses.get(&id).map(String::as_str)
+    }
+    pub fn unsaved(&self, c: &Card) -> bool {
+        self.state.pending.entries.iter().any(|e| match &e.target {
+            Target::Cards(ids) => ids.contains(&c.id),
+            Target::Note(id) => c.kind == CardKind::Note(*id),
+            Target::Page(id) => c.kind == CardKind::Page(*id),
+            Target::Draft(place) => place.page == Some(c.id),
+            _ => false,
+        }) || self
+            .placing
+            .contains_key(&(self.state.canvas.workspace.id, c.id))
+    }
+    pub(crate) fn show_placing(&mut self) {
+        if self.placing.is_empty() {
+            return;
+        }
+        let view = Arc::make_mut(&mut Arc::make_mut(&mut self.state).canvas);
+        for c in Arc::make_mut(&mut view.cards) {
+            if let Some((_, bounds)) = self.placing.get(&(view.workspace.id, c.id)) {
+                Arc::make_mut(c).bounds = *bounds
+            }
+        }
+    }
+    pub fn piece(&self, card: CardId) -> Option<&zephium_core::product::Piece> {
+        self.state.canvas.pieces.get(&card)
+    }
+    pub fn subject(&self, id: CardId) -> Option<&zephium_search::Subject> {
+        if self.state.canvas.run_cards.contains_key(&id) {
+            return None;
+        }
+        self.search_results(id)
+    }
+    pub(crate) fn search_results(&self, id: CardId) -> Option<&zephium_search::Subject> {
+        self.state.canvas.searches.get(&id).map(Arc::as_ref)
+    }
 }

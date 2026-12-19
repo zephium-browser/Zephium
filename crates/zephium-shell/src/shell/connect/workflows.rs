@@ -126,10 +126,10 @@ impl Shell {
             }
             I::PointAgain(id) => {
                 let state = &self.store.state;
-                let Some(piece) = state.pieces.get(&id) else {
+                let Some(piece) = state.canvas.pieces.get(&id) else {
                     return;
                 };
-                let Some((workflow, url)) = state.workflows.values().find_map(|f| {
+                let Some((workflow, url)) = state.attention.workflows.values().find_map(|f| {
                     Some((
                         f.clone(),
                         f.collects.iter().find(|c| c.id == piece.id)?.at.url.clone(),
@@ -138,9 +138,7 @@ impl Shell {
                     return;
                 };
                 let page = self.cards().iter().find_map(|card| {
-                    let Content::Page { url: address } = self.store.content(card.kind)? else {
-                        return None;
-                    };
+                    let address = self.store.address(card.id)?;
                     (address == url).then_some(card.id)
                 });
                 let Some(page) = page else {
@@ -262,7 +260,7 @@ impl Shell {
                 let Some(host) = self.workflows() else {
                     return self.notice("Workflows need an ordinary workspace", cx);
                 };
-                let Some(workflow) = self.store.state.workflows.get(&id).cloned() else {
+                let Some(workflow) = self.store.state.attention.workflows.get(&id).cloned() else {
                     return;
                 };
                 if self.place != Place::Canvas {
@@ -599,8 +597,8 @@ impl Shell {
         let state = &self.store.state;
         let mut pieces = Vec::new();
         let mut board = None;
-        for (&board_id, result) in state.boards.iter().rev() {
-            let Some(card) = state.run_cards.get(&board_id) else {
+        for (&board_id, result) in state.canvas.boards.iter().rev() {
+            let Some(card) = state.canvas.run_cards.get(&board_id) else {
                 continue;
             };
             let p::CardKind::WorkflowBoard(id) = card.kind else {
@@ -609,7 +607,7 @@ impl Shell {
             if self.connected.workflow.board.is_some_and(|want| want != id) {
                 continue;
             }
-            let Some(flow) = state.workflows.get(&id) else {
+            let Some(flow) = state.attention.workflows.get(&id) else {
                 continue;
             };
             let mut rows = Vec::new();
@@ -617,7 +615,8 @@ impl Shell {
                 let Some(c) = flow.collects.iter().find(|c| c.id == piece.id) else {
                     continue;
                 };
-                let Some((&id, _)) = state.pieces.iter().find(|(_, p)| p.id == piece.id) else {
+                let Some((&id, _)) = state.canvas.pieces.iter().find(|(_, p)| p.id == piece.id)
+                else {
                     continue;
                 };
                 let view = self.piece_view(id, piece, c);
@@ -649,8 +648,9 @@ impl Shell {
             board = Some((view, Rect::new(at.x, at.y, width, height)));
             break;
         }
-        for (&id, piece) in &state.pieces {
+        for (&id, piece) in state.canvas.pieces.iter() {
             let Some(c) = state
+                .attention
                 .workflows
                 .values()
                 .flat_map(|w| &w.collects)

@@ -170,10 +170,7 @@ impl Shell {
 
     /// The name of the open workspace, as the sidebar says it.
     fn workspace_name(&self) -> SharedString {
-        let canvas = self.store.state.snapshot.canvas.as_ref();
-        canvas
-            .map(|c| self.name_of(&c.workspace))
-            .unwrap_or_default()
+        self.name_of(&(&self.store.state.canvas.workspace).into())
     }
 
     /// How near the canvas is, and the ways to see more or less of it.

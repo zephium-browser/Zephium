@@ -28,8 +28,10 @@ pub async fn run(shell: WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Resul
                     cx.update(|w, cx| w.dispatch_keystroke(key, cx))?;
                     let loaded = |s: &Shell| {
                         s.cards().iter().any(|c| {
-                            matches!(s.store.content(c.kind), Some(Content::Page { url: u }) if *u == url)
-                                && s.info.get(&c.id).is_some_and(|i| i.url == url && !i.loading)
+                            s.store.address(c.id).is_some_and(|u| u == url)
+                                && s.info
+                                    .get(&c.id)
+                                    .is_some_and(|i| i.url == url && !i.loading)
                         })
                     };
                     while !shell.read_with(cx, |s, _| loaded(s))? {

@@ -14,7 +14,8 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look};
 
 use super::names::chosen;
-use crate::model::{self as m, CanvasBounds as _, CardKind, Scope, WorkspaceId};
+use crate::model::{self as m, CanvasBounds as _, Title as _, WorkspaceId};
+use crate::shell::field::card_sign;
 use crate::shell::{paint, Shell};
 
 #[derive(Clone)]
@@ -35,12 +36,8 @@ pub(in crate::shell) struct Peek {
 impl Shell {
     /// What a quick look at another workspace shows.
     pub(in crate::shell) fn peek(&self, w: WorkspaceId) -> Peek {
-        let snap = self.store.snapshot(Scope {
-            space: self.store.state.scope.space,
-            workspace: Some(w),
-        });
         let board = self.board.borrow();
-        let (name, cards) = match snap.ok().and_then(|s| s.canvas.as_ref()) {
+        let (name, cards) = match self.preview(w) {
             Some(c) => (
                 chosen(&c.workspace.name)
                     .unwrap_or(c.workspace.title())
@@ -48,10 +45,7 @@ impl Shell {
                 c.cards
                     .iter()
                     .map(|card| {
-                        let site = match self.store.content(card.kind) {
-                            Some(m::Content::Page { url }) => crate::media::site(&url),
-                            _ => None,
-                        };
+                        let site = self.store.address(card.id).and_then(crate::media::site);
                         PeekCard {
                             rect: card.bounds.rect(),
                             picture: board.media.picture(card.id),
@@ -62,7 +56,7 @@ impl Shell {
                                 .map(|f| f.title.clone())
                                 .filter(|t| !t.is_empty())
                                 .unwrap_or_else(|| card.title.clone().into()),
-                            sign: sign_of(card.kind),
+                            sign: card_sign(&card.kind),
                         }
                     })
                     .collect(),
@@ -71,10 +65,6 @@ impl Shell {
         };
         Peek { name, cards }
     }
-}
-
-fn sign_of(kind: CardKind) -> Sign {
-    crate::shell::field::card_sign(kind)
 }
 
 /// How a workspace is shown at a glance.

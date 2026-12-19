@@ -7,8 +7,10 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use zephium_ui::tokens::text;
 
+use zephium_host::contract::WorkspaceRow;
+
 use super::Renaming;
-use crate::model::{self as m, Intent, WorkspaceId};
+use crate::model::{self as m, Intent, Outline as _, WorkspaceId};
 use crate::shell::Shell;
 
 /// The longest name taken from what is in a workspace.
@@ -63,7 +65,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ws) = self.store.state.snapshot.active.iter().find(|x| x.id == w) else {
+        let Some(ws) = self.store.state.places.active.iter().find(|x| x.id == w) else {
             return;
         };
         if ws.day.is_some() {
@@ -88,10 +90,10 @@ impl Shell {
         let name = self
             .store
             .state
-            .snapshot
+            .places
             .spaces
             .iter()
-            .find(|s| s.id == self.store.state.scope.space)
+            .find(|s| s.id == self.store.state.places.space)
             .map(|s| s.name.clone())
             .unwrap_or_default();
         self.start_rename(Renaming::Space, name, window, cx);
@@ -151,10 +153,10 @@ impl Shell {
                 let mut space = self
                     .store
                     .state
-                    .snapshot
+                    .places
                     .spaces
                     .iter()
-                    .find(|s| s.id == self.store.state.scope.space)?
+                    .find(|s| s.id == self.store.state.places.space)?
                     .clone();
                 space.name = name;
                 Some(Intent::SaveSpace(space))
@@ -164,7 +166,7 @@ impl Shell {
 
     /// What a workspace is called everywhere: Today, the name it was given, or
     /// the name of what is in it.
-    pub(in crate::shell) fn name_of(&self, w: &m::Workspace) -> SharedString {
+    pub(in crate::shell) fn name_of(&self, w: &WorkspaceRow) -> SharedString {
         if w.day.is_some() {
             return "Today".into();
         }
@@ -176,24 +178,21 @@ impl Shell {
 
     /// A workspace nobody has named or put anything in, other than this one.
     pub(in crate::shell) fn unused_workspace(&self) -> Option<WorkspaceId> {
-        let active = self.store.state.snapshot.active.iter();
+        let active = self.store.state.places.active.iter();
         active
             .filter(|w| Some(w.id) != self.workspace())
             .filter(|w| w.day.is_none() && chosen(&w.name).is_none())
             .map(|w| w.id)
+            // Asks for it the first time; nothing in it is an answer too.
             .find(|w| {
-                let scope = m::Scope {
-                    space: self.store.state.scope.space,
-                    workspace: Some(*w),
-                };
-                let looked = self.store.snapshot(scope);
-                looked.is_ok_and(|s| s.canvas.as_ref().is_some_and(|c| c.cards.is_empty()))
+                self.preview(*w);
+                matches!(self.store.previews.get(w), Some(None))
             })
     }
 
     pub fn save_before_quit(&mut self, cx: &gpui::App) {
         if let Some(intent) = self.take_rename(cx) {
-            self.enqueue(self.store.state.scope, m::Job::Edit(intent), m::After::Sync);
+            self.enqueue(m::Ask::Edit(intent));
         }
         self.save_camera(cx);
     }
@@ -231,7 +230,7 @@ impl Shell {
     /// The name the open workspace takes from its first card: the question
     /// asked, the first page's title, a note's first line.
     pub(super) fn content_name(&self) -> Option<String> {
-        let canvas = self.store.state.snapshot.canvas.as_ref()?;
+        let canvas = &self.store.state.canvas;
         if canvas.workspace.day.is_some() {
             return None;
         }
@@ -247,9 +246,7 @@ impl Shell {
 
     /// Gives an unnamed workspace the name of its first card, once.
     pub(super) fn name_from_content(&mut self) {
-        let Some(c) = self.store.state.snapshot.canvas.as_ref() else {
-            return;
-        };
+        let c = &self.store.state.canvas;
         let w = c.workspace.id;
         if c.workspace.day.is_some()
             || chosen(&c.workspace.name).is_some()
@@ -264,11 +261,7 @@ impl Shell {
             return;
         }
         self.side.named = Some((w, name.clone()));
-        self.enqueue(
-            self.store.state.scope,
-            m::Job::Edit(Intent::RenameWorkspace(name)),
-            m::After::Sync,
-        );
+        self.enqueue(m::Ask::Edit(Intent::RenameWorkspace(name)));
     }
 }
 

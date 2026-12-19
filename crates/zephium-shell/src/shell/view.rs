@@ -272,7 +272,7 @@ impl Render for Shell {
                     )
                 },
             )
-            .when_some(self.store.saves().warning(), |el, message| {
+            .when_some(self.store.state.pending.warning, |el, message| {
                 el.child(
                     div()
                         .absolute()
@@ -335,11 +335,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &GroupSelected, _, cx| {
                 let selection = &this.canvas.read(cx).selection.ids;
                 if this.place == Place::Canvas && selection.len() > 1 {
-                    this.enqueue(
-                        this.store.state.scope,
-                        crate::model::Job::Group(this.canvas_selection(cx)),
-                        crate::model::After::Sync,
-                    );
+                    this.group(this.canvas_selection(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &Undo, w, cx| this.undo(w, cx)))
@@ -398,11 +394,7 @@ impl Shell {
         if many > 1 {
             let group = self.item("group", "Group", cx, |this, _, cx| {
                 let selection: Vec<_> = this.canvas_selection(cx);
-                this.enqueue(
-                    this.store.state.scope,
-                    crate::model::Job::Group(selection),
-                    crate::model::After::Sync,
-                );
+                this.group(selection);
             });
             with.push(group.sign(Sign::Folder).keys(keys("G")));
         }
@@ -452,7 +444,7 @@ impl Shell {
             let face = board.faces.get(id);
             let title = face.map(|f| f.title.clone()).unwrap_or_default();
             let picture = board.media.picture(*id);
-            let kind = self.card(*id).map(|c| c.kind);
+            let kind = self.card(*id).map(|c| &c.kind);
             let icon = face
                 .and_then(|f| board.icon(*id, f.site.as_deref()))
                 .map(Glyph::Image)

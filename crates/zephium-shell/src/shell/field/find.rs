@@ -4,6 +4,7 @@ use zephium_ui::parts::Lead;
 use zephium_ui::sign::Sign;
 
 use super::{card_sign, Pick, Row};
+use crate::model::Title as _;
 use crate::shell::{side, Shell};
 
 /// The most things of the person's own the field offers at once.
@@ -129,21 +130,21 @@ impl Shell {
                 pick: Pick::Card(card.id),
                 lead: board
                     .icon(card.id, face.site.as_deref())
-                    .map_or(Lead::Sign(card_sign(card.kind)), Lead::Picture),
+                    .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture),
                 name: face.title.clone(),
                 detail: "On this canvas".into(),
             });
         }
-        let snapshot = &self.store.state.snapshot;
+        let places = &self.store.state.places;
         rows.extend(
-            snapshot
+            places
                 .active
                 .iter()
                 .filter(|w| Some(w.id) != self.workspace())
                 .filter(|w| w.title().to_lowercase().contains(words))
                 .map(workspace_row),
         );
-        for app in &snapshot.apps {
+        for app in &places.apps {
             if app.title.to_lowercase().starts_with(words) {
                 let site = crate::media::site(&app.url);
                 rows.push(Row {
@@ -172,7 +173,7 @@ impl Shell {
             })
             .into_iter()
             .collect();
-        let active = &self.store.state.snapshot.active;
+        let active = &self.store.state.places.active;
         let mut recent: Vec<_> = active
             .iter()
             .filter(|w| Some(w.id) != self.workspace())
@@ -200,7 +201,7 @@ fn workflow_row(workflow: &crate::shell::flow::WorkflowItem) -> Row {
     }
 }
 
-fn workspace_row(workspace: &crate::model::Workspace) -> Row {
+fn workspace_row(workspace: &zephium_host::contract::WorkspaceRow) -> Row {
     let day = workspace.day.is_some();
     Row {
         pick: Pick::Workspace(workspace.id),

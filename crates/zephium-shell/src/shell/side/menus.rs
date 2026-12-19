@@ -8,7 +8,7 @@ use zephium_ui::tokens::size;
 
 use super::names::as_name;
 use super::{keys, UNNAMED};
-use crate::model::{self as m, CardId, Intent, MoveTo, WorkspaceId};
+use crate::model::{self as m, CardId, Destination, Intent, WorkspaceId};
 use crate::shell::{Place, Shell};
 
 /// The most workspaces a card can be moved to from its menu.
@@ -21,7 +21,7 @@ impl Shell {
         match key {
             RowKey::Workspace(id) => {
                 let id = WorkspaceId::from(id);
-                let active = &self.store.state.snapshot.active;
+                let active = &self.store.state.places.active;
                 let day = active.iter().find(|w| w.id == id)?.day.is_some();
                 let open = self.item("open", "Open", cx, move |this, window, cx| {
                     this.switch_workspace(id, window, cx)
@@ -58,10 +58,11 @@ impl Shell {
             this.go_to(id, cx);
         });
         let mut first = vec![open.sign(Sign::Open), show.sign(Sign::Canvas)];
-        let url = match self.store.content(card.kind) {
-            Some(m::Content::Page { url }) => Some(url),
-            _ => self.info.get(&id).map(|info| info.url.clone()),
-        };
+        let url = self
+            .store
+            .address(id)
+            .map(str::to_owned)
+            .or_else(|| self.info.get(&id).map(|info| info.url.clone()));
         if let Some(url) = url.filter(|url| !url.is_empty()) {
             let copy = self.item("copy", "Copy the link", cx, move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
@@ -69,12 +70,12 @@ impl Shell {
             first.push(copy.sign(Sign::Link));
         }
         let here = self.workspace();
-        let others = self.store.state.snapshot.active.iter();
+        let others = self.store.state.places.active.iter();
         let others = others.filter(|w| Some(w.id) != here).take(MOVES);
         let mut places: Vec<_> = others
             .enumerate()
             .map(|(i, w)| {
-                let to = MoveTo::Workspace(w.id);
+                let to = Destination::Existing(w.id);
                 self.item(("move", i), self.name_of(w), cx, move |this, _, cx| {
                     this.move_cards(vec![id], to.clone(), cx)
                 })
@@ -89,7 +90,9 @@ impl Shell {
         };
         if let Some(name) = title {
             let new = self.item("move-new", UNNAMED, cx, move |this, _, cx| {
-                this.move_cards(vec![id], MoveTo::New(name.clone()), cx)
+                let space = this.store.state.places.space;
+                let name = name.clone();
+                this.move_cards(vec![id], Destination::New { space, name }, cx)
             });
             places.push(new.sign(Sign::Add));
         }
@@ -108,19 +111,15 @@ impl Shell {
         Some(menu.group(first).group(vec![remove]))
     }
 
-    fn move_cards(&mut self, cards: Vec<CardId>, to: MoveTo, cx: &mut Context<Self>) {
-        self.enqueue(
-            self.store.state.scope,
-            m::Job::Edit(Intent::Move { cards, to }),
-            m::After::Sync,
-        );
+    fn move_cards(&mut self, cards: Vec<CardId>, to: Destination, cx: &mut Context<Self>) {
+        self.enqueue(m::Ask::Edit(Intent::Move { cards, to }));
         cx.notify();
     }
 
     /// Every space, to switch to in one choice, and making or naming one.
     pub(super) fn space_menu(&self, cx: &mut Context<Self>) -> Menu {
-        let current = self.store.state.scope.space;
-        let spaces = self.store.state.snapshot.spaces.iter().enumerate();
+        let current = self.store.state.places.space;
+        let spaces = self.store.state.places.spaces.iter().enumerate();
         let spaces = spaces.map(|(i, space)| {
             let id = space.id;
             let item = self.item(

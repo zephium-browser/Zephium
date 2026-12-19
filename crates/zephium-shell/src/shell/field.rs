@@ -344,11 +344,7 @@ impl Shell {
             } else {
                 text
             };
-            self.enqueue(
-                self.store.state.scope,
-                crate::model::Job::Draft(place, body),
-                crate::model::After::Sync,
-            );
+            self.enqueue(crate::model::Ask::Draft(place, body));
         }
     }
 
@@ -364,11 +360,7 @@ impl Shell {
 
     fn sent_field(&mut self, at: FieldPlace, words: &str, window: &mut Window, cx: &mut gpui::App) {
         if self.field.forget(at, words, window, cx) {
-            self.enqueue(
-                self.store.state.scope,
-                crate::model::Job::Draft(at, String::new()),
-                crate::model::After::Sync,
-            );
+            self.enqueue(crate::model::Ask::Draft(at, String::new()));
         }
     }
 
@@ -541,19 +533,26 @@ impl Shell {
         }
         let typed = self.field.text(cx);
         self.field.close(window, cx);
-        use crate::model::{After, Draft, Intent, Job, Open};
-        let create = |this: &mut Self, intent, after, words, cx: &mut Context<Self>| {
-            if this
-                .store
-                .send(
-                    this.store.state.scope,
-                    Job::Edit(intent),
-                    After::Sent(at, words, Box::new(after)),
-                )
-                .is_err()
-            {
-                this.notice("Couldn’t save. Your words are still in the field", cx);
-            }
+        use crate::model::{Ask, Intent, Open};
+        let create = |this: &mut Self, ask, words: String, cx: &mut Context<Self>| {
+            let page = matches!(&ask, Ask::Edit(Intent::Open { .. }));
+            let asked = this.store.link.from_field(at, ask);
+            this.track(
+                asked,
+                false,
+                Some(Box::new(move |this, done, w, cx| {
+                    if done.is_some() {
+                        this.accepted_creation(at, &words, w, cx);
+                        if page {
+                            this.page_saved(Origin::Field, None, done, w, cx)
+                        } else {
+                            this.note_saved(done, w, cx)
+                        }
+                    } else {
+                        this.notice("Couldn’t save. Your words are still in the field", cx)
+                    }
+                })),
+            );
             cx.notify();
         };
         // Sent words stop being a draft once what they asked for is under way;
@@ -567,14 +566,13 @@ impl Shell {
             (Pick::Go(url) | Pick::Search { url, .. }, Target::New) => {
                 return create(
                     self,
-                    Intent::Open {
+                    Ask::Edit(Intent::Open {
                         content: Open::Page {
                             url,
                             title: String::new(),
                         },
                         origin: Origin::Field,
-                    },
-                    After::Page(Origin::Field, None),
+                    }),
                     typed,
                     cx,
                 );
@@ -601,8 +599,10 @@ impl Shell {
             (Pick::Note(text), _) => {
                 return create(
                     self,
-                    Intent::CreateObject(Draft::Note { text }),
-                    After::Note,
+                    Ask::Note {
+                        note: None,
+                        text: text.into(),
+                    },
                     typed,
                     cx,
                 )
@@ -650,7 +650,7 @@ impl Shell {
             .map(|c| c.id);
         if let Some(id) = existing {
             self.open_card(id, window, cx);
-        } else if let Some(app) = self.store.state.snapshot.apps.iter().find(|a| a.id == app) {
+        } else if let Some(app) = self.store.state.places.apps.iter().find(|a| a.id == app) {
             self.open_page(app.url.clone(), Origin::App(app.id));
         }
     }
@@ -718,21 +718,21 @@ impl Shell {
     }
 }
 
-pub(super) fn card_sign(kind: CardKind) -> Sign {
+pub(super) fn card_sign(kind: &CardKind) -> Sign {
     match kind {
         CardKind::Search(_) => Sign::Search,
         CardKind::Page(_) => Sign::Page,
         CardKind::Note(_) => Sign::Note,
         CardKind::Image(_) | CardKind::Piece(_) => Sign::Picture,
-        CardKind::File(_) => Sign::File,
+        _ => Sign::File,
     }
 }
 
-pub fn card_icon(kind: CardKind) -> IconName {
+pub fn card_icon(kind: &CardKind) -> IconName {
     match kind {
         CardKind::Search(_) | CardKind::Page(_) => IconName::Globe,
         CardKind::Note(_) => IconName::Note,
         CardKind::Image(_) | CardKind::Piece(_) => IconName::Image,
-        CardKind::File(_) => IconName::File,
+        _ => IconName::File,
     }
 }

@@ -256,7 +256,7 @@ impl Shell {
         } else {
             board
                 .icon(id, site.as_deref())
-                .map_or(Lead::Sign(card_sign(card.kind)), Lead::Picture)
+                .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture)
         };
         let address = info.filter(|_| page).and_then(|i| view::pretty_url(&i.url));
         let (words, detail) = match address {

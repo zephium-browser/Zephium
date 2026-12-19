@@ -29,7 +29,8 @@ use super::field::card_sign;
 use super::menu::Subject;
 use super::places::Panel;
 use super::{Chrome, Place, Shell};
-use crate::model::{self as m, CardId, CardKind, GroupId, Intent, ResourceId, WorkspaceId};
+use crate::model::{self as m, CardId, CardKind, GroupId, Outline as _, ResourceId, WorkspaceId};
+use zephium_host::contract::WorkspaceRow;
 
 pub(super) use names::chosen;
 use peek::quick_look;
@@ -116,7 +117,7 @@ impl Shell {
     fn side_apps(&self) -> Vec<SidebarApp> {
         let board = self.board.borrow();
         let here = self.place.card().and_then(|id| self.card(id));
-        let apps = self.store.state.snapshot.apps.iter().map(|app| {
+        let apps = self.store.state.places.apps.iter().map(|app| {
             let site = crate::media::site(&app.url);
             SidebarApp {
                 name: app.title.clone().into(),
@@ -145,13 +146,13 @@ impl Shell {
 
     fn workspace_row(
         &self,
-        workspace: &m::Workspace,
+        workspace: &WorkspaceRow,
         name: SharedString,
         run: Option<RunState>,
         cx: &mut Context<Self>,
     ) -> SidebarRow {
         let here = Some(workspace.id) == self.workspace();
-        let day = workspace.day.as_deref();
+        let day = workspace.day;
         let sign = if day.is_some() {
             Sign::Today
         } else {
@@ -161,7 +162,7 @@ impl Shell {
         row.moves = day.is_none();
         row.strong = here;
         row.run = run;
-        row.end = day.and_then(short_day);
+        row.end = day.and_then(|day| short_day(&day.to_string()));
         if here {
             row.inside = self.outline_rows(cx);
             let cards = self.cards().len();
@@ -183,9 +184,7 @@ impl Shell {
             row.kind = "agent";
             rows.push(row);
         }
-        let Some(canvas) = &self.store.state.snapshot.canvas else {
-            return rows;
-        };
+        let canvas = &self.store.state.canvas;
         if let Some((query, mode, _)) = self.search.read(cx).summary() {
             let name = if mode == super::search::Mode::Everything {
                 query
@@ -239,7 +238,7 @@ impl Shell {
             .map(|face| face.title.to_string())
             .filter(|title| !title.trim().is_empty())
             .or_else(|| Some(card.title.clone()).filter(|title| !title.trim().is_empty()));
-        let (title, described) = match (title, card.kind) {
+        let (title, described) = match (title, &card.kind) {
             (Some(title), CardKind::Note(_)) if title == "Note" => ("Empty note".into(), true),
             (Some(title), _) => (title, false),
             (None, CardKind::Note(_)) => ("Empty note".into(), true),
@@ -266,7 +265,7 @@ impl Shell {
             Some(run) => Lead::Run(run),
             None => board
                 .icon(id, site.as_deref())
-                .map_or(Lead::Sign(card_sign(card.kind)), Lead::Picture),
+                .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture),
         };
         let name = if self.store.unsaved(card) {
             format!("Unsaved · {title}")
@@ -281,16 +280,17 @@ impl Shell {
             CardKind::Image(_) | CardKind::Piece(_) => "picture",
             CardKind::File(_) => "file",
             CardKind::Search(_) => "search",
+            _ => "card",
         };
         row
     }
 
     /// Everything the sidebar shows, as plain values.
     fn sidebar_model(&self, window: &Window, cx: &mut Context<Self>) -> SidebarModel {
-        let snapshot = &self.store.state.snapshot;
+        let places = &self.store.state.places;
         let runs = self.workspace_runs();
         let mut unnamed = 0;
-        let rows = snapshot.active.iter().map(|workspace| {
+        let rows = places.active.iter().map(|workspace| {
             let mut name = self.name_of(workspace);
             // Two that nobody has named are told apart.
             if name == UNNAMED {
@@ -303,10 +303,10 @@ impl Shell {
             self.workspace_row(workspace, name, run, cx)
         });
         let rows: Vec<_> = rows.collect();
-        let space = snapshot
+        let space = places
             .spaces
             .iter()
-            .find(|space| space.id == self.store.state.scope.space);
+            .find(|space| space.id == self.store.state.places.space);
         let current = self.workspace();
         let keyboard = self.side.focus.is_focused(window) && window.last_input_was_keyboard();
         let mut model = SidebarModel {
@@ -456,9 +456,10 @@ impl Shell {
                     this.open_menu(Subject::Row(key), at, window, cx);
                 }
             }),
-            on_reorder: hears(cx, |this, (workspace, to), window, cx| {
+            on_reorder: hears(cx, |this, (workspace, to), _, cx| {
                 let workspace = workspace.into();
-                this.submit(Intent::Reorder { workspace, to }, window, cx);
+                this.enqueue(m::Ask::Reorder { workspace, to });
+                cx.notify();
             }),
             on_hide: does(|this, _, cx| this.toggle_sidebar(cx)),
             on_foot: hears(cx, |this, place, _, cx| {
@@ -528,9 +529,7 @@ impl Shell {
         let RowKey::Item(OutlineKey::Record(id)) = key else {
             return;
         };
-        let Some(canvas) = &self.store.state.snapshot.canvas else {
-            return;
-        };
+        let canvas = &self.store.state.canvas;
         let of_card = canvas.card(id.into()).map(|card| card.group);
         let named = || {
             canvas
@@ -633,7 +632,7 @@ impl Shell {
     }
 
     fn remove_workspace(&mut self, w: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws) = self.store.state.snapshot.active.iter().find(|x| x.id == w) else {
+        let Some(ws) = self.store.state.places.active.iter().find(|x| x.id == w) else {
             return;
         };
         if ws.day.is_some() {
@@ -643,7 +642,7 @@ impl Shell {
             && let Some(today) = self
                 .store
                 .state
-                .snapshot
+                .places
                 .active
                 .iter()
                 .find(|x| x.day.is_some())
@@ -652,11 +651,7 @@ impl Shell {
             self.switch_workspace(today, window, cx);
         }
         self.side.cursor = None;
-        self.enqueue(
-            self.store.state.scope,
-            m::Job::Edit(Intent::RemoveWorkspace(w)),
-            m::After::Sync,
-        );
+        self.enqueue(m::Ask::RemoveWorkspace(w));
         self.side.focus.focus(window, cx);
         cx.notify();
     }
@@ -667,14 +662,10 @@ impl Shell {
         if !self.side.focus.is_focused(window) {
             return false;
         }
-        let Some(w) = self.store.state.snapshot.removed_workspace else {
+        let Some(w) = self.store.state.places.removed_workspace else {
             return false;
         };
-        self.enqueue(
-            self.store.state.scope,
-            m::Job::Edit(Intent::UndoRemoveWorkspace(w)),
-            m::After::Sync,
-        );
+        self.enqueue(m::Ask::RestoreWorkspace(w));
         self.side.cursor = Some(workspace_key(w));
         cx.notify();
         true

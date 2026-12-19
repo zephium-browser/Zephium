@@ -65,7 +65,7 @@ fn slot(inner: impl IntoElement) -> Div {
 impl Shell {
     /// The name of the open workspace, when it has one of its own.
     fn own_name(&self) -> Option<String> {
-        let workspace = &self.store.state.snapshot.canvas.as_ref()?.workspace;
+        let workspace = &self.store.state.canvas.workspace;
         if workspace.day.is_some() {
             return None;
         }
@@ -73,8 +73,7 @@ impl Shell {
     }
 
     fn is_today(&self) -> bool {
-        let canvas = self.store.state.snapshot.canvas.as_ref();
-        canvas.is_none_or(|c| c.workspace.day.is_some())
+        self.store.state.canvas.workspace.day.is_some()
     }
 
     /// Everything it offers, in the order the arrow keys walk it.
@@ -149,7 +148,7 @@ impl Shell {
 
     /// Workspaces worth going back to, latest first.
     fn recent_workspaces(&self) -> Vec<WorkspaceId> {
-        let active = self.store.state.snapshot.active.iter();
+        let active = self.store.state.places.active.iter();
         let mut list: Vec<_> = active.filter(|w| Some(w.id) != self.workspace()).collect();
         list.sort_by_key(|w| std::cmp::Reverse(w.changed));
         list.into_iter()
@@ -381,16 +380,4 @@ fn today_line() -> String {
     format!("{weekday}, {d} {month}")
 }
 
-/// Days since 1970-01-01 to a calendar date.
-pub fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
+pub use zephium_host::contract::civil;

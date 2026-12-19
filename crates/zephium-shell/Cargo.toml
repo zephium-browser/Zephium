@@ -56,7 +56,6 @@ gpui_platform = { workspace = true, features = ["windows-manifest-provided-by-ho
 windows-version = "0.1"
 
 [dev-dependencies]
-rusqlite.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["headless-renderer", "text-system", "font-kit", "runtime_shaders"] }
 

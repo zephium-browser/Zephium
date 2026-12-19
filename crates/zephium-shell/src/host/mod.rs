@@ -527,7 +527,7 @@ impl Pages for Host {
             self.sample(id);
         }
     }
-    fn bind_cards(&self, window: zephium_host::cards::runs::Window) {
+    fn bind_cards(&self, window: Arc<zephium_host::cards::runs::Window>) {
         self.core.bind_cards(window)
     }
     fn runs(&self) -> Option<zephium_host::cards::runs::Runs> {
