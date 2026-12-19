@@ -131,7 +131,7 @@ impl Shell {
         let before = self.recently_closed.len();
         self.recently_closed.retain(|entry| {
             entry.profile != profile
-                || floor.is_some_and(|floor| entry.closed_at_ms.is_some_and(|at| at < floor))
+                || floor.is_some_and(|floor| entry.closed_at_ms.is_none_or(|at| at < floor))
         });
         if self.recently_closed.len() != before {
             self.project_recently_closed_if_changed();
