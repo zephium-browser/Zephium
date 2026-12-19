@@ -126,7 +126,13 @@ has the ink of its words; only states and site marks have colour.
 - At rest the page is laid out anew. Its size and scale reach the screen one
   after the other, so on macOS a picture of it lies over it until both have.
   Windows has no such picture yet.
+- What lies on the canvas beside its cards (the day, a search, an answer, the
+  name, the zoom) goes and comes with the opening (`Shell::beside_card`), never
+  at its ends. The field is free again on the press that leaves a page.
+- The view settling never takes the keyboard from who is typing.
 - A workspace comes in from its side of the list.
+- A workspace keeps the pictures of its cards while another is shown, so its
+  small board shows it as it was left.
 
 ## Interaction
 

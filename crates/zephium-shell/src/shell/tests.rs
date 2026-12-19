@@ -231,3 +231,29 @@ fn a_workspace_keeps_its_pictures_while_another_is_shown() -> anyhow::Result<()>
         Ok(())
     })
 }
+
+#[test]
+fn escape_turns_round_a_page_that_was_just_asked_for() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.type_in_field("https://wikipedia.org", w, cx);
+        })?;
+        let enter = gpui::Keystroke::parse("enter")?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(enter, cx)
+        })?;
+        assert!(!b.update(|s, w, cx| s.field.focused(w, cx))?);
+        b.settle(|_| true, |s| !s.cards().is_empty())?;
+        let id = b.read(|s| s.cards()[0].id);
+        let place = b.update(|s, w, cx| {
+            s.set_travel(Duration::from_secs(4), cx);
+            s.open(id, w, cx);
+            s.command(Command::Escape, w, cx);
+            s.place
+        })?;
+        assert!(place == Place::Closing(id));
+        Ok(())
+    })
+}
