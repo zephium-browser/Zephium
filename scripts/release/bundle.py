@@ -133,9 +133,11 @@ def main():
     if args.target:
         command.extend(["--target", args.target])
         build /= args.target
-    if not args.dev:
+    if args.dev:
+        command.extend(["--profile", "app"])
+    else:
         command.extend(["--release", "-p", "zephium-cli"])
-    build /= "debug" if args.dev else "release"
+    build /= "app" if args.dev else "release"
     run(*command, env=dict(os.environ, ZEPHIUM_CLI_VERSION=release, ZEPHIUM_CHANNEL="stable",
                            CARGO_PROFILE_DEV_DEBUG="0", CARGO_INCREMENTAL="0"))
     if sys.platform == "darwin":

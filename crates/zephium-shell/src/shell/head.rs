@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, Anchor, AnyElement, Bounds, Context, Div, InteractiveElement, IntoElement,
-    ParentElement, Pixels, SharedString, Stateful, Styled, WindowControlArea,
+    div, px, Anchor, AnyElement, AppContext as _, Bounds, Context, Div, InteractiveElement,
+    IntoElement, ParentElement, Pixels, SharedString, Stateful, Styled, WindowControlArea,
 };
 use zephium_canvas::model::Camera;
 use zephium_ui::parts::{
@@ -253,8 +253,7 @@ impl Shell {
         {
             return None;
         }
-        let near = self.canvas.read(cx).camera().zoom();
-        let words: SharedString = format!("{}%", (near * 100.).round()).into();
+        let percent = self.projection.percent.clone();
         let shell = cx.weak_entity();
         let item =
             |id: &'static str, name: &'static str, act: fn(&mut Shell, &mut Context<Shell>)| {
@@ -278,13 +277,7 @@ impl Shell {
         ]);
         let button = Opens::new(
             "zoom-opens",
-            move |open, key| {
-                MenuButton::new("zoom", words)
-                    .size(ButtonSize::Small)
-                    .kind(ButtonKind::Usual)
-                    .open(open)
-                    .on_press(move |window, cx| key(window, cx))
-            },
+            move |open, key| ZoomTrigger(Zoom { percent, open, key }),
             Body::Menu(menu),
         )
         .anchor(Anchor::BottomRight);
@@ -313,5 +306,37 @@ pub(super) fn rim(chrome: Chrome) -> impl IntoElement {
     match chrome {
         Chrome::Windows => rim.window_control_area(WindowControlArea::Drag),
         Chrome::Mac => side::drag_area(rim, chrome),
+    }
+}
+
+#[derive(IntoElement)]
+struct ZoomTrigger(Zoom);
+
+impl gpui::RenderOnce for ZoomTrigger {
+    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        cx.new(|_| self.0).cached(
+            gpui::StyleRefinement::default()
+                .w(size::control_s() * 3. + space::s8())
+                .h(size::control_s()),
+        )
+    }
+}
+
+struct Zoom {
+    percent: gpui::Entity<u16>,
+    open: bool,
+    key: zephium_ui::parts::Handler,
+}
+
+impl gpui::Render for Zoom {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = self.key.clone();
+        div().size_full().flex().justify_end().child(
+            MenuButton::new("zoom", format!("{}%", self.percent.read(cx)))
+                .size(ButtonSize::Small)
+                .kind(ButtonKind::Usual)
+                .open(self.open)
+                .on_press(move |window, cx| key(window, cx)),
+        )
     }
 }

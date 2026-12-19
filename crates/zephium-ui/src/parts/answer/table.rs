@@ -109,7 +109,7 @@ fn with_figure(
     div()
         .min_w_0()
         .step(Step {
-            size: s.of(step.size),
+            size: s.step(step).size,
             line: s.of(step.line),
             weight: step.weight,
         })

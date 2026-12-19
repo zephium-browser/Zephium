@@ -121,8 +121,13 @@ impl AnswerLayer {
                     s,
                 ));
             }
-            let kept = doc.kept();
-            let keep = self.act(cx, move |_, cx| cx.emit(AnswerIntent::Keep(kept.clone())));
+            let keep = self.act(cx, move |layer, cx| {
+                if let Some((doc, _)) = &layer.doc
+                    && doc.card == card
+                {
+                    cx.emit(AnswerIntent::Keep(doc.kept()));
+                }
+            });
             acts.push(
                 Act::new("Keep as a note", keep)
                     .sign(Sign::Note)
@@ -157,7 +162,7 @@ impl AnswerLayer {
                             .px_0()
                             .py_0()
                             .h(s.of(step.line))
-                            .text_size(s.of(step.size))
+                            .text_size(s.step(step).size)
                             .aria_label("Ask further about this answer"),
                     ),
             )

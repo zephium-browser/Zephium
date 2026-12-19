@@ -17,7 +17,7 @@ use super::{say, Better, BoardView, FlowIntent, Fresh, PieceView, Reading};
 use crate::shell::search::{picture, spark, Ink, Z};
 
 pub struct FlowLayer {
-    canvas: Entity<Canvas>,
+    frame: Entity<(Camera, Rect)>,
     look: OldLook,
     pieces: Vec<(PieceView, Rect)>,
     board: Option<(BoardView, Rect)>,
@@ -43,9 +43,8 @@ const PROBLEM: f32 = 48.;
 
 impl FlowLayer {
     pub fn new(canvas: Entity<Canvas>, look: OldLook, cx: &mut Context<Self>) -> Self {
-        cx.observe(&canvas, |_, _, cx| cx.notify()).detach();
         Self {
-            canvas,
+            frame: canvas.read(cx).projection.frame.clone(),
             look,
             pieces: Vec::new(),
             board: None,
@@ -184,10 +183,7 @@ fn words(
 impl Render for FlowLayer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div().absolute().top_0().left_0().size_full();
-        let (camera, view): (Camera, Rect) = {
-            let c = self.canvas.read(cx);
-            (c.camera(), c.viewport())
-        };
+        let (camera, view): (Camera, Rect) = *self.frame.read(cx);
         if view.size.x < 1. || self.is_empty() {
             return root;
         }

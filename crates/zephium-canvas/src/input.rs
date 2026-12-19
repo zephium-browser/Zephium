@@ -70,6 +70,23 @@ impl Canvas {
         self.travel = None;
         self.touched = true;
         self.camera.zoom_at(at, self.viewport, factor);
+        self.publish(cx);
+        self.finish_after_input(end, cx);
+    }
+
+    /// Move to an absolute position in the same gesture as wheel input.
+    pub fn move_camera(&mut self, camera: Camera, cx: &mut Context<Self>) {
+        if self.opened.is_some() || self.gesture.is_some() {
+            return;
+        }
+        self.travel = None;
+        self.touched = true;
+        self.camera = camera;
+        self.publish(cx);
+        self.finish_after_input(false, cx);
+    }
+
+    fn finish_after_input(&mut self, end: bool, cx: &mut Context<Self>) {
         self.settle = (!end).then(|| {
             let timer = cx.background_executor().timer(Duration::from_millis(120));
             cx.spawn(async move |canvas, cx| {
@@ -96,10 +113,9 @@ impl Canvas {
             self.zoom_at(logical(e.position), (delta.y * 0.004).exp(), false, cx);
         } else {
             // Precise wheel deltas already include OS momentum.
-            self.travel = None;
-            self.touched = true;
-            self.camera.pan(delta);
-            cx.notify();
+            let mut camera = self.camera;
+            camera.pan(delta);
+            self.move_camera(camera, cx);
         }
         cx.stop_propagation();
     }
@@ -171,6 +187,7 @@ impl Canvas {
                 let _ = weak.update(cx, |this, cx| {
                     if this.gesture.is_some() {
                         this.drag(logical(e.position));
+                        this.publish(cx);
                         cx.notify();
                     }
                 });
@@ -182,6 +199,7 @@ impl Canvas {
                 let _ = weak.update(cx, |this, cx| {
                     if this.gesture.as_ref().is_some_and(|g| g.button == e.button) {
                         this.drag(logical(e.position));
+                        this.publish(cx);
                         this.finish(cx);
                     }
                 });

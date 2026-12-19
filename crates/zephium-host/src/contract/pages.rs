@@ -837,6 +837,11 @@ impl MainThread {
         })
     }
 
+    /// Keep positioning existing surfaces without requesting new captures.
+    pub fn begin_motion(&mut self) {
+        self.frame.clear();
+    }
+
     pub fn begin_place(&mut self) {
         // One that is not on screen now is taken when it is again.
         for id in self.core.pictures().outdated() {

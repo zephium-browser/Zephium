@@ -4,6 +4,7 @@ members = ["crates/*", "xtask"]
 exclude = [
     "vendor/adblock",
     "vendor/gpui-fast",
+    "vendor/gpui-fast-apple",
     "vendor/gpui-fast-d3d11",
     "vendor/gpui-fast-windows",
     "vendor/tauri-plugin-updater",
@@ -72,6 +73,7 @@ tough = { version = "=0.24.0", default-features = false }
 adblock = { path = "vendor/adblock" }
 # Windows page composition: see vendor/gpui-fast/UPSTREAM.md.
 gpui-fast = { path = "vendor/gpui-fast" }
+gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
 gpui-fast-d3d11 = { path = "vendor/gpui-fast-d3d11" }
 # Windows frame scheduling: see vendor/gpui-fast-windows/UPSTREAM.md.
 gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
@@ -95,6 +97,22 @@ overflow-checks = true
 [profile.release.build-override]
 strip = false
 
+# Optimise the drawing path for frame time. Other release packages stay small.
+[profile.release.package.gpui-fast]
+opt-level = 3
+
+[profile.release.package.zephium-canvas-model]
+opt-level = 3
+
+[profile.release.package.zephium-canvas]
+opt-level = 3
+
+[profile.release.package.zephium-shell]
+opt-level = 3
+
+[profile.release.package.zephium-ui]
+opt-level = 3
+
 # Release code generation for the protection QA app only, so its benchmark
 # numbers compare with shipped browsers. Symbols stay for sampling; the desktop
 # and engine build scripts refuse this profile for anything but that app.
@@ -102,3 +120,10 @@ strip = false
 inherits = "release"
 strip = "none"
 debug = "line-tables-only"
+
+[profile.app]
+inherits = "release"
+opt-level = 3
+debug-assertions = true
+lto = "off"
+codegen-units = 64

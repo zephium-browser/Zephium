@@ -301,7 +301,7 @@ def main():
     base = Path(common).resolve().parent / ".claude/plans/zephium-2/build/checks"
     out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
-    binary = ROOT / "target/debug" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
+    binary = ROOT / "target/app" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
     only = os.getenv("ZEPHIUM_CHECK_ONLY")
     if only == "windows":
         passes, failures = check_windows.verdict(check_windows.run(binary, out, Site))

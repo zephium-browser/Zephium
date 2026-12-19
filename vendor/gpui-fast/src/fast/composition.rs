@@ -470,6 +470,7 @@ impl crate::Background {
                 self.colors.iter().all(|stop| stop.color.is_opaque())
             }
             crate::color::BackgroundTag::PatternSlash
+            | crate::color::BackgroundTag::Dots
             | crate::color::BackgroundTag::Checkerboard => false,
         }
     }

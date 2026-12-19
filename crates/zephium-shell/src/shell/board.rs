@@ -10,9 +10,8 @@ use std::time::Duration;
 use super::CardId;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, img, point, px, size, AnyElement, AnyView, App, AppContext as _, Bounds, Context,
-    IntoElement, ObjectFit, ParentElement, Pixels, Render, SharedString, Styled, StyledImage as _,
-    Window,
+    canvas, div, img, point, px, size, AnyElement, AnyView, App, Bounds, IntoElement, ObjectFit,
+    ParentElement, Pixels, SharedString, Styled, StyledImage as _, Window,
 };
 use zephium_canvas::model::{Detail, Id, Rect};
 use zephium_canvas::{CardFrame, Cards, PagePlacement, Shape};
@@ -62,20 +61,6 @@ pub fn out_of_sight(doc_width: f32, window: &Window) -> Live {
     }
 }
 
-/// Paints the page that a run needs and no card shows.
-pub fn unseen(board: Rc<RefCell<Board>>) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |_, (), window, cx| {
-            let page = board.borrow_mut().unseen.take();
-            if let Some(mut page) = page {
-                page.paint(window, cx);
-            }
-        },
-    )
-    .absolute()
-}
-
 /// The second of two open pages: where it lies in the window, and what of it
 /// is seen there.
 #[derive(Clone, Copy, PartialEq)]
@@ -110,7 +95,7 @@ pub struct Face {
     pub title: SharedString,
     pub site: Option<String>,
     pub url: Option<String>,
-    pub body: Option<SharedString>,
+    pub body: Option<face::NotePreview>,
 }
 
 pub struct Board {
@@ -139,8 +124,6 @@ pub struct Board {
     pub runs: HashMap<CardId, (super::flow::RunState, gpui::SharedString)>,
     /// The page a run needs. It stays live wherever the view goes.
     pub needed: Option<CardId>,
-    /// That page while no card shows it, to be painted at the window's corner.
-    pub unseen: Option<AnyElement>,
     pub beside: Option<Beside>,
     /// How the first of them is laid out while they are on their way.
     pub first_laid: Option<FirstLaid>,
@@ -167,7 +150,6 @@ impl Board {
             icons: Default::default(),
             runs: HashMap::new(),
             needed: None,
-            unseen: None,
             beside: None,
             first_laid: None,
             beyond: Vec::new(),
@@ -191,13 +173,6 @@ impl Board {
     }
 }
 
-struct Blank;
-impl Render for Blank {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
 /// A card that fills the view or is on its way.
 #[derive(Clone, Copy)]
 struct Entered {
@@ -210,7 +185,6 @@ pub struct Painter {
     pub pages: Rc<RefCell<Surfaces>>,
     live: RefCell<HashMap<CardId, Vec<AnyElement>>>,
     entered: RefCell<Option<Entered>>,
-    blank: Option<AnyView>,
 }
 
 impl Painter {
@@ -220,7 +194,6 @@ impl Painter {
             pages,
             live: RefCell::default(),
             entered: RefCell::default(),
-            blank: None,
         }
     }
 }
@@ -252,14 +225,8 @@ impl Cards for Painter {
             .unwrap_or_default()
     }
 
-    fn full(&mut self, id: Id, _: &mut Window, cx: &mut App) -> AnyView {
-        let id = CardId::from(id);
-        if let Some(note) = self.board.borrow().notes.get(&id) {
-            return note.clone();
-        }
-        self.blank
-            .get_or_insert_with(|| cx.new(|_| Blank).into())
-            .clone()
+    fn full(&mut self, id: Id, _: &mut Window, _: &mut App) -> Option<AnyView> {
+        self.board.borrow().notes.get(&CardId::from(id)).cloned()
     }
 
     fn page(&self, frame: &CardFrame) -> Option<Rect> {
@@ -307,7 +274,13 @@ impl Cards for Painter {
         std::mem::take(&mut self.board.borrow_mut().beyond)
     }
 
-    fn pages(&mut self, placements: &[PagePlacement], window: &mut Window, cx: &mut App) {
+    fn pages(
+        &mut self,
+        placements: &[PagePlacement],
+        manipulating: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let entered = self.entered.borrow_mut().take();
         let mut live = self.live.borrow_mut();
         live.clear();
@@ -336,7 +309,12 @@ impl Cards for Painter {
             .filter(|p| entered.is_none_or(|e| e.id != p.id.into()))
             .filter(|p| beside.is_none_or(|b| b.id != p.id))
             .collect();
-        let needed = board.needed;
+        if manipulating {
+            chosen.retain(|p| pages.at_hand(p.id.into()));
+        }
+        let needed = board
+            .needed
+            .filter(|id| !manipulating || pages.at_hand(*id));
         let spare = |p: &PagePlacement| Some(CardId::from(p.id)) != needed;
         chosen.sort_by(|a, b| {
             let order = distance(a).total_cmp(&distance(b));
@@ -361,7 +339,8 @@ impl Cards for Painter {
         let comes = board.first_laid.and(beside).map(|b| b.id);
         let mut wanted = Vec::with_capacity(3);
         let pixel = 1. / window.scale_factor();
-        if let Some((id, at)) = board.opening
+        if !manipulating
+            && let Some((id, at)) = board.opening
             && !pages.at_hand(id)
             && (board.first_laid.is_some()
                 || !placements
@@ -377,11 +356,11 @@ impl Cards for Painter {
                 return false;
             }
             let rests = !p.moving && comes != Some(p.id);
-            if rests || pages.at_hand(id) {
+            if (rests && !manipulating) || pages.at_hand(id) {
                 wanted.push(id);
                 return true;
             }
-            if entered.is_some_and(|e| e.id == id) {
+            if manipulating || entered.is_some_and(|e| e.id == id) {
                 return false;
             }
             let second = comes == Some(p.id);
@@ -408,14 +387,13 @@ impl Cards for Painter {
             wanted.push(id);
         }
         let mut shown = HashSet::new();
-        pages.begin_place(wanted, window, cx);
-        board.unseen = unseen.and_then(|id| {
-            let place = out_of_sight(board.doc_width, window);
-            let mut element = pages.place(id, place, window, cx)?;
-            let space = window.viewport_size().into();
-            element.prepaint_as_root(gpui::Point::default(), space, window, cx);
-            Some(element)
-        });
+        if manipulating {
+            pages.moving();
+        } else {
+            pages.begin_place(wanted, window, cx);
+        }
+        let unseen = unseen
+            .and_then(|id| pages.place(id, out_of_sight(board.doc_width, window), window, cx));
         for p in chosen {
             let id = CardId::from(p.id);
             let Some(face) = board.faces.get(&id).cloned() else {
@@ -561,7 +539,9 @@ impl Cards for Painter {
                 live.insert(id, layers);
             }
         }
+        board.beyond.extend(unseen);
         pages.placed();
+        pages.end_frame(window, cx);
         board.reveals.retain(|id, _| shown.contains(id));
     }
 

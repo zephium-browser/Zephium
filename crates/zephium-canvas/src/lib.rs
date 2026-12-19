@@ -8,8 +8,8 @@ mod paint;
 mod travel;
 
 use gpui::{
-    AnyElement, AnyView, App, Context, EventEmitter, FocusHandle, Focusable, Hsla, RenderImage,
-    SharedString, Subscription, Task, Window,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, RenderImage, SharedString, Subscription, Task, Window,
 };
 pub use images::Image;
 use model::{Camera, Culling, Detail, Id, Point, Rect, Selection, SpatialIndex};
@@ -113,7 +113,7 @@ pub struct PagePlacement {
 /// the supplied text size. Paint simpler representations directly in paint().
 pub trait Cards: 'static {
     fn label(&self, id: Id) -> SharedString;
-    fn full(&mut self, id: Id, window: &mut Window, cx: &mut App) -> AnyView;
+    fn full(&mut self, id: Id, window: &mut Window, cx: &mut App) -> Option<AnyView>;
     /// Nothing clips this, so a shadow or a ring may reach past the card.
     fn paint(&self, card: &CardFrame, window: &mut Window, cx: &mut App);
     /// Something that lies on the card and draws itself, as large as the card.
@@ -132,7 +132,14 @@ pub trait Cards: 'static {
         None
     }
     /// Complete visible set, in paint order. Hide attachments missing from it.
-    fn pages(&mut self, _placements: &[PagePlacement], _window: &mut Window, _cx: &mut App) {}
+    fn pages(
+        &mut self,
+        _placements: &[PagePlacement],
+        _manipulating: bool,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
     /// Layers beside the canvas, in paint order. Its clip must apply to
     /// neither their hitboxes nor their paint.
     fn beside(&self) -> Vec<AnyElement> {
@@ -180,6 +187,56 @@ struct Lift {
     since: Instant,
 }
 
+/// Independent dependencies for the layers, zoom control and sidebar.
+#[derive(Clone)]
+pub struct Projection {
+    pub frame: Entity<(Camera, Rect)>,
+    pub percent: Entity<u16>,
+    visibility: Entity<Visibility>,
+}
+
+#[derive(Default)]
+struct Visibility {
+    world: std::cell::Cell<Rect>,
+    watching: std::cell::Cell<Option<Rect>>,
+}
+
+impl Projection {
+    /// Only the transition into or out of sight changes the sidebar selection.
+    pub fn watch(&self, area: Option<Rect>, cx: &App) -> bool {
+        let v = self.visibility.read(cx);
+        v.watching.set(area);
+        area.is_some_and(|r| r.overlaps(v.world.get()))
+    }
+
+    fn publish(&self, camera: Camera, view: Rect, cx: &mut App) {
+        let next = (camera, view);
+        if *self.frame.read(cx) == next {
+            return;
+        }
+        self.frame.update(cx, |f, cx| {
+            *f = next;
+            cx.notify();
+        });
+        let percent = (camera.zoom() * 100.).round() as u16;
+        if *self.percent.read(cx) != percent {
+            self.percent.update(cx, |p, cx| {
+                *p = percent;
+                cx.notify();
+            });
+        }
+        let v = self.visibility.read(cx);
+        let world = camera.visible(view);
+        let old = v.world.replace(world);
+        if v.watching
+            .get()
+            .is_some_and(|r| r.overlaps(world) != r.overlaps(old))
+        {
+            self.visibility.update(cx, |_, cx| cx.notify());
+        }
+    }
+}
+
 /// Drag the lower-right corner of a chosen card to resize it. Where the style
 /// allows it, Alt-drag links two cards.
 /// Arrows and Tab navigate, Alt-arrows move, Alt-Shift-arrows resize.
@@ -189,7 +246,10 @@ pub struct Canvas {
     pub selection: Selection,
     scene: Scene,
     visible: Vec<Id>,
+    placements: Vec<PagePlacement>,
+    prepared: Vec<paint::Prepared>,
     cards: Box<dyn Cards>,
+    pub projection: Projection,
     camera: Camera,
     viewport: Rect,
     focus: FocusHandle,
@@ -206,6 +266,7 @@ pub struct Canvas {
     touched: bool,
     connecting: Option<Id>,
     travel: Option<travel::Travel>,
+    tick_pending: bool,
     opened: Option<(Id, Camera)>,
     progress: f32,
     settle: Option<Task<()>>,
@@ -244,9 +305,16 @@ impl Canvas {
             style,
             scene,
             visible: Vec::new(),
+            placements: Vec::new(),
+            prepared: Vec::new(),
             cards: Box::new(cards),
             images,
             focus,
+            projection: Projection {
+                frame: cx.new(|_| (Camera::default(), Rect::default())),
+                percent: cx.new(|_| 100),
+                visibility: cx.new(|_| Visibility::default()),
+            },
             camera: Camera::default(),
             viewport: Rect::default(),
             selection: Selection::default(),
@@ -259,6 +327,7 @@ impl Canvas {
             touched: false,
             connecting: None,
             travel: None,
+            tick_pending: false,
             opened: None,
             progress: 0.,
             settle: None,
@@ -467,10 +536,10 @@ impl Canvas {
     /// Comes to rest at `to` from `off` it, in points of the screen. A way it
     /// was on before goes on at its speed.
     pub fn arrive(&mut self, to: Camera, off: Point, cx: &mut Context<Self>) {
-        let before = self.travel;
-        self.set_camera(to, cx);
+        self.opened = None;
+        self.progress = 0.;
+        self.camera = to;
         self.camera.pan(off);
-        self.travel = before;
         self.animate(to, 0., cx);
     }
 
@@ -505,11 +574,25 @@ impl Canvas {
         self.opened.map(|o| o.0)
     }
     pub fn set_camera(&mut self, camera: Camera, cx: &mut Context<Self>) {
+        self.settle = None;
         self.travel = None;
         self.opened = None;
         self.progress = 0.;
         self.camera = camera;
+        self.publish(cx);
         cx.notify();
+    }
+
+    fn publish(&self, cx: &mut Context<Self>) {
+        self.projection.publish(self.camera, self.viewport, cx);
+    }
+
+    pub fn manipulating(&self) -> bool {
+        self.settle.is_some()
+            || self
+                .gesture
+                .as_ref()
+                .is_some_and(|g| matches!(g.kind, input::Kind::Pan(_)))
     }
 
     fn place(&self) -> travel::Place {
@@ -520,8 +603,10 @@ impl Canvas {
     }
 
     fn animate(&mut self, camera: Camera, open: f32, cx: &mut Context<Self>) {
+        self.settle = None;
         let to = travel::Place { camera, open };
         self.travel = Some(travel::Travel::new(to, self.travel));
+        self.tick(cx);
         cx.notify();
     }
 
@@ -546,18 +631,19 @@ impl Canvas {
         }
     }
 
-    fn tick(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn tick(&mut self, cx: &mut Context<Self>) {
         let at = self.place();
         let Some(travel) = &mut self.travel else {
             return;
         };
         let (next, there) = travel.step(at, Instant::now(), self.style.travel, self.viewport);
         (self.camera, self.progress) = (next.camera, next.open);
+        let closing = travel.to().open == 0.;
+        self.publish(cx);
         if !there {
-            window.request_animation_frame();
             return;
         }
-        if travel.to().open == 0. {
+        if closing {
             self.opened = None;
         }
         self.travel = None;
