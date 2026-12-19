@@ -45,6 +45,7 @@ pub struct Sidebar {
     space_editor: Option<AnyElement>,
     space_menu: Option<Menu>,
     person_menu: Option<Menu>,
+    over_foot: Option<AnyElement>,
     list: ScrollHandle,
     focus: Option<FocusHandle>,
     band: Band,
@@ -59,6 +60,7 @@ impl Sidebar {
             space_editor: None,
             space_menu: None,
             person_menu: None,
+            over_foot: None,
             list: ScrollHandle::default(),
             focus: None,
             band: Band::default(),
@@ -82,6 +84,11 @@ impl Sidebar {
     /// What comes out of the person's row.
     pub fn person_menu(mut self, menu: Menu) -> Self {
         self.person_menu = Some(menu);
+        self
+    }
+    /// Something under way that has to do with no workspace, like a download.
+    pub fn over_foot(mut self, line: Option<AnyElement>) -> Self {
+        self.over_foot = line;
         self
     }
     /// The list's scroll position, kept by the owner.
@@ -548,6 +555,10 @@ impl RenderOnce for Sidebar {
                     .overflow_y_scroll()
                     .track_scroll(&self.list)
                     .children(list),
+            )
+            .children(
+                self.over_foot
+                    .map(|line| div().flex_none().py(space::s8()).child(line)),
             )
             .children(foot)
     }

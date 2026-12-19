@@ -687,10 +687,13 @@ impl Shell {
     }
 
     pub(super) fn answer_outside(&mut self, id: u64, allow: bool, cx: &mut Context<Self>) {
+        self.choose_access(id, allow, false, cx)
+    }
+    fn choose_access(&mut self, id: u64, allow: bool, change: bool, cx: &mut Context<Self>) {
         self.prune_outside();
         if let Some((key, req)) = self.outside.front_mut()
             && *key == id
-            && let Some(receipt) = req.answer(allow)
+            && let Some(receipt) = req.choose(allow, change)
         {
             self.connected.permission_reply = Some(cx.spawn(async move |this, cx| {
                 let accepted = receipt.await.unwrap_or(false);
@@ -717,7 +720,7 @@ impl Shell {
         let &(id, ref req) = self.outside.front()?;
         let look = cx.look();
         let width = (size::ask() + space::s32() * 2.).min(px(cw) - space::s24());
-        let button = |key: &'static str, label: &'static str, allow: bool| {
+        let button = |key: &'static str, label: &'static str, allow: bool, change: bool| {
             let weak = cx.entity().downgrade();
             Button::new(key, label)
                 .disabled(self.connected.permission_reply.is_some())
@@ -727,7 +730,7 @@ impl Shell {
                     ButtonKind::Main
                 })
                 .on_press(move |_, cx| {
-                    let _ = weak.update(cx, |s, cx| s.answer_outside(id, allow, cx));
+                    let _ = weak.update(cx, |s, cx| s.choose_access(id, allow, change, cx));
                 })
         };
         let name = self
@@ -741,7 +744,9 @@ impl Shell {
         )
         .tone(Tone::Wait)
         .width(width)
-        .means(if req.can_allow {
+        .means(if req.pairing {
+            "Until you cut access or close Zephium. Only allow a connection you started."
+        } else if req.can_allow {
             "This once. Allow it only if you asked for exactly this."
         } else {
             "It can’t be allowed from here."
@@ -760,11 +765,15 @@ impl Shell {
                 .text_color(look.ink.primary)
                 .child(req.detail.clone()),
         );
-        if req.can_allow {
-            sheet = sheet.answer(button("allow-once", "Allow once", true));
+        if req.pairing {
+            sheet = sheet
+                .answer(button("allow-read", "Read only", true, false))
+                .answer(button("allow-change", "Read and change", true, true));
+        } else if req.can_allow {
+            sheet = sheet.answer(button("allow-once", "Allow once", true, false));
         }
-        sheet = sheet.answer(button("refuse-agent", "Don’t allow", false));
-        Some(self.hang(sheet, width, cw, super::board::TOP))
+        sheet = sheet.answer(button("refuse-agent", "Don’t allow", false, false));
+        Some(self.hang(sheet, width, cw, f32::from(super::head::bar())))
     }
 }
 

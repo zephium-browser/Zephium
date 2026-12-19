@@ -24,6 +24,7 @@ pub struct Notice {
     /// From 0 to 1, for something under way.
     part: Option<f32>,
     width: Option<Pixels>,
+    set_in: bool,
     actions: Vec<AnyElement>,
     press: Option<Handler>,
 }
@@ -38,6 +39,7 @@ impl Notice {
             detail: None,
             part: None,
             width: None,
+            set_in: false,
             actions: Vec::new(),
             press: None,
         }
@@ -56,6 +58,11 @@ impl Notice {
     }
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = Some(width);
+        self
+    }
+    /// It lies in the sidebar, as the apps do, and not over the window.
+    pub fn set_in(mut self) -> Self {
+        self.set_in = true;
         self
     }
     pub fn action(mut self, action: impl IntoElement) -> Self {
@@ -87,6 +94,11 @@ impl RenderOnce for Notice {
         } else {
             level
         };
+        let corner = if self.set_in {
+            radius::groove()
+        } else {
+            radius::card()
+        };
         let spoken = match &self.detail {
             Some(detail) => format!("{}, {detail}", self.words).into(),
             None => self.words.clone(),
@@ -110,9 +122,16 @@ impl RenderOnce for Notice {
             })
             .py(space::s6())
             .when_some(self.width, |el, width| el.w(width))
-            .bg(look.tone.overlay)
-            .shadow(look.shadow(Depth::Overlay))
-            .lit(radius::card(), edge)
+            .map(|el| {
+                if self.set_in {
+                    let piece = &look.raised;
+                    el.bg(warm.tone(piece.tile, piece.tile_hover, piece.tile_pressed))
+                        .shadow(look.shadow(look.slip_depth()))
+                } else {
+                    el.bg(look.tone.overlay).shadow(look.shadow(Depth::Overlay))
+                }
+            })
+            .lit(corner, edge)
             .child(Glyph::new(self.sign).color(ink))
             .child(
                 div()
@@ -157,7 +176,7 @@ impl RenderOnce for Notice {
                 )
             })
             .when(presses && touch.shows_focus(window), |el| {
-                el.child(focus_ring(radius::card(), &look))
+                el.child(focus_ring(corner, &look))
             });
         if presses {
             touch.wire(el, self.press)

@@ -5,6 +5,7 @@ pub mod cards;
 pub mod data_export;
 pub mod default_browser;
 pub mod diagnostics;
+mod door;
 pub mod keymap;
 pub mod login_item;
 #[cfg(windows)]
@@ -24,10 +25,9 @@ pub enum ShutdownOutcome {
 
 pub mod contract;
 pub mod product {
+    pub use crate::door::Fixture;
     pub use zephium_core::product::*;
-    pub use zephium_product::{
-        sites::site_name, CanvasEdit, Learning, Pending, ProductService, Proposal, TOLD,
-    };
+    pub use zephium_product::{sites::site_name, CanvasEdit, Learning, Pending, Proposal, TOLD};
 }
 pub mod launch;
 pub use zephium_updater as updater;

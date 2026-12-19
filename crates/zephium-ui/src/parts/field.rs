@@ -48,17 +48,24 @@ pub struct Hang {
     pub open: f32,
     /// Its height when it is open.
     pub tall: Pixels,
+    /// What stays free on each side of it while it is closed.
+    pub beside: Pixels,
 }
 
 impl Hang {
     /// How the canvas is cut around it. The width runs ahead of the height.
     fn cut(&self) -> CanvasCut {
-        let Self { well, open, tall } = *self;
+        let Self {
+            well,
+            open,
+            tall,
+            beside,
+        } = *self;
         let mix = |a: Pixels, b: Pixels, t: f32| a + (b - a) * t;
         let wide = (open / motion::width_ahead()).min(1.);
         let room = well.size.width - space::s32() * 2.;
         let width = mix(
-            size::field_closed().min(room),
+            size::field_closed().min(well.size.width - beside.max(space::s32()) * 2.),
             size::field_open().min(room),
             wide,
         );
@@ -144,6 +151,8 @@ pub struct Field {
     end: Option<AnyElement>,
     parts: Vec<AnyElement>,
     open: Option<Handler>,
+    /// The line stays as it is at rest when the field opens.
+    line_stays: bool,
 }
 
 impl Field {
@@ -155,6 +164,7 @@ impl Field {
             end: None,
             parts: Vec::new(),
             open: None,
+            line_stays: false,
         }
     }
     /// What stands at the end of the line, closed or open.
@@ -165,6 +175,16 @@ impl Field {
     /// What it opens into, top to bottom.
     pub fn part(mut self, part: impl IntoElement) -> Self {
         self.parts.push(part.into_any_element());
+        self
+    }
+    pub fn children(mut self, parts: Vec<AnyElement>) -> Self {
+        self.parts.extend(parts);
+        self
+    }
+    /// It opens under its line, which keeps saying what it says. A press
+    /// closes it again.
+    pub fn line_stays(mut self) -> Self {
+        self.line_stays = true;
         self
     }
     pub fn on_open(mut self, open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -232,13 +252,14 @@ impl RenderOnce for Field {
         let open = self.hang.open;
         let bounds = self.hang.bounds();
         let bar = Touch::new(&"field".into(), Held::default(), window, cx);
-        let near = open == 0. && bar.pointer(cx) != Pointer::Away;
+        let near = (open == 0. || self.line_stays) && bar.pointer(cx) != Pointer::Away;
         // Everything below the line comes in as one piece, with the foot.
         let shown = movement::between(open, motion::rows_from(), motion::rows_by());
         let rise = motion::menu_rise() * (1. - open);
         let Writing { input, typed, hint } = self.writing;
         let name = hint.clone();
-        let stays = self.rest.hint && !typed;
+        let writes = open > 0. && !self.line_stays;
+        let stays = self.line_stays || self.rest.hint && !typed;
         let seen = Seen::at(open, stays);
         let words = div()
             .relative()
@@ -249,10 +270,10 @@ impl RenderOnce for Field {
             .when(seen.rest > 0., |el| {
                 el.child(self.rest.words(near, &look).opacity(seen.rest))
             })
-            .when(open > 0. && !typed && !stays, |el| {
+            .when(writes && !typed && !stays, |el| {
                 el.child(line_of(look.ink.tertiary).opacity(seen.typed).child(hint))
             })
-            .when(open > 0., |el| {
+            .when(writes, |el| {
                 el.child(
                     line_of(look.ink.primary).opacity(seen.typed).child(
                         Input::new(&input)
@@ -265,7 +286,11 @@ impl RenderOnce for Field {
                     ),
                 )
             });
-        let closed = 1. - movement::arrival(open, 0.);
+        let closed = if self.line_stays {
+            1.
+        } else {
+            1. - movement::arrival(open, 0.)
+        };
         let lead_ink = if near {
             look.ink.primary
         } else {
@@ -311,7 +336,7 @@ impl RenderOnce for Field {
                 )
             });
         // Open, the line belongs to the words in it.
-        let line = if open == 0. {
+        let line = if open == 0. || self.line_stays {
             bar.wire(line, self.open).into_any_element()
         } else {
             line.into_any_element()

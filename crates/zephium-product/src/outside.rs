@@ -177,6 +177,7 @@ impl Connection {
                 client: lease.grant.0.clone(),
                 space: key.scope.space,
                 change: self.change,
+                pages: self.pages,
                 workflows: self.workflows,
             })
             .await

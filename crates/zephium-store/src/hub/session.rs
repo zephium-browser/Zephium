@@ -1986,6 +1986,15 @@ impl Hub {
         prepared: PreparedSession,
         authorize_deletion: Option<ProfileId>,
     ) -> rusqlite::Result<()> {
+        self.commit_session_with(prepared, authorize_deletion, |_| Ok(()))
+    }
+
+    pub(super) fn commit_session_with(
+        &mut self,
+        prepared: PreparedSession,
+        authorize_deletion: Option<ProfileId>,
+        extra: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<()>,
+    ) -> rusqlite::Result<()> {
         let PreparedSession {
             state,
             snapshot,
@@ -2066,6 +2075,7 @@ impl Hub {
              ON CONFLICT(id) DO UPDATE SET schema_version = ?1, data = ?2",
             params![SESSION_SCHEMA_VERSION, snapshot],
         )?;
+        extra(&tx)?;
         let desk_generation = super::work_document::desk_store::commit_session_generation(&tx)?;
         tx.commit()?;
         self.desk_generation = desk_generation;

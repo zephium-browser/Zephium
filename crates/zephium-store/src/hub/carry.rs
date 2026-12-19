@@ -4,13 +4,34 @@ use super::*;
 use std::path::Path;
 use zephium_core::session::SessionState;
 
+/// Return false to interrupt staging. SQLite and the backup loop also tick
+/// during a single large profile.
+pub type ImportProgress = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+pub struct StagedProfiles {
+    pub(super) profiles: Vec<PersistedProfile>,
+    pub(super) selected: Option<ProfileId>,
+    pub(super) keys: HashSet<String>,
+}
+impl StagedProfiles {
+    pub fn profiles(&self) -> &[PersistedProfile] {
+        &self.profiles
+    }
+}
+
 pub struct BrowserImport {
+    pub staged: StagedProfiles,
     pub state: SessionState,
     pub visits: usize,
     pub bookmarks: usize,
     pub notes: usize,
 }
-pub fn import_browser(copy: &Path, destination: &Path) -> Result<BrowserImport, StoreOpenError> {
+pub fn import_browser(
+    copy: &Path,
+    destination: &Path,
+    progress: ImportProgress,
+    mut profile: impl FnMut(usize, usize),
+) -> Result<BrowserImport, StoreOpenError> {
     if copy.file_name() != Some(std::ffi::OsStr::new("copy"))
         || destination.file_name() != Some(std::ffi::OsStr::new("ready"))
         || copy.parent() != destination.parent()
@@ -37,6 +58,11 @@ pub fn import_browser(copy: &Path, destination: &Path) -> Result<BrowserImport, 
         profiles: state.profiles.clone(),
         ..Default::default()
     })?;
+    for (name, value) in zephium_core::preferences::migrations(|key| source.app_setting(key)) {
+        if !source.set_app_setting(name, &value)? {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
+    }
     for key in zephium_core::preferences::KEYS
         .iter()
         .copied()
@@ -48,14 +74,16 @@ pub fn import_browser(copy: &Path, destination: &Path) -> Result<BrowserImport, 
             return Err(rusqlite::Error::InvalidQuery.into());
         }
     }
-    if let Some(active) = state
+    let selected = state
         .spaces
         .iter()
         .find(|s| Some(s.id) == state.active_space)
-    {
-        target.set_app_setting("profile.selected", &active.profile.to_string())?;
-    }
-    for p in &state.profiles {
+        .map(|s| s.profile);
+    for (index, p) in state.profiles.iter().enumerate() {
+        profile(index, state.profiles.len());
+        if !progress() {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
         let id = p.id;
         let previous = source.profile_conn(id)?;
         notes += previous.query_row(
@@ -64,6 +92,8 @@ pub fn import_browser(copy: &Path, destination: &Path) -> Result<BrowserImport, 
             |row| row.get::<_, usize>(0),
         )?;
         let db = target.profile_conn(id)?;
+        let tick = progress.clone();
+        db.progress_handler(20_000, Some(move || !tick()))?;
         let path = copy.join(format!("profile-{id}.sqlite"));
         db.execute(
             "ATTACH DATABASE ? AS previous",
@@ -90,7 +120,7 @@ pub fn import_browser(copy: &Path, destination: &Path) -> Result<BrowserImport, 
             row.get::<_, usize>(0)
         })?;
         tx.commit()?;
-        db.execute_batch("DETACH DATABASE previous")?;
+        db.execute_batch("DETACH DATABASE previous; PRAGMA wal_checkpoint(TRUNCATE);")?;
         if !matches!(
             target.load_page_permission_catalog(id)?,
             zephium_core::ports::store::PagePermissionCatalogLoadOutcome::Loaded(_)
@@ -111,6 +141,11 @@ pub fn import_browser(copy: &Path, destination: &Path) -> Result<BrowserImport, 
         DETACH DATABASE previous;",
     )?;
     Ok(BrowserImport {
+        staged: StagedProfiles {
+            profiles: state.profiles.clone(),
+            selected,
+            keys: target.app_setting_keys()?,
+        },
         state,
         visits,
         bookmarks,

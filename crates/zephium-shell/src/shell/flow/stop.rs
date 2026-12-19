@@ -95,7 +95,7 @@ impl Shell {
         };
         let at = point(
             (px(cw) - width) / 2.,
-            px(crate::shell::field::FIELD_H) + space::s8(),
+            crate::shell::head::bar() + space::s8(),
         );
         let el = div()
             .absolute()

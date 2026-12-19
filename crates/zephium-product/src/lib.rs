@@ -1,6 +1,7 @@
 //! One service per ordinary profile. The host checks window authority before
 //! constructing Scope. Page messages must never reach this interface directly.
 mod admission;
+pub mod authority;
 pub mod connected;
 pub mod outside;
 mod persistence;

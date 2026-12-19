@@ -35,6 +35,7 @@ pub struct Grant {
     pub client: String,
     pub space: SpaceId,
     pub change: bool,
+    pub pages: bool,
     pub workflows: Vec<ResourceId>,
 }
 
@@ -134,6 +135,7 @@ pub trait CardReader: Send + Sync {
 
 #[derive(Clone)]
 pub struct WorkspaceControl {
+    admit: fn(authority::Caller, &authority::Ask) -> authority::Decision,
     reader: Option<Arc<dyn CardReader>>,
     answers: Option<Arc<dyn CardReader>>,
     profile: ProfileId,
@@ -150,10 +152,12 @@ impl WorkspaceControl {
     pub fn new(
         profile: ProfileId,
         product: ProductService,
+        admit: fn(authority::Caller, &authority::Ask) -> authority::Decision,
     ) -> (Self, mpsc::Receiver<WorkflowRequest>) {
         let (workflows, rx) = mpsc::channel(16);
         (
             Self {
+                admit,
                 reader: None,
                 answers: None,
                 profile,
@@ -215,6 +219,9 @@ impl WorkspaceControl {
         Ok(())
     }
 
+    pub fn notify_access(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
     pub fn grant_changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
@@ -237,7 +244,7 @@ impl WorkspaceControl {
         Ok(())
     }
 
-    fn target(&self, caller: &Caller, a: &Action, grants: &Grants) -> Reply<Target> {
+    fn resolve_grant(&self, caller: &Caller, a: &Action, grants: &Grants) -> Reply<Target> {
         if caller.profile.id != self.profile.to_string() {
             return Err(Refusal::ProfileClosed);
         }
@@ -245,7 +252,20 @@ impl WorkspaceControl {
             Action::Whoami(_)
             | Action::WorkspaceInspect(zephium_control::catalog::workspace::Inspect {
                 request: Read::Spaces,
-            }) => return Ok(Target::default()),
+            }) => {
+                return if (self.admit)(
+                    authority::Caller::Outside {
+                        client: &caller.client,
+                        grant: None,
+                    },
+                    &authority::Ask::Identity,
+                ) == authority::Decision::Allowed
+                {
+                    Ok(Target::default())
+                } else {
+                    Err(Refusal::Scope)
+                }
+            }
             Action::WorkspaceInspect(p) => match &p.request {
                 Read::Workspaces { space } => (space, None),
                 Read::Cards {
@@ -283,7 +303,37 @@ impl WorkspaceControl {
         let access = grants
             .get(&(caller.client.clone(), space))
             .ok_or(Refusal::Scope)?;
-        if matches!(a, Action::WorkspaceChange(_)) && !access.grant.change {
+        let ask = match a {
+            Action::WorkspacePage(_) => authority::Ask::Page(space),
+            Action::WorkspaceChange(edit) => match &edit.request {
+                Edit::Run { workflow } => authority::Ask::Start(space, resource(workflow)?),
+                Edit::CreateWorkspace { .. }
+                | Edit::OpenPage { .. }
+                | Edit::Note { .. }
+                | Edit::Connect { .. }
+                | Edit::Task { .. }
+                | Edit::ProposeCheck { .. }
+                | Edit::Propose { .. } => authority::Ask::Change(space),
+            },
+            Action::WorkspaceWatch(_) | Action::WorkspaceInspect(_) => authority::Ask::Read(space),
+            _ => return Err(Refusal::Scope),
+        };
+        let g = &access.grant;
+        let caller_grant = authority::Grant {
+            client: &g.client,
+            space: g.space,
+            pages: g.pages,
+            change: g.change,
+            workflows: &g.workflows,
+        };
+        if (self.admit)(
+            authority::Caller::Outside {
+                client: &caller.client,
+                grant: Some(caller_grant),
+            },
+            &ask,
+        ) != authority::Decision::Allowed
+        {
             return Err(Refusal::Scope);
         }
         let resource = workspace
@@ -308,7 +358,7 @@ impl WorkspaceControl {
         committing: bool,
     ) -> Reply<Value> {
         let grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
-        if self.target(c, a, &grants)? != *target {
+        if self.resolve_grant(c, a, &grants)? != *target {
             return Err(Refusal::Conflict);
         }
         if matches!(a, Action::Whoami(_)) {
@@ -433,7 +483,11 @@ impl WorkspaceControl {
                             CardKind::Artifact { .. } => "result",
                         };
                         let title = match v.kind {
-                            CardKind::Page(_) if !c.scopes.allows(Right::PagesRead, None) => None,
+                            CardKind::Page(_)
+                                if !g.grant.pages || !c.scopes.allows(Right::PagesRead, None) =>
+                            {
+                                None
+                            }
                             CardKind::Note(_) if !c.scopes.allows(Right::NotesRead, None) => None,
                             _ => label(&v.title),
                         };
@@ -616,6 +670,9 @@ impl WorkspaceControl {
                         quote,
                         condition,
                     } => {
+                        if !g.grant.pages {
+                            return Err(Refusal::Scope);
+                        }
                         permit(Right::PagesRead)?;
                         permit(Right::TasksRead)?;
                         if !c.scopes.allows(Right::TasksWrite, Some(task.as_str())) {
@@ -687,9 +744,7 @@ impl WorkspaceControl {
                     }
                     Edit::Run { workflow } => {
                         let id = resource(workflow)?;
-                        if !g.grant.workflows.contains(&id) {
-                            return Err(Refusal::Scope);
-                        }
+
                         let View::Workflow(detail) =
                             w.read(scope, Query::Workflow(id)).map_err(refusal)?
                         else {
@@ -761,7 +816,7 @@ impl ActionHost for WorkspaceControl {
     }
     async fn resolve(&self, within: Resolution<'_>, action: &Action) -> Reply<Target> {
         let grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
-        self.target(within.caller, action, &grants)
+        self.resolve_grant(within.caller, action, &grants)
     }
 
     async fn confirm(&self, _: &Caller, _: &Action, _: &Target) -> Reply<()> {
@@ -832,8 +887,21 @@ impl ActionHost for WorkspaceControl {
                     space,
                     workspace: Some(workspace),
                 };
+                let mut revoked = {
+                    let grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
+                    let who = execution.access();
+                    let who = who.borrow();
+                    let caller = who.as_ref().ok_or(Refusal::Unauthorized)?;
+                    let grant = grants
+                        .get(&(caller.client.clone(), space))
+                        .ok_or(Refusal::Scope)?;
+                    if target.document.as_deref() != Some(&grant.generation.to_string()) {
+                        return Err(Refusal::Conflict);
+                    }
+                    grant.cancel.subscribe()
+                };
                 let text = tokio::select! {
-                    _=grants.changed()=>return Err(Refusal::Conflict),
+                    _=revoked.changed()=>return Err(Refusal::Conflict),
                     _=tokio::time::sleep_until(until)=>return Err(Refusal::Unavailable),
                     read=reader.read(scope,id,changed)=>read.map_err(refusal)?,
                 };

@@ -22,13 +22,16 @@ pub fn page_url(url: &str) -> String {
     url::Url::parse(url).map_or_else(|_| url.to_owned(), String::from)
 }
 use super::{workflows, Search};
+use crate::door::Product;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot, watch};
-use zephium_core::{ids::ItemId, ports::engine::Partition};
+#[cfg(test)]
+use zephium_core::ids::ItemId;
+use zephium_core::ports::engine::Partition;
 use zephium_engine::{page_reader, WebviewEngine};
 pub use zephium_product::workspace::{
     Activity, Block, Cell, Control, Document, Effect, Error, Event, Fetch, Input, Key, Op, Output,
@@ -37,230 +40,12 @@ pub use zephium_product::workspace::{
 use zephium_product::{
     self as p,
     workspace::{self as w, LeadModel},
-    CardId, ProductService, Query, ResourceId, Scope, View,
+    CardId, Query, ResourceId, Scope, View,
 };
 use zephium_store::SqliteStore;
 
-#[derive(Clone, Default)]
-pub struct Window {
-    pub scope: Option<Scope>,
-    pub cards: BTreeMap<CardId, p::Revision>,
-    pub anonymous: HashSet<CardId>,
-    pub pages: HashSet<CardId>,
-}
-
-#[derive(Default)]
-struct State {
-    window: Arc<Window>,
-    active: bool,
-    serial: u64,
-    shown: HashMap<CardId, Page>,
-    running: HashSet<ResourceId>,
-    readers: HashMap<ItemId, usize>,
-    /// Pages whose view died and were not loaded again.
-    stopped: HashSet<CardId>,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Page {
-    item: ItemId,
-    epoch: u64,
-    serial: u64,
-    anonymous: bool,
-}
-#[derive(Clone, Default)]
-pub(super) struct Visible(Arc<Mutex<State>>, watch::Sender<()>);
-struct ReadingPage(Visible, ItemId);
-impl Drop for ReadingPage {
-    fn drop(&mut self) {
-        let Visible(state, _) = &self.0;
-        if let Ok(mut s) = state.lock()
-            && let Some(n) = s.readers.get_mut(&self.1)
-        {
-            *n -= 1;
-            if *n == 0 {
-                s.readers.remove(&self.1);
-            }
-        }
-    }
-}
-impl Visible {
-    fn reading(&self, page: Page) -> Result<ReadingPage> {
-        let mut s = self.0.lock().map_err(|_| Error::Stale)?;
-        if !s.active || !s.shown.values().any(|p| *p == page) {
-            return Err(Error::Stale);
-        }
-        *s.readers.entry(page.item).or_default() += 1;
-        Ok(ReadingPage(self.clone(), page.item))
-    }
-    pub(super) fn in_use(&self, item: ItemId) -> bool {
-        self.0
-            .lock()
-            .map_or(true, |s| s.readers.contains_key(&item))
-    }
-    pub fn bind(&self, window: Arc<Window>) {
-        if let Ok(mut s) = self.0.lock() {
-            if s.window.scope != window.scope {
-                s.shown.clear()
-            }
-            s.shown.retain(|card, p| {
-                window.cards.contains_key(card) && window.anonymous.contains(card) == p.anonymous
-            });
-            s.stopped.retain(|card| window.cards.contains_key(card));
-            s.window = window;
-        }
-        self.1.send_replace(());
-    }
-    pub(super) fn source(&self, scope: Scope, card: CardId) -> Option<CardId> {
-        let s = self.0.lock().ok()?;
-        if !s.active || s.window.scope != Some(scope) || s.window.anonymous.contains(&card) {
-            return None;
-        }
-        s.window.cards.contains_key(&card).then_some(card)
-    }
-    pub(super) fn history_scope(&self, card: CardId) -> Option<Scope> {
-        let s = self.0.lock().ok()?;
-        (s.window.cards.contains_key(&card)
-            && s.window.pages.contains(&card)
-            && !s.window.anonymous.contains(&card))
-        .then_some(s.window.scope)?
-    }
-    pub fn anonymous(&self, card: CardId) -> bool {
-        self.0.lock().map_or(true, |s| {
-            !s.window.cards.contains_key(&card) || s.window.anonymous.contains(&card)
-        })
-    }
-    pub fn active(&self, active: bool) {
-        if let Ok(mut s) = self.0.lock() {
-            if !active {
-                s.serial += 1;
-                let serial = s.serial;
-                for p in s.shown.values_mut() {
-                    p.serial = serial
-                }
-            }
-            s.active = active;
-        }
-        self.1.send_replace(());
-    }
-    pub fn close(&self) {
-        self.bind(Arc::default());
-        self.active(false)
-    }
-    pub fn revoke(&self, item: ItemId) {
-        if let Ok(mut s) = self.0.lock() {
-            s.shown.retain(|_, p| p.item != item)
-        }
-        self.1.send_replace(());
-    }
-    pub fn stopped(&self, card: CardId) {
-        if let Ok(mut s) = self.0.lock() {
-            s.stopped.insert(card);
-        }
-        self.1.send_replace(());
-    }
-    /// Ends when the page's view has died: nothing more comes from it.
-    async fn until_stopped(&self, card: CardId) {
-        let mut shown = self.1.subscribe();
-        while self.0.lock().is_ok_and(|s| !s.stopped.contains(&card)) {
-            if shown.changed().await.is_err() {
-                return std::future::pending().await;
-            }
-        }
-    }
-    pub fn touched(&self, item: ItemId) {
-        if let Ok(mut s) = self.0.lock() {
-            s.serial += 1;
-            let serial = s.serial;
-            for p in s.shown.values_mut().filter(|p| p.item == item) {
-                p.serial = serial
-            }
-        }
-    }
-    pub fn present(&self, card: CardId, item: ItemId, epoch: u64, anonymous: bool) {
-        if let Ok(mut s) = self.0.lock()
-            && s.window.pages.contains(&card)
-            && s.window.anonymous.contains(&card) == anonymous
-        {
-            s.serial += 1;
-            let page = Page {
-                item,
-                epoch,
-                serial: s.serial,
-                anonymous,
-            };
-            s.stopped.remove(&card);
-            s.shown.insert(card, page);
-        }
-        self.1.send_replace(());
-    }
-    // A signed-in read needs the exact card a person can currently see.
-    // Reserve its closing event too, so cancellation cannot leave a prompt.
-    async fn wait_for_page(
-        &self,
-        scope: Scope,
-        card: CardId,
-        revision: p::Revision,
-        events: &mpsc::Sender<Update>,
-    ) -> Result<()> {
-        struct Waiting(CardId, Option<mpsc::OwnedPermit<Update>>);
-        impl Drop for Waiting {
-            fn drop(&mut self) {
-                if let Some(permit) = self.1.take() {
-                    permit.send(Update::NeedsPage(self.0, false));
-                }
-            }
-        }
-        let mut shown = self.1.subscribe();
-        let mut waiting = Waiting(card, None);
-        loop {
-            if self.page(scope, card, Some(revision)).is_some() {
-                return Ok(());
-            }
-            {
-                let state = self.0.lock().map_err(|_| Error::Stale)?;
-                if state.window.scope == Some(scope)
-                    && state.window.cards.get(&card) != Some(&revision)
-                {
-                    return Err(Error::Stale);
-                }
-            }
-            if waiting.1.is_none() {
-                let permit = events
-                    .clone()
-                    .try_reserve_owned()
-                    .map_err(|_| Error::Capacity)?;
-                events
-                    .try_send(Update::NeedsPage(card, true))
-                    .map_err(|_| Error::Capacity)?;
-                waiting.1 = Some(permit);
-            }
-            shown.changed().await.map_err(|_| Error::Stale)?;
-        }
-    }
-    fn knows(&self, scope: Scope, card: CardId) -> bool {
-        self.0
-            .lock()
-            .is_ok_and(|s| s.window.scope == Some(scope) && s.window.cards.contains_key(&card))
-    }
-    pub(super) fn active_scope(&self, scope: Scope) -> bool {
-        self.0
-            .lock()
-            .is_ok_and(|s| s.active && s.window.scope == Some(scope))
-    }
-    /// `changed: None` takes the card at any revision: a page the agent
-    /// opened retitles itself while it loads.
-    fn page(&self, scope: Scope, card: CardId, changed: Option<p::Revision>) -> Option<Page> {
-        let s = self.0.lock().ok()?;
-        if !s.active || s.window.scope != Some(scope) {
-            return None;
-        }
-        let revision = s.window.cards.get(&card)?;
-        if changed.is_some_and(|c| c != *revision) {
-            return None;
-        }
-        s.shown.get(&card).copied()
-    }
-}
+pub use crate::door::presentation::Window;
+pub(crate) use crate::door::presentation::{Page, Presentation};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartError {
@@ -270,6 +55,29 @@ pub enum StartError {
 impl From<Error> for StartError {
     fn from(e: Error) -> Self {
         Self::Run(e)
+    }
+}
+
+/// The run says that it waits for a page, until this is dropped.
+pub(crate) struct NeedsPage(CardId, Option<mpsc::OwnedPermit<Update>>);
+impl NeedsPage {
+    // Reserves its closing event too, so cancellation cannot leave a prompt.
+    pub(crate) fn say(card: CardId, events: &mpsc::Sender<Update>) -> Result<Self> {
+        let permit = events
+            .clone()
+            .try_reserve_owned()
+            .map_err(|_| Error::Capacity)?;
+        events
+            .try_send(Update::NeedsPage(card, true))
+            .map_err(|_| Error::Capacity)?;
+        Ok(Self(card, Some(permit)))
+    }
+}
+impl Drop for NeedsPage {
+    fn drop(&mut self) {
+        if let Some(permit) = self.1.take() {
+            permit.send(Update::NeedsPage(self.0, false));
+        }
     }
 }
 
@@ -318,8 +126,8 @@ impl Adjustments {
 #[derive(Clone)]
 pub struct Runs {
     scope: Scope,
-    visible: Visible,
-    product: ProductService,
+    visible: Presentation,
+    product: Product,
     engine: Arc<WebviewEngine>,
     jobs: Arc<workflows::Jobs>,
     partition: Partition,
@@ -335,7 +143,7 @@ struct Host {
     web: pages::Web,
 }
 struct Owner {
-    visible: Visible,
+    visible: Presentation,
     run: ResourceId,
 }
 impl Drop for Owner {
@@ -347,8 +155,8 @@ impl Drop for Owner {
 }
 impl Runs {
     pub(super) fn new(
-        visible: Visible,
-        product: ProductService,
+        visible: Presentation,
+        product: Product,
         engine: Arc<WebviewEngine>,
         jobs: Arc<workflows::Jobs>,
         partition: Partition,
@@ -399,67 +207,24 @@ impl Runs {
             run,
         })
     }
-    pub fn selection(&self, id: CardId, quote: Option<String>) -> Result<Selection> {
-        self.current()?;
-        if !self.visible.active_scope(self.scope) {
-            return Err(Error::Stale);
-        }
-        let changed = self
-            .visible
-            .0
-            .lock()
-            .map_err(|_| Error::Unavailable)?
-            .window
-            .cards
-            .get(&id)
-            .copied()
-            .ok_or(Error::Missing)?;
-        Ok(Selection {
-            card: id,
-            changed,
-            quote,
-        })
-    }
     fn service(
         &self,
         events: mpsc::Sender<Update>,
         selected: HashMap<CardId, Page>,
     ) -> w::RunService<Host> {
-        w::RunService::new(
-            self.product.clone(),
-            Arc::new(Host {
-                runs: self.clone(),
-                events,
-                selected,
-                offers: Mutex::default(),
-                readers: Mutex::default(),
-                web: pages::Web::default(),
-            }),
-        )
-    }
-    pub async fn start(
-        &self,
-        words: String,
-        selected: &[CardId],
-    ) -> std::result::Result<Session, StartError> {
-        if selected.len() > zephium_core::work::context::MAX_CONTEXT_ITEMS {
-            return Err(Error::Capacity.into());
-        }
-        let selected = selected
-            .iter()
-            .map(|id| self.selection(*id, None))
-            .collect::<Result<_>>()?;
-        self.start_request(Request {
-            words,
+        self.product.runs(Arc::new(Host {
+            runs: self.clone(),
+            events,
             selected,
-            workspace: false,
-            workflows: vec![],
-        })
-        .await
+            offers: Mutex::default(),
+            readers: Mutex::default(),
+            web: pages::Web::default(),
+        }))
     }
-    pub async fn start_request(
+    async fn start_request(
         &self,
         request: Request,
+        base: p::Revision,
     ) -> std::result::Result<Session, StartError> {
         self.current()?;
         let selected = self.pin(&request)?;
@@ -471,7 +236,7 @@ impl Runs {
         if self.pin(&request)? != selected {
             return Err(Error::Stale.into());
         }
-        Ok(self.launch(Ok(request), model, selected).await?)
+        Ok(self.launch(Ok((request, base)), model, selected).await?)
     }
     fn pin(&self, request: &Request) -> Result<HashMap<CardId, Page>> {
         if request.selected.len() > zephium_core::work::context::MAX_CONTEXT_ITEMS {
@@ -496,7 +261,7 @@ impl Runs {
         }
         Ok(selected)
     }
-    pub async fn continue_run(&self, key: Key) -> std::result::Result<Session, StartError> {
+    async fn continue_run(&self, key: Key) -> std::result::Result<Session, StartError> {
         self.check(key)?;
         let mut stop = self.jobs.stopping.subscribe();
         let model = tokio::select! {
@@ -507,7 +272,11 @@ impl Runs {
     }
     fn check(&self, key: Key) -> Result<()> {
         self.current()?;
-        if key.scope() != self.scope {
+        if super::Profile::admit(
+            p::authority::Caller::Agent(key),
+            &p::authority::Ask::Run(self.scope),
+        ) != p::authority::Decision::Allowed
+        {
             return Err(Error::Invalid);
         }
         Ok(())
@@ -531,7 +300,7 @@ impl Runs {
             .await
     }
     /// Reopen a closed answer without resolving or calling a model.
-    pub async fn adjust(&self, key: Key, id: u16, value: i64) -> Result<Vec<Event>> {
+    async fn adjust(&self, key: Key, id: u16, value: i64) -> Result<Vec<Event>> {
         self.check(key)?;
         let _owner = self.claim(key.run)?;
         let View::Task(task) = self.product.read(self.scope, Query::Task(key.run)).await? else {
@@ -546,7 +315,7 @@ impl Runs {
             .adjust(id, value)
             .await
     }
-    pub async fn rewrite(&self, key: Key) -> Result<()> {
+    async fn rewrite(&self, key: Key) -> Result<()> {
         self.check(key)?;
         let _owner = self.claim(key.run)?;
         let View::Task(task) = self.product.read(self.scope, Query::Task(key.run)).await? else {
@@ -563,7 +332,7 @@ impl Runs {
     }
     async fn launch(
         &self,
-        input: std::result::Result<Request, Key>,
+        input: std::result::Result<(Request, p::Revision), Key>,
         model: LeadModel,
         selected: HashMap<CardId, Page>,
     ) -> Result<Session> {
@@ -583,8 +352,8 @@ impl Runs {
             let begin = async {
                 runs.current()?;
                 match input {
-                    Ok(request) => {
-                        let run = service.start(runs.scope, request).await?;
+                    Ok((request, base)) => {
+                        let run = service.start_at(runs.scope, request, base).await?;
                         let owner = runs.claim(run.key().run)?;
                         Ok((run, owner))
                     }
@@ -682,7 +451,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn a_page_that_died_is_let_go_at_once() {
-        let visible = Visible::default();
+        let visible = Presentation::default();
         let (card, other) = (CardId::generate(), CardId::generate());
         visible.bind(Arc::new(Window {
             cards: [(card, 1), (other, 1)].into(),
@@ -702,7 +471,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_hidden_read_waits_for_its_own_scope_and_blocks_discard() {
-        let visible = Visible::default();
+        let visible = Presentation::default();
         let card = CardId::generate();
         let scope = Scope {
             profile: 1.into(),
@@ -745,8 +514,27 @@ mod tests {
         );
     }
     #[test]
+    fn a_page_is_held_only_while_its_window_is_shown() {
+        let visible = Presentation::default();
+        let card = CardId::generate();
+        let window = |cards| Window {
+            cards,
+            ..Window::default()
+        };
+        visible.bind(Arc::new(window([(card, 1)].into())));
+        visible.hold(card, true);
+        assert!(!visible.holds(card));
+        visible.active(true);
+        assert!(visible.holds(card));
+        visible.hold(card, false);
+        assert!(!visible.holds(card));
+        visible.hold(card, true);
+        visible.bind(Arc::new(window(Default::default())));
+        assert!(!visible.holds(card));
+    }
+    #[test]
     fn only_a_presented_matching_partition_can_hold_an_action() {
-        let visible = Visible::default();
+        let visible = Presentation::default();
         let card = CardId::from((1 << 127) | 42);
         let other = CardId::from(42);
         let scope = Scope {

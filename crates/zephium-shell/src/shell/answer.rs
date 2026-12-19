@@ -1632,6 +1632,8 @@ impl Shell {
                 Some(r)
             }
             (_, Some(v)) => {
+                // The view goes along with a new run from its start.
+                self.lead_view(cx);
                 let say = cx.new(|cx| {
                     InputState::new(window, cx).placeholder("Steer now: what should change")
                 });

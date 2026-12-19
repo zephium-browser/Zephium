@@ -52,6 +52,7 @@ signs! {
     Canvas => "widget-5",
     Close => "close",
     Comment => "chat-round-line",
+    Company => "buildings-2",
     Copy => "copy",
     Crop => "crop-minimalistic",
     Delete => "trash-bin-minimalistic-2",
@@ -69,6 +70,7 @@ signs! {
     Lock => "lock-keyhole-minimalistic",
     Mail => "letter",
     Minus => "minus",
+    Money => "graph-up",
     More => "more",
     Move => "move-to-folder",
     NeedsYou => "needs-you",
@@ -108,6 +110,8 @@ signs! {
     Video => "videocamera",
     Warning => "danger-triangle",
     Whole => "full-screen",
+    WindowFill => "window-fill",
+    WindowRestore => "window-restore",
     Wrong => "danger-circle",
 }
 
@@ -158,10 +162,23 @@ impl Sign {
         );
     }
 
-    fn path(self, size: Pixels) -> SharedString {
+    pub(crate) fn path(self, size: Pixels) -> SharedString {
         let stroke = line::icon() * SET.grid / f32::from(size);
         format!("drawn/{}@{stroke:.2}.svg", self.name()).into()
     }
+}
+
+/// The kit asks for icons by its own names; it gets ours.
+pub(crate) fn of_kit(path: &str) -> Option<Sign> {
+    let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
+    Some(match name {
+        "check" => Sign::Tick,
+        "close" | "x" => Sign::Close,
+        "chevron-down" => Sign::Down,
+        "chevron-right" => Sign::Next,
+        "search" => Sign::Search,
+        _ => return None,
+    })
 }
 
 /// An icon at the weight of the words beside it, whatever its size.

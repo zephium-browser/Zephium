@@ -84,6 +84,8 @@ pub struct RunsView {
     pub workflow: Option<Arc<WorkflowView>>,
     pub revision: u64,
     pub entries: IndexMap<ResourceId, Arc<RunView>>,
+    /// Runs anywhere in this space that wait for a page to be shown, with it.
+    pub waiting: Vec<(Key, CardId)>,
 }
 impl RunsView {
     pub(crate) fn scoped(&self, scope: Scope) -> Self {
@@ -95,6 +97,15 @@ impl RunsView {
                 .iter()
                 .filter(|(_, r)| r.key.scope() == scope)
                 .map(|(&id, r)| (id, r.clone()))
+                .collect(),
+            waiting: self
+                .entries
+                .values()
+                .filter(|r| {
+                    let at = r.key.scope();
+                    r.live && (at.profile, at.space) == (scope.profile, scope.space)
+                })
+                .filter_map(|r| Some((r.key, r.needs_page?)))
                 .collect(),
         }
     }
@@ -151,6 +162,7 @@ impl Book {
     pub(crate) async fn apply(
         self: Arc<Self>,
         scope: Scope,
+        base: Option<p::Revision>,
         ask: RunAsk,
     ) -> Admission<Option<Key>> {
         use RunAsk::*;
@@ -304,7 +316,11 @@ impl Book {
         })
         .map_err(|_| Refusal::Busy)?;
         let (words, session) = match ask {
-            Start(request) => (request.words.clone(), runs.start_request(request).await),
+            Start(request) => (
+                request.words.clone(),
+                runs.start_request(request, base.ok_or(Refusal::Scope)?)
+                    .await,
+            ),
             Continue(k) => (String::new(), runs.continue_run(k).await),
             #[cfg(debug_assertions)]
             Script(script, words, resume) => (
@@ -509,9 +525,7 @@ impl RunView {
     fn fold(&mut self, update: Update) {
         match update {
             Update::Responding => self.status = "Preparing the next step".into(),
-            // The window acts when this changes, so asking again for the same
-            // card lets go of it first and the next time asks anew.
-            Update::Show(id) => self.show = (self.show != Some(id)).then_some(id),
+            Update::Show(id) => self.show = Some(id),
             Update::NeedsPage(card, needs) => {
                 self.waiting.retain(|c| *c != card);
                 if needs {
@@ -603,7 +617,7 @@ impl RunView {
 // An interrupted process owns no live driver. Keep the checkpoint intact,
 // including the in-flight action fence checked again by RunService::resume.
 pub(in crate::cards) async fn recover(
-    service: &ProductService,
+    service: &Product,
     profile: zephium_core::ids::ProfileId,
 ) -> std::result::Result<(), p::Error> {
     let mut scope = Scope {
