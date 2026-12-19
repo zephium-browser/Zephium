@@ -47,6 +47,7 @@ impl ResultsRegion {
             && self.y.saturating_add(self.height) <= h
     }
 
+    #[cfg(any(test, target_os = "macos", feature = "agentic-browser"))]
     pub(crate) fn scale(self) -> f64 {
         // Leave room for rounding on both backing axes.
         let area = f64::from(self.width * self.height);
