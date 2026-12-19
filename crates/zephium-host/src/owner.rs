@@ -21,7 +21,38 @@ pub struct Owner<A, T> {
     feed: Feed<T>,
     worker: tokio::task::JoinHandle<()>,
 }
+/// What a window holds of an owner. It never keeps a closing profile's
+/// queue open: once the owner drains, an ask is refused.
+pub struct Line<A, T> {
+    send: mpsc::WeakSender<Job<A>>,
+    feed: Feed<T>,
+}
+impl<A, T> Line<A, T> {
+    pub fn feed(&self) -> Feed<T> {
+        self.feed.clone()
+    }
+    pub fn latest(&self) -> Arc<State<T>> {
+        self.feed.borrow().clone()
+    }
+    pub fn ask(&self, ask: A) -> Result<Receipt> {
+        give(&self.send.upgrade().ok_or(CLOSED)?, ask)
+    }
+}
+fn give<A>(send: &mpsc::Sender<Job<A>>, ask: A) -> Result<Receipt> {
+    let (tx, rx) = oneshot::channel();
+    send.try_send((ask, tx)).map_err(|e| match e {
+        mpsc::error::TrySendError::Full(_) => BUSY,
+        mpsc::error::TrySendError::Closed(_) => CLOSED,
+    })?;
+    Ok(rx)
+}
 impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
+    pub(crate) fn line(&self) -> Line<A, T> {
+        Line {
+            send: self.send.downgrade(),
+            feed: self.feed.clone(),
+        }
+    }
     pub(crate) fn new(
         initial: T,
         mut apply: impl FnMut(A, &T) -> Result<T> + Send + 'static,
@@ -65,12 +96,7 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
         self.feed.borrow().clone()
     }
     pub fn ask(&self, ask: A) -> Result<Receipt> {
-        let (tx, rx) = oneshot::channel();
-        self.send.try_send((ask, tx)).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => BUSY,
-            mpsc::error::TrySendError::Closed(_) => CLOSED,
-        })?;
-        Ok(rx)
+        give(&self.send, ask)
     }
     /// For a background worker that must go through this owner's serial queue.
     pub(crate) fn submitter(&self) -> impl Fn(A) -> Result<u64> + Send + Sync + use<A, T> {

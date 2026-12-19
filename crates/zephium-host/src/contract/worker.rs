@@ -74,7 +74,8 @@ impl Window {
             workspace: None,
         };
         let mut snap = service.snapshot(scope).await?;
-        if snap.spaces.is_empty() {
+        let new = snap.spaces.is_empty();
+        if new {
             let op = service
                 .submit(
                     scope,
@@ -138,8 +139,13 @@ impl Window {
             suggestions,
             profile.runs.clone(),
         ));
+        let browser = super::Browser::connect(profile, &queue.changed);
+        if new && !browser.private {
+            browser.begin();
+        }
         Ok((
             Self {
+                browser,
                 runs: profile.runs.clone(),
                 issued,
                 service,

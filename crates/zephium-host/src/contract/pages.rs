@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use zephium_core::ids::{CardId, ItemId, WindowId};
 use zephium_core::ports::engine::{
-    Engine, EngineEvent, NativeTabAdoption, NavigationPresentationId, NavigationRequestId,
-    Shortcut, TabPreviewTarget, TabPreviewTiming,
+    Engine, EngineEvent, NativeTabAdoption, NavigationFailureReason, NavigationPresentationId,
+    NavigationRequestId, Shortcut, TabPreviewTarget, TabPreviewTiming,
 };
 use zephium_engine::WebviewEngine;
 /// A page another page opened, waiting to be given a card.
@@ -55,6 +55,8 @@ pub struct PageState {
     pub back: bool,
     pub forward: bool,
     pub failed: bool,
+    /// Why it could not be shown, when the page's engine said so.
+    pub failure: Option<NavigationFailureReason>,
     pub gone: bool,
     pub audible: bool,
     pub navigation: Option<NavigationPresentationId>,
@@ -384,6 +386,7 @@ impl MainThread {
                         let state = Arc::make_mut(&mut p.state);
                         state.url = url;
                         state.failed = false;
+                        state.failure = None;
                         state.navigation = None;
                         self.save(page);
                     }
@@ -430,7 +433,13 @@ impl MainThread {
                 if let Some(page) = self.page_of(id)
                     && let Some(p) = self.pages.get_mut(&page)
                 {
-                    Arc::make_mut(&mut p.state).loading = loading;
+                    let state = Arc::make_mut(&mut p.state);
+                    state.loading = loading;
+                    if loading {
+                        // The address is tried again.
+                        state.failed = false;
+                        state.failure = None;
+                    }
                 }
                 if !loading && self.items.contains_key(&id) {
                     let _ = self.engine.discover_favicon(id);
@@ -558,11 +567,16 @@ impl MainThread {
             }
             | NavigationFailed { id, .. }
             | NavigationFailureReported { id, .. } => {
+                let why = match event {
+                    NavigationFailureReported { reason, .. } => Some(reason),
+                    _ => None,
+                };
                 if let Some(page) = self.page_of(id)
                     && let Some(p) = self.pages.get_mut(&page)
                 {
                     let state = Arc::make_mut(&mut p.state);
                     state.failed = true;
+                    state.failure = why.or(state.failure);
                     state.loading = false;
                 }
             }

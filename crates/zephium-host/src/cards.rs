@@ -550,6 +550,14 @@ impl Profile {
     pub(crate) fn fixture_store(&self) -> Arc<SqliteStore> {
         self.store.clone()
     }
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> Arc<SqliteStore> {
+        self.store.clone()
+    }
+    /// It is thrown away with its window.
+    pub fn temporary(&self) -> bool {
+        self.dir.temporary
+    }
     pub fn id(&self) -> ProfileId {
         self.partition.profile()
     }

@@ -6,7 +6,9 @@ use tokio::sync::{broadcast, oneshot, watch};
 use zephium_core::{product::*, resources::ResourceContent};
 use zephium_product::{CanvasEdit, ProductService};
 
+mod browser;
 mod pages;
+pub use browser::{Browser, BrowserAsk, BrowserView};
 pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView};
 pub use runs::{RunAsk, RunsView};
 mod saves;
@@ -212,6 +214,7 @@ pub struct Window {
     feeds: Feeds,
     queue: Queue,
     issued: Arc<Frame>,
+    pub browser: Browser,
     pub drafts: Vec<(FieldPlace, String)>,
 }
 pub struct Writer {

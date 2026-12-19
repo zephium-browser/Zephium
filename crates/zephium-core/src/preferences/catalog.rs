@@ -61,6 +61,9 @@ impl Preference {
 }
 use ValueKind::*;
 catalog! {
+    "Start" {
+        FirstStart "onboarding" Choice(&["pending", "done"]) => "Show the first start again.";
+    }
     "Appearance" {
         Appearance "appearance" Choice(&["system", "light", "dark"]) => "Follow the system or choose light or dark windows.";
         Accent "ui.accent" Choice(&["graphite", "sky", "sage", "rose", "amber", "teal", "lavender", "orchid"]) => "Choose the colour for selected controls.";
