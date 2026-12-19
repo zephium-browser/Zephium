@@ -2080,7 +2080,8 @@ mod tests {
             .find("let mut builder = WebViewBuilder::new()")
             .expect("owned view builder");
         let guard = [
-            ".with_initialization_script_for_main_only(",
+            ".with_initialization",
+            "_script_for_main_only(",
             "crate::PAGE_PRINT_DENY_SCRIPT, false)",
         ]
         .concat();
