@@ -83,8 +83,11 @@ thread_local! {
     static DEFERRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// GPUI only observes applicationWillTerminate. Ask AppKit to keep the
-/// event loop alive for the writer, including Dock quit and log out.
+/// GPUI only observes applicationWillTerminate, so the writer is given its
+/// time here. The Dock and a log out ask by Apple event, and AppKit keeps the
+/// event loop alive until they are answered. Our own quit comes from a block
+/// on the main queue, which nothing can run on until that block returns: it is
+/// called off, and asked for again once everything is kept.
 pub fn defer_quit(tx: async_channel::Sender<()>) -> anyhow::Result<()> {
     use objc2::{
         class, ffi, msg_send,
@@ -96,9 +99,14 @@ pub fn defer_quit(tx: async_channel::Sender<()>) -> anyhow::Result<()> {
             if let Some(tx) = slot.borrow().as_ref()
                 && !tx.is_closed()
             {
-                DEFERRED.set(true);
+                let outside = asked_by_event();
+                DEFERRED.set(outside);
                 let _ = tx.try_send(());
-                2 // NSTerminateLater
+                if outside {
+                    2 // NSTerminateLater
+                } else {
+                    0 // NSTerminateCancel
+                }
             } else {
                 1
             }
@@ -124,6 +132,17 @@ pub fn defer_quit(tx: async_channel::Sender<()>) -> anyhow::Result<()> {
     }
     QUIT.with(|slot| slot.replace(Some(tx)));
     Ok(())
+}
+
+fn asked_by_event() -> bool {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    // SAFETY: main-thread reads of the shared manager and its current event.
+    unsafe {
+        let events: Retained<AnyObject> =
+            msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+        let event: Option<Retained<AnyObject>> = msg_send![&*events, currentAppleEvent];
+        event.is_some()
+    }
 }
 
 pub fn finish_quit(cx: &mut gpui::AsyncApp) {
