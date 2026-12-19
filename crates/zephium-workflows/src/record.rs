@@ -162,7 +162,10 @@ impl Draft {
             .steps
             .iter()
             .map(|step| match step {
-                Step::Visit(url) => format!("Open {url}"),
+                Step::Visit(url) => {
+                    let place = url.strip_prefix("https://").unwrap_or(url);
+                    format!("Open {}", place.trim_end_matches('/'))
+                }
                 Step::Open { name, .. } | Step::Ask { name, .. } => name.clone(),
                 Step::Action { description, .. } => description.clone(),
                 Step::Instruction(s) => s.clone(),

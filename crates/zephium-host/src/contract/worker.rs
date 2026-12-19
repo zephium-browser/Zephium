@@ -165,13 +165,16 @@ impl Worker {
         self.load(scope).await
     }
     fn date_piece(card: &mut Card, reading: &p::Piece) {
-        let (y, m, d) = civil(reading.captured_ms.div_euclid(86_400_000));
+        let (_, month, day) = civil(reading.captured_ms.div_euclid(86_400_000));
         let stale = if reading.stale {
             " · Last available"
         } else {
             ""
         };
-        card.title = format!("{} · {y:04}-{m:02}-{d:02}{stale}", card.title);
+        let month = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ][(month as usize + 11) % 12];
+        card.title = format!("{} · {day} {month}{stale}", card.title);
     }
 
     async fn load(&mut self, scope: p::Scope) -> Result<State> {

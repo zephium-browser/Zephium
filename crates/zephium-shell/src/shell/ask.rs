@@ -532,10 +532,13 @@ pub(super) fn words(a: &Asking) -> (Sign, Tone, SharedString, SharedString) {
             &if kinds.is_empty() {
                 "It gets only what you choose.".to_owned()
             } else {
-                format!(
-                    "It takes {}. It gets only what you choose.",
-                    kinds.join(", ")
-                )
+                let kinds = match kinds.split_last() {
+                    Some((last, rest)) if !rest.is_empty() => {
+                        format!("{} or {last}", rest.join(", "))
+                    }
+                    _ => kinds.join(", "),
+                };
+                format!("It takes {kinds}. It gets only what you choose.")
             },
         ),
         Question::Credentials {

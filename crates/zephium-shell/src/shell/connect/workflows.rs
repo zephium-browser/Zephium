@@ -404,10 +404,21 @@ impl Shell {
                 }
             })
             .collect();
+        // Named after the page it was done on, until the person says better.
+        let page = self
+            .open_page_id()
+            .and_then(|id| self.card(id))
+            .map(|c| c.title.chars().take(60).collect::<String>())
+            .filter(|title| !title.trim().is_empty());
         if self.place != Place::Canvas {
             self.go_back(w, cx)
         }
-        self.review(&d.workflow().name, &d.workflow().command, steps, w, cx);
+        let name = page.as_ref().unwrap_or(&d.workflow().name);
+        let command = page
+            .as_deref()
+            .and_then(command_for)
+            .unwrap_or_else(|| d.workflow().command.clone());
+        self.review(name, &command, steps, w, cx);
         if let Some(r) = &mut self.flow.review {
             r.timed = false;
         }
@@ -590,9 +601,7 @@ impl Shell {
     }
     pub(super) fn frame_board(&mut self, cx: &mut Context<Self>) {
         if let Some(rect) = self.connected.workflow.rect {
-            // Its values can be read from the first moment, even when the
-            // whole of it does not fit.
-            self.look_near(rect, 0.8, cx)
+            self.look_beside(rect, cx)
         }
     }
     pub(in crate::shell) fn project_pieces(&mut self, cx: &mut Context<Self>) {
@@ -630,7 +639,12 @@ impl Shell {
                 } else {
                     flow.name.clone().into()
                 },
-                summary: result.summary.clone().into(),
+                // A run with nothing to add says its own name again.
+                summary: if result.summary == flow.name {
+                    "".into()
+                } else {
+                    result.summary.clone().into()
+                },
                 when: if rows
                     .iter()
                     .any(|r| matches!(r.fresh, flow::Fresh::Stale { .. }))
@@ -732,4 +746,20 @@ impl Shell {
             history: vec![],
         }
     }
+}
+
+/// What one could type to run something of this name: its first words.
+fn command_for(name: &str) -> Option<String> {
+    let mut command = String::new();
+    let words = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    for word in words {
+        if command.chars().count() + word.chars().count() > 24 {
+            break;
+        }
+        command.push(if command.is_empty() { '/' } else { '-' });
+        command.push_str(&word.to_lowercase());
+    }
+    (!command.is_empty()).then_some(command)
 }

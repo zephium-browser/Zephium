@@ -257,7 +257,7 @@ impl Shell {
                     .child(
                         Button::icon(
                             "rec-pause",
-                            if r.paused { Sign::Play } else { Sign::Stop },
+                            if r.paused { Sign::Play } else { Sign::Pause },
                             if r.paused { "Go on" } else { "Pause" },
                         )
                         .size(ButtonSize::Small)

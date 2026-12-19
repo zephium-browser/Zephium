@@ -38,6 +38,7 @@ const PAD: f32 = 16.;
 /// A board's own edge, and the room its name takes.
 const BOARD_PAD: f32 = 28.;
 const BOARD_HEAD: f32 = 108.;
+const BOARD_NAME: f32 = 72.;
 const PROBLEM: f32 = 48.;
 
 impl FlowLayer {
@@ -115,7 +116,11 @@ pub fn board_places(board: &BoardView, width: f32) -> (Vec<Rect>, f32) {
     let fits = |least: f32| ((inner + gap) / (least + gap)).floor().max(1.) as usize;
     let wide = |cols: usize| (inner - gap * (cols as f32 - 1.)) / cols as f32;
     let mut out = vec![Rect::new(0., 0., 0., 0.); board.pieces.len()];
-    let mut y = BOARD_HEAD;
+    let mut y = if board.summary.is_empty() {
+        BOARD_NAME
+    } else {
+        BOARD_HEAD
+    };
     let (values, rest): (Vec<_>, Vec<_>) = board
         .pieces
         .iter()

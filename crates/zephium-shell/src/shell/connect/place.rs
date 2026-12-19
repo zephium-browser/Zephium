@@ -32,11 +32,11 @@ impl Shell {
                 text: l.text.clone().into(),
                 from: self.origin(l.by, &l.source).into(),
                 holds: match l.applies {
-                    p::AppliesTo::Profile => "everywhere".into(),
-                    p::AppliesTo::Space(_) => "in this space".into(),
+                    p::AppliesTo::Profile => "for everything you do".into(),
+                    p::AppliesTo::Space(_) => "for this space".into(),
                     p::AppliesTo::Workspace(w) => self.workspace_name(w).map_or_else(
-                        || "in its workspace".into(),
-                        |name| format!("in “{name}”").into(),
+                        || "for one workspace".into(),
+                        |name| format!("for “{name}” only").into(),
                     ),
                 },
                 watches: false,

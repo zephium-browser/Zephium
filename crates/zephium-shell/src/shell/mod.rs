@@ -643,6 +643,31 @@ impl Shell {
         cx.notify();
     }
 
+    /// Shows `world` and the cards beside it when they fit at a size that can
+    /// be read; else it alone from the sidebar's edge, so that nothing next
+    /// to it is left half under the sidebar.
+    pub(super) fn look_beside(&mut self, world: Rect, cx: &mut Context<Self>) {
+        const READS: f32 = 0.8;
+        let area = self.area();
+        let air = Point::new(40., 40.);
+        let all = self
+            .cards()
+            .iter()
+            .map(|c| c.bounds.rect())
+            .fold(world, join)
+            .expand(air);
+        let whole = camera::fit(all, area, 0.05, 1.);
+        let to = if whole.zoom() >= READS {
+            whole
+        } else {
+            let to = camera::fit(world.expand(air), area, READS, 1.);
+            let from = to.project(world, area.view).origin.x - area.free.origin.x;
+            Camera::new(to.center + Point::new(from / to.zoom(), 0.), to.zoom())
+        };
+        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        cx.notify();
+    }
+
     /// Glides the view to show `world`, a part of the canvas.
     pub fn look_at(&mut self, world: Rect, cx: &mut Context<Self>) {
         let to = camera::fit(world.expand(Point::new(40., 40.)), self.area(), 0.25, 1.);

@@ -81,6 +81,7 @@ signs! {
     Person => "user-rounded",
     Picture => "gallery",
     Pin => "map-point",
+    Pause => "pause",
     Play => "play",
     Previous => "alt-arrow-left",
     Record => "record",

@@ -212,7 +212,7 @@ impl Shell {
                 div()
                     .id("task-list")
                     .role(gpui::Role::List)
-                    .aria_label("Tasks")
+                    .aria_label("All tasks")
                     .flex_1()
                     .min_h_0()
                     .child(list),

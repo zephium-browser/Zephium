@@ -2415,7 +2415,7 @@ fn suggestions() -> Vec<places::Suggestion> {
         id: 21.into(),
         text: s("You prefer flats with a balcony, close to a metro."),
         from: s("Read on flats.example"),
-        holds: s("in “Trip to Lisbon”"),
+        holds: s("for “Trip to Lisbon” only"),
         watches: false,
     }]
 }

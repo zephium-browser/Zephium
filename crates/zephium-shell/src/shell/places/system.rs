@@ -131,7 +131,11 @@ impl Shell {
                     })
                 };
                 FactRow::new(SharedString::from(format!("suggestion-{id}")), s.text)
-                    .from(s.from)
+                    .from(match (s.from.is_empty(), s.holds.is_empty()) {
+                        (_, true) => s.from,
+                        (true, false) => s.holds,
+                        (false, false) => format!("{} · {}", s.from, s.holds).into(),
+                    })
                     .answer(
                         Button::new(SharedString::from(format!("refuse-{id}")), "No")
                             .kind(ButtonKind::Bare)

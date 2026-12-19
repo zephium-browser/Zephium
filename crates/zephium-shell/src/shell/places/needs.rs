@@ -25,7 +25,7 @@ pub struct Suggestion {
     pub text: SharedString,
     /// Where it was read.
     pub from: SharedString,
-    /// Where it would hold: "everywhere", "in Trip to Lisbon".
+    /// What it would be kept for: "for “Trip to Lisbon” only".
     pub holds: SharedString,
     /// A page to watch for a task rather than something to know.
     pub watches: bool,
@@ -211,9 +211,9 @@ impl Shell {
                 asks: s.text.clone(),
                 means: match (s.from.is_empty(), s.holds.is_empty()) {
                     (true, true) => "".into(),
-                    (true, false) => format!("It would hold {}.", s.holds).into(),
+                    (true, false) => format!("Kept {}.", s.holds).into(),
                     (false, true) => s.from.clone(),
-                    (false, false) => format!("{}. It would hold {}.", s.from, s.holds).into(),
+                    (false, false) => format!("{}. Kept {}.", s.from, s.holds).into(),
                 },
                 facts: vec![],
                 aside: None,
