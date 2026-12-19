@@ -1,4 +1,5 @@
 mod html;
+pub mod icons;
 use crate::owner::{Owner, Result};
 use std::{
     collections::{HashMap, VecDeque},
