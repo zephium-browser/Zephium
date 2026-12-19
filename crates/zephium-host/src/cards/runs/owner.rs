@@ -87,7 +87,7 @@ pub struct RunsView {
     pub workflow: Option<Arc<WorkflowView>>,
     pub revision: u64,
     pub entries: IndexMap<ResourceId, Arc<RunView>>,
-    /// Runs anywhere in this space that wait for a page to be shown, with it.
+    /// Runs anywhere in this profile that wait for a page to be shown, with it.
     pub waiting: Vec<(Key, CardId)>,
 }
 impl RunsView {
@@ -104,11 +104,10 @@ impl RunsView {
             waiting: self
                 .entries
                 .values()
-                .filter(|r| {
-                    let at = r.key.scope();
-                    r.live && (at.profile, at.space) == (scope.profile, scope.space)
-                })
+                .rev()
+                .filter(|r| r.live && r.key.profile == scope.profile)
                 .filter_map(|r| Some((r.key, r.needs_page?)))
+                .take(20)
                 .collect(),
         }
     }

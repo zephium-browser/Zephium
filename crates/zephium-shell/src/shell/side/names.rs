@@ -13,8 +13,9 @@ use super::Renaming;
 use crate::model::{self as m, Intent, Outline as _, WorkspaceId};
 use crate::shell::Shell;
 
-/// The longest name taken from what is in a workspace.
-const LONGEST: usize = 120;
+/// The longest name taken from what is in a workspace: what the sidebar and
+/// the head of the canvas show whole.
+const LONGEST: usize = 25;
 /// What a page without a title is kept as.
 pub(in crate::shell) const NO_TITLE: &str = "Untitled";
 
@@ -56,7 +57,7 @@ pub(super) fn as_name(title: &str, site: Option<&str>) -> Option<String> {
             })
         });
     (!title.is_empty() && !address && title != "Note" && title != NO_TITLE)
-        .then(|| title.chars().take(LONGEST).collect())
+        .then(|| crate::shell::answer::short(title, LONGEST))
 }
 
 impl Shell {

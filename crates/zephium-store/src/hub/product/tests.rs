@@ -538,6 +538,7 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
             run,
             state: TaskState::Done,
             result: Some(ResultBoard {
+                picture: None,
                 summary: "Price".into(),
                 pieces: vec![captured.clone()],
             }),
@@ -599,6 +600,16 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
             result: None,
         },
     );
+    let View::WindowTasks(rows) = store.read(other, day(), Query::WindowTasks).unwrap() else {
+        panic!()
+    };
+    let done = rows.iter().find(|r| r.task.id == run).unwrap();
+    assert_eq!(done.space, Some((s.space, "Studio".into())));
+    assert_eq!(done.outcome.as_ref().unwrap().picture, Some(picture));
+    let waiting = rows.iter().find(|r| r.task.id == second).unwrap();
+    assert_eq!(waiting.space, done.space);
+    assert_eq!(waiting.task.state, TaskState::NeedsYou);
+    assert!(waiting.outcome.is_none());
     captured.stale = true;
     assert_eq!(
         store.read(s, day(), Query::Piece(piece)).unwrap(),
@@ -812,6 +823,7 @@ fn window_reopens_in_manual_order_with_the_committed_note_and_camera() {
         to: 1,
     });
     edit(CanvasEdit::Enter {
+        leaving: None,
         sidebar: scope.space,
     });
     let op = edit(CanvasEdit::Note {
@@ -1212,4 +1224,182 @@ fn older_notes_keep_their_identity_and_trashed_notes_stay_off_the_canvas() {
         store.read(scope, day(), Query::Resource(note)),
         Ok(View::Resource(_))
     ));
+}
+
+#[test]
+fn today_upgrades_v62_without_inventing_a_visit_and_accepts_a_clock_change() {
+    let (dir, mut store, s) = setup();
+    let w = s.workspace.unwrap();
+    let op = apply(
+        &mut store,
+        s,
+        day(),
+        Intent::StartRun {
+            owner: Owner::Agent,
+            title: "Where to stay?".into(),
+            cards: vec![],
+        },
+    );
+    let Change::Task(run) = op.changes[0] else {
+        panic!()
+    };
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "key": {"profile":s.profile,"space":s.space,"workspace":w,"run":run},
+        "generation":1, "version":1,
+        "answer":{"blocks":[{"part":{"kind":"text","title":"Stay by the lake"}}]},
+        "sources":[{"text":"Page contents"}]
+    }))
+    .unwrap();
+    store
+        .edit(
+            s,
+            op.revision,
+            day(),
+            1,
+            CanvasEdit::SaveRun {
+                run,
+                previous: 0,
+                bytes,
+            },
+        )
+        .unwrap();
+    apply(
+        &mut store,
+        s,
+        day(),
+        Intent::SetRun {
+            run,
+            state: TaskState::Done,
+            result: None,
+        },
+    );
+    store.db.execute_batch("DROP VIEW task_index; DROP VIEW other_tasks; DROP INDEX other_runs; DROP INDEX unseen_runs; DROP INDEX waiting_runs;
+        DROP INDEX workspace_visits; ALTER TABLE workspaces DROP COLUMN last_visit_ms;
+        PRAGMA user_version=62;").unwrap();
+    let prior = include_str!("retire.sql");
+    store
+        .db
+        .execute_batch(&prior[prior.find("CREATE VIEW task_index").unwrap()..])
+        .unwrap();
+    crate::migrations::verify_product(&store.db).unwrap();
+    drop(store);
+    let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    assert_eq!(snapshot(&store, s, day()).canvas.unwrap().workspace.id, w);
+    assert_eq!(
+        store.read(s, day(), Query::Visits).unwrap(),
+        View::Visits(vec![])
+    );
+    let rows = tasks::window(&store.db, s.space).unwrap();
+    assert_eq!(
+        rows.iter()
+            .find(|row| row.task.id == run)
+            .unwrap()
+            .outcome
+            .as_ref()
+            .unwrap()
+            .line,
+        "Stay by the lake"
+    );
+    for (date, ms) in [
+        (day(), 86_399_999),
+        (day().add_days(1).unwrap(), 86_400_000),
+        (day(), 70_000_000),
+    ] {
+        let rev = revision(&store.db, s.profile).unwrap();
+        store.edit(s, rev, date, ms, CanvasEdit::Leave).unwrap();
+        assert_eq!(
+            store.read(s, date, Query::Visits).unwrap(),
+            View::Visits(vec![(w, ms)])
+        );
+    }
+}
+
+#[test]
+fn today_keeps_the_latest_twenty_by_completion_even_when_the_clock_goes_back() {
+    let (_dir, mut store, s) = setup();
+    let mut ids = Vec::new();
+    for i in 0..203 {
+        let op = apply(
+            &mut store,
+            s,
+            day(),
+            Intent::StartRun {
+                owner: Owner::Agent,
+                title: format!("Run {i}"),
+                cards: vec![],
+            },
+        );
+        let Change::Task(run) = op.changes[0] else {
+            panic!()
+        };
+        ids.push(run);
+        let state = match i {
+            200 => TaskState::Cancelled,
+            201 => TaskState::NeedsYou,
+            202 => TaskState::Waiting,
+            _ => TaskState::Done,
+        };
+        store
+            .apply(
+                s,
+                op.revision,
+                day(),
+                1000 - i,
+                Intent::SetRun {
+                    run,
+                    state,
+                    result: (state == TaskState::Done).then(|| ResultBoard {
+                        summary: format!("Result\n  {i}"),
+                        picture: None,
+                        pieces: vec![],
+                    }),
+                },
+            )
+            .unwrap();
+    }
+    let before = std::time::Instant::now();
+    let rows = tasks::window(&store.db, s.space).unwrap();
+    eprintln!("200 finished runs: {:?}", before.elapsed());
+    let results = rows
+        .iter()
+        .rev()
+        .filter_map(|row| Some((row.task.id, row.outcome.as_ref()?)))
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 20);
+    assert_eq!(results[0].0, ids[199]);
+    assert_eq!(results[0].1.line, "Result 199");
+    assert_eq!(results[0].1.finished_ms, Some(801));
+    assert_eq!(results[19].0, ids[180]);
+    assert!(tasks::task(&store.db, ids[0]).unwrap().review);
+    apply(&mut store, s, day(), Intent::Reviewed(ids[199]));
+    let rows = tasks::window(&store.db, s.space).unwrap();
+    assert!(rows
+        .iter()
+        .any(|r| r.task.id == ids[179] && r.outcome.is_some()));
+    assert!(!rows
+        .iter()
+        .any(|r| r.task.id == ids[199] && r.outcome.is_some()));
+    for (sql, indexes) in [
+        (
+            tasks::WINDOW_TASKS,
+            &["unseen_runs", "waiting_runs", "other_runs"][..],
+        ),
+        (tasks::VISITS, &["workspace_visits"][..]),
+    ] {
+        let mut stmt = store
+            .db
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let args = vec![s.space.to_string(); stmt.parameter_count()];
+        let plan = stmt
+            .query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        eprintln!("{plan}");
+        for index in indexes {
+            assert!(plan.contains(index), "{plan}");
+        }
+    }
 }

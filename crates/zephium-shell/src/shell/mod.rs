@@ -484,7 +484,7 @@ impl Shell {
         ));
         let answer_layer = {
             let canvas = canvas.clone();
-            cx.new(|cx| answer::AnswerLayer::new(canvas, look, cx))
+            cx.new(|cx| answer::AnswerLayer::new(canvas, cx))
         };
         subs.push(cx.subscribe(
             &answer_layer,
@@ -495,7 +495,14 @@ impl Shell {
                     let to = camera::reveal(this.canvas.read(cx).camera(), rect, this.area());
                     this.canvas.update(cx, |c, cx| c.glide(to, cx));
                 }
-                cx.emit(e.clone());
+                match e {
+                    answer::AnswerIntent::Look(rect) => {
+                        this.canvas.update(cx, |canvas, _| canvas.touch());
+                        this.look_at(*rect, cx)
+                    }
+                    answer::AnswerIntent::Run(i) => cx.emit(i.clone()),
+                    _ => cx.emit(e.clone()),
+                }
             },
         ));
         let field = FieldState::new(window, cx, &mut subs);
@@ -602,7 +609,7 @@ impl Shell {
         self.update_shapes(&[], &[], cx);
         self.search.update(cx, |_, cx| cx.notify());
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
-        self.answer_layer.update(cx, |s, cx| s.set_look(look, cx));
+        self.answer_layer.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 

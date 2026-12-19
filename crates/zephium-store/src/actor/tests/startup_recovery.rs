@@ -128,7 +128,7 @@ fn startup_recovery_cannot_enter_after_terminal_store_admission() {
         )
         .unwrap();
     assert_eq!(
-        store.shutdown_until(Instant::now() + Duration::from_secs(5)),
+        store.shutdown_until(Instant::now() + REPLY_TIMEOUT),
         StoreShutdownOutcome::Clean
     );
     assert!(store.set_aside_startup_session().is_none());

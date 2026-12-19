@@ -178,6 +178,16 @@ impl ProductStore {
             crate::migrations::verify_product(&tx).map_err(error)?;
             tx.commit().map_err(error)?;
         }
+        if db
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .map_err(error)?
+            == 62
+        {
+            let tx = db.transaction().map_err(error)?;
+            tx.execute_batch(include_str!("today.sql")).map_err(error)?;
+            crate::migrations::verify_product(&tx).map_err(error)?;
+            tx.commit().map_err(error)?;
+        }
         Ok(Self {
             db,
             profile,
@@ -272,6 +282,8 @@ fn read(
                  )
                  ORDER BY r.id=w.last_good LIMIT 1",
                 params![id.to_string(),scope.space.to_string()], |r|decode(r.get_ref(0)?.as_str()?).map(View::Piece)),
+            Query::WindowTasks => tasks::window(db,scope.space).map(View::WindowTasks),
+            Query::Visits => tasks::visits(db).map(View::Visits),
             Query::Tasks { after } => tasks::list(db, scope.space,after).map(View::Tasks),
             Query::Task(id) => tasks::scoped(db, scope.space,id).map(Box::new).map(View::Task),
             Query::NeedsMe => tasks::attention(db,scope.space, today).map(View::NeedsMe),

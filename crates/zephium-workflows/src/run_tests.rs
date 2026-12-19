@@ -173,6 +173,19 @@ async fn partial_refresh_keeps_the_other_picture_and_date_and_stops_before_a_wri
     assert!(matches!(decision, Ok(Decision::Cancel)));
     let outcome = run.finish(true).await.unwrap();
     assert_eq!(outcome.repoint, vec![a]);
+    let View::WindowTasks(rows) = store.read(scope, Query::WindowTasks).await.unwrap() else {
+        panic!()
+    };
+    let finished = rows
+        .iter()
+        .filter_map(|row| row.outcome.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].line, "Updated Pears and 1 more");
+    assert!(finished[0].picture.is_some());
+    assert!(rows
+        .iter()
+        .any(|row| row.task.id == outcome.run && row.outcome.is_none()));
     assert_eq!(
         store.read(scope, Query::Piece(a)).await.unwrap(),
         View::Piece(old)

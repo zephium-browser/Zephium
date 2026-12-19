@@ -22,6 +22,7 @@ check-app = [
 ]
 
 [dependencies]
+jiff = "=0.2.39"
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 gpui.workspace = true
@@ -55,6 +56,7 @@ gpui_platform = { workspace = true, features = ["windows-manifest-provided-by-ho
 windows-version = "0.1"
 
 [dev-dependencies]
+serde_json.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["headless-renderer", "text-system", "font-kit", "runtime_shaders"] }
 

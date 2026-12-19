@@ -33,8 +33,10 @@ def installed():
                 subprocess.run(f'"{directory / "uninstall.exe"}" /S _?={directory}',
                                check=True, timeout=60)
                 # _?= runs the uninstaller in place. Windows locks its own image.
-                if any(path.name != "uninstall.exe" for path in directory.glob("*")):
-                    raise RuntimeError("Setup left files behind after uninstall")
+                left = [str(path.relative_to(directory)) for path in directory.rglob("*")
+                        if path.name != "uninstall.exe"]
+                if left:
+                    raise RuntimeError(f"Setup left files behind after uninstall: {left[:10]}")
     elif sys.platform == "win32":
         # Outside disposable runners leave all browser registrations alone.
         yield build.parent / f"{EXE}.exe"
