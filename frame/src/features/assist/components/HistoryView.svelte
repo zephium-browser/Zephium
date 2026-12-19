@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import * as m from "$shared/i18n/messages";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
@@ -16,8 +17,13 @@
   const now = Date.now();
   const past = $derived(session.past);
 
+  let live = true;
+  onDestroy(() => {
+    live = false;
+  });
+
   async function open(id: string) {
-    if (await session.openPast(id)) onback();
+    if ((await session.openPast(id)) && live) onback();
   }
 </script>
 

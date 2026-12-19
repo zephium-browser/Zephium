@@ -21,6 +21,8 @@ export const MESSAGE_LIMIT = 2048;
 const FRESH = 3;
 const MAX_ATTACHMENTS = 6;
 const MAX_OTHERS = 3;
+// The native picker drops the oldest mark if a tab exceeds this limit.
+const MAX_PICKS_PER_TAB = 3;
 
 /** A picked element, with the address its page had when it was picked. */
 export type Pick = PageAssistPickV1 & { url: string | null };
@@ -46,25 +48,35 @@ export class AssistSession {
   /** The words each streaming text block received last, by `reply:block`. */
   arrivals = $state.raw<Readonly<Record<string, readonly Arrival[]>>>({});
   picks = $state.raw<Pick[]>([]);
-  /** The tab an element is being picked on. */
-  picking = $state<string | null>(null);
-  /** The person took the page chip off for the next message. */
-  pageOff = $state(false);
-  /** Other tabs of the Space the person attached to the next message. */
-  others = $state.raw<string[]>([]);
-  selectionOn = $state(false);
+  private activePick = $state.raw<{ tab: string; url: string | null } | null>(null);
+  // Choosing the same attachment again while Send is pending is a new choice.
+  private omittedPage = $state<symbol | null>(null);
+  private chosenSelection = $state<symbol | null>(null);
+  private extraTabs = $state.raw<{ id: string }[]>([]);
+  readonly others = $derived(this.extraTabs.map((tab) => tab.id));
   /** Why the last message or pick did not start. */
   notice = $state.raw<PageAssistFaultV1 | null>(null);
-  sending = $state(false);
+  private pendingQuestion = $state<symbol | null>(null);
   styles = $state.raw<PageStylesV1 | null>(null);
   past = $state.raw<PageAssistPastV1[] | null>(null);
 
+  // A status refresh (for example on focus) keeps the same Space.
+  private spaceVersion = 0;
+  private historyRead: symbol | null = null;
   private generation = 0;
   private queue: PageAssistChangedV1[] | null = null;
   private stopListening: (() => void) | null = null;
   private active = false;
 
   constructor(readonly profile: string) {}
+
+  get picking() {
+    return this.activePick?.tab ?? null;
+  }
+
+  get sending() {
+    return this.pendingQuestion !== null;
+  }
 
   get latest() {
     return latestReply(this.conversation);
@@ -76,18 +88,61 @@ export class AssistSession {
     return !!latest && open(latest);
   }
 
+  get pageOff() {
+    return this.omittedPage !== null;
+  }
+
+  set pageOff(off: boolean) {
+    this.omittedPage = off ? Symbol() : null;
+  }
+
+  get selectionOn() {
+    return this.chosenSelection !== null;
+  }
+
+  set selectionOn(on: boolean) {
+    if (on && !this.selectionOn && this.attachmentsFull) return;
+    this.chosenSelection = on ? Symbol() : null;
+  }
+
   /** The page in front can go along with a message. */
   get attachable(): boolean {
     return this.status?.availability === "ready" && !!this.status.page;
   }
 
+  // A pick already in progress needs a place when it comes back.
+  private get chosenCount() {
+    const selection = this.selectionOn && this.status?.selection ? 1 : 0;
+    return this.others.length + this.picks.length + selection + (this.picking ? 1 : 0);
+  }
+
   get pageAttached(): boolean {
-    return this.attachable && !this.pageOff;
+    // Following the foreground tab must never displace a deliberate attachment.
+    return this.attachable && !this.pageOff && this.chosenCount < MAX_ATTACHMENTS;
+  }
+
+  get attachmentsFull() {
+    return this.chosenCount + (this.pageAttached ? 1 : 0) >= MAX_ATTACHMENTS;
+  }
+
+  get canAttachTab() {
+    return !this.attachmentsFull && this.others.length < MAX_OTHERS;
+  }
+
+  get canPick() {
+    return (
+      !!this.status?.can_pick &&
+      !this.picking &&
+      !this.attachmentsFull &&
+      this.picks.length < MAX_ATTACHMENTS - 2 &&
+      this.picks.filter((pick) => pick.tab === this.tab).length < MAX_PICKS_PER_TAB
+    );
   }
 
   /** A message can be sent at all: a conversation exists and the panel can talk. */
   get talks(): boolean {
-    const availability = this.status?.availability;
+    if (!this.status) return false;
+    const availability = this.status.availability;
     return (
       !!this.conversation.id &&
       availability !== "ai_off" &&
@@ -111,17 +166,16 @@ export class AssistSession {
   /** The Space and the tab in front. A new Space starts from its own snapshot. */
   follow(space: string | null, tab: string | null) {
     if (space !== this.space) {
+      this.cancelPick();
       if (this.space) void quietly(commands.pageAssistClose(this.space), false);
-      this.generation++;
+      this.leaveSpace();
       this.space = space;
       this.tab = tab;
       this.status = null;
       this.conversation = EMPTY;
       this.arrivals = {};
       this.picks = [];
-      this.others = [];
-      this.picking = null;
-      this.styles = null;
+      this.extraTabs = [];
       this.past = null;
       this.reset();
       this.queue = null;
@@ -131,12 +185,13 @@ export class AssistSession {
       return;
     }
     if (tab === this.tab) return;
+    this.cancelPick();
     this.tab = tab;
+    this.status = null;
     this.pageOff = false;
     this.selectionOn = false;
-    this.styles = null;
-    if (tab && this.others.includes(tab))
-      this.others = this.others.filter((other) => other !== tab);
+    this.clearStyles();
+    if (tab && this.others.includes(tab)) this.detachTab(tab);
     void this.read();
   }
 
@@ -169,16 +224,20 @@ export class AssistSession {
     }
     if (generation !== this.generation) return;
     this.unavailable = !status.conversation.id && status.availability === "unavailable";
+    // A site may have saved styles even when none are enabled.
+    const refreshStyles = status.styled || this.styles !== null || this.styleRequest !== null;
+    if (status.page?.host !== this.status?.page?.host) this.clearStyles();
     this.status = status;
     if (status.conversation.id !== this.conversation.id) {
+      this.pendingQuestion = null;
       this.arrivals = {};
-      this.picking = null;
+      this.cancelPick();
     }
     this.conversation = status.conversation;
     if (!status.selection) this.selectionOn = false;
     this.loading = false;
     this.flush();
-    if (status.styled && tab) void this.readStyles();
+    if (refreshStyles && tab) void this.readStyles();
   }
 
   private flush() {
@@ -240,15 +299,20 @@ export class AssistSession {
     for (const other of this.others) if (other !== tab) out.push({ kind: "page", tab: other });
     if (tab && this.selectionOn && this.status?.selection) out.push({ kind: "selection", tab });
     for (const pick of this.picks) out.push({ kind: "element", tab: pick.tab, pick: pick.pick });
-    return out.slice(0, MAX_ATTACHMENTS);
+    return out;
   }
 
-  /** True when Rust admitted the message; what it says arrives as events. */
+  /** True when Rust admitted a question for the conversation still on screen. */
   async ask(text: string, suggestion: PageAssistSuggestionV1 | null = null): Promise<boolean> {
     const words = text.trim().slice(0, MESSAGE_LIMIT);
     const space = this.space;
     if (!space || (!words && !suggestion) || this.busy || !this.talks || this.sending) return false;
-    return this.send(space, words, suggestion, this.attachments(), true);
+    const attachments = this.attachments();
+    if (attachments.length > MAX_ATTACHMENTS) {
+      this.notice = { reason: "invalid" };
+      return false;
+    }
+    return this.send(space, words, suggestion, attachments, true);
   }
 
   /** Sends the message a reply answered again, with the pages it had. */
@@ -273,14 +337,15 @@ export class AssistSession {
     attachments: PageAssistAttachV1[],
     composed: boolean,
   ): Promise<boolean> {
-    this.sending = true;
+    const question = Symbol();
+    this.pendingQuestion = question;
     this.notice = null;
     // What was attached as it was sent; anything chosen meanwhile stays.
     const sent = {
       picks: this.picks,
-      others: this.others,
-      pageOff: this.pageOff,
-      selectionOn: this.selectionOn,
+      others: this.extraTabs,
+      pageOff: this.omittedPage,
+      selectionOn: this.chosenSelection,
     };
     try {
       const response = await commands.pageAssistAsk({
@@ -290,23 +355,31 @@ export class AssistSession {
         suggestion,
         attachments,
       });
-      if (response.reply === null) {
+      const admitted =
+        response.reply !== null &&
+        Number.isSafeInteger(response.reply) &&
+        response.reply > 0 &&
+        response.fault === null;
+      // Native consumes element IDs on admission, even if another chat is now open.
+      if (composed && admitted && sent.picks.length)
+        this.picks = this.picks.filter((pick) => !sent.picks.includes(pick));
+      if (this.pendingQuestion !== question) return false;
+      if (!admitted) {
         this.notice = response.fault ?? { reason: "unavailable" };
         if (response.fault?.reason === "invalid") this.refresh();
         return false;
       }
       if (composed) {
-        this.picks = this.picks.filter((pick) => !sent.picks.includes(pick));
-        this.others = this.others.filter((tab) => !sent.others.includes(tab));
-        if (this.pageOff === sent.pageOff) this.pageOff = false;
-        if (this.selectionOn === sent.selectionOn) this.selectionOn = false;
+        this.extraTabs = this.extraTabs.filter((tab) => !sent.others.includes(tab));
+        if (this.omittedPage === sent.pageOff) this.pageOff = false;
+        if (this.chosenSelection === sent.selectionOn) this.selectionOn = false;
       }
       return true;
     } catch {
-      this.notice = { reason: "unavailable" };
+      if (this.pendingQuestion === question) this.notice = { reason: "unavailable" };
       return false;
     } finally {
-      this.sending = false;
+      if (this.pendingQuestion === question) this.pendingQuestion = null;
     }
   }
 
@@ -352,27 +425,31 @@ export class AssistSession {
   async pick(url: string | null): Promise<void> {
     const space = this.space;
     const tab = this.tab;
-    if (!space || !tab || this.picking || !this.status?.can_pick) return;
-    this.picking = tab;
+    if (!space || !tab || !this.canPick) return;
+    const request = { tab, url };
+    this.activePick = request;
     this.notice = null;
     const result = await quietly(commands.pageAssistPick(space, tab), {
       pick: null,
       fault: { reason: "unavailable" } as const,
     });
-    if (this.picking !== tab || this.space !== space) return;
-    this.picking = null;
+    if (this.activePick !== request) {
+      // A late success still owns its outline, even if another pick is using this tab.
+      if (result.pick?.tab === tab)
+        void quietly(commands.pageAssistDetach(tab, result.pick.pick), false);
+      return;
+    }
+    this.activePick = null;
     if (result.pick) {
       const pick = { ...result.pick, url };
-      this.picks = [...this.picks.filter((known) => known.pick !== pick.pick), pick].slice(
-        -(MAX_ATTACHMENTS - 2),
-      );
+      this.picks = [...this.picks.filter((known) => known.pick !== pick.pick), pick];
     } else if (result.fault) this.notice = result.fault;
   }
 
   cancelPick() {
     const tab = this.picking;
     if (!tab) return;
-    this.picking = null;
+    this.activePick = null;
     void quietly(commands.pageAssistPickCancel(tab), false);
   }
 
@@ -384,77 +461,119 @@ export class AssistSession {
   /** Another of the Space's tabs goes along with the next message; the one in front is the page chip. */
   attachTab(tab: string) {
     if (tab === this.tab) this.pageOff = false;
-    else if (!this.others.includes(tab)) this.others = [...this.others, tab].slice(-MAX_OTHERS);
+    else if (this.canAttachTab && !this.others.includes(tab))
+      this.extraTabs = [...this.extraTabs, { id: tab }];
   }
 
   detachTab(tab: string) {
-    this.others = this.others.filter((other) => other !== tab);
+    this.extraTabs = this.extraTabs.filter((other) => other.id !== tab);
   }
 
   /** Picks on a page that navigated or closed went with it, as did closed tabs. */
   forget(urlOf: (tab: string) => string | null | undefined) {
+    const request = this.activePick;
+    if (request && urlOf(request.tab) !== request.url) this.cancelPick();
     const kept = this.picks.filter((pick) => urlOf(pick.tab) === pick.url);
     if (kept.length !== this.picks.length) this.picks = kept;
-    const open = this.others.filter((tab) => urlOf(tab) !== undefined);
-    if (open.length !== this.others.length) this.others = open;
+    const open = this.extraTabs.filter((tab) => urlOf(tab.id) !== undefined);
+    if (open.length !== this.extraTabs.length) this.extraTabs = open;
   }
 
   async newConversation() {
-    if (!this.space || this.conversation.messages.length === 0) return;
-    if (await quietly(commands.pageAssistNew(this.space), false)) this.refresh();
+    const space = this.space;
+    if (!space || this.conversation.messages.length === 0) return;
+    const created = await quietly(commands.pageAssistNew(space), false);
+    if (created && this.space === space) this.refresh();
   }
 
   async history() {
     if (!this.space) return;
+    const request = Symbol();
+    this.historyRead = request;
     const view = await quietly(commands.pageAssistHistory(this.space), null);
+    if (request !== this.historyRead) return;
+    this.historyRead = null;
     this.past = view?.conversations ?? [];
   }
 
   async openPast(id: string) {
-    if (!this.space) return false;
-    const opened = await quietly(commands.pageAssistOpen(this.space, id), false);
-    if (opened) this.refresh();
-    return opened;
+    const space = this.space;
+    if (!space) return false;
+    const version = this.spaceVersion;
+    const opened = await quietly(commands.pageAssistOpen(space, id), false);
+    // A previous visit can change the native selection, but may not close this visit's history.
+    if (opened && this.space === space) this.refresh();
+    return opened && version === this.spaceVersion;
   }
 
   async deletePast(id: string) {
-    if (!this.space) return;
-    const deleted = await quietly(commands.pageAssistDelete(this.space, id), false);
-    if (!deleted) return;
-    if (this.past) this.past = this.past.filter((entry) => entry.id !== id);
-    if (id === this.conversation.id) this.refresh();
+    const space = this.space;
+    if (!space) return;
+    const version = this.spaceVersion;
+    const deleted = await quietly(commands.pageAssistDelete(space, id), false);
+    if (!deleted || this.space !== space) return;
+    if (this.past && version === this.spaceVersion) {
+      this.historyRead = null;
+      this.past = this.past.filter((entry) => entry.id !== id);
+    } else if (this.past || this.historyRead) {
+      // The list belongs to a later visit or has not arrived yet.
+      void this.history();
+    }
+    // A status requested before Delete may still contain the deleted chat.
+    if (id === this.conversation.id || this.queue) this.refresh();
   }
 
   deleteCurrent() {
     if (this.conversation.messages.length) return this.deletePast(this.conversation.id);
   }
 
+  private styleRequest: symbol | null = null;
+
+  private clearStyles() {
+    this.styleRequest = null;
+    this.styles = null;
+  }
+
+  private async applyStyles(tab: string, reply: Promise<PageStylesV1>, changed = false) {
+    const request = Symbol();
+    this.styleRequest = request;
+    const view = await quietly(reply, null);
+    if (this.styleRequest !== request) {
+      // A late edit can have landed after a newer read. Ask the current page what it holds.
+      if (changed && this.tab === tab) await this.readStyles();
+      return;
+    }
+    this.styleRequest = null;
+    if (view?.tab === tab && this.tab === tab) this.styles = view;
+  }
+
   async readStyles() {
     const tab = this.tab;
-    if (!tab) return;
-    const view = await quietly(commands.pageStyles(tab), null);
-    if (view && tab === this.tab) this.styles = view;
+    if (tab) await this.applyStyles(tab, commands.pageStyles(tab));
   }
 
   async toggleStyle(id: string, enabled: boolean) {
     const tab = this.tab;
-    if (!tab) return;
-    const view = await quietly(commands.pageStyleToggle(tab, id, enabled), null);
-    if (view && tab === this.tab) this.styles = view;
+    if (tab) await this.applyStyles(tab, commands.pageStyleToggle(tab, id, enabled), true);
   }
 
   async removeStyle(id: string) {
     const tab = this.tab;
-    if (!tab) return;
-    const view = await quietly(commands.pageStyleRemove(tab, id), null);
-    if (view && tab === this.tab) this.styles = view;
+    if (tab) await this.applyStyles(tab, commands.pageStyleRemove(tab, id), true);
+  }
+  private leaveSpace() {
+    this.clearStyles();
+    this.generation++;
+    this.spaceVersion++;
+    this.historyRead = null;
+    this.pendingQuestion = null;
   }
 
   dispose() {
     this.cancelPick();
     if (this.space) void quietly(commands.pageAssistClose(this.space), false);
     this.active = false;
-    this.generation++;
+    this.leaveSpace();
     this.stopListening?.();
     this.stopListening = null;
     this.queue = null;

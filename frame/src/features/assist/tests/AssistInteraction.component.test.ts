@@ -144,6 +144,32 @@ test("words typed while a question is on its way stay in the field", async () =>
   await expect.element(field).toHaveValue("A follow-up");
 });
 
+test("a reply to an old Space cannot clear the current draft or disable its Send button", async () => {
+  let accept!: (value: { reply: number; fault: null }) => void;
+  native.ask.mockReturnValueOnce(new Promise((resolve) => (accept = resolve)));
+  const { field, screen } = await open(status());
+  await field.fill("Read this");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => native.ask.mock.calls.length).toBe(1);
+
+  const other = status([], { space: "next" });
+  other.conversation.id = "c2";
+  native.status = other;
+  const before = native.statusCalls;
+  setTabs({ space: other.space });
+  await expect.poll(() => native.statusCalls).toBeGreaterThan(before);
+  const send = screen.getByRole("button", { name: "Send", exact: true });
+  await expect.element(send).toBeEnabled();
+  accept({ reply: 2, fault: null });
+  await new Promise(requestAnimationFrame);
+  await expect.element(field).toHaveValue("Read this");
+  await send.click();
+  await expect.poll(() => native.ask.mock.calls.length).toBe(2);
+  expect(native.ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({ space: "next", conversation: "c2" }),
+  );
+});
+
 test("a suggestion sends itself with the page", async () => {
   const { screen } = await open(status());
   await screen.getByRole("button", { name: "Worth opening" }).click();
@@ -278,6 +304,46 @@ test("+ attaches another tab of the Space alongside the page in front", async ()
   await expect
     .element(screen.getByRole("button", { name: "Remove github.com" }))
     .not.toBeInTheDocument();
+});
+
+test("a full message keeps its attachments removable and stops offering a seventh", async () => {
+  setTabs({
+    tabs: [
+      tab(TAB, "https://news.ycombinator.com/", "Hacker News"),
+      ...["a", "b", "c"].map((id) => tab(id, "https://" + id + ".test/", "Page " + id)),
+    ],
+  });
+  const { screen } = await open(status([], { selection: "A few words" }));
+  const add = screen.getByRole("button", { name: "Add" });
+  const pick = page.getByRole("menuitem", { name: "Pick an element" });
+  const other = page.getByRole("menuitem", { name: "Attach another tab" });
+  for (const id of ["1", "2", "3"]) {
+    native.pick.mockResolvedValueOnce({
+      pick: { tab: TAB, pick: id, label: "Heading " + id, host: "news.ycombinator.com" },
+      fault: null,
+    });
+    await add.click();
+    await pick.click();
+    await expect.element(screen.getByText("Heading " + id)).toBeVisible();
+  }
+  for (const id of ["a", "b"]) {
+    await add.click();
+    await other.click();
+    await page.getByRole("menuitem", { name: "Page " + id }).click();
+  }
+  const selection = screen.getByRole("button", { name: "Selection" });
+  await expect.element(selection).toBeDisabled();
+  await add.click();
+  await expect.element(pick).toHaveAttribute("aria-disabled", "true");
+  await other.click();
+  await expect
+    .element(page.getByRole("menuitem", { name: "Page c" }))
+    .toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("menuitem", { name: "Page a" }).click();
+  await expect.element(selection).toBeEnabled();
+  await selection.click();
+  await expect.element(selection).toHaveAttribute("aria-pressed", "true");
+  await expect.element(selection).toBeEnabled();
 });
 
 test("an item's card points at its mark while hovered; ⌘-click opens it in a new tab", async () => {
@@ -441,6 +507,30 @@ test("history lists past conversations, opens one and deletes one", async () => 
   await screen.getByRole("button", { name: /^Pricing on the Pro plan/u }).click();
   await expect.poll(() => native.open.mock.calls.at(-1)).toEqual([SPACE, "c0"]);
   await expect.element(screen.getByRole("log")).toBeVisible();
+});
+
+test("a late open updates the selected chat without closing a reopened history", async () => {
+  let finish!: (opened: boolean) => void;
+  native.open.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  const { screen } = await open(status());
+  const history = async () => {
+    await screen.getByRole("button", { name: "More" }).click();
+    await page.getByRole("menuitem", { name: "History" }).click();
+  };
+  await history();
+  const row = screen.getByRole("button", { name: /^Pricing on the Pro plan/u });
+  await row.click();
+  expect(native.open).toHaveBeenCalledExactlyOnceWith(SPACE, "c0");
+  await screen.getByRole("button", { name: "History" }).click();
+  await history();
+  await expect.element(row).toBeVisible();
+
+  native.status = status([person(1, "Earlier question")]);
+  native.status.conversation.id = "c0";
+  finish(true);
+  await expect.poll(() => row.element().closest("li")?.dataset.current).toBe("true");
+  await screen.getByRole("button", { name: "History" }).click();
+  await expect.element(screen.getByText("Earlier question")).toBeVisible();
 });
 
 test("a gap in the events reads the conversation again; closing the panel lets the page go", async () => {
