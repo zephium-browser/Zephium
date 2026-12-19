@@ -323,9 +323,14 @@ pub fn bookmarks(
     profile: &str,
 ) -> Result<(Vec<ImportNode>, bool), ImportError> {
     let mut budget = MAX_NODES;
+    let mut partial = false;
     let nodes = match browser {
         Browser::Safari => safari::bookmarks(locations)?,
-        Browser::Arc => arc::bookmarks(locations, profile)?,
+        Browser::Arc => {
+            let (nodes, truncated) = arc::bookmarks(locations, profile)?;
+            partial = truncated;
+            nodes
+        }
         Browser::Zen => {
             let dir = profile_dir(locations, browser, profile)?;
             // The library first, then what each space keeps pinned.
@@ -340,7 +345,6 @@ pub fn bookmarks(
         }
         browser => chromium::bookmarks(&profile_dir(locations, browser, profile)?)?,
     };
-    let mut partial = false;
     let nodes = bound(nodes, 0, &mut budget, &mut partial);
     Ok((nodes, partial))
 }
