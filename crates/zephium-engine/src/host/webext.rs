@@ -3,15 +3,22 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use objc2::rc::Retained;
+use block2::RcBlock;
+use objc2::rc::{Retained, Weak};
 use objc2::{MainThreadMarker, Message};
-use objc2_app_kit::{NSMenu, NSMenuItem, NSPopoverBehavior, NSView};
-use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize, NSString};
+use objc2_app_kit::{
+    NSApplicationDidHideNotification, NSMenu, NSMenuItem, NSObjectNSKeyValueBindingCreation,
+    NSPopover, NSPopoverBehavior, NSView, NSWindow, NSWindowDidMiniaturizeNotification,
+};
+use objc2_foundation::{
+    ns_string, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSRectEdge, NSSize, NSString,
+};
 use objc2_web_kit::{WKWebExtensionAction, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
 use zephium_core::extension_data::{
     ExtensionDataCall, ExtensionDataChange, ExtensionDataInterest, ExtensionDataReply,
@@ -51,6 +58,89 @@ pub(crate) struct WebextHost {
 }
 
 const UNSUPPORTED: &str = "Extensions need macOS 15.4 or later";
+
+struct ShownPopup {
+    anchor: Weak<NSWindow>,
+    popover: Weak<NSPopover>,
+}
+
+thread_local! {
+    static SHOWN_POPUP: RefCell<Option<ShownPopup>> = const { RefCell::new(None) };
+    // AppKit closes popovers when their window closes. Watch hide and minimize too.
+    // Installed once on the AppKit thread, without retaining any windows or popovers.
+    static POPUP_WINDOW_OBSERVERS: [Retained<ProtocolObject<dyn NSObjectProtocol>>; 2] = {
+        let changed = RcBlock::new(|note: NonNull<NSNotification>| {
+            if MainThreadMarker::new().is_none() {
+                return;
+            }
+            // SAFETY: AppKit lends the notification, and the name is an AppKit constant.
+            let note = unsafe { note.as_ref() };
+            if &*note.name() == unsafe { NSApplicationDidHideNotification } {
+                close_shown_popup(|_| true);
+            } else if let Some(window) = note
+                .object()
+                .and_then(|object| object.downcast::<NSWindow>().ok())
+            {
+                close_shown_popup(|anchor| std::ptr::eq(anchor, &*window));
+            }
+        });
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: These are AppKit notifications and the center copies the blocks.
+        unsafe {
+            [NSApplicationDidHideNotification, NSWindowDidMiniaturizeNotification]
+                .map(|name| center.addObserverForName_object_queue_usingBlock(
+                    Some(name), None, None, &changed,
+                ))
+        }
+    };
+}
+
+fn should_present_popup(parent_visible: bool) -> bool {
+    parent_visible
+}
+
+fn should_dismiss_popup(
+    focused_is_key: bool,
+    focused_has_sheet_parent: bool,
+    focused_is_anchor: bool,
+) -> bool {
+    focused_is_key && !focused_has_sheet_parent && !focused_is_anchor
+}
+
+fn close_shown_popup(matches: impl FnOnce(&NSWindow) -> bool) {
+    let popover = SHOWN_POPUP.with_borrow_mut(|shown| {
+        let anchor = shown.as_ref()?.anchor.load()?;
+        if matches(&anchor) {
+            return shown.take()?.popover.load();
+        }
+        None
+    });
+    if let Some(popover) = popover.filter(|popover| popover.isShown()) {
+        // AppKit's dismissal notifies WebKit so it can unload the popup page.
+        popover.close();
+    }
+}
+
+/// Dismiss on focus entering a different Zephium window, or when Zephium hides
+/// its windows. The caller supplies only windows owned by the desktop shell.
+pub fn dismiss_extension_popup(focused: Option<&NSWindow>) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let Some(window) = focused else {
+        close_shown_popup(|_| true);
+        return;
+    };
+    let focused_is_key = window.isKeyWindow();
+    let focused_has_sheet_parent = focused_is_key && window.sheetParent().is_some();
+    close_shown_popup(|anchor| {
+        should_dismiss_popup(
+            focused_is_key,
+            focused_has_sheet_parent,
+            std::ptr::eq(anchor, window),
+        )
+    });
+}
 
 /// An extension page shown in an extension-owned tab.
 struct Page {
@@ -1999,6 +2089,12 @@ impl Host for Bridge {
         let Some((parent, anchor)) = self.popup.borrow_mut().take() else {
             return false;
         };
+        let Some(window) = parent
+            .window()
+            .filter(|window| should_present_popup(window.isVisible()))
+        else {
+            return false;
+        };
         let Some(popover) = (unsafe { action.popupPopover() }) else {
             return false;
         };
@@ -2018,9 +2114,32 @@ impl Host for Bridge {
         } else {
             NSRectEdge::MinY
         };
-        popover.setBehavior(NSPopoverBehavior::Transient);
+        // A temporary sheet can dismiss a transient popover and unload its
+        // page. Semitransient keeps dismissal scoped to the anchor window.
+        popover.setBehavior(NSPopoverBehavior::Semitransient);
+        if let Some(view) = unsafe { action.popupWebView() } {
+            // WebKit's popover can give its page Aqua even on a dark window.
+            // Bind the view so it tracks the anchor's appearance like an options tab.
+            // SAFETY: NSView's effectiveAppearance supplies the NSAppearance the binding expects.
+            unsafe {
+                view.bind_toObject_withKeyPath_options(
+                    ns_string!("appearance"),
+                    &parent,
+                    ns_string!("effectiveAppearance"),
+                    None,
+                );
+            }
+        }
         popover.showRelativeToRect_ofView_preferredEdge(rect, &parent, edge);
-        popover.isShown()
+        if !popover.isShown() {
+            return false;
+        }
+        POPUP_WINDOW_OBSERVERS.with(|_| {});
+        SHOWN_POPUP.set(Some(ShownPopup {
+            anchor: Weak::from_retained(&window),
+            popover: Weak::from_retained(&popover),
+        }));
+        true
     }
 }
 
@@ -2274,6 +2393,32 @@ impl PageDelegate {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn popup_presentation_requires_a_visible_parent() {
+        assert!(!should_present_popup(false));
+        assert!(should_present_popup(true));
+    }
+
+    #[test]
+    fn popup_stays_open_on_non_key_window_focus() {
+        assert!(!should_dismiss_popup(false, false, false));
+    }
+
+    #[test]
+    fn popup_stays_open_on_sheet_focus() {
+        assert!(!should_dismiss_popup(true, true, false));
+    }
+
+    #[test]
+    fn popup_closes_on_different_eligible_window_focus() {
+        assert!(should_dismiss_popup(true, false, false));
+    }
+
+    #[test]
+    fn popup_stays_open_when_focus_returns_to_anchor() {
+        assert!(!should_dismiss_popup(true, false, true));
+    }
+
     #[test]
     fn unsupported_load_and_action_settle_without_a_runtime() {
         use zephium_core::extensions::{ExtensionActionRequestId, ExtensionPopupAnchor};
