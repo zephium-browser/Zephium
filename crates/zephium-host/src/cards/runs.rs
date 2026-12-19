@@ -55,6 +55,8 @@ struct State {
     active: bool,
     serial: u64,
     shown: HashMap<CardId, Page>,
+    /// Cards whose page the window holds, also while it still loads.
+    held: HashSet<CardId>,
     running: HashSet<ResourceId>,
     readers: HashMap<ItemId, usize>,
 }
@@ -100,6 +102,7 @@ impl Visible {
             if s.window.scope != window.scope {
                 s.shown.clear()
             }
+            s.held.retain(|card| window.cards.contains_key(card));
             s.shown.retain(|card, p| {
                 window.cards.contains_key(card) && window.anonymous.contains(card) == p.anonymous
             });
@@ -143,6 +146,20 @@ impl Visible {
         self.bind(Arc::default());
         self.active(false)
     }
+    pub fn hold(&self, card: CardId, held: bool) {
+        if let Ok(mut s) = self.0.lock() {
+            if held {
+                s.held.insert(card);
+            } else {
+                s.held.remove(&card);
+            }
+        }
+    }
+    fn holds(&self, card: CardId) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|s| s.active && s.held.contains(&card))
+    }
     pub fn revoke(&self, item: ItemId) {
         if let Ok(mut s) = self.0.lock() {
             s.shown.retain(|_, p| p.item != item)
@@ -175,7 +192,6 @@ impl Visible {
         self.1.send_replace(());
     }
     // A signed-in read needs the exact card a person can currently see.
-    // Reserve its closing event too, so cancellation cannot leave a prompt.
     async fn wait_for_page(
         &self,
         scope: Scope,
@@ -183,16 +199,8 @@ impl Visible {
         revision: p::Revision,
         events: &mpsc::Sender<Update>,
     ) -> Result<()> {
-        struct Waiting(CardId, Option<mpsc::OwnedPermit<Update>>);
-        impl Drop for Waiting {
-            fn drop(&mut self) {
-                if let Some(permit) = self.1.take() {
-                    permit.send(Update::NeedsPage(self.0, false));
-                }
-            }
-        }
         let mut shown = self.1.subscribe();
-        let mut waiting = Waiting(card, None);
+        let mut waiting = None;
         loop {
             if self.page(scope, card, Some(revision)).is_some() {
                 return Ok(());
@@ -205,15 +213,8 @@ impl Visible {
                     return Err(Error::Stale);
                 }
             }
-            if waiting.1.is_none() {
-                let permit = events
-                    .clone()
-                    .try_reserve_owned()
-                    .map_err(|_| Error::Capacity)?;
-                events
-                    .try_send(Update::NeedsPage(card, true))
-                    .map_err(|_| Error::Capacity)?;
-                waiting.1 = Some(permit);
+            if waiting.is_none() {
+                waiting = Some(NeedsPage::say(card, events)?);
             }
             shown.changed().await.map_err(|_| Error::Stale)?;
         }
@@ -246,6 +247,29 @@ pub enum StartError {
 impl From<Error> for StartError {
     fn from(e: Error) -> Self {
         Self::Run(e)
+    }
+}
+
+/// The run says that it waits for a page, until this is dropped.
+struct NeedsPage(CardId, Option<mpsc::OwnedPermit<Update>>);
+impl NeedsPage {
+    // Reserves its closing event too, so cancellation cannot leave a prompt.
+    fn say(card: CardId, events: &mpsc::Sender<Update>) -> Result<Self> {
+        let permit = events
+            .clone()
+            .try_reserve_owned()
+            .map_err(|_| Error::Capacity)?;
+        events
+            .try_send(Update::NeedsPage(card, true))
+            .map_err(|_| Error::Capacity)?;
+        Ok(Self(card, Some(permit)))
+    }
+}
+impl Drop for NeedsPage {
+    fn drop(&mut self) {
+        if let Some(permit) = self.1.take() {
+            permit.send(Update::NeedsPage(self.0, false));
+        }
     }
 }
 
@@ -699,6 +723,25 @@ mod tests {
             visible.wait_for_page(scope, card, 4, &tx).await,
             Err(Error::Stale)
         );
+    }
+    #[test]
+    fn a_page_is_held_only_while_its_window_is_shown() {
+        let visible = Visible::default();
+        let card = CardId::generate();
+        let window = |cards| Window {
+            cards,
+            ..Window::default()
+        };
+        visible.bind(Arc::new(window([(card, 1)].into())));
+        visible.hold(card, true);
+        assert!(!visible.holds(card));
+        visible.active(true);
+        assert!(visible.holds(card));
+        visible.hold(card, false);
+        assert!(!visible.holds(card));
+        visible.hold(card, true);
+        visible.bind(Arc::new(window(BTreeMap::new())));
+        assert!(!visible.holds(card));
     }
     #[test]
     fn only_a_presented_matching_partition_can_hold_an_action() {
