@@ -607,3 +607,66 @@ fn page(text: &str) -> Source {
         extraction: zephium_core::work::WorkArtifactId::generate(),
     }
 }
+
+#[test]
+fn a_promised_fact_is_searched_and_a_slip_costs_no_turn() {
+    let queries = |searches: Value| -> Vec<String> {
+        let call = WorkModelToolCall {
+            id: "1".into(),
+            name: "look".into(),
+            arguments: json!({"name":"Cars","steps":["Compare energy use",
+                "Check German electricity and fuel rates"],"searches":searches}),
+        };
+        model::parse(call)
+            .ok()
+            .unwrap()
+            .into_iter()
+            .filter_map(|(t, _)| match t {
+                Ok(Tool::WebSearch { query }) => Some(query),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        queries(json!(["Tesla Model 3 price", "ID.3 consumption"]))[2],
+        "German electricity and fuel rates"
+    );
+    assert_eq!(
+        queries(json!(["electricity rates German households"])).len(),
+        1
+    );
+
+    let block = |id: u16, part: Value| -> Block {
+        serde_json::from_value(json!({"id":id,"part":part})).unwrap()
+    };
+    let text = |words: &str| json!({"kind":"text","title":"Verdict","text":words,"sources":[]});
+    let lead = "The available figures come from different tests without a German electricity price";
+    let mut answer = Answer::default();
+    let control =
+        json!({"kind":"control","label":"Distance","input":{"number":{"min":1,"max":9}},"value":3});
+    answer.put(block(1, control)).unwrap();
+    // The control's number taken for a text: the text gets its own.
+    assert_eq!(answer.place(&block(1, text(lead))), Some(101));
+    answer.put(block(2, text(lead))).unwrap();
+    let again =
+        "Available figures come from different tests, and a German electricity price is missing";
+    assert_eq!(answer.place(&block(3, text(again))), None);
+    assert_eq!(answer.place(&block(2, text(again))), Some(2));
+    assert_eq!(
+        answer.place(&block(3, text("Book the early flight and stay in Graça"))),
+        Some(3)
+    );
+
+    let mut table: Part = serde_json::from_value(json!({"kind":"table","columns":["","A","B"],"rows":[
+        [{"label":"Drawing"},
+         {"observed":{"text":"draws it directly on the GPU, without Virtual DOM diffing","source":1}},
+         {"observed":{"text":"Comfortable for an hour or so, but heavy after that","source":1}}],
+    ]}))
+    .unwrap();
+    answer::fit(&mut table);
+    let Part::Table { rows, .. } = &table else {
+        panic!("no table")
+    };
+    assert!(matches!(&rows[0][1], Cell::Observed(f) if f.text == "draws it directly on the GPU"));
+    assert!(matches!(&rows[0][2], Cell::Observed(f) if f.text.ends_with("heavy after that")));
+}

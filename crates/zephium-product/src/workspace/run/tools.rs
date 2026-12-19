@@ -846,12 +846,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .find(|w| Some(w.id) == scope.workspace)
             .is_some_and(|w| {
                 let rest = w.name.trim().strip_prefix("New workspace");
-                w.name.trim().is_empty()
+                // The window calls it after its first card: the question.
+                self.state.request.words.trim().starts_with(w.name.trim())
                     || rest.is_some_and(|n| n.trim().is_empty() || n.trim().parse::<u32>().is_ok())
             });
         if unnamed {
             // A name is a convenience; the run goes on without one.
-            let _ = self.submit(Intent::RenameWorkspace(name.into())).await;
+            let _ = self
+                .product
+                .submit(
+                    scope,
+                    snapshot.revision,
+                    Intent::RenameWorkspace(name.into()),
+                )
+                .await;
         }
         Ok(())
     }
@@ -874,6 +882,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .collect();
         if !lacks.is_empty() && (self.asked.insert(block.id) || total) {
             return Err(why(lacks.join("; ")));
+        }
+        match self.answer().place(&block) {
+            Some(id) => block.id = id,
+            None => {
+                self.dropped = Some(format!(
+                    "block {} was left out: another text already says it",
+                    block.id
+                ));
+                return Ok(());
+            }
         }
         // The lead gives its reason in two sentences.
         let lead = self

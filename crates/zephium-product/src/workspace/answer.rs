@@ -557,6 +557,24 @@ impl Answer {
         Ok(())
     }
 
+    /// The id a block goes under. One already used for another kind of part
+    /// is taken as a slip and gets its own; `None` when a text only repeats
+    /// another. Controls keep theirs, since formulas name it.
+    pub(super) fn place(&self, block: &Block) -> Option<u16> {
+        let kind = |b: &Block| std::mem::discriminant(&b.part);
+        let old = self.blocks.iter().find(|b| b.id == block.id);
+        let clash = old.is_some_and(|b| kind(b) != kind(block))
+            && !matches!(block.part, Part::Control { .. });
+        if (old.is_none() || clash) && self.blocks.iter().any(|b| repeats(&b.part, &block.part)) {
+            return None;
+        }
+        if clash {
+            let used = self.blocks.iter().map(|b| b.id).max().unwrap_or(0);
+            return Some(used.max(100) + 1);
+        }
+        Some(block.id)
+    }
+
     /// Settings a person would try on each control: its ends and its middle.
     fn settings(input: &Input) -> Vec<i64> {
         match input {
@@ -1435,6 +1453,11 @@ pub(super) fn fit(part: &mut Part) {
                 row.truncate(n);
                 row.resize(n, Cell::Label("—".into()));
                 for cell in row.iter_mut() {
+                    if let Cell::Observed(f) = cell
+                        && let Some(short) = clause(&f.text)
+                    {
+                        f.text = short;
+                    }
                     if let Cell::Label(text) = cell {
                         short(text, 64);
                         if text.trim().is_empty() {
@@ -1891,6 +1914,54 @@ pub(super) fn one_way(part: &mut Part) {
         }
         _ => {}
     }
+}
+
+/// Whether two texts say the same in other words.
+fn repeats(a: &Part, b: &Part) -> bool {
+    let stems = |p: &Part| -> Option<HashSet<String>> {
+        let Part::Text { title, text, .. } = p else {
+            return None;
+        };
+        Some(
+            format!("{title} {text}")
+                .to_lowercase()
+                .split(|c: char| !(c.is_alphanumeric() || c == '.'))
+                .filter(|w| w.chars().count() > 3)
+                .map(|w| w.chars().take(5).collect())
+                .collect(),
+        )
+    };
+    let (Some(a), Some(b)) = (stems(a), stems(b)) else {
+        return false;
+    };
+    let shared = a.intersection(&b).count();
+    shared >= 8 && shared * 100 >= a.len().min(b.len()) * 42
+}
+
+/// The first part of a long cell that stands on its own: "draws it directly
+/// on the GPU" of "draws it directly on the GPU, without ...". What turns
+/// the meaning is never cut off.
+fn clause(words: &str) -> Option<String> {
+    const TURNS: [&str; 13] = [
+        "but", "not", "no", "however", "except", "only", "unless", "if", "although", "though",
+        "when", "until", "than",
+    ];
+    let count = |s: &str| s.split_whitespace().count();
+    if count(words) <= 7 {
+        return None;
+    }
+    words
+        .match_indices([',', ';', '('])
+        .rev()
+        .map(|(at, _)| words.split_at(at))
+        .filter(|(head, _)| (2..=7).contains(&count(head)))
+        .find(|(_, tail)| {
+            !tail
+                .to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| TURNS.contains(&w))
+        })
+        .map(|(head, _)| head.trim().to_owned())
 }
 
 /// A row of what speaks against each option.

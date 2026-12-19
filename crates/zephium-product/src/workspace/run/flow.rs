@@ -274,12 +274,24 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if self.closing {
             return Some(since + Duration::from_secs(5));
         }
-        // A search still out was asked for because something is missing.
+        // A search still out was asked for because something is missing, and
+        // so was one that no page was read from yet.
+        let served = |search: CardId| {
+            self.state.record.iter().any(|a| {
+                matches!(a, Activity::Read(id, n) if *id == search
+                    && self.state.source(*n).is_ok_and(|s| s.page.is_some()))
+            })
+        };
         let searching = self
             .state
             .queue
             .iter()
-            .any(|q| self.state.record.contains(&Activity::Search(q.card)));
+            .any(|q| self.state.record.contains(&Activity::Search(q.card)))
+            || self
+                .state
+                .fetches
+                .iter()
+                .any(|(search, _)| !served(*search));
         Some(since + patience(self.pages(), searching))
     }
 

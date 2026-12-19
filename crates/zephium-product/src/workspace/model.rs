@@ -271,6 +271,10 @@ pub(super) fn request(
         cache: true,
     }];
     let mut tools = tools(results, look);
+    // An answer comes before notes about what was learned on the way.
+    if results && run.answer.blocks().is_empty() {
+        tools.retain(|t| t.name != "learned");
+    }
     if !run.plan.is_empty() || results {
         tools.retain(|t| t.name != "plan");
     }
@@ -493,12 +497,14 @@ pub(super) fn parse(call: WorkModelToolCall) -> Result<Vec<Asked>> {
     Ok(match call.name.as_str() {
         "look" => {
             let steps = list(arguments["steps"].take());
-            let mut asked = vec![one(
-                "plan",
-                json!({"steps":steps,"name":arguments["name"].take()}),
-                false,
-            )];
-            for query in list(arguments["searches"].take()).into_iter().take(4) {
+            let mut searches = list(arguments["searches"].take());
+            searches.truncate(4);
+            if let Some(query) = unsearched(&steps, &searches) {
+                searches.push(query.into());
+            }
+            let plan = json!({"steps":steps,"name":arguments["name"].take()});
+            let mut asked = vec![one("plan", plan, false)];
+            for query in searches {
                 asked.push(one("web_search", json!({"query":query}), false));
             }
             for url in list(arguments["open"].take()).into_iter().take(2) {
@@ -527,6 +533,39 @@ pub(super) fn parse(call: WorkModelToolCall) -> Result<Vec<Asked>> {
             asked
         }
         name => vec![one(name, arguments, false)],
+    })
+}
+
+/// The first step that promises a fact no search asks for, as a search:
+/// "Check German electricity rates" beside three searches about cars.
+fn unsearched(steps: &[Value], searches: &[Value]) -> Option<String> {
+    let stems = |words: &str| -> std::collections::HashSet<String> {
+        words
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() > 3)
+            .map(|w| w.chars().take(5).collect())
+            .collect()
+    };
+    let asked: Vec<_> = searches
+        .iter()
+        .filter_map(Value::as_str)
+        .map(stems)
+        .collect();
+    steps.iter().filter_map(Value::as_str).find_map(|step| {
+        let (verb, rest) = step.trim().split_once(' ')?;
+        // Comparing and estimating need no search of their own.
+        if !matches!(
+            verb.to_lowercase().as_str(),
+            "check" | "find" | "get" | "look" | "verify" | "gather" | "collect"
+        ) {
+            return None;
+        }
+        let wanted = stems(rest);
+        let covered = asked
+            .iter()
+            .any(|s| wanted.iter().filter(|w| s.contains(*w)).count() * 2 >= wanted.len());
+        (!covered && wanted.len() >= 2).then(|| rest.trim_end_matches('.').to_owned())
     })
 }
 
