@@ -45,8 +45,11 @@ impl RenderOnce for Bars {
         let (low, high) = (longs().fold(0f32, f32::min), longs().fold(0f32, f32::max));
         let span = (high - low).max(f32::EPSILON);
         let zero = -low / span;
-        let names = self.bars.iter().map(|b| b.name.chars().count()).max();
-        let names = (names.unwrap_or(0) as f32 * 6.8).clamp(72., 190.);
+        let names = self
+            .bars
+            .iter()
+            .map(|b| super::wide(&b.name, text::label(), cx));
+        let names = names.fold(72f32, f32::max).min(220.).ceil() + 1.;
         let values = self.bars.iter().map(|b| b.value.chars().count()).max();
         let values = (values.unwrap_or(0) as f32 * 7.6).clamp(44., 130.);
         let any = self.bars.iter().any(|b| b.picked);

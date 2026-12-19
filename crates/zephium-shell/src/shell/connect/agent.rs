@@ -485,7 +485,6 @@ impl Shell {
                         || fates.is_some_and(|l| l.iter().any(|r| r.1 == answer::Fate::Reading)));
                 Some(answer::Findings {
                     card: id,
-                    at: Point::new(c.bounds.x as f32, c.bounds.y as f32),
                     query: c.title.clone().into(),
                     working,
                     found: all.len(),
@@ -494,13 +493,7 @@ impl Shell {
                 })
             })
             .collect();
-        // Each stands under the one before it, as close as it is drawn.
-        searches.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
-        let mut y = bounds.y as f32;
-        for line in &mut searches {
-            line.at.y = y;
-            y += line.high();
-        }
+        searches.sort_by_key(|f| cards.get(&f.card).map(|c| c.bounds.y));
         let missing: Vec<String> = searches
             .iter()
             .flat_map(|f: &answer::Findings| &f.hits)
@@ -510,7 +503,11 @@ impl Shell {
         let question = answer::QuestionCard {
             searches,
             pages: open,
-            at: Point::new(bounds.x as f32, bounds.y as f32),
+            at: self.answer_place(
+                answer.unwrap_or(parent),
+                Point::new(bounds.x as f32, bounds.y as f32),
+                cx,
+            ),
             words: agent.words.clone().into(),
             plan: row.plan.iter().cloned().map(Into::into).collect(),
             kept: format!("{}.", self.stopped_words()).into(),
@@ -519,7 +516,7 @@ impl Shell {
         let first = self.answer_layer.read(cx).question.is_none();
         // Once the run is at a page, that is what there is to see.
         if first && agent.live && agent.shown.is_none() && self.place == Place::Canvas {
-            self.follow(Rect::new(question.at.x, question.at.y, 360., 240.), 0.8, cx);
+            self.follow(Rect::new(question.at.x, question.at.y, 640., 420.), 0.8, cx);
         }
         let reader = self.pages.borrow().search_pictures();
         self.answer_layer.update(cx, |l, cx| {

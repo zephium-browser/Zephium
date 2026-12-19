@@ -89,7 +89,7 @@ impl<H: Capture> Check<'_, H> {
         let clear = self.update(|s, _, cx| {
             let layer = s.answer_layer.read(cx);
             let (_, at) = layer.doc.as_ref()?;
-            let first = layer.measured.first()?.get()?;
+            let sheet = layer.measured.as_ref()?.get()?;
             let scale = s.canvas.read(cx).camera().zoom();
             let map = s.search.read(cx);
             let mut occupied = map.taken();
@@ -100,20 +100,13 @@ impl<H: Capture> Check<'_, H> {
                     .filter(|c| s.store.subject(c.id).is_none())
                     .map(|c| c.bounds.rect()),
             );
-            for part in &layer.measured {
-                let b = part.get()?;
-                let r = Rect::new(
-                    at.x + f32::from(b.left() - first.left()) / scale,
-                    at.y + f32::from(b.top() - first.top()) / scale,
-                    f32::from(b.size.width) / scale,
-                    f32::from(b.size.height) / scale,
-                );
-                if !r.valid() || occupied.iter().any(|other| r.overlaps(*other)) {
-                    return Some(false);
-                }
-                occupied.push(r);
-            }
-            Some(true)
+            let sheet = Rect::new(
+                at.x,
+                at.y,
+                f32::from(sheet.size.width) / scale,
+                f32::from(sheet.size.height) / scale,
+            );
+            Some(sheet.valid() && !occupied.iter().any(|other| sheet.overlaps(*other)))
         })?;
         ensure!(record("answer covers nothing", clear == Some(true)));
         Ok(())

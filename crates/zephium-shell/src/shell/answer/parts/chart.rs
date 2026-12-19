@@ -24,13 +24,10 @@ impl AnswerLayer {
         let settled: Vec<f32> = points.iter().map(|p| p.2 as f32).collect();
         let longs = self.bars_now(block.id, &settled);
         let picked = |source: Cite| self.picks.values().any(|p| *p == Some(source));
-        // The values say their currency themselves.
+        // The values say what they count themselves.
         let says = match unit.as_ref() {
-            "USD left" => "Left from your budget".into(),
-            unit if unit.len() == 3 && unit.chars().all(|c| c.is_ascii_uppercase()) => {
-                String::new()
-            }
-            unit => capital(unit),
+            "USD left" => "Left from your budget",
+            _ => "",
         };
         let bars = look::Bars {
             id: block.id,
@@ -40,18 +37,14 @@ impl AnswerLayer {
                 .enumerate()
                 .map(|(i, ((name, source, value), long))| look::Bar {
                     name: name.clone(),
-                    value: amount(*value, unit).into(),
+                    value: quantity(*value, unit).into(),
                     long,
                     source: Some(*source),
                     picked: picked(*source),
                     new: self.fresh(block.id, i),
                 })
                 .collect(),
-            unit: if says == title.as_ref() {
-                "".into()
-            } else {
-                says.into()
-            },
+            unit: if says == title.as_ref() { "" } else { says }.into(),
             trace: self.trace(cx),
             scale: sight.scale,
         };

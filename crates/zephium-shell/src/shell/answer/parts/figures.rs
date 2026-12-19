@@ -7,11 +7,12 @@ impl AnswerLayer {
         &self,
         id: u16,
         items: &[(SharedString, SharedString, Option<Cite>)],
+        room: f32,
         sight: &Sight,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         look::Figures {
-            room: super::super::sheet::split(sight.wide()).0 - look::PAD * 2.,
+            room,
             id,
             items: items
                 .iter()

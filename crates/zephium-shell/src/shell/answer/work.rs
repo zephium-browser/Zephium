@@ -1,47 +1,35 @@
-//! The run on the canvas: what was asked with the plan for it, and each line
-//! of work with the pages it reads.
+//! The way to an answer: where the run stands, and each thing it looked for
+//! with the pages that led to. A page has its place from the moment it is
+//! opened and keeps it.
 
-use gpui::prelude::FluentBuilder as _;
-use zephium_canvas::model::search::PAST;
-use zephium_ui::parts::answer::{words, Act, Asked, PageFace, PageTile, WorkLine};
-use zephium_ui::parts::found::{Cable, Past, Still};
+use zephium_ui::parts::answer::{words, Act, PageFace, PageTile, State, WorkLine};
+use zephium_ui::parts::found::Still;
 use zephium_ui::parts::{Handler, RunState};
 use zephium_ui::tokens::{radius, space, text};
 
-use super::after::first_line;
-use super::layer::{AnswerLayer, Sight};
+use super::layer::{eased, AnswerLayer, Sight};
 use super::parts::still;
-use super::sheet::LEVEL;
 use super::*;
 
-/// How wide what was asked is.
-const ASKED: f32 = 360.;
-/// Pages shown for a line of work.
-const TILES: usize = 3;
-const BETWEEN: f32 = 14.;
-const TILE: f32 = (FINDINGS_W - BETWEEN * (TILES as f32 - 1.)) / TILES as f32;
+/// A small page is about this wide, and this far from the next.
+const TILE: f32 = 176.;
+const BETWEEN: f32 = 16.;
 
-impl QuestionCard {
-    /// Everything that was done for it, as far as it is known.
-    fn extent(&self) -> Rect {
-        let asked = Rect::new(self.at.x, self.at.y, ASKED, 320.);
-        self.searches
-            .iter()
-            .map(|f| Rect::new(f.at.x, f.at.y, FINDINGS_W, f.high()))
-            .fold(asked, crate::model::union)
-    }
+/// What was looked for, if anything was, and the pages opened for it.
+type Group = (Option<(CardId, WorkLine)>, Vec<Read>);
+
+/// A page that was opened for a line of work.
+struct Read {
+    url: String,
+    title: SharedString,
+    site: SharedString,
+    icon: Option<Arc<RenderImage>>,
+    picture: Option<Arc<RenderImage>>,
+    face: PageFace,
+    open: AnswerIntent,
 }
 
 impl AnswerLayer {
-    /// Whether the work is drawn: while it goes on, when it did not end in
-    /// an answer, or when the person wants to see it again.
-    fn works(&self) -> bool {
-        let Some(q) = &self.question else {
-            return false;
-        };
-        !q.done || self.doc.is_none() || self.unfolded
-    }
-
     /// Whether the run goes on. One that stopped reads nothing any more,
     /// whatever was last heard of its pages.
     fn goes(&self) -> bool {
@@ -49,106 +37,18 @@ impl AnswerLayer {
         matches!(self.now, Some((_, Starting | Working(_) | Stopping)))
     }
 
-    /// The answer with everything that was done for it.
+    /// The answer with the pages that stand open for it.
     pub(super) fn whole(&self) -> Option<Rect> {
-        let work = self.question.as_ref().map(QuestionCard::extent);
         let cards = self.question.iter().flat_map(|q| &q.pages);
         let cards = cards.filter_map(|p| self.cards.get(&p.0).copied());
-        work.into_iter()
-            .chain(cards)
-            .chain(self.bounds())
-            .reduce(crate::model::union)
+        cards.chain(self.paper()).reduce(crate::model::union)
     }
 
-    pub(super) fn draw_work(
-        &mut self,
-        sight: &Sight,
-        lines: &mut Vec<(bool, Cable)>,
-        kids: &mut Vec<AnyElement>,
-        cx: &mut Context<Self>,
-    ) {
-        let expanded = self.works();
-        let Some(q) = self.question.take() else {
-            return;
-        };
-        let level = q.at.y + LEVEL - 6.;
-        let goes = self.goes();
-        for f in &q.searches {
-            if !expanded && f.found == 0 {
-                continue;
-            }
-            if expanded {
-                let y = f.at.y + if f.found > 0 { PAST.y / 2. } else { 10. };
-                let trunk = f.at.x - 60.;
-                let mut points = vec![(q.at.x + ASKED, level)];
-                if (y - level).abs() > 1. {
-                    points.extend([(trunk, level), (trunk, y)]);
-                }
-                points.push((f.at.x - 11., y));
-                lines.push(sight.cable(&points, goes && f.working));
-            }
-            self.lead_on(&q, f, expanded, sight, lines);
-        }
-        let place = Rect::new(q.at.x, q.at.y, ASKED, 340.);
-        if expanded && sight.sees(place) {
-            let asked = self.asked(&q, sight, cx);
-            let asked = sight.place(div(), place).child(asked);
-            kids.push(asked.into_any_element());
-        }
-        // A page two searches found stands with the first.
-        let mut shown = std::collections::HashSet::new();
-        for f in &q.searches {
-            let place = Rect::new(f.at.x, f.at.y, FINDINGS_W, f.high());
-            if !expanded {
-                let folded = Rect {
-                    origin: f.at,
-                    size: PAST,
-                };
-                if f.found > 0 && sight.sees(folded) {
-                    kids.push(
-                        sight
-                            .place(div(), folded)
-                            .child(self.folded(f, sight, cx))
-                            .into_any_element(),
-                    );
-                }
-                continue;
-            }
-            let hits = f.hits.iter().filter(|h| !shown.contains(&h.url));
-            let hits: Vec<&Hit> = hits.take(TILES).collect();
-            shown.extend(hits.iter().map(|h| h.url.clone()));
-            if sight.sees(place) {
-                let line = self.line(f, hits, sight, cx);
-                kids.push(sight.place(div(), place).child(line).into_any_element());
-            }
-        }
-        self.question = Some(q);
-    }
-
-    /// From a line of work to the pages of it that are open on the canvas.
-    fn lead_on(
-        &self,
-        q: &QuestionCard,
-        f: &Findings,
-        expanded: bool,
-        sight: &Sight,
-        lines: &mut Vec<(bool, Cable)>,
-    ) {
-        let width = if expanded { FINDINGS_W } else { PAST.x };
-        let from = (f.at.x + width + 8., f.at.y + PAST.y / 2.);
-        for (card, url) in &q.pages {
-            let hit = f.hits.iter().find(|h| Some(&h.url) == url.as_ref());
-            let (Some(hit), Some(page)) = (hit, self.cards.get(card)) else {
-                continue;
-            };
-            if page.origin.x < from.0 + 24. {
-                continue;
-            }
-            let y = page.center().y;
-            let trunk = (from.0 + page.origin.x) / 2.;
-            let points = [from, (trunk, from.1), (trunk, y), (page.origin.x - 8., y)];
-            lines.push(sight.cable(&points, self.goes() && hit.fate == Fate::Reading));
-        }
+    /// Opens the way to the answer, or folds it into its line.
+    pub(super) fn unfold(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.unfolded = open;
+        self.fold.turn(open, cx.look().reduce_motion);
+        cx.notify();
     }
 
     fn run_act(&self, i: RunIntent, cx: &mut Context<Self>) -> Handler {
@@ -159,7 +59,8 @@ impl AnswerLayer {
         })
     }
 
-    fn asked(&self, q: &QuestionCard, sight: &Sight, cx: &mut Context<Self>) -> Asked {
+    /// Where the run stands, in one line.
+    pub(super) fn state(&self, q: &QuestionCard, sight: &Sight, cx: &mut Context<Self>) -> State {
         let mut acts = Vec::new();
         let mut act = |this: &Self, name: SharedString, i: RunIntent, cx: &mut Context<Self>| {
             let first = acts.is_empty();
@@ -184,8 +85,7 @@ impl AnswerLayer {
             Some(Now::Stopping) => (RunState::Working(self.turning), "Stopping".into()),
             Some(Now::NeedsPage(card)) => {
                 act(self, "Open the page".into(), RunIntent::Open(*card), cx);
-                let says = "It needs you on a page: sign in or answer what it asks there.";
-                (RunState::Waiting, says.into())
+                (RunState::Waiting, "It needs you on a page".into())
             }
             Some(Now::Stopped(_)) => {
                 act(self, "Continue".into(), RunIntent::Continue(id), cx);
@@ -212,8 +112,7 @@ impl AnswerLayer {
             }
         };
         let live = matches!(state, RunState::Working(_));
-        Asked {
-            question: first_line(&q.words),
+        State {
             state,
             now: says,
             kept: if live || q.done {
@@ -221,46 +120,144 @@ impl AnswerLayer {
             } else {
                 q.kept.clone()
             },
-            plan: q.plan.clone(),
             acts,
             scale: sight.scale,
         }
     }
 
-    fn folded(&self, f: &Findings, sight: &Sight, cx: &mut Context<Self>) -> AnyElement {
-        let card = f.card;
-        let detail = match f.found {
-            1 => "1 result".to_owned(),
-            n => format!("{n} results"),
+    /// Each thing that was looked for with the pages opened for it, then
+    /// the pages that came without a search.
+    pub(super) fn work(
+        &mut self,
+        q: &QuestionCard,
+        doc: Option<&AnswerView>,
+        width: f32,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let goes = self.goes();
+        let mut shown: HashSet<&str> = HashSet::new();
+        let mut groups: Vec<Group> = Vec::new();
+        for f in &q.searches {
+            let mut hits: Vec<&Hit> = f
+                .hits
+                .iter()
+                .filter(|h| h.fate != Fate::Found)
+                // Once all is done, a page that gave nothing is no part of it.
+                .filter(|h| goes || h.fate != Fate::Failed)
+                .filter(|h| shown.insert(&h.url))
+                .collect();
+            // In the order they were first opened, whatever comes later.
+            hits.sort_by_key(|h| self.landed.get(&h.url).copied());
+            let read = hits
+                .into_iter()
+                .map(|h| Read {
+                    url: h.url.clone(),
+                    title: h.title.clone(),
+                    site: h.site.clone(),
+                    icon: h.icon.clone(),
+                    picture: h.picture.clone(),
+                    face: match h.fate {
+                        Fate::Reading if goes => PageFace::Reading,
+                        Fate::Failed => PageFace::Closed,
+                        _ => PageFace::Plain,
+                    },
+                    open: AnswerIntent::Result(f.card, h.key.clone()),
+                })
+                .collect();
+            let end = match (f.read, f.found) {
+                (0, 0) if f.working && goes => String::new(),
+                (0, 0) => "Nothing found".into(),
+                (0, n) => format!("{n} found"),
+                (read, n) => format!("{read} of {n} read"),
+            };
+            let line = WorkLine {
+                name: super::parts::capital(&f.query).into(),
+                end: end.into(),
+                scale: sight.scale,
+            };
+            groups.push((Some((f.card, line)), read));
+        }
+        let more = doc.iter().flat_map(|d| &d.sources).filter_map(|source| {
+            let url = source.url.as_ref()?;
+            let card = source.card?;
+            shown.insert(url.as_ref()).then(|| Read {
+                url: url.to_string(),
+                title: source.title.clone(),
+                site: source.site.clone(),
+                icon: source.icon.clone(),
+                picture: source.picture.clone(),
+                face: PageFace::Plain,
+                open: match source.live {
+                    true => AnswerIntent::OpenSource(card),
+                    false => AnswerIntent::OpenRead(card, url.to_string()),
+                },
+            })
+        });
+        let more: Vec<Read> = more.collect();
+        if !more.is_empty() {
+            groups.push((None, more));
+        }
+        let found = doc.map(|d| (self.plan_of(d), d));
+        let says = |url: &str| {
+            let (plan, doc) = found.as_ref()?;
+            let at = doc
+                .sources
+                .iter()
+                .position(|s| s.url.as_deref() == Some(url))?;
+            plan.found.get(&(at as Cite + 1)).cloned()
         };
+        let s = sight.scale;
+        let mut out = Vec::new();
+        for (n, (line, pages)) in groups.into_iter().enumerate() {
+            let found: Vec<_> = pages
+                .iter()
+                .map(|p| says(&p.url).unwrap_or_default())
+                .collect();
+            let tiles = self.tiles(n, pages, found, width, sight, cx);
+            let line = match line {
+                Some((card, line)) => self.looked_for(n, card, line, sight, cx),
+                None => {
+                    let ink = sight.look.ink.secondary;
+                    words("Pages it opened itself", text::body(), 1, ink, s).into_any_element()
+                }
+            };
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s.of(space::s12()))
+                    .child(line)
+                    .children(tiles)
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    /// The words of a search. They lead to everything it found.
+    fn looked_for(
+        &self,
+        n: usize,
+        card: CardId,
+        line: WorkLine,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let ring = sight.look.focus;
         div()
-            .id(("run-search", card_key(card)))
+            .id(("looked-for", n))
             .role(gpui::Role::Button)
-            .aria_label(format!("{}, {detail}", f.query))
+            .aria_label(format!("Show everything found for {}", line.name))
             .tab_index(0)
             .cursor_pointer()
-            .w(sight.scale.at(PAST.x))
-            .h(sight.scale.at(PAST.y))
-            .flex_none()
-            .rounded(sight.scale.of(radius::card()))
+            .rounded(sight.scale.of(radius::mark()))
             .focus_visible(move |el| el.border_1().border_color(ring))
-            .child(Past {
-                name: f.query.clone(),
-                detail: detail.into(),
-                picture: Still::None,
-                shelf: Default::default(),
-                scale: sight.scale,
-            })
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if !this.canvas.read(cx).moves_by_hand() {
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(AnswerIntent::Search(card))))
+            .child(line)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(AnswerIntent::Search(card))
+            }))
             .on_key_down(cx.listener(move |_, e: &gpui::KeyDownEvent, _, cx| {
                 if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
@@ -270,144 +267,95 @@ impl AnswerLayer {
             .into_any_element()
     }
 
-    /// One line of work: what it looks for, and the pages it reads for that.
-    fn line(
+    fn tiles(
         &mut self,
-        f: &Findings,
-        hits: Vec<&Hit>,
+        group: usize,
+        pages: Vec<Read>,
+        found: Vec<SharedString>,
+        width: f32,
         sight: &Sight,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<Div> {
         let (s, look) = (sight.scale, sight.look);
-        let found = self
-            .doc
-            .as_ref()
-            .map(|(d, _)| (d.found(), d.sources.clone()));
-        let says = |url: &str| {
-            let (found, sources) = found.as_ref()?;
-            let at = sources.iter().position(|s| s.url.as_deref() == Some(url))?;
-            found.get(&(at as Cite + 1)).cloned()
-        };
-        let (card, goes) = (f.card, self.goes());
-        let working = goes && f.working;
-        let tiles: Vec<AnyElement> = hits
-            .into_iter()
-            .enumerate()
-            .map(|(i, hit)| {
-                // Only a page that is read is worth looking at.
-                let picture = match hit.fate {
-                    Fate::Reading | Fate::Read => self.hit_look(hit, cx),
-                    _ => Still::None,
-                };
-                let tile = PageTile {
-                    title: hit.title.clone(),
-                    site: hit.site.clone(),
-                    icon: self.tuned(&hit.icon, &look),
-                    picture,
-                    found: says(&hit.url).unwrap_or_default(),
-                    face: match hit.fate {
-                        Fate::Found => PageFace::Plain,
-                        Fate::Reading if goes => PageFace::Reading,
-                        Fate::Reading => PageFace::Plain,
-                        Fate::Read => PageFace::Read,
-                        Fate::Failed => PageFace::Closed,
-                    },
-                    lit: false,
-                    turning: self.turning,
-                    scale: s,
-                };
-                let (key, other) = (hit.key.clone(), hit.key.clone());
-                let ring = look.focus;
+        let across = ((width + BETWEEN) / (TILE + BETWEEN)).floor().max(1.) as usize;
+        let wide = (width - BETWEEN * (across as f32 - 1.)) / across as f32;
+        let mut tiles = Vec::with_capacity(pages.len());
+        for (i, (page, found)) in pages.into_iter().zip(found).enumerate() {
+            let came = self.landed.get(&page.url).map_or(1., |at| eased(*at));
+            // Only a page that was read is worth looking at.
+            let picture = match page.face {
+                PageFace::Plain => match self.look_of(&page.url, cx) {
+                    Still::None => page.picture.map_or(Still::None, still),
+                    look => look,
+                },
+                _ => Still::None,
+            };
+            let name: SharedString = format!("{}, {}", page.title, page.site).into();
+            let tile = PageTile {
+                icon: self.tuned(&page.icon, &look),
+                title: page.title,
+                site: page.site,
+                picture,
+                found,
+                face: page.face,
+                lit: self
+                    .hover
+                    .and_then(|n| self.doc.as_ref()?.0.source(n)?.url.clone())
+                    .is_some_and(|url| url.as_ref() == page.url),
+                scale: s,
+            };
+            let (open, key) = (page.open.clone(), page.open);
+            let ring = look.focus;
+            tiles.push(
                 div()
-                    .id(("hit", card_key(card) << 3 | i as u64))
+                    .id(("opened", group << 8 | i))
                     .role(gpui::Role::Link)
-                    .aria_label(hit.title.clone())
+                    .aria_label(name)
                     .tab_index(0)
                     .cursor_pointer()
-                    .w(s.at(TILE))
+                    .w(s.at(wide))
                     .flex_none()
+                    .opacity(came)
                     .rounded(s.of(radius::row()))
                     .focus_visible(move |el| el.border_1().border_color(ring))
-                    .when(hit.fate == Fate::Found && f.read > 0, |el| el.opacity(0.6))
                     .child(tile)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(AnswerIntent::Result(card, key.clone()))
+                        cx.stop_propagation();
+                        cx.emit(open.clone())
                     }))
                     .on_key_down(cx.listener(move |_, e: &gpui::KeyDownEvent, _, cx| {
                         if e.keystroke.key == "enter" {
                             cx.stop_propagation();
-                            cx.emit(AnswerIntent::Result(card, other.clone()));
+                            cx.emit(key.clone());
                         }
                     }))
-                    .into_any_element()
-            })
-            .collect();
-        let end = match (f.read, f.found) {
-            (0, 0) if working => String::new(),
-            (0, 0) => "Nothing found".to_owned(),
-            (0, n) => format!("{n} found"),
-            (read, n) => format!("{read} of {n} read"),
-        };
-        let nothing = f.hits.is_empty() && working;
-        div()
-            .flex()
-            .flex_col()
-            .gap(s.of(space::s12()))
-            .child(if f.found > 0 {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(self.folded(f, sight, cx))
-                    .child(words(end, text::small(), 1, look.ink.tertiary, s))
-                    .into_any_element()
-            } else {
-                WorkLine {
-                    name: capital_first(&f.query),
-                    state: if working {
-                        RunState::Working(self.turning)
-                    } else {
-                        RunState::Done
-                    },
-                    end: end.into(),
-                    scale: s,
-                }
-                .into_any_element()
-            })
-            .when(nothing, |el| {
-                el.child(words(
-                    "Looking for pages",
-                    text::body(),
-                    1,
-                    look.ink.tertiary,
-                    s,
-                ))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(s.at(BETWEEN))
-                    .children(tiles),
-            )
-            .into_any_element()
+                    .into_any_element(),
+            );
+        }
+        // Rows of their own: a row that wraps does so elsewhere when zoomed.
+        let mut rows = Vec::new();
+        let mut tiles = tiles.into_iter().peekable();
+        while tiles.peek().is_some() {
+            let row: Vec<_> = tiles.by_ref().take(across).collect();
+            rows.push(div().flex().items_start().gap(s.at(BETWEEN)).children(row));
+        }
+        rows
     }
 
-    /// What a found page looks like: as it is open, or as it presents itself.
-    fn hit_look(&mut self, hit: &Hit, cx: &mut Context<Self>) -> Still {
-        let look = self.look_of(&hit.url, cx);
-        match (&look, &hit.picture) {
-            (Still::None, Some(picture)) => still(picture.clone()),
-            _ => look,
+    /// Notes when each page was first opened, so it comes in once and stays.
+    pub(super) fn note_landed(&mut self, q: &QuestionCard, still: bool) {
+        let now = Instant::now();
+        let at = if still {
+            now - zephium_ui::tokens::motion::open()
+        } else {
+            now
+        };
+        let hits = q.searches.iter().flat_map(|f| &f.hits);
+        for (i, hit) in hits.filter(|h| h.fate != Fate::Found).enumerate() {
+            // Opened together, they keep the order they were found in.
+            self.landed
+                .entry(hit.url.clone())
+                .or_insert(at + Duration::from_nanos(i as u64));
         }
     }
-}
-
-fn capital_first(words: &str) -> SharedString {
-    super::parts::capital(words).into()
-}
-
-fn card_key(card: CardId) -> u64 {
-    let bytes = card.bytes();
-    bytes[8..].iter().fold(0, |all, b| all << 8 | u64::from(*b))
 }

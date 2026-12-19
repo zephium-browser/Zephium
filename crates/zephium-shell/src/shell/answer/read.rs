@@ -34,7 +34,7 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                 for (i, (n, v)) in numbers.iter().zip(values).enumerate() {
                     words = words.replace(&format!("{{{}}}", i + 1), &amount(*n, &v.unit));
                 }
-                words
+                whole(&words)
             };
             Part::Text {
                 title: fill(title).into(),
@@ -142,6 +142,12 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
             },
             O::Table(values, pick),
         ) => {
+            if let Some(few) = few(rows, values, units) {
+                return Some(Block {
+                    id: block.id,
+                    part: few,
+                });
+            }
             let mut sources = Vec::new();
             for cell in rows.iter().flatten() {
                 match cell {
@@ -202,16 +208,23 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                 unit,
                 title,
             },
-            O::Chart(values),
-        ) => Part::Chart {
-            title: title.clone().into(),
-            unit: unit.clone().into(),
-            points: points
-                .iter()
-                .zip(values)
-                .map(|(p, v)| (p.label.text.clone().into(), p.label.source, *v))
-                .collect(),
-        },
+            O::Chart(_) | O::PreciseChart(_),
+        ) => {
+            let values: Vec<f64> = match output {
+                O::Chart(values) => values.iter().map(|v| *v as f64).collect(),
+                O::PreciseChart(values) => values.iter().map(|v| *v as f64 / 1e6).collect(),
+                _ => Vec::new(),
+            };
+            Part::Chart {
+                title: title.clone().into(),
+                unit: unit.clone().into(),
+                points: points
+                    .iter()
+                    .zip(values)
+                    .map(|(p, v)| (p.label.text.clone().into(), p.label.source, v))
+                    .collect(),
+            }
+        }
         (P::Comparison { .. } | P::Shortlist { .. }, O::Comparison { rows, .. }) => {
             let (fields, sources): (Vec<SharedString>, Vec<_>) = match &block.part {
                 P::Comparison { fields, options } => (
@@ -247,9 +260,86 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                     .collect(),
             }
         }
-        _ => return None,
+        (part, output) => super::world::shown(part, output)?,
     };
     Some(Block { id: block.id, part })
+}
+
+/// A few amounts with a name each are read as numbers, not as a table.
+fn few(rows: &[Vec<core::Cell>], values: &[Vec<String>], units: &[String]) -> Option<Part> {
+    const FEW: usize = 3;
+    const SHORT: usize = 12;
+    if rows.is_empty() || rows.len() > FEW {
+        return None;
+    }
+    let item = |(cells, said): (&Vec<core::Cell>, &Vec<String>)| {
+        let ([core::Cell::Label(_), cell], [name, value]) = (&cells[..], &said[..]) else {
+            return None;
+        };
+        let (value, source) = match cell {
+            core::Cell::Observed(f) => (value.clone(), Some(f.source).filter(|n| *n > 0)),
+            core::Cell::Calculated(ops) => {
+                let unit = match ops.last() {
+                    Some(core::Op::Unit(unit)) => unit,
+                    _ => units.get(1).map_or("", String::as_str),
+                };
+                let n = value.parse::<f64>().ok();
+                (n.map_or_else(|| value.clone(), |n| quantity(n, unit)), None)
+            }
+            core::Cell::Label(_) => (value.clone(), None),
+        };
+        let counts = value.chars().any(|c| c.is_ascii_digit());
+        (counts && value.chars().count() <= SHORT)
+            .then(|| (name.clone().into(), value.into(), source))
+    };
+    let items = rows
+        .iter()
+        .zip(values)
+        .map(item)
+        .collect::<Option<Vec<_>>>()?;
+    Some(Part::Figures { items })
+}
+
+/// These words without a sentence that still waits for a value: "{2}" is
+/// never shown to anyone.
+fn whole(words: &str) -> String {
+    let waits = |words: &str| {
+        words.match_indices('{').any(|(at, _)| {
+            let inside = words[at + 1..].split('}').next().unwrap_or_default();
+            !inside.is_empty()
+                && words[at + 1 + inside.len()..].starts_with('}')
+                && inside.bytes().all(|b| b.is_ascii_digit())
+        })
+    };
+    if !waits(words) {
+        return words.to_owned();
+    }
+    let sentences = words.split_inclusive(['.', '!', '?', '\n']);
+    // "1.5" ends no sentence: what follows one begins with a space.
+    let mut all: Vec<String> = Vec::new();
+    for piece in sentences {
+        match all.last_mut() {
+            Some(last) if !piece.starts_with([' ', '\n']) && !last.ends_with('\n') => {
+                last.push_str(piece)
+            }
+            _ => all.push(piece.to_owned()),
+        }
+    }
+    all.retain(|sentence| !waits(sentence));
+    all.concat().trim().to_owned()
+}
+
+#[test]
+fn a_value_that_never_came_is_never_shown() {
+    assert_eq!(
+        whole("Take the X5. It adds {1} for {2} more. It weighs 1.5 kg."),
+        "Take the X5. It weighs 1.5 kg."
+    );
+    assert_eq!(whole("It adds {1}"), "");
+    assert_eq!(
+        whole("Write {name} and {} as they are"),
+        "Write {name} and {} as they are"
+    );
 }
 
 /// These words, or as many whole ones as `most` letters hold. It never ends
@@ -297,7 +387,7 @@ fn a_name_is_cut_between_words() {
 
 /// Model text is shown as written words: emphasis marks and inline source
 /// numbers are dropped, since the sources row carries the citations.
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {

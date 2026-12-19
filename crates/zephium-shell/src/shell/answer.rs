@@ -1,7 +1,6 @@
-//! The agent's answer, drawn on the canvas as a page of its own: what it
-//! comes to on one sheet, its parts beside it, and the pages it was read from
-//! under it. Before there is an answer, the run that makes it: what was asked
-//! and the lines of work that came out of it.
+//! A question and its answer, drawn on the canvas as one sheet. It begins
+//! with what was asked and the pages read for it, and becomes the answer in
+//! the same place, with the way there folded into one line at its foot.
 //!
 //! The product supplies evaluated values and the order of comparison rows.
 
@@ -30,10 +29,12 @@ pub(super) mod read;
 mod run;
 mod sheet;
 mod work;
+mod world;
 
 pub use layer::AnswerLayer;
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
+pub use world::{Listing, Twofold};
 
 /// A citation: the place of a source in [`AnswerView::sources`], from 1.
 pub type Cite = u16;
@@ -120,7 +121,7 @@ pub enum Part {
         title: SharedString,
         /// What the numbers are, as "USD left" or "MP".
         unit: SharedString,
-        points: Vec<(SharedString, Cite, i64)>,
+        points: Vec<(SharedString, Cite, f64)>,
     },
     Diagram {
         title: SharedString,
@@ -150,6 +151,20 @@ pub enum Part {
         label: SharedString,
         input: InputKind,
         value: i64,
+    },
+    /// A time, an amount or a journey, with both its ends.
+    Pair(world::Twofold),
+    /// A product, a place to stay or somewhere to go.
+    Listing(world::Listing),
+    Day {
+        date: SharedString,
+        events: Vec<zephium_ui::parts::answer::DayEvent>,
+    },
+    Letter {
+        to: SharedString,
+        subject: SharedString,
+        body: SharedString,
+        source: Option<Cite>,
     },
 }
 
@@ -209,15 +224,38 @@ fn ranked(options: &[Candidate]) -> Vec<(usize, bool)> {
 
 /// A whole number the way the unit wants it: "$2,400 left", "33 MP".
 pub fn amount(n: i64, unit: &str) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut grouped = String::new();
+    counted(n < 0, grouped(n.unsigned_abs()), unit)
+}
+
+/// The same for a number with decimals, as many as anyone reads.
+pub fn quantity(n: f64, unit: &str) -> String {
+    let said = format!("{:.2}", n.abs());
+    let (whole, part) = said.split_once('.').unwrap_or((&said, ""));
+    let whole = grouped(whole.parse().unwrap_or_default());
+    match part {
+        "" | "00" => counted(n < 0., whole, unit),
+        part => counted(
+            n < 0.,
+            format!("{whole}.{}", part.trim_end_matches('0')),
+            unit,
+        ),
+    }
+}
+
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            grouped.push(',');
+            out.push(',');
         }
-        grouped.push(c);
+        out.push(c);
     }
-    let sign = if n < 0 { "−" } else { "" };
+    out
+}
+
+fn counted(below: bool, number: String, unit: &str) -> String {
+    let sign = if below { "−" } else { "" };
     let unit = unit.trim();
     let symbol = |code: &str| match code {
         "USD" => Some("$"),
@@ -226,16 +264,16 @@ pub fn amount(n: i64, unit: &str) -> String {
         "JPY" => Some("¥"),
         _ => None,
     };
-    if unit == "USD left" && n < 0 {
-        format!("${grouped} over")
+    if unit == "USD left" && below {
+        format!("${number} over")
     } else if let Some(mark) = unit.get(..3).and_then(symbol) {
-        format!("{sign}{mark}{grouped}{}", &unit[3..])
+        format!("{sign}{mark}{number}{}", &unit[3..])
     } else if unit.contains("USD") {
-        format!("{sign}${grouped}")
+        format!("{sign}${number}")
     } else if unit.is_empty() {
-        format!("{sign}{grouped}")
+        format!("{sign}{number}")
     } else {
-        format!("{sign}{grouped} {unit}")
+        format!("{sign}{number} {unit}")
     }
 }
 
@@ -250,6 +288,7 @@ pub enum AnswerIntent {
     },
     /// Show the card a figure came from.
     OpenSource(CardId),
+    /// Show everything a search found.
     Search(CardId),
     Result(CardId, String),
     /// Open a page that was read without being shown: the search, the address.
@@ -268,16 +307,12 @@ pub enum AnswerIntent {
     Run(RunIntent),
 }
 
-/// A search the run made, as drawn beside its question.
-pub const FINDINGS_W: f32 = 480.;
-/// From one line of work to the next.
-pub const FINDINGS_H: f32 = 256.;
 /// Results a search keeps for drawing; the rest count as found.
 pub const FINDINGS_HITS: usize = 6;
 
+/// A search the run made.
 pub struct Findings {
     pub card: CardId,
-    pub at: Point,
     pub query: SharedString,
     /// It is being made or read right now.
     pub working: bool,
@@ -285,17 +320,6 @@ pub struct Findings {
     /// How much was found, and how much of it was read.
     pub found: usize,
     pub read: usize,
-}
-
-impl Findings {
-    /// From this line to the next: one that found nothing is only its name.
-    pub fn high(&self) -> f32 {
-        if self.hits.is_empty() && !self.working {
-            44.
-        } else {
-            FINDINGS_H
-        }
-    }
 }
 
 pub use zephium_host::cards::runs::Fate;
@@ -353,5 +377,7 @@ mod tests {
         assert_eq!(amount(101, "USD left"), "$101 left");
         assert_eq!(amount(33, "MP"), "33 MP");
         assert_eq!(amount(1200, ""), "1,200");
+        assert_eq!(quantity(1349.5, "EUR"), "€1,349.5");
+        assert_eq!(quantity(-12., "km"), "−12 km");
     }
 }

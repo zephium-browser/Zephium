@@ -49,7 +49,7 @@ impl AnswerLayer {
                     look::PlanStep {
                         name,
                         words,
-                        source: Some(*source),
+                        source: Some(*source).filter(|n| *n > 0),
                     }
                 })
                 .collect(),

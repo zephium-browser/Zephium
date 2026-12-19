@@ -1,5 +1,6 @@
 //! What is kept of an answer between frames, and the frame itself.
 
+use zephium_ui::movement::Opening;
 use zephium_ui::parts::answer::{Scale, Trace};
 use zephium_ui::parts::found::{cables, Cable};
 use zephium_ui::tokens::{motion, Look};
@@ -11,7 +12,6 @@ use super::*;
 pub struct AnswerLayer {
     pub(in crate::shell) question: Option<QuestionCard>,
     frame: Entity<(Camera, Rect)>,
-    pub(super) canvas: Entity<Canvas>,
     pub(in crate::shell) doc: Option<(std::rc::Rc<AnswerView>, Point)>,
     pub(super) plan: Option<std::rc::Rc<super::sheet::Plan>>,
     pub(super) now: Option<(u64, Now)>,
@@ -37,7 +37,7 @@ pub struct AnswerLayer {
     /// The composition's size in canvas units, as last laid out.
     pub(super) extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
     #[cfg(feature = "check-app")]
-    pub(in crate::shell) measured: Vec<super::sheet::Probe>,
+    pub(in crate::shell) measured: Option<super::sheet::Probe>,
     /// Plans already turned into tasks, and parts kept as cards.
     pub(super) made: HashSet<u16>,
     /// What the answer said and picked as it was written, to tell what a control has outdated.
@@ -46,12 +46,17 @@ pub struct AnswerLayer {
     pub(super) high: std::rc::Rc<std::cell::Cell<f32>>,
     /// The whole answer is on the person's list.
     pub(super) tasked: bool,
-    /// The column each part was given, so it stays there.
-    pub(super) far: HashMap<u16, bool>,
-    /// The work behind a finished answer is shown again.
+    /// How wide the sheet was, how wide it is to be, and since when.
+    pub(super) wide: Option<(f32, f32, Instant)>,
+    /// The way to the answer is shown again, how far it is open, and how
+    /// high it is.
     pub(super) unfolded: bool,
-    /// Every page it read is shown, not only the first.
-    pub(super) all_pages: bool,
+    pub(super) fold: Opening,
+    /// How far the sheet has become its picture and its name.
+    pub(super) far: Opening,
+    pub(super) fold_high: std::rc::Rc<std::cell::Cell<f32>>,
+    /// When each page was first opened.
+    pub(super) landed: HashMap<String, Instant>,
     pub(super) further: Option<(Entity<InputState>, gpui::Subscription)>,
     /// Where the light of a ring stands, for a still picture.
     pub(super) turning: zephium_ui::parts::Turning,
@@ -107,21 +112,12 @@ impl Sight {
         };
         (lit, line)
     }
-    /// An element at `world`, as wide as that, and as high as it wants.
-    pub fn place(&self, el: Div, world: Rect) -> Div {
-        let r = self.at(world);
-        el.absolute()
-            .left(px(r.origin.x))
-            .top(px(r.origin.y))
-            .w(px(r.size.x))
-    }
 }
 
 impl AnswerLayer {
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
         Self {
             frame: canvas.read(cx).projection.frame.clone(),
-            canvas,
             doc: None,
             plan: None,
             question: None,
@@ -140,14 +136,17 @@ impl AnswerLayer {
             looks: Default::default(),
             extent: Default::default(),
             #[cfg(feature = "check-app")]
-            measured: Vec::new(),
+            measured: None,
             made: Default::default(),
             first: None,
             high: Default::default(),
             tasked: false,
-            far: HashMap::new(),
+            wide: None,
             unfolded: false,
-            all_pages: false,
+            fold: Opening::fold(),
+            far: Opening::fold(),
+            fold_high: Default::default(),
+            landed: HashMap::new(),
             further: None,
             turning: zephium_ui::parts::Turning::Going,
         }
@@ -159,8 +158,7 @@ impl AnswerLayer {
 
     /// Shows the work behind a finished answer, or folds it again.
     pub fn show_work(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.unfolded = on;
-        cx.notify();
+        self.unfold(on, cx);
     }
 
     /// The light of every ring stands still, `seconds` into its turn.
@@ -180,6 +178,14 @@ impl AnswerLayer {
 
     /// What was asked and what came out of it, or none.
     pub fn set_question(&mut self, question: Option<QuestionCard>, cx: &mut Context<Self>) {
+        match &question {
+            Some(q) => self.note_landed(q, q.done || cx.look().reduce_motion),
+            None => self.landed.clear(),
+        }
+        if self.doc.is_none() && question.is_none() != self.question.is_none() {
+            self.extent.set(None);
+            self.wide = None;
+        }
         self.question = question;
         cx.notify();
     }
@@ -188,6 +194,7 @@ impl AnswerLayer {
     pub(super) fn set_now(&mut self, now: Option<(u64, Now)>, cx: &mut Context<Self>) {
         if now.as_ref().map(|n| n.0) != self.now.as_ref().map(|n| n.0) {
             self.unfolded = false;
+            self.fold = Opening::fold();
         }
         self.now = now;
         cx.notify();
@@ -218,12 +225,11 @@ impl AnswerLayer {
             self.left.clear();
             self.fresh.clear();
             self.made.clear();
-            self.far.clear();
             self.first = None;
             self.high.set(0.);
             self.tasked = false;
-            self.all_pages = false;
             self.extent.set(None);
+            self.wide = None;
             self.looks.clear(cx);
         }
         match &doc {
@@ -239,6 +245,7 @@ impl AnswerLayer {
             }
             None => {
                 self.unfolded = false;
+                self.fold = Opening::fold();
                 self.written.clear();
                 self.picks.clear();
             }
@@ -388,6 +395,10 @@ impl AnswerLayer {
             || self.left.values().any(|m| m.1.elapsed() < open)
             || self.arrived.values().any(|at| at.elapsed() < open)
             || self.fresh.values().any(|at| at.elapsed() < motion::fresh())
+            || self.landed.values().any(|at| at.elapsed() < open)
+            || self
+                .wide
+                .is_some_and(|(from, to, at)| from != to && at.elapsed() < open)
             || self.looks.arriving()
     }
 
@@ -524,9 +535,10 @@ impl Render for AnswerLayer {
         };
         let mut lines = Vec::new();
         let mut kids: Vec<AnyElement> = Vec::new();
-        self.draw_work(&sight, &mut lines, &mut kids, cx);
+        let folds = self.fold.step(Instant::now());
         self.draw_answer(&sight, &mut lines, &mut kids, window, cx);
-        if self.busy() {
+        let turns = self.far.step(Instant::now());
+        if folds || turns || self.busy() {
             window.request_animation_frame();
         }
         // The bright ones lie over the rest.

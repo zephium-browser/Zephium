@@ -4,7 +4,7 @@
 use gpui::{Focusable as _, MouseButton};
 use gpui_component::input::{Input, InputEvent};
 use zephium_ui::parts::answer::{words, Act};
-use zephium_ui::parts::{Handler, RunMark, RunState};
+use zephium_ui::parts::Handler;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text};
 
@@ -23,8 +23,8 @@ impl AnswerLayer {
         })
     }
 
-    /// The line under an answer: what is still coming, or what to do with it.
-    pub(super) fn foot(
+    /// What to do with an answer: ask on from it, keep it, make it a task.
+    pub(super) fn onward(
         &mut self,
         doc: &AnswerView,
         sight: &Sight,
@@ -32,18 +32,6 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (s, look) = (sight.scale, sight.look);
-        let row = div()
-            .flex()
-            .items_center()
-            .gap(s.of(space::s8()))
-            .h(s.at(52.));
-        if let Some(next) = &doc.next {
-            return row
-                .px(s.at(24.))
-                .child(RunMark::new(RunState::Working(self.turning)).size(s.at(14.)))
-                .child(words(next.clone(), text::body(), 1, look.ink.secondary, s))
-                .into_any_element();
-        }
         let card = doc.card;
         let title = doc.name();
         let state = match &self.further {
@@ -93,34 +81,6 @@ impl AnswerLayer {
                 .draw("answer-ask", &look, s),
             );
         } else {
-            if self
-                .question
-                .as_ref()
-                .is_some_and(|q| !q.searches.is_empty())
-            {
-                let name = if self.unfolded {
-                    "Hide the work"
-                } else {
-                    "What it did"
-                };
-                let show = self.act(cx, |this, cx| {
-                    this.unfolded = !this.unfolded;
-                    let seen = if this.unfolded {
-                        this.whole()
-                    } else {
-                        this.bounds()
-                    };
-                    if let Some(seen) = seen {
-                        cx.emit(AnswerIntent::Look(seen));
-                    }
-                    cx.notify();
-                });
-                acts.push(Act::new(name, show).sign(Sign::Show).bare().draw(
-                    "answer-work",
-                    &look,
-                    s,
-                ));
-            }
             let keep = self.act(cx, move |layer, cx| {
                 if let Some((doc, _)) = &layer.doc
                     && doc.card == card
@@ -147,8 +107,11 @@ impl AnswerLayer {
             acts.push(task.draw("answer-task", &look, s));
         }
         let step = text::reading();
-        row.pl(s.at(24.))
-            .pr(s.of(space::s12()))
+        div()
+            .flex()
+            .items_center()
+            .gap(s.of(space::s8()))
+            .min_h(s.of(size::control_s() + space::s2()))
             .child(
                 div()
                     .id("answer-further")
@@ -259,6 +222,9 @@ impl AnswerView {
             .iter()
             .find_map(|b| match &b.part {
                 Part::Text { title, .. } if !title.is_empty() => Some(title.clone()),
+                Part::Pair(pair) if !pair.alike => {
+                    Some(format!("{} {}", pair.to.large, pair.to.name).into())
+                }
                 _ => None,
             })
             .unwrap_or_else(|| first_line(&self.asked))
@@ -320,7 +286,7 @@ impl Part {
                 lines.extend(
                     points
                         .iter()
-                        .map(|p| format!("{}: {}", p.0, amount(p.2, unit))),
+                        .map(|p| format!("{}: {}", p.0, quantity(p.2, unit))),
                 );
             }
             Self::Comparison { options, .. } => lines.extend(
@@ -334,6 +300,29 @@ impl Part {
                 lines.extend(steps.map(|(i, step)| format!("{}. {}", i + 1, step.0)));
             }
             Self::Excerpt { quote, .. } => lines.push(format!("“{quote}”")),
+            Self::Pair(pair) => {
+                let end = |r: &zephium_ui::parts::answer::Reading| {
+                    let words = [&r.large, &r.name, &r.note].map(|w| w.to_string());
+                    let words = words.into_iter().filter(|w| !w.is_empty());
+                    words.collect::<Vec<_>>().join(" ")
+                };
+                lines.push(format!("{} {}", pair.name, pair.price).trim().to_owned());
+                lines.push(format!("{} → {}", end(&pair.from), end(&pair.to)));
+            }
+            Self::Listing(item) => {
+                let words = [&item.name, &item.price, &item.about].map(|w| w.to_string());
+                let words = words.into_iter().filter(|w| !w.is_empty());
+                lines.push(words.collect::<Vec<_>>().join(", "));
+            }
+            Self::Day { date, events } => {
+                use zephium_ui::parts::answer::at;
+                lines.push(date.to_string());
+                let events = events.iter();
+                lines.extend(events.map(|e| format!("{}–{} {}", at(e.from), at(e.to), e.title)));
+            }
+            Self::Letter {
+                to, subject, body, ..
+            } => lines.extend([to, subject, body].iter().map(|s| s.to_string())),
             Self::Diagram { .. } | Self::Image { .. } | Self::Control { .. } => return None,
         }
         lines.retain(|l| !l.trim().is_empty());

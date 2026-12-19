@@ -75,8 +75,8 @@ pub struct Running {
 impl EventEmitter<RunIntent> for Shell {}
 impl EventEmitter<AnswerIntent> for Shell {}
 
-// Reserve both columns even when the window is narrow. Parts may grow
-// downwards as controls change or the reader unfolds more sources.
+// Reserve the widest sheet. Parts may grow downwards as controls change or
+// the reader unfolds the way there.
 fn clear_place(mut at: Point, mut taken: Vec<Rect>) -> Point {
     taken.retain(|r| r.end().y > at.y && r.end().x > at.x);
     taken.sort_unstable_by(|a, b| a.origin.x.total_cmp(&b.origin.x));
@@ -98,7 +98,7 @@ impl Shell {
         Some(r)
     }
 
-    fn answer_place(&self, card: CardId, at: Point, cx: &gpui::App) -> Point {
+    pub(in crate::shell) fn answer_place(&self, card: CardId, at: Point, cx: &gpui::App) -> Point {
         let search = self.search.read(cx);
         let mut taken = search.taken();
         taken.extend(search.bounds());
@@ -179,9 +179,12 @@ impl Shell {
             .collect();
         let held = self.answer_layer.read(cx).place();
         let doc = view.map(|v| {
+            let question = self.answer_layer.read(cx).question.as_ref();
             let at = held
                 .filter(|(id, _)| *id == v.card)
                 .map(|(_, at)| at)
+                // The answer is said where the question stands.
+                .or_else(|| question.map(|q| q.at))
                 .or_else(|| rects.get(&v.card).map(|r| r.origin))
                 .or_else(|| {
                     let b = self.run_cards().get(&v.card)?.bounds;
@@ -213,19 +216,23 @@ impl Shell {
         self.cards().iter().map(|c| c.bounds.rect()).collect()
     }
 
-    /// Brings the answer before the person with its words at their full size
-    /// and what belongs to it beside them, as far as there is room.
+    /// Brings the answer before the person at its full size, or as near to
+    /// it as its width allows. A small one stands a little over the middle.
     pub fn face_answer(&mut self, cx: &mut Context<Self>) {
+        const ABOVE: f32 = 0.4;
         let Some(answer) = self.answer_bounds(cx) else {
             return;
         };
         self.followed = None;
         let area = self.area();
-        let zoom = (area.free.size.x / sheet::LEAD).min(1.);
+        let zoom = (area.free.size.x / answer.size.x).min(1.);
         let room = area.free.size.scaled(1. / zoom);
-        let left = ((room.x - answer.size.x) / 2.).max(0.);
+        let free = Point::new(
+            (room.x - answer.size.x).max(0.) / 2.,
+            (room.y - answer.size.y).max(0.) * ABOVE,
+        );
         let off = (area.view.center() - area.free.origin).scaled(1. / zoom);
-        let to = Camera::new(answer.origin - Point::new(left, 0.) + off, zoom);
+        let to = Camera::new(answer.origin - free + off, zoom);
         self.canvas.update(cx, |c, cx| c.glide(to, cx));
         cx.notify();
     }
@@ -236,7 +243,8 @@ impl Shell {
             return false;
         };
         let now = self.canvas.read(cx).camera();
-        let says = Rect::new(answer.origin.x, answer.origin.y, sheet::LEAD, 200.);
+        let high = answer.size.y.min(200.);
+        let says = Rect::new(answer.origin.x, answer.origin.y, answer.size.x, high);
         self.place == crate::shell::Place::Canvas
             && now.zoom() >= 0.5
             && crate::shell::camera::shows(now, says, self.area())
@@ -286,10 +294,10 @@ impl Shell {
 mod tests {
     use super::*;
     #[test]
-    fn both_columns_clear_the_map_and_cards_beyond_it() {
+    fn an_answer_clears_the_map_and_cards_beyond_it() {
         let start = Point::new(200., 100.);
         let map = Rect::new(800., 40., 1100., 520.);
-        let kept = Rect::new(2150., 850., 480., 394.);
+        let kept = Rect::new(1950., 850., 480., 394.);
         let at = clear_place(start, vec![kept, map]);
         assert!(at.x > kept.end().x);
         let opened = Rect::new(at.x + sheet::WIDTH + 160., 0., 1200., 800.);

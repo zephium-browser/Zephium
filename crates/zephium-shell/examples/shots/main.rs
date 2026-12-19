@@ -22,6 +22,7 @@ use zephium_shell::{answer, flow, places};
 use zephium_shell::{Chrome, Command, Shell};
 use zephium_ui::Appearance;
 
+mod facts;
 mod runs;
 mod searches;
 mod sites;
@@ -72,6 +73,8 @@ enum Shot {
     Board,
     /// An answer: arriving, whole, after the budget moved.
     Answer(u8),
+    /// An answer with a shape of its own, near or from far off.
+    Fact(u8, bool),
     RunFailed,
     RunSetUp,
     /// A recorded run, at one of its moments.
@@ -175,6 +178,10 @@ impl Shot {
                 "answer-{}",
                 ["arriving", "whole", "budget", "source"][k.min(3) as usize]
             ),
+            Shot::Fact(k, far) => {
+                let far = if far { "-far" } else { "" };
+                format!("fact-{}{far}", facts::NAMES[k as usize])
+            }
             Shot::RunFailed => "run-failed".into(),
             Shot::Replay(m) => format!("replay-{m:?}").to_lowercase(),
             Shot::Tasks(n) => {
@@ -330,7 +337,9 @@ fn main() -> anyhow::Result<()> {
     PAGES.with(|p| *p.borrow_mut() = drawn);
     let replays = std::env::var_os("SHOTS_RUNS").into_iter();
     let replays = replays.flat_map(|_| Moment::ALL.map(Shot::Replay));
-    for shot in ALL.iter().copied().chain(replays) {
+    let facts =
+        (0..facts::NAMES.len() as u8).flat_map(|k| [false, true].map(|far| Shot::Fact(k, far)));
+    for shot in ALL.iter().copied().chain(facts).chain(replays) {
         if only
             .as_deref()
             .is_some_and(|o| o != "all" && !shot.name().starts_with(o))
@@ -1283,6 +1292,28 @@ fn render(
                 draw(&mut cx)?;
             }
         }
+        Shot::Fact(kind, far) => {
+            act(&mut cx, &|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.show_answer(Some(facts::view(kind)), cx);
+            })?;
+            for step in 0..2 {
+                for _ in 0..5 {
+                    wait(&cx, Duration::from_millis(100));
+                    draw(&mut cx)?;
+                }
+                act(&mut cx, &|s, _, cx| {
+                    s.face_answer(cx);
+                    if far && step == 1 {
+                        s.show_everything(cx);
+                    }
+                })?;
+            }
+            for _ in 0..5 {
+                wait(&cx, Duration::from_millis(100));
+                draw(&mut cx)?;
+            }
+        }
         Shot::Answer(_) | Shot::RunFailed | Shot::RunSetUp => {
             let product = made
                 .iter()
@@ -2082,7 +2113,7 @@ fn espresso_answer(
         eligible: price <= budget,
         rank: usize::from(price > budget) * 100 + (100 - rating) as usize,
     };
-    let left = |label: &str, source: u16, price: i64| (s(label), source, budget - price);
+    let left = |label: &str, source: u16, price: i64| (s(label), source, (budget - price) as f64);
     let mut blocks = vec![
         Block {
             id: 1,

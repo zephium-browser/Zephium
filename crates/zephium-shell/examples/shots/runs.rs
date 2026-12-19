@@ -136,7 +136,7 @@ impl Run {
         (from.x as i32 + 1040, from.y as i32 + i as i32 * 400)
     }
     pub fn answer_place(from: Point) -> Point {
-        Point::new(from.x + 1640., from.y)
+        from
     }
 
     /// What was asked and what came out of it, when `read` pages were read.
@@ -183,7 +183,6 @@ impl Run {
                 .collect();
             Findings {
                 card: CardId::from(i as u128 + 900),
-                at: from + Point::new(480., i as f32 * answer::FINDINGS_H),
                 query: search.words.clone().into(),
                 working: hits.iter().any(|h| h.fate == Fate::Reading),
                 found: search.found.max(all.len()),

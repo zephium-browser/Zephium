@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     point, size as area, svg, App, Bounds, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
     Styled, TransformationMatrix, Window,
@@ -214,6 +215,7 @@ pub struct Glyph {
     sign: Sign,
     size: Pixels,
     color: Option<Hsla>,
+    turned: f32,
 }
 
 impl Glyph {
@@ -222,7 +224,13 @@ impl Glyph {
             sign,
             size: size::icon_m(),
             color: None,
+            turned: 0.,
         }
+    }
+    /// Turned this far around its middle, in radians.
+    pub fn turned(mut self, angle: f32) -> Self {
+        self.turned = angle;
+        self
     }
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
@@ -243,6 +251,9 @@ impl RenderOnce for Glyph {
             .m((self.size - drawn) / 2.)
             .flex_none()
             .text_color(self.color.unwrap_or(cx.look().ink.secondary))
+            .when(self.turned != 0., |el| {
+                el.with_transformation(gpui::Transformation::rotate(gpui::radians(self.turned)))
+            })
     }
 }
 

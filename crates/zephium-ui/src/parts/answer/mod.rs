@@ -5,10 +5,14 @@
 
 mod chart;
 mod control;
+mod day;
 mod diagram;
 mod lead;
+mod letter;
+mod listing;
 mod options;
 mod page;
+mod pair;
 mod plan;
 mod quote;
 mod table;
@@ -16,14 +20,18 @@ mod work;
 
 pub use chart::{Bar, Bars};
 pub use control::{Dial, Setting};
+pub use day::{at, lasts, Agenda, Event as DayEvent};
 pub use diagram::{Diagram, Joint};
-pub use lead::{Figure, Figures, Lead, Told, PAD};
+pub use lead::{Far, Figure, Figures, Lead, Told, PAD};
+pub use letter::Letter;
+pub use listing::{Listed, Listings};
 pub use options::{Choice, Options};
 pub use page::{PageFace, PageTile};
+pub use pair::{Pair, Reading};
 pub use plan::{Plan, Step as PlanStep};
 pub use quote::Quote;
 pub use table::{Grid, GridCell};
-pub use work::{Asked, WorkLine};
+pub use work::{Folded, State, WorkLine};
 
 pub use super::found::Scale;
 
@@ -193,6 +201,16 @@ pub struct Origin {
 /// The sites a part rests on, in one quiet line. Many are only their marks.
 pub fn origins(list: Vec<Origin>, trace: &Trace, look: &Look, scale: Scale) -> Div {
     let named = list.len() <= 3;
+    sites(list, named, trace, look, scale)
+}
+
+/// The sites behind all of it, as their marks; one alone says its name.
+pub fn marks(list: Vec<Origin>, trace: &Trace, look: &Look, scale: Scale) -> Div {
+    let named = list.len() == 1;
+    sites(list, named, trace, look, scale).flex_nowrap()
+}
+
+fn sites(list: Vec<Origin>, named: bool, trace: &Trace, look: &Look, scale: Scale) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -410,6 +428,6 @@ impl Act {
 }
 
 /// A quiet rule between two things on the canvas.
-pub(super) fn rule(look: &Look) -> Hsla {
+pub fn rule(look: &Look) -> Hsla {
     mix(look.guide, look.ink.faint, 0.35)
 }

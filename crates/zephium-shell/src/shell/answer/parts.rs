@@ -16,6 +16,7 @@ mod image;
 mod plan;
 mod table;
 mod text;
+mod world;
 
 pub(super) use control::named;
 pub(super) use image::still;
@@ -72,7 +73,7 @@ impl AnswerLayer {
             Part::Image { .. } => self.image(block, width, sight),
             Part::Excerpt { quote, source } => Some(self.excerpt(quote, *source, sight)),
             Part::Figures { items } => {
-                let figures = self.figures(id, items, sight, cx);
+                let figures = self.figures(id, items, width, sight, cx);
                 Some(Drawn::new("", figures))
             }
             Part::Control {
@@ -83,6 +84,15 @@ impl AnswerLayer {
                 "",
                 self.control(id, label, input, *value, sight, cx),
             )),
+            Part::Pair(pair) => Some(self.pair(id, pair, sight, cx)),
+            Part::Listing(item) => {
+                let list = [(id, item.clone())];
+                Some(Drawn::new("", self.listings(doc, &list, width, sight, cx)))
+            }
+            Part::Day { date, events } => Some(self.day(id, date, events, sight, cx)),
+            Part::Letter {
+                to, subject, body, ..
+            } => Some(self.letter(id, (to, subject, body), sight, cx)),
         }
     }
 }
@@ -97,6 +107,10 @@ pub(super) fn cited(part: &Part) -> Vec<Cite> {
         Part::Image { source, .. } | Part::Excerpt { source, .. } => vec![*source],
         Part::Comparison { options, .. } => options.iter().map(|o| o.source).collect(),
         Part::Plan { items, .. } => items.iter().map(|i| i.1).collect(),
+        Part::Pair(pair) => pair.source.into_iter().collect(),
+        Part::Listing(item) => vec![item.source],
+        Part::Day { events, .. } => events.iter().filter_map(|e| e.source).collect(),
+        Part::Letter { source, .. } => source.iter().copied().collect(),
         Part::Control { .. } => vec![],
     }
 }
