@@ -417,6 +417,7 @@ impl Shell {
         let command = page
             .as_deref()
             .and_then(command_for)
+            .map(|command| self.free_command(command))
             .unwrap_or_else(|| d.workflow().command.clone());
         self.review(name, &command, steps, w, cx);
         if let Some(r) = &mut self.flow.review {
@@ -745,6 +746,20 @@ impl Shell {
             fresh,
             history: vec![],
         }
+    }
+}
+
+impl Shell {
+    /// The command, with a number behind it when another workflow has it.
+    fn free_command(&self, command: String) -> String {
+        let taken = |c: &str| self.flow.workflows.iter().any(|w| *w.command == *c);
+        if !taken(&command) {
+            return command;
+        }
+        (2..=self.flow.workflows.len() + 2)
+            .map(|n| format!("{command}-{n}"))
+            .find(|c| !taken(c))
+            .unwrap_or(command)
     }
 }
 

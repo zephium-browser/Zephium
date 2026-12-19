@@ -54,12 +54,13 @@ impl Shell {
         let look = cx.look();
         let (fx, fy, fw, fh) = g.at;
         let (room_w, room_h) = (px(cw), px(ch - top));
-        // The part with a little air around it, inside the page.
+        // The part with a little air around it, inside the page, on whole
+        // points so that no line shows where the shades meet.
         let air = space::s4();
-        let left = (room_w * fx - air).max(px(0.));
-        let up = (room_h * fy - air).max(px(0.)) + px(top);
-        let right = (room_w * (fx + fw) + air).min(room_w);
-        let down = (room_h * (fy + fh) + air).min(room_h) + px(top);
+        let left = (room_w * fx - air).max(px(0.)).floor();
+        let up = ((room_h * fy - air).max(px(0.)) + px(top)).floor();
+        let right = (room_w * (fx + fw) + air).min(room_w).ceil();
+        let down = ((room_h * (fy + fh) + air).min(room_h) + px(top)).ceil();
         let veil = gpui::black().opacity(if look.is_dark() { 0.5 } else { 0.3 });
         let shade = |x: Pixels, y: Pixels, x2: Pixels, y2: Pixels| {
             div()
