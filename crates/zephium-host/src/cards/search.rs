@@ -155,6 +155,7 @@ impl ResultsSource for Search {
             let read = async {
                 let mut attempt = 0;
                 let mut first_tile = None;
+                let wanted = zephium_search::tile_limit(engine, &url, continuation);
                 loop {
                     match recv.recv().await.map_err(|_| PageFailure::Unavailable)? {
                         EngineEvent::PresentationPending { .. }
@@ -195,15 +196,20 @@ impl ResultsSource for Search {
                             // Wait briefly for neighbouring thumbnails, never for lazy
                             // images outside the viewport.
                             let partial = !inspection.tiles.is_empty()
-                                && attempt >= *first_tile.get_or_insert(attempt) + 2;
+                                && (inspection.tiles.len() >= wanted
+                                    || attempt > *first_tile.get_or_insert(attempt));
                             if !inspection.pending || attempt >= 14 || partial {
-                                let tiles = if fixture.is_none() && !inspection.tiles.is_empty() {
+                                let tiles = if fixture.is_none()
+                                    && wanted > 0
+                                    && !inspection.tiles.is_empty()
+                                {
                                     tiles::capture(
                                         &this.engine,
                                         id,
                                         doc.url,
                                         doc.navigation,
                                         inspection.tiles,
+                                        wanted,
                                     )
                                     .await
                                 } else {
@@ -211,7 +217,9 @@ impl ResultsSource for Search {
                                 };
                                 return Ok((page, tiles));
                             }
-                            tokio::time::sleep(Duration::from_millis(if attempt < 7 {
+                            tokio::time::sleep(Duration::from_millis(if first_tile.is_some() {
+                                65
+                            } else if attempt < 7 {
                                 90
                             } else {
                                 190
@@ -221,9 +229,13 @@ impl ResultsSource for Search {
                         _ => return Err(PageFailure::Unavailable),
                     }
                     attempt += 1;
-                    if this.engine.read_document(id, DocumentReadId(attempt))
-                        != NativeDispatch::Scheduled
-                    {
+                    let read = DocumentReadId(attempt);
+                    let dispatch = if wanted > 0 && fixture.is_none() {
+                        this.engine.read_hidden_results(id, read)
+                    } else {
+                        this.engine.read_document(id, read)
+                    };
+                    if dispatch != NativeDispatch::Scheduled {
                         return Err(PageFailure::Unavailable);
                     }
                 }

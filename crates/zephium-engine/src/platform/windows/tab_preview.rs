@@ -10,21 +10,30 @@ use wry::WebViewExtWindows;
 type Completion = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
 
 pub(crate) fn capture_background(view: &wry::WebView, scroll_y: i32, done: Completion) {
-    background(view, scroll_y, [960, 640], 480, 80 * 1024, 65, done);
+    background(view, [0, scroll_y], [960, 640], 0.5, 80 * 1024, 65, done);
 }
 
-pub(crate) fn capture_results(view: &wry::WebView, viewport: [u32; 2], done: Completion) {
-    if viewport.iter().any(|side| !(1..=4096).contains(side)) {
-        return done(None);
-    }
-    background(view, 0, viewport, 1200, 768 * 1024, 88, done);
+pub(crate) fn capture_results(
+    view: &wry::WebView,
+    region: crate::ResultsRegion,
+    done: Box<dyn FnOnce(Option<crate::ResultsFrame>) + Send>,
+) {
+    background(
+        view,
+        [region.x as i32, region.y as i32],
+        [region.width, region.height],
+        region.scale(),
+        2 << 20,
+        92,
+        Box::new(move |bytes| done(bytes.map(crate::ResultsFrame::Jpeg))),
+    );
 }
 
 fn background(
     view: &wry::WebView,
-    scroll_y: i32,
+    [x, y]: [i32; 2],
     [width, height]: [u32; 2],
-    side: u32,
+    pixels_per_point: f64,
     limit: usize,
     quality: u32,
     done: Completion,
@@ -32,6 +41,7 @@ fn background(
     use base64::Engine;
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
     use windows_core::{Interface, HSTRING};
+    let side = (pixels_per_point * f64::from(width.max(height))).ceil() as u32;
     let controller = view.controller();
     let mut dpi = 1.0;
     let mut zoom = 1.0;
@@ -43,7 +53,7 @@ fn background(
                 v.RasterizationScale(&mut dpi).ok()?;
                 controller.ZoomFactor(&mut zoom).ok()?;
             }
-            let scale = f64::from(side) / f64::from(width.max(height)) / (dpi * zoom);
+            let scale = pixels_per_point / (dpi * zoom);
             (scale.is_finite() && scale > 0.0).then_some(scale)
         });
     let Some(scale) = scale else {
@@ -80,7 +90,7 @@ fn background(
     ));
     // Capture a compositor clip without showing the background controller.
     let params = serde_json::json!({"format":"jpeg","quality":quality,"fromSurface":true,
-        "captureBeyondViewport":true,"clip":{"x":0,"y":scroll_y,"width":width,"height":height,"scale":scale}})
+        "captureBeyondViewport":true,"clip":{"x":x,"y":y,"width":width,"height":height,"scale":scale}})
     .to_string();
     if unsafe {
         view.webview().CallDevToolsProtocolMethod(

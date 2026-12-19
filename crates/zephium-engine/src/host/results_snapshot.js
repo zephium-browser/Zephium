@@ -110,7 +110,47 @@ const layouts = {
     icon: 'img[src*="icons.duckduckgo.com"],img[data-src*="icons.duckduckgo.com"],.result__icon img,[data-testid*="favicon"] img',
   },
 };
-function results(engine) {
+const hitAt = Document.prototype.elementFromPoint;
+const styleOf = get(HTMLElement.prototype, "style");
+const setStyle = CSSStyleDeclaration.prototype.setProperty;
+const computed = globalThis.getComputedStyle;
+const number = Number.parseFloat;
+function cleanTile(img) {
+  // Hide the wrapper's paint (including pseudo-elements and the badge),
+  // leaving its box in flow. Never hide a whole grid or a neighbouring tile.
+  const box = apply(parent, img, []);
+  const single = box && !apply(item, apply(many, box, ["img"]), [1]);
+  const tile = within(img, "figure,article,.tile--img,.tile--vid,[data-docid]");
+  if (apply(computed, globalThis, [img]).visibility !== "visible") return false;
+  let node = img;
+  for (let depth = 0; node && depth < 5; depth++) {
+    if (apply(kind, node, []) !== 1 || within(node, "main,body,html") === node) break;
+    const style = apply(styleOf, node, []);
+    const set = (key, value) => apply(setStyle, style, [key, value, "important"]);
+    set("transition", "none");
+    set("animation", "none");
+    set("border-radius", "0");
+    set("border-color", "transparent");
+    set("box-shadow", "none");
+    set("outline", "none");
+    set("filter", "none");
+    set("opacity", "1");
+    set("clip-path", "none");
+    set("mask-image", "none");
+    set("mix-blend-mode", "normal");
+    if (node === img) {
+      set("pointer-events", "auto");
+      set("visibility", "visible");
+      set("transform", "none");
+    } else if (node === box && single) {
+      set("visibility", "hidden");
+    }
+    if (node === tile || (!tile && node === box)) break;
+    node = apply(parent, node, []);
+  }
+  return true;
+}
+function results(engine, prepareTiles) {
   const find = (selector) => apply(findOne, doc, [selector]);
   const wall = find(
     'form#captcha-form,#challenge-form,.cf-turnstile,#anomaly-modal,iframe[src*="/recaptcha/api2/bframe"],iframe[src*="hcaptcha.com/captcha"]',
@@ -137,19 +177,36 @@ function results(engine) {
   const videos = apply(test, /[?&](?:ia=videos|udm=7|tbm=vid)(?:&|$)/, [location.search]);
   let pending = false;
   function clip(img) {
-    if (!img || (!images && !videos)) return "";
+    if (!prepareTiles || !img || (!images && !videos)) return "";
     const r = apply(bounds, img, []);
     const w = innerWidth, h = innerHeight;
     if (typeof w !== "number" || typeof h !== "number" ||
         !(w > 0 && h > 0 && w <= 4096 && h <= 4096)) return "";
-    const x = ceil(r.left), y = ceil(r.top), right = floor(r.right), bottom = floor(r.bottom);
-    if (x < 0 || y < 0 || right > w || bottom > h || right-x < 48 || bottom-y < 36 ||
-        scrollX !== 0 || scrollY !== 0) return "";
+    if (r.left < 0 || r.top < 0 || r.right > w || r.bottom > h ||
+        r.width < 48 || r.height < 36 || scrollX !== 0 || scrollY !== 0) return "";
     if (!apply(complete, img, [])) {
       pending = true;
       return "";
     }
-    if (apply(naturalWidth, img, []) < 32) return "";
+    if (apply(naturalWidth, img, []) < 32 || !cleanTile(img)) return "";
+    const clean = apply(bounds, img, []);
+    // Borders and padding still occupy space, even with their paint removed.
+    const style = apply(computed, globalThis, [img]);
+    const inset = (a, b) => (number(a) || 0) + (number(b) || 0);
+    const x = ceil(clean.left + inset(style.borderLeftWidth, style.paddingLeft));
+    const y = ceil(clean.top + inset(style.borderTopWidth, style.paddingTop));
+    const right = floor(clean.right - inset(style.borderRightWidth, style.paddingRight));
+    const bottom = floor(clean.bottom - inset(style.borderBottomWidth, style.paddingBottom));
+    if (x < 0 || y < 0 || right > w || bottom > h || right-x < 48 || bottom-y < 36 ||
+        scrollX !== 0 || scrollY !== 0) return "";
+    // A promotion or floating button can touch just one edge.
+    for (let i = 0; i <= 4; i++) {
+      const px = x + 1 + (right - x - 2) * i / 4;
+      for (let j = 0; j <= 4; j++) {
+        const py = y + 1 + (bottom - y - 2) * j / 4;
+        if (apply(hitAt, doc, [px, py]) !== img) return "";
+      }
+    }
     return ' data-result-clip="' + w + ',' + h + ',' + x + ',' + y + ',' + right + ',' + bottom + '"';
   }
   const hits = images || videos ? null : apply(all, doc, [layout.hits]);

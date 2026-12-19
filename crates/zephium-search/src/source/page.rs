@@ -57,6 +57,17 @@ fn media_tab(engine: SearchEngine, url: &Url) -> Option<Kind> {
     )
 }
 
+/// Only capture what fits on the map. One photograph may lead the subject
+/// instead of appearing in the gallery. A dedicated grid opens in full.
+pub fn tile_limit(engine: SearchEngine, url: &Url, continuation: bool) -> usize {
+    match media_tab(engine, url) {
+        Some(Kind::Video) if continuation => Topic::Videos.first(),
+        Some(Kind::Image) if continuation => Topic::Pictures.first() + 1,
+        Some(_) => 12,
+        None => 0,
+    }
+}
+
 /// A continuation is only offered to the window displaying the original map.
 impl HiddenPage<'_> {
     async fn load(

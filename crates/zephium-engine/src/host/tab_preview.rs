@@ -1,7 +1,9 @@
 use super::*;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use zephium_core::ports::engine::TabPreviewTiming;
-use zephium_core::ports::engine::{NavigationPresentationId, PageFrameRead, TabPreviewTarget};
+use zephium_core::ports::engine::{
+    DocumentReadId, NativeDispatch, NavigationPresentationId, PageFrameRead, TabPreviewTarget,
+};
 
 /// Where the page is scrolled, or -1 when a consent banner, a modal dialog or
 /// a human check covers it: a frame taken then would picture the overlay.
@@ -22,16 +24,68 @@ pub(crate) fn page_frame_read(value: Option<i32>) -> PageFrameRead {
     }
 }
 
+/// CSS pixels relative to the unscrolled results viewport.
+#[derive(Clone, Copy)]
+pub struct ResultsRegion {
+    pub viewport: [u32; 2],
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ResultsRegion {
+    pub const MAX_PIXELS: u32 = 1_600_000;
+
+    fn valid(self) -> bool {
+        let [w, h] = self.viewport;
+        (1..=4096).contains(&w)
+            && (1..=4096).contains(&h)
+            && self.width > 0
+            && self.height > 0
+            && self.x.saturating_add(self.width) <= w
+            && self.y.saturating_add(self.height) <= h
+    }
+
+    pub(crate) fn scale(self) -> f64 {
+        // Leave room for rounding on both backing axes.
+        let area = f64::from(self.width * self.height);
+        (f64::from(Self::MAX_PIXELS - 5000) / area)
+            .sqrt()
+            .min(2398. / f64::from(self.width.max(self.height)))
+            .min(2.)
+    }
+}
+
+pub enum ResultsFrame {
+    Rgba {
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    },
+    Jpeg(Vec<u8>),
+}
+
 impl crate::WebviewEngine {
+    /// Only the throwaway results view may hide decorations for capture.
+    pub fn read_hidden_results(&self, id: ItemId, read: DocumentReadId) -> NativeDispatch {
+        self.run_for_active_item_with_token(id, move |h, token| {
+            h.read_document(id, read, token, true)
+        })
+    }
+
     /// One offscreen frame, bound to the exact document that reported the tiles.
     pub fn results_frame(
         &self,
         id: ItemId,
         url: String,
         navigation: NavigationPresentationId,
-        viewport: [u32; 2],
-        done: impl FnOnce(Option<Vec<u8>>) + Send + 'static,
+        region: ResultsRegion,
+        done: impl FnOnce(Option<ResultsFrame>) + Send + 'static,
     ) {
+        if !region.valid() {
+            return done(None);
+        }
         let _ = self.run_for_active_item_with_token(id, move |host, token| {
             let Some(view) = host
                 .views
@@ -46,14 +100,14 @@ impl crate::WebviewEngine {
             }) else {
                 return done(None);
             };
-            let done = Box::new(move |bytes: Option<Vec<u8>>| {
+            let done = Box::new(move |bytes: Option<ResultsFrame>| {
                 done(bytes.filter(|_| {
                     token.load(std::sync::atomic::Ordering::Acquire)
                         && nav.shareable() == Some(epoch)
                         && nav.matches_committed_snapshot(epoch, &url)
                 }));
             });
-            crate::platform::imp::tab_preview::capture_results(&view.view, viewport, done);
+            crate::platform::imp::tab_preview::capture_results(&view.view, region, done);
         });
     }
 }
@@ -252,6 +306,26 @@ impl EngineHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_frames_fit_the_backing_pixel_budget_even_after_rounding() {
+        let mut region = ResultsRegion {
+            viewport: [1200, 900],
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 360,
+        };
+        assert_eq!(region.scale(), 2.);
+        for (w, h) in [(1200, 900), (1200, 200), (1199, 333)] {
+            region.width = w;
+            region.height = h;
+            let pixels = |n| (f64::from(n) * region.scale()).ceil() as u32;
+            assert!(pixels(w) * pixels(h) <= ResultsRegion::MAX_PIXELS);
+        }
+        region.x = u32::MAX;
+        assert!(!region.valid());
+    }
 
     #[test]
     fn a_covered_page_reads_as_veiled_and_a_scroll_as_its_place() {

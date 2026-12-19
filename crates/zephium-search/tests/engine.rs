@@ -67,6 +67,13 @@ async fn engine_pages_distinguish_results_pictures_walls_and_empty_searches() {
             .first
             .item;
         let src = &shore.picture.as_ref().unwrap().url;
+        let zephium_core::product::Open::Page { url, title } = found.image_link(&shore.id).unwrap()
+        else {
+            panic!("expected a source page");
+        };
+        assert_eq!(url, shore.url.as_str());
+        assert_ne!(url, src.as_str());
+        assert_eq!(title, shore.title);
         if engine == DuckDuckGo {
             assert_eq!(src.host_str(), Some("external-content.duckduckgo.com"));
             assert_eq!(src.path(), "/iu/");

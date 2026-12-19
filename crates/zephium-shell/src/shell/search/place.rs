@@ -317,6 +317,13 @@ impl SearchLayer {
     }
 
     fn ratio(&self, e: &Entry) -> f32 {
+        // The visible cut can have different proportions from the full-size original.
+        if let Seen::Ready(url) = self.entry_seen(e)
+            && self.reads.captured(&url)
+            && let Some((image, ..)) = self.reads.ready(&url)
+        {
+            return crate::media::aspect(image);
+        }
         let said = e
             .pictures
             .first()

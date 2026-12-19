@@ -377,9 +377,11 @@ impl Shell {
             && let Some(pic) = hit.first.item.picture.clone()
         {
             if hit.first.item.keep != zephium_search::Keep::Always {
-                // These pixels may not be stored, so their address is kept.
+                // The source page outlives the captured thumbnail.
                 if let Ok(link) = subject.image_link(item_id) {
                     self.save_result(id, e.key, e.keep, link, pos);
+                } else {
+                    self.notice("Couldn’t keep the picture", cx);
                 }
                 return;
             }

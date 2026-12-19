@@ -144,14 +144,15 @@ pub fn mosaic(ratios: &[f32], width: f32, wish: f32) -> Vec<Rect> {
     let mut y = 0.;
     for (start, end) in breaks.into_iter().rev() {
         let row = &ratios[start..end];
-        // One tall picture alone in a row is cut rather than shown whole.
-        let h = height(row).min(wish * if ratios.len() > 1 { 2. } else { 1.7 });
+        // Limit the height without giving the last picture all the excess width.
+        let fit = height(row);
+        let h = fit.min(wish * if ratios.len() > 1 { 2. } else { 1.7 });
         let mut x = 0.;
         for (i, ratio) in row.iter().enumerate() {
-            let w = if i + 1 == row.len() && ratios.len() > 1 {
+            let w = if i + 1 == row.len() {
                 width - x
             } else {
-                h * ratio
+                fit * ratio
             };
             out.push(Rect::new(x, y, w, h));
             x += w + SEAM;

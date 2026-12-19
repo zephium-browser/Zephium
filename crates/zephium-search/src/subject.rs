@@ -385,16 +385,15 @@ impl Subject {
         })
     }
 
-    /// Keep a link to the original raster without persisting session pixels.
+    /// A session picture keeps its source page. Its thumbnail can expire.
     pub fn image_link(&self, id: &str) -> Result<Open> {
         let hit = self.find(id).ok_or(Error::Invalid)?;
         let item = &hit.first.item;
-        if item.kind != Kind::Image || item.id != id {
+        if item.kind != Kind::Image || item.id != id || item.picture.is_none() {
             return Err(Error::Invalid);
         }
-        let picture = item.picture.as_ref().ok_or(Error::Invalid)?;
         Ok(Open::Page {
-            url: picture.url.to_string(),
+            url: item.url.to_string(),
             title: item.title.clone(),
         })
     }

@@ -1,73 +1,131 @@
 use super::*;
-use image::{GenericImageView, ImageReader, Limits};
+use image::{DynamicImage, GenericImageView, ImageReader, Limits};
 use url::Url;
+use zephium_engine::{ResultsFrame, ResultsRegion};
 use zephium_search::PageTile;
 
 type Clip = (Url, [u32; 6]);
+
+fn region(clips: &mut Vec<Clip>, count: usize) -> Option<ResultsRegion> {
+    let [w, h, ..] = clips.first()?.1;
+    if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    clips.retain(|(url, [vw, vh, x, y, r, b])| {
+        (*vw, *vh) == (w, h)
+            && *r <= w
+            && *b <= h
+            && r.saturating_sub(*x) >= 48
+            && b.saturating_sub(*y) >= 36
+            && seen.insert(url.clone())
+    });
+    clips.truncate(count);
+    let [mut left, mut top, mut right, mut bottom] = [w, h, 0, 0];
+    for (_, [_, _, x, y, r, b]) in clips {
+        left = left.min(*x);
+        top = top.min(*y);
+        right = right.max(*r);
+        bottom = bottom.max(*b);
+    }
+    Some(ResultsRegion {
+        viewport: [w, h],
+        x: left,
+        y: top,
+        width: right.checked_sub(left)?,
+        height: bottom.checked_sub(top)?,
+    })
+}
 
 pub(super) async fn capture(
     engine: &WebviewEngine,
     id: ItemId,
     url: String,
     navigation: NavigationPresentationId,
-    clips: Vec<Clip>,
+    mut clips: Vec<Clip>,
+    count: usize,
 ) -> Vec<PageTile> {
-    let Some((_, [w, h, ..])) = clips.first() else {
+    let Some(area) = region(&mut clips, count) else {
         return vec![];
     };
-    let viewport = [*w, *h];
-    if viewport.iter().any(|side| !(1..=4096).contains(side)) {
-        return vec![];
-    }
     let (send, recv) = oneshot::channel();
-    engine.results_frame(id, url, navigation, viewport, move |bytes| {
-        let _ = send.send(bytes);
+    engine.results_frame(id, url, navigation, area, move |frame| {
+        let _ = send.send(frame);
     });
-    let Ok(Ok(Some(bytes))) = tokio::time::timeout(Duration::from_millis(650), recv).await else {
+    let Ok(Ok(Some(frame))) = tokio::time::timeout(Duration::from_millis(650), recv).await else {
         return vec![];
     };
-    tokio::task::spawn_blocking(move || cut(&bytes, viewport, clips))
+    tokio::task::spawn_blocking(move || cut(frame, area, clips))
         .await
         .ok()
         .flatten()
         .unwrap_or_default()
 }
 
-fn cut(bytes: &[u8], [w, h]: [u32; 2], clips: Vec<Clip>) -> Option<Vec<PageTile>> {
-    if bytes.len() > 8 << 20 || w == 0 || h == 0 {
-        return None;
+fn decode(frame: ResultsFrame) -> Option<DynamicImage> {
+    match frame {
+        ResultsFrame::Rgba {
+            width,
+            height,
+            pixels,
+        } => image::RgbaImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgba8),
+        ResultsFrame::Jpeg(bytes) => {
+            if bytes.len() > 2 << 20 {
+                return None;
+            }
+            let mut reader =
+                ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg);
+            let mut limits = Limits::default();
+            limits.max_image_width = Some(2400);
+            limits.max_image_height = Some(2400);
+            limits.max_alloc = Some(u64::from(ResultsRegion::MAX_PIXELS) * 4);
+            reader.limits(limits);
+            reader.decode().ok()
+        }
     }
-    let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(1200);
-    limits.max_image_height = Some(1200);
-    limits.max_alloc = Some(12 << 20);
-    reader.limits(limits);
-    let frame = reader.decode().ok()?;
+}
+
+fn cut(frame: ResultsFrame, area: ResultsRegion, clips: Vec<Clip>) -> Option<Vec<PageTile>> {
+    let frame = decode(frame)?;
     let (width, height) = frame.dimensions();
-    // Reject a resized view. Rounding to backing pixels can lose one pixel.
-    if (width * h).abs_diff(height * w) > 2 * w.max(h) {
+    let (w, h) = (area.width, area.height);
+    if width > 2 * w
+        || height > 2 * h
+        || width * height > ResultsRegion::MAX_PIXELS
+        || (width * h).abs_diff(height * w) > 2 * w.max(h)
+    {
         return None;
     }
-    let mut left = 768_000;
+    let channels = match frame.color() {
+        image::ColorType::Rgba8 => 4,
+        image::ColorType::Rgb8 => 3,
+        _ => return None,
+    };
+    let mut left = ResultsRegion::MAX_PIXELS;
     let mut out = Vec::new();
-    for (url, [vw, vh, x, y, r, b]) in clips.into_iter().take(12) {
-        if (vw, vh) != (w, h) || x >= r || y >= b || r > w || b > h {
+    for (url, [_, _, x, y, r, b]) in clips {
+        let x = ((x - area.x) * width).div_ceil(w);
+        let y = ((y - area.y) * height).div_ceil(h);
+        let cw = ((r - area.x) * width / w).saturating_sub(x);
+        let ch = ((b - area.y) * height / h).saturating_sub(y);
+        if cw < 40 || ch < 30 || cw * ch > left {
             continue;
         }
-        let x = (x * width).div_ceil(w);
-        let y = (y * height).div_ceil(h);
-        let cw = (r * width / w).saturating_sub(x);
-        let ch = (b * height / h).saturating_sub(y);
-        if cw < 40 || ch < 30 || cw * ch > left || cw * ch > 240_000 {
-            continue;
+        let mut rgba = Vec::with_capacity((cw * ch * 4) as usize);
+        for row in y..y + ch {
+            let from = (row * width + x) as usize * channels;
+            let pixels = &frame.as_bytes()[from..from + cw as usize * channels];
+            if channels == 4 {
+                rgba.extend_from_slice(pixels);
+            } else {
+                for &[r, g, b] in pixels.as_chunks::<3>().0 {
+                    rgba.extend_from_slice(&[r, g, b, 255]);
+                }
+            }
         }
-        let tile = frame.view(x, y, cw, ch).to_image();
         // A suspended compositor can return a blank surface.
-        let first = tile.get_pixel(0, 0);
-        if tile.pixels().all(|p| p == first) {
+        let pixels = rgba.as_chunks::<4>().0;
+        if pixels.iter().all(|p| *p == pixels[0]) {
             continue;
         }
         left -= cw * ch;
@@ -75,7 +133,7 @@ fn cut(bytes: &[u8], [w, h]: [u32; 2], clips: Vec<Clip>) -> Option<Vec<PageTile>
             url,
             width: cw,
             height: ch,
-            rgba: tile.into_raw(),
+            rgba,
         });
     }
     Some(out)
@@ -83,21 +141,51 @@ fn cut(bytes: &[u8], [w, h]: [u32; 2], clips: Vec<Clip>) -> Option<Vec<PageTile>
 
 #[test]
 fn scaled_clips_stay_inside_the_tile_and_reject_stale_or_unbounded_geometry() {
-    let frame = image::RgbaImage::from_fn(160, 120, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
-    let mut bytes = std::io::Cursor::new(vec![]);
-    frame.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-    let clips = [
+    let frame = |w, h| ResultsFrame::Rgba {
+        width: w,
+        height: h,
+        pixels: image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([x as u8, y as u8, 0, 255]))
+            .into_raw(),
+    };
+    let mut clips: Vec<_> = [
         [320, 240, 39, 19, 161, 101],
         [320, 240, 0, 0, u32::MAX, 140],
         [320, 240, 5, 120, 90, 20],
         [160, 120, 0, 0, 120, 90],
+        [320, 240, 170, 20, 239, 119],
+        [320, 240, 0, 120, 300, 240],
     ]
-    .map(|r| ("https://example.org/".parse().unwrap(), r));
-    assert!(cut(bytes.get_ref(), [320, 320], clips.to_vec()).is_none());
-    let tiles = cut(bytes.get_ref(), [320, 240], clips.to_vec()).unwrap();
-    assert_eq!(tiles.len(), 1);
-    let t = &tiles[0];
-    assert_eq!((t.width, t.height), (60, 40));
-    assert_eq!(&t.rgba[..2], &[20, 10]);
-    assert_eq!(t.rgba.last_chunk::<4>().unwrap(), &[79, 49, 0, 255]);
+    .into_iter()
+    .enumerate()
+    .map(|(i, r)| (format!("https://example.org/{i}").parse().unwrap(), r))
+    .collect();
+    let area = region(&mut clips, 2).unwrap();
+    assert_eq!(
+        (area.x, area.y, area.width, area.height),
+        (39, 19, 200, 100)
+    );
+    assert!(cut(frame(200, 200), area, clips.clone()).is_none());
+    let tiles = cut(frame(400, 200), area, clips.clone()).unwrap();
+    assert_eq!(tiles.len(), 2);
+    let t = &tiles[1];
+    assert_eq!((t.width, t.height), (138, 198));
+    assert_eq!(&t.rgba[..2], &[6, 2]);
+    assert_eq!(t.rgba.last_chunk::<4>().unwrap(), &[143, 199, 0, 255]);
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    decode(frame(400, 200))
+        .unwrap()
+        .into_rgb8()
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let windows = cut(ResultsFrame::Jpeg(jpeg.into_inner()), area, clips.clone()).unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[1].rgba.len(), t.rgba.len());
+    assert!(windows[1]
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|p| p[3] == 255));
+    let small = cut(frame(150, 75), area, clips).unwrap();
+    assert_eq!(&small[1].rgba[..2], &[99, 1]);
 }
