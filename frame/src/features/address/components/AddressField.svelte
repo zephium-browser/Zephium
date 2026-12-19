@@ -99,9 +99,10 @@
       : null,
   );
   let listedInstalled = $derived(listedId === null ? null : webext.named(listedId));
+  let installation = $derived(webext.installationKey(listedInstalled));
   let removing = $state(false);
   $effect(() => {
-    void listedId;
+    void installation;
     removing = false;
   });
   $effect(() => {
