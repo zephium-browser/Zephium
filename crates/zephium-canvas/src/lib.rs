@@ -471,6 +471,10 @@ impl Canvas {
     pub fn image_bytes(&self) -> usize {
         self.images.bytes
     }
+    /// The space bar is held, so a drag moves the view.
+    pub fn moves_by_hand(&self) -> bool {
+        self.space
+    }
     pub fn camera(&self) -> Camera {
         self.camera
     }

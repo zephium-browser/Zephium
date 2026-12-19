@@ -799,6 +799,15 @@ fn render(
                 }
             }
             for key in searches::keys() {
+                if let Some((from, to)) = searches::drag(&key) {
+                    for event in searches::carry(from, to) {
+                        cx.update_window(any, |_, window, cx| {
+                            window.dispatch_event(event, cx);
+                        })?;
+                        draw(&mut cx)?;
+                    }
+                    continue;
+                }
                 let map = layer.clone();
                 let enters = key == "f6";
                 let stroke = Keystroke::parse(key.leak()).ok();

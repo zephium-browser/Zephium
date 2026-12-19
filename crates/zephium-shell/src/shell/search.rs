@@ -7,7 +7,9 @@
 //! from `zephium_search::Story`, and how it looks from
 //! `zephium_ui::parts::found`.
 
+mod compare;
 mod draw;
+mod hand;
 mod ink;
 mod keys;
 mod needs;

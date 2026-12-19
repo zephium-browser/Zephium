@@ -1,11 +1,12 @@
 //! Draws the map over the canvas, at the canvas's place and size.
 
+use super::hand::Carried;
 use super::reads::Seen;
 use super::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, point, px, AnyElement, AppContext as _, Div, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, Role, Stateful, StatefulInteractiveElement as _, Styled, Window,
+    div, point, px, AnyElement, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, Styled, Window,
 };
 use url::Url;
 use zephium_canvas::model::{search as map, Camera};
@@ -16,45 +17,13 @@ use zephium_ui::parts::found::{
     cables, heading, more, Film, Line, Offer, Paper, PartRow, Past, Plate, Product, Remark, Scale,
     Series, Shelf, Source, Still, View, ViewKind,
 };
-use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Handler};
-use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{motion, space, ActiveLook, Look};
+use zephium_ui::parts::Handler;
+use zephium_ui::tokens::{motion, ActiveLook, Look};
 
 /// How much of what is not pointed at is left.
 const BACK: f32 = 0.42;
 /// How far something comes up as it arrives.
 const RISE: f32 = 10.;
-
-/// Something carried off the map.
-pub(super) struct Carried {
-    spot: Spot,
-    card: Option<CardId>,
-}
-
-struct CarriedName(SharedString);
-
-impl Render for CarriedName {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = cx.look();
-        zephium_ui::parts::card::piece(
-            Hold {
-                lift: 1.,
-                ..Hold::default()
-            },
-            &look,
-        )
-        .px(space::s12())
-        .py(space::s8())
-        .max_w(zephium_ui::tokens::size::sidebar())
-        .child(zephium_ui::parts::found::say(
-            self.0.clone(),
-            zephium_ui::tokens::text::label(),
-            1,
-            look.ink.primary,
-            Scale(1.),
-        ))
-    }
-}
 
 /// How the canvas lies under the window in this frame.
 pub(super) struct Sight {
@@ -191,46 +160,6 @@ impl SearchLayer {
                 .spot_key(spot)
                 .is_some_and(|k| self.marked.contains(&k)),
         }
-    }
-
-    /// Everything that can be done with a thing by pointing at it.
-    fn wire(&self, el: Div, spot: Spot, name: &str, cx: &mut Context<Self>) -> Stateful<Div> {
-        let key = self.spot_key(spot).unwrap_or_default();
-        let title: SharedString = name.to_owned().into();
-        let carried = Carried {
-            spot,
-            card: self.card(),
-        };
-        el.id(("found", key))
-            .role(match spot {
-                Spot::More(_) | Spot::Past(_) => Role::Button,
-                _ => Role::Link,
-            })
-            .aria_label(title.clone())
-            .cursor_pointer()
-            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                let next = inside.then_some(spot);
-                if this.over != next && (*inside || this.over == Some(spot)) {
-                    this.over = next;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                let keys = e.modifiers();
-                if keys.shift || keys.secondary(cx) {
-                    this.mark(spot, cx);
-                } else {
-                    this.press(spot, cx);
-                }
-            }))
-            .when(
-                matches!(spot, Spot::Subject | Spot::Part(_) | Spot::Cell(..)),
-                |el| {
-                    el.on_drag(carried, move |_, _, _, cx| {
-                        cx.new(|_| CarriedName(title.clone()))
-                    })
-                },
-            )
     }
 
     /// The mark beside a place of the subject's own, such as its channel.
@@ -452,47 +381,6 @@ impl SearchLayer {
         }
     }
 
-    /// Keeps and marks what the pointer is on, for a hand on the mouse.
-    fn actions(&self, spot: Spot, cx: &mut Context<Self>) -> Div {
-        let button = |id, sign, name: &'static str, keys: &'static str| {
-            Button::icon(id, sign, name)
-                .kind(ButtonKind::Usual)
-                .size(ButtonSize::Small)
-                .help_keys(keys)
-        };
-        let act = |act: fn(&mut Self, Spot, &mut Context<Self>)| {
-            let weak = cx.weak_entity();
-            move |window: &mut Window, cx: &mut gpui::App| {
-                // What lies under the button keeps its own press.
-                cx.stop_propagation();
-                let _ = weak.update(cx, |this, cx| {
-                    this.focus.focus(window, cx);
-                    act(this, spot, cx)
-                });
-            }
-        };
-        div()
-            .absolute()
-            .top(space::s4())
-            .right(space::s4())
-            .flex()
-            .gap(space::s4())
-            .child(
-                button("look-at", Sign::Open, "Look without opening", "Space")
-                    .on_press(act(|this, spot, cx| this.peek(spot, cx))),
-            )
-            .child(
-                button("keep", Sign::Add, "Keep in the workspace", "K")
-                    .on_press(act(|this, spot, cx| this.choose(spot, true, None, cx))),
-            )
-            .when(matches!(spot, Spot::Cell(..)), |el| {
-                el.child(
-                    button("mark", Sign::Split, "Compare", "C")
-                        .on_press(act(|this, spot, cx| this.mark(spot, cx))),
-                )
-            })
-    }
-
     fn draw_past(&self, i: usize, sight: &Sight) -> Option<(Past, String)> {
         let n = self.trail.len();
         let shown = self.past_shown();
@@ -688,17 +576,12 @@ impl SearchLayer {
             let acts = lit
                 && self.over == Some(spot)
                 && scale.0 > 0.7
-                && match spot {
-                    Spot::Subject => true,
-                    // What has no page is only searched for.
-                    Spot::Cell(arm, i) => self.entry(arm, i).is_some_and(|e| e.url.is_some()),
-                    _ => false,
-                };
+                && (spot == Spot::Subject || self.has_page(spot) || self.can_compare(spot));
             out.push(
                 self.wire(placed(div(), at), spot, &name, cx)
                     .opacity(seen)
                     .child(face)
-                    .when(acts, |el| el.child(self.actions(spot, cx)))
+                    .when(acts, |el| el.child(self.actions(spot, scale, cx)))
                     .into_any_element(),
             );
         }
@@ -749,12 +632,12 @@ impl Render for SearchLayer {
             .left_0()
             .size_full()
             .on_drop(cx.listener(|this, carried: &Carried, window, cx| {
-                if carried.card == this.card() {
+                if carried.is_from(this.card()) {
                     let at = window.mouse_position();
                     let canvas = this.canvas.read(cx);
                     let at = Point::new(at.x.into(), at.y.into());
                     let world = canvas.camera().world(at, canvas.viewport());
-                    this.choose(carried.spot, true, Some(world), cx);
+                    this.choose(carried.spot(), true, Some(world), cx);
                 }
             }));
         let (camera, view) = {

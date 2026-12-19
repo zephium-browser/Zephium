@@ -150,35 +150,37 @@ impl RenderOnce for Offer {
         let s = self.scale;
         let side = s.at(Self::HEIGHT);
         let marked = self.shelf.marked;
-        row(self.shelf, &look, s)
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .gap(s.of(space::s12()))
-                    .when(!self.picture.is_none(), |el| {
-                        el.child(div().flex_none().size(side).child(Pane {
-                            still: self.picture,
-                            corner: radius::badge(),
-                            scale: s,
-                        }))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(say(self.shop, text::label(), 1, look.ink.primary, s))
-                            .child(say(self.title, text::small(), 1, look.ink.tertiary, s)),
+        row(self.shelf, &look, s).child(
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(s.of(space::s12()))
+                .when(!self.picture.is_none(), |el| {
+                    el.child(div().flex_none().size(side).child(Pane {
+                        still: self.picture,
+                        corner: radius::badge(),
+                        scale: s,
+                    }))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(say(self.shop, text::label(), 1, look.ink.primary, s))
+                        .child(say(self.title, text::small(), 1, look.ink.tertiary, s)),
+                )
+                // Beside the price, never over it.
+                .when(marked, |el| {
+                    el.child(tick(&look, s).relative().top_0().right_0().flex_none())
+                })
+                .when(!self.price.is_empty(), |el| {
+                    el.child(
+                        say(self.price, text::label(), 1, look.ink.primary, s)
+                            .figures()
+                            .flex_none(),
                     )
-                    .when(!self.price.is_empty(), |el| {
-                        el.child(
-                            say(self.price, text::label(), 1, look.ink.primary, s)
-                                .figures()
-                                .flex_none(),
-                        )
-                    }),
-            )
-            .when(marked, |el| el.child(tick(&look, s)))
+                }),
+        )
     }
 }

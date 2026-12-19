@@ -152,7 +152,7 @@ impl SearchLayer {
 
     /// Marks a thing to be compared, or lets it go.
     pub(super) fn mark(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        if !matches!(spot, Spot::Cell(..)) {
+        if !self.can_compare(spot) {
             return;
         }
         let Some(key) = self.spot_key(spot) else {
