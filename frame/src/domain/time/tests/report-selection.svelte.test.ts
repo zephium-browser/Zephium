@@ -5,6 +5,7 @@ import { TimeSession } from "../report.svelte";
 const native = vi.hoisted(() => ({
   fail: false,
   failSite: false,
+  failFocus: false,
   calls: [] as TimeCall[],
 }));
 
@@ -14,6 +15,8 @@ vi.mock("$shared/ipc/bindings", async () => {
     timeCall: async (_profile: string, call: TimeCall): Promise<TimeResponse> => {
       native.calls.push(call);
       if (native.fail || (native.failSite && call.kind !== "focus_days" && call.site))
+        return { kind: "error", error: "unavailable" };
+      if (native.failFocus && call.kind === "focus_days")
         return { kind: "error", error: "unavailable" };
       if (call.kind === "focus_days")
         return {
@@ -37,6 +40,7 @@ async function flush() {
 afterEach(() => {
   native.fail = false;
   native.failSite = false;
+  native.failFocus = false;
   native.calls.length = 0;
 });
 
@@ -67,6 +71,18 @@ test("a failed refresh of the same period keeps its figures", async () => {
   await session.refresh();
   expect(session.overview).toBe(overview);
   expect(session.failed).toBe(true);
+});
+
+test("a failed focus read keeps the days already shown", async () => {
+  const session = new TimeSession("profile", "day");
+  await session.refresh();
+  const focus = session.focus;
+  expect(focus).toHaveLength(1);
+
+  native.failFocus = true;
+  await session.refresh();
+  expect(session.focus).toEqual(focus);
+  expect(session.failed).toBe(false);
 });
 
 test("choosing a site drops only the report it replaces", async () => {
