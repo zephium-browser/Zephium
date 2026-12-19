@@ -298,7 +298,14 @@ impl SearchLayer {
         };
         let shows = !matches!(
             topic,
-            Topic::News | Topic::Filings | Topic::Papers | Topic::Discussions | Topic::Figures
+            Topic::News
+                | Topic::Filings
+                | Topic::Papers
+                | Topic::Discussions
+                | Topic::Figures
+                | Topic::Money
+                | Topic::Picks
+                | Topic::Leaders
         );
         let picture = if shows {
             self.still(key(&e.id), &e.pictures, e.waiting, wide, &sight.look, cx)
@@ -316,7 +323,7 @@ impl SearchLayer {
             .into();
         let length: SharedString = e.seconds.map(clock).unwrap_or_default().into();
         match topic {
-            Topic::News | Topic::Filings => Line {
+            Topic::News | Topic::Filings | Topic::Money => Line {
                 when: zephium_search::when_short(&when).into(),
                 title,
                 source: self.source(e, "".into(), cx),
@@ -354,23 +361,30 @@ impl SearchLayer {
             Topic::Products => {
                 let rated = e.rating.map(|(r, _)| format!("{}.{} of 5", r / 10, r % 10));
                 let there = self.laid.arms[arm].slots.len();
-                let pictured = (0..there)
-                    .filter_map(|i| self.entry(arm, i))
-                    .any(|e| self.entry_seen(e) != Seen::None);
+                let pictured = self.pictured((0..there).filter_map(|i| self.entry(arm, i)));
                 Product {
                     pictured,
-                    title,
+                    title: e.short.clone().map_or(title, Into::into),
                     price,
                     source: self.source(e, rated.unwrap_or_default().into(), cx),
-                    picture,
+                    picture: if pictured { picture } else { Still::None },
                     shelf,
                     scale,
                 }
                 .into_any_element()
             }
+            Topic::Picks | Topic::Leaders => Offer {
+                shop: title,
+                title: words,
+                price,
+                picture,
+                shelf,
+                scale,
+            }
+            .into_any_element(),
             Topic::Shops => Offer {
                 shop: e.source.clone().unwrap_or_default().into(),
-                title,
+                title: e.short.clone().map_or(title, Into::into),
                 price,
                 picture,
                 shelf,
@@ -436,12 +450,6 @@ impl SearchLayer {
             }
             .into_any_element(),
         }
-    }
-
-    /// What it costs is over what may be spent.
-    fn too_dear(&self, e: &Entry) -> bool {
-        let price = e.price.as_ref().and_then(|p| p.amount.parse::<f32>().ok());
-        self.budget.zip(price).is_some_and(|(most, p)| p > most)
     }
 
     /// Keeps and marks what the pointer is on, for a hand on the mouse.
@@ -555,6 +563,16 @@ impl SearchLayer {
                 );
             }
         }
+        let needs = self.laid.map.needs.map(|r| self.world(r));
+        if let Some(rect) = needs.filter(|r| sight.seen.overlaps(*r)) {
+            let t = self.arrived(Spot::Subject, &look) * self.light(None).max(0.7);
+            out.push(
+                placed(div(), sight.at(rect))
+                    .opacity(t)
+                    .child(self.needs(scale, cx))
+                    .into_any_element(),
+            );
+        }
         for spot in self.spots() {
             let Some(rect) = self.rect(spot).map(|r| self.world(r)) else {
                 continue;
@@ -655,7 +673,7 @@ impl SearchLayer {
                     let Some(entry) = self.entry(arm, i).cloned() else {
                         continue;
                     };
-                    if self.too_dear(&entry) {
+                    if !self.fits(self.laid.arms[arm].topic, &entry) {
                         seen *= 0.28;
                     }
                     let face = self.face(arm, i, &entry, rect.size, sight, cx);
@@ -667,7 +685,12 @@ impl SearchLayer {
             let acts = lit
                 && self.over == Some(spot)
                 && scale.0 > 0.7
-                && matches!(spot, Spot::Subject | Spot::Cell(..));
+                && match spot {
+                    Spot::Subject => true,
+                    // What has no page is only searched for.
+                    Spot::Cell(arm, i) => self.entry(arm, i).is_some_and(|e| e.url.is_some()),
+                    _ => false,
+                };
             out.push(
                 self.wire(placed(div(), at), spot, &name, cx)
                     .opacity(seen)

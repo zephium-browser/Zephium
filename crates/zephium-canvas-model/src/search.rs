@@ -79,6 +79,8 @@ impl ArmPlace {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SearchMap {
     pub subject: Rect,
+    /// What its results are chosen by, under it.
+    pub needs: Option<Rect>,
     /// The subject's own parts, under it.
     pub parts: Vec<Rect>,
     /// The line that holds them together.
@@ -92,6 +94,8 @@ pub struct SearchMap {
 pub struct SearchPlan {
     /// The height of the subject's card.
     pub subject: f32,
+    /// The height of what its results are chosen by, or nothing.
+    pub needs: f32,
     /// How many parts it has, and the height of one.
     pub parts: usize,
     pub part: f32,
@@ -204,6 +208,9 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
     let level = HEAD / 2.;
     let rail = -RAIL;
     let mut ends = [0f32; 2];
+    // Cables to the second column pass over what is in their way: the first
+    // arms, or the last one that takes both columns.
+    let mut pass = rail;
     let mut arms = Vec::with_capacity(plan.arms.len());
     for arm in &plan.arms {
         let wide = arm.wide && !plan.narrow;
@@ -234,8 +241,8 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
             let over = second - GUTTER / 2.;
             cable.extend([
                 Point::new(trunk, level),
-                Point::new(trunk, rail),
-                Point::new(over, rail),
+                Point::new(trunk, pass),
+                Point::new(over, pass),
                 Point::new(over, at),
             ]);
         } else if at != level {
@@ -251,10 +258,14 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
         ends[usize::from(far)] = end + APART;
         if wide {
             ends = [end + APART; 2];
+            pass = end + OFF;
         }
     }
     let indent = 26.;
-    let top = subject.end().y + UNDER;
+    let needs =
+        (plan.needs > 0.).then(|| Rect::new(0., subject.end().y + CELL_GAP, SUBJECT, plan.needs));
+    let above = needs.unwrap_or(subject).end().y;
+    let top = above + UNDER;
     let across = if plan.parts > 3 { 2 } else { 1 };
     let wide = (SUBJECT - indent) / across as f32;
     let parts: Vec<Rect> = (0..plan.parts)
@@ -271,10 +282,7 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
         .collect();
     let stem = parts.last().map(|last| {
         let x = indent / 2.;
-        (
-            Point::new(x, subject.end().y),
-            Point::new(x, last.center().y),
-        )
+        (Point::new(x, above), Point::new(x, last.center().y))
     });
     // Newest first along the row, each tied to the one that came after it.
     let row = -(RAIL + PAST_OVER + PAST.y);
@@ -303,6 +311,7 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
     }));
     SearchMap {
         subject,
+        needs,
         parts,
         stem,
         arms,
@@ -317,6 +326,7 @@ impl SearchMap {
         self.parts
             .iter()
             .copied()
+            .chain(self.needs)
             .chain(self.arms.iter().map(ArmPlace::bounds))
             .fold(self.subject.union(top), Rect::union)
     }

@@ -9,11 +9,11 @@ use gpui::{
     div, px, AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement as _, Styled, Window,
 };
-use zephium_search::{Entry, Money, Value};
+use zephium_search::{Entry, Value};
 use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::movement::arrival;
 use zephium_ui::parts::found::{say, Pane, Scale, Still};
-use zephium_ui::parts::{Button, ButtonKind, Slider, Typed as _};
+use zephium_ui::parts::{Button, ButtonKind, Typed as _};
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook, Depth, Look};
 
 const LOOK_WIDTH: f32 = 420.;
@@ -84,8 +84,6 @@ impl SearchLayer {
             out.push(look);
         } else if !self.marked.is_empty() {
             out.push(self.marked_panel(view, cx));
-        } else if let Some(budget) = self.budget_panel(cx) {
-            out.push(budget);
         }
         out
     }
@@ -516,60 +514,5 @@ impl SearchLayer {
             .children(rows)
             .children(says)
             .child(div().h(space::s8()))
-    }
-
-    /// What may be spent, between the lowest and the highest price there is.
-    fn budget_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (low_end, high_end, currency) = self.now.as_ref()?.story.prices()?;
-        let look = cx.look();
-        let one = Scale(1.);
-        // Whole steps that read well on a price tag.
-        let step = (10f32).powf(((high_end - low_end) / 20.).log10().ceil().max(0.));
-        let (from, to) = (
-            (low_end / step).ceil() * step,
-            (high_end / step).ceil() * step,
-        );
-        let most = self.budget.unwrap_or(to).clamp(from, to);
-        let money = |v: f32| {
-            zephium_search::price(&Money {
-                amount: format!("{v:.0}"),
-                currency: currency.clone(),
-            })
-        };
-        let words = if most >= to {
-            "Any price".to_owned()
-        } else {
-            format!("Up to {}", money(most))
-        };
-        let at = (most - from) / (to - from).max(f32::EPSILON);
-        let weak = cx.weak_entity();
-        Some(
-            low()
-                .child(
-                    panel(&look)
-                        .flex()
-                        .items_center()
-                        .gap(space::s12())
-                        .py(space::s8())
-                        .px(space::s16())
-                        .child(
-                            say(words, text::label(), 1, look.ink.primary, one)
-                                .figures()
-                                .flex_none()
-                                .w(px(NAMES)),
-                        )
-                        .child(Slider::new("budget", "What it may cost", at).on_change(
-                            move |part, _, cx| {
-                                let v = from + (to - from) * part;
-                                let v = (v / step).round() * step;
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.budget = (v < to).then_some(v);
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                )
-                .into_any_element(),
-        )
     }
 }

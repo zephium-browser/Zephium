@@ -104,6 +104,7 @@ fn a_search_map_grows_without_moving_anything_seen() {
         for count in 0..=all.len() {
             let map = search_map(&SearchPlan {
                 subject: 400.,
+                needs: 160.,
                 parts: 4,
                 part: 30.,
                 arms: all[..count].to_vec(),
@@ -121,6 +122,7 @@ fn a_search_map_grows_without_moving_anything_seen() {
                 .iter()
                 .copied()
                 .chain([map.subject])
+                .chain(map.needs)
                 .chain(map.parts.clone())
                 .chain(map.past.iter().map(|p| p.0))
                 .collect();
@@ -145,6 +147,7 @@ fn a_search_map_grows_without_moving_anything_seen() {
     }
     let map = search_map(&SearchPlan {
         subject: 400.,
+        needs: 0.,
         parts: 2,
         part: 30.,
         arms: all[..3].to_vec(),

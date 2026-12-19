@@ -26,7 +26,8 @@ impl Product {
     const PICTURE: f32 = 148.;
     const PAD: f32 = 12.;
     /// Where none of those beside it has a picture, nothing keeps room for one.
-    pub fn height(pictured: bool) -> f32 {
+    /// `brief` names fit on one line.
+    pub fn height(pictured: bool, brief: bool) -> f32 {
         let picture = if pictured {
             f32::from(space::s4()) + Self::PICTURE
         } else {
@@ -36,7 +37,7 @@ impl Product {
             + Self::PAD * 2.
             + high(text::title(), 1)
             + 2.
-            + high(text::small(), 2)
+            + high(text::small(), if brief && !pictured { 1 } else { 2 })
             + 6.
             + high(text::small(), 1)
     }
@@ -76,6 +77,30 @@ impl RenderOnce for Product {
                         }),
                 )
             })
+            .when(bare && self.pictured, |el| {
+                // Its name stands where the others show what they look like.
+                el.child(
+                    div()
+                        .flex_none()
+                        .h(s.at(Self::PICTURE))
+                        .m(s.of(space::s4()))
+                        .mb_0()
+                        .p(s.at(Self::PAD))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_center()
+                        .rounded(s.of(radius::inner(radius::card(), space::s4())))
+                        .bg(look.fill.quiet)
+                        .child(say(
+                            self.title.clone(),
+                            text::label(),
+                            3,
+                            look.ink.secondary,
+                            s,
+                        )),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -83,7 +108,7 @@ impl RenderOnce for Product {
                     .p(s.at(Self::PAD))
                     .flex()
                     .flex_col()
-                    .when(bare, |el| el.justify_end())
+                    .when(bare && !self.pictured, |el| el.justify_end())
                     .gap(s.of(space::s2()))
                     .when(priced, |el| {
                         el.child(say(self.price, text::title(), 1, look.ink.primary, s).figures())
@@ -91,17 +116,11 @@ impl RenderOnce for Product {
                     .child(say(
                         self.title,
                         text::small(),
-                        if bare && self.pictured {
-                            5
-                        } else if priced {
-                            2
-                        } else {
-                            3
-                        },
+                        if priced { 2 } else { 3 },
                         look.ink.secondary,
                         s,
                     ))
-                    .when(!bare, |el| el.child(div().flex_1()))
+                    .when(!bare || self.pictured, |el| el.child(div().flex_1()))
                     .child(self.source.draw(&look, s)),
             )
             .lit(corner, look.edge(Relief::Raised, Reach::Panel).gain(gain))

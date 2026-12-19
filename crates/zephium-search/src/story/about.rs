@@ -2,28 +2,38 @@
 //! about it.
 
 use super::sort::{is_film, is_listing, is_shop, same, Sorted};
-use super::words::{self, describes, head, host, joined, label, names};
-use super::About;
+use super::words::{self, defines, describes, head, host, joined, label, names};
+use super::{who, About};
 use crate::{Detail, Hit, Item, Kind, Mode, Money, Picture, Value};
 use url::Url;
 
 /// What people want to know first, for whatever kind of thing has it. Earlier
 /// is more wanted.
-const WANTED: [(&str, &str); 43] = [
+const WANTED: [(&str, &str); 53] = [
     ("born", "Born"),
     ("died", "Died"),
     ("occupation", "Known as"),
     ("occupations", "Known as"),
     ("known for", "Known for"),
+    ("title", "Role"),
+    ("employer", "Works at"),
+    ("employers", "Works at"),
+    ("education", "Studied"),
+    ("net worth", "Worth"),
     ("country", "Country"),
     ("population", "Population"),
     ("population metro", "With suburbs"),
     ("founded", "Founded"),
+    ("founder", "Founded by"),
+    ("founders", "Founded by"),
+    ("parent", "Part of"),
+    ("owner", "Owned by"),
     ("settlement", "Settled"),
     ("industry", "Field"),
     ("headquarters", "Home"),
     ("number of employees", "People"),
     ("revenue", "Revenue"),
+    ("net income", "Profit"),
     ("traded as", "Traded as"),
     ("developer", "Made by"),
     ("developers", "Made by"),
@@ -56,10 +66,13 @@ const WANTED: [(&str, &str); 43] = [
 ];
 
 const MAX_FACTS: usize = 5;
+/// Where the facts are what was asked for.
+const MANY_FACTS: usize = 8;
 
 /// A value as short as it can be said.
 fn plain(value: &str) -> String {
     let value = value
+        .replace("US$-", "-$")
         .replace("US$ ", "$")
         .replace("US$", "$")
         .replace("km2", "km²")
@@ -81,7 +94,7 @@ fn plain(value: &str) -> String {
     words::shorten(value, 44)
 }
 
-fn facts(table: &[(String, String)], name: &str) -> Vec<(String, String)> {
+fn facts(table: &[(String, String)], name: &str, most: usize) -> Vec<(String, String)> {
     let mut found: Vec<(usize, String, String)> = Vec::new();
     for (raw, value) in table {
         let raw = raw.trim_start_matches(['•', ' ']).to_lowercase();
@@ -89,6 +102,17 @@ fn facts(table: &[(String, String)], name: &str) -> Vec<(String, String)> {
             continue;
         };
         let label = WANTED[at].1;
+        let (label, value) = match value.split_once('-') {
+            Some((sign, rest)) if raw == "net income" && sign.ends_with('$') => {
+                ("Loss", format!("{sign}{rest}"))
+            }
+            _ => (label, value.clone()),
+        };
+        let value = value.as_str();
+        // Names one after another with nothing between them say nothing.
+        if raw.starts_with("founder") && value.split(' ').count() > 4 && !value.contains(',') {
+            continue;
+        }
         let value = match raw.as_str() {
             "born" | "died" => words::day(value).unwrap_or_else(|| plain(value)),
             _ => plain(value),
@@ -102,7 +126,7 @@ fn facts(table: &[(String, String)], name: &str) -> Vec<(String, String)> {
         found.push((at, label.to_owned(), value));
     }
     found.sort_by_key(|(at, ..)| *at);
-    found.truncate(MAX_FACTS);
+    found.truncate(most);
     found.into_iter().map(|(_, l, v)| (l, v)).collect()
 }
 
@@ -185,7 +209,9 @@ fn from_item(sorted: &Sorted, item: &Item, about: &mut About) {
 }
 
 pub(super) fn about(sorted: &mut Sorted) -> About {
-    let query = sorted.subject.request().query.trim().to_owned();
+    let request = sorted.subject.request();
+    let query = words::asked(&request.query, request.mode).0;
+    let query = words::spelled(&query, titles(sorted));
     let mut about = About {
         name: query.clone(),
         waiting: sorted.looking(),
@@ -237,7 +263,11 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         (own, _) => own.or(maker),
     };
     let Some(main) = own.or(told) else {
-        answer(sorted, &mut about);
+        if sorted.mode() == Mode::Shopping {
+            for_sale(sorted, &mut about);
+        } else {
+            answer(sorted, &mut about);
+        }
         return about;
     };
     let item = &main.first.item;
@@ -263,10 +293,9 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
     tells.extend(own_text.into_iter().flatten());
     about.text = tells
         .iter()
-        .find(|t| describes(t, &about.name))
-        .or_else(|| tells.iter().find(|t| names(t, &sorted.query)))
+        .find(|t| describes(t, &about.name) && defines(t))
         // An article may call a person by a longer name.
-        .or_else(|| tells.first().filter(|_| told.is_some()))
+        .or_else(|| tells.first().filter(|t| told.is_some() && defines(t)))
         .map(|t| {
             words::brief(
                 &words::unspoken(&capital(&started(&words::tidy(t), &about.name))),
@@ -276,7 +305,12 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         .or_else(|| overheard(sorted));
 
     if let Some(d) = told_detail {
-        about.facts = facts(&d.facts, &about.name);
+        let most = match sorted.mode() {
+            Mode::Companies | Mode::People => MANY_FACTS,
+            _ => MAX_FACTS,
+        };
+        about.facts = facts(&d.facts, &about.name, most);
+        about.leaders = who::leaders(&d.facts);
     }
     if sorted.is_product() || maker.is_some() {
         product(sorted, own_detail, &mut about);
@@ -285,6 +319,21 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         .filter(|_| !is_shop(&item.url) && item.kind != Kind::Image)
         .map(|d| d.parts.clone())
         .unwrap_or_default();
+    if sorted.mode() == Mode::Companies {
+        // Whether they take people on is asked of a company first.
+        let works = |p: &crate::Part| {
+            let said = format!("{} {}", p.name, p.url.path()).to_lowercase();
+            !["career", "jobs", "hiring"]
+                .iter()
+                .any(|w| said.contains(w))
+        };
+        about.parts.retain(works);
+        if let Some(url) = own_detail.and_then(|d| d.openings.clone()) {
+            let name = "Open roles".to_owned();
+            about.parts.insert(0, crate::Part { name, url });
+        }
+    }
+    about.parts.truncate(crate::detail::MAX_PARTS);
     let places = sorted.places(&about.name);
     about.pictures = pictures(sorted, main, own_detail, told_detail);
 
@@ -335,7 +384,7 @@ fn overheard(sorted: &Sorted) -> Option<String> {
     // "GPUI Kit is…" speaks of something else.
     pages()
         .filter_map(|t| words::remark(t, last))
-        .find(|t| words::opens_with(t, &last[0]))
+        .find(|t| words::opens_with(t, &last[0]) && defines(t))
 }
 
 /// A snippet often starts after the name it speaks of: "is the capital of…".
@@ -472,6 +521,58 @@ fn product(sorted: &Sorted, own: Option<&Detail>, about: &mut About) {
     about.facts = facts;
 }
 
+fn titles<'a>(sorted: &'a Sorted) -> impl Iterator<Item = &'a str> {
+    sorted
+        .subject
+        .hits()
+        .iter()
+        .map(|h| h.first.item.title.as_str())
+}
+
+/// Something to buy that no page of its own was found for: one thing many
+/// sell, or a kind of thing to choose from.
+fn for_sale(sorted: &Sorted, about: &mut About) {
+    about.name = capital(&about.name);
+    let goods = sorted.goods();
+    // Most often its maker's shop has the most of it.
+    let count = |s: &Option<String>| goods.iter().filter(|g| g.source == *s).count();
+    let own = goods
+        .iter()
+        .filter(|g| g.short.is_some() || names(&g.title, &sorted.query))
+        .max_by_key(|g| (count(&g.source), g.price.is_some()));
+    if let Some(own) = own {
+        about.url.clone_from(&own.url);
+        about.source.clone_from(&own.source);
+        about.icon.clone_from(&own.icon);
+        about.pictures.clone_from(&own.pictures);
+        about.waiting = own.waiting && own.pictures.is_empty();
+        // Not every shop gives its pictures away.
+        for other in &goods {
+            about.pictures.extend(other.pictures.iter().cloned());
+        }
+    } else {
+        let shows = sorted.images.iter().map(|h| &h.first.item);
+        let shows = shows.filter(|i| !is_film(&i.url) && names(&i.title, &sorted.query));
+        about.pictures = shows.filter_map(|i| i.picture.clone()).take(4).collect();
+    }
+    let cost = |m: &&Money| m.amount.parse::<f64>().unwrap_or(f64::MAX);
+    let new = |e: &&super::Entry| {
+        let worn = |t: &(String, String)| t.0 == "Condition" && t.1 != "New";
+        !e.traits.iter().any(worn)
+    };
+    let prices = || goods.iter().filter(new).filter_map(|g| g.price.as_ref());
+    let low = prices().min_by(|a, b| cost(a).total_cmp(&cost(b)));
+    let high = prices().max_by(|a, b| cost(a).total_cmp(&cost(b)));
+    if let (Some(low), Some(high)) = (low, high) {
+        let said = if low.amount == high.amount {
+            price(low)
+        } else {
+            format!("{} to {}", price(low), price(high))
+        };
+        about.facts.push(("Price".into(), said));
+    }
+}
+
 /// No page is the thing itself: the search was a question, or a wide subject.
 /// The first page that speaks to it answers, under the words searched.
 fn answer(sorted: &Sorted, about: &mut About) {
@@ -481,7 +582,6 @@ fn answer(sorted: &Sorted, about: &mut About) {
         .iter()
         .filter(|h| !is_film(&h.first.item.url))
         .find(|h| h.first.item.text.as_ref().is_some_and(|t| t.len() > 60))
-        .filter(|_| !matches!(sorted.mode(), Mode::Shopping))
     else {
         about.pictures = sorted
             .images
@@ -495,7 +595,31 @@ fn answer(sorted: &Sorted, about: &mut About) {
     about.url = Some(item.url.clone());
     about.source = sorted.source(item);
     about.icon = item.site.icon.clone();
-    about.text = item.text.as_deref().map(|t| words::brief(&capital(t), 210));
+    // Under a question stands what answers it, under a name what it is.
+    let question = sorted.query.len() >= 5
+        || sorted.query.first().is_some_and(|w| {
+            matches!(
+                w.as_str(),
+                "who"
+                    | "what"
+                    | "when"
+                    | "where"
+                    | "why"
+                    | "how"
+                    | "which"
+                    | "is"
+                    | "are"
+                    | "can"
+                    | "does"
+                    | "do"
+                    | "should"
+            )
+        });
+    about.text = item
+        .text
+        .as_deref()
+        .filter(|t| question || defines(t))
+        .map(|t| words::brief(&capital(t), 210));
     about.pictures = sorted.pictures_of(&item.url).collect();
     about.pictures.extend(
         sorted

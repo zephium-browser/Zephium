@@ -10,8 +10,8 @@ use zephium_ui::parts::field::{
     body, controls, controls_height, tall, Field, Found, Hang, Rest, Writing,
 };
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, KeyHint, Lead, ListRow, Menu, MenuButton, MenuItem,
-    Opens, RunState, Segment, Segmented, Turning, Typed as _,
+    Body, Button, ButtonKind, ButtonSize, Chip, KeyHint, Lead, ListRow, Menu, MenuItem, Opens,
+    RunState, Segment, Segmented, Turning, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
@@ -347,7 +347,7 @@ impl Shell {
         });
         let mut left = vec![who.into_any_element()];
         if self.draw_searches && !asks {
-            left.push(self.modes(cx).into_any_element());
+            left.extend(self.modes(cx));
         }
         let note = self.on_shell(cx, |this, window, cx| {
             let words = this.field.text(cx);
@@ -379,33 +379,24 @@ impl Shell {
         controls(left, vec![add.into_any_element(), send.into_any_element()])
     }
 
-    /// What a search drawn on the canvas looks for.
-    fn modes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// What a search drawn on the canvas looks for, each one press away. None
+    /// chosen looks for everything; the words may have chosen one already.
+    fn modes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = self.field_mode(cx);
-        let items = Mode::ALL.iter().enumerate().map(|(i, &mode)| {
-            let item = MenuItem::new(("mode", i), mode.name())
-                .sign(mode_sign(mode))
-                .on_press(self.on_shell(cx, move |this, _, cx| {
-                    this.field.mode = Some(mode);
+        let chip = |mode: Mode| {
+            let on = mode == now;
+            let to = if on { Mode::Everything } else { mode };
+            Chip::new(mode.name(), mode.name())
+                .on(on)
+                .on_press(self.on_shell(cx, move |this, window, cx| {
+                    this.field.mode = Some(to);
                     this.field.agent = Some(false);
+                    this.field.focus(window, cx);
                     this.suggest(cx);
-                }));
-            if mode == now {
-                item.ticked()
-            } else {
-                item
-            }
-        });
-        Opens::new(
-            "mode-opens",
-            move |open, key| {
-                MenuButton::new("mode", now.name())
-                    .sign(mode_sign(now))
-                    .open(open)
-                    .on_press(move |window, cx| key(window, cx))
-            },
-            Body::Menu(Menu::new("modes", size::menu_choices()).group(items.collect())),
-        )
+                }))
+                .into_any_element()
+        };
+        Mode::OFFERED.into_iter().map(chip).collect()
     }
 
     /// What was found, under one slip that the keys slide and the pointer
@@ -458,17 +449,5 @@ impl Shell {
             }
             _ => row.name.clone(),
         }
-    }
-}
-
-fn mode_sign(mode: Mode) -> Sign {
-    match mode {
-        Mode::Everything => Sign::Search,
-        Mode::Shopping => Sign::Shopping,
-        Mode::Companies => Sign::Company,
-        Mode::People => Sign::Person,
-        Mode::Finance => Sign::Money,
-        Mode::Research => Sign::Answer,
-        Mode::Pictures => Sign::Picture,
     }
 }
