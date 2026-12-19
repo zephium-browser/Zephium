@@ -10438,7 +10438,6 @@ dependencies = [
 name = "zephium-search"
 version = "0.1.0"
 dependencies = [
- "image",
  "reqwest",
  "serde",
  "serde_json",
@@ -10492,6 +10491,7 @@ dependencies = [
  "zephium-engine",
  "zephium-host",
  "zephium-page-surface",
+ "zephium-public-fetch",
  "zephium-search",
  "zephium-ui",
 ]

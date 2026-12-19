@@ -1,0 +1,382 @@
+//! Where everything on a search's map stands. The subject is at the origin;
+//! what there is to see about it grows to its right in columns, and what was
+//! searched before lies to its left.
+//!
+//! Pure: sizes come in, places go out. An arm's place depends only on those
+//! before it in its own column, so adding one never moves another.
+
+use super::{Point, Rect};
+
+pub const SUBJECT: f32 = 368.;
+pub const COLUMN: f32 = 340.;
+/// The room a cable has beside a column.
+pub const GUTTER: f32 = 60.;
+/// How far a cable stands off what it leads to.
+const OFF: f32 = 10.;
+/// Over the first arm, for the cables that pass it.
+const RAIL: f32 = 22.;
+/// Between two arms in a column, and between a heading and what it heads.
+const APART: f32 = 34.;
+const UNDER: f32 = 12.;
+pub const HEAD: f32 = 20.;
+pub const MORE: f32 = 26.;
+pub const CELL_GAP: f32 = 8.;
+/// Between the pictures of a mosaic.
+pub const SEAM: f32 = 6.;
+/// A card that stands for an earlier search.
+pub const PAST: Point = Point::new(196., 52.);
+const PAST_GAP: f32 = GUTTER;
+/// How many listed searches stand under each other.
+const LISTED: usize = 8;
+
+/// What an arm holds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Body {
+    /// One under the other, each with its own height.
+    Rows(Vec<f32>),
+    /// Pictures in their own proportions, width over height.
+    Mosaic(Vec<f32>),
+    /// Equal places side by side.
+    Tiles {
+        across: usize,
+        height: f32,
+        count: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arm {
+    /// In the second column instead of the first.
+    pub far: bool,
+    /// Over both columns.
+    pub wide: bool,
+    pub body: Body,
+    /// There is more than is shown.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArmPlace {
+    pub head: Rect,
+    pub cells: Vec<Rect>,
+    pub more: Option<Rect>,
+    /// From the subject to the heading.
+    pub cable: Vec<Point>,
+}
+
+impl ArmPlace {
+    pub fn bounds(&self) -> Rect {
+        self.cells
+            .iter()
+            .chain(&self.more)
+            .fold(self.head, |all, r| all.union(*r))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchMap {
+    pub subject: Rect,
+    /// The subject's own parts, under it.
+    pub parts: Vec<Rect>,
+    /// The line that holds them together.
+    pub stem: Option<(Point, Point)>,
+    pub arms: Vec<ArmPlace>,
+    /// Earlier searches, the latest first, with the cable to what came after.
+    pub past: Vec<(Rect, Vec<Point>)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchPlan {
+    /// The height of the subject's card.
+    pub subject: f32,
+    /// How many parts it has, and the height of one.
+    pub parts: usize,
+    pub part: f32,
+    pub arms: Vec<Arm>,
+    /// One column only, for a narrow window.
+    pub narrow: bool,
+    /// How many earlier searches stand as cards.
+    pub past: usize,
+    /// How many more are listed under the last of those.
+    pub listed: usize,
+}
+
+/// Rows of pictures that all fill `width`, as near as they can to `wish`
+/// high, in order. Returns each picture's place from the top left.
+pub fn mosaic(ratios: &[f32], width: f32, wish: f32) -> Vec<Rect> {
+    let ratios: Vec<f32> = ratios
+        .iter()
+        .map(|r| if r.is_finite() { r.clamp(0.6, 2.4) } else { 1. })
+        .collect();
+    let height = |row: &[f32]| {
+        let seams = SEAM * row.len().saturating_sub(1) as f32;
+        (width - seams) / row.iter().sum::<f32>()
+    };
+    // The cheapest way to break the first n into rows.
+    let mut best = vec![(0f32, 0usize)];
+    for end in 1..=ratios.len() {
+        let choice = (end.saturating_sub(5)..end)
+            .map(|start| {
+                let h = height(&ratios[start..end]);
+                let off = (h / wish).ln();
+                (best[start].0 + off * off, start)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        best.push(choice.unwrap_or_default());
+    }
+    let mut breaks = Vec::new();
+    let mut at = ratios.len();
+    while at > 0 {
+        breaks.push((best[at].1, at));
+        at = best[at].1;
+    }
+    let mut out = Vec::with_capacity(ratios.len());
+    let mut y = 0.;
+    for (start, end) in breaks.into_iter().rev() {
+        let row = &ratios[start..end];
+        // One tall picture alone in a row is cut rather than shown whole.
+        let h = height(row).min(wish * 2.);
+        let mut x = 0.;
+        for (i, ratio) in row.iter().enumerate() {
+            let w = if i + 1 == row.len() {
+                width - x
+            } else {
+                h * ratio
+            };
+            out.push(Rect::new(x, y, w, h));
+            x += w + SEAM;
+        }
+        y += h + SEAM;
+    }
+    out
+}
+
+fn cells(body: &Body, width: f32) -> Vec<Rect> {
+    match body {
+        Body::Rows(heights) => {
+            let mut y = 0.;
+            heights
+                .iter()
+                .map(|h| {
+                    let r = Rect::new(0., y, width, *h);
+                    y += h + CELL_GAP;
+                    r
+                })
+                .collect()
+        }
+        Body::Mosaic(ratios) => {
+            let wish = if width > COLUMN { 168. } else { 104. };
+            mosaic(ratios, width, wish)
+        }
+        Body::Tiles {
+            across,
+            height,
+            count,
+        } => {
+            let across = (*across).max(1);
+            let gap = CELL_GAP * 1.5;
+            let w = (width - gap * (across - 1) as f32) / across as f32;
+            (0..*count)
+                .map(|i| {
+                    let (column, row) = ((i % across) as f32, (i / across) as f32);
+                    Rect::new(column * (w + gap), row * (height + gap), w, *height)
+                })
+                .collect()
+        }
+    }
+}
+
+pub fn search_map(plan: &SearchPlan) -> SearchMap {
+    let subject = Rect::new(0., 0., SUBJECT, plan.subject);
+    let first = SUBJECT + GUTTER;
+    let second = first + COLUMN + GUTTER;
+    // Where every cable leaves the subject: level with the first heading.
+    let level = HEAD / 2.;
+    let rail = -RAIL;
+    let mut ends = [0f32; 2];
+    let mut arms = Vec::with_capacity(plan.arms.len());
+    for arm in &plan.arms {
+        let wide = arm.wide && !plan.narrow;
+        let far = arm.far && !plan.narrow && !wide;
+        let y = if wide {
+            ends[0].max(ends[1])
+        } else {
+            ends[usize::from(far)]
+        };
+        let x = if far { second } else { first };
+        let width = if wide { COLUMN * 2. + GUTTER } else { COLUMN };
+        let from = Point::new(x, y + HEAD + UNDER);
+        let cells: Vec<Rect> = cells(&arm.body, width)
+            .into_iter()
+            .map(|r| r.translated(from))
+            .collect();
+        let mut end = cells.iter().map(|r| r.end().y).fold(from.y, f32::max);
+        let more = arm.more.then(|| {
+            let r = Rect::new(x, end + CELL_GAP, width, MORE);
+            end = r.end().y;
+            r
+        });
+        let at = y + level;
+        let trunk = SUBJECT + GUTTER / 2.;
+        let mut cable = vec![Point::new(SUBJECT, level)];
+        if far {
+            let over = second - GUTTER / 2.;
+            cable.extend([
+                Point::new(trunk, level),
+                Point::new(trunk, rail),
+                Point::new(over, rail),
+                Point::new(over, at),
+            ]);
+        } else if at != level {
+            cable.extend([Point::new(trunk, level), Point::new(trunk, at)]);
+        }
+        cable.push(Point::new(x - OFF, at));
+        arms.push(ArmPlace {
+            head: Rect::new(x, y, width, HEAD),
+            cells,
+            more,
+            cable,
+        });
+        ends[usize::from(far)] = end + APART;
+        if wide {
+            ends = [end + APART; 2];
+        }
+    }
+    let indent = 26.;
+    let top = subject.end().y + UNDER;
+    let parts: Vec<Rect> = (0..plan.parts)
+        .map(|i| {
+            let y = top + i as f32 * plan.part;
+            Rect::new(indent, y, SUBJECT - indent, plan.part)
+        })
+        .collect();
+    let stem = parts.last().map(|last| {
+        let x = indent / 2.;
+        (
+            Point::new(x, subject.end().y),
+            Point::new(x, last.center().y),
+        )
+    });
+    let mut past: Vec<(Rect, Vec<Point>)> = (0..plan.past)
+        .map(|i| {
+            let step = PAST.x + PAST_GAP;
+            let x = -(GUTTER + PAST.x) - i as f32 * step;
+            let r = Rect::new(x, level - PAST.y / 2., PAST.x, PAST.y);
+            let to = if i == 0 { 0. } else { x + step };
+            (r, vec![Point::new(r.end().x, level), Point::new(to, level)])
+        })
+        .collect();
+    if let Some(last) = past.last().map(|(r, _)| *r) {
+        past.extend((0..plan.listed).map(|i| {
+            let (column, row) = ((i / LISTED) as f32, (i % LISTED + 1) as f32);
+            let down = row * (PAST.y + CELL_GAP);
+            let left = column * (PAST.x + CELL_GAP * 2.);
+            (last.translated(Point::new(-left, down)), Vec::new())
+        }));
+    }
+    SearchMap {
+        subject,
+        parts,
+        stem,
+        arms,
+        past,
+    }
+}
+
+impl SearchMap {
+    /// Everything but the earlier searches.
+    pub fn bounds(&self) -> Rect {
+        let top = Rect::new(0., -RAIL, SUBJECT, RAIL);
+        self.parts
+            .iter()
+            .copied()
+            .chain(self.arms.iter().map(ArmPlace::bounds))
+            .fold(self.subject.union(top), Rect::union)
+    }
+
+    pub fn rect(&self, spot: Spot) -> Option<Rect> {
+        match spot {
+            Spot::Subject => Some(self.subject),
+            Spot::Part(i) => self.parts.get(i).copied(),
+            Spot::Cell(arm, i) => self.arms.get(arm)?.cells.get(i).copied(),
+            Spot::More(arm) => self.arms.get(arm)?.more,
+            Spot::Past(i) => self.past.get(i).map(|(r, _)| *r),
+        }
+    }
+
+    fn spots(&self) -> impl Iterator<Item = (Spot, Rect)> + '_ {
+        let arms = self.arms.iter().enumerate().flat_map(|(a, arm)| {
+            let cells = arm.cells.iter().enumerate();
+            cells
+                .map(move |(i, r)| (Spot::Cell(a, i), *r))
+                .chain(arm.more.map(|r| (Spot::More(a), r)))
+        });
+        let parts = self.parts.iter().enumerate();
+        let past = self.past.iter().enumerate();
+        std::iter::once((Spot::Subject, self.subject))
+            .chain(parts.map(|(i, r)| (Spot::Part(i), *r)))
+            .chain(past.map(|(i, (r, _))| (Spot::Past(i), *r)))
+            .chain(arms)
+    }
+
+    /// What an arrow key leads to: the nearest thing that way, along the
+    /// cables. Nothing that way stays where it is.
+    pub fn next(&self, from: Spot, way: Way) -> Spot {
+        let Some(at) = self.rect(from) else {
+            return Spot::Subject;
+        };
+        let (a, b) = (at.center(), at);
+        // Sideways from the subject goes to the start of what is there.
+        let level = match (from, way) {
+            (Spot::Subject, Way::Right | Way::Left) => HEAD,
+            (_, Way::Right | Way::Left) if at.size.y > 120. => at.origin.y + HEAD,
+            _ => a.y,
+        };
+        let reach = |r: Rect| {
+            let (gap, aside) = match way {
+                Way::Right => (
+                    r.origin.x - b.end().x,
+                    level.clamp(r.origin.y, r.end().y) - level,
+                ),
+                Way::Left => (
+                    b.origin.x - r.end().x,
+                    level.clamp(r.origin.y, r.end().y) - level,
+                ),
+                Way::Down => (
+                    r.origin.y - b.end().y,
+                    a.x.clamp(r.origin.x, r.end().x) - a.x,
+                ),
+                Way::Up => (
+                    b.origin.y - r.end().y,
+                    a.x.clamp(r.origin.x, r.end().x) - a.x,
+                ),
+            };
+            // Up and down stay in their column.
+            let strays = matches!(way, Way::Up | Way::Down) && aside.abs() > GUTTER / 2.;
+            (gap > -1. && !strays).then(|| gap + aside.abs() * 2.)
+        };
+        self.spots()
+            .filter(|(spot, _)| *spot != from)
+            .filter_map(|(spot, r)| Some((spot, reach(r)?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(from, |(spot, _)| spot)
+    }
+}
+
+/// One thing on the map that can be pointed at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Spot {
+    Subject,
+    Part(usize),
+    Cell(usize, usize),
+    More(usize),
+    Past(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Left,
+    Right,
+    Up,
+    Down,
+}

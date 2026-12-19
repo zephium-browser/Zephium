@@ -1,0 +1,433 @@
+//! Puts what is known on the map: which things are shown, how high each is
+//! and where it stands. Anything that has to move glides there.
+
+use super::reads::Seen;
+use super::*;
+use gpui::App;
+use zephium_canvas::model::search::{self, Arm, Body, SearchMap, SearchPlan};
+use zephium_search::{Entry, Part};
+use zephium_ui::movement::arrival;
+use zephium_ui::parts::card::Hold;
+use zephium_ui::parts::found::{
+    Film, Line, Offer, Paper, PartRow, Product, Remark, Scale, Series, Source, Still, SubjectCard,
+    View, ViewKind,
+};
+use zephium_ui::parts::Handler;
+use zephium_ui::tokens::{motion, ActiveLook};
+
+/// From one earlier search to the next.
+pub(in crate::shell) const STEP: f32 = search::PAST.x + search::GUTTER;
+/// The most of one topic that is ever drawn.
+const MOST: usize = 40;
+
+pub(super) struct LaidArm {
+    pub topic: Topic,
+    /// Which of the branch's entries are shown.
+    pub slots: Vec<usize>,
+    pub hidden: usize,
+    pub open: bool,
+}
+
+struct Glide {
+    at: Instant,
+    from: HashMap<u64, Rect>,
+}
+
+#[derive(Default)]
+pub(super) struct Laid {
+    /// Around the subject, whose top left corner is the origin.
+    pub map: SearchMap,
+    pub arms: Vec<LaidArm>,
+    glide: Option<Glide>,
+}
+
+/// A date's last word is its year.
+pub(super) fn year(when: &str) -> SharedString {
+    let last = when.rsplit(' ').next().unwrap_or_default();
+    if last.len() == 4 && last.bytes().all(|b| b.is_ascii_digit()) {
+        last.to_owned().into()
+    } else {
+        when.to_owned().into()
+    }
+}
+
+fn height(topic: Topic, first: bool, e: &Entry, width: f32, cx: &App) -> f32 {
+    match topic {
+        Topic::Views => View::height(if first { ViewKind::Lead } else { ViewKind::Row }),
+        Topic::Discussions => Remark::height(e.text.as_deref().unwrap_or(&e.title), width, cx),
+        Topic::News | Topic::Filings => Line::height(&e.title, e.source.is_some(), width, cx),
+        Topic::Papers => Paper::height(&e.title, e.text.as_deref().unwrap_or(""), width, cx),
+        Topic::Videos if first => Film::height(width),
+        Topic::Shops => Offer::HEIGHT,
+        Topic::Figures => Series::HEIGHT,
+        Topic::Videos
+        | Topic::People
+        | Topic::Companies
+        | Topic::Related
+        | Topic::Other
+        | Topic::Products
+        | Topic::Pictures => View::height(ViewKind::Row),
+    }
+}
+
+impl SearchLayer {
+    pub(super) fn subject_key(&self) -> u64 {
+        let about = self.now.as_ref().map(|n| &n.story.about);
+        match about {
+            Some(a) => match (&a.id, &a.url) {
+                (Some(id), _) => key(id),
+                (None, Some(url)) => key(url.as_str()),
+                _ => key("subject"),
+            },
+            None => key("subject"),
+        }
+    }
+
+    pub(super) fn parts(&self) -> impl Iterator<Item = &Part> {
+        let about = self.now.iter().map(|n| &n.story.about);
+        about.flat_map(|a| a.parts.iter().chain(&a.places))
+    }
+
+    pub(super) fn entry(&self, arm: usize, i: usize) -> Option<&Entry> {
+        let laid = self.laid.arms.get(arm)?;
+        let branch = self.now.as_ref()?.story.branch(laid.topic)?;
+        branch.entries.get(*laid.slots.get(i)?)
+    }
+
+    /// What stands for the thing at `spot` wherever it moves to.
+    pub(super) fn spot_key(&self, spot: Spot) -> Option<u64> {
+        Some(match spot {
+            Spot::Subject => key("subject"),
+            Spot::Part(i) => key(self.parts().nth(i)?.url.as_str()),
+            Spot::Cell(arm, i) => key(&self.entry(arm, i)?.id),
+            Spot::More(arm) => key("more") ^ self.laid.arms.get(arm)?.topic as u64,
+            Spot::Past(i) => key("past") ^ i as u64,
+        })
+    }
+
+    /// What the subject has to say for itself while there is nothing to see,
+    /// and what can be done about it.
+    fn state(&self) -> Option<(&'static str, bool)> {
+        let now = self.now.as_ref()?;
+        let found = now.subject.as_ref().map_or(0, |s| s.hits().len());
+        let says = now.story.about.text.is_some();
+        Some(match now.state {
+            State::Looking if !says => ("Looking…", false),
+            State::Slow if !says => (
+                "This takes longer than usual. What is here already can be opened.",
+                false,
+            ),
+            State::Failed(Error::Offline) if found == 0 => {
+                ("You’re offline. Connect and search again.", true)
+            }
+            State::Failed(Error::Invalid) if found == 0 => {
+                ("These words can’t be searched. Try fewer.", false)
+            }
+            State::Failed(_) if found == 0 => ("The search didn’t go through.", true),
+            State::Done if found == 0 => (
+                "Nothing found for these words. Try fewer, or other ones.",
+                false,
+            ),
+            _ => return None,
+        })
+    }
+
+    /// The subject as it is shown, at any scale.
+    pub(super) fn subject_card(
+        &self,
+        picture: Still,
+        press: impl Fn(bool) -> Handler,
+        scale: Scale,
+        hold: Hold,
+    ) -> Option<SubjectCard> {
+        let now = self.now.as_ref()?;
+        let about = &now.story.about;
+        let state = self.state();
+        let open = match (&state, &about.url) {
+            (Some((_, true)), _) => Some(("Try again".into(), press(true))),
+            (_, Some(_)) => Some(("Open".into(), press(false))),
+            _ => None,
+        };
+        let found = now.subject.as_ref();
+        let end = match now.state {
+            State::Looking | State::Slow if about.text.is_some() => "still looking",
+            State::Failed(_) if found.is_some_and(|s| !s.hits().is_empty()) => "not complete",
+            _ => "",
+        };
+        Some(SubjectCard {
+            name: about.name.clone().into(),
+            source: Source {
+                icon: about
+                    .url
+                    .as_ref()
+                    .and_then(|u| self.site_icon(u, about.icon.as_ref())),
+                name: about.source.clone().unwrap_or_default().into(),
+                end: end.into(),
+            },
+            words: about.text.clone().unwrap_or_default().into(),
+            facts: about
+                .facts
+                .iter()
+                .map(|(n, v)| (n.clone().into(), v.clone().into()))
+                .collect(),
+            picture,
+            state: state.map(|(words, _)| words.into()),
+            open,
+            hold,
+            scale,
+        })
+    }
+
+    pub(super) fn subject_seen(&self) -> Seen {
+        let Some(now) = &self.now else {
+            return Seen::None;
+        };
+        let about = &now.story.about;
+        // Until the subject is known, no picture is its picture.
+        if about.url.is_none() && now.looking() {
+            return Seen::None;
+        }
+        self.reads
+            .look(key("subject"), &about.pictures, about.waiting)
+    }
+
+    pub(super) fn subject_picture(&self) -> Option<Arc<RenderImage>> {
+        match self.subject_seen() {
+            Seen::Ready(url) => Some(self.reads.ready(&url)?.0.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn entry_seen(&self, e: &Entry) -> Seen {
+        self.reads.look(key(&e.id), &e.pictures, e.waiting)
+    }
+
+    fn ratio(&self, e: &Entry) -> f32 {
+        let said = e
+            .pictures
+            .first()
+            .and_then(|p| Some(p.width? as f32 / p.height? as f32));
+        said.or_else(|| match self.entry_seen(e) {
+            Seen::Ready(url) => Some(crate::media::aspect(self.reads.ready(&url)?.0)),
+            _ => None,
+        })
+        .unwrap_or(1.5)
+    }
+
+    /// Works out where everything stands now.
+    pub(super) fn lay(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = &self.now else { return };
+        let before = self.here();
+        let mode = now.search.mode;
+        let mut arms = Vec::new();
+        let mut plans = Vec::new();
+        for branch in &now.story.branches {
+            let topic = branch.topic;
+            let grid =
+                topic == Topic::Products || topic == Topic::Pictures && mode == Mode::Pictures;
+            // A picture that can't be had is not there at all.
+            let there: Vec<usize> = (0..branch.entries.len())
+                .filter(|i| {
+                    topic != Topic::Pictures || self.entry_seen(&branch.entries[*i]) != Seen::None
+                })
+                .take(MOST)
+                .collect();
+            if there.is_empty() {
+                continue;
+            }
+            let open = now.unfolded.contains(&topic);
+            let first = match (mode, topic) {
+                (Mode::Pictures, Topic::Pictures) => 18,
+                _ => topic.first(),
+            };
+            // One more takes the room of the line that would hide it.
+            let shown = if open || there.len() <= first + 1 {
+                there.len()
+            } else {
+                first
+            };
+            let hidden = there.len() - shown;
+            let slots: Vec<usize> = there.into_iter().take(shown).collect();
+            let entries = slots.iter().map(|i| &branch.entries[*i]);
+            let body = match topic {
+                Topic::Pictures => Body::Mosaic(entries.map(|e| self.ratio(e)).collect()),
+                Topic::Products => Body::Tiles {
+                    across: if self.narrow { 2 } else { 4 },
+                    height: Product::height(),
+                    count: slots.len(),
+                },
+                _ => Body::Rows(
+                    entries
+                        .enumerate()
+                        .map(|(i, e)| height(topic, i == 0, e, search::COLUMN, cx))
+                        .collect(),
+                ),
+            };
+            plans.push(Arm {
+                far: topic.far(),
+                wide: grid,
+                body,
+                more: hidden > 0 || open && slots.len() > first + 1,
+            });
+            arms.push(LaidArm {
+                topic,
+                slots,
+                hidden,
+                open,
+            });
+        }
+        let still = match self.subject_seen() {
+            Seen::None => Still::None,
+            _ => Still::Coming,
+        };
+        let idle = |_| -> Handler { std::rc::Rc::new(|_, _| ()) };
+        let subject = self
+            .subject_card(still, idle, Scale(1.), Hold::default())
+            .map_or(1., |card| card.height(search::SUBJECT, cx));
+        let past = self.trail.len();
+        let shown = past.min(PAST_SHOWN + 1);
+        let map = search::search_map(&SearchPlan {
+            subject,
+            parts: self.parts().count(),
+            part: PartRow::HEIGHT,
+            arms: plans,
+            narrow: self.narrow,
+            past: shown,
+            listed: if self.listed && past > PAST_SHOWN + 1 {
+                past - PAST_SHOWN
+            } else {
+                0
+            },
+        });
+        self.laid.map = map;
+        self.laid.arms = arms;
+        self.laid.glide = None;
+        let after = self.here();
+        let moves = after
+            .iter()
+            .any(|(k, r)| before.get(k).is_some_and(|b| b != r));
+        if moves && !cx.look().reduce_motion {
+            self.laid.glide = Some(Glide {
+                at: Instant::now(),
+                from: before,
+            });
+        }
+        let seen = Instant::now();
+        let keys: Vec<u64> = after.into_keys().collect();
+        if let Some(now) = &mut self.now {
+            for key in keys {
+                now.born.entry(key).or_insert(seen);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn spots(&self) -> Vec<Spot> {
+        let map = &self.laid.map;
+        let mut out = vec![Spot::Subject];
+        out.extend((0..map.parts.len()).map(Spot::Part));
+        out.extend((0..map.past.len()).map(Spot::Past));
+        for (a, arm) in map.arms.iter().enumerate() {
+            out.extend((0..arm.cells.len()).map(|i| Spot::Cell(a, i)));
+            out.extend(arm.more.map(|_| Spot::More(a)));
+        }
+        out
+    }
+
+    fn here(&self) -> HashMap<u64, Rect> {
+        self.spots()
+            .into_iter()
+            .filter_map(|spot| Some((self.spot_key(spot)?, self.rect(spot)?)))
+            .chain(
+                (0..self.laid.arms.len()).filter_map(|a| Some((self.head_key(a)?, self.head(a)?))),
+            )
+            .collect()
+    }
+
+    fn head_key(&self, arm: usize) -> Option<u64> {
+        Some(key("head") ^ self.laid.arms.get(arm)?.topic as u64)
+    }
+
+    /// Where a heading is now.
+    pub(super) fn head(&self, arm: usize) -> Option<Rect> {
+        let to = self.laid.map.arms.get(arm)?.head;
+        Some(self.gliding(self.head_key(arm)?, to))
+    }
+
+    /// Where something is now, around the subject.
+    pub(super) fn rect(&self, spot: Spot) -> Option<Rect> {
+        let to = self.laid.map.rect(spot)?;
+        Some(self.gliding(self.spot_key(spot)?, to))
+    }
+
+    fn gliding(&self, key: u64, to: Rect) -> Rect {
+        let Some((glide, from)) = self
+            .laid
+            .glide
+            .as_ref()
+            .and_then(|g| Some((g, g.from.get(&key)?)))
+        else {
+            return to;
+        };
+        let t = arrival(
+            glide.at.elapsed().as_secs_f32() / motion::fold().as_secs_f32(),
+            0.,
+        );
+        Rect {
+            origin: from.origin.lerp(to.origin, t),
+            size: from.size.lerp(to.size, t),
+        }
+    }
+
+    /// Whether something still glides. Forgets where it came from once it is
+    /// there.
+    pub(super) fn glides(&mut self) -> bool {
+        let moving = self
+            .laid
+            .glide
+            .as_ref()
+            .is_some_and(|g| g.at.elapsed() < motion::fold());
+        if !moving {
+            self.laid.glide = None;
+        }
+        moving
+    }
+
+    /// The same place on the canvas.
+    pub(super) fn world(&self, rect: Rect) -> Rect {
+        let origin = self.now.as_ref().map_or(Point::default(), |n| n.origin);
+        rect.translated(origin)
+    }
+
+    /// The part of the canvas the search covers, without what came before.
+    pub fn bounds(&self) -> Option<Rect> {
+        self.now.as_ref()?;
+        Some(self.world(self.laid.map.bounds()))
+    }
+
+    /// What should be in view when a search starts: the room for the subject
+    /// and its first branches, whether they are there yet or not, and the end
+    /// of the trail.
+    pub fn first_view(&self) -> Option<Rect> {
+        self.now.as_ref()?;
+        let columns = if self.narrow { 1. } else { 2. };
+        let width = search::SUBJECT + (search::GUTTER + search::COLUMN) * columns;
+        let left = if self.trail.is_empty() {
+            0.
+        } else {
+            search::GUTTER * 0.8
+        };
+        Some(self.world(Rect::new(-left, -24., width + left, 700.)))
+    }
+
+    pub fn slot_of(&self, wanted: u64) -> Option<Rect> {
+        if wanted == self.subject_key() {
+            return Some(self.world(self.laid.map.subject));
+        }
+        let spot = self
+            .spots()
+            .into_iter()
+            .find(|s| self.spot_key(*s) == Some(wanted))?;
+        Some(self.world(self.laid.map.rect(spot)?))
+    }
+}

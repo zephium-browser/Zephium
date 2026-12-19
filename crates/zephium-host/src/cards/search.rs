@@ -125,8 +125,7 @@ impl ResultsSource for Search {
 
 type Index = (i64, Arc<Field>, SearchEngine, bool);
 
-/// A subject is a durable card. Its live results use the search layout,
-/// translated by the card's centre. Drop a running future to cancel its read.
+/// A subject is a durable card. Drop a running future to cancel its read.
 #[derive(Clone)]
 pub struct Search {
     store: Arc<SqliteStore>,
@@ -335,19 +334,7 @@ impl Search {
                 }
             })
             .ok_or(Error::Unavailable)?;
-        let product::View::Card(Some(placed)) = self
-            .product
-            .read(scope, product::Query::Card(card))
-            .await
-            .map_err(|_| Error::Unavailable)?
-        else {
-            return Err(Error::Unavailable);
-        };
-        let mut update = |s: &Subject| {
-            if let Some(view) = SearchView::at(card, s, placed.bounds) {
-                publish(view)
-            }
-        };
+        let mut update = |subject: &Subject| publish(SearchView { card, subject });
         let subject = self.results(request, &mut update).await?;
         self.product
             .submit(scope, op.revision, subject.archive(card)?)
@@ -365,21 +352,11 @@ pub struct WorkspaceSearch {
     revision: i64,
 }
 
+/// What a search has found so far, and the card that stands for it. Where it
+/// is drawn is for whoever draws it.
 pub struct SearchView<'a> {
     pub card: product::CardId,
     pub subject: &'a Subject,
-    pub map: zephium_search::Map<'a>,
-}
-impl<'a> SearchView<'a> {
-    pub fn at(card: product::CardId, subject: &'a Subject, b: product::Bounds) -> Option<Self> {
-        let map = zephium_search::layout_at(
-            subject,
-            b.x as f32 + f32::from(b.width) / 2.,
-            b.y as f32 + f32::from(b.height) / 2.,
-        )
-        .ok()?;
-        Some(Self { card, subject, map })
-    }
 }
 
 impl WorkspaceSearch {

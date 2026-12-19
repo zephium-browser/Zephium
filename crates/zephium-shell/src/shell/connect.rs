@@ -9,7 +9,6 @@ use zephium_host::product as p;
 
 mod agent;
 mod maps;
-pub(super) mod projection;
 mod workflows;
 
 #[derive(Default)]

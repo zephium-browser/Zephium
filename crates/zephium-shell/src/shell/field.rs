@@ -666,7 +666,6 @@ impl Shell {
                 super::search::Search {
                     query: query.clone().into(),
                     mode,
-                    about: None,
                 },
                 cx,
             );

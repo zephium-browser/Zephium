@@ -367,7 +367,7 @@ impl Shell {
         zephium_ui::theme::set_caret_live(window.is_window_active(), cx);
         let search = {
             let canvas = canvas.clone();
-            cx.new(|cx| search::SearchLayer::new(canvas, look, cx))
+            cx.new(|cx| search::SearchLayer::new(canvas, cx))
         };
         subs.push(cx.subscribe_in(
             &search,
@@ -376,6 +376,21 @@ impl Shell {
                 this.found_chosen(e, window, cx);
             },
         ));
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Reopened, cx| {
+                this.map_reopened(e.0, cx);
+            }),
+        );
+        subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::Again, cx| {
+                let search = e.0.clone();
+                this.begin_search(search.clone(), cx);
+                cx.emit(SearchAsked {
+                    query: search.query.to_string(),
+                    mode: search.mode,
+                });
+            }),
+        );
         subs.push(
             cx.subscribe(&search, |this: &mut Self, _, e: &search::Reveal, cx| {
                 let to = camera::reveal(this.canvas.read(cx).camera(), e.0, this.area());
@@ -505,7 +520,7 @@ impl Shell {
             cx.notify();
         });
         self.sync_shapes(cx);
-        self.search.update(cx, |s, cx| s.set_look(look, cx));
+        self.search.update(cx, |_, cx| cx.notify());
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |s, cx| s.set_look(look, cx));
         cx.notify();
@@ -529,51 +544,67 @@ impl Shell {
         self.draw_searches = on;
     }
 
-    /// Starts drawing `search` on the canvas, beside what is already there,
-    /// and moves the view to it once. Results added later never move it.
+    /// Starts drawing `search` on the canvas and moves the view to it once.
+    /// It stands where the last one did, which folds to a small card beside
+    /// it; a first one stands beside what is already there. Results added
+    /// later never move the view.
     pub fn begin_search(&mut self, s: search::Search, cx: &mut Context<Self>) {
-        let mode = s.mode;
+        let layer = self.search.read(cx);
+        let reach = layer.trail_width();
+        let origin = layer
+            .next_origin()
+            .filter(|at| self.map_fits(*at))
+            .unwrap_or_else(|| self.map_origin(reach, cx));
+        let narrow = self.map_narrow();
+        self.search
+            .update(cx, |l, cx| l.begin(s, origin, narrow, cx));
+        self.frame_map(cx);
+    }
+
+    /// Whether a map at `origin` covers none of the cards. Those kept from a
+    /// search lie over it, clear of its subject.
+    fn map_fits(&self, origin: Point) -> bool {
+        let room = Rect::new(origin.x, origin.y - 24., 1200., 760.);
+        !self.cards().iter().any(|c| {
+            // A search's own card is the map itself.
+            self.store.subject(c.id).is_none()
+                && !matches!(self.store.content(c.kind), None)
+                && room.overlaps(c.bounds.rect())
+        })
+    }
+
+    /// Where a map stands that has `reach` of earlier searches on its left:
+    /// beside everything else.
+    fn map_origin(&self, reach: f32, cx: &gpui::App) -> Point {
         let cards = self
             .cards()
             .iter()
+            .filter(|c| self.store.subject(c.id).is_none())
             .map(|c| c.bounds.rect())
             .chain(self.answer_bounds(cx))
             .chain(self.connected.workflow.rect);
-        let origin = match cards.reduce(join) {
-            Some(all) => Point::new(all.end().x + 160., all.origin.y),
+        match cards.reduce(join) {
+            Some(all) => Point::new(all.end().x + 160. + reach, all.origin.y),
             None => Point::new(0., 0.),
+        }
+    }
+
+    /// Two columns of results would be too small to read.
+    fn map_narrow(&self) -> bool {
+        self.area().free.size.x < 900.
+    }
+
+    /// Glides to the map's first view: as wide as fits, its top at the top.
+    fn frame_map(&mut self, cx: &mut Context<Self>) {
+        let Some(first) = self.search.read(cx).first_view() else {
+            return;
         };
         let area = self.area();
-        let f = area.free;
-        let frame = search::Frame {
-            w: f.size.x,
-            h: f.size.y,
-        };
-        self.search
-            .update(cx, |l, cx| l.begin(s, origin, frame, cx));
-        let to = if mode == search::Mode::Everything {
-            // The map is composed for this view: shown at full size, its
-            // first view filling the free area.
-            let first = self
-                .search
-                .read(cx)
-                .bounds()
-                .unwrap_or(Rect::new(origin.x, origin.y, f.size.x, f.size.y));
-            camera::fit(first, area, 0.7, 1.)
-        } else {
-            let (w, _) = search::SearchLayer::reach(mode);
-            // The head at the top of the free area, the full width in view.
-            let head = Rect::new(origin.x - 28., origin.y - 24., w + 56., 0.);
-            let z = (f.size.x / head.size.x).clamp(0.45, 1.);
-            let target = Point::new(
-                f.origin.x + ((f.size.x - head.size.x * z) / 2.).max(0.),
-                f.origin.y,
-            );
-            Camera::new(
-                head.origin - (target - area.view.center()).scaled(1. / z),
-                z,
-            )
-        };
+        let free = area.free;
+        let z = (free.size.x / first.size.x).clamp(0.6, 1.);
+        let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
+        let from = area.view.center() - Point::new(left, free.origin.y);
+        let to = Camera::new(first.origin + from.scaled(1. / z), z);
         self.canvas.update(cx, |c, cx| c.glide(to, cx));
         cx.notify();
     }

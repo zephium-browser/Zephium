@@ -18,9 +18,23 @@ type Pair = (Arc<RenderImage>, Arc<RenderImage>);
 #[derive(Default)]
 pub struct Icons {
     tuned: RefCell<HashMap<(usize, bool), Pair>>,
+    /// The marks that come with the app, by site.
+    marks: RefCell<HashMap<String, Option<Arc<RenderImage>>>>,
 }
 
 impl Icons {
+    /// The mark that comes with the app for a site, if it has one.
+    pub fn bundled(&self, site: &str) -> Option<Arc<RenderImage>> {
+        let mut marks = self.marks.borrow_mut();
+        if marks.len() > 512 {
+            marks.clear();
+        }
+        marks
+            .entry(site.to_owned())
+            .or_insert_with(|| crate::media::bundled_mark(site).map(Arc::new))
+            .clone()
+    }
+
     /// The icon as it should be drawn on this appearance's tiles.
     pub fn tune(&self, icon: Arc<RenderImage>, dark: bool) -> Arc<RenderImage> {
         let key = (Arc::as_ptr(&icon) as usize, dark);

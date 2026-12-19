@@ -75,24 +75,88 @@ fn group_growth_pushes_a_chain_but_never_a_placed_card() {
 }
 
 #[test]
-fn mixed_search_branches_preserve_the_subject_and_keyboard_path() {
-    let root = Rect::new(400., -60., 250., 120.);
-    let map = search_map(
-        (1, root),
-        &[
-            vec![(2, Point::new(150., 70.)), (3, Point::new(125., 250.))],
-            vec![(4, Point::new(200., 120.))],
-            vec![(5, Point::new(170., 250.))],
-        ],
-    )
-    .unwrap()
-    .index();
-    assert_eq!(map.rect(1), Some(root));
-    assert_eq!(map.next(Some(1), Direction::Left), Some(4));
-    assert_eq!(map.next(Some(2), Direction::Right), Some(3));
-    for (id, r) in map.items() {
-        assert_eq!(map.query(r), [id]);
+fn a_search_map_grows_without_moving_anything_seen() {
+    use search::{search_map, Arm, Body, SearchPlan, Spot, Way};
+    let arm = |far, wide, body| Arm {
+        far,
+        wide,
+        body,
+        more: true,
+    };
+    let tall = Body::Rows(vec![220., 64., 64., 64.]);
+    let pictures = Body::Mosaic(vec![1.8, 0.7, 1.3, 1.5, f32::NAN]);
+    let tiles = Body::Tiles {
+        across: 3,
+        height: 200.,
+        count: 5,
+    };
+    let all = [
+        arm(true, false, pictures),
+        arm(false, false, tall.clone()),
+        arm(true, false, tall),
+        arm(false, true, tiles),
+    ];
+    for narrow in [false, true] {
+        let mut seen: Vec<Rect> = Vec::new();
+        for count in 0..=all.len() {
+            let map = search_map(&SearchPlan {
+                subject: 400.,
+                parts: 4,
+                part: 30.,
+                arms: all[..count].to_vec(),
+                narrow,
+                past: 3,
+                listed: 17,
+            });
+            let cells: Vec<Rect> = map
+                .arms
+                .iter()
+                .flat_map(|a| std::iter::once(a.head).chain(a.cells.clone()).chain(a.more))
+                .collect();
+            assert_eq!(cells[..seen.len()], seen[..]);
+            let things: Vec<Rect> = cells
+                .iter()
+                .copied()
+                .chain([map.subject])
+                .chain(map.parts.clone())
+                .chain(map.past.iter().map(|p| p.0))
+                .collect();
+            for (i, a) in things.iter().enumerate() {
+                assert!(a.valid());
+                for b in &things[i + 1..] {
+                    assert!(!a.overlaps(*b), "{a:?} {b:?}");
+                }
+            }
+            seen = cells;
+        }
     }
+    // Every row of a mosaic ends at the same edge.
+    let rows = search::mosaic(&[1.5, 1., 0.7, 2., 1.2, 1.2, 1.2], 340., 104.);
+    for r in &rows {
+        let end = rows
+            .iter()
+            .filter(|o| o.origin.y == r.origin.y)
+            .map(|o| o.end().x)
+            .fold(0., f32::max);
+        assert!((end - 340.).abs() < 0.1);
+    }
+    let map = search_map(&SearchPlan {
+        subject: 400.,
+        parts: 2,
+        part: 30.,
+        arms: all[..3].to_vec(),
+        narrow: false,
+        past: 2,
+        listed: 0,
+    });
+    let go = |from, way| map.next(from, way);
+    assert_eq!(go(Spot::Subject, Way::Right), Spot::Cell(1, 0));
+    assert_eq!(go(Spot::Subject, Way::Left), Spot::Past(0));
+    assert_eq!(go(Spot::Subject, Way::Down), Spot::Part(0));
+    assert_eq!(go(Spot::Cell(1, 0), Way::Down), Spot::Cell(1, 1));
+    assert_eq!(go(Spot::Cell(1, 0), Way::Left), Spot::Subject);
+    assert!(matches!(go(Spot::Cell(1, 0), Way::Right), Spot::Cell(0, _)));
+    assert_eq!(go(Spot::Cell(1, 0), Way::Up), Spot::Cell(1, 0));
 }
 
 #[test]

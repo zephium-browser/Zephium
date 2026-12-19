@@ -1,0 +1,560 @@
+//! Puts every result where it belongs: the subject's own pages aside, the
+//! rest under what there is to see in them.
+
+use super::words::{self, forwards, host, joined, label, names, tokens};
+use super::{pending, shopping, About, Branch, Details, Entry, Topic, MAX_READS};
+use crate::{Evidence, Hit, Item, Kind, Mode, Part, Picture, Role, Subject, Value};
+use std::collections::{HashMap, HashSet};
+use url::Url;
+
+/// Shops people know by name. Others are known by a price on the page.
+const SHOPS: [&str; 34] = [
+    "amazon",
+    "walmart",
+    "bestbuy",
+    "target",
+    "ebay",
+    "newegg",
+    "crutchfield",
+    "bhphotovideo",
+    "costco",
+    "microcenter",
+    "adorama",
+    "etsy",
+    "aliexpress",
+    "mediamarkt",
+    "saturn",
+    "currys",
+    "argos",
+    "otto",
+    "zalando",
+    "ikea",
+    "homedepot",
+    "lowes",
+    "wayfair",
+    "macys",
+    "nordstrom",
+    "rei",
+    "jbhifi",
+    "fnac",
+    "coolblue",
+    "bol",
+    "alza",
+    "allegro",
+    "rozetka",
+    "kaufland",
+];
+
+const TALK: [&str; 8] = [
+    "reddit.com",
+    "news.ycombinator.com",
+    "stackoverflow.com",
+    "stackexchange.com",
+    "quora.com",
+    "lobste.rs",
+    "lemmy.world",
+    "superuser.com",
+];
+
+pub(super) fn is_shop(url: &Url) -> bool {
+    SHOPS.contains(&label(url))
+}
+
+fn is_talk(url: &Url) -> bool {
+    let host = host(url);
+    TALK.iter()
+        .any(|t| host == *t || host.strip_suffix(t).is_some_and(|h| h.ends_with('.')))
+        || ["forum.", "forums.", "community.", "discuss."]
+            .iter()
+            .any(|p| host.starts_with(p))
+}
+
+/// The film a page plays, if that is what it is for.
+fn film(url: &Url) -> Option<Picture> {
+    let still = zephium_map::glance::video_still(url)?.picture?;
+    Some(Picture {
+        url: still,
+        width: Some(480),
+        height: Some(360),
+        shape: None,
+    })
+}
+
+fn is_film(url: &Url) -> bool {
+    film(url).is_some()
+        || host(url) == "vimeo.com"
+            && url
+                .path()
+                .trim_matches('/')
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+            && url.path().len() > 4
+}
+
+/// Where someone speaks for themselves: a profile, a channel.
+fn place(url: &Url) -> Option<&'static str> {
+    let path: Vec<&str> = url
+        .path_segments()
+        .map(|s| s.filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    Some(match (host(url), path.as_slice()) {
+        ("github.com", [_]) | ("github.com", [_, _]) => "GitHub",
+        ("youtube.com", [name]) if name.starts_with('@') => "YouTube",
+        ("youtube.com", ["c" | "channel" | "user", _]) => "YouTube",
+        ("linkedin.com", ["company" | "in" | "school", _]) => "LinkedIn",
+        ("x.com" | "twitter.com", [_]) => "X",
+        ("instagram.com", [_]) => "Instagram",
+        ("facebook.com", [_]) => "Facebook",
+        ("tiktok.com", [name]) if name.starts_with('@') => "TikTok",
+        ("discord.gg" | "discord.com", _) => "Discord",
+        ("bsky.app", ["profile", _]) => "Bluesky",
+        ("apps.apple.com", _) => "App Store",
+        ("play.google.com", _) => "Google Play",
+        ("apps.microsoft.com", _) => "Microsoft Store",
+        ("chromewebstore.google.com", _) => "Chrome Web Store",
+        _ => return None,
+    })
+}
+
+/// A page that only lists other pages.
+pub(super) fn is_listing(url: &Url) -> bool {
+    let first = url
+        .path_segments()
+        .and_then(|mut s| s.next())
+        .unwrap_or_default();
+    matches!(
+        first,
+        "topics" | "tag" | "tags" | "search" | "category" | "s"
+    ) || url.query_pairs().any(|(k, _)| matches!(&*k, "q" | "k"))
+        || host(url).starts_with("maps.")
+}
+
+pub(super) struct Sorted<'a> {
+    pub subject: &'a Subject,
+    pub details: &'a Details,
+    pub query: Vec<String>,
+    /// Every result that is a page, best first, those off the subject left out.
+    pub pages: Vec<&'a Hit>,
+    /// Results about something else that shares the words.
+    pub others: Vec<&'a Hit>,
+    pub images: Vec<&'a Hit>,
+    /// Pages the subject itself took.
+    pub taken: HashSet<String>,
+}
+
+fn speaks(item: &Item, query: &[String]) -> bool {
+    names(&item.title, query)
+        || names(item.url.as_str(), query)
+        || item.text.as_deref().is_some_and(|t| names(t, query))
+}
+
+impl<'a> Sorted<'a> {
+    pub fn new(subject: &'a Subject, details: &'a Details) -> Self {
+        let query = tokens(&subject.request().query);
+        let of = |kind: fn(Kind) -> bool| {
+            subject
+                .hits()
+                .iter()
+                .filter(move |h| kind(h.first.item.kind))
+        };
+        let images: Vec<&Hit> = of(|k| k == Kind::Image)
+            .filter(|h| h.first.item.picture.is_some())
+            .collect();
+        let web: Vec<&Hit> = of(|k| k == Kind::Web).collect();
+        let on = web.iter().filter(|h| speaks(&h.first.item, &query)).count();
+        let seen = images
+            .iter()
+            .filter(|h| speaks(&h.first.item, &query))
+            .count();
+        // The words were read as something else when no page says them but the
+        // pictures' pages do. Then those pages are what was searched for.
+        let astray = query.len() <= 4 && !web.is_empty() && on == 0 && seen >= 2;
+        let mut pages = Vec::new();
+        let mut others = Vec::new();
+        if astray {
+            let mut hosts = HashSet::new();
+            pages.extend(
+                images
+                    .iter()
+                    .copied()
+                    .filter(|h| hosts.insert(h.first.item.url.as_str())),
+            );
+            others = web;
+        } else {
+            pages = web;
+        }
+        Self {
+            subject,
+            details,
+            query,
+            pages,
+            others,
+            images,
+            taken: HashSet::new(),
+        }
+    }
+
+    pub fn looking(&self) -> bool {
+        pending(self.subject, Kind::Web)
+    }
+
+    pub fn official(&self, hit: &Hit) -> bool {
+        matches!(
+            self.subject.recognition(hit),
+            Some((
+                Role::Official,
+                Evidence::EntityLink | Evidence::Domain { .. }
+            ))
+        )
+    }
+
+    pub fn source(&self, item: &Item) -> Option<String> {
+        let detail = self.details.get(&item.url);
+        let said = detail.and_then(|d| d.site.as_deref()).or_else(|| {
+            Some(item.site.name.as_str()).filter(|s| !s.contains('.') || s.contains(' '))
+        });
+        words::source(&item.url, said)
+    }
+
+    /// Pictures the search itself found on the page at `url`.
+    pub fn pictures_of<'b>(&'b self, url: &'b Url) -> impl Iterator<Item = Picture> + 'b {
+        self.images
+            .iter()
+            .filter(move |h| same(&h.first.item.url, url))
+            .filter_map(|h| h.first.item.picture.clone())
+    }
+
+    /// Whether most of what was found sells one thing.
+    pub fn is_product(&self) -> bool {
+        let shops = self
+            .pages
+            .iter()
+            .filter(|h| is_shop(&h.first.item.url))
+            .count();
+        shops >= 3 && shops * 2 >= self.pages.len().min(10)
+    }
+
+    fn entry(&self, hit: &Hit) -> Entry {
+        let item = &hit.first.item;
+        let detail = self.details.get(&item.url);
+        let source = self.source(item);
+        let mut pictures: Vec<Picture> = hit
+            .records()
+            .filter_map(|r| r.item.picture.clone())
+            .collect();
+        if item.kind != Kind::Image {
+            pictures.extend(self.pictures_of(&item.url));
+            pictures.extend(detail.and_then(|d| d.picture.clone()));
+        }
+        let text = item
+            .text
+            .as_deref()
+            .or(detail.and_then(|d| d.text.as_deref()))
+            .map(|t| words::brief(t, 150));
+        let facts = hit.records().flat_map(|r| &r.item.facts);
+        let mut entry = Entry {
+            id: item.id.clone(),
+            title: words::title(&item.title, &item.url, source.as_deref()),
+            url: Some(item.url.clone()),
+            icon: item
+                .site
+                .icon
+                .clone()
+                .or_else(|| detail.and_then(|d| d.icon.clone())),
+            source,
+            text,
+            pictures,
+            when: item
+                .published
+                .as_deref()
+                .or(detail.and_then(|d| d.published.as_deref()))
+                .and_then(words::when),
+            price: hit
+                .price()
+                .map(|(p, _)| p.clone())
+                .or_else(|| detail.and_then(|d| d.price.clone())),
+            stock: detail.and_then(|d| d.in_stock),
+            rating: detail.and_then(|d| d.rating),
+            seconds: detail.and_then(|d| d.seconds),
+            waiting: !self.details.answered(&item.url),
+            ..Default::default()
+        };
+        for fact in facts {
+            let name = fact.name.to_lowercase();
+            match &fact.value {
+                Value::Series { points } => {
+                    entry.points = points
+                        .iter()
+                        .filter_map(|(date, v)| Some((date.clone(), v.parse().ok()?)))
+                        .collect();
+                    entry.unit.clone_from(&fact.unit);
+                }
+                Value::Text(t) if matches!(name.as_str(), "length" | "duration") => {
+                    entry.seconds = entry.seconds.or_else(|| clock(t));
+                }
+                Value::Number(n) if name == "rating" => {
+                    entry.rating = entry.rating.or_else(|| {
+                        let of_five = n.as_f64().filter(|n| (0. ..=5.).contains(n))?;
+                        Some(((of_five * 10.).round() as u8, None))
+                    });
+                }
+                _ => {}
+            }
+        }
+        entry
+    }
+
+    fn topic(&self, item: &Item) -> Topic {
+        match item.kind {
+            Kind::Video => Topic::Videos,
+            Kind::News => Topic::News,
+            Kind::Discussion => Topic::Discussions,
+            Kind::Product => Topic::Products,
+            Kind::Offer => Topic::Shops,
+            Kind::Organization => Topic::Companies,
+            Kind::Person => Topic::People,
+            Kind::Paper => Topic::Papers,
+            Kind::Filing => Topic::Filings,
+            Kind::Series => Topic::Figures,
+            Kind::Web | Kind::Place | Kind::Image => {
+                let priced = self
+                    .details
+                    .get(&item.url)
+                    .is_some_and(|d| d.price.is_some());
+                if is_film(&item.url) {
+                    Topic::Videos
+                } else if is_talk(&item.url) {
+                    Topic::Discussions
+                } else if (self.is_product() || shopping(self.subject))
+                    && (is_shop(&item.url) || priced)
+                {
+                    Topic::Shops
+                } else {
+                    Topic::Views
+                }
+            }
+        }
+    }
+
+    pub fn branches(&self, about: &About) -> Vec<Branch> {
+        let mut order: Vec<Topic> = Vec::new();
+        let mut by: HashMap<Topic, Vec<Entry>> = HashMap::new();
+        let mut titles = HashSet::new();
+        let mut put = |topic: Topic, entry: Entry| {
+            let known = if topic == Topic::Pictures {
+                entry.id.clone()
+            } else {
+                joined(&entry.title)
+            };
+            if known.is_empty() || !titles.insert(known) {
+                return;
+            }
+            if !by.contains_key(&topic) {
+                order.push(topic);
+            }
+            by.entry(topic).or_default().push(entry);
+        };
+        // Pages the pictures lead to take the place of the pages found.
+        let stand_in = self
+            .pages
+            .first()
+            .is_some_and(|h| h.first.item.kind == Kind::Image);
+        let in_order = self.subject.hits().iter().filter(|h| {
+            !matches!(h.first.item.kind, Kind::Web | Kind::Image) || {
+                h.first.item.kind == Kind::Web && !stand_in
+            }
+        });
+        let stand_ins = self.pages.iter().copied().filter(|_| stand_in);
+        for hit in stand_ins.chain(in_order) {
+            let item = &hit.first.item;
+            if self.taken.contains(&item.id)
+                || about.places.iter().any(|p| p.url == item.url)
+                || item.kind == Kind::Web && is_listing(&item.url)
+                || item.kind == Kind::Image && is_listing(&item.url)
+            {
+                continue;
+            }
+            let topic = self.topic(item);
+            let mut entry = self.entry(hit);
+            match topic {
+                Topic::Discussions => {
+                    let said = item
+                        .text
+                        .as_deref()
+                        .and_then(|t| words::remark(t, &self.query));
+                    entry.text = said;
+                    entry.waiting = false;
+                    if item.kind == Kind::Image {
+                        entry.id = format!("page-{}", item.id);
+                    }
+                    put(topic, entry);
+                    continue;
+                }
+                Topic::News => {
+                    if words::junk(&entry.title) {
+                        continue;
+                    }
+                    entry.waiting = false;
+                }
+                Topic::Videos => {
+                    entry.pictures.extend(film(&item.url));
+                }
+                // A shop's words are the same everywhere; the name is enough.
+                Topic::Shops => entry.text = None,
+                _ => {}
+            }
+            if item.kind == Kind::Image {
+                // The same result may also hang among the pictures.
+                entry.id = format!("page-{}", item.id);
+                entry.text = self
+                    .details
+                    .get(&item.url)
+                    .and_then(|d| d.text.as_deref())
+                    .map(|t| words::brief(t, 150));
+            }
+            put(topic, entry);
+        }
+        for hit in &self.others {
+            put(Topic::Other, self.entry(hit));
+        }
+        for entry in self.mosaic(about) {
+            put(Topic::Pictures, entry);
+        }
+        if let Some(entity) = self.subject.entity() {
+            for related in &entity.related {
+                put(
+                    Topic::Related,
+                    Entry {
+                        id: format!("related-{}", related.id),
+                        title: related.name.clone(),
+                        text: Some(related.why.clone()),
+                        pictures: related.picture.clone().into_iter().collect(),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        // Those that speak of the subject by name come first, and a story
+        // whose paper is known before one whose paper is not.
+        if let Some(news) = by.get_mut(&Topic::News) {
+            news.sort_by_key(|e| (!names(&e.title, &self.query), e.source.is_none()));
+        }
+        if let Some(products) = by.get_mut(&Topic::Products) {
+            products.sort_by_key(|e| e.price.is_none());
+        }
+        if let Some(shops) = by.get_mut(&Topic::Shops) {
+            shops.sort_by_key(|e| e.price.is_none());
+        }
+        order
+            .into_iter()
+            .filter_map(|topic| {
+                Some(Branch {
+                    topic,
+                    entries: by.remove(&topic)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Pictures with something to see: large enough, not the subject's own
+    /// again, and no more than two from one page.
+    fn mosaic(&self, about: &About) -> Vec<Entry> {
+        let mut pages: HashMap<&str, usize> = HashMap::new();
+        let shown = about.pictures.first().map(|p| &p.url);
+        self.images
+            .iter()
+            .filter(|h| {
+                let picture = h.first.item.picture.as_ref();
+                let large = picture.is_some_and(|p| {
+                    p.width.is_none_or(|w| w >= 240) && p.height.is_none_or(|h| h >= 160)
+                });
+                large && picture.map(|p| &p.url) != shown
+            })
+            .filter(|h| {
+                let from = pages.entry(h.first.item.url.as_str()).or_default();
+                *from += 1;
+                *from <= 2
+            })
+            .map(|h| Entry {
+                waiting: false,
+                ..self.entry(h)
+            })
+            .collect()
+    }
+
+    /// What is worth reading, the subject first.
+    pub fn wants(&self, about: &About, branches: &[Branch]) -> Vec<Url> {
+        let mut wants: Vec<Url> = Vec::new();
+        let mut want = |url: &Url| {
+            if !forwards(url) && !wants.contains(url) && wants.len() < MAX_READS {
+                wants.push(url.clone());
+            }
+        };
+        for hit in &self.pages {
+            if self.taken.contains(&hit.first.item.id) {
+                want(&hit.first.item.url);
+            }
+        }
+        about.url.iter().for_each(&mut want);
+        for topic in [Topic::Views, Topic::Shops, Topic::Videos, Topic::Products] {
+            let Some(branch) = branches.iter().find(|b| b.topic == topic) else {
+                continue;
+            };
+            for entry in branch.entries.iter().take(topic.first() + 1) {
+                entry.url.iter().for_each(&mut want);
+            }
+        }
+        wants
+    }
+
+    /// The subject's own places among what was found.
+    pub fn places(&self, name: &str) -> Vec<(String, Part)> {
+        let mut out: Vec<(String, Part)> = Vec::new();
+        for hit in &self.pages {
+            let item = &hit.first.item;
+            let Some(site) = place(&item.url) else {
+                continue;
+            };
+            let wanted = joined(name);
+            let own = joined(words::head(&item.title)) == wanted
+                || item
+                    .url
+                    .path_segments()
+                    .into_iter()
+                    .flatten()
+                    .any(|s| joined(s).starts_with(&wanted));
+            if own && !wanted.is_empty() && !out.iter().any(|(_, p)| p.name == site) {
+                out.push((
+                    item.id.clone(),
+                    Part {
+                        name: site.to_owned(),
+                        url: item.url.clone(),
+                    },
+                ));
+            }
+        }
+        out
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.subject.request().mode
+    }
+}
+
+/// "12:34" or "1:02:03", in seconds.
+fn clock(text: &str) -> Option<u32> {
+    let mut seconds = 0u32;
+    let mut parts = 0;
+    for part in text.trim().split(':') {
+        seconds = seconds
+            .checked_mul(60)?
+            .checked_add(part.parse::<u32>().ok().filter(|n| *n < 1000)?)?;
+        parts += 1;
+    }
+    (2..=3).contains(&parts).then_some(seconds)
+}
+
+/// The same page, whatever was added to its address to count visitors.
+pub(super) fn same(a: &Url, b: &Url) -> bool {
+    host(a) == host(b) && a.path().trim_end_matches('/') == b.path().trim_end_matches('/')
+}
