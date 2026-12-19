@@ -82,7 +82,14 @@ impl AnswerLayer {
         let cell = |r: usize, c: usize, cell: &Cell| {
             let words = cell.words();
             // What nobody knows is left blank.
-            let words = if empty(words) {
+            let item = rows
+                .get(r)
+                .and_then(|row| row.first())
+                .and_then(|name| match name {
+                    Cell::Observed(_, n) => Some(*n),
+                    _ => None,
+                });
+            let words = if item.is_none() && empty(words) {
                 String::new()
             } else {
                 capital(words)
@@ -92,6 +99,7 @@ impl AnswerLayer {
                 words: words.into(),
                 source: match cell {
                     Cell::Observed(_, n) => Some(*n),
+                    Cell::Label(_) => item,
                     _ => None,
                 },
                 new: self.fresh(id, r << 6 | c),
@@ -110,6 +118,9 @@ impl AnswerLayer {
             .iter()
             .enumerate()
             .filter(|(_, row)| {
+                if matches!(row.first(), Some(Cell::Observed(..))) {
+                    return true;
+                }
                 let blank = row.iter().skip(1).filter(|c| empty(c.words())).count();
                 let mut said = row.iter().skip(1).map(Cell::words);
                 let first = said.next();

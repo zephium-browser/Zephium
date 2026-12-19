@@ -181,7 +181,7 @@ async fn partial_refresh_keeps_the_other_picture_and_date_and_stops_before_a_wri
         .filter_map(|row| row.outcome.as_ref())
         .collect::<Vec<_>>();
     assert_eq!(finished.len(), 1);
-    assert_eq!(finished[0].line, "Updated Pears and 1 more");
+    assert_eq!(finished[0].line, "Pears: $50; Apples: $70");
     assert!(finished[0].picture.is_some());
     assert!(rows
         .iter()

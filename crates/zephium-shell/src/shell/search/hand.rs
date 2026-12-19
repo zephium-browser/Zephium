@@ -96,7 +96,7 @@ impl SearchLayer {
 
     /// Where the first picture in view is in the window.
     #[cfg(feature = "check-app")]
-    pub fn a_picture(&self, cx: &gpui::App) -> Option<Point> {
+    pub fn a_picture(&self, cx: &gpui::App) -> Option<(Point, String)> {
         let canvas = self.canvas.read(cx);
         let (camera, view) = (canvas.camera(), canvas.viewport());
         self.spots().into_iter().find_map(|spot| {
@@ -105,7 +105,10 @@ impl SearchLayer {
             let inside = view
                 .expand(Point::new(-60., -90.))
                 .overlaps(Rect::new(at.x, at.y, 1., 1.));
-            inside.then_some(at)
+            let Spot::Cell(arm, i) = spot else {
+                return None;
+            };
+            inside.then_some((at, self.entry(arm, i)?.url.as_ref()?.to_string()))
         })
     }
 

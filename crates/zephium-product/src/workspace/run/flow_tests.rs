@@ -7,12 +7,16 @@ use std::sync::{
 };
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile, work::model::*};
 
+mod replay;
+
 /// Serves a search with six results; each page takes a moment.
 struct Web {
     product: ProductService,
     reading: AtomicUsize,
     most: AtomicUsize,
     read: Mutex<Vec<String>>,
+    /// How opened pages come to stand, the first one first.
+    stands: Mutex<Vec<Shown>>,
 }
 
 impl Checkpoints for Web {
@@ -40,6 +44,13 @@ impl Host for Web {
     }
     fn reads_results(&self) -> bool {
         true
+    }
+    fn present(&self, _: Key, _: CardId) -> impl Future<Output = Shown> + Send + 'static {
+        let shown = self.stands.lock().unwrap().pop();
+        async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            shown.unwrap_or(Shown::Clear)
+        }
     }
     async fn picture(&self, _: Key, _: String) -> Result<Vec<u8>> {
         use base64::Engine as _;
@@ -143,15 +154,8 @@ fn model(script: Arc<Script>) -> LeadModel {
     }
 }
 
-async fn run(
-    replies: Vec<Reply>,
-) -> (
-    tempfile::TempDir,
-    RunService<Web>,
-    Run<Web>,
-    LeadModel,
-    Arc<Script>,
-) {
+/// An empty profile with a space and a workspace in it.
+async fn opened() -> (tempfile::TempDir, ProductService, Scope) {
     let directory = tempfile::tempdir().unwrap();
     let product = ProductService::open(
         directory.path().into(),
@@ -182,6 +186,19 @@ async fn run(
         .await
         .unwrap();
     scope.workspace = op.workspace;
+    (directory, product, scope)
+}
+
+async fn run(
+    replies: Vec<Reply>,
+) -> (
+    tempfile::TempDir,
+    RunService<Web>,
+    Run<Web>,
+    LeadModel,
+    Arc<Script>,
+) {
+    let (directory, product, scope) = opened().await;
     let service = RunService::new(
         product.clone(),
         Arc::new(Web {
@@ -189,6 +206,7 @@ async fn run(
             reading: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
             read: Mutex::default(),
+            stands: Mutex::default(),
         }),
     );
     let request = Request {
@@ -308,6 +326,16 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     let last = shown.last().unwrap();
     assert!(last.1 > first.1, "{shown:?}");
     assert_eq!(script.1.lock().unwrap().len(), 2, "two turns in all");
+    // Pages the run opened by itself are no second look of the model's, and
+    // a tool with nothing behind it is not offered.
+    let writing: Vec<_> = script.1.lock().unwrap()[1]
+        .tools
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    for (name, offered) in [("web_search", true), ("read_results", true), ("use", false)] {
+        assert_eq!(writing.contains(&name.to_owned()), offered, "{name}");
+    }
     assert_eq!(run.status_now(), TaskState::Done);
     let outputs = run.outputs().unwrap();
     let Output::Table(rows, pick) = &outputs[&3] else {
@@ -317,7 +345,112 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1][1], "2 minutes");
     assert_eq!(*pick, Some(2));
+
+    // Asking further takes the answer along, and the pages it rests on.
+    let scope = run.key().scope();
+    let answer = run.state.card.unwrap().0;
+    let item = card(&service.product, scope, answer).await.unwrap();
+    let further = service
+        .start(
+            scope,
+            Request {
+                words: "Which one is quieter?".into(),
+                selected: vec![Selection {
+                    card: answer,
+                    changed: item.changed,
+                    quote: None,
+                }],
+                workspace: false,
+                workflows: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let before = &further.state.sources;
+    assert!(matches!(before[0].kind, CardKind::Answer(_)));
+    assert!(before[0].text.contains("Recommended: Kettle 3"));
+    assert!(before[1..].iter().any(|s| s.text.contains("$39.50")));
+    assert!(further.state.queue.is_empty() && further.looks_first());
+    // Only public pages were read, so the web may be searched freely.
+    assert!(!further.state.earlier.private);
+    // New facts are cited to the pages, never to the earlier answer.
+    let mut cell: Part = serde_json::from_value(json!({"kind":"table","columns":["","A"],
+        "rows":[[{"label":"Price"},{"observed":{"text":"$39.50","source":1}}]]}))
+    .unwrap();
+    answer::prune(&mut cell, before).unwrap();
+    let Part::Table { rows, .. } = &cell else {
+        panic!("no table")
+    };
+    assert!(matches!(&rows[0][1], answer::Cell::Observed(f) if f.source > 1));
     service.product.close().await.unwrap();
+}
+
+#[test]
+fn a_pick_needs_a_choice_and_follows_the_controls() {
+    let sources = [page(
+        "Car A uses 10 kWh. Car B uses 20 kWh and costs 30 €. Car A costs 40 €.",
+    )];
+    let block = |id: u16, part: Value| -> Block {
+        serde_json::from_value(json!({"id":id,"part":part})).unwrap()
+    };
+    let mut answer = Answer::default();
+    let control = |label: &str| json!({"kind":"control","label":label,"input":{"number":{"min":0,"max":50}},"value":10});
+    answer.put(block(1, control("Trips"))).unwrap();
+    let year = |fixed: &str, each: &str| json!({"calculated":format!("s1(\"{fixed}\") + c1 * s1(\"{each}\")"),"unit":"EUR"});
+    let table = |rows: Value, columns: Value, pick: u8| -> Part {
+        serde_json::from_value(json!({"kind":"table","columns":columns,"rows":rows,"pick":pick}))
+            .unwrap()
+    };
+    let costs = json!([[{"label":"A year"}, year("40 €", "10 kWh"), year("30 €", "20 kWh")]]);
+    answer.design = Some(Design {
+        language: "de".into(),
+        controls: vec!["Trips".into()],
+        choice: Choice::Least,
+        options: vec!["Car A".into(), "Car B".into()],
+    });
+    let mut two = table(costs.clone(), json!(["", "Car A", "Car B"]), 1);
+    assert_eq!(answer.choice(&mut two).unwrap(), None);
+    answer.put(Block { id: 2, part: two }).unwrap();
+    let picked = |answer: &mut Answer| {
+        let outputs = answer.refresh(&sources, "").unwrap();
+        let Output::Table(_, pick) = outputs[&2] else {
+            panic!("no table")
+        };
+        pick
+    };
+    assert_eq!(picked(&mut answer), Some(1));
+    // Without any trips the other one costs less, and with one they tie.
+    answer.set(1, 0).unwrap();
+    assert_eq!(picked(&mut answer), Some(2));
+    answer.set(1, 1).unwrap();
+    assert_eq!(picked(&mut answer), None);
+
+    // A contrary pick is overwritten, including one supplied as a formula.
+    answer.set(1, 10).unwrap();
+    let mut wrong = table(costs, json!(["", "Car A", "Car B"]), 2);
+    answer.choice(&mut wrong).unwrap();
+    answer.put(Block { id: 2, part: wrong }).unwrap();
+    assert_eq!(picked(&mut answer), Some(1));
+    let Part::Text { title, text, .. } = &answer.blocks().last().unwrap().part else {
+        panic!()
+    };
+    assert_eq!(title, "Car A · 140 €");
+    assert_eq!(text, "Das sind 90 € weniger als bei Car B (230 €).");
+    let mut doc = Document {
+        answer,
+        sources: sources.to_vec(),
+        outputs: BTreeMap::new(),
+        request: String::new(),
+    };
+    doc.outputs = doc.answer.render(&doc.sources, "").unwrap();
+    let changes = doc.recalculate(1, 0).unwrap();
+    assert!(changes.iter().any(|e| matches!(e, Event::Part(Block { part: Part::Text {title, ..}, .. }, _) if title == "Car B · 30 €")));
+    let mut answer = doc.answer;
+    answer.design = None;
+    let split = json!([[{"label":"Fuel"}, year("40 €", "10 kWh"), {"observed":{"text":"10 kWh","source":1}}]]);
+    let mut split = table(split, json!(["", "Cost", "Basis"]), 1);
+    assert_eq!(answer.choice(&mut split).unwrap(), None);
+    assert!(matches!(split, Part::Table { pick: None, .. }));
 }
 
 #[tokio::test]
@@ -558,7 +691,7 @@ fn a_cost_table_is_worked_out_to_its_total_or_sent_back() {
         {"label":"Ticket","fact":{"text":"7.25 euros","source":2}},
     ]}))
     .unwrap();
-    answer::one_way(&mut text);
+    answer::one_way(&mut text, "en");
     let mut answer = Answer::default();
     answer
         .put(Block {
@@ -620,7 +753,7 @@ fn page(text: &str) -> Source {
 
 #[test]
 fn a_promised_fact_is_searched_and_a_slip_costs_no_turn() {
-    let queries = |searches: Value| -> Vec<String> {
+    let queries = |searches: Value| -> Vec<(String, Option<u8>)> {
         let call = WorkModelToolCall {
             id: "1".into(),
             name: "look".into(),
@@ -632,18 +765,25 @@ fn a_promised_fact_is_searched_and_a_slip_costs_no_turn() {
             .unwrap()
             .into_iter()
             .filter_map(|(t, _)| match t {
-                Ok(Tool::WebSearch { query }) => Some(query),
+                Ok(Tool::WebSearch { query, step }) => Some((query, step)),
                 _ => None,
             })
             .collect()
     };
+    // Each says the step it serves; a step without one gets its own words,
+    // ahead of a second search for another step.
+    let many = json!([{"step":1,"query":"Model 3 test"},{"step":1,"query":"ID.3 test"},
+        {"step":1,"query":"EV test"},{"step":1,"query":"EV table"}]);
+    let many = queries(many);
+    assert_eq!(many.len(), 4);
     assert_eq!(
-        queries(json!(["Tesla Model 3 price", "ID.3 consumption"]))[2],
-        "German electricity and fuel rates"
+        many[1],
+        ("German electricity and fuel rates".into(), Some(2))
     );
+    let named = queries(json!(["electricity rates German households"]));
     assert_eq!(
-        queries(json!(["electricity rates German households"])).len(),
-        1
+        named,
+        [("electricity rates German households".into(), Some(2))]
     );
 
     let block = |id: u16, part: Value| -> Block {
@@ -708,4 +848,641 @@ fn what_was_not_found_is_no_fact_and_nothing_is_cut_in_half() {
     .unwrap();
     answer::fit(&mut plan);
     assert!(matches!(&plan, Part::Plan { items, .. } if items[0].text == "Alfama at sunset"));
+}
+
+#[tokio::test]
+async fn a_page_under_a_consent_wall_leaves_the_canvas_and_stays_a_source() {
+    let (_dir, service, mut run, lead, _script) = run(vec![look()]).await;
+    run.host.stands.lock().unwrap().push(Shown::Covered);
+    let (mut opened, mut read, mut declined) = (vec![], vec![], false);
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < until && !(declined && read.len() + 1 >= opened.len()) {
+        for event in run.advance(&lead).await.unwrap() {
+            match event {
+                Event::Step(Activity::Opened(id)) => opened.push(id),
+                Event::Step(Activity::Read(id, _)) => read.push(id),
+                Event::Step(Activity::Declining) => declined = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(declined);
+    let scope = run.key().scope();
+    let gone = opened[0];
+    assert!(!read.contains(&gone), "it was never called read");
+    assert!(card(&service.product, scope, gone).await.is_err());
+    // Its words are cited from the search that found it.
+    assert!(run.state.sources.iter().all(|s| s.card != gone));
+    let pages = run.state.sources.iter().filter(|s| s.page.is_some());
+    assert!(pages.clone().count() >= opened.len());
+    for s in pages {
+        assert!(card(&service.product, scope, s.card).await.is_ok());
+    }
+    run.save().await.unwrap();
+    service.load(run.key()).await.unwrap();
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn a_workspace_name_is_whole() {
+    for (words, name) in [
+        ("Headphones for flights.", "Headphones for flights"),
+        (
+            "How does GPUI compare with Tauri for a canvas application?",
+            "How does GPUI compare with Tauri",
+        ),
+        (
+            "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?",
+            "Compare the A7C II and A7 III",
+        ),
+        (
+            "A weekend in Lisbon in March for two, flying from Berlin",
+            "A weekend in Lisbon in March for two",
+        ),
+        (
+            "Tesla Model 3 or VW ID.3: which?",
+            "Tesla Model 3 or VW ID.3",
+        ),
+    ] {
+        assert_eq!(tools::whole_name(words).as_deref(), Some(name));
+    }
+    assert_eq!(tools::whole_name(" "), None);
+}
+
+#[test]
+fn words_do_not_stand_against_the_sums() {
+    let sources = [page(
+        "Model 3 uses 18.52 kWh. ID.3 uses 18.88 kWh. A kWh costs 0.36 €.",
+    )];
+    let block = |id: u16, part: Value| -> Block {
+        serde_json::from_value(json!({"id":id,"part":part})).unwrap()
+    };
+    let mut answer = Answer::default();
+    answer.design = Some(Design {
+        language: "en".into(),
+        choice: Choice::Most,
+        options: vec!["A".into(), "B".into(), "C".into()],
+        controls: vec![],
+    });
+    for (title, text) in [
+        ("VW ID.3 is slightly cheaper to charge", "It is."),
+        ("Verdict", "Der ID.3 ist günstiger. Mehr dazu unten."),
+        ("{runner} wins", "{winner} {amount} {other} {difference}"),
+    ] {
+        let lead = block(
+            1,
+            json!({"kind":"text","title":title,"text":text,"sources":[1]}),
+        );
+        assert!(answer.accepts(&lead).is_err());
+    }
+    let table = |unit: &str| {
+        block(
+            2,
+            json!({"kind":"table","columns":["","A","B","C"],
+        "pick":"if(s1(\"18.52 kWh\") <= 20, 1, 3)",
+        "rows":[[{"label":"Energy"},
+        {"calculated":"s1(\"18.52 kWh\")","unit":"kWh"},
+        {"calculated":"s1(\"18.88 kWh\")","unit":unit},
+        {"calculated":"s1(\"18.88 kWh\") - 0.001","unit":"kWh"}]]}),
+        )
+    };
+    for unit in ["km", "kWh"] {
+        let mut b = table(unit);
+        answer.choice(&mut b.part).unwrap();
+        answer.put(b).unwrap();
+        let result = answer.refresh(&sources, "");
+        if unit == "km" {
+            assert!(result.is_err());
+            continue;
+        }
+        let outputs = result.unwrap();
+        assert!(matches!(outputs[&2], Output::Table(_, Some(2))));
+        let lead = &answer.blocks().last().unwrap().part;
+        assert!(
+            matches!(lead,Part::Text {title,text,..} if title=="B · 18.88 kWh" && text=="That’s 0.001 kWh more than C (18.879 kWh).")
+        );
+        for text in ["B wins.", "It costs €5.", "The difference is {1}."] {
+            assert!(!answer.qualitative(text));
+        }
+    }
+}
+
+#[test]
+fn the_dial_and_the_calculation_share_the_same_decimal_scale() {
+    let parse = |value: f64| {
+        let call = WorkModelToolCall {
+            id: "1".into(),
+            name: "publish".into(),
+            arguments: json!({"blocks":[{"id":1,"part":{
+                "kind":"control","label":"Rate","unit":"EUR/kWh","decimals":4,
+                "value":value, "input":{"range":{"min":0,"max":1,"step":0.0001}}
+            }}]}),
+        };
+        model::parse(call).unwrap().remove(0).0
+    };
+    assert!(parse(0.36181).is_err());
+    let Ok(Tool::Publish { block }) = parse(0.3618) else {
+        panic!()
+    };
+    let mut answer = Answer::default();
+    answer.put(block).unwrap();
+    answer.put(serde_json::from_value(json!({"id":2,"part":{
+        "kind":"table","columns":["","Cost"],"rows":[[{"label":"Total"},{"calculated":"c1 * 50","unit":"EUR"}]]
+    }})).unwrap()).unwrap();
+    let mut saved: Answer = serde_json::from_slice(&encoded(&answer).unwrap()).unwrap();
+    let values = saved.render(&[], "").unwrap();
+    let Output::Control(ticks, format) = &values[&1] else {
+        panic!()
+    };
+    assert_eq!(format.display(*ticks, ""), "€0.3618/kWh");
+    assert!(matches!(&values[&2],Output::Table(rows,_) if rows[0][1] == "€18.09"));
+    saved.design = Some(Design {
+        choice: Choice::None,
+        controls: vec!["Rate".into()],
+        options: vec![],
+        language: "fr".into(),
+    });
+    saved.set(1, 3200).unwrap();
+    let values = saved.render(&[], "").unwrap();
+    let Output::Control(ticks, format) = &values[&1] else {
+        panic!()
+    };
+    assert_eq!(format.display(*ticks, ""), "0,3200 €/kWh");
+    assert!(matches!(&values[&2],Output::Table(rows,_) if rows[0][1]=="16 €"));
+}
+
+#[tokio::test]
+async fn a_refused_look_is_retried_once_before_writing() {
+    let bad = || {
+        (
+            0,
+            vec![(
+                "look",
+                json!({"steps":["One"], "choice":"least","options":["A","B"],"language":"en"}),
+            )],
+        )
+    };
+    let (_dir, service, mut run, lead, script) = run(vec![bad(), bad()]).await;
+    // No speculative search for a private question. A rejected plan with
+    // pages already available proceeds to writing from those pages.
+    run.state.request.words = "Find the message from a@example.org".into();
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Err(e) = run.advance(&lead).await {
+                break e;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, Error::Unavailable);
+    {
+        let requests = script.1.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].messages.iter().any(|m| matches!(m,WorkModelMessage::User(parts) if parts.iter().any(|p| matches!(p,WorkModelPart::Text(t) if t.contains("two to four nonempty steps"))))));
+    }
+    assert!(run.answer_card().is_none());
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn the_recommendation_is_cited_and_follows_the_budget_without_prose() {
+    let sources = [page("Large $50"), page("Small $20")];
+    let mut answer = Answer::default();
+    answer.design = Some(Design {
+        choice: Choice::Recommend,
+        controls: vec!["Budget".into()],
+        options: vec![],
+        language: "en".into(),
+    });
+    for block in [
+        json!({"id":1,"part":{"kind":"control","label":"Budget","unit":"USD","input":{"number":{"min":0,"max":60}},"value":60}}),
+        json!({"id":2,"part":{"kind":"table","title":"Sizes","columns":["","Large","Small"],"rows":[[{"label":"Price"},{"observed":{"text":"$50","source":1}},{"observed":{"text":"$20","source":2}}]],"pick":"if(s1(\"$50\") <= c1, 1, if(s2(\"$20\") <= c1, 2, 0))"}}),
+    ] {
+        answer.put(serde_json::from_value(block).unwrap()).unwrap();
+    }
+    for (n, expected, refs) in [
+        (60, "Large", vec![1]),
+        (35, "Small", vec![2]),
+        (0, "Sizes", vec![1, 2]),
+    ] {
+        answer.set(1, n).unwrap();
+        answer.refresh(&sources, "").unwrap();
+        assert!(
+            matches!(&answer.blocks().last().unwrap().part,Part::Text {title,sources,..} if title==expected && *sources==refs)
+        );
+    }
+}
+
+#[test]
+fn calculated_results_must_use_each_input_and_balance_units() {
+    let sources = [page("Subscription $9/month. Setup $5. Parcel 8 kg.")];
+    let mut answer = Answer::default();
+    answer.put(serde_json::from_value(json!({"id":1,"part":{"kind":"control","label":"Term","unit":"months","input":{"number":{"min":1,"max":60}},"value":24}})).unwrap()).unwrap();
+    let check = |expression: &str, unit: &str| {
+        let part = serde_json::from_value(json!({"kind":"table","columns":["","Cost"],"rows":[[{"label":"Charge"},{"calculated":expression,"unit":unit}]]})).unwrap();
+        take_why();
+        answer.check_sums(&part, &sources, "")
+    };
+    check(r#"s1("$9/month") * c1 + s1("$5")"#, "USD").unwrap();
+    for (formula, input) in [
+        (r#"s1("$9/month") * c1 / 9"#, "$9"),
+        (r#"s1("$9/month") * c1 / s1("$9/month")"#, "$9"),
+        (r#"s1("$5") * c1 / c1"#, "c1"),
+        (r#"s1("$5") + 0 * s1("$9/month")"#, "$9"),
+    ] {
+        assert_eq!(check(formula, "USD"), Err(Error::Invalid));
+        assert!(take_why().unwrap().contains(input));
+    }
+    for (formula, unit) in [
+        (r#"s1("$9/month") * c1"#, "EUR"),
+        (r#"s1("$9/month") / c1"#, "USD"),
+        (r#"s1("$9/month") * s1("8 kg")"#, "USD"),
+        (r#"s1("$9")"#, "USD"),
+        (r#"s1("$5") + s1("8 kg")"#, "USD"),
+    ] {
+        assert!(check(formula, unit).is_err(), "{formula}");
+    }
+}
+
+#[test]
+fn a_rate_is_not_transferable_between_customers_or_dates() {
+    let sources = [page("July 9, 2022\nCapacity: 9 litres.\nNew customers pay $17 in March 2025.\n| Class | Effective from 8 May 2023 |\n| Adult | 3.25% |")];
+    let check = |label: &str, amount: &str, request: &str| {
+        let part = serde_json::from_value(json!({"kind":"table","columns":["","Rate"],"rows":[[{"label":label},{"observed":{"text":amount,"source":1}}]]})).unwrap();
+        Answer::default().check_sums(&part, &sources, request)
+    };
+    check("Capacity", "9 litres", "").unwrap();
+    assert!(check("March 2025", "$17", "").is_err());
+    check("New customers, March 2025", "$17", "").unwrap();
+    assert!(check("New customers, March 2025", "$17", "March 2024").is_err());
+    assert!(check("Annual rate", "3.25%", "January 2024").is_err());
+}
+
+#[test]
+fn an_unpriced_item_survives_and_the_partial_budget_recalculates() {
+    let sources = [page("A workshop. Clay is $18 per person. Bring a smock.")];
+    let schedule = json!({ "lead":"Reserve the workshop.", "sources":[1],
+        "title":"Workshop",
+        "heading":"Steps","days":false,"steps":[{"text":"Bring a smock.","source":1},{"text":"Collect the clay.","source":1}],
+        "currency":"USD","limit":2,"controls":[
+            {"label":"People","unit":"people","min":1,"max":10,"value":3},
+            {"label":"Limit","unit":"USD","min":0,"max":500,"value":80}],
+        "costs":[{"label":"Clay","formula":"s1(\"$18\") * c1"},{"label":"Smock","formula":""}],
+        "labels":{"item":"Item","cost":"Cost","total":"Total","partial":"Partial total","remaining":"Left","unknown":"Price missing"}
+    });
+    let (mut answer, issues) = answer::check(&schedule, &sources, "", &[1]);
+    assert!(issues.is_empty(), "{issues:?}");
+    for (people, total, left) in [(3, "$54", "$26"), (5, "$90", "−$10")] {
+        answer.set(1, people).unwrap();
+        let values = answer.render(&sources, "").unwrap();
+        let Output::Table(rows, None) = &values[&5] else {
+            panic!()
+        };
+        assert_eq!(rows[1], ["Smock", "Price missing"]);
+        assert_eq!(rows[2], ["Partial total", total]);
+        assert_eq!(rows[3], ["Left", left]);
+    }
+}
+
+#[tokio::test]
+async fn a_paused_plan_explains_the_gap_without_becoming_a_finished_answer() {
+    let (_directory, service, mut run, lead, _) = run(vec![]).await;
+    run.state.sources.push(page("No opening times."));
+    run.state.answer.design = Some(Design {
+        choice: Choice::Plan,
+        controls: vec![],
+        options: vec![],
+        language: "en".into(),
+    });
+    run.stalls = 3;
+    while run.status_now() == TaskState::Running {
+        if let Err(e) = run.advance(&lead).await {
+            assert_eq!(e, Error::Capacity);
+            break;
+        }
+    }
+    assert_eq!(run.status_now(), TaskState::Waiting);
+    assert!(matches!(&run.answer().blocks()[0].part,Part::Text{sources,..} if sources==&[1]));
+    let resumed = service.resume(run.key()).await.unwrap();
+    assert!(resumed.answer().blocks().is_empty());
+    assert!(resumed.answer().missing_parts().is_some());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn disagreement_gets_one_correction_then_the_table_without_a_winner() {
+    let bad = || {
+        (
+            0,
+            vec![(
+                "answer",
+                json!({
+                    "lead":"North wins.","sources":[1,2],"ranking":{
+                        "metric":"Dry mass","unit":"g","direction":"less","winner":"North",
+                        "options":[{"name":"North","formula":"s1('120 g')"},{"name":"South","formula":"s2('90 g')"}]
+                    }
+                }),
+            )],
+        )
+    };
+    let (_directory, service, mut run, lead, script) = run(vec![bad(), bad()]).await;
+    run.state.sources = vec![page("North weighs 120 g."), page("South weighs 90 g.")];
+    run.dug = true;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while run.status_now() == TaskState::Running {
+            run.advance(&lead).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(run.status_now(), TaskState::Done);
+    {
+        let calls = script.1.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].messages.iter().any(|m| matches!(m,WorkModelMessage::User(parts) if parts.iter().any(|p|matches!(p,WorkModelPart::Text(t) if t.contains("winner was North") && t.contains("calculation gives South"))))));
+    }
+    assert!(run
+        .outputs()
+        .unwrap()
+        .values()
+        .any(|v| matches!(v,Output::Table(rows,None) if rows[0][1..]==["120 g","90 g"])));
+    assert!(run.answer().insufficient());
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn a_price_belongs_to_its_page_and_bad_rows_do_not_erase_a_plan() {
+    let sources = [
+        page("Student $12. Adult $12. Family $32."),
+        page("Train $47."),
+    ];
+    let (answer, issues) = answer::check(
+        &json!({
+            "sources":[1,99],"lead":"Reserve the hall first.",
+            "steps":[{"source":1,"text":"Confirm the booking."},{"source":99,"text":"Another place."}],
+            "currency":"USD","costs":[{"label":"Admission","formula":"s1('Adult $12')"},{"label":"Travel","formula":"s1('$47')"}]
+        }),
+        &sources,
+        "",
+        &[1, 2],
+    );
+    assert!(!issues.is_empty());
+    assert!(answer
+        .blocks()
+        .iter()
+        .any(|b| matches!(&b.part,Part::Text{sources,..} if sources==&[1])));
+    assert!(answer
+        .blocks()
+        .iter()
+        .any(|b| matches!(&b.part,Part::Plan{items,..} if items.len()==1)));
+    assert!(answer.render(&sources,"").unwrap().values().any(|out|matches!(out,Output::Table(rows,None) if rows[1][1]=="—" && rows[2]==["Partial total","$12"])));
+}
+
+#[test]
+fn a_reopened_answer_keeps_the_basis_when_controls_reverse_the_result() {
+    let sources = [page("One copy $4. Bundle $22.")];
+    let (answer, issues) = answer::check(
+        &json!({
+            "lead":"Local collection only.","sources":[1],"controls":[
+                {"label":"Copies","value":2,"min":1,"max":10},
+                {"label":"Unused","value":3,"min":1,"max":8}],
+            "currency":"USD","limit":0,"labels":{"total":"Total"},
+            "steps":[{"source":1,"text":"Collect in person."}],
+            "costs":[{"label":"Singles","formula":"s1('$4') * c1 + c2 - c2"},{"label":"Bundle","formula":"s1('$22')"}],
+            "ranking":{"metric":"Price","unit":"USD","direction":"less","winner":"Singles",
+              "options":[{"name":"Singles","formula":"s1('$4') * c1 + c2 - c2"},{"name":"Bundle","formula":"s1('$22')"}]}
+        }),
+        &sources,
+        "",
+        &[1],
+    );
+    assert!(issues.is_empty(), "{issues:?}");
+    let mut reopened: Answer =
+        serde_json::from_slice(&serde_json::to_vec(&answer).unwrap()).unwrap();
+    assert_eq!(
+        reopened
+            .blocks()
+            .iter()
+            .filter(|b| matches!(b.part, Part::Table { .. }))
+            .count(),
+        1
+    );
+    assert!(reopened.set(2, 4).is_err());
+    reopened.set(1, 7).unwrap();
+    let out = reopened.refresh(&sources, "").unwrap();
+    assert!(out.values().any(|v| matches!(v, Output::Table(_, Some(2)))));
+    assert!(
+        matches!(&reopened.blocks()[0].part,Part::Text{title,text,..} if title.contains("Bundle") && text.contains("Local collection only."))
+    );
+}
+
+#[test]
+fn an_unchecked_claim_cannot_break_a_tie_in_a_plain_table() {
+    let sources = [page("North weighs 50 g. South weighs 50 g.")];
+    let (answer, issues) = answer::check(
+        &json!({
+            "lead":"North is heavier.", "sources":[1],
+            "table":{"columns":["Sample","Weight"],"rows":[["North","50 g"],["South","50 g"]]}
+        }),
+        &sources,
+        "",
+        &[1],
+    );
+    assert!(!issues.is_empty());
+    assert!(answer.insufficient());
+    assert!(answer
+        .render(&sources, "")
+        .unwrap()
+        .values()
+        .any(|v| matches!(v,Output::Table(rows,None) if rows.len()==2)));
+}
+
+#[test]
+fn a_locked_price_stays_cited_without_a_dial() {
+    let sources = [page("Admission $11.")];
+    let (answer, issues) = answer::check(
+        &json!({
+            "lead":"Reserve tickets.", "sources":[1],
+            "controls":[{"label":"Admission","value":11,"min":11,"max":11,"evidence":"s1('$11')"}],
+            "currency":"USD","costs":[{"label":"Tickets","formula":"2 * c1"}]
+        }),
+        &sources,
+        "",
+        &[1],
+    );
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(answer
+        .render(&sources, "")
+        .unwrap()
+        .values()
+        .any(|v| matches!(v,Output::Table(rows,None) if rows[0][1]=="$22")));
+    assert!(!answer
+        .blocks()
+        .iter()
+        .any(|b| matches!(b.part, Part::Control { .. })));
+}
+
+#[test]
+fn the_same_annual_rate_is_a_tie_even_when_the_writer_picks_a_winner() {
+    let sources = [page("| **Direct Saver** | 3.40% gross/AER | 3.65% gross/AER |\n| **Income Bonds** | 3.40% gross/3.45% AER | 3.59% gross/3.65% AER |")];
+    let request = "Which paid higher annual interest on 1 January 2024, the UK NS&I Direct Saver or the Income Bonds? Compare AER.";
+    let mut draft = json!({
+        "lead":"Income Bonds paid the higher AER on 1 January 2024: 3.65%, compared with Direct Saver at 3.65%?",
+        "sources":[1],"table":{"columns":["Account","AER"],"rows":[["Direct Saver","3.65%"],["Income Bonds","3.65%"]]}
+    });
+    for ranked in [false, true] {
+        if ranked {
+            draft["ranking"] = json!({"metric":"AER","direction":"more","winner":"Income Bonds","unit":"%",
+                "options":[{"name":"Direct Saver","formula":"s1('3.65% gross/AER')"},
+                           {"name":"Income Bonds","formula":"s1('3.65% AER')"}]});
+        }
+        let (answer, issues) = answer::check(&draft, &sources, request, &[1]);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(
+            matches!(&answer.blocks()[0].part, Part::Text {title,text,..}
+            if title=="Direct Saver = Income Bonds" && text=="The result is the same (3.65%).")
+        );
+        assert!(answer
+            .render(&sources, request)
+            .unwrap()
+            .values()
+            .any(|v| matches!(v, Output::Table(_, None))));
+    }
+}
+
+#[test]
+fn billing_options_never_share_a_total() {
+    let sources = [page("Monthly $9 | Yearly $99 | Two-year plan $189")];
+    let mut draft = json!({
+        "lead":"Each computer needs its own subscription.", "sources":[1],
+        "controls":[{"label":"Computers","unit":"computers","value":1,"min":1,"max":500}],
+        "currency":"USD","labels":{"total":"Total"},
+        "costs":[{"label":"Monthly × 24 months","formula":"s1('$9') * 24 * c1"},
+                 {"label":"Yearly × 2 years","formula":"s1('$99') * 2 * c1"},
+                 {"label":"Two-year plan","formula":"s1('$189') * c1"}],
+        "ranking":{"metric":"Total cost, 24 months","direction":"less","winner":"Two-year plan","unit":"USD",
+            "options":[{"name":"Monthly","formula":"s1('$9') * 24 * c1"},
+                       {"name":"Yearly","formula":"s1('$99') * 2 * c1"},
+                       {"name":"Two-year plan","formula":"s1('$189') * c1"}]}
+    });
+    for request in [
+        "Which Backblaze Computer Backup billing option has the lowest total cost for 24 months for one computer, monthly, yearly or two-year? Let me vary the number of computers.",
+        "Choose a plan under $250.",
+    ] {
+        let (mut answer, issues) = answer::check(&draft, &sources, request, &[1]);
+        assert!(issues.is_empty(), "{issues:?}");
+        for (n, prices) in [(1, ["$216", "$198", "$189"]), (2, ["$432", "$396", "$378"])] {
+            answer.set(1, n).unwrap();
+            let outputs = answer.refresh(&sources, request).unwrap();
+            assert!(!outputs.contains_key(&5));
+            assert!(matches!(&outputs[&7], Output::Table(rows,Some(3)) if rows[0][1..]==prices));
+        }
+        // A budget and differently written line items still describe alternatives.
+        draft["costs"] = json!([
+            {"label":"Pay by month","formula":"c1 * 24 * s1('$9')"},
+            {"label":"Pay by year","formula":"c1 * 2 * s1('$99')"},
+            {"label":"Pay up front","formula":"c1 * s1('$189')"}
+        ]);
+    }
+    draft["ranking"] = Value::Null;
+    let (answer, issues) = answer::check(&draft, &sources, "Compare billing options.", &[1]);
+    assert!(!issues.is_empty());
+    assert!(
+        matches!(&answer.render(&sources,"").unwrap()[&5], Output::Table(rows, None) if rows.len()==3)
+    );
+}
+
+#[test]
+fn one_of_two_equal_offers_can_still_go_on_a_bill() {
+    let sources = [page("Morning pass $12. Evening pass $12. Locker $3.")];
+    let request = "Compare the passes and include a locker under $20.";
+    let (answer, issues) = answer::check(
+        &json!({
+            "lead":"The locker is optional.", "sources":[1], "currency":"USD",
+            "ranking":{"metric":"Price","unit":"USD","direction":"less","winner":"tie",
+                "options":[{"name":"Morning","formula":"s1('Morning pass $12')"},
+                           {"name":"Evening","formula":"s1('Evening pass $12')"}]},
+            "costs":[{"label":"Morning pass","formula":"s1('Morning pass $12')"},
+                     {"label":"Locker","formula":"s1('Locker $3')"}]
+        }),
+        &sources,
+        request,
+        &[1],
+    );
+    assert!(issues.is_empty(), "{issues:?}");
+    let out = answer.render(&sources, request).unwrap();
+    assert!(matches!(&out[&5], Output::Table(rows, None)
+        if rows[2] == ["Total", "$15"] && rows[3] == ["Remaining", "$5"]));
+}
+
+#[test]
+fn shopping_keeps_only_cited_models_and_their_own_prices() {
+    let sources = [
+        page("Soundcore Life Q20 – $45. Light and comfortable. Save $10."),
+        page("QuietComfort 15 costs $300. Comfortable on a plane."),
+        page("Travel 4 folds flat."),
+    ];
+    let request = "Find me noise-cancelling headphones under $300";
+    let (_, issues) = answer::check(
+        &json!({"sources":[1],"lead":"Consider Soundcore."}),
+        &sources,
+        request,
+        &[1, 2, 3],
+    );
+    assert!(!issues.is_empty());
+    let reply = json!({
+        "sources":[1,2,3], "lead":"Choose Soundcore Life Q20 for comfort.",
+        "picks":[
+            {"name":"QuietComfort 15","price":"$300","reason":"Comfortable on a plane","source":2},
+            {"name":"Travel 4","price":"$45","reason":"Folds flat","source":3},
+            {"name":"Soundcore Life Q20","price":"$45","reason":"Light and comfortable","source":1},
+            {"name":"Travel 44","price":"$45","reason":"Folds flat","source":3}
+        ]
+    });
+    let (a, issues) = answer::check(&reply, &sources, request, &[1, 2, 3]);
+    assert!(!issues.is_empty());
+    let out = a.render(&sources, request).unwrap();
+    let Output::Table(rows, None) = &out[&8] else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows[0],
+        ["Soundcore Life Q20", "$45", "Light and comfortable"]
+    );
+    assert_eq!(rows[1][1], "Price unavailable");
+    assert_eq!(rows[2][1], "$300 · Over budget");
+    let mut reply = reply;
+    reply["picks"][2]["price"] = json!("$10");
+    let (a, _) = answer::check(&reply, &sources, request, &[1, 2, 3]);
+    assert!(
+        matches!(&a.render(&sources,request).unwrap()[&8], Output::Table(rows,_) if rows.iter().all(|r| r[1] != "$10"))
+    );
+}
+
+#[test]
+fn quoted_ceilings_and_sale_prices_survive_without_borrowing_another_models_price() {
+    let sources = [page(
+        "Space One for $100 or less. Travel 4 folds flat. Beats Studio Pro $149.00List:$299.99",
+    )];
+    let request = "Recommend headphones under $300";
+    let reply = json!({
+        "sources":[1],"lead":"I would choose Space One for comfort.",
+        "picks":[
+            {"name":"Space One","price":"$100","reason":"Comfort","source":1},
+            {"name":"Travel 4","price":"$149.00","reason":"Folds flat","source":1},
+            {"name":"Beats Studio Pro","price":"$149","reason":"Battery life","source":1}
+        ]
+    });
+    let (a, issues) = answer::check(&reply, &sources, request, &[1]);
+    assert!(!issues.is_empty());
+    let saved: Answer = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+    let out = saved.render(&sources, request).unwrap();
+    let Output::Table(rows, None) = &out[&8] else {
+        panic!()
+    };
+    assert_eq!(rows[0][1], "$100 or less");
+    assert_eq!(rows[1][1], "$149.00");
+    assert_eq!(rows[2][1], "Price unavailable");
 }

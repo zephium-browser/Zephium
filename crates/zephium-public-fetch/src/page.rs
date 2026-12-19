@@ -133,6 +133,7 @@ pub fn from_html(base: &Url, html: &str) -> PageWords {
     let title = meta(&["og:title"])
         .or_else(|| Some(line(&doc.select("title").first().text())).filter(|t| !t.is_empty()))
         .or_else(|| Some(line(&doc.select("h1").first().text())).filter(|t| !t.is_empty()))
+        .map(|t| untagged(&t))
         .unwrap_or_default();
     let mut page = PageWords {
         title,
@@ -249,6 +250,28 @@ fn marks_off(mut rest: &str) -> String {
         rest = &rest[c.len_utf8()..];
     }
     words
+}
+
+/// Some sites write their markup into the title as words.
+fn untagged(title: &str) -> String {
+    let mut out = String::new();
+    let mut rest = title;
+    while let Some(at) = rest.find('<') {
+        let tag = &rest[at + 1..];
+        let opens = tag.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/');
+        match tag.find('>').filter(|_| opens) {
+            Some(end) => {
+                out.push_str(&rest[..at]);
+                rest = &tag[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[..=at]);
+                rest = tag;
+            }
+        }
+    }
+    out.push_str(rest);
+    line(&out)
 }
 
 fn line(text: &str) -> String {
@@ -507,6 +530,17 @@ fn skipped(node: &NodeRef, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_leaves_the_markup_written_into_it() {
+        let base = Url::parse("https://example.com/").unwrap();
+        let of = |title: &str| from_html(&base, &format!("<title>{title}</title>")).title;
+        assert_eq!(
+            of("&lt;span class=\"x\"&gt;Prices&lt;/span&gt; today"),
+            "Prices today"
+        );
+        assert_eq!(of("Under &lt; 450 &gt; and more"), "Under < 450 > and more");
+    }
 
     #[test]
     fn a_page_gives_its_words_prices_and_tables_without_its_chrome() {

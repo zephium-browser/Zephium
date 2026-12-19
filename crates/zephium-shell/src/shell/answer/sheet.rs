@@ -22,6 +22,7 @@ use super::*;
 pub(super) const LEAD: f32 = 512.;
 const GUTTER: f32 = 52.;
 const SIDE: f32 = 552.;
+pub(super) const WIDTH: f32 = LEAD + GUTTER + SIDE;
 /// The least both can be read in.
 const LEAD_LEAST: f32 = 472.;
 const SIDE_LEAST: f32 = 420.;
@@ -46,10 +47,10 @@ pub(super) fn split(window: f32) -> (f32, Option<f32>) {
     (lead, Some((room - lead).min(SIDE)))
 }
 
-type Probe = Rc<Spot<Option<Bounds<Pixels>>>>;
+pub(in crate::shell) type Probe = Rc<Spot<Option<Bounds<Pixels>>>>;
 
 /// Says where it is once everything has its place.
-fn probe(at: &Probe) -> impl IntoElement {
+fn probe(at: &Probe) -> impl IntoElement + use<> {
     let at = at.clone();
     canvas(move |bounds, _, _| at.set(Some(bounds)), |_, _, _, _| ())
         .absolute()
@@ -175,7 +176,7 @@ impl AnswerLayer {
         };
         if let Some(url) = source.url.clone() {
             let look = self.look_of(&url, cx);
-            if !look.is_none() {
+            if matches!(look, Still::Ready { .. }) {
                 return look;
             }
         }
@@ -203,6 +204,11 @@ impl AnswerLayer {
         let (narrow, aside) = (aside.is_none(), aside.unwrap_or(SIDE));
         let (under, beside, pages_far) = self.columns(&doc, narrow);
         let lead: Probe = Default::default();
+        #[cfg(feature = "check-app")]
+        {
+            self.measured.clear();
+            self.measured.push(lead.clone());
+        }
         let sheet = self.sheet(&doc, sight, window, cx);
         let pages = match pages_far {
             true if aside < 500. => self.pages(&doc, 3, aside, sight, cx),
@@ -538,7 +544,17 @@ impl AnswerLayer {
                     cx,
                 )))
             });
+        #[cfg(feature = "check-app")]
+        let el = el.child(self.measure_part());
         Some((el.into_any_element(), end))
+    }
+
+    #[cfg(feature = "check-app")]
+    fn measure_part(&mut self) -> impl IntoElement + use<> {
+        let part = Probe::default();
+        let marker = probe(&part);
+        self.measured.push(part);
+        marker
     }
 
     /// The pages it was read from, as small pages: those it rests on first.
@@ -651,6 +667,8 @@ impl AnswerLayer {
                         })),
                 )
             });
+        #[cfg(feature = "check-app")]
+        let el = el.relative().child(self.measure_part());
         Some((el.into_any_element(), end))
     }
 }

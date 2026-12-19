@@ -34,8 +34,8 @@ use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::{page_reader, WebviewEngine};
 pub use zephium_product::workspace::{
-    Activity, Block, Cell, Control, Document, Effect, Error, Event, Fetch, Input, Key, Op, Output,
-    Part, Permission, Request, Result, Selection, Source,
+    Activity, Block, Cell, Control, ControlFormat, Document, Effect, Error, Event, Fetch, Input,
+    Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
 };
 use zephium_product::{
     self as p,
@@ -337,6 +337,12 @@ impl Runs {
             .progress(key)
             .await
     }
+    pub async fn serves(&self, key: Key) -> Result<Vec<(CardId, usize)>> {
+        self.check(key)?;
+        self.service(mpsc::channel(1).0, HashMap::new(), false)
+            .serves(key)
+            .await
+    }
     pub async fn history(&self, key: Key) -> Result<Vec<Activity>> {
         self.check(key)?;
         self.service(mpsc::channel(1).0, HashMap::new(), false)
@@ -444,7 +450,18 @@ impl Runs {
                             emit(event)?;
                         }
                     }
-                    for event in run.advance(&model).await? {
+                    let before = run.answer_card();
+                    let events = run.advance(&model).await;
+                    // A final checkpoint can leave a cited explanation of a
+                    // pause. Tell the view which document to load on End.
+                    if events.is_err()
+                        && before.is_none()
+                        && run.status_now() == p::TaskState::Waiting
+                        && let Some((id, _)) = run.answer_card()
+                    {
+                        emit(Event::Step(Activity::Answer(id)))?;
+                    }
+                    for event in events? {
                         emit(event)?;
                     }
                 }

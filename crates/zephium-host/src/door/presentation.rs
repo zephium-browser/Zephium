@@ -30,6 +30,8 @@ pub(crate) struct State {
     readers: HashMap<ItemId, usize>,
     /// Pages whose view died and were not loaded again.
     stopped: HashSet<CardId>,
+    /// Cards whose picture shows what is no longer on the page.
+    outdated: HashSet<CardId>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Page {
@@ -98,6 +100,7 @@ impl Presentation {
             }
             s.held.retain(|card| window.cards.contains_key(card));
             s.stopped.retain(|card| window.cards.contains_key(card));
+            s.outdated.retain(|card| window.cards.contains_key(card));
             s.shown.retain(|card, p| {
                 window.cards.contains_key(card) && window.anonymous.contains(card) == p.anonymous
             });
@@ -154,6 +157,22 @@ impl Presentation {
         self.0
             .lock()
             .is_ok_and(|s| s.active && s.held.contains(&card))
+    }
+    /// The page changed under its picture: the window takes a new one.
+    pub(crate) fn outdate(&self, card: CardId) {
+        if let Ok(mut s) = self.0.lock() {
+            s.outdated.insert(card);
+        }
+    }
+    pub(crate) fn outdated(&self) -> Vec<CardId> {
+        self.0
+            .lock()
+            .map_or_else(|_| vec![], |s| s.outdated.iter().copied().collect())
+    }
+    pub(crate) fn pictured(&self, card: CardId) {
+        if let Ok(mut s) = self.0.lock() {
+            s.outdated.remove(&card);
+        }
     }
     pub fn revoke(&self, item: ItemId) {
         if let Ok(mut s) = self.0.lock() {

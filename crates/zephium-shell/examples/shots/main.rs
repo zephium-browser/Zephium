@@ -2102,6 +2102,7 @@ fn espresso_answer(
             part: Part::Control {
                 label: s("Budget (USD)"),
                 input: InputKind::Range {
+                    format: Default::default(),
                     min: 100,
                     max: 600,
                     step: 10,

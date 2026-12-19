@@ -2,8 +2,9 @@
 //! of work with the pages it reads.
 
 use gpui::prelude::FluentBuilder as _;
+use zephium_canvas::model::search::PAST;
 use zephium_ui::parts::answer::{words, Act, Asked, PageFace, PageTile, WorkLine};
-use zephium_ui::parts::found::{Cable, Still};
+use zephium_ui::parts::found::{Cable, Past, Still};
 use zephium_ui::parts::{Handler, RunState};
 use zephium_ui::tokens::{radius, space, text};
 
@@ -66,27 +67,30 @@ impl AnswerLayer {
         kids: &mut Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) {
-        if !self.works() {
-            return;
-        }
+        let expanded = self.works();
         let Some(q) = self.question.take() else {
             return;
         };
         let level = q.at.y + LEVEL - 6.;
         let goes = self.goes();
         for f in &q.searches {
-            let y = f.at.y + 10.;
-            let trunk = f.at.x - 60.;
-            let mut points = vec![(q.at.x + ASKED, level)];
-            if (y - level).abs() > 1. {
-                points.extend([(trunk, level), (trunk, y)]);
+            if !expanded && f.found == 0 {
+                continue;
             }
-            points.push((f.at.x - 11., y));
-            lines.push(sight.cable(&points, goes && f.working));
-            self.lead_on(&q, f, sight, lines);
+            if expanded {
+                let y = f.at.y + if f.found > 0 { PAST.y / 2. } else { 10. };
+                let trunk = f.at.x - 60.;
+                let mut points = vec![(q.at.x + ASKED, level)];
+                if (y - level).abs() > 1. {
+                    points.extend([(trunk, level), (trunk, y)]);
+                }
+                points.push((f.at.x - 11., y));
+                lines.push(sight.cable(&points, goes && f.working));
+            }
+            self.lead_on(&q, f, expanded, sight, lines);
         }
         let place = Rect::new(q.at.x, q.at.y, ASKED, 340.);
-        if sight.sees(place) {
+        if expanded && sight.sees(place) {
             let asked = self.asked(&q, sight, cx);
             let asked = sight.place(div(), place).child(asked);
             kids.push(asked.into_any_element());
@@ -95,6 +99,21 @@ impl AnswerLayer {
         let mut shown = std::collections::HashSet::new();
         for f in &q.searches {
             let place = Rect::new(f.at.x, f.at.y, FINDINGS_W, f.high());
+            if !expanded {
+                let folded = Rect {
+                    origin: f.at,
+                    size: PAST,
+                };
+                if f.found > 0 && sight.sees(folded) {
+                    kids.push(
+                        sight
+                            .place(div(), folded)
+                            .child(self.folded(f, sight, cx))
+                            .into_any_element(),
+                    );
+                }
+                continue;
+            }
             let hits = f.hits.iter().filter(|h| !shown.contains(&h.url));
             let hits: Vec<&Hit> = hits.take(TILES).collect();
             shown.extend(hits.iter().map(|h| h.url.clone()));
@@ -111,10 +130,12 @@ impl AnswerLayer {
         &self,
         q: &QuestionCard,
         f: &Findings,
+        expanded: bool,
         sight: &Sight,
         lines: &mut Vec<(bool, Cable)>,
     ) {
-        let from = (f.at.x + FINDINGS_W + 8., f.at.y + 10.);
+        let width = if expanded { FINDINGS_W } else { PAST.x };
+        let from = (f.at.x + width + 8., f.at.y + PAST.y / 2.);
         for (card, url) in &q.pages {
             let hit = f.hits.iter().find(|h| Some(&h.url) == url.as_ref());
             let (Some(hit), Some(page)) = (hit, self.cards.get(card)) else {
@@ -206,6 +227,49 @@ impl AnswerLayer {
         }
     }
 
+    fn folded(&self, f: &Findings, sight: &Sight, cx: &mut Context<Self>) -> AnyElement {
+        let card = f.card;
+        let detail = match f.found {
+            1 => "1 result".to_owned(),
+            n => format!("{n} results"),
+        };
+        let ring = sight.look.focus;
+        div()
+            .id(("run-search", card_key(card)))
+            .role(gpui::Role::Button)
+            .aria_label(format!("{}, {detail}", f.query))
+            .tab_index(0)
+            .cursor_pointer()
+            .w(sight.scale.at(PAST.x))
+            .h(sight.scale.at(PAST.y))
+            .flex_none()
+            .rounded(sight.scale.of(radius::card()))
+            .focus_visible(move |el| el.border_1().border_color(ring))
+            .child(Past {
+                name: f.query.clone(),
+                detail: detail.into(),
+                picture: Still::None,
+                shelf: Default::default(),
+                scale: sight.scale,
+            })
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if !this.canvas.read(cx).moves_by_hand() {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(AnswerIntent::Search(card))))
+            .on_key_down(cx.listener(move |_, e: &gpui::KeyDownEvent, _, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    cx.emit(AnswerIntent::Search(card));
+                }
+            }))
+            .into_any_element()
+    }
+
     /// One line of work: what it looks for, and the pages it reads for that.
     fn line(
         &mut self,
@@ -289,15 +353,26 @@ impl AnswerLayer {
             .flex()
             .flex_col()
             .gap(s.of(space::s12()))
-            .child(WorkLine {
-                name: capital_first(&f.query),
-                state: if working {
-                    RunState::Working(self.turning)
-                } else {
-                    RunState::Done
-                },
-                end: end.into(),
-                scale: s,
+            .child(if f.found > 0 {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(self.folded(f, sight, cx))
+                    .child(words(end, text::small(), 1, look.ink.tertiary, s))
+                    .into_any_element()
+            } else {
+                WorkLine {
+                    name: capital_first(&f.query),
+                    state: if working {
+                        RunState::Working(self.turning)
+                    } else {
+                        RunState::Done
+                    },
+                    end: end.into(),
+                    scale: s,
+                }
+                .into_any_element()
             })
             .when(nothing, |el| {
                 el.child(words(

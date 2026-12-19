@@ -1,0 +1,351 @@
+//! A comparison of calculated options has one deciding row. The pick and
+//! the lead consume the same exact values, including during local preview.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Choice {
+    None,
+    Recommend,
+    Plan,
+    Least,
+    Most,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Design {
+    pub choice: Choice,
+    pub options: Vec<String>,
+    pub controls: Vec<String>,
+    pub language: String,
+}
+
+impl Design {
+    pub(crate) fn valid(&self) -> bool {
+        (self.options.is_empty() || (2..=11).contains(&self.options.len()))
+            && self.options.iter().all(|o| safe(o, 64))
+            && self.controls.len() <= 3
+            && self.controls.iter().all(|c| safe(c, 100))
+            && safe(&self.language, 16)
+    }
+
+    pub(crate) fn ranked(&self) -> bool {
+        matches!(self.choice, Choice::Least | Choice::Most)
+    }
+}
+
+pub(super) mod language;
+
+impl Answer {
+    pub(crate) fn has_verdict(&self) -> bool {
+        self.design.as_ref().is_some_and(Design::ranked)
+            && self
+                .blocks
+                .iter()
+                .any(|b| matches!(b.part, Part::Table { pick: Some(_), .. }))
+    }
+
+    pub(crate) fn insufficient(&self) -> bool {
+        self.design.as_ref().is_some_and(|d| d.ranked() || d.choice == Choice::None) && !self.has_verdict()
+            && self.blocks.iter().any(|b| matches!(&b.part, Part::Text { text, .. } if text == language::unknown(self.language())))
+    }
+
+    /// The calculated lead already names the options and the result.
+    pub(in crate::workspace) fn qualitative(&self, text: &str) -> bool {
+        let words = text.to_lowercase();
+        self.has_verdict()
+            && !words
+                .split(|c: char| !c.is_numeric())
+                .any(|n| !n.is_empty() && !(n.len() == 4 && n.starts_with("20")))
+            && !words.contains(['{', '}', '$', '€', '£', '¥', '%'])
+            && !self.blocks.iter().any(|b| {
+                let Part::Table {
+                    columns,
+                    pick: Some(_),
+                    ..
+                } = &b.part
+                else {
+                    return false;
+                };
+                columns.iter().skip(1).any(|name| {
+                    let name = name.to_lowercase();
+                    words.match_indices(&name).any(|(at, _)| {
+                        !words[..at].ends_with(char::is_alphanumeric)
+                            && !words[at + name.len()..].starts_with(char::is_alphanumeric)
+                    })
+                })
+            })
+    }
+
+    /// A ranked lead is published atomically with the table. Nothing from
+    /// the writer can name a winner while the numbers are still missing.
+    pub(crate) fn accepts(&self, block: &Block) -> Result<()> {
+        let Some(plan) = &self.design else {
+            return Ok(());
+        };
+        if plan.choice == Choice::Plan || self.insufficient() {
+            return Err(why(
+                "This saved answer is already closed to additional blocks.".into(),
+            ));
+        }
+        match &block.part {
+            Part::Text { .. } if plan.ranked() => {
+                return Err(why("The verdict is calculated. Omit text.".into()))
+            }
+            Part::Table { .. }
+                if plan.ranked()
+                    && self.has_verdict()
+                    && !self
+                        .blocks
+                        .iter()
+                        .any(|b| b.id == block.id && matches!(b.part, Part::Table { .. })) =>
+            {
+                return Err(why(
+                    "replace the deciding table under its original id".into()
+                ))
+            }
+            Part::Control { .. } => {
+                if !(1..=plan.controls.len()).contains(&usize::from(block.id)) {
+                    return Err(why(
+                        "publish only the planned controls, ids starting at 1".into()
+                    ));
+                }
+            }
+            _ if plan.ranked() && !matches!(block.part, Part::Table { .. }) => {
+                return Err(why(
+                    "only the deciding table, controls and explanation belong here".into(),
+                ))
+            }
+            // A collision with an existing control is handled by place().
+            _ if usize::from(block.id) <= plan.controls.len()
+                && !self.blocks.iter().any(|b| b.id == block.id) =>
+            {
+                return Err(why("those ids are reserved for the planned controls".into()));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn missing_parts(&self) -> Option<String> {
+        let d = self.design.as_ref()?;
+        if self.insufficient() {
+            return None;
+        }
+        let idle = self.idle_controls();
+        let mut missing = vec![];
+        for (i, label) in d.controls.iter().enumerate() {
+            let id = (i + 1) as u16;
+            if idle.contains(&id)
+                || !self
+                    .blocks
+                    .iter()
+                    .any(|b| b.id == id && matches!(b.part, Part::Control { .. }))
+            {
+                missing.push(format!("control {id} ({label}) used as c{id} in a formula"));
+            }
+        }
+        if d.choice == Choice::Plan {
+            if !self
+                .blocks
+                .iter()
+                .any(|b| matches!(b.part, Part::Plan { .. }))
+                || !self
+                    .blocks
+                    .iter()
+                    .any(|b| matches!(b.part, Part::Text { .. }))
+            {
+                missing.push("the schedule with costs and first decision".into());
+            }
+        } else if d.choice != Choice::None
+            && !self
+                .blocks
+                .iter()
+                .any(|b| matches!(b.part, Part::Table { pick: Some(_), .. }))
+        {
+            missing.push(
+                if d.ranked() {
+                    "a table ending in a calculated result for each option in the same unit"
+                } else {
+                    "an options table with a pick formula following the controls"
+                }
+                .into(),
+            );
+        }
+        (!missing.is_empty()).then(|| format!("publish {}", missing.join(" and ")))
+    }
+
+    /// Shopping has a calculated column too. Publish the choice with its
+    /// evidence before a writer can supply (or fail to supply) commentary.
+    fn recommendation(&self, outputs: &BTreeMap<u16, Output>) -> Option<Part> {
+        if self.design.as_ref()?.choice != Choice::Recommend {
+            return None;
+        }
+        let (table, selected) = self.blocks.iter().find_map(|block| {
+            let Part::Table { pick: Some(_), .. } = &block.part else {
+                return None;
+            };
+            let Output::Table(_, selected) = outputs.get(&block.id)? else {
+                return None;
+            };
+            Some((&block.part, *selected))
+        })?;
+        let Part::Table {
+            title,
+            columns,
+            rows,
+            ..
+        } = table
+        else {
+            return None;
+        };
+        let mut sources = Vec::new();
+        let mut details = Vec::new();
+        for row in rows {
+            for (i, cell) in row.iter().enumerate().skip(1) {
+                let Cell::Observed(fact) = cell else { continue };
+                if selected.is_some_and(|n| n != i) {
+                    continue;
+                }
+                if !sources.contains(&fact.source) && sources.len() < 16 {
+                    sources.push(fact.source);
+                }
+                if selected.is_some() && details.len() < 3 && !details.contains(&fact.text.as_str())
+                {
+                    details.push(fact.text.as_str());
+                }
+            }
+        }
+        if sources.is_empty() {
+            return None;
+        }
+        let (title, text) = match selected {
+            Some(i) => (columns.get(i)?.clone(), details.join(" · ")),
+            None => (title.clone(), language::no_match(self.language()).into()),
+        };
+        Some(Part::Text {
+            title,
+            text,
+            sources,
+            cases: vec![],
+            values: vec![],
+        })
+    }
+
+    pub(crate) fn refresh(
+        &mut self,
+        sources: &[Source],
+        request: &str,
+    ) -> Result<BTreeMap<u16, Output>> {
+        let mut lead = None;
+        let mut outputs = self.evaluate(sources, request, &mut lead)?;
+        if let Some(part) = lead.or_else(|| self.recommendation(&outputs)) {
+            let id = self
+                .blocks
+                .iter()
+                .find(|b| matches!(b.part, Part::Text { .. }))
+                .map(|b| b.id)
+                .or_else(|| (100..=164).find(|id| !outputs.contains_key(id)))
+                .ok_or(Error::Capacity)?;
+            self.put(Block { id, part })?;
+            outputs.insert(id, Output::Static);
+            require(encoded(self)?.len() <= 64 * 1024)?;
+        }
+        Ok(outputs)
+    }
+}
+
+pub(super) fn rank(
+    columns: &[String],
+    row: &[Cell],
+    values: &[(usize, i128)],
+    most: bool,
+    language: &str,
+    cells: &mut [String],
+) -> Result<(Option<usize>, Part)> {
+    let bad =
+        || why("end with one calculated result in the same unit for each distinct option".into());
+    if values.len() < 2 || values.len() + 1 != columns.len() || values[0].0 != 1 {
+        return Err(bad());
+    }
+    let mut ranked = values.to_vec();
+    ranked.sort_by(|(_, a), (_, b)| if most { b.cmp(a) } else { a.cmp(b) });
+    let [(first, best), (second, next), ..] = ranked[..] else {
+        return Err(bad());
+    };
+    let mut sources = Vec::new();
+    let mut common = None;
+    for &(i, _) in values {
+        let name = columns[i].trim();
+        if name.is_empty()
+            || columns[1..i]
+                .iter()
+                .any(|c| c.trim().eq_ignore_ascii_case(name))
+        {
+            return Err(bad());
+        }
+        let Cell::Calculated(ops) = &row[i] else {
+            return Err(bad());
+        };
+        let unit = match ops.last() {
+            Some(Op::Unit(u)) => u.trim(),
+            _ => "",
+        };
+        if common.replace(unit).is_some_and(|u| u != unit) {
+            return Err(bad());
+        }
+        for op in ops {
+            if let Op::Money { source, .. } | Op::Value { source, .. } = op
+                && !sources.contains(source)
+                && sources.len() < 16
+            {
+                sources.push(*source);
+            }
+        }
+    }
+    let unit = common.ok_or_else(bad)?;
+    let gap = best
+        .checked_sub(next)
+        .and_then(i128::checked_abs)
+        .ok_or(Error::Invalid)?;
+    if sources.is_empty() {
+        return Err(why(
+            "cite a measured number with sN in the deciding row".into()
+        ));
+    }
+    let show = |n| formula::precise(n, unit, language, gap < ONE / 100).ok_or(Error::Invalid);
+    for &(i, n) in values {
+        cells[i] = show(n)?;
+    }
+    let winner = &columns[first];
+    let runner = &columns[second];
+    let (title, text) = if best == next {
+        (
+            ranked
+                .iter()
+                .take_while(|(_, n)| *n == best)
+                .map(|(i, _)| columns[*i].as_str())
+                .collect::<Vec<_>>()
+                .join(" = "),
+            language::tie(language, &cells[first]),
+        )
+    } else {
+        let title = format!("{winner} · {}", cells[first]);
+        let difference = show(gap)?;
+        let other = &cells[second];
+        let text = language::gap(language, most, &difference, runner, other);
+        (title, text)
+    };
+    require(safe(&title, 160) && safe(&text, 4096))?;
+    Ok((
+        (best != next).then_some(first),
+        Part::Text {
+            title,
+            text,
+            sources,
+            cases: vec![],
+            values: vec![],
+        },
+    ))
+}

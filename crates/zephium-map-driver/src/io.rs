@@ -12,7 +12,25 @@ pub struct ResultsPage {
     pub truncated: bool,
 }
 
+/// Session pixels from a committed page. Never serialised with its links.
+#[derive(Clone)]
+pub struct PageTile {
+    pub url: Url,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+pub type IllustratedPage = (ResultsPage, Vec<PageTile>);
+
 pub trait ResultsSource: Send + Sync {
+    fn illustrated(
+        &self,
+        url: Url,
+        _continuation: bool,
+    ) -> Reading<Result<IllustratedPage, Failure>> {
+        let page = self.load(url);
+        Box::pin(async move { Ok((page.await?, vec![])) })
+    }
     fn load(&self, url: Url) -> Reading<Result<ResultsPage, Failure>>;
 }
 

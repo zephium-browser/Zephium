@@ -1,5 +1,5 @@
 //! Validate the requested fields and the evidence for each ranked option.
-use super::money::tidy;
+use super::money::{english, measured, tidy};
 use serde_json::{json, Value};
 use zephium_core::work::{artifact::*, comparison::*};
 
@@ -610,6 +610,15 @@ pub(super) fn contains_value(text: &str, value: &str) -> bool {
             let (text, value) = (tidy(text, false), tidy(value, false));
             stands_at(&plainly(&text), &plainly(&value)).is_some() || ends_a_range(&text, &value)
         })
+        || (value.bytes().any(|b| b.is_ascii_digit()) && {
+            let (text, value) = (as_measured(text), as_measured(value));
+            stands_at(&plainly(&text), &plainly(&value)).is_some()
+        })
+}
+
+/// Money and measures written the one way, to compare a page with an answer.
+fn as_measured(text: &str) -> String {
+    measured(&tidy(text, false))
 }
 
 fn is_money(words: &str) -> bool {
@@ -711,8 +720,11 @@ pub(super) fn tells(text: &str, phrase: &str) -> bool {
     }
     // Money is looked for as the page writes it and as the answer does.
     let mut text = plainly(text);
-    if is_money(&phrase) {
-        let money = plainly(&tidy(&text, false));
+    let numbers = phrase.bytes().any(|b| b.is_ascii_digit());
+    // A page in another language shares the numbers, not the words.
+    let foreign = numbers && !english(&text) && phrase.split_whitespace().count() <= 7;
+    if numbers {
+        let money = plainly(&as_measured(&text));
         text.push(' ');
         text.push_str(&money);
     }
@@ -733,7 +745,7 @@ pub(super) fn tells(text: &str, phrase: &str) -> bool {
             known += usize::from(low.contains(&stem));
         }
     }
-    words > 0 && known * 3 >= words * 2
+    words > 0 && (known * 3 >= words * 2 || foreign)
 }
 
 #[cfg(test)]

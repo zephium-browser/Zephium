@@ -6,9 +6,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import threading
 import time
 
+# Other scripts run this file by its path, without its folder to import from.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_windows
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -199,6 +202,14 @@ def search_time(line):
         run, step, ms = match.groups()
         label = "first results" if step == "first" else "finished map"
         return f"Search {run} {label} in {ms} ms"
+    match = re.fullmatch(
+        r"SEARCH_MEDIA (\d{1,3}) (pictures|videos) found (\d{1,3}) drawn (\d{1,3}) ready_ms (\d{1,7}|unavailable)",
+        line.rstrip(),
+    )
+    if match:
+        run, kind, found, drawn, ms = match.groups()
+        ready = f"ready in {ms} ms" if ms.isdigit() else "unavailable"
+        return f"Search {run} {kind} {ready}, {found} found, {drawn} drawn"
 
 
 def report(out, log, status, samples, windows):

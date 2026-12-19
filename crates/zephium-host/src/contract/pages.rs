@@ -838,6 +838,12 @@ impl MainThread {
     }
 
     pub fn begin_place(&mut self) {
+        // One that is not on screen now is taken when it is again.
+        for id in self.core.pictures().outdated() {
+            if self.capture(id) {
+                self.core.pictures().pictured(id);
+            }
+        }
         self.frame.clear();
     }
 

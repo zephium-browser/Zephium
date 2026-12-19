@@ -348,7 +348,13 @@ pub(crate) fn observed_at(nodes: &str, origin: &str) -> (SemanticObservation, Se
         wire.as_bytes(),
     )
     .expect("snapshot");
-    let observation = SemanticObservationAssembler::new(
+    let frames: Vec<_> = snapshot
+        .nodes()
+        .iter()
+        .filter(|node| node.role() == zephium_agentic::SemanticRole::FrameBoundary)
+        .map(|node| node.reference())
+        .collect();
+    let mut assembler = SemanticObservationAssembler::new(
         SemanticObservationRequest::initial(
             SemanticObservationId::new(1).expect("observation"),
             context,
@@ -356,9 +362,17 @@ pub(crate) fn observed_at(nodes: &str, origin: &str) -> (SemanticObservation, Se
         ),
         snapshot,
     )
-    .expect("assembler")
-    .finish()
-    .expect("observation");
+    .expect("assembler");
+    for boundary in frames {
+        assembler
+            .mark_frame_unsupported(
+                FrameId::MAIN,
+                boundary,
+                zephium_agentic::SemanticFrameUnsupported::PlatformIsolationUnavailable,
+            )
+            .expect("boundary");
+    }
+    let observation = assembler.finish().expect("observation");
     (observation, frame)
 }
 

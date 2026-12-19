@@ -107,6 +107,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             // A result list is where reading starts, not a page that was read.
             self.state.record.push(read);
         } else {
+            // Read as it stands in the window, banner and all.
+            self.unseen.retain(|(c, _)| *c != id);
             self.log(read);
         }
         self.actions = reading
@@ -120,6 +122,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Takes away a page this run opened but could not read, so a failed
     /// read leaves no blank card. The lead hears of it next turn.
     pub(super) async fn close_unread(&mut self, card: CardId) {
+        self.unseen.retain(|(c, _)| *c != card);
         if self.state.sources.iter().any(|s| s.card == card) {
             return;
         }
@@ -211,7 +214,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Command::Stop => {
                 self.halt();
-                self.close_early().await;
+                self.close_early(false).await;
                 self.status(TaskState::Cancelled).await?;
                 self.log(Activity::Stopped);
             }
@@ -226,6 +229,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.turn = None;
                 self.closing = false;
                 self.repairs = 0;
+                self.state.draft = None;
                 self.written = false;
                 self.calls = 0;
                 self.dug = false;
@@ -259,8 +263,93 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
+    /// Says of pages still on their way into view that they were read.
+    fn say_read(&mut self) {
+        self.showing.abort_all();
+        for (id, n) in std::mem::take(&mut self.unseen) {
+            if let Some(n) = n {
+                self.events.push(Event::Step(Activity::Read(id, n)));
+            }
+        }
+    }
+
+    /// An opened page as the person sees it. One that stays covered by a
+    /// consent banner, or blank, leaves the canvas; its words came without
+    /// accepting anything and stay a source under the search that found it.
+    pub(super) async fn seen(&mut self, id: CardId, shown: Shown) -> Result<()> {
+        let Some(at) = self.unseen.iter().position(|(c, _)| *c == id) else {
+            return Ok(());
+        };
+        self.trace(|| format!("page {shown:?}"));
+        let read = self.unseen[at].1;
+        if shown == Shown::Clear {
+            self.unseen.remove(at);
+            if let Some(n) = read {
+                self.events.push(Event::Step(Activity::Read(id, n)));
+            }
+            return Ok(());
+        }
+        // Not read yet: it is judged again with its words.
+        let Some(n) = read else {
+            self.showing.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                (id, shown)
+            });
+            return Ok(());
+        };
+        self.unseen.remove(at);
+        let scope = self.key().scope();
+        let mut search = None;
+        let from = card(&self.product, scope, id).await.ok().map(|c| c.origin);
+        let parent = match from {
+            Some(Origin::Card(c) | Origin::Search(c) | Origin::Result(c, _)) => Some(c),
+            _ => None,
+        };
+        for c in parent
+            .into_iter()
+            .chain(self.state.record.iter().filter_map(|a| match a {
+                Activity::Search(c) => Some(*c),
+                _ => None,
+            }))
+        {
+            if let Ok(c) = card(&self.product, scope, c).await
+                && matches!(c.kind, CardKind::Search(_))
+            {
+                search = Some(c);
+                break;
+            }
+        }
+        let source = self
+            .state
+            .sources
+            .get_mut(usize::from(n).wrapping_sub(1))
+            .filter(|s| s.card == id);
+        let (Some(search), Some(source)) = (search, source) else {
+            self.events.push(Event::Step(Activity::Read(id, n)));
+            return Ok(());
+        };
+        let url = source.page.as_ref().map(|(u, _)| u.clone());
+        (source.card, source.changed, source.kind) = (search.id, search.changed, search.kind);
+        for step in &mut self.state.record {
+            if *step == Activity::Read(id, n) {
+                *step = Activity::Read(search.id, n);
+            }
+        }
+        if let Some(url) = url {
+            self.events
+                .push(Event::Result(search.id, url, Fetch::Read(n)));
+        }
+        if shown == Shown::Covered {
+            self.log(Activity::Declining);
+        }
+        // Gone already is as good.
+        let _ = self.submit(Intent::Remove(id)).await;
+        Ok(())
+    }
+
     /// Ends what is under way. What was found stays in the journal.
     fn halt(&mut self) {
+        self.say_read();
         self.pending = None;
         self.actions.clear();
         self.turn = None;
@@ -366,7 +455,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn execute(&mut self, tool: Tool) -> Result<()> {
         let key = self.key();
         match tool {
-            Tool::Plan { steps, name } => {
+            Tool::Plan {
+                steps,
+                name,
+                design,
+            } => {
                 // A plan already shown stays; it is not worth a turn.
                 if !self.state.plan.is_empty() {
                     return Ok(());
@@ -377,12 +470,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .filter(|s| safe(s, 80))
                     .take(5)
                     .collect();
-                require(steps.len() >= 2)?;
+                if steps.len() < 2 {
+                    return Err(why("give two to four nonempty steps".into()));
+                }
+                if design.as_ref().is_some_and(|d| !d.valid()) {
+                    return Err(why("provide a language code, up to three short controls and either no options or two to eleven distinct names under 64 bytes".into()));
+                }
+                self.state.answer.design = design;
                 self.state.plan = steps.clone();
                 self.events.push(Event::Plan(steps));
-                if let Some(name) = name {
-                    self.name_workspace(&name).await?;
-                }
+                self.name_workspace(name.as_deref()).await?;
             }
             Tool::WebFetch { url, parent } => {
                 require(safe(&url, 4096) && valid_url(&url))?;
@@ -450,9 +547,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     )
                     .await?;
                 let item = self.lay_out(item).await;
-                self.dug |= self.looked && self.pages() > 0;
                 self.log(Activity::Opened(item.id));
-                self.host.present(key, item.id);
+                let (id, seen) = (item.id, self.host.present(key, item.id));
+                self.showing.spawn(async move { (id, seen.await) });
+                self.unseen.push((id, None));
                 self.queue(item);
             }
             Tool::Trust { sites } => {
@@ -469,7 +567,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::ReadResults { urls } => {
                 require(self.host.reads_results())?;
-                self.dug = true;
                 let mut fresh = 0;
                 for url in urls {
                     let Ok(parsed) = url::Url::parse(&url) else {
@@ -497,7 +594,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
             }
-            Tool::WebSearch { query } => {
+            Tool::WebSearch { query, step } => {
                 if self
                     .queries
                     .iter()
@@ -519,11 +616,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             self.private(),
                         ),
                 )?;
-                self.dug |= self.looked && self.pages() > 0;
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
                 self.log(Activity::Search(item.id));
+                if let Some(step) = step
+                    .and_then(|n| n.checked_sub(1))
+                    .filter(|n| usize::from(*n) < self.state.plan.len())
+                {
+                    self.state.serves.push((item.id, step));
+                    self.events.push(Event::Serves(item.id, step.into()));
+                }
                 self.queue(item);
             }
             Tool::Read { card: id } => {
@@ -698,14 +801,44 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::Publish { block } => self.publish(block).await?,
             Tool::Finish {} => {
-                // An answer from several pages is built, not only written.
+                // An incomplete comparison can be continued, but must never
+                // be marked done with an unsupported pick or inert controls.
+                if let Some(reason) = self.answer().missing_parts() {
+                    if self.calls >= 5 {
+                        return Err(Error::Unavailable);
+                    }
+                    return Err(why(reason));
+                }
+                if !self.answer().insufficient() && self.answer().design.is_some() {
+                    self.answer()
+                        .tried(&self.state.sources, &self.state.request.words)?;
+                }
+                if self
+                    .answer()
+                    .design
+                    .as_ref()
+                    .is_some_and(|d| d.choice == Choice::Recommend)
+                    && !self
+                        .answer()
+                        .blocks()
+                        .iter()
+                        .any(|b| matches!(&b.part,Part::Text{title,..} if !title.is_empty()))
+                {
+                    return Err(why(
+                        "publish a cited text lead with a short title, matching the pick".into(),
+                    ));
+                }
+                // A cited explanation can stand alone, including a gap
+                // documented across the relevant pages.
                 let pages = self.pages();
                 let built = self
                     .answer()
                     .blocks()
                     .iter()
                     .any(|b| !matches!(b.part, Part::Control { .. } | Part::Text { .. }));
-                if pages >= 2 && !built {
+                let cited_text = self.answer().design.as_ref().is_some_and(|d| d.choice == Choice::None)
+                    && self.answer().blocks().iter().any(|b| matches!(&b.part,Part::Text{sources,..} if sources.iter().any(|s| Some(s) != sources.first())));
+                if pages >= 2 && !built && !self.answer().insufficient() && !cited_text {
                     return Err(why(
                         "publish the table, plan, diagram or chart the question needs".into(),
                     ));
@@ -731,8 +864,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             )
                         }),
                 )?;
-                self.status(TaskState::Done).await?;
-                self.log(Activity::Finished);
+                self.complete().await?;
             }
         }
         Ok(())
@@ -859,7 +991,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     fn private(&self) -> bool {
         self.state.request.workspace
-            || !self.state.request.selected.is_empty()
+            || self.state.chosen().next().is_some()
+            || self.state.earlier.private
             || !self.state.request.workflows.is_empty()
     }
 
@@ -872,11 +1005,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     /// Names the workspace after the work, unless someone named it.
-    async fn name_workspace(&mut self, name: &str) -> Result<()> {
-        let name = name.trim().trim_end_matches('.');
-        if !safe(name, 40) || !(1..=6).contains(&name.split_whitespace().count()) {
+    async fn name_workspace(&mut self, name: Option<&str>) -> Result<()> {
+        self.named = true;
+        let name = whole_name(name.unwrap_or_default())
+            .or_else(|| whole_name(&self.state.request.words))
+            .filter(|n| safe(n, 160));
+        let Some(name) = name else {
             return Ok(());
-        }
+        };
         let scope = self.key().scope();
         let snapshot = self.product.snapshot(scope).await?;
         let unnamed = snapshot
@@ -885,25 +1021,38 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .find(|w| Some(w.id) == scope.workspace)
             .is_some_and(|w| {
                 let rest = w.name.trim().strip_prefix("New workspace");
-                // The window calls it after its first card: the question.
-                self.state.request.words.trim().starts_with(w.name.trim())
+                // The window calls it after its first card: the question,
+                // often cut.
+                let made = w.name.trim().trim_end_matches(['…', '.']).trim_end();
+                (!made.is_empty() && self.state.request.words.trim().starts_with(made))
                     || rest.is_some_and(|n| n.trim().is_empty() || n.trim().parse::<u32>().is_ok())
             });
         if unnamed {
             // A name is a convenience; the run goes on without one.
             let _ = self
                 .product
-                .submit(
-                    scope,
-                    snapshot.revision,
-                    Intent::RenameWorkspace(name.into()),
-                )
+                .submit(scope, snapshot.revision, Intent::RenameWorkspace(name))
                 .await;
         }
         Ok(())
     }
 
-    pub(super) async fn publish(&mut self, mut block: Block) -> Result<()> {
+    pub(super) async fn complete(&mut self) -> Result<()> {
+        self.say_read();
+        if !self.named && self.state.plan.is_empty() {
+            self.name_workspace(None).await?;
+        }
+        self.status(TaskState::Done).await?;
+        self.log(Activity::Finished);
+        Ok(())
+    }
+
+    pub(super) async fn publish(&mut self, block: Block) -> Result<()> {
+        self.answer().accepts(&block)?;
+        self.publish_checked(block).await
+    }
+
+    pub(super) async fn publish_checked(&mut self, mut block: Block) -> Result<()> {
         if let Part::Image { source, .. } = block.part
             && !matches!(self.state.source(source)?.kind, CardKind::Image(_))
         {
@@ -913,13 +1062,22 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // A table without its total has no point; anything else it lacks is
         // asked for once.
         let unworked = answer::unworked(&block.part, &self.state.sources);
-        let total = unworked.as_ref().is_some_and(|u| u.1);
-        let lacks: Vec<_> = unworked
+        // Never let pruning turn an intermediate row into the verdict.
+        let total = unworked
+            .as_ref()
+            .is_some_and(|u| u.1 || self.answer().design.as_ref().is_some_and(Design::ranked));
+        let mut lacks: Vec<_> = unworked
             .map(|u| u.0)
             .into_iter()
             .chain(answer::wordy(&block.part))
             .collect();
         if !lacks.is_empty() && (self.asked.insert(block.id) || total) {
+            // An amount no page gives may be looked for once more.
+            if total && !self.sought {
+                self.sought = true;
+                self.lacking = true;
+                lacks.push("or get the missing amount first with one web_search".into());
+            }
             return Err(why(lacks.join("; ")));
         }
         match self.answer().place(&block) {
@@ -963,11 +1121,30 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if matches!(&block.part, Part::Figures { items } if items.is_empty()) {
             return Ok(());
         }
-        answer::one_way(&mut block.part);
+        if let Some(note) = self.answer().choice(&mut block.part)? {
+            self.dropped = Some(note);
+        }
+        // The lead is written in the person's language, also where the
+        // question is only names.
+        let mut said = self.state.words();
+        let texts = self.answer().blocks().iter().map(|b| &b.part);
+        for part in texts.chain([&block.part]) {
+            if let Part::Text { text, .. } = part {
+                said.push(' ');
+                said.push_str(text);
+            }
+        }
+        let language = self.answer().design.as_ref().map_or_else(
+            || if money::english(&said) { "en" } else { "" },
+            |d| d.language.as_str(),
+        );
+        answer::one_way(&mut block.part, language);
         answer::unsupported(&block.part, &self.state.sources, &self.state.words())?;
         let mut answer = self.answer().clone();
         answer.put(block.clone())?;
-        let mut values = match answer.render(&self.state.sources, &self.state.request.words) {
+        self.answer()
+            .check_sums(&block.part, &self.state.sources, &self.state.words())?;
+        let values = match answer.refresh(&self.state.sources, &self.state.request.words) {
             // A quote is a garnish: one that cannot stand is left out.
             Err(Error::Invalid) if matches!(block.part, Part::Excerpt { .. }) => {
                 self.dropped = Some(
@@ -984,6 +1161,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .into(),
             ));
         }
+        self.show_answer(answer, values, block.id).await
+    }
+
+    pub(super) async fn show_answer(
+        &mut self,
+        answer: Answer,
+        mut values: BTreeMap<u16, Output>,
+        changed: u16,
+    ) -> Result<()> {
         if self.state.card.is_none() {
             let title = truncate(&self.state.request.words, 160).0;
             let draft = ResourceDraft {
@@ -1027,14 +1213,56 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.log(Activity::Answer(item.id));
         }
         let before = self.outputs()?;
-        self.state.answer = answer;
-        for b in self.state.answer.blocks() {
+        let old = std::mem::replace(&mut self.state.answer, answer);
+        for (i, b) in self.state.answer.blocks().iter().enumerate() {
             let output = values.remove(&b.id).ok_or(Error::Invalid)?;
-            if b.id == block.id || before.get(&b.id) != Some(&output) {
+            if b.id == changed
+                || old.blocks().get(i) != Some(b)
+                || before.get(&b.id) != Some(&output)
+            {
                 self.events.push(Event::Part(b.clone(), output));
             }
         }
-        self.log(Activity::Part(block.id));
+        self.log(Activity::Part(changed));
         Ok(())
     }
+}
+
+/// A short name that ends where its words do: "How does GPUI compare with
+/// Tauri" of "How does GPUI compare with Tauri for a canvas application?".
+pub(super) fn whole_name(words: &str) -> Option<String> {
+    const MOST: usize = 40;
+    /// Words that lead on to what was left out.
+    const LEADS_ON: &[&str] = &[
+        "a", "an", "the", "and", "or", "of", "in", "on", "at", "to", "for", "from", "with", "by",
+        "is", "are", "vs", "than", "under", "about", "between", "my", "der", "die", "das", "ein",
+        "eine", "und", "oder", "von", "im", "mit", "für", "zu", "le", "la", "les", "de", "des",
+        "et", "pour", "el", "los", "y", "con", "para", "un", "una",
+    ];
+    let line = words.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut name: Vec<&str> = Vec::new();
+    let mut whole = true;
+    for word in line.split_whitespace() {
+        let bare = word.trim_end_matches([',', '.', ':', ';', '?', '!', '…']);
+        let long = name.iter().map(|w| w.chars().count() + 1).sum::<usize>() + bare.chars().count();
+        if long > MOST {
+            whole = false;
+            break;
+        }
+        name.push(bare);
+        // A clause ends here, and says enough.
+        if bare.len() < word.len() && name.len() >= 2 {
+            break;
+        }
+    }
+    while !whole
+        && name.len() > 1
+        && name
+            .last()
+            .is_some_and(|w| LEADS_ON.contains(&w.to_lowercase().as_str()))
+    {
+        name.pop();
+    }
+    let name = name.join(" ").trim().to_owned();
+    (!name.is_empty()).then_some(name)
 }

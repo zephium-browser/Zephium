@@ -31,7 +31,7 @@ impl InputKind {
                 .and_then(|i| names.get(i))
                 .cloned()
                 .unwrap_or_default(),
-            _ => amount(value, currency).into(),
+            Self::Range { format, .. } => format.display(value, currency).into(),
         }
     }
 }
@@ -65,8 +65,7 @@ impl AnswerLayer {
                 }
                 .into_any_element()
             }
-            InputKind::Number { min, max } => (*min, *max, 1),
-            InputKind::Range { min, max, step } => (*min, *max, (*step).max(1)),
+            InputKind::Range { min, max, step, .. } => (*min, *max, (*step).max(1)),
         };
         let span = max.abs_diff(min).max(1);
         let reads = |v: i64| input.reads(v, currency);

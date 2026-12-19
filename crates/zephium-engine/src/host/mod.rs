@@ -879,3 +879,5 @@ pub(crate) mod anonymous_session_probe;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tab_preview;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use tab_preview::{ResultsFrame, ResultsRegion};

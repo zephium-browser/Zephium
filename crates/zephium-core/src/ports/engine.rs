@@ -1460,6 +1460,7 @@ pub enum DocumentReadRefusal {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct DocumentSnapshot {
+    pub navigation: NavigationPresentationId,
     pub url: String,
     pub html: PageHtml,
     pub truncated: bool,

@@ -70,6 +70,8 @@ pub struct RunView {
     pub activity: Vec<Activity>,
     pub pages: Vec<String>,
     pub results: HashMap<CardId, Vec<(String, Fate)>>,
+    /// The step of the plan each search serves, counted from 0.
+    pub serves: HashMap<CardId, usize>,
     pub reading: Option<CardId>,
     pub needs_page: Option<CardId>,
     waiting: Vec<CardId>,
@@ -494,7 +496,7 @@ impl RunView {
             for out in doc.outputs.values() {
                 bytes += size_of_val(out)
                     + match out {
-                        Output::Static | Output::Control(_) => 0,
+                        Output::Static | Output::Control(..) => 0,
                         Output::Lead { values, .. } | Output::Chart(values) => {
                             size_of_val(values.as_slice())
                         }
@@ -543,6 +545,7 @@ impl RunView {
             activity: vec![],
             pages: vec![],
             results: HashMap::new(),
+            serves: HashMap::new(),
             reading: None,
             needs_page: None,
             waiting: vec![],
@@ -561,6 +564,7 @@ impl RunView {
         let (plan, history) = runs.progress(key).await?;
         let mut row = Self::new(key, task.title);
         row.plan = plan;
+        row.serves = runs.serves(key).await?.into_iter().collect();
         row.state = if task.state.closed() {
             task.state
         } else {
@@ -627,6 +631,9 @@ impl RunView {
                 self.plan = plan;
                 self.status = "Looking for sources".into()
             }
+            Update::Agent(Event::Serves(search, step)) => {
+                self.serves.insert(search, step);
+            }
             Update::Agent(Event::Permission(q)) => {
                 self.permission = Some(Arc::new(DecisionView {
                     id: q.id,
@@ -645,7 +652,7 @@ impl RunView {
                 }
                 match step {
                     Opened(c) | Search(c) => self.reading = Some(c),
-                    Read(..) | Used(..) | Refused => self.reading = None,
+                    Read(..) | Used(..) | Refused | Declining => self.reading = None,
                     Approved | Declined | Corrected | Paused | Stopped => {
                         self.permission = None;
                         self.state = TaskState::Running;

@@ -218,7 +218,13 @@ impl EngineHost {
         });
     }
 
-    pub(crate) fn read_document(&self, id: ItemId, read: DocumentReadId, token: Arc<AtomicBool>) {
+    pub(crate) fn read_document(
+        &self,
+        id: ItemId,
+        read: DocumentReadId,
+        token: Arc<AtomicBool>,
+        prepare_tiles: bool,
+    ) {
         let sink = self.sink.clone();
         let request_token = token.clone();
         let finish = move |result| {
@@ -248,9 +254,10 @@ impl EngineHost {
                     zephium_core::search::SearchEngine::of_results_url(&url)
                 }
             });
-        Self::evaluate_html(view, epoch, engine, move |read| {
+        Self::evaluate_html(view, epoch, engine, prepare_tiles, move |read| {
             let result = read.and_then(|(html, truncated)| {
                 Ok(DocumentSnapshot {
+                    navigation: epoch.presentation_id(),
                     url: document_url(&navigation, epoch)?,
                     html: PageHtml(html),
                     truncated,
@@ -267,13 +274,14 @@ impl EngineHost {
         let Some(epoch) = view.navigation.current_committed() else {
             return;
         };
-        Self::evaluate_html(view, epoch, None, move |read| done(read.ok()));
+        Self::evaluate_html(view, epoch, None, false, move |read| done(read.ok()));
     }
 
     fn evaluate_html(
         view: &ObservedView,
         epoch: NavigationEpoch,
         engine: Option<zephium_core::search::SearchEngine>,
+        prepare_tiles: bool,
         done: impl FnOnce(HtmlRead) + Send + 'static,
     ) {
         let navigation = view.navigation.clone();
@@ -281,7 +289,7 @@ impl EngineHost {
             return done(Err(DocumentReadRefusal::DocumentChanged));
         }
         let args = match engine {
-            Some(engine) => format!("{MAX_HTML_CHARS},'{}'", engine.id()),
+            Some(engine) => format!("{MAX_HTML_CHARS},'{}',{prepare_tiles}", engine.id()),
             None => MAX_HTML_CHARS.to_string(),
         };
         let script = EXTRACT_HTML_JS.replace("__MAX__", &args);

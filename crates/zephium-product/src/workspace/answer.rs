@@ -1,10 +1,15 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
+mod draft;
+mod sums;
+mod verdict;
 use super::comparison::{around, as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
-use super::money::tidy;
+use super::money::measured;
 use super::*;
+pub(super) use draft::check;
 use std::collections::{BTreeMap, HashSet};
+pub(crate) use verdict::{Choice, Design};
 use zephium_core::work::{artifact::*, comparison::*, context::truncate};
 
 pub type Citation = u16;
@@ -32,6 +37,9 @@ pub enum Op {
     Field(String),
     /// What a worked out cell counts. It changes nothing in the sum.
     Unit(String),
+    /// Rank the final row, only valid as a table pick.
+    Least,
+    Most,
     Add,
     Sub,
     Mul,
@@ -399,6 +407,11 @@ pub enum Part {
     },
     Control {
         label: String,
+        #[serde(default)]
+        unit: String,
+        /// Stored settings are integer ticks, including bounds and step.
+        #[serde(default)]
+        decimals: u8,
         input: Input,
         #[serde(deserialize_with = "whole_number")]
         value: i64,
@@ -433,8 +446,13 @@ pub struct Block {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Answer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) design: Option<Design>,
     #[serde(default)]
     written_for: BTreeMap<u16, i64>,
+    /// Conditions and basis that still apply after moving a control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    basis: Option<(String, Vec<Citation>)>,
     blocks: Vec<Block>,
 }
 
@@ -446,12 +464,30 @@ pub struct Ranked {
     pub score: i64,
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ControlFormat {
+    unit: String,
+    decimals: u8,
+    language: String,
+}
+
+impl ControlFormat {
+    pub fn display(&self, ticks: i64, legacy_unit: &str) -> String {
+        let unit = if self.unit.is_empty() {
+            legacy_unit
+        } else {
+            &self.unit
+        };
+        formula::setting(ticks, self.decimals, unit, &self.language)
+    }
+}
+
 /// Projections use the same positions and citations as their source block.
 /// The recommendation refers to a row in the sorted comparison.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Output {
     Static,
-    Control(i64),
+    Control(i64, ControlFormat),
     /// The case shown (0 the text itself) and the numbers it quotes.
     Lead {
         case: usize,
@@ -466,7 +502,18 @@ pub enum Output {
     },
 }
 
+pub(super) const PAUSED: &str = "I couldn’t verify the answer from these pages. You can try again.";
+
 impl Answer {
+    pub(super) fn clear_pause(&mut self) {
+        self.blocks
+            .retain(|b| !matches!(&b.part,Part::Text {text,..} if b.id==100 && text==PAUSED));
+    }
+
+    pub(super) fn language(&self) -> &str {
+        self.design.as_ref().map_or("en", |d| &d.language)
+    }
+
     pub fn written_for(&self) -> &BTreeMap<u16, i64> {
         &self.written_for
     }
@@ -570,7 +617,7 @@ impl Answer {
         }
         if clash {
             let used = self.blocks.iter().map(|b| b.id).max().unwrap_or(0);
-            return Some(used.max(100) + 1);
+            return used.max(100).checked_add(1);
         }
         Some(block.id)
     }
@@ -600,7 +647,7 @@ impl Answer {
                 let mut next = self.clone();
                 next.set(b.id, n)?;
                 take_why();
-                match next.render(sources, request) {
+                match next.refresh(sources, request) {
                     Ok(then) => {
                         moves |= then
                             .iter()
@@ -627,6 +674,139 @@ impl Answer {
         Ok(())
     }
 
+    /// Keeps a table's pick only where there is a choice between options,
+    /// and makes one that was written as a number follow the controls.
+    /// Returns what the lead has to know.
+    pub(super) fn choice(&self, part: &mut Part) -> Result<Option<String>> {
+        let Part::Table {
+            columns,
+            rows,
+            pick,
+            ..
+        } = part
+        else {
+            return Ok(None);
+        };
+        let decided = self.design.as_ref().map(|d| d.choice);
+        if matches!(decided, Some(Choice::None | Choice::Plan)) {
+            *pick = None;
+            return Ok(None);
+        }
+        let calculated = |row: &Vec<Cell>| {
+            columns.len() >= 3
+                && row.len() == columns.len()
+                && row.iter().skip(1).all(|c| matches!(c, Cell::Calculated(_)))
+        };
+        if let Some(plan) = self.design.as_ref().filter(|d| d.ranked()) {
+            if !plan.options.is_empty() && columns.get(1..) != Some(&plan.options[..]) {
+                return Err(why(format!(
+                    "use only the planned option columns in order: {:?}",
+                    plan.options
+                )));
+            }
+            let Some(totals) = rows.last().filter(|r| calculated(r)) else {
+                return Err(why(
+                    "end the table with the deciding row, a calculated cell per option".into(),
+                ));
+            };
+            let cited = |op: &Op| matches!(op, Op::Money { .. } | Op::Value { .. });
+            if totals
+                .iter()
+                .skip(1)
+                .any(|c| matches!(c, Cell::Calculated(ops) if !ops.iter().any(cited)))
+            {
+                return Err(why(
+                    "cite each option’s own deciding input with sN in its formula".into(),
+                ));
+            }
+            for id in 1..=plan.controls.len() as u16 {
+                if !totals
+                    .iter()
+                    .any(|c| matches!(c, Cell::Calculated(ops) if ops.contains(&Op::Control(id))))
+                {
+                    return Err(why(format!("use c{id} in the deciding row")));
+                }
+            }
+            *pick = Some(vec![if decided == Some(Choice::Least) {
+                Op::Least
+            } else {
+                Op::Most
+            }]);
+            return Ok(None);
+        }
+        if rows.iter().any(calculated) && pick.is_some() {
+            return Err(why(
+                "a calculated comparison needs least or most in the plan".into(),
+            ));
+        }
+        let Some(wanted) = pick.clone() else {
+            return Ok(None);
+        };
+        let says = |i: usize| {
+            let told =
+                |r: &&Vec<Cell>| matches!(r.get(i), Some(Cell::Observed(_) | Cell::Calculated(_)));
+            rows.iter().filter(told).count() * 2 >= rows.len().max(1)
+        };
+        let sums = (1..columns.len())
+            .filter(|i| {
+                matches!(
+                    rows.last().and_then(|r| r.get(*i)),
+                    Some(Cell::Calculated(_))
+                )
+            })
+            .count();
+        if (1..columns.len()).filter(|i| says(*i)).count() < 2 || sums == 1 {
+            *pick = None;
+            return Ok(None);
+        }
+        let controls: Vec<(u16, &Input, &str)> = self
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.part {
+                Part::Control { input, label, .. } => Some((b.id, input, label.as_str())),
+                _ => None,
+            })
+            .collect();
+        let [Op::Constant(n)] = wanted[..] else {
+            return Ok(None);
+        };
+        // Within a budget the pick stands as long as it can be paid.
+        let budget = controls
+            .iter()
+            .find(|(_, _, label)| label.to_lowercase().contains("budget"));
+        let price = rows.iter().find_map(|row| {
+            let heading =
+                matches!(row.first(), Some(Cell::Label(t)) if t.to_lowercase().contains("price"));
+            match row.get(usize::try_from(n).ok()?) {
+                Some(Cell::Observed(f)) if heading => formula::amount(&f.text).map(|_| f.clone()),
+                _ => None,
+            }
+        });
+        if let (Some((id, ..)), Some(price)) = (budget, price) {
+            *pick = Some(vec![
+                Op::Money {
+                    source: price.source,
+                    text: price.text,
+                },
+                Op::Control(*id),
+                Op::Le,
+                Op::Constant(n),
+                Op::Constant(0),
+                Op::If,
+            ]);
+            return Ok(None);
+        }
+        // A choice of what matters has to be able to change it.
+        if controls
+            .iter()
+            .any(|(_, input, _)| matches!(input, Input::Choice(_)))
+        {
+            *pick = None;
+            return Ok(Some(NO_PICK.into()));
+        }
+        Ok(None)
+    }
+
     /// Whole bars would misstate these numbers.
     pub(super) fn coarse(&self, id: u16, sources: &[Source]) -> bool {
         let Some(Part::Chart { points, .. }) =
@@ -640,7 +820,12 @@ impl Answer {
                 .blocks
                 .iter()
                 .filter_map(|b| match &b.part {
-                    Part::Control { input, value, .. } => Some((b.id, (input, *value))),
+                    Part::Control {
+                        input,
+                        value,
+                        decimals,
+                        ..
+                    } => Some((b.id, (input, *value, *decimals))),
                     _ => None,
                 })
                 .collect(),
@@ -673,6 +858,26 @@ impl Answer {
         sources: &[Source],
         request: &str,
     ) -> Result<BTreeMap<u16, Output>> {
+        let mut lead = None;
+        let values = self.evaluate(sources, request, &mut lead)?;
+        if let Some(part) = lead {
+            require(
+                self.blocks
+                    .iter()
+                    .find(|b| matches!(b.part, Part::Text { .. }))
+                    .is_some_and(|b| b.part == part),
+            )?;
+        }
+        Ok(values)
+    }
+
+    fn evaluate(
+        &self,
+        sources: &[Source],
+        request: &str,
+        lead: &mut Option<Part>,
+    ) -> Result<BTreeMap<u16, Output>> {
+        require(self.design.as_ref().is_none_or(Design::valid))?;
         require(self.blocks.len() <= 64 && encoded(self)?.len() <= 64 * 1024)?;
         let mut values = BTreeMap::new();
         let mut ctx = Context {
@@ -686,18 +891,44 @@ impl Answer {
                 input,
                 label,
                 value,
+                unit,
+                decimals,
             } = &block.part
             {
                 require(safe(label, 100) && input.accepts(*value))?;
-                ctx.controls.insert(block.id, (input, *value));
+                require(
+                    maybe(unit, 24)
+                        && *decimals <= 6
+                        && (*decimals == 0 || !matches!(input, Input::Choice(_))),
+                )?;
+                ctx.controls.insert(block.id, (input, *value, *decimals));
             }
         }
         for block in &self.blocks {
-            let value = ctx.project(&block.part, request).map_err(|e| match e {
-                Error::Invalid => why_or(|| format!("block {}: {}", block.id, block.part.shape())),
-                e => e,
-            })?;
+            let value = ctx
+                .project(&block.part, request, self.design.as_ref(), lead)
+                .map_err(|e| match e {
+                    Error::Invalid => {
+                        why_or(|| format!("block {}: {}", block.id, block.part.shape()))
+                    }
+                    e => e,
+                })?;
             require(values.insert(block.id, value).is_none())?;
+        }
+        if let Some((basis, cited)) = &self.basis {
+            let Some(Part::Text { text, sources, .. }) = lead else {
+                return Err(Error::Invalid);
+            };
+            require(maybe(basis, 2048) && cited.len() <= 16)?;
+            for id in cited {
+                ctx.source(*id)?;
+                if sources.len() < 16 && !sources.contains(id) {
+                    sources.push(*id)
+                }
+            }
+            if !basis.is_empty() {
+                *text = format!("{basis} {text}");
+            }
         }
         Ok(values)
     }
@@ -705,7 +936,7 @@ impl Answer {
 
 struct Context<'a> {
     sources: &'a [Source],
-    controls: BTreeMap<u16, (&'a Input, i64)>,
+    controls: BTreeMap<u16, (&'a Input, i64, u8)>,
     left: usize,
 }
 
@@ -753,19 +984,16 @@ impl<'a> Context<'a> {
                     .any(|op| matches!(op, Value { .. } | Money { .. } | Control(_))),
         )?;
         self.left = self.left.checked_sub(expr.len()).ok_or(Error::Capacity)?;
-        let mut stack = Vec::<i128>::with_capacity(expr.len());
-        let pop = |s: &mut Vec<i128>| s.pop().ok_or(Error::Invalid);
-        for op in expr {
-            let n = match op {
+        Self::calculate(expr, |_, op| {
+            Ok(match op {
                 Constant(n) => i128::from(*n) * ONE,
                 Millionths(n) => i128::from(*n),
                 Control(id) => {
-                    i128::from(
-                        self.controls
-                            .get(id)
-                            .ok_or_else(|| why(format!("control {id} is not published")))?
-                            .1,
-                    ) * ONE
+                    let (_, ticks, decimals) = self
+                        .controls
+                        .get(id)
+                        .ok_or_else(|| why(format!("control {id} is not published")))?;
+                    i128::from(*ticks) * ONE / 10_i128.pow(u32::from(*decimals))
                 }
                 Value { source, number } => {
                     self.check(
@@ -796,7 +1024,7 @@ impl<'a> Context<'a> {
                         why(format!("{text} is not one amount; copy a single number"))
                     })?
                 }
-                Unit(_) => continue,
+                Least | Most => return Err(Error::Invalid),
                 Field(label) => {
                     let v = row
                         .and_then(|r| r.values.iter().find(|v| v.field == *label))
@@ -806,6 +1034,25 @@ impl<'a> Context<'a> {
                         .map(|n| i128::from(n) * ONE)
                         .ok_or(Error::Invalid)?
                 }
+                _ => return Err(Error::Invalid),
+            })
+        })
+    }
+
+    fn calculate(expr: &Formula, input: impl Fn(usize, &Op) -> Result<i128>) -> Result<i128> {
+        use Op::*;
+        let mut stack = Vec::<i128>::with_capacity(expr.len());
+        let pop = |s: &mut Vec<i128>| s.pop().ok_or(Error::Invalid);
+        for (i, op) in expr.iter().enumerate() {
+            let n = match op {
+                Unit(_) => continue,
+                Constant(_)
+                | Millionths(_)
+                | Control(_)
+                | Value { .. }
+                | Money { .. }
+                | Field(_) => input(i, op)?,
+                Least | Most => return Err(Error::Invalid),
                 If => {
                     let no = pop(&mut stack)?;
                     let yes = pop(&mut stack)?;
@@ -841,9 +1088,29 @@ impl<'a> Context<'a> {
         formula::whole(self.eval(expr, None)?).ok_or(Error::Invalid)
     }
 
-    fn project(&mut self, part: &Part, request: &str) -> Result<Output> {
+    fn project(
+        &mut self,
+        part: &Part,
+        request: &str,
+        design: Option<&Design>,
+        lead: &mut Option<Part>,
+    ) -> Result<Output> {
         match part {
-            Part::Control { value, .. } => return Ok(Output::Control(*value)),
+            Part::Control {
+                value,
+                unit,
+                decimals,
+                ..
+            } => {
+                return Ok(Output::Control(
+                    *value,
+                    ControlFormat {
+                        unit: unit.clone(),
+                        decimals: *decimals,
+                        language: design.map_or("en", |d| &d.language).into(),
+                    },
+                ))
+            }
             Part::Text {
                 title,
                 text,
@@ -973,7 +1240,10 @@ impl<'a> Context<'a> {
                         && units.iter().all(|u| maybe(u, 24)),
                 )?;
                 let mut out = Vec::new();
-                for row in rows {
+                let mut totals = Vec::new();
+                let language = design.map_or("en", |d| d.language.as_str());
+                let ranked = matches!(pick.as_deref(), Some([Op::Least | Op::Most]));
+                for (r, row) in rows.iter().enumerate() {
                     if row.len() != columns.len() {
                         return Err(why(format!(
                             "a row has {} cells for {} columns",
@@ -992,8 +1262,16 @@ impl<'a> Context<'a> {
                             }
                             Cell::Calculated(expr) => {
                                 let value = self.eval(expr, None)?;
+                                if ranked && r + 1 == rows.len() {
+                                    totals.push((i, value));
+                                }
                                 match expr.last() {
-                                    Some(Op::Unit(unit)) => formula::written(value, unit),
+                                    Some(Op::Unit(unit))
+                                        if design.is_some_and(|d| d.choice == Choice::Plan) =>
+                                    {
+                                        formula::precise(value, unit, language, false)
+                                    }
+                                    Some(Op::Unit(unit)) => formula::written(value, unit, language),
                                     _ => formula::shown(
                                         value,
                                         units.get(i).map_or("", String::as_str),
@@ -1008,6 +1286,26 @@ impl<'a> Context<'a> {
                         });
                     }
                     out.push(cells);
+                }
+                if ranked {
+                    require(design.is_some_and(Design::ranked))?;
+                    if lead.is_some() {
+                        return Err(why(
+                            "keep one deciding table, replace it under its original id".into(),
+                        ));
+                    }
+                    let most = matches!(pick.as_deref(), Some([Op::Most]));
+                    require(design.is_some_and(|d| (d.choice == Choice::Most) == most))?;
+                    let (pick, part) = verdict::rank(
+                        columns,
+                        &rows[rows.len() - 1],
+                        &totals,
+                        most,
+                        language,
+                        &mut out[rows.len() - 1],
+                    )?;
+                    *lead = Some(part);
+                    return Ok(Output::Table(out, pick));
                 }
                 let pick = match pick {
                     Some(expr) => {
@@ -1051,7 +1349,7 @@ impl<'a> Context<'a> {
 
     fn shortlist(&self, id: u16, options: &[Pick], strict: bool) -> Result<Output> {
         require((2..=8).contains(&options.len()))?;
-        let &(input, setting) = self.controls.get(&id).ok_or(Error::Invalid)?;
+        let &(input, setting, decimals) = self.controls.get(&id).ok_or(Error::Invalid)?;
         let mut rows = Vec::new();
         let mut pages = Vec::new();
         for option in options {
@@ -1082,8 +1380,9 @@ impl<'a> Context<'a> {
                 (Input::Range { min, .. } | Input::Number { min, .. }, None, Some(price))
                     if *min >= 0 =>
                 {
-                    let cents = usd_cents(price).ok_or(Error::Invalid)?;
-                    let limit = setting.checked_mul(100).ok_or(Error::Invalid)?;
+                    let cents = i128::from(usd_cents(price).ok_or(Error::Invalid)?)
+                        * 10_i128.pow(u32::from(decimals));
+                    let limit = i128::from(setting) * 100;
                     let amount = fact(price);
                     self.check(&amount, true)?;
                     require(listed_price(&source.text, &name.text, price))?;
@@ -1215,19 +1514,22 @@ fn listed_price(text: &str, name: &str, price: &str) -> bool {
         if !near.contains(name) {
             return false;
         }
-        let prefix = before.trim_end();
-        let prefix = prefix[prefix.ceil_char_boundary(prefix.len().saturating_sub(24))..]
-            .to_ascii_lowercase();
-        let suffix = after.trim_start();
-        let suffix =
-            suffix[..suffix.floor_char_boundary(suffix.len().min(24))].to_ascii_lowercase();
-        !["save", "was", "payments of", "discount", "shipping"]
-            .iter()
-            .any(|word| prefix.ends_with(word))
-            && !["/", "per ", "a month", "monthly", "off", "shipping"]
-                .iter()
-                .any(|word| suffix.starts_with(word))
+        purchase_price(before, after)
     })
+}
+
+fn purchase_price(before: &str, after: &str) -> bool {
+    let prefix = before.trim_end();
+    let prefix =
+        prefix[prefix.ceil_char_boundary(prefix.len().saturating_sub(24))..].to_ascii_lowercase();
+    let suffix = after.trim_start();
+    let suffix = suffix[..suffix.floor_char_boundary(suffix.len().min(24))].to_ascii_lowercase();
+    !["save", "was", "payments of", "discount", "shipping"]
+        .iter()
+        .any(|word| prefix.ends_with(word))
+        && !["/", "per ", "a month", "monthly", "off", "shipping"]
+            .iter()
+            .any(|word| suffix.starts_with(word))
 }
 
 /// Amounts of money written in running text, with what follows a number
@@ -1265,7 +1567,7 @@ fn amounts(text: &str) -> Vec<(String, i128)> {
 /// An amount the words state that no source and not the person gave, and
 /// that is not worked out where the person can see it.
 fn unsourced_amount(words: &str, sources: &[Source], request: &str) -> Option<String> {
-    let stated = amounts(words);
+    let stated = amounts(&money::tidy(words, false));
     if stated.is_empty() {
         return None;
     }
@@ -1374,6 +1676,9 @@ pub(super) fn unsupported(part: &Part, sources: &[Source], request: &str) -> Res
     }
     Ok(())
 }
+
+const NO_PICK: &str =
+    "the pick was left out: write it as a formula that follows the controls, or leave it";
 
 /// Two rows of one name are told apart by the words that differ in them:
 /// "Room, two nights, low end".
@@ -1540,7 +1845,9 @@ pub(super) fn fit(part: &mut Part) {
 pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> {
     // A result list says where to look; what it says is cited only when no
     // page could be read.
-    let list = |s: &Source| s.page.is_none() && matches!(s.kind, CardKind::Search(_));
+    let list = |s: &Source| {
+        s.page.is_none() && matches!(s.kind, CardKind::Search(_) | CardKind::Answer(_))
+    };
     let pages = sources.iter().any(|s| !list(s));
     let holds = |n: Citation, words: &str| {
         sources
@@ -1562,11 +1869,16 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
         if holds(f.source, &f.text) {
             return;
         }
-        if let Some(at) = (1..=sources.len()).find(|&i| holds(i as Citation, &f.text)) {
+        let pinned = f.text.contains(char::is_numeric)
+            && sources
+                .get(usize::from(f.source).wrapping_sub(1))
+                .is_some_and(|s| !list(s));
+        if !pinned && let Some(at) = (1..=sources.len()).find(|&i| holds(i as Citation, &f.text)) {
             f.source = at as Citation;
             return;
         }
-        let order = std::iter::once(usize::from(f.source)).chain(1..=sources.len());
+        let order = std::iter::once(usize::from(f.source))
+            .chain(1..=if pinned { 0 } else { sources.len() });
         for at in order {
             if let Some(s) = sources.get(at.wrapping_sub(1))
                 && !(pages && list(s))
@@ -1599,9 +1911,20 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                         });
                     }
                     if let Cell::Observed(f) = cell {
+                        // A single quoted observation may arrive in the same
+                        // notation as a formula. It still needs its own page.
+                        if f.text.starts_with('s')
+                            && let Ok(ops) = formula::parse(&f.text)
+                            && let [Op::Money { source, text }] = ops.as_slice()
+                            && (f.source == 0 || f.source == *source)
+                        {
+                            f.source = *source;
+                            f.text.clone_from(text);
+                        }
                         cite(f);
                         // Said in other words: cited to a page that says it.
                         if !said(f)
+                            && !f.text.contains(char::is_numeric)
                             && let Some(at) =
                                 (1..=sources.len()).find(|i| told(*i as Citation, &f.text))
                         {
@@ -1779,7 +2102,9 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
 
 /// The first amount of a sum that the page it names does not give.
 fn missing(ops: &Formula, sources: &[Source]) -> Option<String> {
-    let list = |s: &Source| s.page.is_none() && matches!(s.kind, CardKind::Search(_));
+    let list = |s: &Source| {
+        s.page.is_none() && matches!(s.kind, CardKind::Search(_) | CardKind::Answer(_))
+    };
     let pages = sources.iter().any(|s| !list(s));
     ops.iter().find_map(|op| {
         let (source, text) = match op {
@@ -1885,8 +2210,14 @@ pub(super) fn unworked(part: &Part, sources: &[Source]) -> Option<(String, bool)
 
 /// Writes every amount of money in a part the same way. A quotation keeps
 /// its own.
-pub(super) fn one_way(part: &mut Part) {
-    let set = |words: &mut String| *words = tidy(words, true);
+/// English answers take measures from other languages in their own way.
+pub(super) fn one_way(part: &mut Part, language: &str) {
+    let set = |words: &mut String| {
+        *words = money::local(words, language);
+        if language == "en" {
+            *words = measured(words);
+        }
+    };
     match part {
         Part::Text {
             title, text, cases, ..
@@ -1938,8 +2269,102 @@ pub(super) fn one_way(part: &mut Part) {
     }
 }
 
-/// Whether two texts say the same in other words.
+/// What a part says, as plain lines for whoever asks further.
+pub(super) fn plain(part: &Part, output: &Output, language: &str) -> Option<String> {
+    let lines = match (part, output) {
+        (
+            Part::Text {
+                title,
+                text,
+                cases,
+                values,
+                ..
+            },
+            out,
+        ) => {
+            let (case, worth) = match out {
+                Output::Lead { case, values } => (*case, values.as_slice()),
+                _ => (0, &[][..]),
+            };
+            let (title, text) = match case.checked_sub(1).and_then(|n| cases.get(n)) {
+                Some(c) => (&c.title, &c.text),
+                None => (title, text),
+            };
+            let mut said = format!("{title}\n{text}");
+            for (i, (amount, n)) in values.iter().zip(worth).enumerate() {
+                let words = formula::written(i128::from(*n) * ONE, &amount.unit, language)?;
+                said = said.replace(&format!("{{{}}}", i + 1), &words);
+            }
+            said
+        }
+        (Part::Figures { items }, Output::Figures(worth)) => items
+            .iter()
+            .zip(worth)
+            .filter_map(|(f, n)| {
+                let words = match (&f.fact, &f.amount, n) {
+                    (Some(fact), ..) => fact.text.clone(),
+                    (None, Some(a), Some(n)) => {
+                        formula::written(i128::from(*n) * ONE, &a.unit, language)?
+                    }
+                    _ => return None,
+                };
+                Some(format!("{}: {words}", f.label))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        (Part::Control { label, input, .. }, Output::Control(n, format)) => {
+            let set = match input {
+                Input::Choice(list) => list.get(usize::try_from(*n).ok()?)?.clone(),
+                _ => format.display(*n, ""),
+            };
+            format!("Set by the person: {label}: {set}")
+        }
+        (Part::Table { title, columns, .. }, Output::Table(rows, pick)) => {
+            let mut out = vec![title.clone(), columns.join(" | ")];
+            out.extend(rows.iter().map(|r| r.join(" | ")));
+            if let Some(name) = pick.and_then(|n| columns.get(n)) {
+                out.push(format!("Recommended: {name}"));
+            }
+            out.join("\n")
+        }
+        (Part::Plan { title, items, .. }, _) => {
+            let items = items.iter().map(|f| f.text.as_str());
+            std::iter::once(title.as_str())
+                .chain(items)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        _ => return None,
+    };
+    Some(lines.trim().to_owned()).filter(|l| !l.is_empty())
+}
+
+/// Whether another block already covers this table or text.
 fn repeats(a: &Part, b: &Part) -> bool {
+    if let (
+        Part::Table {
+            columns: left,
+            rows: x,
+            ..
+        },
+        Part::Table {
+            columns: right,
+            rows: y,
+            ..
+        },
+    ) = (a, b)
+    {
+        let headings = |rows: &[Vec<Cell>]| {
+            rows.iter()
+                .filter_map(|row| match row.first()? {
+                    Cell::Label(label) => Some(label.to_lowercase()),
+                    _ => None,
+                })
+                .collect::<HashSet<_>>()
+        };
+        let (x, y) = (headings(x), headings(y));
+        return left == right && (x.is_subset(&y) || y.is_subset(&x));
+    }
     let stems = |p: &Part| -> Option<HashSet<String>> {
         let Part::Text { title, text, .. } = p else {
             return None;
@@ -2206,12 +2631,12 @@ mod tests {
         let input = Input::Number { min: 0, max: 3000 };
         let mut ctx = Context {
             sources: &[],
-            controls: BTreeMap::from([(2, (&input, 2400))]),
+            controls: BTreeMap::from([(2, (&input, 2400, 0))]),
             left: 64,
         };
         let fits = vec![Op::Constant(2199), Op::Control(2), Op::Le];
         assert_ne!(ctx.eval(&fits, None).unwrap(), 0);
-        ctx.controls.insert(2, (&input, 1800));
+        ctx.controls.insert(2, (&input, 1800, 0));
         assert_eq!(ctx.eval(&fits, None), Ok(0));
         assert_eq!(
             ctx.eval(&vec![Op::Control(2), Op::Constant(1499), Op::Sub], None),

@@ -3,7 +3,7 @@
 use super::*;
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use w::{Found, Passage};
+use w::{Found, Passage, Shown};
 use zephium_page_assist::{
     actions::Verb,
     consent,
@@ -236,30 +236,40 @@ fn offers(records: &[String]) -> Vec<String> {
 
 impl Runs {
     /// Brings a page the run opened into view and clears its cookie banner,
-    /// so the person sees the page and not the banner.
-    pub(super) async fn show(
+    /// so the person sees the page and not the banner. Says how it stands,
+    /// or nothing when a read needs the view first.
+    async fn show(
         &self,
         key: Key,
         card: CardId,
         events: &mpsc::Sender<Update>,
         wanted: &AtomicUsize,
-    ) {
+    ) -> Option<Shown> {
         let started = Instant::now();
         let mut asked = None::<Instant>;
-        while started.elapsed() < Duration::from_secs(8) {
-            if self.check(key).is_err() || events.is_closed() || wanted.load(Ordering::SeqCst) > 0 {
-                return;
+        let gone = || self.check(key).is_err() || events.is_closed();
+        while started.elapsed() < Duration::from_secs(10) {
+            if gone() {
+                return Some(Shown::Clear);
+            }
+            if wanted.load(Ordering::SeqCst) > 0 {
+                return None;
             }
             match self.visible.page(key.scope(), card, None) {
                 Some(page) if page.anonymous && page_reader::readable(page.item) => {
+                    // Blank until it could be looked at once.
+                    let mut now = Shown::Blank;
                     // The banner often comes a while after the page.
                     for _ in 0..7 {
                         tokio::time::sleep(Duration::from_millis(700)).await;
-                        if self.check(key).is_err() || wanted.load(Ordering::SeqCst) > 0 {
-                            return;
+                        if gone() {
+                            return Some(Shown::Clear);
                         }
-                        let Ok(View::Page { url, .. }) = self.shown(key, card).await else {
-                            return;
+                        if wanted.load(Ordering::SeqCst) > 0 {
+                            return None;
+                        }
+                        let Ok(View::Page { title, .. }) = self.shown(key, card).await else {
+                            return Some(Shown::Clear);
                         };
                         // Taken anew: the window may have drawn it again.
                         let Some(page) = self
@@ -269,13 +279,29 @@ impl Runs {
                         else {
                             continue;
                         };
-                        match self.refuse_cookies(key, card, page, &page_url(&url)).await {
-                            Ok(false) | Err(Error::Stale | Error::Unavailable) => {}
-                            // Refused, or there is no way to refuse.
-                            _ => return,
+                        match self.refuse_cookies(key, card, page).await {
+                            Ok(Banner::Refused) => return Some(Shown::Clear),
+                            // Some checks say so only in their title.
+                            Ok(Banner::None)
+                                if zephium_agentic::WallHeading::classify(&title).is_some() =>
+                            {
+                                now = Shown::Blank
+                            }
+                            Ok(Banner::None) => now = Shown::Clear,
+                            Ok(Banner::Shut) => now = Shown::Blank,
+                            // Seen twice: it was tried and does not go.
+                            Ok(Banner::Stays) if now == Shown::Covered => {
+                                return Some(Shown::Covered)
+                            }
+                            Ok(Banner::Stays) | Err(Error::Consent) => now = Shown::Covered,
+                            Err(Error::Stale | Error::Unavailable) => {}
+                            Err(_) => return Some(now),
                         }
                     }
-                    return;
+                    if now == Shown::Blank {
+                        break;
+                    }
+                    return Some(now);
                 }
                 Some(_) => {}
                 // The card may not be on the canvas yet when first asked for.
@@ -287,6 +313,33 @@ impl Runs {
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
+        // In the window all this time, with nothing to see on it.
+        Some(if self.visible.holds(card) {
+            Shown::Blank
+        } else {
+            Shown::Clear
+        })
+    }
+
+    /// Shows a page in its turn, and again after the reads it gave way to.
+    pub(super) async fn show_in_turn(
+        &self,
+        key: Key,
+        card: CardId,
+        events: mpsc::Sender<Update>,
+        watched: Arc<tokio::sync::Mutex<()>>,
+        wanted: Arc<AtomicUsize>,
+    ) -> Shown {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(60) {
+            let turn = watched.lock().await;
+            if let Some(shown) = self.show(key, card, &events, &wanted).await {
+                return shown;
+            }
+            drop(turn);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Shown::Clear
     }
 
     async fn shown(&self, key: Key, card: CardId) -> Result<View> {
@@ -300,25 +353,47 @@ impl Runs {
         Ok(self.product.read(key.scope(), Query::Page(page)).await?)
     }
 
-    /// Refuses optional cookies on an anonymous page the run opened. Never
-    /// accepts: a page that opens only to those who do is `Consent`. Says
-    /// whether there was something to refuse.
+    /// Refuses optional cookies on an anonymous page the run opened, also in
+    /// the banner's own settings when it shows no refusal at first. Never
+    /// accepts: a page that opens only to those who do is `Consent`.
     pub(super) async fn refuse_cookies(
         &self,
         key: Key,
         card: CardId,
         page: Page,
-        url: &str,
-    ) -> Result<bool> {
-        let (mut walled, mut refused) = (false, false);
-        for _ in 0..3 {
+    ) -> Result<Banner> {
+        let (mut refused, mut inside) = (false, false);
+        for _ in 0..4 {
             let read = self.observe(page).await?;
             let kept = page_reader::planned_read(page.item, read.read)
                 .filter(|r| r.epoch() == page.epoch)
                 .ok_or(Error::Stale)?;
-            let Some(target) = consent::dismissal(kept.observation()) else {
-                walled = consent::walled(kept.observation());
-                break;
+            let look = kept.observation();
+            let stays = || {
+                let wall = zephium_agentic::document_wall_heading(look).map(|h| h.reason());
+                if consent::walled(look) {
+                    Err(Error::Consent)
+                } else if wall.is_some() {
+                    Ok(Banner::Shut)
+                } else if consent::covered(look) {
+                    Ok(Banner::Stays)
+                } else if refused {
+                    // Its picture may still show the banner.
+                    self.visible.outdate(card);
+                    Ok(Banner::Refused)
+                } else {
+                    Ok(Banner::None)
+                }
+            };
+            let found = if inside {
+                consent::refusal(look).map(|t| (t, false))
+            } else {
+                consent::dismissal(look)
+                    .map(|t| (t, false))
+                    .or_else(|| consent::settings(look).map(|t| (t, true)))
+            };
+            let Some((target, settings)) = found else {
+                return stays();
             };
             let step = StepRequest {
                 verb: Verb::Click,
@@ -327,19 +402,19 @@ impl Runs {
                 direction: None,
                 value: None,
             };
-            let Ok(plan) = steps::plan(kept.observation(), kept.frame(), Some(target), &step)
-            else {
-                break;
-            };
             // The same policy that judges every click has to call this one
             // harmless too.
-            if !matches!(plan.resolved.effect, StepEffect::Read) {
-                break;
-            }
+            let Some(plan) = steps::plan(look, kept.frame(), Some(target), &step)
+                .ok()
+                .filter(|plan| matches!(plan.resolved.effect, StepEffect::Read))
+            else {
+                return stays();
+            };
             if !self.untouched(page).await {
                 return Err(Error::Stale);
             }
-            self.jobs
+            let pressed = self
+                .jobs
                 .actions
                 .get()
                 .ok_or(Error::Stale)?
@@ -349,7 +424,7 @@ impl Runs {
                         card,
                         changed: None,
                         page,
-                        url: url.to_owned(),
+                        url: None,
                         issued: Instant::now(),
                         effect: Effect::Local,
                         approved: false,
@@ -358,19 +433,33 @@ impl Runs {
                     &kept,
                     plan.proposal,
                 )
-                .await?;
-            refused = true;
+                .await;
+            match pressed {
+                // The page says next whether it worked.
+                Ok(()) | Err(Error::Unknown) => {}
+                Err(e) => return Err(e),
+            }
+            inside |= settings;
+            refused |= !settings;
             #[cfg(debug_assertions)]
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
-                eprintln!("COOKIES refused");
+                eprintln!("COOKIES {}", if settings { "settings" } else { "refused" });
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        if walled {
-            return Err(Error::Consent);
-        }
-        Ok(refused)
+        Ok(Banner::Stays)
     }
+}
+
+/// What became of a page's cookie banner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Banner {
+    None,
+    Refused,
+    /// It covers the page and offers no refusal, or kept it.
+    Stays,
+    /// No banner: the site shows a check or a refusal in place of the page.
+    Shut,
 }
 
 #[cfg(test)]

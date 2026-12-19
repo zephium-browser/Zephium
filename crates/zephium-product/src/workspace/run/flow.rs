@@ -46,6 +46,7 @@ enum Next {
     Call(Box<WorkModelToolCall>),
     End(Result<model::Ended>),
     Landed(Box<Landed>),
+    Seen(CardId, Shown),
     Late,
 }
 
@@ -53,6 +54,10 @@ enum Next {
 pub(super) struct Turn {
     model: model::Turn,
     calls: usize,
+    /// It says what to find out; what it asks for is no second look.
+    look: bool,
+    writing: bool,
+    reply: Option<Value>,
     done: bool,
     /// Parts that read a control not published yet.
     waiting: Vec<Block>,
@@ -98,6 +103,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.state
             .sources
             .iter()
+            .skip(self.state.earlier.sources)
             .filter(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
             .count()
     }
@@ -208,6 +214,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Ok(landed) => Next::Landed(Box::new(landed)),
                     Err(_) => Next::Late,
                 },
+                Some(Ok((id, shown))) = self.showing.join_next() => Next::Seen(id, shown),
                 () = async {
                     match late {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -221,22 +228,24 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Next::Call(call) => self.call(*call).await,
             Next::End(end) => self.end_turn(end).await,
             Next::Landed(landed) => self.land(*landed).await,
+            Next::Seen(id, shown) => self.seen(id, shown).await,
             Next::Late => self.give_up_waiting().await,
         }
     }
 
     /// Whether the run has yet to say what it will find out. A question
     /// about cards or work the person named starts from those instead.
-    fn looks_first(&self) -> bool {
-        self.host.reads_results()
-            && !self.looked
-            && self.state.plan.is_empty()
-            && !self.state.steered()
-            && self.pages() == 0
-            && self.state.refusal.is_none()
-            && self.state.request.selected.is_empty()
-            && self.state.request.workflows.is_empty()
-            && !self.state.request.workspace
+    pub(super) fn looks_first(&self) -> bool {
+        self.retry_plan && !self.looked
+            || self.host.reads_results()
+                && !self.looked
+                && self.state.plan.is_empty()
+                && !self.state.steered()
+                && self.pages() == 0
+                && self.state.refusal.is_none()
+                && self.state.chosen().next().is_none()
+                && self.state.request.workflows.is_empty()
+                && !self.state.request.workspace
     }
 
     /// Searches for the person's own words while the model thinks, when
@@ -252,7 +261,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return Ok(());
         }
-        match self.execute(Tool::WebSearch { query: words }).await {
+        match self
+            .execute(Tool::WebSearch {
+                query: words,
+                step: None,
+            })
+            .await
+        {
             Ok(()) | Err(Error::Invalid) => {
                 take_why();
                 Ok(())
@@ -469,7 +484,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 if search && mode == ReadMode::Public {
                     self.work.since = None;
-                    self.choose(s.card, 3).await?;
+                    // The person's own words find the general pages; the plan's
+                    // searches find its facts.
+                    let first = self.state.serves.iter().all(|(c, _)| *c != s.card)
+                        && self.state.plan.len() > 2;
+                    self.choose(s.card, if first { 2 } else { 3 }).await?;
                 }
                 Ok(())
             }
@@ -490,15 +509,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let Ok(item) = card(&self.product, scope, s.card).await else {
                     return Ok(());
                 };
-                self.log(Activity::Read(
-                    item.id,
-                    self.state.sources.len() as Citation + 1,
-                ));
                 match self.keep(item, url, found) {
-                    Ok(_) => Ok(()),
+                    Ok(n) => {
+                        let read = Activity::Read(s.card, n);
+                        self.state.record.push(read);
+                        // Said when the person can see it too.
+                        match self.unseen.iter_mut().find(|(c, _)| *c == s.card) {
+                            Some(waiting) => waiting.1 = Some(n),
+                            None => self.events.push(Event::Step(read)),
+                        }
+                        Ok(())
+                    }
                     Err(Error::Invalid | Error::Capacity) => {
-                        self.state.record.pop();
-                        self.events.pop();
                         self.close_unread(s.card).await;
                         Ok(())
                     }
@@ -610,7 +632,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         let opened = self.opened_pages().await?;
         let busy = self.state.fetches.len() + self.state.queue.len();
-        let room = MAX_PAGES
+        // What is looked for late is what is missing: it has room of its own.
+        let full = MAX_PAGES + if self.dug { 3 } else { 0 };
+        let room = full
             .saturating_sub(self.pages() + busy)
             .min(MAX_TRIED.saturating_sub(self.state.tried.len() + busy))
             .min(most);
@@ -681,10 +705,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             } else {
                 model::Stage::Write {
                     call: self.calls,
-                    dig: !self.dug && self.calls == 0,
+                    dig: (!self.dug && self.calls == 0) || self.lacking,
                 }
             },
         )?;
+        self.lacking = false;
         let pages = self.pages();
         if !self.written && !look && pages > 0 {
             self.written = true;
@@ -703,12 +728,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             )
         });
         self.turn = Some(Turn {
+            calls: 0,
+            look,
+            writing: request.tools.iter().any(|t| t.name == "answer"),
+            reply: None,
             model: model::start(model, request, move || {
                 if !quiet {
                     host.responding();
                 }
             }),
-            calls: 0,
             done: false,
             waiting: vec![],
             alone: None,
@@ -733,6 +761,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if turn.calls > model::MAX_CALLS {
             return Ok(());
         }
+        let planning = turn.look && call.name == "look";
+        if turn.writing {
+            if call.name == "answer" && turn.reply.is_none() && model::valid_reply(&call.arguments)
+            {
+                turn.reply = Some(call.arguments);
+                return Ok(());
+            }
+            if self.dug
+                || turn.reply.is_some()
+                || !matches!(call.name.as_str(), "web_search" | "read_results")
+            {
+                return Ok(());
+            }
+        }
         let name = call.name.clone();
         let asked = match model::parse(call) {
             Ok(asked) => asked,
@@ -741,6 +783,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         self.trace(|| format!("call {name}, {} in it", asked.len()));
         for (tool, needed) in asked {
+            if planning
+                && self.answer().design.is_none()
+                && matches!(tool, Ok(Tool::WebSearch { .. } | Tool::WebFetch { .. }))
+            {
+                continue;
+            }
             let Some(turn) = self.turn.as_mut() else {
                 return Ok(());
             };
@@ -751,8 +799,27 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 Ok(Tool::Finish {}) => turn.finish = true,
                 Ok(tool @ (Tool::Use { .. } | Tool::Workflow { .. })) => turn.alone = Some(tool),
-                Ok(tool) => self.carry_out(tool, needed, false).await?,
+                Ok(tool) => {
+                    // Only what the model asks for after reading; pages the
+                    // run opens by itself are no second look.
+                    self.dug |= !turn.look
+                        && matches!(
+                            tool,
+                            Tool::WebSearch { .. }
+                                | Tool::ReadResults { .. }
+                                | Tool::WebFetch { .. }
+                        );
+                    self.carry_out(tool, needed, false).await?
+                }
             }
+        }
+        // A malformed look must not fall through to an unconstrained
+        // writing turn after its searches return.
+        if planning
+            && self.answer().design.is_none()
+            && let Some(turn) = self.turn.as_mut()
+        {
+            turn.broken = true;
         }
         Ok(())
     }
@@ -819,6 +886,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let ended = match ended {
             Ok(ended) => ended,
             // The connection broke after the answer was written: it stands.
+            Err(_) if turn.writing && (turn.reply.is_some() || self.state.draft.is_some()) => {
+                model::Ended::default()
+            }
+            Err(Error::Invalid | Error::Model(WorkModelError::Protocol)) if turn.writing => {
+                model::Ended::default()
+            }
             Err(Error::Model(_)) if turn.finish && turn.done => model::Ended::default(),
             Err(e) => return Err(e),
         };
@@ -842,7 +915,29 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             );
             turn.broken = true;
         }
+        if turn.writing && !turn.done {
+            return self.finish_answer(turn.reply).await;
+        }
         self.budget()?;
+        if turn.look && turn.broken && self.answer().design.is_none() {
+            if self.retry_plan
+                && self.pages() == 0
+                && self.state.queue.is_empty()
+                && self.state.fetches.is_empty()
+            {
+                return Err(Error::Unavailable);
+            }
+            if self.retry_plan || self.pages() > 0 {
+                self.state.refusal = None;
+                return Ok(());
+            }
+            self.retry_plan = true;
+            self.looked = false;
+            turn.reasons
+                .push("Call look again with the corrected plan.".into());
+            self.state.refusal = Some(truncate(&turn.reasons.join("; "), 1500).0);
+            return Ok(());
+        }
         if let Some(tool) = turn.alone.take() {
             if turn.calls == 1 {
                 take_why();
@@ -861,14 +956,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let reading = !self.state.queue.is_empty() || !self.state.fetches.is_empty();
         if turn.published > 0 && self.host.reads_results() {
             self.calls += 1;
-            // Writing the same parts again, or going on and on, adds
-            // nothing: the answer is there.
-            let same = self.answer().blocks().len() <= turn.blocks && turn.reasons.is_empty();
-            turn.finish |= same || self.calls >= 5;
+            // Updating existing blocks need not end a page task. It may
+            // still have another action to take before it says finish.
+            if !self.state.acts() {
+                let same = self.answer().blocks().len() <= turn.blocks && turn.reasons.is_empty();
+                turn.finish |= same || self.calls >= 5;
+            }
         }
         if turn.finish && !reading {
             take_why();
             if !turn.broken
+                && !self.answer().insufficient()
                 && self.repairs == 0
                 && self
                     .answer()
@@ -914,6 +1012,48 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.stalls += 1;
         }
         Ok(())
+    }
+
+    /// Keep a usable first answer private until the one joint correction lands.
+    async fn finish_answer(&mut self, reply: Option<Value>) -> Result<()> {
+        let pages = self.read_pages();
+        let (mut answer, issues) = answer::check(
+            reply.as_ref().unwrap_or(&Value::Null),
+            &self.state.sources,
+            &self.state.words(),
+            &pages,
+        );
+        if !issues.is_empty() && self.repairs == 0 && !self.retry_plan && self.budget().is_ok() {
+            self.state.refusal = Some(
+                truncate(
+                    &format!(
+                        "Correct the whole answer once. {}. Previous draft: {}",
+                        issues.join("; "),
+                        reply.unwrap_or_default()
+                    ),
+                    6000,
+                )
+                .0,
+            );
+            self.repairs = 1;
+            self.dug = true;
+            self.state.draft = Some(answer);
+            return Ok(());
+        }
+        if let Some(first) = self.state.draft.take()
+            && ((!issues.is_empty()
+                && !answer.has_verdict()
+                && first.blocks().len() >= answer.blocks().len())
+                || (first.blocks().iter().any(|b| b.id == 7)
+                    && !answer.has_verdict()
+                    && !answer.blocks().iter().any(|b| b.id == 7)))
+        {
+            answer = first;
+        }
+        self.state.refusal = None;
+        let values = answer.render(&self.state.sources, &self.state.request.words)?;
+        self.show_answer(answer, values, 100).await?;
+        self.complete().await
     }
 
     /// Fetches the picture a page names for itself, for an image part that
@@ -989,18 +1129,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.publish(block).await
     }
 
-    /// Leaves what was found behind when the person stops a run before its
-    /// answer is written, and says what it rests on.
-    pub(super) async fn close_early(&mut self) {
-        let pages: Vec<Citation> = self
-            .state
+    fn read_pages(&self) -> Vec<Citation> {
+        self.state
             .sources
             .iter()
             .enumerate()
             .filter(|(_, s)| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
             .map(|(i, _)| i as Citation + 1)
             .take(16)
-            .collect();
+            .collect()
+    }
+
+    /// Keep a person's stop distinct from an evidence-based answer.
+    pub(super) async fn close_early(&mut self, paused: bool) {
+        let pages = self.read_pages();
         if pages.is_empty() {
             return;
         }
@@ -1010,8 +1152,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         let blocks = self.answer().blocks();
         let written = blocks.iter().any(|b| matches!(b.part, Part::Text { .. }));
-        let id = blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
-        let (title, text) = if written {
+        let Some(id) = (100..=164).find(|id| !blocks.iter().any(|b| b.id == *id)) else {
+            return;
+        };
+        let (title, text) = if paused {
+            ("", answer::PAUSED.to_owned())
+        } else if written {
             (
                 "Stopped before it was finished",
                 format!("What is here rests on the {count} read until then."),
@@ -1033,6 +1179,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             },
         };
         // Stopping never waits on whether this can be added.
-        let _ = self.publish(block).await;
+        let _ = self.publish_checked(block).await;
     }
 }

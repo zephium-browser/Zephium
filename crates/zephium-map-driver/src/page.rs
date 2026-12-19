@@ -69,6 +69,7 @@ pub fn parse(page: &ResultsPage) -> Result<Doc, Failure> {
 
 #[derive(Default)]
 pub struct ResultsInspection {
+    pub tiles: Vec<(url::Url, [u32; 6])>,
     pub pending: bool,
     pub truncations: Truncations,
 }
@@ -80,19 +81,36 @@ pub fn inspect_results(page: &ResultsPage, engine: SearchEngine, query: &str) ->
             return ResultsInspection {
                 pending: false,
                 truncations: refusal.truncations,
+                tiles: vec![],
             };
         }
     };
-    let pending = !doc.body_truncated()
-        && read_query(query).is_ok_and(|query| {
-            matches!(
-                read_results(engine, None, &query, &doc),
-                ResultsRead::Wall {
-                    wall: Wall::Unreadable
-                }
-            )
-        });
+    let mut tiles = Vec::new();
+    let mut pending = false;
+    if !doc.body_truncated()
+        && let Ok(query) = read_query(query)
+    {
+        match read_results(engine, None, &query, &doc) {
+            ResultsRead::Wall { wall } => pending = wall == Wall::Unreadable,
+            ResultsRead::FirstLayer { layer } => {
+                tiles.extend(
+                    layer
+                        .images
+                        .into_iter()
+                        .filter_map(|i| Some((i.source, i.brand.clip?))),
+                );
+                tiles.extend(
+                    layer
+                        .organic
+                        .into_iter()
+                        .filter_map(|v| Some((v.url, v.brand.clip?))),
+                );
+                pending = page.html.starts_with("<!--loading-->");
+            }
+        }
+    }
     ResultsInspection {
+        tiles,
         pending,
         truncations: doc.truncations(),
     }
@@ -283,6 +301,31 @@ mod tests {
             url: url::Url::parse("https://duckduckgo.com/?q=acme").unwrap(),
             truncated: false,
         }
+    }
+
+    #[test]
+    fn clips_belong_only_to_admitted_tiles_and_walls_stop_the_wait() {
+        let engine = SearchEngine::DuckDuckGo;
+        let html = r#"<!--loading--><main>
+            <a href="https://site.example/page" data-result-clip="1200,900,80,40,360,240"><img alt="Cliffs" src="//external-content.duckduckgo.com/iu/?u=nested"></a>
+            <article><h2><a href="https://site.example/video" data-result-clip="1200,900,80,300,360,500">Clifftop walk</a></h2></article>
+            <a href="javascript:void(0)" data-result-clip="1200,900,80,30,360,100"><img alt="Not a result" src="//site.example/skip.jpg"></a>
+            </main>"#;
+        let inspection = inspect_results(&results(html), engine, "acme");
+        assert!(inspection.pending);
+        assert_eq!(inspection.tiles.len(), 2);
+        assert_eq!(
+            inspection.tiles[0].0.host_str(),
+            Some("external-content.duckduckgo.com")
+        );
+        assert_eq!(inspection.tiles[0].1, [1200, 900, 80, 40, 360, 240]);
+        assert_eq!(inspection.tiles[1].0.path(), "/video");
+        let wall = inspect_results(
+            &results("<!--loading--><main><p>captcha</p></main>"),
+            engine,
+            "acme",
+        );
+        assert!(!wall.pending && wall.tiles.is_empty());
     }
 
     #[test]

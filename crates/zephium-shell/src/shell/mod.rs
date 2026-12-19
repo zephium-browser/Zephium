@@ -478,6 +478,11 @@ impl Shell {
             },
         ));
         subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, _: &search::LaidOut, cx| {
+                this.keep_answer_clear(cx)
+            }),
+        );
+        subs.push(
             cx.subscribe(&search, |this: &mut Self, _, e: &search::Reopened, cx| {
                 this.map_reopened(e.0, cx);
             }),
@@ -708,7 +713,7 @@ impl Shell {
         let layer = self.search.read(cx);
         let origin = layer
             .next_origin()
-            .filter(|at| self.map_fits(*at))
+            .filter(|at| self.map_fits(*at, cx))
             .unwrap_or_else(|| self.map_origin(cx));
         let narrow = self.map_narrow();
         self.search
@@ -718,12 +723,13 @@ impl Shell {
 
     /// Whether a map at `origin` covers none of the cards. Those kept from a
     /// search lie over it, clear of its subject.
-    fn map_fits(&self, origin: Point) -> bool {
+    fn map_fits(&self, origin: Point, cx: &gpui::App) -> bool {
         let room = Rect::new(origin.x, origin.y - 112., 1200., 848.);
-        !self.cards().iter().any(|c| {
-            // A search's own card is the map itself.
-            self.store.subject(c.id).is_none() && room.overlaps(c.bounds.rect())
-        })
+        !self.answer_room(cx).is_some_and(|r| room.overlaps(r))
+            && !self.cards().iter().any(|c| {
+                // A search's own card is the map itself.
+                self.store.subject(c.id).is_none() && room.overlaps(c.bounds.rect())
+            })
     }
 
     /// Where a map stands: beside everything else.
@@ -733,7 +739,7 @@ impl Shell {
             .iter()
             .filter(|c| self.store.subject(c.id).is_none())
             .map(|c| c.bounds.rect())
-            .chain(self.answer_bounds(cx))
+            .chain(self.answer_room(cx))
             .chain(self.connected.workflow.rect);
         match cards.reduce(join) {
             Some(all) => Point::new(all.end().x + 160., all.origin.y),
