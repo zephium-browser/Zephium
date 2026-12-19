@@ -70,7 +70,7 @@ fn lowest(entries: &[Entry]) -> Option<usize> {
 }
 
 /// What to call one beside the others: its name, or where all are one thing
-/// only what sets it apart.
+/// as little of what sets it apart as tells them from each other.
 fn which(e: &Entry, all: &[Entry]) -> String {
     let Some(short) = &e.short else {
         return e.title.clone();
@@ -78,16 +78,28 @@ fn which(e: &Entry, all: &[Entry]) -> String {
     if all.iter().any(|o| o.short.is_none()) {
         return e.title.clone();
     }
-    let apart = e
-        .traits
-        .iter()
-        .filter(|t| !all.iter().all(|o| o.traits.contains(t)));
-    let apart: Vec<&str> = apart.map(|(_, v)| v.as_str()).collect();
-    if apart.is_empty() {
-        short.clone()
-    } else {
-        apart.join(" · ")
-    }
+    let of = |o: &Entry, name: &str| {
+        let found = o.traits.iter().find(|t| t.0 == name);
+        found.map(|t| t.1.clone())
+    };
+    // Only what each of them says, and not all the same.
+    let names = e.traits.iter().map(|t| t.0.as_str()).filter(|name| {
+        let said: Vec<_> = all.iter().map(|o| of(o, name)).collect();
+        said.iter().all(Option::is_some) && said.iter().any(|v| *v != said[0])
+    });
+    let names: Vec<&str> = names.collect();
+    let call = |o: &Entry, n: usize| {
+        let words: Vec<String> = names[..n].iter().filter_map(|name| of(o, name)).collect();
+        words.join(" · ")
+    };
+    let apart = |n: &usize| {
+        let called: HashSet<String> = all.iter().map(|o| call(o, *n)).collect();
+        called.len() == all.len()
+    };
+    let enough = (2.min(names.len())..=names.len()).find(apart);
+    enough
+        .filter(|n| *n > 0)
+        .map_or_else(|| short.clone(), |n| call(e, n))
 }
 
 impl SearchLayer {

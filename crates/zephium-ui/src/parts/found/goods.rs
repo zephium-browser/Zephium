@@ -16,6 +16,8 @@ pub struct Product {
     pub pictured: bool,
     pub title: SharedString,
     pub price: SharedString,
+    /// It costs more than may be spent.
+    pub over: bool,
     pub source: Source,
     pub picture: Still,
     pub shelf: Shelf,
@@ -111,7 +113,20 @@ impl RenderOnce for Product {
                     .when(bare && !self.pictured, |el| el.justify_end())
                     .gap(s.of(space::s2()))
                     .when(priced, |el| {
-                        el.child(say(self.price, text::title(), 1, look.ink.primary, s).figures())
+                        el.child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(s.of(space::s6()))
+                                .child(
+                                    say(self.price, text::title(), 1, look.ink.primary, s)
+                                        .figures()
+                                        .flex_none(),
+                                )
+                                .when(self.over, |el| {
+                                    el.child(say("over", text::small(), 1, look.ink.tertiary, s))
+                                }),
+                        )
                     })
                     .child(say(
                         self.title,
@@ -135,6 +150,8 @@ pub struct Offer {
     pub shop: SharedString,
     pub title: SharedString,
     pub price: SharedString,
+    /// It costs more than may be spent.
+    pub over: bool,
     pub picture: Still,
     pub shelf: Shelf,
     pub scale: Scale,
@@ -176,9 +193,15 @@ impl RenderOnce for Offer {
                 })
                 .when(!self.price.is_empty(), |el| {
                     el.child(
-                        say(self.price, text::label(), 1, look.ink.primary, s)
-                            .figures()
-                            .flex_none(),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .items_end()
+                            .child(say(self.price, text::label(), 1, look.ink.primary, s).figures())
+                            .when(self.over, |el| {
+                                el.child(say("over", text::small(), 1, look.ink.tertiary, s))
+                            }),
                     )
                 }),
         )
