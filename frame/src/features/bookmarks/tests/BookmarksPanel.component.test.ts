@@ -379,31 +379,144 @@ test("folders end in a chevron, not a count, and the top level has no crumb row"
   expect(screen.container.querySelectorAll(".chevron")).toHaveLength(1);
 });
 
-test("dragging a bookmark reorders it, and onto a folder files it there", async () => {
+async function dragPanel() {
   native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
   const screen = await render(BookmarksPanel, { profile: "p", query: "" });
   await expect.element(screen.getByRole("button", { name: /Rust docs/u })).toBeVisible();
   const row = (name: RegExp) => screen.getByRole("button", { name }).element() as HTMLElement;
-
-  const carry = async (from: HTMLElement, to: HTMLElement, share: number) => {
+  const press = (from = row(/Rust docs/u), to = row(/Reading/u), share = 0.5) => {
     const start = from.getBoundingClientRect();
     const end = to.getBoundingClientRect();
-    const at = { x: end.left + 20, y: end.top + end.height * share };
-    const pointer = { pointerId: 1, bubbles: true, button: 0 };
-    from.dispatchEvent(
-      new PointerEvent("pointerdown", {
-        ...pointer,
-        clientX: start.left + 20,
-        clientY: start.top + 5,
-      }),
-    );
-    from.dispatchEvent(
-      new PointerEvent("pointermove", { ...pointer, clientX: at.x, clientY: at.y }),
-    );
-    await new Promise(requestAnimationFrame);
-    from.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: at.x, clientY: at.y }));
+    const send = (type: string, pointerId = 1, target: Element = from) =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerId,
+          button: 0,
+          clientX: type === "pointerdown" ? start.left + 20 : end.left + 20,
+          clientY: type === "pointerdown" ? start.top + 5 : end.top + end.height * share,
+        }),
+      );
+    send("pointerdown");
+    return send;
   };
+  const moves = () => native.call.mock.calls.filter(([, call]) => call.kind === "move");
+  return { screen, row, press, moves };
+}
 
+test("only the pointer that pressed a bookmark can drop it", async () => {
+  const { press, moves, row } = await dragPanel();
+  const send = press();
+  send("pointerdown", 2, row(/Zephium/u));
+  send("pointermove");
+  send("pointerup", 2);
+  expect(moves()).toEqual([]);
+  send("pointercancel", 2);
+  send("pointerup");
+  await vi.waitFor(() =>
+    expect(moves()).toEqual([["p", { kind: "move", id: "3", parent: "1", index: 0xffff_ffff }]]),
+  );
+});
+
+test("releasing outside the row before dragging leaves no pending bookmark", async () => {
+  const { press, moves } = await dragPanel();
+  const send = press();
+  send("pointerup", 1, document.body);
+  send("pointermove");
+  send("pointerup");
+  expect(moves()).toEqual([]);
+});
+
+test("a bookmark cannot follow a drag into another profile", async () => {
+  const { screen, press, moves, row } = await dragPanel();
+  const send = press();
+  send("pointermove");
+  await expect
+    .poll(() => screen.container.querySelector(".ghost-title")?.textContent)
+    .toBe("Rust docs");
+  await screen.rerender({ profile: "other", query: "" });
+  await expect.element(screen.getByRole("button", { name: /Rust docs/u })).toBeVisible();
+  send("pointerup", 1, row(/Rust docs/u));
+  expect(moves()).toEqual([]);
+  expect(screen.container.querySelector(".ghost")).toBeNull();
+});
+
+test.each(["lostpointercapture", "blur"])(
+  "releasing a drag after %s cannot open the bookmark under the pointer",
+  async (reason) => {
+    const { row, press, moves } = await dragPanel();
+    const link = row(/Rust docs/u);
+    const send = press(link);
+    send("pointermove");
+    if (reason === "blur") window.dispatchEvent(new Event("blur"));
+    else send(reason);
+    send("pointerup");
+    link.dispatchEvent(new PointerEvent("click", { bubbles: true, pointerId: 1, detail: 1 }));
+    expect(native.open).not.toHaveBeenCalled();
+    expect(moves()).toEqual([]);
+
+    await page.elementLocator(link).click();
+    expect(native.open).toHaveBeenCalledExactlyOnceWith("https://doc.rust-lang.org/std/", false);
+  },
+);
+
+test("a drag without a release click leaves the keyboard and the next press alone", async () => {
+  const { row, press } = await dragPanel();
+  const link = row(/Rust docs/u);
+  const send = press(link);
+  send("pointermove");
+  send("pointerup");
+  link.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(native.open).toHaveBeenCalledTimes(1);
+
+  const again = press(link);
+  again("pointermove");
+  again("lostpointercapture");
+  await page.elementLocator(link).click();
+  expect(native.open).toHaveBeenCalledTimes(2);
+});
+
+test("losing capture cancels the drop and the next mouse drag still works", async () => {
+  const { screen, row, press, moves } = await dragPanel();
+  const send = press();
+  send("pointermove");
+  await expect.poll(() => screen.container.querySelector(".ghost")).not.toBeNull();
+  send("lostpointercapture");
+  send("pointerup");
+  expect(moves()).toEqual([]);
+  await expect.poll(() => screen.container.querySelector(".ghost")).toBeNull();
+
+  await userEvent.dragAndDrop(
+    page.elementLocator(row(/Rust docs/u)),
+    page.elementLocator(row(/Reading/u)),
+  );
+  await vi.waitFor(() =>
+    expect(moves()).toEqual([["p", { kind: "move", id: "3", parent: "1", index: 0xffff_ffff }]]),
+  );
+  expect(native.open).not.toHaveBeenCalled();
+});
+
+test("a vanished pointer cannot leave a bookmark on the next row", async () => {
+  const { row, press, moves } = await dragPanel();
+  const capture = vi.spyOn(row(/Rust docs/u), "setPointerCapture").mockImplementationOnce(() => {
+    throw new DOMException("Pointer ended", "NotFoundError");
+  });
+  const send = press();
+  send("pointermove");
+  send("pointerup");
+  expect(capture).toHaveBeenCalledOnce();
+  expect(moves()).toEqual([]);
+});
+
+test("dragging a bookmark reorders it, and onto a folder files it there", async () => {
+  const { press, row } = await dragPanel();
+  const carry = async (from: HTMLElement, to: HTMLElement, share: number) => {
+    const send = press(from, to, share);
+    send("pointermove");
+    await new Promise(requestAnimationFrame);
+    send("pointerup");
+  };
   await carry(row(/Rust docs/u), row(/Zephium/u), 0.1);
   await vi.waitFor(() =>
     expect(native.call).toHaveBeenCalledWith("p", {

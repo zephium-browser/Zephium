@@ -96,6 +96,38 @@ test("dragging a card to another column moves the task into that state", async (
   await expect.poll(() => orderValue(stateOf(server.records, id)?.sort_key ?? null)).not.toBeNull();
 });
 
+test("window blur clears the board marker and cancels the drop", async () => {
+  await page.viewport(1100, 800);
+  const profile = "00000000000000000000003142";
+  const server = resourceTestServer(profile);
+  native.call.mockImplementation(server.call);
+  const id = seed(server.records, "Review the venue", "open");
+  const screen = await render(BoardHost, { profile });
+  await expect.element(screen.getByText("Review the venue")).toBeVisible();
+  const card = screen.container.querySelector(`[data-task-card="${id}"]`)!;
+  const target = screen.container.querySelector('[data-task-column="active"]')!;
+  const start = card.getBoundingClientRect();
+  const end = target.getBoundingClientRect();
+  const send = (type: string, rect = end) =>
+    card.dispatchEvent(
+      new PointerEvent(type, {
+        pointerId: 1,
+        bubbles: true,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + 16,
+      }),
+    );
+  send("pointerdown", start);
+  send("pointermove");
+  await new Promise(requestAnimationFrame);
+  send("pointermove");
+  await expect.poll(() => target.querySelector(".board-marker")).not.toBeNull();
+  window.dispatchEvent(new Event("blur"));
+  await expect.poll(() => target.querySelector(".board-marker")).toBeNull();
+  send("pointerup");
+  expect(stateOf(server.records, id)?.status).toBe("open");
+});
+
 test("a card dropped into Done is completed, not merely filed", async () => {
   await page.viewport(1100, 800);
   const profile = "00000000000000000000000032";

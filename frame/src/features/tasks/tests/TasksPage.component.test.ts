@@ -231,6 +231,88 @@ test("a refused task and its linked page return to the profile that sent them", 
   }
 });
 
+test.each(["board", "list"] as const)(
+  "losing capture over a %s title cannot open its details on release",
+  async (mode) => {
+    await page.viewport(1200, 900);
+    const { screen } = await setup("all");
+    const board = mode === "board";
+    setPageView({ scope: "all", trashed: false, board, list: null }, native.profile);
+    const title = () =>
+      screen.container.querySelector<HTMLButtonElement>(
+        board ? ".board-card-title" : ".task-title",
+      );
+    await expect.poll(title).not.toBeNull();
+    const button = title()!;
+    const row = button.closest(board ? "[data-task-card]" : ".task-slot")!;
+    const send = (target: Element, type: string, x: number) =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 1,
+          bubbles: true,
+          clientX: x,
+          detail: type === "click" ? 1 : 0,
+        }),
+      );
+    send(button, "pointerdown", 10);
+    send(button, "pointermove", 28);
+    await expect.poll(() => row.getAttribute("data-carrying")).toBe("true");
+    send(row, "lostpointercapture", 28);
+    send(button, "pointerup", 28);
+    send(button, "click", 28);
+    const detail = screen.getByRole("button", { name: "Close task details" });
+    await new Promise(requestAnimationFrame);
+    await expect.element(detail).not.toBeInTheDocument();
+
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(detail).toBeVisible();
+  },
+);
+
+test.each(["board", "list"] as const)(
+  "a carried task cannot follow a profile change in the %s",
+  async (mode) => {
+    await page.viewport(1200, 900);
+    const board = mode === "board";
+    const view = { scope: "all", trashed: false, board, list: null } as const;
+    // A returning session already has rows. No empty state unmounts the list.
+    const previous = nextProfile();
+    const owner = native.profile;
+    setPageView(view, owner);
+    const cached = taskSession(owner, "page");
+    await cached.create({ title: "Previous task" });
+    await cached.start();
+    cached.stop();
+    expect(cached.rows).toHaveLength(1);
+    const { screen, session } = await setup("all");
+    setPageView(view, native.profile);
+    const row = () =>
+      screen.container.querySelector<HTMLElement>(board ? "[data-task-card]" : ".task-slot");
+    await expect.poll(row).not.toBeNull();
+    const source = row()!;
+    const box = source.getBoundingClientRect();
+    const send = (type: string, dx: number) =>
+      source.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 1,
+          bubbles: true,
+          clientX: box.left + dx,
+          clientY: box.top + 8,
+        }),
+      );
+    send("pointerdown", 10);
+    send("pointermove", 28);
+    const ghost = () => screen.container.querySelector(board ? ".board-ghost" : ".task-ghost");
+    await expect.poll(ghost).not.toBeNull();
+    native.call.mockImplementation(previous.call);
+    native.switchProfile(owner);
+    await expect.poll(() => session.active).toBe(false);
+    await expect.element(screen.getByText("Previous task")).toBeVisible();
+    expect(ghost()).toBeNull();
+  },
+);
+
 test("a list name being edited does not follow a profile change", async () => {
   await page.viewport(1200, 900);
   const { screen, session } = await setup("all");
