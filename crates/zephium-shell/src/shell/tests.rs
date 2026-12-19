@@ -187,3 +187,23 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
         )
     })
 }
+
+#[test]
+fn the_view_settling_leaves_the_keyboard_to_who_is_typing() -> anyhow::Result<()> {
+    run(|b| {
+        let typing = b.update(|s, w, cx| {
+            s.type_in_field("wikipedia.org", w, cx);
+            s.arrived(None, w, cx);
+            s.field.focused(w, cx)
+        })?;
+        assert!(typing);
+        // Coming back from a page is what hands it to the canvas.
+        let typing = b.update(|s, w, cx| {
+            s.place = Place::Closing(CardId::generate());
+            s.arrived(None, w, cx);
+            s.field.focused(w, cx)
+        })?;
+        assert!(!typing);
+        Ok(())
+    })
+}
