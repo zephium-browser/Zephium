@@ -85,6 +85,40 @@ impl<H: Capture> Check<'_, H> {
         })
     }
 
+    fn check_answer(&mut self) -> Result<()> {
+        let clear = self.update(|s, _, cx| {
+            let layer = s.answer_layer.read(cx);
+            let (_, at) = layer.doc.as_ref()?;
+            let first = layer.measured.first()?.get()?;
+            let scale = s.canvas.read(cx).camera().zoom();
+            let map = s.search.read(cx);
+            let mut occupied = map.taken();
+            occupied.extend(map.bounds());
+            occupied.extend(
+                s.cards()
+                    .iter()
+                    .filter(|c| s.store.subject(c.id).is_none())
+                    .map(|c| c.bounds.rect()),
+            );
+            for part in &layer.measured {
+                let b = part.get()?;
+                let r = Rect::new(
+                    at.x + f32::from(b.left() - first.left()) / scale,
+                    at.y + f32::from(b.top() - first.top()) / scale,
+                    f32::from(b.size.width) / scale,
+                    f32::from(b.size.height) / scale,
+                );
+                if !r.valid() || occupied.iter().any(|other| r.overlaps(*other)) {
+                    return Some(false);
+                }
+                occupied.push(r);
+            }
+            Some(true)
+        })?;
+        ensure!(record("answer covers nothing", clear == Some(true)));
+        Ok(())
+    }
+
     pub(super) async fn agent(&mut self, port: u16) -> Result<()> {
         self.fresh().await?;
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
@@ -160,6 +194,7 @@ impl<H: Capture> Check<'_, H> {
             .await?
         );
         self.picture("13-agent", None).await?;
+        self.check_answer()?;
         let (runs, key, id) = self
             .update(|s, _, cx| {
                 let a = &s.connected.agent;
@@ -277,10 +312,9 @@ impl<H: Capture> Check<'_, H> {
         let mut plan = false;
         let mut page = false;
         let mut read = false;
-        let mut found = false;
         loop {
             self.host()?.borrow_mut().hold_active();
-            let (planned, reading, finished, partial, done, ended) = self.update(|s, _, _| {
+            let (planned, reading, finished, done, ended) = self.update(|s, _, _| {
                 let a = &s.connected.agent;
                 let board = s.board.borrow();
                 let marked = |state| {
@@ -303,9 +337,6 @@ impl<H: Capture> Check<'_, H> {
                     a.projected.as_ref().is_some_and(|v| !v.plan.is_empty()),
                     marked(flow::RunState::Working) || fates(answer::Fate::Reading),
                     marked(flow::RunState::Done) || fates(answer::Fate::Read),
-                    a.document
-                        .as_ref()
-                        .is_some_and(|d| !d.answer.blocks().is_empty()),
                     a.done && a.load.is_none() && a.document.is_some(),
                     !a.live && a.start.is_none() && !a.done,
                 )
@@ -321,10 +352,6 @@ impl<H: Capture> Check<'_, H> {
             } else if finished && !read {
                 println!("STEP {n} read {}", started.elapsed().as_millis());
                 read = true;
-            } else if partial && !found && !done {
-                println!("STEP {n} part {}", started.elapsed().as_millis());
-                self.picture(&name(3, "finding"), None).await?;
-                found = true;
             } else if done {
                 println!("STEP {n} answer {}", started.elapsed().as_millis());
                 break;
@@ -346,6 +373,27 @@ impl<H: Capture> Check<'_, H> {
         // The view glides to the finished answer.
         self.pause(900).await;
         self.picture(&name(4, "answer"), None).await?;
+        self.check_answer()?;
+        let folded = self.update(|s, _, cx| {
+            let map = s.search.read(cx);
+            let work = s.answer_layer.read(cx);
+            work.question
+                .as_ref()
+                .is_some_and(|q| q.searches.iter().all(|f| map.card() != Some(f.card)))
+        })?;
+        ensure!(record("run search folded", folded));
+        let written = self.update(|s, _, cx| {
+            s.answer_layer
+                .read(cx)
+                .doc
+                .as_ref()
+                .is_some_and(|(doc, _)| {
+                    doc.blocks.iter().any(|b| {
+                        matches!(&b.part, answer::Part::Text { text, .. } if !text.trim().is_empty())
+                    })
+                })
+        })?;
+        ensure!(record("live agent", plan && (page || read) && written));
         // The whole run at once: question, what was read, the answer.
         self.update(|s, _, cx| {
             let answer = s.answer_bounds(cx);
@@ -386,7 +434,6 @@ impl<H: Capture> Check<'_, H> {
             })?;
             Some((control.0, control.1, d.outputs.clone()))
         })?;
-        ensure!(record("live agent", plan && (page || read) && found));
         // An answer without a choice to make has nothing to adjust.
         let Some((block, value, before)) = control else {
             println!("STEP {n} no control");

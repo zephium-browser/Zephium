@@ -75,7 +75,56 @@ pub struct Running {
 impl EventEmitter<RunIntent> for Shell {}
 impl EventEmitter<AnswerIntent> for Shell {}
 
+// Reserve both columns even when the window is narrow. Parts may grow
+// downwards as controls change or the reader unfolds more sources.
+fn clear_place(mut at: Point, mut taken: Vec<Rect>) -> Point {
+    taken.retain(|r| r.end().y > at.y && r.end().x > at.x);
+    taken.sort_unstable_by(|a, b| a.origin.x.total_cmp(&b.origin.x));
+    for r in taken {
+        if r.origin.x >= at.x + sheet::WIDTH {
+            break;
+        }
+        if r.end().x > at.x {
+            at.x = r.end().x + 120.;
+        }
+    }
+    at
+}
+
 impl Shell {
+    pub(in crate::shell) fn answer_room(&self, cx: &gpui::App) -> Option<Rect> {
+        let mut r = self.answer_bounds(cx)?;
+        r.size.x = r.size.x.max(sheet::WIDTH);
+        Some(r)
+    }
+
+    fn answer_place(&self, card: CardId, at: Point, cx: &gpui::App) -> Point {
+        let search = self.search.read(cx);
+        let mut taken = search.taken();
+        taken.extend(search.bounds());
+        taken.extend(
+            self.cards()
+                .iter()
+                .filter(|c| c.id != card && self.store.subject(c.id).is_none())
+                .map(|c| c.bounds.rect()),
+        );
+        clear_place(at, taken)
+    }
+
+    pub(crate) fn keep_answer_clear(&mut self, cx: &mut Context<Self>) {
+        if let Some((card, at)) = self.answer_layer.read(cx).place() {
+            let free = self.answer_place(card, at, cx);
+            if free != at {
+                self.answer_layer.update(cx, |l, cx| {
+                    if let Some((_, pos)) = &mut l.doc {
+                        *pos = free;
+                        cx.notify();
+                    }
+                });
+            }
+        }
+    }
+
     /// What draws answers and the runs that make them.
     pub fn answers(&self) -> Entity<AnswerLayer> {
         self.answer_layer.clone()
@@ -130,23 +179,16 @@ impl Shell {
             .collect();
         let held = self.answer_layer.read(cx).place();
         let doc = view.map(|v| {
-            let at = match held {
-                Some((card, at)) if card == v.card && at.x >= self.free_spot().x => at,
-                _ => rects
-                    .get(&v.card)
-                    .map(|r| r.origin)
-                    .or_else(|| {
-                        let b = self.run_cards().get(&v.card)?.bounds;
-                        Some(Point::new(b.x as f32, b.y as f32))
-                    })
-                    .unwrap_or_else(|| {
-                        let mut at = self.free_spot();
-                        if let Some(map) = self.search.read(cx).bounds() {
-                            at.x = at.x.max(map.end().x + 120.)
-                        }
-                        at
-                    }),
-            };
+            let at = held
+                .filter(|(id, _)| *id == v.card)
+                .map(|(_, at)| at)
+                .or_else(|| rects.get(&v.card).map(|r| r.origin))
+                .or_else(|| {
+                    let b = self.run_cards().get(&v.card)?.bounds;
+                    Some(Point::new(b.x as f32, b.y as f32))
+                })
+                .unwrap_or_else(|| self.free_spot());
+            let at = self.answer_place(v.card, at, cx);
             (v, at)
         });
         self.answer_layer.update(cx, |l, cx| {
@@ -237,5 +279,20 @@ impl Shell {
         }
         cx.emit(i);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn both_columns_clear_the_map_and_cards_beyond_it() {
+        let start = Point::new(200., 100.);
+        let map = Rect::new(800., 40., 1100., 520.);
+        let kept = Rect::new(2150., 850., 480., 394.);
+        let at = clear_place(start, vec![kept, map]);
+        assert!(at.x > kept.end().x);
+        let opened = Rect::new(at.x + sheet::WIDTH + 160., 0., 1200., 800.);
+        assert_eq!(clear_place(at, vec![opened, kept, map]), at);
     }
 }

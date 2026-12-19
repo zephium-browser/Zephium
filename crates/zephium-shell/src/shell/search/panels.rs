@@ -70,7 +70,11 @@ impl SearchLayer {
             out.push(look);
         } else if !self.marked.is_empty() {
             out.push(self.marked_panel(view, cx));
-        } else if self.can_deepen() {
+        } else if self.can_deepen()
+            && self.now.as_ref().is_some_and(|n| {
+                !n.run_search || self.bounds().is_some_and(|b| b.overlaps(sight.seen))
+            })
+        {
             out.push(
                 div()
                     .absolute()

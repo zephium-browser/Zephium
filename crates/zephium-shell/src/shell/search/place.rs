@@ -546,7 +546,11 @@ impl SearchLayer {
         let Some(map) = self.now.as_ref().and_then(|n| n.places.place(plan)) else {
             return;
         };
+        let changed = self.laid.map.bounds() != map.bounds() || self.laid.map.past != map.past;
         self.laid.map = map;
+        if changed {
+            cx.emit(LaidOut);
+        }
         self.laid.arms = arms;
         self.laid.glide = None;
         let after = self.here();

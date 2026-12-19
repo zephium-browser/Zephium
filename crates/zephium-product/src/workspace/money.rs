@@ -86,6 +86,28 @@ fn amount(text: &str) -> Option<Amount<'_>> {
     Some(Amount { sign, run, len })
 }
 
+/// The literal amount and its currency, for cited prices and spending limits.
+pub(super) fn prices(text: &str) -> impl Iterator<Item = (&str, &'static str, i128)> {
+    text.char_indices().filter_map(|(at, c)| {
+        if !(c.is_ascii_digit() || matches!(c, '$' | '€' | '£' | 'U' | 'E' | 'G'))
+            || text[..at].ends_with(char::is_alphanumeric)
+        {
+            return None;
+        }
+        let a = amount(&text[at..])?;
+        let sign = a.sign?;
+        let end = at + a.len;
+        let rest = &text[end..];
+        if rest.starts_with(char::is_alphanumeric)
+            && !rest.starts_with("List:")
+            && !rest.starts_with("Typical:")
+        {
+            return None;
+        }
+        Some((&text[at..end], sign, formula::amount(a.run)?))
+    })
+}
+
 fn number(run: &str, rest: &str) -> Option<String> {
     // Told by its measure: "1.659 €/l" is a price with three decimals.
     let value = if formula::by_measure(run, rest) {

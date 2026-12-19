@@ -156,6 +156,9 @@ pub struct Return(pub Camera);
 /// An earlier search was opened again and is the current one.
 pub struct Reopened(pub Option<CardId>);
 
+pub(super) struct LaidOut;
+impl EventEmitter<LaidOut> for SearchLayer {}
+
 /// Start another search from this map.
 pub struct Again(pub Search, pub zephium_search::Depth);
 
@@ -180,6 +183,8 @@ enum State {
 
 /// The search in front.
 struct Now {
+    /// Folds back onto its run instead of joining the field search history.
+    run_search: bool,
     search: Search,
     state: State,
     /// Where its subject stands on the canvas.
@@ -367,7 +372,10 @@ impl SearchLayer {
         // What was open shrinks to the first card of the row.
         let found = self.now.as_ref().and_then(|n| n.subject.as_ref());
         let folds = found.is_some_and(|s| !s.hits().is_empty())
-            && self.now.as_ref().is_some_and(|n| n.origin == origin);
+            && self
+                .now
+                .as_ref()
+                .is_some_and(|n| !n.run_search && n.origin == origin);
         let before: Vec<Rect> = if folds {
             let past = self.laid.map.past.iter().map(|p| p.0);
             // At its small size at once: shrinking, it would sweep over what
@@ -386,6 +394,7 @@ impl SearchLayer {
             self.budget = zephium_search::asked(&search.query, zephium_search::Mode::Shopping).1;
         }
         self.now = Some(Now {
+            run_search: false,
             search,
             state: State::Looking,
             origin,
@@ -427,7 +436,10 @@ impl SearchLayer {
         let face = self.subject_picture();
         self.reads.clear(face.as_ref(), cx);
         let Some(now) = self.now.take() else { return };
-        let Some(subject) = now.subject.filter(|s| !s.hits().is_empty()) else {
+        let Some(subject) = now
+            .subject
+            .filter(|s| !now.run_search && !s.hits().is_empty())
+        else {
             if let Some(face) = face {
                 cx.drop_image(face, None);
             }
@@ -480,11 +492,28 @@ impl SearchLayer {
         }
     }
 
+    pub(super) fn open_run(
+        &mut self,
+        saved: Folded,
+        origin: Point,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.fold_now(cx);
+        self.listed = false;
+        self.narrow = narrow;
+        self.open(saved, origin, cx);
+        if let Some(now) = &mut self.now {
+            now.run_search = true;
+        }
+    }
+
     fn open(&mut self, past: Folded, origin: Point, cx: &mut Context<Self>) {
         if let Some(face) = past.face {
             self.reads.drop_face(face, cx);
         }
         self.now = Some(Now {
+            run_search: false,
             search: past.search,
             state: State::Done,
             origin,

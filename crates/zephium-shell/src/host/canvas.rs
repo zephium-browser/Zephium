@@ -19,6 +19,7 @@ impl Shell {
             return;
         }
         self.link_search(cx);
+        self.keep_answer_clear(cx);
         let mut removed = Vec::new();
         let mut changed = Vec::new();
         let mut refresh = Vec::new();

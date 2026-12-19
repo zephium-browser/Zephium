@@ -1415,3 +1415,74 @@ fn one_of_two_equal_offers_can_still_go_on_a_bill() {
     assert!(matches!(&out[&5], Output::Table(rows, None)
         if rows[2] == ["Total", "$15"] && rows[3] == ["Remaining", "$5"]));
 }
+
+#[test]
+fn shopping_keeps_only_cited_models_and_their_own_prices() {
+    let sources = [
+        page("Soundcore Life Q20 – $45. Light and comfortable. Save $10."),
+        page("QuietComfort 15 costs $300. Comfortable on a plane."),
+        page("Travel 4 folds flat."),
+    ];
+    let request = "Find me noise-cancelling headphones under $300";
+    let (_, issues) = answer::check(
+        &json!({"sources":[1],"lead":"Consider Soundcore."}),
+        &sources,
+        request,
+        &[1, 2, 3],
+    );
+    assert!(!issues.is_empty());
+    let reply = json!({
+        "sources":[1,2,3], "lead":"Choose Soundcore Life Q20 for comfort.",
+        "picks":[
+            {"name":"QuietComfort 15","price":"$300","reason":"Comfortable on a plane","source":2},
+            {"name":"Travel 4","price":"$45","reason":"Folds flat","source":3},
+            {"name":"Soundcore Life Q20","price":"$45","reason":"Light and comfortable","source":1},
+            {"name":"Travel 44","price":"$45","reason":"Folds flat","source":3}
+        ]
+    });
+    let (a, issues) = answer::check(&reply, &sources, request, &[1, 2, 3]);
+    assert!(!issues.is_empty());
+    let out = a.render(&sources, request).unwrap();
+    let Output::Table(rows, None) = &out[&8] else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows[0],
+        ["Soundcore Life Q20", "$45", "Light and comfortable"]
+    );
+    assert_eq!(rows[1][1], "Price unavailable");
+    assert_eq!(rows[2][1], "$300 · Over budget");
+    let mut reply = reply;
+    reply["picks"][2]["price"] = json!("$10");
+    let (a, _) = answer::check(&reply, &sources, request, &[1, 2, 3]);
+    assert!(
+        matches!(&a.render(&sources,request).unwrap()[&8], Output::Table(rows,_) if rows.iter().all(|r| r[1] != "$10"))
+    );
+}
+
+#[test]
+fn quoted_ceilings_and_sale_prices_survive_without_borrowing_another_models_price() {
+    let sources = [page(
+        "Space One for $100 or less. Travel 4 folds flat. Beats Studio Pro $149.00List:$299.99",
+    )];
+    let request = "Recommend headphones under $300";
+    let reply = json!({
+        "sources":[1],"lead":"I would choose Space One for comfort.",
+        "picks":[
+            {"name":"Space One","price":"$100","reason":"Comfort","source":1},
+            {"name":"Travel 4","price":"$149.00","reason":"Folds flat","source":1},
+            {"name":"Beats Studio Pro","price":"$149","reason":"Battery life","source":1}
+        ]
+    });
+    let (a, issues) = answer::check(&reply, &sources, request, &[1]);
+    assert!(!issues.is_empty());
+    let saved: Answer = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+    let out = saved.render(&sources, request).unwrap();
+    let Output::Table(rows, None) = &out[&8] else {
+        panic!()
+    };
+    assert_eq!(rows[0][1], "$100 or less");
+    assert_eq!(rows[1][1], "$149.00");
+    assert_eq!(rows[2][1], "Price unavailable");
+}

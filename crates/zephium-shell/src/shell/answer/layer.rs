@@ -34,6 +34,8 @@ pub struct AnswerLayer {
     pub(super) looks: Looks,
     /// The composition's size in canvas units, as last laid out.
     pub(super) extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) measured: Vec<super::sheet::Probe>,
     /// Plans already turned into tasks, and parts kept as cards.
     pub(super) made: HashSet<u16>,
     /// What the answer said and picked as it was written, to tell what a control has outdated.
@@ -134,6 +136,8 @@ impl AnswerLayer {
             icons: Default::default(),
             looks: Default::default(),
             extent: Default::default(),
+            #[cfg(feature = "check-app")]
+            measured: Vec::new(),
             made: Default::default(),
             first: None,
             high: Default::default(),

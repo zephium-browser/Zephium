@@ -423,7 +423,15 @@ impl Shell {
         let open: Vec<(CardId, Option<String>)> = self
             .cards()
             .iter()
-            .filter(|c| c.origin.parent() == Some(parent))
+            .filter(|c| {
+                c.origin.parent().is_some_and(|id| {
+                    id == parent
+                        || cards.get(&id).is_some_and(|from| {
+                            from.origin == p::Origin::Agent(parent)
+                                && matches!(from.kind, p::CardKind::Search(_))
+                        })
+                })
+            })
             .filter(|c| matches!(c.kind, CardKind::Page(_)))
             .map(|c| (c.id, self.card_url(c.id)))
             .collect();
@@ -714,6 +722,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let card = match i {
+            AnswerIntent::Search(id) => return self.open_run_map(*id, cx),
             AnswerIntent::Result(id, hit) => {
                 if let Some(subject) = self.store.search_results(*id)
                     && let Ok(edit) = subject.keep(*id, &[(hit, None)])

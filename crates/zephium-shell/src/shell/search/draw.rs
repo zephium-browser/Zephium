@@ -29,7 +29,7 @@ const RISE: f32 = 10.;
 pub(super) struct Sight {
     camera: Camera,
     view: Rect,
-    seen: Rect,
+    pub(super) seen: Rect,
     scale: Scale,
     pub look: Look,
 }

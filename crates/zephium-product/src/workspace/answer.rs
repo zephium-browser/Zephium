@@ -1514,19 +1514,22 @@ fn listed_price(text: &str, name: &str, price: &str) -> bool {
         if !near.contains(name) {
             return false;
         }
-        let prefix = before.trim_end();
-        let prefix = prefix[prefix.ceil_char_boundary(prefix.len().saturating_sub(24))..]
-            .to_ascii_lowercase();
-        let suffix = after.trim_start();
-        let suffix =
-            suffix[..suffix.floor_char_boundary(suffix.len().min(24))].to_ascii_lowercase();
-        !["save", "was", "payments of", "discount", "shipping"]
-            .iter()
-            .any(|word| prefix.ends_with(word))
-            && !["/", "per ", "a month", "monthly", "off", "shipping"]
-                .iter()
-                .any(|word| suffix.starts_with(word))
+        purchase_price(before, after)
     })
+}
+
+fn purchase_price(before: &str, after: &str) -> bool {
+    let prefix = before.trim_end();
+    let prefix =
+        prefix[prefix.ceil_char_boundary(prefix.len().saturating_sub(24))..].to_ascii_lowercase();
+    let suffix = after.trim_start();
+    let suffix = suffix[..suffix.floor_char_boundary(suffix.len().min(24))].to_ascii_lowercase();
+    !["save", "was", "payments of", "discount", "shipping"]
+        .iter()
+        .any(|word| prefix.ends_with(word))
+        && !["/", "per ", "a month", "monthly", "off", "shipping"]
+            .iter()
+            .any(|word| suffix.starts_with(word))
 }
 
 /// Amounts of money written in running text, with what follows a number

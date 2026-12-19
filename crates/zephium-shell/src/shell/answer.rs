@@ -250,6 +250,7 @@ pub enum AnswerIntent {
     },
     /// Show the card a figure came from.
     OpenSource(CardId),
+    Search(CardId),
     Result(CardId, String),
     /// Open a page that was read without being shown: the search, the address.
     OpenRead(CardId, String),

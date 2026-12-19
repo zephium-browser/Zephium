@@ -183,6 +183,12 @@ pub(super) fn setting(ticks: i64, decimals: u8, unit: &str, language: &str) -> S
             width = usize::from(decimals)
         ));
     }
+    let unit = match (ticks == factor as i64, unit.trim()) {
+        (true, "people") => "person",
+        (true, "nights") => "night",
+        (true, "days") => "day",
+        _ => unit,
+    };
     with_unit(i128::from(ticks), &digits, unit, language)
 }
 

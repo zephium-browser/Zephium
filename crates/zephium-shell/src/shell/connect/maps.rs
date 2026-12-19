@@ -263,6 +263,29 @@ impl Shell {
             .into_iter()
             .flat_map(|id| self.store.state.canvas.kept(id))
     }
+    pub(super) fn open_run_map(&mut self, id: CardId, cx: &mut Context<Self>) {
+        if self.current_search(id) {
+            return self.show_search(cx);
+        }
+        let Some(subject) = self.store.state.canvas.searches.get(&id).cloned() else {
+            return;
+        };
+        let Some(search) = self
+            .subject(id)
+            .filter(|_| self.run_cards().contains_key(&id))
+        else {
+            return;
+        };
+        let saved = search::Folded::stored(id, asked(&subject), subject, search.places);
+        let origin = self.map_origin(cx);
+        let narrow = self.map_narrow();
+        self.search
+            .update(cx, |l, cx| l.open_run(saved, origin, narrow, cx));
+        self.map_reopened(Some(id), cx);
+        self.canvas.update(cx, |canvas, _| canvas.touch());
+        self.frame_map(cx);
+    }
+
     pub(super) fn restore_map(&mut self, cx: &mut Context<Self>) {
         if self.connected.map.task.is_some() {
             return;
@@ -279,6 +302,8 @@ impl Shell {
             .cards()
             .iter()
             .filter_map(|c| {
+                // A run owns its searches, including in another window.
+                self.store.subject(c.id)?;
                 let subject = self.store.state.canvas.searches.get(&c.id)?.clone();
                 let places = self.subject(c.id)?.places;
                 let asked = asked(&subject);
@@ -327,13 +352,16 @@ impl Shell {
             let wanted = Rect::new(point.x - 240., point.y - 197., 480., 394.);
             let mut taken = layer.taken();
             taken.extend(self.cards().iter().map(|c| c.bounds.rect()));
+            taken.extend(self.answer_room(cx));
             bounds = zephium_canvas::model::search::free_place(wanted, &taken, 16.);
         }
         while e.drop_at.is_none()
             && self
                 .cards()
                 .iter()
-                .any(|c| bounds.overlaps(c.bounds.rect()))
+                .map(|c| c.bounds.rect())
+                .chain(self.answer_room(cx))
+                .any(|r| bounds.overlaps(r))
         {
             bounds = bounds.translated(Point::new(0., -430.))
         }

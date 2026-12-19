@@ -1,4 +1,5 @@
 //! Compile one proposed answer. Only checked parts enter the durable document.
+mod picks;
 use super::*;
 use serde_json::{json, Value};
 
@@ -30,8 +31,8 @@ fn digits(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
-impl Draft<'_> {
-    fn page(&self, n: Citation) -> Option<&str> {
+impl<'a> Draft<'a> {
+    fn page(&self, n: Citation) -> Option<&'a str> {
         let s = self.sources.get(usize::from(n).checked_sub(1)?)?;
         (s.page.is_some() && !matches!(s.kind, CardKind::Image(_))).then_some(&s.text)
     }
@@ -352,6 +353,22 @@ impl Draft<'_> {
                 limit = 4
             }
         }
+        // Keep the budget within reach of its initial setting, including
+        // a budget inferred from the question. Other rates keep their bounds.
+        if let Some(Block {
+            part:
+                Part::Control {
+                    input: Input::Number { min, max },
+                    value,
+                    ..
+                },
+            ..
+        }) = self.answer.blocks.iter_mut().find(|b| b.id == limit)
+            && *value > 1
+        {
+            *min = (*min).max(*value / 2);
+            *max = (*max).min(*value * 2);
+        }
         let labels = &v["labels"];
         let label = |k: &str, d: &str| self.label(&labels[k], d);
         let [item, cost, subtotal, left] = match self.answer.language().split('-').next() {
@@ -551,6 +568,9 @@ impl Draft<'_> {
     }
 
     fn parts(&mut self, v: &Value) {
+        if self.picks(v) {
+            return;
+        }
         for (i, c) in list(&v["controls"]).iter().take(3).enumerate() {
             if self.control(i as u16 + 1, c).is_none() {
                 self.issues
