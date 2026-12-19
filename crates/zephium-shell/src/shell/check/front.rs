@@ -124,6 +124,45 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
+    pub(super) async fn press_page(&mut self, page: CardId, y: f64) -> Result<()> {
+        let host = self.host()?;
+        self.update(|s, _, cx| {
+            let board = s.board.borrow();
+            println!(
+                "SEEN press y={y} front={} beside={} moving={} travelling={}",
+                s.front_card() == Some(page),
+                board.beside.is_some(),
+                board.first_laid.is_some(),
+                s.canvas.read(cx).travelling()
+            );
+        })?;
+        let start = Instant::now();
+        let mut waiting = false;
+        loop {
+            let event = host.borrow().press(page, y)?;
+            if let Some(send) = event {
+                if waiting {
+                    println!(
+                        "SEEN press cover left after {} ms",
+                        start.elapsed().as_millis()
+                    );
+                }
+                send();
+                break;
+            }
+            if !waiting {
+                println!("SEEN press waiting for navigation cover");
+                waiting = true;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "navigation cover still present"
+            );
+            self.pause(35).await;
+        }
+        Ok(())
+    }
+
     async fn beside(&mut self, first: CardId, second: CardId) -> Result<()> {
         self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
         let both = |s: &Shell| {
@@ -138,13 +177,11 @@ impl<H: Capture> Check<'_, H> {
         self.pause(1200).await;
         self.picture("24-beside", Some(first)).await?;
         // A press in the other page takes the field there.
-        let host = self.host.upgrade().context("missing host")?;
-        let pressed = host.borrow().press(second, 420.);
+        let pressed = self.press_page(second, 420.).await;
         if let Err(why) = &pressed {
             eprintln!("press in the second page: {why}");
         }
         record("press in the second page", pressed.is_ok());
-        pressed.into_iter().for_each(|press| press());
         self.wait("a press moves the field", |s| {
             s.front_card() == Some(second) && s.field_side() == -1.
         })

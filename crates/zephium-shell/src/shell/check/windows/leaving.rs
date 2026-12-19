@@ -31,6 +31,11 @@ impl Stood {
     }
 }
 
+fn view(s: &Shell, cx: &gpui::App) -> [i64; 3] {
+    let c = s.canvas.read(cx).camera();
+    [c.center.x, c.center.y, c.zoom() * 1000.].map(|v| v.round() as i64)
+}
+
 impl Walk<'_> {
     fn stood(&mut self, window: usize) -> Result<Stood> {
         let frame = self.frame(window)?.map(|v| v.round() as i64);
@@ -39,8 +44,7 @@ impl Walk<'_> {
             let camera = if front.is_some() {
                 [saved.x.into(), saved.y.into(), saved.zoom_milli.into()]
             } else {
-                let view = s.canvas.read(cx).camera();
-                [view.center.x, view.center.y, view.zoom() * 1000.].map(|v| v.round() as i64)
+                view(s, cx)
             };
             s.new_field(w, cx);
             let words = words(s, cx);
@@ -133,6 +137,30 @@ impl Walk<'_> {
                 self.pause(35).await;
             }
             stood.push(self.stood(n)?);
+        }
+        // Switching from the decision to a draft changes the free area.
+        // Measure after keep_clear has followed the run at the new size.
+        self.at(0).update(|s, w, cx| {
+            s.new_field(w, cx);
+            cx.notify();
+        })?;
+        let start = Instant::now();
+        loop {
+            let at = self.at(0).update(|s, _, cx| {
+                (s.cleared == zephium_ui::tokens::size::field_bar()
+                    && !s.canvas.read(cx).travelling())
+                .then(|| view(s, cx))
+            })?;
+            if let Some(at) = at {
+                println!("SEEN view before field {:?} after {at:?}", stood[0].camera);
+                stood[0].camera = at;
+                break;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(8),
+                "view still following run"
+            );
+            self.pause(35).await;
         }
         // Typed and left at once.
         for (n, text) in [(0, "hotels in Porto"), (other, "weather in Graz")] {
@@ -429,7 +457,9 @@ impl Walk<'_> {
                 after == before,
                 (before.summary(), after.summary()),
             );
-            self.press(survivor, page, super::two::WORDS)?;
+            self.at(survivor)
+                .press_page(page, super::two::WORDS)
+                .await?;
             self.pause(100).await;
             self.letter(survivor, page, key)?;
             let intact = |s: &Shell| {

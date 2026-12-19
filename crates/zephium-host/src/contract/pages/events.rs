@@ -246,21 +246,11 @@ impl MainThread {
                 }
             }
             ViewCreationFailed { id } | Crashed { id } => {
-                if let Some(page) = self.page_of(id) {
-                    self.forget(page);
-                    self.crashed.insert(page);
-                    self.core.stopped(page);
-                    self.refresh = true;
-                }
+                self.stopped_page(id, matches!(event, ViewCreationFailed { .. }));
             }
             ProfileProcessExited { ids, .. } => {
                 for id in ids {
-                    if let Some(page) = self.page_of(id) {
-                        self.forget(page);
-                        self.crashed.insert(page);
-                        self.core.stopped(page);
-                        self.refresh = true;
-                    }
+                    self.stopped_page(id, false);
                 }
             }
             _ => {}
@@ -268,6 +258,18 @@ impl MainThread {
         self.publish();
         out
     }
+    fn stopped_page(&mut self, item: ItemId, creation_failed: bool) {
+        let Some(id) = self.page_of(item) else { return };
+        let Some(page) = self.pages.get(&id) else {
+            return;
+        };
+        let state = page.state.stopped(creation_failed);
+        self.forget(id);
+        self.stopped.insert(id, Arc::new(state));
+        self.core.stopped(id);
+        self.refresh = true;
+    }
+
     pub(super) fn title(&mut self, id: CardId, title: String) {
         let title: String = title
             .chars()
@@ -337,4 +339,35 @@ impl MainThread {
             _ => None,
         }
     }
+}
+
+impl PageState {
+    fn stopped(&self, creation_failed: bool) -> Self {
+        // The engine retires a view whose first navigation failed before
+        // commit. Keep the reported cause, but never mask a renderer exit.
+        let failed = creation_failed && self.navigation.is_none() && self.failed;
+        Self {
+            url: self.url.clone(),
+            gone: true,
+            failed,
+            failure: if failed { self.failure } else { None },
+            refused: if failed { self.refused.clone() } else { None },
+            ..Self::default()
+        }
+    }
+}
+
+#[test]
+fn retiring_an_uncommitted_view_preserves_the_load_error_only_for_creation_failure() {
+    let mut page = PageState {
+        failed: true,
+        failure: Some(NavigationFailureReason::Unreachable),
+        ..Default::default()
+    };
+    let stopped = page.stopped(true);
+    assert!(stopped.gone && stopped.failed && !stopped.loading);
+    assert_eq!(stopped.failure, Some(NavigationFailureReason::Unreachable));
+    assert!(!page.stopped(false).failed);
+    page.navigation = Some(NavigationPresentationId::from_raw(1));
+    assert!(!page.stopped(true).failed);
 }

@@ -513,7 +513,9 @@ impl Shell {
                     board.loading.insert(id);
                 }
                 if page.gone {
-                    board.crashed.insert(id);
+                    if !page.failed {
+                        board.crashed.insert(id);
+                    }
                     board.reveals.remove(&id);
                 }
             }

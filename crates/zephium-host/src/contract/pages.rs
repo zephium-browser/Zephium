@@ -187,7 +187,7 @@ pub struct MainThread {
     /// the system brought it forward.
     held: bool,
     positions: position::Positions,
-    crashed: HashSet<CardId>,
+    stopped: HashMap<CardId, Arc<PageState>>,
     thread: std::marker::PhantomData<*const ()>,
     canvas: Arc<CanvasView>,
     current: super::Feed<CanvasView>,
@@ -219,7 +219,7 @@ impl MainThread {
             covered: false,
             held: false,
             positions: Default::default(),
-            crashed: Default::default(),
+            stopped: Default::default(),
             thread: Default::default(),
             canvas: window.issued.canvas.clone(),
             current: window.feeds.canvas.clone(),
@@ -282,7 +282,7 @@ impl MainThread {
         self.items.remove(&item);
         self.children.retain(|_, c| c.opener != item);
         let _ = self.engine.release_window(stage);
-        to.crashed.remove(&id);
+        to.stopped.remove(&id);
         to.items.insert(item, id);
         self.publish();
         to.publish();
@@ -362,19 +362,10 @@ impl MainThread {
             })
             .map(|(&id, p)| (id, p.state.clone()))
             .chain(
-                self.crashed
+                self.stopped
                     .iter()
-                    .filter(|id| self.canvas.bindings.pages.contains(id))
-                    .map(|&id| {
-                        (
-                            id,
-                            Arc::new(PageState {
-                                gone: true,
-                                url: self.canvas.addresses.get(&id).cloned().unwrap_or_default(),
-                                ..Default::default()
-                            }),
-                        )
-                    }),
+                    .filter(|(id, _)| self.canvas.bindings.pages.contains(id))
+                    .map(|(&id, state)| (id, state.clone())),
             )
             .collect();
         self.queue
@@ -556,7 +547,7 @@ impl MainThread {
         if self.pages.contains_key(&id) {
             return true;
         }
-        if self.crashed.contains(&id) {
+        if self.stopped.contains_key(&id) {
             return false;
         }
 
@@ -695,7 +686,7 @@ impl MainThread {
         if !self.canvas.bindings.pages.contains(&id) {
             return;
         }
-        self.crashed.remove(&id);
+        self.stopped.remove(&id);
         self.publish();
         if let Some(item) = self.resident(id).map(|p| p.item) {
             self.core.withdraw(id);
@@ -730,7 +721,7 @@ impl MainThread {
     fn close(&mut self, id: CardId) {
         self.cancel_icon(id);
         self.positions.forget(id);
-        self.crashed.remove(&id);
+        self.stopped.remove(&id);
         if let Some(p) = self.pages.remove(&id) {
             self.items.remove(&p.item);
             self.children.retain(|_, c| c.opener != p.item);

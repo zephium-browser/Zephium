@@ -328,7 +328,7 @@ impl Render for Shell {
             .children(said)
             .children(permission);
 
-        div()
+        let shell = div()
             .id("shell")
             .key_context("Shell")
             .track_focus(&self.focus)
@@ -397,8 +397,17 @@ impl Render for Shell {
                 if this.switcher.is_some() && !e.modifiers.control {
                     this.commit_switcher(window, cx);
                 }
-            }))
-            // A real window has its own corners.
+            }));
+        #[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
+        let shell = shell.child(
+            canvas(
+                |_, _, _| (),
+                |_, _, window, _| zephium_page_surface::trace_press(window),
+            )
+            .absolute(),
+        );
+        // A real window has its own corners.
+        shell
             .child(ground::material(whole, well, px(0.), &look))
             .child(content)
             .child(drawn.outline)

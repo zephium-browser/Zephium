@@ -45,15 +45,15 @@ document.getElementById('ask').onmousedown = e => e.preventDefault()
 // A second witness if the window never receives the new title. No field text.
 const report = () => {
     say()
-    if (part === 'two' && keys <= 6 && edits <= 6) {
-        new Image().src = `/form/${keys}/${edits}/${Number(words.value === 'por')}`
+    if (part === 'two' && downs <= 6 && keys <= 6 && edits <= 6) {
+        new Image().src = `/form/${downs}/${keys}/${edits}/${Number(words.value === 'por')}`
     }
 }
 words.onfocus = report
 words.onblur = say
 words.onkeydown = () => { keys += 1; report() }
 words.oninput = () => { edits += 1; report() }
-addEventListener('mousedown', () => { downs += 1; say() }, true)
+addEventListener('mousedown', () => { downs += 1; report() }, true)
 onscroll = say
 onpageshow = say
 say()
@@ -207,7 +207,7 @@ def pages(site, world):
                 if self.headers.get("X-Check") != world.token:
                     return self.send_error(403)
                 return self.told(at.path[7:], parse_qs(at.query))
-            if match := re.fullmatch(r"/form/([0-6])/([0-6])/([01])", at.path):
+            if match := re.fullmatch(r"/form/([0-6])/([0-6])/([0-6])/([01])", at.path):
                 # The requests may arrive in a different order.
                 counts = tuple(map(int, match.groups()))
                 with world.lock:
@@ -435,6 +435,8 @@ def start(binary, part, env, limit, requests, world):
                     quit_at.append(time.monotonic())
                 if line.startswith(("PASS ", "FAIL ", "SEEN ")):
                     print(line, flush=True)
+                elif line == "view-create: provisional first-load navigation failed before commit":
+                    print("SEEN view retired before first commit", flush=True)
                 elif line in ("HARNESS start", "HARNESS address"):
                     threading.Thread(target=requests, args=(line[8:], log), daemon=True).start()
         reader = threading.Thread(target=drain, daemon=True)

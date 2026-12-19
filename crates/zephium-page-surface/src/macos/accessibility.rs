@@ -94,6 +94,12 @@ impl Page {
             unsafe { NSAccessibilityPostNotification(&w, NSAccessibilityLayoutChangedNotification) }
         }
     }
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) fn exposed(&self, x: f64, y: f64) -> bool {
+        self.placement
+            .get()
+            .is_some_and(|p| p.contains(p.bounds.x + x, p.bounds.y + y, &self.overlays.borrow()))
+    }
     pub fn overlays(&self, regions: &[Rect]) {
         let mut v = self.overlays.borrow_mut();
         v.clear();

@@ -20,10 +20,12 @@ mod platform;
 #[cfg(feature = "reveal")]
 mod reveal;
 pub use platform::configure_frame;
+#[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
+pub use platform::trace_press;
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
 #[cfg(all(debug_assertions, feature = "check-app"))]
-pub use zephium_engine::workflow::check_fixture;
+pub use zephium_engine::{page_reader::PageReadFailure, workflow::check_fixture};
 
 gpui::actions!(pages, [FocusAddress, TogglePanel]);
 
@@ -415,7 +417,7 @@ impl Surface {
     /// The same press sent to the window, which finds the page under it and
     /// gives it the keyboard.
     #[cfg(target_os = "macos")]
-    pub fn replay_press(&self, x: f64, y: f64) -> Result<platform::Sent> {
+    pub fn replay_press(&self, x: f64, y: f64) -> Result<Option<platform::Sent>> {
         let p = self
             .placement
             .ok_or_else(|| anyhow::anyhow!("missing placement"))?;

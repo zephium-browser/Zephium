@@ -166,13 +166,6 @@ impl Walk<'_> {
         Ok(())
     }
 
-    pub(super) fn press(&mut self, window: usize, page: CardId, y: f64) -> Result<()> {
-        let host = self.at(window).host()?;
-        let sent = Capture::press(&*host.borrow(), page, y)?;
-        sent();
-        Ok(())
-    }
-
     async fn move_live(
         &mut self,
         page: CardId,
@@ -192,9 +185,11 @@ impl Walk<'_> {
     async fn carried(&mut self, page: CardId, shared: WorkspaceId) -> Result<()> {
         self.front(0).await?;
         ensure!(self.at(0).open(page).await?);
-        self.press(0, page, LINK)?;
+        self.at(0).press_page(page, LINK).await?;
         let part = |s: &Shell| {
-            said(&title(s, page), "part") == "two" && s.page_state(page).is_some_and(|p| p.back)
+            said(&title(s, page), "part") == "two"
+                && s.page_state(page).is_some_and(|p| p.back && !p.loading)
+                && s.pages.borrow().presented(page)
         };
         ensure!(self.at(0).wait("second page in its history", part).await?);
         let to = PagePosition {
@@ -204,11 +199,12 @@ impl Walk<'_> {
         self.at(0).host()?.borrow().move_page(page, to)?;
         let scrolled = |s: &Shell| said(&title(s, page), "at") == "900";
         ensure!(self.at(0).wait("scrolled before move", scrolled).await?);
-        self.press(0, page, WORDS)?;
+        self.at(0).press_page(page, WORDS).await?;
         let caret = |s: &Shell| said(&title(s, page), "caret") == "1";
         if !self.at(0).wait("form has the caret", caret).await? {
             let state = self.title(0, page).await?;
-            println!("SEEN presses in the page {}", said(&state, "downs"));
+            let downs = said(&state, "downs").parse::<u32>().ok();
+            println!("SEEN press DOM downs={downs:?}");
         }
         // A keyboard failure must not prevent the independent scroll readings.
         let typed = "por".chars().try_for_each(|ch| self.letter(0, page, ch));
@@ -218,7 +214,9 @@ impl Walk<'_> {
             let state = self.title(0, page).await?;
             let counts = ["caret", "keys", "edits"].map(|k| said(&state, k).parse::<u32>().ok());
             let dom = self.told("form").await?;
-            println!("SEEN title caret, keys, edits {counts:?}, page keys, edits, matched {dom}");
+            println!(
+                "SEEN title caret, keys, edits {counts:?}, page downs, keys, edits, matched {dom}"
+            );
         }
         let before = self.title(0, page).await?;
 
@@ -270,9 +268,15 @@ impl Walk<'_> {
 
         // A permission sheet must own the keyboard. Carry it on a separate
         // round trip so the check never types through a security question.
-        self.press(0, page, ASK)?;
+        self.at(0).press_page(page, ASK).await?;
         let asks = |s: &Shell| s.asking.iter().any(|q| q.card == page);
-        ensure!(self.at(0).wait("page asks", asks).await?);
+        if !self.at(0).wait("page asks", asks).await? {
+            let state = self.title(0, page).await?;
+            let counts = ["downs", "answers"].map(|k| said(&state, k).parse::<u32>().ok());
+            let dom = self.told("form").await?;
+            println!("SEEN press DOM downs and answers {counts:?}, page downs, keys, edits, matched {dom}");
+            anyhow::bail!("no permission question");
+        }
         self.at(0).picture("30-page-asks", Some(page)).await?;
         for (from, to) in [(0, 1), (1, 0)] {
             self.move_live(page, shared, from, to).await?;

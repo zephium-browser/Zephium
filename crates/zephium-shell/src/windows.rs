@@ -1038,6 +1038,10 @@ impl Link {
                 let saved = app.shell.update(cx, |shell, cx| {
                     shell.save_before_quit(cx);
                     let (slot, scope, camera, front) = shell.window_state();
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    if !self.private && zephium_shell::check::windows::asked() {
+                        println!("SEEN view saved slot={slot} zoom={}", camera.zoom_milli);
+                    }
                     (!self.private).then(|| SavedWindow {
                         slot,
                         scope,

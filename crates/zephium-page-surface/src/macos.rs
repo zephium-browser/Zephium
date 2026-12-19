@@ -50,6 +50,19 @@ define_class!(
     struct Frame;
 
     impl Frame {
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            // SAFETY: NSView's unmodified hit test, with its own coordinates.
+            let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+            if let Some(target) = PRESS_TARGET.get() {
+                let matches = hit.as_ref().zip(page_in(self)).is_some_and(|(v, p)| v.isDescendantOf(&p));
+                println!("SEEN press native frame={} hit={:?} page_in={matches}",
+                    target == std::ptr::from_ref(self), hit.as_ref().map(|view| view.class().name()));
+            }
+            hit
+        }
+
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> bool {
             self.hand_over();
@@ -324,18 +337,69 @@ pub fn configure_frame(window: &Window) -> Result<()> {
     Ok(())
 }
 
-/// Events for a page's window. They may draw it at once, so they are sent when
-/// nothing holds its pages.
 #[cfg(all(debug_assertions, feature = "check-app"))]
-pub struct Sent(
-    Retained<objc2_app_kit::NSWindow>,
-    Vec<Retained<objc2_app_kit::NSEvent>>,
-);
+thread_local! {
+    static PRESS_TARGET: Cell<Option<*const Frame>> = const { Cell::new(None) };
+}
+
+/// Observe capture and the end of bubbling only for the check's synthetic press.
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub fn trace_press(window: &mut Window) {
+    window.on_mouse_event::<gpui::MouseDownEvent>(|_, phase, window, _| {
+        if PRESS_TARGET.get().is_some() {
+            println!(
+                "SEEN press GPUI {phase:?} captured={} prevented={}",
+                window.captured_hitbox().is_some(),
+                window.default_prevented()
+            );
+        }
+    });
+}
+
+/// Events may draw the window at once, so send them outside any page borrow.
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub struct Sent {
+    window: Retained<objc2_app_kit::NSWindow>,
+    events: Vec<Retained<objc2_app_kit::NSEvent>>,
+    frame: Retained<Frame>,
+}
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Sent {
     pub fn send(self) {
-        for event in self.1 {
-            self.0.sendEvent(&event);
+        use objc2_app_kit::NSEventType;
+        for event in self.events {
+            let press = event.r#type() == NSEventType::LeftMouseDown;
+            if press && let Some(content) = self.window.contentView() {
+                // Same frame and window coordinates as native_view_under_press.
+                // SAFETY: retain the live parent on the main thread.
+                let root = unsafe { content.superview() }.unwrap_or(content);
+                let hit = root.hitTest(event.locationInWindow());
+                let page = page_in(&self.frame);
+                let matches = hit
+                    .as_ref()
+                    .zip(page.as_ref())
+                    .is_some_and(|(v, p)| v.isDescendantOf(p));
+                println!(
+                    "SEEN press window hit={:?} page_in={matches}",
+                    hit.map(|v| v.class().name())
+                );
+                PRESS_TARGET.set(Some(Retained::as_ptr(&self.frame)));
+            }
+            self.window.sendEvent(&event);
+            if press {
+                PRESS_TARGET.set(None);
+                let holder = self.window.firstResponder();
+                let page = page_in(&self.frame);
+                let focused = holder
+                    .as_ref()
+                    .and_then(|r| r.downcast_ref::<NSView>())
+                    .zip(page.as_ref())
+                    .is_some_and(|(v, p)| v.isDescendantOf(p));
+                println!(
+                    "SEEN press responder={:?} page_in={focused}",
+                    holder.map(|r| r.class().name())
+                );
+            }
         }
     }
 }
@@ -356,10 +420,32 @@ impl Host {
     }
 
     /// What the window is sent when a person presses there.
-    pub(super) fn press(&self, x: f64, y: f64) -> Result<Sent> {
+    pub(super) fn press(&self, x: f64, y: f64) -> Result<Option<Sent>> {
         let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
         let window = self.scaler.window().context("missing window")?;
-        Ok(Sent(window, self.mouse(local)?.into()))
+        let hit = self
+            .scaler
+            .hitTest(self.scaler.convertPoint_toView(local, Some(&self.root)));
+        // A commit and even a scroll event can precede the first paint.
+        // Never send a press through the stage's input-eating cover.
+        if hit
+            .as_ref()
+            .is_some_and(|v| v.class().name() == c"ZephiumNavigationPaintCover")
+        {
+            return Ok(None);
+        }
+        println!(
+            "SEEN press local hit={:?} exposed={} hidden={} ground={}",
+            hit.map(|v| v.class().name()),
+            self.accessibility.exposed(x, y),
+            self.root.isHiddenOrHasHiddenAncestor(),
+            self.ground.borrow().is_some()
+        );
+        Ok(Some(Sent {
+            window,
+            events: self.mouse(local)?.into(),
+            frame: self.root.clone(),
+        }))
     }
 
     pub(super) fn letter(&self, letter: char) -> Result<Sent> {
@@ -369,9 +455,11 @@ impl Host {
         ensure!(window.isKeyWindow(), "page window is not key");
         let holder = window.firstResponder();
         ensure!(
-            holder.as_ref().is_some_and(|r| r
-                .downcast_ref::<NSView>()
-                .is_some_and(|v| v.isDescendantOf(&self.scaler))),
+            holder
+                .as_ref()
+                .and_then(|r| r.downcast_ref::<NSView>())
+                .zip(page_in(&self.root))
+                .is_some_and(|(v, page)| v.isDescendantOf(&page)),
             "page does not have the keyboard, {:?} has",
             holder.map(|r| r.class().name())
         );
@@ -396,7 +484,11 @@ impl Host {
             .context("missing event")
         };
         let events = vec![event(NSEventType::KeyDown)?, event(NSEventType::KeyUp)?];
-        Ok(Sent(window, events))
+        Ok(Sent {
+            window,
+            events,
+            frame: self.root.clone(),
+        })
     }
 
     fn mouse(&self, local: NSPoint) -> Result<[Retained<objc2_app_kit::NSEvent>; 2]> {

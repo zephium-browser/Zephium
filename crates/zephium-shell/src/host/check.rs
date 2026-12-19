@@ -22,18 +22,28 @@ impl crate::check::Capture for Surfaces {
             .replay_click(100., y)
     }
 
-    fn press(&self, id: CardId, y: f64) -> Result<Press> {
-        let surface = self.surfaces.get(&id).map(|(_, s)| s);
-        let surface = surface.context("missing surface")?;
+    fn press(&self, id: CardId, y: f64) -> Result<Option<Press>> {
+        let (_stage, surface) = self.surfaces.get(&id).context("missing surface")?;
         #[cfg(target_os = "macos")]
         {
-            let press = surface.replay_press(100., y)?;
-            Ok(Box::new(move || press.send()))
+            let Some(press) = surface.replay_press(100., y)? else {
+                return Ok(None);
+            };
+            let main = self.main.as_ref().context("missing host")?.borrow();
+            println!(
+                "SEEN press current={} covered={} placed={} shown={} presented={}",
+                main.holds(id, *_stage),
+                main.covered,
+                self.frame.contains(&id),
+                main.shown_pages().count(),
+                self.presented(id)
+            );
+            Ok(Some(Box::new(move || press.send())))
         }
         #[cfg(target_os = "windows")]
         {
             surface.replay_click(100., y)?;
-            Ok(Box::new(|| ()))
+            Ok(Some(Box::new(|| ())))
         }
     }
 
@@ -98,7 +108,10 @@ impl crate::check::Capture for Surfaces {
         main.engine.page_read(p.item, epoch, move |result| {
             // Whether it was let in. Once inside, the reader may still find
             // nothing to read; a filled page is turned away at the door.
-            let let_in = !result.is_err_and(|e| format!("{e:?}") == "PageChanged");
+            let let_in = !matches!(
+                result,
+                Err(zephium_page_surface::PageReadFailure::PageChanged)
+            );
             let _ = reader.send(let_in);
         });
         main.engine

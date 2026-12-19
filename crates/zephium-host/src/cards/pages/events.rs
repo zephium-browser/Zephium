@@ -259,6 +259,13 @@ impl CardPages {
                 let mut granted = 0;
                 let catalog = self.permissions.borrow_and_update();
                 let mut denied = !valid || catalog.is_none();
+                #[cfg(debug_assertions)]
+                if denied {
+                    // Which condition, never the site.
+                    println!("SEEN permission turned down active={} visible={} document={} origin={} system={} catalog={}",
+                        self.active, p.visible, Some(*navigation) == p.document,
+                        origin.as_ref() == Some(&request.origin), request.blocked_by_system, catalog.is_some());
+                }
                 for grant in catalog
                     .iter()
                     .flat_map(|catalog| catalog.grants())

@@ -37,11 +37,18 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
-    async fn submit_form(&self, card: CardId, path: &str) -> Result<()> {
+    /// A press in the page that is at `path` now.
+    async fn press_at(&mut self, card: CardId, path: &str, y: f64) -> Result<()> {
         let url = format!("{}{path}", self.url);
-        self.host()?.borrow().click(card, &url, 140.)?;
+        let there = self.update(|s, _, _| s.page_state(card).is_some_and(|p| p.url == url))?;
+        ensure!(there, "another page");
+        self.press_page(card, y).await
+    }
+
+    async fn submit_form(&mut self, card: CardId, path: &str) -> Result<()> {
+        self.press_at(card, path, 140.).await?;
         self.pause(100).await;
-        self.host()?.borrow().click(card, &url, 220.)
+        self.press_at(card, path, 220.).await
     }
 
     async fn quiet_form(&self, card: CardId, label: &str) -> Result<()> {
@@ -146,13 +153,28 @@ impl<H: Capture> Check<'_, H> {
             .read_with(self.cx, |s, _| s.workflows())?
             .context("workflow host")?;
         let started = tokio::time::timeout(Duration::from_secs(10), workflows.record()).await?;
+        use crate::pages::workflows::{Error, Reason};
+        let correct = if expected {
+            started.is_ok()
+        } else {
+            matches!(
+                started,
+                Err(Error::Step {
+                    index: 0,
+                    why: Reason::DocumentUnavailable
+                })
+            )
+        };
+        if !correct {
+            println!("SEEN recorder outcome {:?}", started.as_ref().err());
+        }
         ensure!(record(
             if expected {
                 "recordable before fill"
             } else {
                 "recording refused after fill"
             },
-            started.is_ok() == expected
+            correct
         ));
         if let Ok(recorder) = started {
             ensure!(
@@ -200,9 +222,13 @@ impl<H: Capture> Check<'_, H> {
         );
         let before = self.update(|s, _, _| s.cards().iter().map(|c| c.id).collect::<Vec<_>>())?;
         let url = format!("{}signin", self.url);
-        let page = self.enter(&url).await?;
+        // Only a view constructed for the fixture gets a reader in the
+        // temporary profile. Signing out returns to that exact address.
+        let page = self.enter(&format!("{}workflow", self.url)).await?;
+        ensure!(self.update(|s, _, _| s.pages.borrow().navigate(page, &url))?);
         self.outcome(page, "Sign in").await?;
-        self.host()?.borrow().click(page, &url, 280.)?;
+        ensure!(self.update(|s, _, _| s.page_state(page).is_some_and(|p| p.url == url))?);
+        self.press_page(page, 280.).await?;
         self.submit_form(page, "signin").await?;
         self.outcome(page, "Try again").await?;
         self.quiet_form(page, "wrong password ignored").await?;
@@ -210,9 +236,7 @@ impl<H: Capture> Check<'_, H> {
         self.outcome(page, "Welcome").await?;
         self.keep_form(page, "ana", false, false).await?;
 
-        self.host()?
-            .borrow()
-            .click(page, &format!("{}try", self.url), 220.)?;
+        self.press_at(page, "try", 220.).await?;
         self.outcome(page, "Sign in").await?;
         self.access_to_form(page, true).await?;
         // Open the page menu and choose its third line using the keyboard.
@@ -278,9 +302,7 @@ impl<H: Capture> Check<'_, H> {
 
         let page = self.enter(&format!("{}name", self.url)).await?;
         self.outcome(page, "Account name").await?;
-        self.host()?
-            .borrow()
-            .click(page, &format!("{}name", self.url), 220.)?;
+        self.press_at(page, "name", 220.).await?;
         self.outcome(page, "Password only").await?;
         self.submit_form(page, "next").await?;
         self.outcome(page, "Welcome").await?;
