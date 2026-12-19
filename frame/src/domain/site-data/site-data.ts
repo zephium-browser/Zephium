@@ -1,4 +1,5 @@
 import { commands } from "$shared/ipc/bindings";
+import { observe } from "$shared/lib/observe";
 import type {
   BrowsingDataCall,
   BrowsingDataResponse,
@@ -25,11 +26,19 @@ export type SiteList = {
   partial: boolean;
 };
 
-async function call(profile: string, request: BrowsingDataCall): Promise<BrowsingDataResponse> {
+async function call(
+  profile: string,
+  request: BrowsingDataCall,
+  signal?: AbortSignal,
+): Promise<BrowsingDataResponse> {
+  const unavailable = { kind: "error", error: "unavailable" } as const;
+  if (signal?.aborted) return unavailable;
   try {
-    return await commands.browsingDataCall(profile, request);
+    // The host waits up to 45 seconds. Losing its reply must not repeat a removal.
+    const result = await observe(commands.browsingDataCall(profile, request), 50000, signal);
+    return result.state === "received" && result.value ? result.value : unavailable;
   } catch {
-    return { kind: "error", error: "unavailable" };
+    return unavailable;
   }
 }
 
@@ -43,8 +52,9 @@ export async function clearBrowsingData(
   profile: string,
   range: BrowsingDataRange,
   kinds: ClearKinds,
+  signal?: AbortSignal,
 ): Promise<ClearOutcome> {
-  return outcome(await call(profile, { kind: "clear", range, ...kinds }));
+  return outcome(await call(profile, { kind: "clear", range, ...kinds }, signal));
 }
 
 /** The sites the profile holds cookies and site data for, or null when they

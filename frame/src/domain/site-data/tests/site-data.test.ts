@@ -40,6 +40,35 @@ test("an engine that did not finish, a refusal and a lost call are all failures"
   expect(await clearBrowsingData(profile, "hour", kinds)).toBe("failed");
 });
 
+test("an expired confirmation never starts a clear", async () => {
+  const lifetime = new AbortController();
+  lifetime.abort();
+  native.call.mockResolvedValue({ kind: "cleared" });
+  expect(await clearBrowsingData(profile, "hour", kinds, lifetime.signal)).toBe("failed");
+  expect(native.call).not.toHaveBeenCalled();
+});
+
+test("an empty reply cannot leave a removal or list read pending", async () => {
+  native.call.mockResolvedValue(null);
+  expect(await forgetSite(profile, "example.com")).toBe("failed");
+  expect(await listSites(profile)).toBeNull();
+});
+
+test("a lost response releases the caller without issuing a second removal", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (value: BrowsingDataResponse) => void;
+    native.call.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const removal = forgetAllSites(profile);
+    await vi.advanceTimersByTimeAsync(50000);
+    finish({ kind: "cleared" });
+    expect(await removal).toBe("failed");
+    expect(native.call).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a private window says it has nothing to clear", async () => {
   native.call.mockResolvedValue({ kind: "error", error: "private" });
   expect(await clearBrowsingData(profile, "hour", kinds)).toBe("private");
