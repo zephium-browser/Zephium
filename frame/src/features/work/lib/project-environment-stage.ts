@@ -151,10 +151,14 @@ export function unreadPages(execution: WorkExecutionFact): UnreadPage[] {
 }
 function openedGroups(execution: WorkExecutionFact, recorded: readonly WorkPageV1[]): PageGroup[] {
   const opened = recorded.filter((page) => page.execution === execution.id);
+  // A step's page, indexed once: the same records were scanned for every
+  // step. The first record for a step is the one the scan found.
+  const byStep = new Map<string, WorkPageV1>();
+  for (const page of opened) if (!byStep.has(page.step)) byStep.set(page.step, page);
   const byUrl = new Map<string, PageGroup>();
   for (const step of execution.steps ?? []) {
     if (step.kind.kind !== "read" && step.kind.kind !== "discover") continue;
-    const page = opened.find((page) => page.step === step.id);
+    const page = byStep.get(step.id);
     const url = page?.url || (step.kind.kind === "read" ? step.kind.url : "");
     if (!url) continue;
     const entry = byUrl.get(url) ?? { id: `page:${execution.id}:${step.id}`, url, steps: [] };

@@ -215,14 +215,16 @@ function factParts(
   const parts: RunPart[] = [];
   for (const run of runs) {
     const going = live(run);
+    // Every part of a run draws on the same page groups and unread pages:
+    // build them once per run rather than once per part.
+    const groups = pageGroups(run, recorded);
+    const unreads = unreadPages(run);
     for (const fact of run.parts ?? []) {
       const mine = (step: Step) => step.part === fact.id;
       const steps = (run.steps ?? []).filter(mine);
       const ids = new Set(steps.map((step) => step.id));
-      const pages = pageGroups(run, recorded).filter((group) =>
-        group.steps.some((step) => ids.has(step.id)),
-      );
-      const unread = unreadPages(run).filter((page) => ids.has(page.key.split(":").at(-1)!));
+      const pages = groups.filter((group) => group.steps.some((step) => ids.has(step.id)));
+      const unread = unreads.filter((page) => ids.has(page.key.split(":").at(-1)!));
       const state =
         !going && ["planned", "running", "waiting"].includes(fact.state) ? "stopped" : fact.state;
       const host = fact.service?.host ? registrableSite(fact.service.host) : undefined;
