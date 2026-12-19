@@ -38,9 +38,11 @@ use peek::quick_look;
 pub(super) use peek::Peek;
 pub(super) use zephium_ui::parts::sidebar::keys;
 
-/// The outline's rows that are not cards: the agent at work, the search.
+/// The outline's rows that are not cards: the agent at work, the search, and
+/// the searches before it.
 const RUN_ROW: OutlineKey = OutlineKey::Slot(0);
 const SEARCH_ROW: OutlineKey = OutlineKey::Slot(1);
+const EARLIER_ROW: OutlineKey = OutlineKey::Slot(2);
 /// A workspace with no more cards than this shows its groups open.
 const ALL_OPEN: usize = 12;
 
@@ -53,8 +55,8 @@ pub enum Renaming {
 
 pub struct SideState {
     pub renaming: Option<(Renaming, Entity<InputState>, gpui::Subscription)>,
-    /// Groups the person folded or opened, over the default.
-    folds: HashMap<GroupId, bool>,
+    /// Rows the person folded or opened, over the default.
+    folds: HashMap<RowKey, bool>,
     pub pinned: Option<WorkspaceId>,
     /// The keyboard's place while the sidebar has it.
     pub focus: FocusHandle,
@@ -181,21 +183,63 @@ impl Shell {
         row
     }
 
-    /// What is in the open workspace: the agent at work, the search, then
-    /// groups and cards as they lie on the canvas.
-    fn outline_rows(&self, cx: &mut Context<Self>) -> Vec<SidebarRow> {
+    /// A row that holds others, open as the person left it.
+    fn holds(&self, mut head: SidebarRow, count: usize, open: bool) -> SidebarRow {
+        let shows = head.inside.iter().any(|row| row.chosen);
+        let kept = self.side.folds.get(&head.key).copied();
+        head.arrow = Some(kept.unwrap_or(open || shows));
+        head.end = Some(count.to_string().into());
+        head
+    }
+
+    /// Each question asked of the agent, with the pages it read inside. Its
+    /// searches are steps of its work, which the canvas shows.
+    fn run_rows(&self, selected: &HashSet<CardId>) -> Vec<SidebarRow> {
         let mut rows = Vec::new();
-        if let Some(run) = &self.running {
-            let state = if self.flow.stop.is_some() {
-                RunState::Waiting
-            } else {
-                run_state(&run.view.now)
-            };
-            let key = RowKey::Item(RUN_ROW);
-            let mut row = SidebarRow::new(key, run.view.asked.clone(), Lead::Run(state));
+        let sessions = self.run_cards().values().filter_map(|c| match c.kind {
+            CardKind::AgentSession(run) => Some((c.id, run, c.title.clone())),
+            _ => None,
+        });
+        let sessions: Vec<_> = sessions.collect();
+        let now = self.connected.agent.key.map(|key| key.run);
+        let mut row = |key, name: String, state, parent: Option<CardId>| {
+            let pages = self.cards().iter().filter(|card| {
+                parent.is_some_and(|p| card.origin.parent() == Some(p))
+                    && !matches!(card.kind, CardKind::Search(_))
+            });
+            let mut row = SidebarRow::new(key, name, Lead::Run(state));
             row.kind = "agent";
-            rows.push(row);
+            row.inside = pages
+                .map(|card| {
+                    let mut row = self.card_row(card);
+                    row.chosen = selected.contains(&card.id);
+                    row
+                })
+                .collect();
+            let count = row.inside.len();
+            rows.push(match count {
+                0 => row,
+                _ => self.holds(row, count, false),
+            });
+        };
+        if let Some(run) = &self.running {
+            let session = sessions.iter().find(|s| Some(s.1) == now).map(|s| s.0);
+            let (asked, state) = (run.view.asked.to_string(), run_state(&run.view.now));
+            row(RowKey::Item(RUN_ROW), asked, state, session);
         }
+        for (card, run, asked) in sessions {
+            if self.running.is_none() || Some(run) != now {
+                row(card_key(card), asked, RunState::Done, Some(card));
+            }
+        }
+        rows
+    }
+
+    /// What is in the open workspace: what the agent was asked, the search,
+    /// then groups and cards as they lie on the canvas.
+    fn outline_rows(&self, cx: &mut Context<Self>) -> Vec<SidebarRow> {
+        let selected = self.selected_cards(cx);
+        let mut rows = self.run_rows(&selected);
         let canvas = &self.store.state.canvas;
         // A search gets a card of its own a moment after it starts, and that
         // is its row. Until then it has this one.
@@ -218,8 +262,9 @@ impl Shell {
             row.kind = "search";
             rows.push(row);
         }
-        let selected = self.selected_cards(cx);
+        let mut earlier = Vec::new();
         for (group, mut cards) in canvas.outline() {
+            cards.retain(|card| !self.is_run_card(card));
             // What was opened from a search stands under it.
             cards.sort_by_key(|card| self.store.subject(card.id).is_none());
             let mut cards = cards.into_iter().map(|card| {
@@ -232,7 +277,12 @@ impl Shell {
             // A group without a name of its own goes by its first card.
             let mut head = match cards.next() {
                 Some(only) if cards.len() == 0 => {
-                    rows.push(only);
+                    match only.key {
+                        RowKey::Item(OutlineKey::Record(id)) if layer.folded(id.into()) => {
+                            earlier.push(only)
+                        }
+                        _ => rows.push(only),
+                    }
                     continue;
                 }
                 Some(first) if !own => first,
@@ -246,11 +296,20 @@ impl Shell {
                 None => continue,
             };
             head.inside.extend(cards);
-            let open = self.side.folds.get(&group.id).copied();
-            let holds = head.inside.iter().any(|row| row.chosen);
-            head.arrow = Some(open.unwrap_or(holds || canvas.cards.len() <= ALL_OPEN));
-            head.end = Some(count.to_string().into());
-            rows.push(head);
+            rows.push(self.holds(head, count, canvas.cards.len() <= ALL_OPEN));
+        }
+        // Searches that nothing was opened from stand together.
+        if earlier.len() > 1 {
+            let count = earlier.len();
+            let mut head = SidebarRow::new(
+                RowKey::Item(EARLIER_ROW),
+                "Earlier searches",
+                Lead::Sign(Sign::Clock),
+            );
+            head.inside = earlier;
+            rows.push(self.holds(head, count, false));
+        } else {
+            rows.append(&mut earlier);
         }
         rows
     }
@@ -484,7 +543,7 @@ impl Shell {
             on_row: hears(cx, |this, (key, clicks), window, cx| {
                 this.row_clicked(key, clicks, window, cx)
             }),
-            on_fold: hears(cx, |this, key, _, cx| this.toggle_fold(key, None, cx)),
+            on_fold: hears(cx, |this, key, window, cx| this.press_fold(key, window, cx)),
             on_menu: hears(cx, |this, (key, at), window, cx| {
                 if !matches!(key, RowKey::Item(OutlineKey::Slot(_))) {
                     this.open_menu(Subject::Row(key), at, window, cx);
@@ -536,6 +595,7 @@ impl Shell {
                 if self.place != Place::Canvas {
                     self.go_back(window, cx);
                 }
+                self.face_answer(cx);
             }
             RowKey::Item(SEARCH_ROW) => {
                 if self.place != Place::Canvas {
@@ -543,11 +603,11 @@ impl Shell {
                 }
                 self.show_search(cx);
             }
-            RowKey::Item(OutlineKey::Slot(_)) => return,
+            RowKey::Item(OutlineKey::Slot(_)) => self.press_fold(key, window, cx),
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);
                 if self.card(id).is_none() {
-                    self.toggle_fold(key, None, cx);
+                    self.press_fold(key, window, cx);
                 } else if self.store.subject(id).is_some() {
                     // Its map lies on the canvas, behind an open page.
                     if self.place != Place::Canvas {
@@ -566,28 +626,18 @@ impl Shell {
         cx.notify();
     }
 
-    /// Opens or closes the group a row stands for; `open` forces one way.
-    fn toggle_fold(&mut self, key: RowKey, open: Option<bool>, cx: &mut Context<Self>) {
-        let RowKey::Item(OutlineKey::Record(id)) = key else {
-            return;
-        };
-        let canvas = &self.store.state.canvas;
-        let of_card = canvas.card(id.into()).map(|card| card.group);
-        let named = || {
-            canvas
-                .groups
-                .iter()
-                .map(|g| g.id)
-                .find(|g| group_key(*g) == key)
-        };
-        let Some(group) = of_card.or_else(named) else {
-            return;
-        };
-        let many = canvas.cards.len();
-        let now = self.side.folds.get(&group).copied();
-        let next = open.unwrap_or(!now.unwrap_or(many <= ALL_OPEN));
-        self.side.folds.insert(group, next);
+    /// Opens or closes what a row holds, from how it stands now.
+    fn toggle_fold(&mut self, key: RowKey, open: bool, cx: &mut Context<Self>) {
+        self.side.folds.insert(key, !open);
         cx.notify();
+    }
+
+    /// The same by a press on its arrow or on a row that is only a head.
+    fn press_fold(&mut self, key: RowKey, window: &Window, cx: &mut Context<Self>) {
+        let model = self.sidebar_model(window, cx);
+        if let Some(open) = model.row(key).and_then(|row| row.arrow) {
+            self.toggle_fold(key, open, cx);
+        }
     }
 
     /// The arrow keys walk the rows and fold groups; Return opens; ⌘⌫ removes.
@@ -626,7 +676,7 @@ impl Shell {
                 };
                 let right = k.key == "right";
                 match model.row(cursor).and_then(|row| row.arrow) {
-                    Some(open) if open != right => self.toggle_fold(cursor, Some(right), cx),
+                    Some(open) if open != right => self.toggle_fold(cursor, open, cx),
                     // Back up to what holds it.
                     _ if !right => {
                         let holds = |key: &&RowKey| {

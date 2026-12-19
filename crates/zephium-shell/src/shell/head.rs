@@ -8,7 +8,8 @@ use gpui::{
 };
 use zephium_canvas::model::Camera;
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens, Private, Typed as _,
+    Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Name, Opens, Private,
+    Typed as _,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
@@ -149,10 +150,9 @@ impl Shell {
                     // Cards that pass beneath it don't run into it.
                     .rounded(radius::row())
                     .bg(cx.look().tone.well)
-                    .one_line()
                     .step(text::title())
                     .text_color(cx.look().ink.primary)
-                    .child(name)
+                    .child(Name::new(name))
             }));
         }
         let shown = self.top.value().clamp(0., 1.);

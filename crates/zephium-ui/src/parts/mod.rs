@@ -16,6 +16,7 @@ pub mod ground;
 mod halt;
 mod marks;
 mod menu;
+mod name;
 mod notice;
 pub mod place;
 mod row;
@@ -39,6 +40,7 @@ pub use marks::{
     RunMark, RunState, Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
+pub use name::{whole_words, Name};
 pub use notice::Notice;
 pub use row::{Fold, ListRow, TabRow};
 pub use scene::{Scene, SceneCard};

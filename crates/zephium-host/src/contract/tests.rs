@@ -874,6 +874,13 @@ async fn windows_share_cards_and_keep_separate_drafts_even_when_the_queue_is_ful
     let (temp, profile, mut a, wa) = open().await;
     let (mut b, wb) = Window::connect(&profile).await.unwrap();
     let scope = a.current().canvas.scope;
+    // It starts where nothing is yet, and then goes where the first one is.
+    assert_ne!(
+        b.current().canvas.workspace.id,
+        a.current().canvas.workspace.id
+    );
+    assert!(b.current().canvas.cards.is_empty());
+    done(&mut b, Ask::Enter(scope.workspace.unwrap())).await;
     assert!(!a.queue.receives(scope) && b.queue.receives(scope));
     a.queue.locate(scope, true);
     assert!(a.queue.receives(scope) && !b.queue.receives(scope));
@@ -1099,13 +1106,15 @@ async fn refused_second_window_leaves_the_first_writer_and_marker_intact() {
     assert_eq!(&*text(&first, card).await, "still editing");
     let (second, w2) = Window::connect(&profile).await.unwrap();
     assert_ne!(first.slot(), second.slot());
+    let scope = first.current().canvas.scope;
     assert!(
         w2.finish().await
             && writer.finish().await
             && profile.close().await
             && marker.finish().await
     );
-    let (profile, first, writer) = reopen(&temp).await;
+    let (profile, mut first, writer) = reopen(&temp).await;
+    done(&mut first, Ask::Enter(scope.workspace.unwrap())).await;
     let (marker, interrupted) = profile.begin_session().await.unwrap();
     assert!(!interrupted);
     assert_eq!(&*text(&first, card).await, "still editing");
