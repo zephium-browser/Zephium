@@ -10,6 +10,15 @@ pub(super) fn private_page(mark: &str) -> String {
 
 const QUERY: &str = "walking boots";
 
+/// Names only, and only the check's own or the results page's.
+fn hosts(heard: &str) -> String {
+    heard
+        .split_whitespace()
+        .take(8)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl Walk<'_> {
     fn proxies(&self) -> Result<Vec<String>> {
         let named = std::env::var("ZEPHIUM_CHECK_PROXIES")?;
@@ -293,6 +302,13 @@ impl Walk<'_> {
         let active = {
             self.told("forget").await?;
             self.set(0, Preference::ProxyAddress, &proxies[1]).await?;
+            // What was on its way while the change was made may still use the
+            // old one. From here on nothing may.
+            let early = self.told("heard?proxy=0").await?;
+            if !early.trim().is_empty() {
+                println!("SEEN old proxy during the change {}", hosts(&early));
+            }
+            self.told("forget").await?;
             self.at(window)
                 .enter("http://after.check.test/state")
                 .await?;
@@ -308,7 +324,7 @@ impl Walk<'_> {
             observed(
                 "nothing more by the old one",
                 old.trim().is_empty(),
-                old.lines().count(),
+                hosts(&old),
             );
 
             1
