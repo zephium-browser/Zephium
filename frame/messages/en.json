@@ -3611,6 +3611,7 @@
   "native_copy_link": "Copy Link",
   "native_autofill_password_more": "AutoFill Password…",
   "native_bookmark_tab": "Bookmark Tab",
+  "native_bookmark_all_tabs": "Bookmark All Tabs",
   "native_remove_from_essentials": "Remove from Essentials",
   "native_add_to_essentials": "Add to Essentials",
   "native_ask_zephium": "Ask Zephium",

@@ -20,6 +20,11 @@ enum Pending {
     Surface(BookmarkCompletion),
     /// Bookmark This Page; chrome learns the outcome as a UI command.
     AddPage,
+    AddAllTabs {
+        profile: ProfileId,
+        folder: Option<i64>,
+        tabs: std::vec::IntoIter<(String, String)>,
+    },
 }
 
 #[derive(Default)]
@@ -146,6 +151,55 @@ impl Shell {
         }
     }
 
+    pub(super) fn operation_bookmark_all_tabs(&mut self) -> OperationDisposition {
+        let Some((profile, space)) = self
+            .windows
+            .focused()
+            .map(|window| (window.profile, window.space))
+        else {
+            return operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow);
+        };
+        if !self.bookmarks_writable(profile) {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
+        let tabs: Vec<(String, String)> = self
+            .keyboard_tabs(space)
+            .into_iter()
+            .filter_map(|id| self.items.tab(id))
+            .filter_map(|tab| {
+                let url = tab.url.as_ref()?;
+                (tab.content == zephium_core::item::TabContent::Web
+                    && navigation::is_allowed(url)
+                    && url.as_str().len() <= zephium_core::bookmarks::MAX_URL_BYTES)
+                    .then(|| (url.to_string(), tab.title.clone()))
+            })
+            .collect();
+        if tabs.is_empty() {
+            return operation_result(OperationOutcome::NoOp, OperationReason::InvalidScope);
+        }
+        let title = self
+            .spaces
+            .get(space)
+            .map(|space| space.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Tabs".to_owned());
+        match self.queue_bookmarks(
+            profile,
+            BookmarkWork::Surface(BookmarkCall::AddFolder {
+                parent: None,
+                title,
+            }),
+            Pending::AddAllTabs {
+                profile,
+                folder: None,
+                tabs: tabs.into_iter(),
+            },
+        ) {
+            Ok(()) => operation_result(OperationOutcome::Applied, OperationReason::MutationApplied),
+            Err(_) => operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope),
+        }
+    }
+
     pub(super) fn on_bookmarks_read(
         &mut self,
         token: u64,
@@ -162,6 +216,44 @@ impl Shell {
                     _ => "bookmark.failed".to_owned(),
                 };
                 (self.emit)(Projection::UiCommand(command));
+                return;
+            }
+            Pending::AddAllTabs {
+                profile,
+                folder,
+                mut tabs,
+            } => {
+                let (folder, added) = match (folder, reply) {
+                    (folder, BookmarkSurfaceReply::Saved(Some(id))) => (folder.or(Some(id)), true),
+                    (folder, _) => (folder, false),
+                };
+                let Some(folder) = folder else {
+                    (self.emit)(Projection::UiCommand("bookmark.failed".to_owned()));
+                    return;
+                };
+                let next = if added { tabs.next() } else { None };
+                if let Some((url, title)) = next {
+                    let call = BookmarkCall::AddLink {
+                        parent: Some(folder.to_string()),
+                        title,
+                        url,
+                    };
+                    if self
+                        .queue_bookmarks(
+                            profile,
+                            BookmarkWork::Surface(call),
+                            Pending::AddAllTabs {
+                                profile,
+                                folder: Some(folder),
+                                tabs,
+                            },
+                        )
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+                (self.emit)(Projection::UiCommand(format!("bookmark.added={folder}")));
                 return;
             }
             Pending::Surface(done) => done,
