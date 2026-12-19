@@ -10,6 +10,8 @@ pub mod pages;
 mod shell;
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub use shell::check;
+#[cfg(feature = "measure")]
+pub use shell::measure;
 
 #[cfg(target_os = "macos")]
 pub use shell::install_menus;

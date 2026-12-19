@@ -48,6 +48,9 @@ struct Page {
     frames: u8,
     foreground: bool,
     adopted: bool,
+    /// A page read without the person's session names its card once, from
+    /// the title it first shows, so it reads as itself and not as its site.
+    titled: bool,
     used: Instant,
 }
 
@@ -235,10 +238,18 @@ impl Host {
                 }
             }
             TitleChanged { id, title } => {
-                if let Some(page) = self.page_of(id)
-                    && !self.core.anonymous(page)
-                {
-                    out.push(PageEvent::Title { id: page, title });
+                if let Some(page) = self.page_of(id) {
+                    if !self.core.anonymous(page) {
+                        out.push(PageEvent::Title { id: page, title });
+                    } else if !title.trim().is_empty()
+                        // What the engine says for a page with no title.
+                        && title != "Untitled"
+                        && let Some(p) = self.pages.get_mut(&page)
+                        && !p.titled
+                    {
+                        p.titled = true;
+                        out.push(PageEvent::Title { id: page, title });
+                    }
                 }
             }
             PresentationPending {
@@ -558,6 +569,7 @@ impl Pages for Host {
                 frames: 0,
                 foreground: false,
                 adopted: false,
+                titled: false,
                 used: Instant::now(),
             },
         );
@@ -594,6 +606,7 @@ impl Pages for Host {
                 frames: 0,
                 foreground,
                 adopted: true,
+                titled: false,
                 used: Instant::now(),
             },
         );

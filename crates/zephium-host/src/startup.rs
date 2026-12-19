@@ -313,6 +313,7 @@ fn compose(
     let blocker = blocker_service::start_with_updates(
         dir,
         Arc::new(move |rules, done| validator.validate_content_rules(rules, done)),
+        None,
     )?;
     let terminal = events.clone();
     let weak = Arc::downgrade(&services);

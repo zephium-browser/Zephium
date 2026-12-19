@@ -37,6 +37,9 @@ impl Items {
         if self.items.len() > 128 || self.more.as_deref().is_some_and(|s| !bounded(s, 2048)) {
             return Err(Error::Limit);
         }
+        if self.items.iter().any(|i| i.kind != self.part) {
+            return Err(Error::Protocol);
+        }
         let start = subject
             .hits()
             .iter()

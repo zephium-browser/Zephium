@@ -13,6 +13,8 @@ name = "zephium-shell"
 path = "src/main.rs"
 
 [features]
+# A page sequence driven from standard input, for memory measurement.
+measure = []
 check-app = ["zephium-engine/check-app", "gpui/test-support", "gpui_platform/test-support", "zephium-page-surface/check-app"]
 
 [dependencies]

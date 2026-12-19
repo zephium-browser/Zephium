@@ -39,9 +39,14 @@ const RELEASE_SEED_UBLOCK_BADWARE: &[u8] =
 pub(crate) fn start_with_updates(
     data_dir: &Path,
     validate: zephium_blocker_service::NativeRuleValidator,
+    elsewhere: Option<zephium_blocker::CompileElsewhere>,
 ) -> std::io::Result<Arc<ManagedBlocker>> {
-    let artifact_cache = CompiledArtifactCacheConfig::new(data_dir.join(COMPILED_CACHE_DIRECTORY))
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let mut artifact_cache =
+        CompiledArtifactCacheConfig::new(data_dir.join(COMPILED_CACHE_DIRECTORY))
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+    if let Some(elsewhere) = elsewhere {
+        artifact_cache = artifact_cache.compiling_elsewhere(elsewhere);
+    }
     ManagedBlocker::with_official_updates(
         bundled_release_seed()?,
         artifact_cache,

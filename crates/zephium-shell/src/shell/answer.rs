@@ -12,15 +12,14 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::StyledImage as _;
 use gpui::{
-    canvas, div, px, AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Render, RenderImage, SharedString,
+    canvas, div, px, AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage, SharedString,
     StatefulInteractiveElement as _, Styled, Window,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
-use zephium_ui::look::{radius, space, text, Elevation, Look};
-use zephium_ui::style::TextStyled;
+use zephium_ui::look::{radius, size, space, text, Elevation, Look};
 use zephium_ui::{Button, ButtonKind, ButtonSize, Icon, IconName};
 
 use super::search::{lines_element, source_line, Ink, Z};
@@ -34,7 +33,9 @@ pub type Cite = u16;
 #[derive(Clone)]
 pub struct Source {
     pub card: Option<CardId>,
+    /// What a person calls the site, never its address.
     pub site: SharedString,
+    /// The site's own icon, as the page gave it.
     pub icon: Option<Arc<RenderImage>>,
 }
 
@@ -96,6 +97,7 @@ pub fn eval(calc: &[Op], controls: &HashMap<u16, i64>, fields: &[Option<i64>]) -
 #[derive(Clone)]
 pub enum Cell {
     Text(SharedString),
+    Observed(SharedString, Cite),
     Calc(Calc),
 }
 
@@ -245,21 +247,40 @@ pub enum AnswerIntent {
     },
     /// Show the card a figure came from.
     OpenSource(CardId),
+    Result(CardId, String),
     Rewrite(CardId),
 }
 
-pub const ANSWER_W: f32 = 680.;
-const PAD: f32 = 40.;
+pub const ANSWER_W: f32 = 600.;
+const PAD: f32 = 32.;
 const ROW: f32 = 58.;
 const MOVE: Duration = Duration::from_millis(420);
 const ARRIVE: Duration = Duration::from_millis(320);
 
+pub(super) struct Findings {
+    pub card: CardId,
+    pub at: Point,
+    pub query: SharedString,
+    pub status: SharedString,
+    pub hits: Vec<(String, SharedString)>,
+}
+
+pub(super) struct QuestionCard {
+    pub searches: Vec<Findings>,
+    pub at: Point,
+    pub words: SharedString,
+    pub plan: Vec<SharedString>,
+    pub done: bool,
+}
+
 /// The answer drawn over the canvas, in world space.
 pub struct AnswerLayer {
+    pub(super) question: Option<QuestionCard>,
     canvas: Entity<Canvas>,
     look: Look,
     pub(super) doc: Option<(AnswerView, Point)>,
     pub(super) written: HashMap<u16, i64>,
+    pub(super) picks: HashMap<u16, Option<Cite>>,
     cards: HashMap<CardId, Rect>,
     arrived: HashMap<u16, Instant>,
     /// Comparison rows on their way from an earlier place: block, option, from.
@@ -269,6 +290,8 @@ pub struct AnswerLayer {
     hover: Option<Cite>,
     track: HashMap<u16, Arc<std::sync::Mutex<gpui::Bounds<gpui::Pixels>>>>,
     started: Instant,
+    /// Site icons tuned to the appearance they are drawn on.
+    icons: super::icons::Icons,
 }
 
 impl EventEmitter<AnswerIntent> for AnswerLayer {}
@@ -280,7 +303,9 @@ impl AnswerLayer {
             canvas,
             look,
             doc: None,
+            question: None,
             written: Default::default(),
+            picks: Default::default(),
             cards: HashMap::new(),
             arrived: HashMap::new(),
             moving: HashMap::new(),
@@ -288,6 +313,7 @@ impl AnswerLayer {
             hover: None,
             track: HashMap::new(),
             started: Instant::now(),
+            icons: Default::default(),
         }
     }
 
@@ -297,7 +323,7 @@ impl AnswerLayer {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.doc.is_none()
+        self.doc.is_none() && self.question.is_none()
     }
 
     fn place(&self) -> Option<(CardId, Point)> {
@@ -316,7 +342,7 @@ impl AnswerLayer {
         let now = Instant::now();
         match &doc {
             Some((view, _)) => {
-                let first = self.doc.is_none();
+                let first = self.doc.is_none() || self.look.reduce_motion;
                 for b in &view.blocks {
                     self.arrived
                         .entry(b.id)
@@ -324,7 +350,11 @@ impl AnswerLayer {
                 }
             }
             None => {
+                self.question = None;
+                self.track.clear();
+                self.hover = None;
                 self.written.clear();
+                self.picks.clear();
                 self.arrived.clear();
                 self.moving.clear();
                 self.bars.clear();
@@ -345,9 +375,9 @@ impl AnswerLayer {
             + view
                 .blocks
                 .iter()
-                .map(|b| part_height(&b.part) + 32.)
+                .map(|b| part_height(&b.part) + 24.)
                 .sum::<f32>()
-            + if view.next.is_some() { 40. } else { 0. };
+            + if view.next.is_some() { 32. } else { 0. };
         Some(Rect::new(at.x, at.y, ANSWER_W, h))
     }
 
@@ -458,15 +488,16 @@ fn comparison_height(order: &[(usize, bool)]) -> f32 {
 
 /// A part's height for placing the answer; the document itself flows.
 pub fn part_height(part: &Part) -> f32 {
+    let cites = 8. + 24.;
     match part {
-        Part::Text { text, .. } => (text.len() as f32 / 64.).ceil().max(1.) * 27. + 30.,
-        Part::Table { rows, .. } => 40. + rows.len() as f32 * 44. + 30.,
-        Part::Chart { points, .. } => 30. + points.len() as f32 * 44. + 30.,
-        Part::Image { .. } => (ANSWER_W - PAD * 2.) * 0.56 + 52.,
-        Part::Excerpt { quote, .. } => (quote.len() as f32 / 60.).ceil().max(1.) * 25. + 34.,
-        Part::Comparison { options, .. } => 34. + options.len() as f32 * ROW + 36.,
-        Part::Plan { items, .. } => items.len() as f32 * 36. + 30.,
-        Part::Control { .. } => 72.,
+        Part::Text { text, .. } => (text.len() as f32 / 72.).ceil().max(1.) * 21. + cites,
+        Part::Table { rows, .. } => 28. + rows.len() as f32 * 40. + 12. + 24.,
+        Part::Chart { points, .. } => 24. + points.len() as f32 * 40.,
+        Part::Image { .. } => (ANSWER_W - PAD * 2.) * 0.56 + 8. + 32.,
+        Part::Excerpt { quote, .. } => (quote.len() as f32 / 66.).ceil().max(1.) * 21. + cites,
+        Part::Comparison { options, .. } => 22. + 6. + options.len() as f32 * ROW + 36.,
+        Part::Plan { items, .. } => items.len() as f32 * 34. + 6. + 24.,
+        Part::Control { .. } => 90.,
     }
 }
 
@@ -476,9 +507,6 @@ impl Render for AnswerLayer {
         let (camera, view): (Camera, Rect) = {
             let c = self.canvas.read(cx);
             (c.camera(), c.viewport())
-        };
-        let Some((doc, at)) = self.doc.clone() else {
-            return root;
         };
         if view.size.x < 1. {
             return root;
@@ -496,15 +524,163 @@ impl Render for AnswerLayer {
                 s.size.y,
             )
         };
-        let paper = self
-            .bounds()
-            .unwrap_or(Rect::new(at.x, at.y, ANSWER_W, 400.));
+        let viewport = Rect::new(0., 0., view.size.x, view.size.y);
+        let surface = |el: gpui::Div, r: Pixels| {
+            el.rounded(z.of(r))
+                .bg(p.surface)
+                .border_1()
+                .border_color(look.edge())
+                .shadow(look.depth(Elevation::Rest))
+        };
+        let mut kids: Vec<AnyElement> = Vec::new();
+        if let Some(q) = &self.question {
+            let frame = screen(Rect::new(q.at.x, q.at.y, 360., 340.));
+            if frame.overlaps(viewport) {
+                kids.push(
+                    surface(div(), radius::XL)
+                        .absolute()
+                        .left(px(frame.origin.x))
+                        .top(px(frame.origin.y))
+                        .w(px(frame.size.x))
+                        .p(z.of(space::S7))
+                        .flex()
+                        .flex_col()
+                        .gap(z.of(space::S4))
+                        .child(ink.step(
+                            if q.done { "Answer ready" } else { "Question" },
+                            text::SMALL,
+                            1,
+                            if q.done { p.positive } else { p.accent_ink },
+                            FontWeight::MEDIUM,
+                        ))
+                        .child(ink.step(
+                            q.words.clone(),
+                            text::TITLE,
+                            4,
+                            p.ink,
+                            FontWeight::SEMIBOLD,
+                        ))
+                        .when(!q.plan.is_empty(), |el| {
+                            el.child(div().my(z.of(space::S2)).h(px(1.)).bg(p.line))
+                        })
+                        .children(q.plan.iter().enumerate().map(|(i, step)| {
+                            div()
+                                .flex()
+                                .gap(z.of(space::S4))
+                                .items_baseline()
+                                .child(div().w(z.of(space::S6)).child(ink.step(
+                                    format!("{}", i + 1),
+                                    text::SMALL,
+                                    1,
+                                    p.ink_faint,
+                                    FontWeight::MEDIUM,
+                                )))
+                                .child(div().flex_1().min_w_0().child(ink.step(
+                                    step.clone(),
+                                    text::UI,
+                                    2,
+                                    p.ink_soft,
+                                    FontWeight::NORMAL,
+                                )))
+                        }))
+                        .into_any_element(),
+                );
+            }
+            for search in &q.searches {
+                let frame = screen(Rect::new(search.at.x, search.at.y, 376., 216.));
+                if !frame.overlaps(viewport) {
+                    continue;
+                }
+                let card = search.card;
+                kids.push(
+                    surface(div(), radius::XL)
+                        .id(("run-search", card))
+                        .absolute()
+                        .left(px(frame.origin.x))
+                        .top(px(frame.origin.y))
+                        .w(px(frame.size.x))
+                        .p(z.of(space::S6))
+                        .flex()
+                        .flex_col()
+                        .gap(z.of(space::S2))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(z.of(space::S3))
+                                .child(
+                                    Icon::new(IconName::Search)
+                                        .size(z.of(size::ICON_SM))
+                                        .color(p.accent_ink),
+                                )
+                                .child(ink.step(
+                                    search.status.clone(),
+                                    text::SMALL,
+                                    1,
+                                    p.accent_ink,
+                                    FontWeight::MEDIUM,
+                                )),
+                        )
+                        .child(div().pb(z.of(space::S3)).child(ink.step(
+                            search.query.clone(),
+                            text::LEAD,
+                            2,
+                            p.ink,
+                            FontWeight::SEMIBOLD,
+                        )))
+                        .children(search.hits.iter().enumerate().map(|(i, (key, title))| {
+                            let key = key.clone();
+                            let other = key.clone();
+                            div()
+                                .id(("result", i))
+                                .cursor_pointer()
+                                .role(gpui::Role::Link)
+                                .aria_label(title.clone())
+                                .tab_index(0)
+                                .mx(z.of(-space::S3))
+                                .px(z.of(space::S3))
+                                .py(z.of(space::S2))
+                                .rounded(z.of(radius::SM))
+                                .hover(|el| el.bg(p.hover))
+                                .focus(|el| el.bg(p.hover))
+                                .child(ink.step(
+                                    title.clone(),
+                                    text::UI,
+                                    1,
+                                    p.ink_soft,
+                                    FontWeight::NORMAL,
+                                ))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(AnswerIntent::Result(card, key.clone()))
+                                }))
+                                .on_key_down(cx.listener(
+                                    move |_, e: &gpui::KeyDownEvent, _, cx| {
+                                        if e.keystroke.key == "enter" {
+                                            cx.stop_propagation();
+                                            cx.emit(AnswerIntent::Result(card, other.clone()));
+                                        }
+                                    },
+                                ))
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        let Some(paper) = self.bounds() else {
+            return root.children(kids);
+        };
+        if !screen(paper).overlaps(viewport) && self.hover.is_none() {
+            return root.children(kids);
+        }
+        let Some((doc, _)) = &self.doc else {
+            return root.children(kids);
+        };
+        let doc = doc.clone();
         let ps = screen(paper);
         let controls = doc.controls();
-        let mut busy = doc.next.is_some() && !look.reduce_motion;
+        let mut busy = false;
 
         // The figure being pointed at leads to its card.
-        let mut kids: Vec<AnyElement> = Vec::new();
         if let Some(target) = self.hover.and_then(|n| doc.source(n)).and_then(|s| s.card)
             && let Some(card) = self.cards.get(&target)
         {
@@ -535,7 +711,7 @@ impl Render for AnswerLayer {
                     .top(px(cs.origin.y - 4.))
                     .w(px(cs.size.x + 8.))
                     .h(px(cs.size.y + 8.))
-                    .rounded(z.u(18.))
+                    .rounded(z.of(radius::XL))
                     .border_2()
                     .border_color(p.accent)
                     .into_any_element(),
@@ -583,7 +759,10 @@ impl Render for AnswerLayer {
                 .min(1.);
             busy |= t < 1.;
             let el = match &b.part {
-                Part::Text { text, sources } => {
+                Part::Text {
+                    text: words,
+                    sources,
+                } => {
                     let changed = opening
                         && !settings.is_empty()
                         && doc.next.is_none()
@@ -595,24 +774,28 @@ impl Render for AnswerLayer {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(z.u(10.))
+                        .gap(z.of(space::S4))
                         .when(changed, |el| {
                             el.child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(z.u(10.))
-                                    .child(ink.text(
+                                    .justify_between()
+                                    .gap(z.of(space::S4))
+                                    .px(z.of(space::S5))
+                                    .py(z.of(space::S3))
+                                    .rounded(z.of(radius::MD))
+                                    .bg(p.warning_soft)
+                                    .child(div().flex_1().min_w_0().child(ink.step(
                                         format!("Written for {settings}"),
-                                        13.,
-                                        18.,
+                                        text::SMALL,
                                         2,
                                         p.ink_soft,
                                         FontWeight::MEDIUM,
-                                    ))
+                                    )))
                                     .child(
                                         Button::new("rewrite-opening", "Rewrite")
-                                            .kind(ButtonKind::Ghost)
+                                            .kind(ButtonKind::Secondary)
                                             .size(ButtonSize::Small)
                                             .on_click({
                                                 let weak = cx.weak_entity();
@@ -625,7 +808,7 @@ impl Render for AnswerLayer {
                                     ),
                             )
                         })
-                        .child(ink.text(text.clone(), 17., 27., 14, p.ink, FontWeight::NORMAL))
+                        .child(ink.step(words.clone(), text::BODY, 16, p.ink, FontWeight::NORMAL))
                         .child(self.cites(&doc, sources, &ink, cx))
                         .into_any_element()
                 }
@@ -670,12 +853,14 @@ impl Render for AnswerLayer {
                         div()
                             .flex()
                             .items_center()
-                            .h(z.u(if head { 34. } else { 44. }))
+                            .gap(z.of(space::S5))
+                            .h(z.u(if head { 28. } else { 40. }))
                             .when(!head, |el| el.border_t_1().border_color(p.line))
                             .children(cells.into_iter().enumerate().map(|(i, c)| {
                                 div()
-                                    .when(i == 0, |el| el.flex_1().min_w_0())
-                                    .when(i > 0, |el| el.w(z.u(116.)).flex().justify_end())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(i > 0, |el| el.flex().justify_end())
                                     .child(c)
                             }))
                     };
@@ -686,10 +871,9 @@ impl Render for AnswerLayer {
                             columns
                                 .iter()
                                 .map(|c| {
-                                    ink.text(
+                                    ink.step(
                                         c.clone(),
-                                        13.,
-                                        16.,
+                                        text::SMALL,
                                         1,
                                         p.ink_faint,
                                         FontWeight::MEDIUM,
@@ -704,15 +888,14 @@ impl Render for AnswerLayer {
                                     .enumerate()
                                     .map(|(i, c)| {
                                         let s: SharedString = match c {
-                                            Cell::Text(s) => s.clone(),
+                                            Cell::Text(s) | Cell::Observed(s, _) => s.clone(),
                                             Cell::Calc(f) => eval(f, &controls, &[])
                                                 .map_or("—".into(), |n| amount(n, "").into()),
                                         };
-                                        ink.text(
+                                        ink.step(
                                             s,
-                                            15.,
-                                            20.,
-                                            1,
+                                            text::UI,
+                                            2,
                                             if i == 0 { p.ink } else { p.ink_soft },
                                             if i == 0 {
                                                 FontWeight::MEDIUM
@@ -727,7 +910,7 @@ impl Render for AnswerLayer {
                         }))
                         .child(
                             div()
-                                .pt(z.u(10.))
+                                .pt(z.of(space::S4))
                                 .child(self.cites(&doc, sources, &ink, cx)),
                         )
                         .into_any_element()
@@ -739,14 +922,16 @@ impl Render for AnswerLayer {
                 } => div()
                     .flex()
                     .flex_col()
-                    .gap(z.u(10.))
+                    .gap(z.of(space::S4))
                     .child(
                         div()
                             .w_full()
                             .h(z.u((ANSWER_W - PAD * 2.) * 0.56))
-                            .rounded(z.u(12.))
+                            .rounded(z.of(radius::LG))
                             .overflow_hidden()
                             .bg(p.sunken)
+                            .border_1()
+                            .border_color(p.line)
                             .when_some(picture.clone(), |el, img| {
                                 el.child(
                                     gpui::img(img)
@@ -760,29 +945,27 @@ impl Render for AnswerLayer {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(z.u(12.))
-                            .child(ink.text(
+                            .gap(z.of(space::S5))
+                            .child(div().flex_1().min_w_0().child(ink.step(
                                 alt.clone(),
-                                13.,
-                                18.,
+                                text::SMALL,
                                 2,
                                 p.ink_soft,
                                 FontWeight::NORMAL,
-                            ))
+                            )))
                             .child(self.cites(&doc, &[*source], &ink, cx)),
                     )
                     .into_any_element(),
                 Part::Excerpt { quote, source } => div()
-                    .pl(z.u(18.))
-                    .border_l(z.u(3.))
+                    .pl(z.of(space::S6))
+                    .border_l(z.u(2.))
                     .border_color(p.line_strong)
                     .flex()
                     .flex_col()
-                    .gap(z.u(10.))
-                    .child(ink.text(
+                    .gap(z.of(space::S4))
+                    .child(ink.step(
                         format!("“{quote}”"),
-                        16.,
-                        25.,
+                        text::BODY,
                         8,
                         p.ink_soft,
                         FontWeight::NORMAL,
@@ -790,8 +973,7 @@ impl Render for AnswerLayer {
                     .child(self.cites(&doc, &[*source], &ink, cx))
                     .into_any_element(),
                 Part::Plan { days, items } => {
-                    let mut cited: Vec<Cite> = items.iter().map(|i| i.1).collect();
-                    cited.dedup();
+                    let cited: Vec<Cite> = items.iter().map(|i| i.1).collect();
                     div()
                         .flex()
                         .flex_col()
@@ -799,35 +981,39 @@ impl Render for AnswerLayer {
                             div()
                                 .flex()
                                 .items_baseline()
-                                .gap(z.u(14.))
-                                .py(z.u(7.))
-                                .child(div().w(z.u(if *days { 52. } else { 22. })).child(ink.text(
+                                .gap(z.of(space::S5))
+                                .py(z.of(space::S3))
+                                .when(i > 0, |el| el.border_t_1().border_color(p.line))
+                                .child(div().w(z.u(if *days { 48. } else { 20. })).child(ink.step(
                                     if *days {
                                         format!("Day {}", i + 1)
                                     } else {
                                         format!("{}", i + 1)
                                     },
-                                    13.,
-                                    20.,
+                                    text::SMALL,
                                     1,
                                     p.ink_faint,
                                     FontWeight::MEDIUM,
                                 )))
-                                .child(div().flex_1().min_w_0().child(ink.text(
+                                .child(div().flex_1().min_w_0().child(ink.step(
                                     item.clone(),
-                                    15.,
-                                    22.,
+                                    text::BODY,
                                     3,
                                     p.ink,
                                     FontWeight::NORMAL,
                                 )))
                         }))
-                        .child(div().pt(z.u(6.)).child(self.cites(&doc, &cited, &ink, cx)))
+                        .child(
+                            div()
+                                .pt(z.of(space::S3))
+                                .child(self.cites(&doc, &cited, &ink, cx)),
+                        )
                         .into_any_element()
                 }
             };
             parts.push(
                 div()
+                    .id(("answer-block", b.id as u64))
                     .opacity(t)
                     .mt(z.u(6. * (1. - t)))
                     .child(el)
@@ -836,19 +1022,20 @@ impl Render for AnswerLayer {
         }
         if let Some(next) = &doc.next {
             let beat = (self.started.elapsed().as_secs_f32() * 2.4).sin() * 0.5 + 0.5;
+            busy |= !look.reduce_motion && window.is_window_active();
             parts.push(
                 div()
                     .flex()
                     .items_center()
-                    .gap(z.u(10.))
-                    .child(div().size(z.u(8.)).rounded_full().bg(p.accent.opacity(
+                    .gap(z.of(space::S4))
+                    .child(div().size(z.u(8.)).rounded_full().bg(p.alive.opacity(
                         if look.reduce_motion {
                             0.8
                         } else {
                             0.35 + 0.55 * beat
                         },
                     )))
-                    .child(ink.text(next.clone(), 15., 20., 1, p.ink_faint, FontWeight::NORMAL))
+                    .child(ink.step(next.clone(), text::UI, 1, p.ink_faint, FontWeight::NORMAL))
                     .into_any_element(),
             );
         }
@@ -860,62 +1047,66 @@ impl Render for AnswerLayer {
         seen.sort_unstable();
         seen.dedup();
         let pages = seen.len();
+        let sites = self.sites(&doc, &seen);
+        let marks = sites.iter().take(4).enumerate().map(|(i, (site, cites))| {
+            let icon = cites
+                .first()
+                .and_then(|n| doc.source(*n))
+                .and_then(|s| s.icon.clone())
+                .map(|icon| self.icons.tune(icon, look.is_dark()));
+            div()
+                .flex_none()
+                .p(z.u(1.5))
+                .rounded(z.of(radius::SM))
+                .bg(p.surface)
+                .when(i > 0, |el| el.ml(z.u(-5.)))
+                .child(ink.site_mark(icon, site, size::ICON))
+        });
+        let summary = match (pages, sites.len(), doc.next.is_some()) {
+            (0, _, true) => "Looking for sources".to_string(),
+            (0, _, false) => "No sources".to_string(),
+            (1, _, w) => format!("From 1 page{}", if w { " so far" } else { "" }),
+            (n, 1, w) => format!(
+                "From {n} pages on {}{}",
+                sites[0].0,
+                if w { " so far" } else { "" }
+            ),
+            (n, s, w) => format!(
+                "From {n} pages on {s} sites{}",
+                if w { " so far" } else { "" }
+            ),
+        };
         let head = div()
             .flex()
             .flex_col()
-            .gap(z.u(10.))
-            .child(ink.text(doc.asked.clone(), 26., 32., 3, p.ink, FontWeight::SEMIBOLD))
+            .gap(z.of(space::S4))
+            .child(ink.step(
+                doc.asked.clone(),
+                text::HEADLINE,
+                3,
+                p.ink,
+                FontWeight::SEMIBOLD,
+            ))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(z.u(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .children(seen.iter().take(4).enumerate().map(|(i, n)| {
-                                let icon = doc.source(*n).and_then(|s| s.icon.clone());
-                                div()
-                                    .size(z.u(18.))
-                                    .when(i > 0, |el| el.ml(z.u(-5.)))
-                                    .rounded(z.u(5.))
-                                    .border_1()
-                                    .border_color(p.surface)
-                                    .bg(p.sunken)
-                                    .overflow_hidden()
-                                    .when_some(icon, |el, i| el.child(gpui::img(i).size_full()))
-                            })),
-                    )
-                    .child(ink.text(
-                        match (pages, doc.next.is_some()) {
-                            (0, true) => "Looking".to_string(),
-                            (1, w) => format!("From 1 page{}", if w { " so far" } else { "" }),
-                            (n, w) => format!("From {n} pages{}", if w { " so far" } else { "" }),
-                        },
-                        13.,
-                        18.,
-                        1,
-                        p.ink_faint,
-                        FontWeight::NORMAL,
-                    )),
+                    .gap(z.of(space::S3))
+                    .child(div().flex().items_center().children(marks))
+                    .child(ink.step(summary, text::SMALL, 1, p.ink_faint, FontWeight::NORMAL)),
             );
 
         kids.push(
-            div()
+            surface(div(), radius::PANEL)
                 .id("answer")
                 .absolute()
                 .left(px(ps.origin.x))
                 .top(px(ps.origin.y))
                 .w(px(ps.size.x))
                 .p(z.u(PAD))
-                .rounded(z.u(22.))
-                .bg(p.surface)
-                .border_1()
-                .border_color(p.line)
-                .shadow(look.depth(Elevation::Rest))
                 .flex()
                 .flex_col()
-                .gap(z.u(28.))
+                .gap(z.of(space::S8))
                 .child(head)
                 .children(parts)
                 .into_any_element(),
@@ -939,7 +1130,26 @@ fn cited(part: &Part) -> Vec<Cite> {
 }
 
 impl AnswerLayer {
-    /// Small marks naming where a part came from; each leads to its card.
+    /// The sites behind these citations, each once, in the order first cited.
+    fn sites(&self, doc: &AnswerView, list: &[Cite]) -> Vec<(SharedString, Vec<Cite>)> {
+        let mut out: Vec<(SharedString, Vec<Cite>)> = Vec::new();
+        let mut list = list.to_vec();
+        list.sort_unstable();
+        list.dedup();
+        for n in list {
+            let Some(s) = doc.source(n) else {
+                continue;
+            };
+            match out.iter_mut().find(|(site, _)| *site == s.site) {
+                Some((_, cites)) => cites.push(n),
+                None => out.push((s.site.clone(), vec![n])),
+            }
+        }
+        out
+    }
+
+    /// Where a part came from: one mark per site, with its icon and name.
+    /// Each leads to the first page read there; more pages say how many.
     fn cites(
         &self,
         doc: &AnswerView,
@@ -947,69 +1157,88 @@ impl AnswerLayer {
         ink: &Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = ink.look.palette;
+        let look = ink.look;
+        let p = look.palette;
         let z = ink.z;
-        let mut list = list.to_vec();
-        list.sort_unstable();
-        list.dedup();
         div()
             .flex()
             .flex_wrap()
-            .gap(z.u(6.))
-            .children(list.into_iter().filter_map(|n| {
-                let s = doc.source(n)?;
-                let lit = self.hover == Some(n);
-                let card = s.card;
-                Some(
-                    div()
-                        .id(("cite", n as u64))
-                        .role(gpui::Role::Link)
-                        .aria_label(SharedString::from(format!("Source {n}: {}", s.site)))
-                        .h(z.u(24.))
-                        .px(z.u(8.))
-                        .rounded(z.u(7.))
-                        .flex()
-                        .items_center()
-                        .gap(z.u(6.))
-                        .bg(if lit {
-                            p.accent.opacity(0.1)
-                        } else {
-                            p.sunken.opacity(0.7)
-                        })
-                        .when(card.is_some(), |el| el.cursor_pointer())
-                        .child(ink.text(
-                            n.to_string(),
-                            12.,
-                            14.,
-                            1,
-                            p.ink_faint,
-                            FontWeight::SEMIBOLD,
-                        ))
-                        .when_some(s.icon.clone(), |el, i| {
-                            el.child(gpui::img(i).size(z.u(12.)).rounded(z.u(3.)))
-                        })
-                        .child(ink.text(
-                            s.site.clone(),
-                            13.,
-                            16.,
-                            1,
-                            if lit { p.accent_ink } else { p.ink_soft },
-                            FontWeight::MEDIUM,
-                        ))
-                        .on_hover(cx.listener(move |this, on: &bool, _, cx| {
-                            let next = on.then_some(n);
-                            if this.hover != next && (*on || this.hover == Some(n)) {
-                                this.hover = next;
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            if let Some(card) = card {
-                                cx.emit(AnswerIntent::OpenSource(card));
-                            }
-                        })),
-                )
-            }))
+            .gap(z.of(space::S3))
+            .children(self.sites(doc, list).into_iter().enumerate().filter_map(
+                |(i, (site, cites))| {
+                    let first = *cites.first()?;
+                    let s = doc.source(first)?;
+                    let lit = self.hover.is_some_and(|h| cites.contains(&h));
+                    let card = s.card;
+                    let icon = s
+                        .icon
+                        .clone()
+                        .map(|icon| self.icons.tune(icon, look.is_dark()));
+                    let label: SharedString = if cites.len() > 1 {
+                        format!("Sources from {site}: {} pages", cites.len()).into()
+                    } else {
+                        format!("Source: {site}").into()
+                    };
+                    Some(
+                        div()
+                            .id(("cite", (first as u64) << 8 | i as u64))
+                            .role(gpui::Role::Link)
+                            .aria_label(label)
+                            .when(card.is_some(), |el| {
+                                el.tab_index(0)
+                                    .focus_visible(move |el| el.shadow(look.focus_ring()))
+                                    .on_key_down(cx.listener(
+                                        move |_, e: &gpui::KeyDownEvent, _, cx| {
+                                            if e.keystroke.key == "enter"
+                                                && let Some(id) = card
+                                            {
+                                                cx.stop_propagation();
+                                                cx.emit(AnswerIntent::OpenSource(id));
+                                            }
+                                        },
+                                    ))
+                            })
+                            .h(z.of(size::CONTROL_SM))
+                            .pl(z.of(space::S3))
+                            .pr(z.of(space::S4))
+                            .rounded(z.of(radius::SM))
+                            .flex()
+                            .items_center()
+                            .gap(z.of(space::S3))
+                            .bg(if lit { p.accent_soft } else { p.sunken })
+                            .when(card.is_some(), |el| el.cursor_pointer())
+                            .child(ink.site_mark(icon, &site, size::ICON_SM))
+                            .child(ink.step(
+                                site.clone(),
+                                text::SMALL,
+                                1,
+                                if lit { p.accent_ink } else { p.ink_soft },
+                                FontWeight::MEDIUM,
+                            ))
+                            .when(cites.len() > 1, |el| {
+                                el.child(ink.step(
+                                    cites.len().to_string(),
+                                    text::SMALL,
+                                    1,
+                                    p.ink_faint,
+                                    FontWeight::NORMAL,
+                                ))
+                            })
+                            .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                                let next = on.then_some(first);
+                                if this.hover != next && (*on || this.hover == Some(first)) {
+                                    this.hover = next;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                if let Some(card) = card {
+                                    cx.emit(AnswerIntent::OpenSource(card));
+                                }
+                            })),
+                    )
+                },
+            ))
             .into_any_element()
     }
 
@@ -1033,12 +1262,16 @@ impl AnswerLayer {
                 .unwrap_or_default(),
             _ => amount(value, if money { "USD" } else { "" }).into(),
         };
+        let choice = matches!(input, InputKind::Choice(_));
         let top = div()
             .flex()
             .items_baseline()
             .justify_between()
-            .child(ink.text(name.clone(), 14., 20., 1, p.ink_soft, FontWeight::MEDIUM))
-            .child(ink.text(shown, 22., 28., 1, p.ink, FontWeight::SEMIBOLD));
+            .gap(z.of(space::S5))
+            .child(ink.step(name.clone(), text::UI, 1, p.ink_soft, FontWeight::MEDIUM))
+            .when(!choice, |el| {
+                el.child(ink.step(shown, text::TITLE, 1, p.ink, FontWeight::SEMIBOLD))
+            });
         let body: AnyElement = match input {
             InputKind::Choice(labels) => {
                 let layer = cx.entity().downgrade();
@@ -1065,16 +1298,17 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_col()
-            .gap(z.u(12.))
-            .p(z.u(18.))
-            .rounded(z.u(14.))
-            .bg(p.sunken.opacity(0.6))
+            .gap(z.of(space::S5))
+            .p(z.of(space::S6))
+            .rounded(z.of(radius::LG))
+            .bg(p.sunken)
             .child(top)
             .child(body)
             .into_any_element()
     }
 
-    /// A track to drag along. Every step is a place to land; at most 60.
+    /// A track to drag along, drawn as the kit's slider. Every step is a
+    /// place to land.
     fn track(
         &mut self,
         id: u16,
@@ -1083,10 +1317,11 @@ impl AnswerLayer {
         ink: &Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = ink.look.palette;
+        let look = ink.look;
+        let p = look.palette;
         let z = ink.z;
-        let span = (max - min).max(1);
-        let f = ((value - min) as f32 / span as f32).clamp(0., 1.);
+        let span = max.abs_diff(min).max(1);
+        let f = (value.abs_diff(min) as f32 / span as f32).clamp(0., 1.);
         let bounds = self
             .track
             .entry(id)
@@ -1100,20 +1335,45 @@ impl AnswerLayer {
                 return None;
             }
             let f = (f32::from(x - b.origin.x) / w).clamp(0., 1.);
-            let raw = min as f32 + f * span as f32;
-            let n = ((raw - min as f32) / step as f32).round() as i64 * step + min;
-            Some(n.clamp(min, max))
+            let steps = max.abs_diff(min) / step as u64;
+            let offset = ((f64::from(f) * span as f64 / step as f64).round() as u64).min(steps);
+            Some(min.wrapping_add_unsigned(offset * step as u64))
         };
         let pick2 = pick.clone();
-        let knob = 20.;
+        let knob = 16.;
         div()
             .id(("answer-track", id as u64))
             .role(gpui::Role::Slider)
+            .aria_label(
+                self.doc
+                    .as_ref()
+                    .and_then(|(d, _)| {
+                        d.blocks.iter().find_map(|b| match &b.part {
+                            Part::Control { label, .. } if b.id == id => Some(label.clone()),
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or_default(),
+            )
+            .tab_index(0)
+            .on_key_down(cx.listener(move |this, e: &gpui::KeyDownEvent, _, cx| {
+                let n = match e.keystroke.key.as_str() {
+                    "left" | "down" => value.checked_sub(step),
+                    "right" | "up" => value.checked_add(step),
+                    "home" => Some(min),
+                    "end" => Some(max.wrapping_sub_unsigned(max.abs_diff(min) % step as u64)),
+                    _ => return,
+                };
+                cx.stop_propagation();
+                if let Some(n) = n.filter(|n| (min..=max).contains(n)) {
+                    this.set_control(id, n, cx);
+                }
+            }))
             .aria_numeric_value(value as f64)
             .aria_min_numeric_value(min as f64)
             .aria_max_numeric_value(max as f64)
             .relative()
-            .h(z.u(28.))
+            .h(z.u(20.))
             .cursor_pointer()
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -1145,7 +1405,7 @@ impl AnswerLayer {
             .child(
                 div()
                     .absolute()
-                    .top(z.u(12.))
+                    .top(z.u(8.))
                     .left_0()
                     .w_full()
                     .h(z.u(4.))
@@ -1155,26 +1415,28 @@ impl AnswerLayer {
             .child(
                 div()
                     .absolute()
-                    .top(z.u(12.))
+                    .top(z.u(8.))
                     .left_0()
                     .w(gpui::relative(f))
                     .h(z.u(4.))
                     .rounded_full()
-                    .bg(p.accent),
+                    .bg(p.solid),
             )
             .child(
                 div()
+                    .id(("answer-knob", id as u64))
                     .absolute()
-                    .top(z.u(4.))
+                    .top(z.u(2.))
                     .left(gpui::relative(f))
                     .ml(z.u(-knob / 2.))
                     .size(z.u(knob))
                     .rounded_full()
-                    .bg(if ink.look.is_dark() { p.ink } else { p.surface })
+                    .bg(if look.is_dark() { p.ink } else { p.surface })
                     .border_1()
                     .border_color(p.line)
-                    .shadow(ink.look.depth(Elevation::Lifted)),
+                    .shadow(look.depth(Elevation::Lifted)),
             )
+            .focus_visible(move |el| el.rounded(z.of(radius::SM)).shadow(look.focus_ring()))
             .into_any_element()
     }
 
@@ -1186,9 +1448,10 @@ impl AnswerLayer {
         ink: &Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = ink.look.palette;
+        let look = ink.look;
+        let p = look.palette;
         let z = ink.z;
-        let col = 112.;
+        let col = (300. / fields.len().max(1) as f32).min(150.);
         let tops = row_tops(order);
         let best = order.first().filter(|o| o.1).map(|o| o.0);
         let split = order.iter().any(|o| o.1) && order.iter().any(|o| !o.1);
@@ -1203,25 +1466,51 @@ impl AnswerLayer {
                 continue;
             };
             let y = self.row_now(id, *i, *settled);
-            let is_best = best == Some(*i);
+            let is_best = self
+                .picks
+                .get(&id)
+                .map_or(best == Some(*i), |choice| *choice == Some(o.source));
             let rank = order.iter().position(|r| r.0 == *i).unwrap_or(0) + 1;
             let lit = self.hover == Some(o.source);
             let src = o.source;
-            let card = doc.source(src).and_then(|s| s.card);
+            let source = doc.source(src);
+            let card = source.and_then(|s| s.card);
+            let site = source.map(|s| s.site.clone()).unwrap_or_default();
+            let icon = source
+                .and_then(|s| s.icon.clone())
+                .map(|icon| self.icons.tune(icon, look.is_dark()));
             rows.push(
                 div()
                     .id(("answer-row", (id as u64) << 16 | *i as u64))
+                    .role(gpui::Role::Link)
+                    .aria_label(SharedString::from(if is_best {
+                        format!("{}, best fit, from {site}", o.name)
+                    } else {
+                        format!("{}, from {site}", o.name)
+                    }))
+                    .when(card.is_some(), |el| {
+                        el.tab_index(0)
+                            .focus_visible(move |el| el.shadow(look.focus_ring()))
+                            .on_key_down(cx.listener(move |_, e: &gpui::KeyDownEvent, _, cx| {
+                                if e.keystroke.key == "enter"
+                                    && let Some(id) = card
+                                {
+                                    cx.stop_propagation();
+                                    cx.emit(AnswerIntent::OpenSource(id));
+                                }
+                            }))
+                    })
                     .absolute()
-                    .left(z.u(-12.))
-                    .right(z.u(-12.))
+                    .left(z.of(-space::S5))
+                    .right(z.of(-space::S5))
                     .top(z.u(y))
                     .h(z.u(ROW - 4.))
-                    .px(z.u(12.))
-                    .rounded(z.u(12.))
+                    .px(z.of(space::S5))
+                    .rounded(z.of(radius::LG))
                     .flex()
                     .items_center()
-                    .gap(z.u(14.))
-                    .when(is_best, |el| el.bg(p.accent.opacity(0.07)))
+                    .gap(z.of(space::S5))
+                    .when(is_best, |el| el.bg(p.accent_soft))
                     .when(lit && !is_best, |el| el.bg(p.hover))
                     .opacity(if fits { 1. } else { 0.55 })
                     .when(card.is_some(), |el| el.cursor_pointer())
@@ -1237,13 +1526,12 @@ impl AnswerLayer {
                             cx.emit(AnswerIntent::OpenSource(card));
                         }
                     }))
-                    .child(div().w(z.u(18.)).child(ink.text(
+                    .child(div().w(z.of(space::S6)).child(ink.step(
                         rank.to_string(),
-                        13.,
-                        18.,
+                        text::SMALL,
                         1,
-                        p.ink_faint,
-                        FontWeight::MEDIUM,
+                        if is_best { p.accent_ink } else { p.ink_faint },
+                        FontWeight::SEMIBOLD,
                     )))
                     .child(
                         div()
@@ -1251,55 +1539,59 @@ impl AnswerLayer {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(z.u(2.))
+                            .gap(z.of(space::S1))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(z.u(8.))
-                                    .child(ink.text(
+                                    .gap(z.of(space::S3))
+                                    .child(div().min_w_0().child(ink.step(
                                         o.name.clone(),
-                                        16.,
-                                        21.,
+                                        text::LEAD,
                                         1,
                                         if fits { p.ink } else { p.ink_soft },
                                         FontWeight::SEMIBOLD,
-                                    ))
+                                    )))
                                     .when(is_best, |el| {
                                         el.child(
                                             div()
-                                                .px(z.u(7.))
-                                                .h(z.u(20.))
-                                                .rounded(z.u(6.))
-                                                .bg(p.accent.opacity(0.14))
+                                                .flex_none()
+                                                .px(z.of(space::S3))
+                                                .h(z.u(18.))
+                                                .rounded(z.of(radius::XS))
+                                                .bg(p.accent)
                                                 .flex()
                                                 .items_center()
-                                                .child(ink.text(
+                                                .child(ink.step(
                                                     "Best fit",
-                                                    12.5,
-                                                    15.,
+                                                    text::MICRO,
                                                     1,
-                                                    p.accent_ink,
+                                                    gpui::white(),
                                                     FontWeight::SEMIBOLD,
                                                 )),
                                         )
                                     }),
                             )
-                            .child(ink.text(
-                                doc.source(src).map(|s| s.site.clone()).unwrap_or_default(),
-                                13.,
-                                16.,
-                                1,
-                                p.ink_faint,
-                                FontWeight::NORMAL,
-                            )),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(z.of(space::S2))
+                                    .child(ink.site_mark(icon, &site, px(12.)))
+                                    .child(ink.step(
+                                        site.clone(),
+                                        text::SMALL,
+                                        1,
+                                        p.ink_faint,
+                                        FontWeight::NORMAL,
+                                    )),
+                            ),
                     )
                     .children(o.values.iter().map(|v| {
-                        div().w(z.u(col)).flex().justify_end().child(ink.text(
+                        div().w(z.u(col)).flex().justify_end().child(ink.step(
                             v.clone(),
-                            16.,
-                            21.,
-                            1,
+                            text::UI,
+                            2,
                             if fits { p.ink } else { p.ink_soft },
                             FontWeight::MEDIUM,
                         ))
@@ -1310,23 +1602,31 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_col()
-            .gap(z.u(8.))
+            .gap(z.of(space::S3))
             .child(
                 div()
                     .flex()
-                    .gap(z.u(14.))
+                    .gap(z.of(space::S5))
                     .child(div().flex_1())
                     .children(fields.iter().map(|f| {
-                        div().w(z.u(col)).flex().justify_end().child(ink.text(
+                        div().w(z.u(col)).flex().justify_end().child(ink.step(
                             capital(f),
-                            13.,
-                            16.,
+                            text::SMALL,
                             1,
                             p.ink_faint,
                             FontWeight::MEDIUM,
                         ))
                     })),
             )
+            .when(!order.iter().any(|o| o.1), |el| {
+                el.child(ink.step(
+                    "No options match these settings",
+                    text::UI,
+                    2,
+                    p.ink_soft,
+                    FontWeight::MEDIUM,
+                ))
+            })
             .child(
                 div()
                     .relative()
@@ -1341,11 +1641,10 @@ impl AnswerLayer {
                                 .h(z.u(24.))
                                 .flex()
                                 .items_center()
-                                .gap(z.u(10.))
-                                .child(ink.text(
+                                .gap(z.of(space::S4))
+                                .child(ink.step(
                                     "Outside what you set",
-                                    13.,
-                                    16.,
+                                    text::SMALL,
                                     1,
                                     p.ink_faint,
                                     FontWeight::MEDIUM,
@@ -1366,7 +1665,8 @@ impl AnswerLayer {
         ink: &Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = ink.look.palette;
+        let look = ink.look;
+        let p = look.palette;
         let z = ink.z;
         let hi = values.iter().chain(shown).fold(0f32, |m, v| m.max(*v));
         let lo = values.iter().chain(shown).fold(0f32, |m, v| m.min(*v));
@@ -1375,19 +1675,18 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_col()
-            .gap(z.u(6.))
-            .child(ink.text(
+            .gap(z.of(space::S2))
+            .child(div().pb(z.of(space::S2)).child(ink.step(
                 if unit.as_ref() == "USD left" {
                     "Left from your budget".into()
                 } else {
                     capital(unit)
                 },
-                13.,
-                16.,
+                text::SMALL,
                 1,
                 p.ink_faint,
                 FontWeight::MEDIUM,
-            ))
+            )))
             .children(points.iter().enumerate().zip(values.iter().zip(shown)).map(
                 |((n, (label, src, _)), (v, s))| {
                     let src = *src;
@@ -1400,13 +1699,32 @@ impl AnswerLayer {
                     };
                     div()
                         .id(("answer-bar", n as u64))
-                        .h(z.u(38.))
-                        .mx(z.u(-10.))
-                        .px(z.u(10.))
-                        .rounded(z.u(10.))
+                        .role(gpui::Role::Link)
+                        .aria_label(SharedString::from(format!(
+                            "{label}: {}",
+                            amount(v.round() as i64, unit)
+                        )))
+                        .when(card.is_some(), |el| {
+                            el.tab_index(0)
+                                .focus_visible(move |el| el.shadow(look.focus_ring()))
+                                .on_key_down(cx.listener(
+                                    move |_, e: &gpui::KeyDownEvent, _, cx| {
+                                        if e.keystroke.key == "enter"
+                                            && let Some(id) = card
+                                        {
+                                            cx.stop_propagation();
+                                            cx.emit(AnswerIntent::OpenSource(id));
+                                        }
+                                    },
+                                ))
+                        })
+                        .h(z.u(36.))
+                        .mx(z.of(-space::S4))
+                        .px(z.of(space::S4))
+                        .rounded(z.of(radius::MD))
                         .flex()
                         .items_center()
-                        .gap(z.u(14.))
+                        .gap(z.of(space::S5))
                         .when(lit, |el| el.bg(p.hover))
                         .when(card.is_some(), |el| el.cursor_pointer())
                         .on_hover(cx.listener(move |this, on: &bool, _, cx| {
@@ -1421,10 +1739,9 @@ impl AnswerLayer {
                                 cx.emit(AnswerIntent::OpenSource(card));
                             }
                         }))
-                        .child(div().w(z.u(120.)).child(ink.text(
+                        .child(div().w(z.u(120.)).child(ink.step(
                             label.clone(),
-                            14.,
-                            18.,
+                            text::UI,
                             1,
                             p.ink,
                             FontWeight::MEDIUM,
@@ -1432,13 +1749,13 @@ impl AnswerLayer {
                         .child(
                             div()
                                 .flex_1()
-                                .h(z.u(22.))
+                                .h(z.u(12.))
                                 .relative()
                                 .child(
                                     div()
                                         .absolute()
-                                        .top_0()
-                                        .bottom_0()
+                                        .top(z.u(-4.))
+                                        .bottom(z.u(-4.))
                                         .left(gpui::relative(zero))
                                         .w(px(1.))
                                         .bg(p.line_strong),
@@ -1450,18 +1767,17 @@ impl AnswerLayer {
                                         .bottom_0()
                                         .left(gpui::relative(from))
                                         .w(gpui::relative((to - from).max(0.004)))
-                                        .rounded(z.u(5.))
+                                        .rounded(z.of(radius::XS))
                                         .bg(if *v < 0. {
                                             p.ink_faint.opacity(0.45)
                                         } else {
-                                            p.accent.opacity(0.85)
+                                            p.accent
                                         }),
                                 ),
                         )
-                        .child(div().w(z.u(100.)).flex().justify_end().child(ink.text(
+                        .child(div().w(z.u(96.)).flex().justify_end().child(ink.step(
                             amount(v.round() as i64, unit),
-                            14.,
-                            18.,
+                            text::UI,
                             1,
                             if *v < 0. { p.ink_soft } else { p.ink },
                             FontWeight::SEMIBOLD,
@@ -1523,6 +1839,7 @@ pub enum RunIntent {
         text: String,
     },
     Stop(u64),
+    Cancel(u64),
     Continue(u64),
     TryAgain(u64),
     Open(CardId),
@@ -1532,7 +1849,7 @@ pub enum RunIntent {
 
 pub struct Running {
     pub(super) view: RunView,
-    say: Entity<InputState>,
+    pub(super) say: Entity<InputState>,
     /// The words last sent, shown until the run takes them in.
     pub(super) said: Option<SharedString>,
 }
@@ -1550,7 +1867,10 @@ impl Shell {
     /// The run working in this workspace, or none.
     pub fn set_run(&mut self, run: Option<RunView>, window: &mut Window, cx: &mut Context<Self>) {
         self.running = match (self.running.take(), run) {
-            (_, None) => None,
+            (_, None) => {
+                self.field.run_open = false;
+                None
+            }
             (Some(mut r), Some(v)) if r.view.id == v.id => {
                 if matches!(v.now, Now::Working(_)) && !matches!(r.view.now, Now::Working(_)) {
                     r.said = None;
@@ -1632,265 +1952,6 @@ impl Shell {
         }
         cx.emit(i);
         cx.notify();
-    }
-
-    /// The run's bar, just above the field.
-    pub(super) fn render_run(
-        &mut self,
-        cw: f32,
-        ch: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
-        let r = self.running.as_ref()?;
-        let look = self.look;
-        let p = look.palette;
-        let run = r.view.id;
-        let w = (cw - 48.).min(640.);
-        let x = (cw - w) / 2.;
-        let working = run != 0 && matches!(r.view.now, Now::Working(_));
-        let h = if working { 118. } else { 76. };
-        let y = ch - h - 100.;
-        let shell = cx.entity().downgrade();
-        let intent = move |i: RunIntent| {
-            let shell = shell.clone();
-            move |window: &mut Window, cx: &mut gpui::App| {
-                let _ = shell.update(cx, |this, cx| this.run_intent(i.clone(), window, cx));
-            }
-        };
-        let beat = (self.started.elapsed().as_secs_f32() * 2.4).sin() * 0.5 + 0.5;
-        let (mark, tone): (AnyElement, Hsla) = match &r.view.now {
-            Now::Working(_) => (
-                div()
-                    .size(px(10.))
-                    .rounded_full()
-                    .bg(p.accent.opacity(if look.reduce_motion {
-                        1.
-                    } else {
-                        0.4 + 0.6 * beat
-                    }))
-                    .into_any_element(),
-                p.accent,
-            ),
-            Now::Stopped(_) => (
-                Icon::new(IconName::Stop)
-                    .size(px(15.))
-                    .color(p.ink_soft)
-                    .into_any_element(),
-                p.ink_soft,
-            ),
-            Now::Failed { .. } => (
-                Icon::new(IconName::Alert)
-                    .size(px(16.))
-                    .color(p.warning)
-                    .into_any_element(),
-                p.warning,
-            ),
-            Now::NotSetUp => (
-                Icon::new(IconName::Sparkles)
-                    .size(px(16.))
-                    .color(p.ink_soft)
-                    .into_any_element(),
-                p.ink_soft,
-            ),
-        };
-        let sentence: SharedString = match &r.view.now {
-            Now::Working(doing) => match &r.said {
-                Some(said) => format!("Taking in “{said}”").into(),
-                None => doing.clone(),
-            },
-            Now::Stopped(done) => done.clone(),
-            Now::Failed { what, .. } => what.clone(),
-            Now::NotSetUp => "Answers are not set up. Connect a model to ask Zephium.".into(),
-        };
-        let mut buttons: Vec<AnyElement> = Vec::new();
-        match &r.view.now {
-            Now::Working(_) => buttons.push(
-                Button::new("run-stop", "Stop")
-                    .kind(ButtonKind::Ghost)
-                    .size(ButtonSize::Small)
-                    .on_click(intent(RunIntent::Stop(run)))
-                    .into_any_element(),
-            ),
-            Now::Stopped(_) => {
-                buttons.push(
-                    Button::new("run-dismiss", "Done")
-                        .kind(ButtonKind::Ghost)
-                        .size(ButtonSize::Small)
-                        .on_click(intent(RunIntent::Dismiss(run)))
-                        .into_any_element(),
-                );
-                buttons.push(
-                    Button::new("run-continue", "Continue")
-                        .kind(ButtonKind::Primary)
-                        .size(ButtonSize::Small)
-                        .on_click(intent(RunIntent::Continue(run)))
-                        .into_any_element(),
-                );
-            }
-            Now::Failed { remedies, .. } => {
-                buttons.push(
-                    Button::new("run-dismiss", "Leave it")
-                        .kind(ButtonKind::Ghost)
-                        .size(ButtonSize::Small)
-                        .on_click(intent(RunIntent::Dismiss(run)))
-                        .into_any_element(),
-                );
-                for (n, m) in remedies.iter().enumerate() {
-                    let (label, i): (SharedString, RunIntent) = match m {
-                        Remedy::TryAgain => ("Try again".into(), RunIntent::TryAgain(run)),
-                        Remedy::Open(card, label) => (label.clone(), RunIntent::Open(*card)),
-                        Remedy::SetUp => ("Choose a model".into(), RunIntent::SetUp),
-                    };
-                    buttons.push(
-                        Button::new(("run-remedy", n), label)
-                            .kind(if n + 1 == remedies.len() {
-                                ButtonKind::Primary
-                            } else {
-                                ButtonKind::Secondary
-                            })
-                            .size(ButtonSize::Small)
-                            .on_click(intent(i))
-                            .into_any_element(),
-                    );
-                }
-            }
-            Now::NotSetUp => {
-                buttons.push(
-                    Button::new("run-later", "Not now")
-                        .kind(ButtonKind::Ghost)
-                        .size(ButtonSize::Small)
-                        .on_click(intent(RunIntent::Dismiss(run)))
-                        .into_any_element(),
-                );
-                buttons.push(
-                    Button::new("run-setup", "Check setup")
-                        .kind(ButtonKind::Primary)
-                        .size(ButtonSize::Small)
-                        .on_click(intent(RunIntent::SetUp))
-                        .into_any_element(),
-                );
-            }
-        }
-        let say = r.say.clone();
-        let send = {
-            let shell = cx.entity().downgrade();
-            let say = say.clone();
-            move |window: &mut Window, cx: &mut gpui::App| {
-                let text = say.read(cx).value().trim().to_string();
-                if text.is_empty() {
-                    return;
-                }
-                let _ = shell.update(cx, |this, cx| {
-                    this.run_intent(RunIntent::Say { run, text }, window, cx)
-                });
-            }
-        };
-        let send2 = send.clone();
-        let el = div()
-            .id("run")
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .h(px(h))
-            .rounded(px(18.))
-            .bg(if look.is_dark() { p.raised } else { p.surface })
-            .border_1()
-            .border_color(if look.is_dark() {
-                p.line_strong
-            } else {
-                p.line
-            })
-            .shadow(look.depth(Elevation::Float))
-            .occlude()
-            .px(space::S6)
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(space::S4)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S5)
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(32.))
-                            .rounded(radius::LG)
-                            .bg(tone.opacity(if look.is_dark() { 0.16 } else { 0.1 }))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(mark),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .one_line()
-                                    .text_step(text::MICRO)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.ink_faint)
-                                    .child(r.view.asked.clone()),
-                            )
-                            .child(
-                                div()
-                                    .line_clamp(2)
-                                    .text_ellipsis()
-                                    .text_step(text::UI)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.ink)
-                                    .child(sentence),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .children(buttons),
-                    ),
-            )
-            .when(working, |el| {
-                el.child(
-                    div()
-                        .h(px(36.))
-                        .pl(space::S4)
-                        .pr(px(4.))
-                        .rounded(px(11.))
-                        .bg(p.sunken.opacity(if look.is_dark() { 0.8 } else { 0.7 }))
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
-                            if e.keystroke.key == "enter" {
-                                send(window, cx);
-                            }
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(Input::new(&say).appearance(false).text_size(px(13.))),
-                        )
-                        .child(
-                            Button::icon("run-say", IconName::Forward, "Send to the run")
-                                .size(ButtonSize::Small)
-                                .on_click(send2),
-                        ),
-                )
-            })
-            .into_any_element();
-        Some((
-            el,
-            gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))),
-        ))
     }
 }
 

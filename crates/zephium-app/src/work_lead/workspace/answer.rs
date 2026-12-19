@@ -79,6 +79,17 @@ pub struct OptionRow {
     pub score: Formula,
 }
 
+/// A short quotation from each option's own page. Priority is a judgment,
+/// never a measurement. A budget filters observed amounts in cents.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pick {
+    pub name: Fact,
+    pub detail: String,
+    pub priority: Option<usize>,
+    pub price: Option<String>,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Part {
@@ -100,6 +111,12 @@ pub enum Part {
     },
     Excerpt {
         quote: Fact,
+    },
+    Shortlist {
+        control: u16,
+        options: Vec<Pick>,
+        #[serde(default)]
+        strict_under: bool,
     },
     Comparison {
         fields: Vec<String>,
@@ -225,7 +242,7 @@ impl Answer {
             } = &block.part
             {
                 require(safe(label, 100) && input.accepts(*value))?;
-                ctx.controls.insert(block.id, *value);
+                ctx.controls.insert(block.id, (input, *value));
             }
         }
         for block in &self.blocks {
@@ -238,7 +255,7 @@ impl Answer {
 
 struct Context<'a> {
     sources: &'a [Source],
-    controls: BTreeMap<u16, i64>,
+    controls: BTreeMap<u16, (&'a Input, i64)>,
     left: usize,
 }
 
@@ -269,7 +286,7 @@ impl<'a> Context<'a> {
         for op in expr {
             let n = match op {
                 Constant(n) => *n,
-                Control(id) => *self.controls.get(id).ok_or(Error::Invalid)?,
+                Control(id) => self.controls.get(id).ok_or(Error::Invalid)?.1,
                 Value { source, number } => {
                     self.check(
                         &Fact {
@@ -376,9 +393,79 @@ impl<'a> Context<'a> {
                 }
                 return Ok(Output::Chart(out));
             }
+            Part::Shortlist {
+                control,
+                options,
+                strict_under,
+            } => return self.shortlist(*control, options, *strict_under),
             Part::Comparison { fields, options } => return self.compare(request, fields, options),
         }
         Ok(Output::Static)
+    }
+
+    fn shortlist(&self, id: u16, options: &[Pick], strict: bool) -> Result<Output> {
+        require((2..=8).contains(&options.len()))?;
+        let &(input, setting) = self.controls.get(&id).ok_or(Error::Invalid)?;
+        let mut rows = Vec::new();
+        let mut pages = Vec::new();
+        for option in options {
+            let name = &option.name;
+            let source = self.source(name.source)?;
+            let (url, _) = source.page.as_ref().ok_or(Error::Invalid)?;
+            require(
+                !pages.contains(&url)
+                    && safe(&name.text, 100)
+                    && safe(&option.detail, 100)
+                    && source.text.contains(&option.detail)
+                    && !rows.iter().any(|r: &Ranked| {
+                        r.name.source == name.source || r.name.text.eq_ignore_ascii_case(&name.text)
+                    }),
+            )?;
+            pages.push(url);
+            self.check(name, true)?;
+            let fact = |text: &String| Fact {
+                source: name.source,
+                text: text.clone(),
+            };
+            let mut values = vec![fact(&option.detail)];
+            let (eligible, score) = match (input, option.priority, &option.price) {
+                (Input::Choice(labels), Some(index), None) => {
+                    require(!strict && index < labels.len())?;
+                    (true, i64::from(index as i64 == setting))
+                }
+                (Input::Range { min, .. } | Input::Number { min, .. }, None, Some(price))
+                    if *min >= 0 =>
+                {
+                    let cents = usd_cents(price).ok_or(Error::Invalid)?;
+                    let limit = setting.checked_mul(100).ok_or(Error::Invalid)?;
+                    let amount = fact(price);
+                    self.check(&amount, true)?;
+                    require(listed_price(&source.text, &name.text, price))?;
+                    values.push(amount);
+                    (
+                        if strict {
+                            cents < limit
+                        } else {
+                            cents <= limit
+                        },
+                        0,
+                    )
+                }
+                _ => return Err(Error::Invalid),
+            };
+            rows.push(Ranked {
+                name: name.clone(),
+                values,
+                eligible,
+                score,
+            });
+        }
+        if let Input::Choice(labels) = input {
+            require((0..labels.len()).all(|i| options.iter().any(|o| o.priority == Some(i))))?;
+        }
+        rows.sort_by_key(|r| std::cmp::Reverse((r.eligible, r.score)));
+        let recommended = rows.first().filter(|r| r.eligible).map(|r| r.name.source);
+        Ok(Output::Comparison { rows, recommended })
     }
 
     fn compare(
@@ -464,4 +551,56 @@ impl<'a> Context<'a> {
             .map(|r| r.name.source);
         Ok(Output::Comparison { rows, recommended })
     }
+}
+
+// Require the price near the named item. A substring of a foreign price,
+// a discount or a recurring payment is not a purchase price.
+fn listed_price(text: &str, name: &str, price: &str) -> bool {
+    text.match_indices(price).any(|(at, _)| {
+        let before = &text[..at];
+        let after = &text[at + price.len()..];
+        if before.ends_with(char::is_alphanumeric)
+            || after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | ','))
+        {
+            return false;
+        }
+        let near = &text[text.ceil_char_boundary(at.saturating_sub(512))
+            ..text.floor_char_boundary((at + price.len() + 128).min(text.len()))];
+        if !near.contains(name) {
+            return false;
+        }
+        let prefix = before.trim_end();
+        let prefix = prefix[prefix.ceil_char_boundary(prefix.len().saturating_sub(24))..]
+            .to_ascii_lowercase();
+        let suffix = after.trim_start();
+        let suffix =
+            suffix[..suffix.floor_char_boundary(suffix.len().min(24))].to_ascii_lowercase();
+        !["save", "was", "payments of", "discount", "shipping"]
+            .iter()
+            .any(|word| prefix.ends_with(word))
+            && !["/", "per ", "a month", "monthly", "off", "shipping"]
+                .iter()
+                .any(|word| suffix.starts_with(word))
+    })
+}
+
+fn usd_cents(price: &str) -> Option<i64> {
+    let amount = price
+        .strip_prefix("US$")
+        .or_else(|| price.strip_prefix('$'))
+        .or_else(|| price.strip_prefix("USD "))
+        .or_else(|| price.strip_suffix(" USD"))?;
+    let (whole, fraction) = amount.split_once('.').unwrap_or((amount, "00"));
+    if whole.is_empty()
+        || whole.len() > 9
+        || fraction.len() != 2
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let cents = whole.parse::<i64>().ok()? * 100 + fraction.parse::<i64>().ok()?;
+    (cents > 0).then_some(cents)
 }

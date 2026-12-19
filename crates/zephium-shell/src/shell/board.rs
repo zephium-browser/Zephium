@@ -405,10 +405,13 @@ impl Cards for Painter {
                         x += glyph + 8. * z.max(0.7);
                     }
                     let room = f32::from(head.origin.x + head.size.width) - x - inset;
+                    // A bare address says nothing a person can use.
                     let site = if board.loading.contains(&frame.id) {
                         Some("Loading…".to_string())
                     } else {
-                        face.site.clone()
+                        face.site
+                            .clone()
+                            .filter(|s| s.chars().any(char::is_alphabetic))
                     };
                     let site_w = site.as_ref().map_or(0., |s| {
                         (s.chars().count() as f32 * ui * 0.55).min(room * 0.4)

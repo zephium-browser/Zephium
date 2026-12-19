@@ -12,7 +12,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) enum After {
     Sync,
-    Result(u64, bool),
+    Result(p::CardId, u64, bool),
     Visit(CardId),
     Page(Origin, Option<Child>),
     Note,
@@ -186,6 +186,17 @@ impl Product {
         self.state.pieces.get(&card)
     }
     pub fn subject(&self, id: CardId) -> Option<(p::CardId, Option<&zephium_search::Subject>)> {
+        // Agent searches have a compact card inside the run. Opening a second
+        // full search map here would cover the next live page.
+        if self.state.run_cards.contains_key(&id) {
+            return None;
+        }
+        self.search_results(id)
+    }
+    pub(crate) fn search_results(
+        &self,
+        id: CardId,
+    ) -> Option<(p::CardId, Option<&zephium_search::Subject>)> {
         self.state
             .searches
             .get(&id)
@@ -560,7 +571,9 @@ impl Worker {
         if matches!(
             c.kind,
             p::CardKind::AgentSession(_) | p::CardKind::Answer(_) | p::CardKind::WorkflowBoard(_)
-        ) {
+        ) || (matches!(c.kind, p::CardKind::Search(_))
+            && matches!(c.origin, p::Origin::Agent(_)))
+        {
             state.run_cards.insert(local, c.clone());
         }
         if let p::CardKind::WorkflowBoard(id) = c.kind

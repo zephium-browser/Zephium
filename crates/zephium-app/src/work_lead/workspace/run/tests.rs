@@ -1,34 +1,40 @@
 use super::*;
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Mutex,
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile};
 
-#[derive(Default)]
 struct Fixture {
-    saved: Mutex<BTreeMap<ResourceId, (u64, Vec<u8>)>>,
+    product: ProductService,
     sent: AtomicUsize,
+}
+
+fn service(product: ProductService) -> RunService<Fixture> {
+    RunService::new(
+        product.clone(),
+        Arc::new(Fixture {
+            product,
+            sent: AtomicUsize::new(0),
+        }),
+    )
 }
 
 impl Checkpoints for Fixture {
     async fn load(&self, key: Key) -> Result<Vec<u8>> {
-        Ok(self.saved.lock().unwrap()[&key.run].1.clone())
+        self.product.load(key).await
     }
     async fn replace(&self, key: Key, previous: u64, bytes: Vec<u8>) -> Result<()> {
-        let mut saved = self.saved.lock().unwrap();
-        let entry = saved.entry(key.run).or_default();
-        if entry.0 != previous {
-            return Err(Error::Stale);
-        }
-        *entry = (previous + 1, bytes);
-        Ok(())
+        self.product.replace(key, previous, bytes).await
     }
 }
 
 impl Host for Fixture {
     async fn read(&self, _: Key, mode: ReadMode, selection: Selection) -> Result<Reading> {
-        assert_eq!(mode, ReadMode::Workspace);
+        if mode == ReadMode::Public {
+            return Ok(Reading {
+                detail: None,
+                text: "Public notes".into(),
+                actions: vec![],
+            });
+        }
         if let Some(text) = selection.quote {
             return Ok(Reading {
                 detail: None,
@@ -118,12 +124,7 @@ async fn setup() -> (tempfile::TempDir, RunService<Fixture>, Scope, Request) {
         workspace: false,
         workflows: vec![],
     };
-    (
-        directory,
-        RunService::new(product, Arc::new(Fixture::default())),
-        scope,
-        request,
-    )
+    (directory, service(product), scope, request)
 }
 
 async fn proposal(run: &mut Run<Fixture>) -> ResourceId {
@@ -397,5 +398,305 @@ async fn only_offered_workflows_run_and_learned_is_not_silent_memory() {
         .connections
         .iter()
         .any(|(from, _)| *from == run.source(1).unwrap().card));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn cited_options_reopen_and_filter_by_exact_price_without_a_client() {
+    let (dir, original, scope, mut request) = setup().await;
+    request.selected.clear();
+    request.words = "Headphones under $300".into();
+    let mut run = original.start(scope, request).await.unwrap();
+    let key = run.key();
+    run.execute(Tool::Plan {
+        steps: vec!["Check listings".into(), "Compare prices".into()],
+    })
+    .await
+    .unwrap();
+    for (name, price) in [("Studio", "$299.99"), ("Travel", "$199.00")] {
+        let url = format!("https://example.org/{name}");
+        let item = run
+            .open(
+                Open::Page {
+                    url: url.clone(),
+                    title: name.into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        run.log(Activity::Opened(item.id));
+        run.evidence(
+            item,
+            format!("{name} ANC {price} or $25/mo. Save $10.00"),
+            Some((url, name.into())),
+            None,
+        )
+        .unwrap();
+    }
+    run.publish(Block {
+        id: 1,
+        part: Part::Control {
+            label: "Budget (USD)".into(),
+            input: Input::Range {
+                min: 100,
+                max: 400,
+                step: 1,
+            },
+            value: 300,
+        },
+    })
+    .await
+    .unwrap();
+    let shortlist = |price: &str| Block {
+        id: 2,
+        part: Part::Shortlist {
+            control: 1,
+            strict_under: true,
+            options: [(1, "Studio", price), (2, "Travel", "$199.00")]
+                .into_iter()
+                .map(|(source, name, amount)| Pick {
+                    name: Fact {
+                        source,
+                        text: name.into(),
+                    },
+                    detail: "ANC".into(),
+                    priority: None,
+                    price: Some(amount.into()),
+                })
+                .collect(),
+        },
+    };
+    for wrong in ["$299", "$199.00", "$99.99", "$299.990", "$25", "$10.00"] {
+        assert_eq!(run.publish(shortlist(wrong)).await, Err(Error::Invalid));
+    }
+    run.publish(shortlist("$299.99")).await.unwrap();
+    run.execute(Tool::Finish {}).await.unwrap();
+    run.save().await.unwrap();
+    let id = run.answer_card().unwrap().0;
+    drop(run);
+    original.product.close().await.unwrap();
+    let reopened = service(
+        ProductService::open(
+            dir.path().into(),
+            PersistedProfile {
+                id: scope.profile,
+                kind: ProfileKind::Named,
+                name: "Offline".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(reopened.progress(key).await.unwrap().0.len(), 2);
+    let winner = |d: Document| match &d.outputs[&2] {
+        Output::Comparison { recommended, .. } => *recommended,
+        _ => panic!(),
+    };
+    assert_eq!(winner(reopened.document(scope, id).await.unwrap()), Some(1));
+    let mut run = reopened.resume(key).await.unwrap();
+    for (budget, expected) in [(299, Some(2)), (199, None), (300, Some(1))] {
+        run.adjust(1, budget).await.unwrap();
+        assert_eq!(
+            winner(reopened.document(scope, id).await.unwrap()),
+            expected
+        );
+    }
+    reopened.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn priority_changes_the_recommendation_only_with_matching_page_quotes() {
+    let (_dir, service, scope, mut request) = setup().await;
+    request.selected.clear();
+    let mut run = service.start(scope, request).await.unwrap();
+    let mut options = vec![];
+    for (priority, (name, detail)) in [("Canvas", "GPU rendering"), ("Frame", "Web views")]
+        .into_iter()
+        .enumerate()
+    {
+        let url = format!("https://example.org/{name}");
+        let item = run
+            .open(
+                Open::Page {
+                    url: url.clone(),
+                    title: name.into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        run.log(Activity::Opened(item.id));
+        let source = run
+            .evidence(
+                item,
+                format!("{name} uses {detail}"),
+                Some((url, name.into())),
+                None,
+            )
+            .unwrap();
+        options.push(Pick {
+            name: Fact {
+                source,
+                text: name.into(),
+            },
+            detail: detail.into(),
+            priority: Some(priority),
+            price: None,
+        });
+    }
+    run.publish(Block {
+        id: 1,
+        part: Part::Control {
+            label: "Priority".into(),
+            input: Input::Choice(vec!["Rendering".into(), "Reuse".into()]),
+            value: 0,
+        },
+    })
+    .await
+    .unwrap();
+    let block = |options| Block {
+        id: 2,
+        part: Part::Shortlist {
+            control: 1,
+            strict_under: false,
+            options,
+        },
+    };
+    let mut wrong = options.clone();
+    wrong[1].detail = wrong[0].detail.clone();
+    assert_eq!(run.publish(block(wrong)).await, Err(Error::Invalid));
+    run.publish(block(options)).await.unwrap();
+    run.save().await.unwrap();
+    let mut doc = service
+        .document(scope, run.answer_card().unwrap().0)
+        .await
+        .unwrap();
+    assert!(matches!(
+        doc.outputs[&2],
+        Output::Comparison {
+            recommended: Some(1),
+            ..
+        }
+    ));
+    doc.recalculate(1, 1).unwrap();
+    assert!(matches!(
+        doc.outputs[&2],
+        Output::Comparison {
+            recommended: Some(2),
+            ..
+        }
+    ));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not() {
+    let (_dir, service, scope, request) = setup().await;
+    let product = service.product.clone();
+    let moved = |id: CardId| {
+        let product = product.clone();
+        async move {
+            let item = card(&product, scope, id).await.unwrap();
+            let revision = product.snapshot(scope).await.unwrap().revision;
+            let bounds = Bounds {
+                x: item.bounds.x + 400,
+                ..item.bounds
+            };
+            product
+                .submit(
+                    scope,
+                    revision,
+                    Intent::Place {
+                        card: id,
+                        bounds,
+                        by: PlacedBy::System,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let mut chosen = service.start(scope, request.clone()).await.unwrap();
+    let selection = chosen.state.queue[0].clone();
+    moved(selection.card).await;
+    assert_eq!(chosen.read(selection).await, Err(Error::Invalid));
+    assert!(chosen.state.sources.is_empty());
+
+    let words = "Summarize https://example.org/notes".to_owned();
+    let mut run = service
+        .start(
+            scope,
+            Request {
+                words,
+                selected: vec![],
+                workspace: false,
+                workflows: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    run.execute(Tool::WebFetch {
+        url: "https://example.org/notes".into(),
+        parent: None,
+    })
+    .await
+    .unwrap();
+    let opened = run.state.queue[0].clone();
+    moved(opened.card).await;
+    run.read(opened.clone()).await.unwrap();
+    let now = card(&product, scope, opened.card).await.unwrap().changed;
+    assert!(now > opened.changed);
+    assert_eq!(run.state.sources.len(), 1);
+    assert_eq!(run.state.sources[0].changed, now);
+    product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_address_opens_once_and_a_site_only_a_few_times() {
+    let (_dir, service, scope, _) = setup().await;
+    let mut run = service
+        .start(
+            scope,
+            Request {
+                words: "Compare cameras".into(),
+                selected: vec![],
+                workspace: false,
+                workflows: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    for url in [
+        "https://example.org/a",
+        "https://www.example.org/a/",
+        "https://example.org/b",
+        "https://example.org/c",
+        "https://example.org/d",
+        "https://example.com/a",
+    ] {
+        run.execute(Tool::WebFetch {
+            url: url.into(),
+            parent: None,
+        })
+        .await
+        .unwrap();
+    }
+    let opened = |run: &Run<Fixture>| {
+        run.state
+            .record
+            .iter()
+            .filter(|a| matches!(a, Activity::Opened(_)))
+            .count()
+    };
+    assert_eq!(opened(&run), 4);
+    let refused = run
+        .state
+        .record
+        .iter()
+        .filter(|a| **a == Activity::Refused)
+        .count();
+    assert_eq!(refused, 2);
     service.product.close().await.unwrap();
 }

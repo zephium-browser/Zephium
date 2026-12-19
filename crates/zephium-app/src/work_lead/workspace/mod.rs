@@ -174,6 +174,7 @@ pub enum ReadMode {
 /// own individual steps with no inherited approvals. Return verified results
 /// only. A lost receipt is Unknown, never an invitation to retry.
 pub trait Host: Send + Sync {
+    fn responding(&self) {}
     fn read(
         &self,
         key: Key,
@@ -198,6 +199,37 @@ pub trait Checkpoints: Send + Sync {
         previous: u64,
         bytes: Vec<u8>,
     ) -> impl Future<Output = Result<()>> + Send;
+}
+
+impl Checkpoints for ProductService {
+    async fn load(&self, key: Key) -> Result<Vec<u8>> {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.edit(
+            key.scope(),
+            0,
+            CanvasEdit::LoadRun {
+                run: key.run,
+                reply: Box::new(move |bytes| {
+                    let _ = send.send(bytes);
+                }),
+            },
+        )
+        .await?;
+        recv.await.map_err(|_| Error::Unavailable)
+    }
+    async fn replace(&self, key: Key, previous: u64, bytes: Vec<u8>) -> Result<()> {
+        self.edit(
+            key.scope(),
+            0,
+            CanvasEdit::SaveRun {
+                run: key.run,
+                previous,
+                bytes,
+            },
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -328,6 +360,7 @@ impl Activity {
 }
 
 pub enum Event {
+    Plan(Vec<String>),
     Card(CardId, CardKind),
     Part(Block, Output),
     Learned(Learned),

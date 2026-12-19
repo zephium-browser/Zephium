@@ -1646,7 +1646,7 @@ fn everything() -> Vec<Found> {
             Site::Mail,
             Face::Discussion {
                 title: s(t),
-                replies: r,
+                replies: Some(r),
                 quote: s(q),
             },
         )
@@ -1967,7 +1967,7 @@ fn results(mode: Mode) -> (Search, Vec<Found>) {
                     name: s("Apple Inc."),
                     ticker: s("AAPL"),
                     price: s("$227.48"),
-                    change: 1.84,
+                    change: Some(1.84),
                     series: series(1, 90, 0.35),
                     figures: vec![
                         fig("Open", "$223.40"),
@@ -2016,7 +2016,7 @@ fn results(mode: Mode) -> (Search, Vec<Found>) {
                         name: s(n),
                         ticker: s(t),
                         price: s(p),
-                        change: c,
+                        change: Some(c),
                         series: series(i as u32 + 4, 40, c * 0.2),
                         figures: Vec::new(),
                     },
@@ -2032,7 +2032,7 @@ fn results(mode: Mode) -> (Search, Vec<Found>) {
                 ("GPU-centered font rendering directly from glyph outlines", "E. Lengyel", "Journal of Computer Graphics Techniques · 2017", 74, "The Slug algorithm: exact coverage computed per pixel from outline bands."),
                 ("A survey of digital typography rendering", "R. Patel, L. Moreau", "Computer Graphics Survey · 2022", 38, "Rasterization, hinting and shaping compared across platforms and decades."),
             ] {
-                push("papers.example", Site::Docs, Face::Paper { title: s(t), authors: s(a), venue: s(v), cited: c, text: s(x) });
+                push("papers.example", Site::Docs, Face::Paper { title: s(t), authors: s(a), venue: s(v), cited: Some(c), text: s(x) });
             }
             for (t, r, q) in [
                 (
@@ -2051,7 +2051,7 @@ fn results(mode: Mode) -> (Search, Vec<Found>) {
                     Site::Mail,
                     Face::Discussion {
                         title: s(t),
-                        replies: r,
+                        replies: Some(r),
                         quote: s(q),
                     },
                 );

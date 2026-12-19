@@ -157,7 +157,13 @@ async fn post(
     .body(serde_json::to_vec(body).map_err(|_| Error::Invalid)?)
     .send()
     .await
-    .map_err(|_| Error::Unavailable)?;
+    .map_err(|e| {
+        if e.is_connect() {
+            Error::Offline
+        } else {
+            Error::Unavailable
+        }
+    })?;
     if matches!(response.status().as_u16(), 401 | 403) {
         return Err(Error::Refused);
     }

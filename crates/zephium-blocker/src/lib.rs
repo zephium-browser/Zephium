@@ -24,7 +24,7 @@ mod webkit;
 mod webkit_prune;
 mod worker;
 
-pub use cache::{CompiledArtifactCacheConfig, CompiledArtifactCacheConfigError};
+pub use cache::{CompileElsewhere, CompiledArtifactCacheConfig, CompiledArtifactCacheConfigError};
 pub use compiler::{
     official_source_trusts_scriptlets, CompileError, CompileTarget, Compiler, FilterSource,
     SourceFormat, SourceId, SourceIdError,
@@ -49,8 +49,8 @@ pub use sha256::Sha256;
 #[cfg(feature = "webkit")]
 pub use webkit_prune::webkit_rule_digest;
 pub use worker::{
-    CatalogError, CatalogPreparationOutcome, CatalogReplacementDispatch, PolicyCatalog,
-    PolicySource, StaticPolicyCatalog, WorkerBlocker,
+    compile_into_cache, CatalogError, CatalogPreparationOutcome, CatalogReplacementDispatch,
+    PolicyCatalog, PolicySource, StaticPolicyCatalog, WorkerBlocker,
 };
 pub use zephium_core::ports::blocker::BlockerCompileFailure;
 

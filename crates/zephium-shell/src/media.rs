@@ -59,11 +59,44 @@ impl Media {
     }
 }
 
+/// The marks Zephium carries for well-known sites, so an app has its own
+/// icon from the first start, before its page has ever been opened.
+pub fn bundled_mark(site: &str) -> Option<RenderImage> {
+    macro_rules! mark {
+        ($file:literal) => {
+            include_bytes!(concat!("../../../assets/kept-sites/", $file, ".rgba"))
+        };
+    }
+    let bytes: &[u8; 4096] = match site {
+        "youtube.com" | "m.youtube.com" => mark!("youtube"),
+        "github.com" => mark!("github"),
+        "mail.google.com" => mark!("gmail"),
+        "calendar.google.com" => mark!("google-calendar"),
+        "wikipedia.org" | "en.wikipedia.org" => mark!("wikipedia"),
+        "app.slack.com" | "slack.com" => mark!("slack"),
+        "notion.so" => mark!("notion"),
+        "linear.app" => mark!("linear"),
+        "figma.com" => mark!("figma"),
+        "chatgpt.com" => mark!("chatgpt"),
+        "claude.ai" => mark!("claude"),
+        "open.spotify.com" => mark!("spotify"),
+        "web.whatsapp.com" => mark!("whatsapp"),
+        _ => return None,
+    };
+    Some(render(RgbaImage::from_raw(32, 32, bytes.to_vec())?))
+}
+
 /// The site part of an address, for icons and quiet labels.
 pub fn site(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;
     let host = url.host_str()?;
     Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
+}
+
+/// What a person calls the site at `url`: a known name, else its address
+/// without the scheme, port or path. Never the raw address.
+pub fn site_name(url: &str) -> Option<String> {
+    site(url).map(|s| zephium_app::work_sites::site_name(&s))
 }
 
 /// Decodes a picture, at most `side` pixels on its longer edge.

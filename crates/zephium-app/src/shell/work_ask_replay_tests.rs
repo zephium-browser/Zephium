@@ -1155,10 +1155,7 @@ async fn footer_page(request: WorkAgentBrowseRequest) -> Result<WorkBrowserOutco
 }
 
 async fn priced_page(request: WorkAgentBrowseRequest) -> Result<WorkBrowserOutcome, WorkError> {
-    Ok(notes(
-        request,
-        "Cedar Lantern 400 lm is listed at $47.50",
-    ))
+    Ok(notes(request, "Cedar Lantern 400 lm is listed at $47.50"))
 }
 
 fn reply_of(run: &WorkExecutionFact) -> (String, String, Vec<String>) {

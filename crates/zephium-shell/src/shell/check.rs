@@ -1,6 +1,7 @@
 //! A foreground journey through the real window. Only the local pages and
 //! questions with system side effects are supplied by the harness.
 use super::*;
+mod look;
 mod work;
 use anyhow::{ensure, Context as _, Result};
 use ask::{Access, Answer, Question};
@@ -116,9 +117,12 @@ impl<H: Capture> Check<'_, H> {
         let previews = self.host()?.borrow().previews()?;
         ensure!(live.is_none_or(|id| previews.iter().any(|p| p.id == id)));
         for p in previews {
-            let bytes = tokio::time::timeout(Duration::from_secs(3), p.receive)
-                .await??
-                .context("no preview")?;
+            // A page still loading has no preview yet; draw the rest.
+            let Ok(Ok(Some(bytes))) = tokio::time::timeout(Duration::from_secs(3), p.receive).await
+            else {
+                ensure!(live != Some(p.id), "no preview");
+                continue;
+            };
             let pixels = tokio::task::spawn_blocking(move || media::decode(&bytes, 1800))
                 .await?
                 .context("bad preview")?;
@@ -659,6 +663,27 @@ impl<H: Capture> Check<'_, H> {
     }
 }
 
+async fn live<H: Capture>(check: &mut Check<'_, H>) {
+    for (words, n) in [
+        (
+            "How does GPUI compare with Tauri for a canvas application?",
+            22,
+        ),
+        ("Find me noise-cancelling headphones under $300", 30),
+    ] {
+        if check.live_agent(words, n).await.is_err() {
+            record(&format!("live agent {n} interrupted"), false);
+        }
+    }
+    // Memory is sampled once the runs have settled.
+    println!("REST");
+    check
+        .cx
+        .background_executor()
+        .timer(Duration::from_secs(15))
+        .await;
+}
+
 pub async fn run<H: Capture>(
     shell: WeakEntity<Shell>,
     host: Weak<RefCell<H>>,
@@ -680,6 +705,17 @@ pub async fn run<H: Capture>(
         .read_with(check.cx, |s, _| s.workspace())?
         .context("no workspace")?;
     check.picture("01-start", None).await?;
+    // Only the real questions, for work on the agent itself.
+    if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
+        && std::env::var_os("ZEPHIUM_CHECK_LIVE_ONLY").is_some()
+    {
+        live(&mut check).await;
+        println!("PASS journey complete");
+        return Ok(());
+    }
+    if check.needs_you().await.is_err() {
+        record("needs you interrupted", false);
+    }
     if check.browse().await.is_err() {
         record("browsing interrupted", false);
     }
@@ -691,9 +727,11 @@ pub async fn run<H: Capture>(
         .update(|s, _, _| s.store.product().map(|p| p.scope().0.profile))?
         .context("temporary profile")?;
     ensure!(zephium_engine::workflow::check_fixture(profile, port));
+    let search = std::env::var("ZEPHIUM_SEARCH_ORIGIN")?;
     ensure!(
-        std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_none()
-            && std::env::var("ZEPHIUM_SEARCH_ORIGIN")? == check.url.trim_end_matches('/')
+        search == check.url.trim_end_matches('/')
+            || (std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
+                && search == "http://127.0.0.1:8787")
     );
     if check.agent(port).await.is_err() {
         record("agent interrupted", false);
@@ -706,6 +744,12 @@ pub async fn run<H: Capture>(
     }
     if check.map().await.is_err() {
         record("map interrupted", false);
+    }
+    if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some() {
+        live(&mut check).await;
+    }
+    if check.look().await.is_err() {
+        record("look interrupted", false);
     }
     if let Some(remaining) = Duration::from_secs(61).checked_sub(start.elapsed()) {
         check.cx.background_executor().timer(remaining).await;

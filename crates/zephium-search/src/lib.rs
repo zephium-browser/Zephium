@@ -25,6 +25,8 @@ pub enum Error {
     Protocol,
     #[error("access refused")]
     Refused,
+    #[error("cannot reach search")]
+    Offline,
     #[error("search unavailable")]
     Unavailable,
     #[error("results page blocked")]

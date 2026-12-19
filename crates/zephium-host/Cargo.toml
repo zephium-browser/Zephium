@@ -14,7 +14,7 @@ zephium-work-composition = { workspace = true, features = ["durable-runtime"] }
 zephium-agents.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream", "system-proxy"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp"] }
-tokio = { workspace = true, features = ["time", "fs", "io-util", "signal"] }
+tokio = { workspace = true, features = ["time", "fs", "io-util", "signal", "process"] }
 getrandom = "=0.4.3"
 sha2 = "=0.10.9"
 zephium-github.workspace = true

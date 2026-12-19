@@ -64,9 +64,27 @@ const MAX_RECORD_BYTES: usize = RECORD_HEADER_BYTES
 /// Persistence is an optimization. If this root cannot be proven private,
 /// locked, and structurally safe, the worker compiles from authenticated
 /// source material and does not touch the cache.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CompiledArtifactCacheConfig {
     root: PathBuf,
+    pub(crate) elsewhere: Option<CompileElsewhere>,
+}
+
+/// Fills the cache from another process, so this one never holds the
+/// compiler's working memory. It receives the catalog's manifest and source
+/// material, encoded with [`crate::StaticPolicyCatalog::encode`], and returns
+/// whether it finished. The cache is unlocked while it runs; a miss after it
+/// still compiles here.
+pub type CompileElsewhere = std::sync::Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
+
+impl std::fmt::Debug for CompiledArtifactCacheConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CompiledArtifactCacheConfig")
+            .field("root", &self.root)
+            .field("elsewhere", &self.elsewhere.is_some())
+            .finish()
+    }
 }
 
 impl CompiledArtifactCacheConfig {
@@ -80,7 +98,17 @@ impl CompiledArtifactCacheConfig {
         if !root.is_absolute() || root.file_name().is_none() {
             return Err(CompiledArtifactCacheConfigError::UnsafeRoot);
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            elsewhere: None,
+        })
+    }
+
+    /// Compiles cache misses in another process first, see [`CompileElsewhere`].
+    #[must_use]
+    pub fn compiling_elsewhere(mut self, elsewhere: CompileElsewhere) -> Self {
+        self.elsewhere = Some(elsewhere);
+        self
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -230,6 +258,7 @@ impl LoadedArtifact {
 pub(crate) struct PersistentArtifactCache {
     root: PathBuf,
     _lock: File,
+    pub(crate) config: CompiledArtifactCacheConfig,
 }
 
 impl PersistentArtifactCache {
@@ -239,6 +268,7 @@ impl PersistentArtifactCache {
         let cache = Self {
             root: config.root().to_path_buf(),
             _lock: lock,
+            config: config.clone(),
         };
         cache.validate_inventory_and_clean_stage()?;
         Ok(cache)

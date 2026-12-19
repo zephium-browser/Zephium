@@ -304,12 +304,14 @@ impl Shell {
                     self.rename_workspace(id, window, cx)
                 }
             }
-            After::Result(found, keep) => {
-                if let Some(id) = card {
+            After::Result(search, found, keep) => {
+                if let Some(id) = card
+                    && self.current_search(search)
+                {
                     self.pulled.insert(found, id);
                     self.link_search(cx);
                     if !keep {
-                        self.open_card(id, window, cx)
+                        self.open_result_page(id, window, cx)
                     }
                 }
             }
