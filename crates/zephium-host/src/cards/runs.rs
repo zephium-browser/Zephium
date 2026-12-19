@@ -247,11 +247,17 @@ impl Runs {
             run,
         })
     }
+    /// Runs as they are kept, with nothing under way to tell anyone about.
+    fn at_rest(&self) -> w::RunService<Host> {
+        let nobody = mpsc::channel(1).0;
+        self.service(nobody, HashMap::new(), false, Default::default())
+    }
     fn service(
         &self,
         events: mpsc::Sender<Update>,
         selected: HashMap<CardId, Page>,
         deeper: bool,
+        held: pages::Held,
     ) -> w::RunService<Host> {
         self.product.runs(Arc::new(Host {
             runs: self.clone(),
@@ -260,7 +266,7 @@ impl Runs {
             offers: Mutex::default(),
             deeper: deeper.into(),
             readers: Mutex::default(),
-            web: pages::Web::by(self.search.routes.clone()),
+            web: pages::Web::by(self.search.routes.clone(), held),
         }))
     }
     async fn start_request(
@@ -327,27 +333,19 @@ impl Runs {
     }
     pub async fn document(&self, card: CardId) -> Result<Document> {
         self.current()?;
-        self.service(mpsc::channel(1).0, HashMap::new(), false)
-            .document(self.scope, card)
-            .await
+        self.at_rest().document(self.scope, card).await
     }
     pub async fn progress(&self, key: Key) -> Result<(Vec<String>, Vec<Activity>)> {
         self.check(key)?;
-        self.service(mpsc::channel(1).0, HashMap::new(), false)
-            .progress(key)
-            .await
+        self.at_rest().progress(key).await
     }
     pub async fn serves(&self, key: Key) -> Result<Vec<(CardId, usize)>> {
         self.check(key)?;
-        self.service(mpsc::channel(1).0, HashMap::new(), false)
-            .serves(key)
-            .await
+        self.at_rest().serves(key).await
     }
     pub async fn history(&self, key: Key) -> Result<Vec<Activity>> {
         self.check(key)?;
-        self.service(mpsc::channel(1).0, HashMap::new(), false)
-            .history(key)
-            .await
+        self.at_rest().history(key).await
     }
     /// Reopen a closed answer without resolving or calling a model.
     async fn adjust(&self, key: Key, id: u16, value: i64) -> Result<Vec<Event>> {
@@ -359,11 +357,7 @@ impl Runs {
         if !task.state.closed() {
             return Err(Error::Stale);
         }
-        self.service(mpsc::channel(1).0, HashMap::new(), false)
-            .resume(key)
-            .await?
-            .adjust(id, value)
-            .await
+        self.at_rest().resume(key).await?.adjust(id, value).await
     }
     async fn rewrite(&self, key: Key) -> Result<()> {
         self.check(key)?;
@@ -374,11 +368,7 @@ impl Runs {
         if task.state != p::TaskState::Done {
             return Err(Error::Stale);
         }
-        self.service(mpsc::channel(1).0, HashMap::new(), false)
-            .resume(key)
-            .await?
-            .rewrite()
-            .await
+        self.at_rest().resume(key).await?.rewrite().await
     }
     async fn launch(
         &self,
@@ -392,10 +382,11 @@ impl Runs {
             .clone()
             .try_reserve_owned()
             .map_err(|_| Error::Capacity)?;
+        let held = pages::Held::default();
         // Only the person's starting question can authorize one deeper search.
         let deeper =
             input.as_ref().is_ok_and(|(r, _)| asks_deeper(&r.words)) && self.search.offers_deeper();
-        let service = self.service(tx.clone(), selected, deeper);
+        let service = self.service(tx.clone(), selected, deeper, held.clone());
         // Reserve a worker before creating durable state. The capacity
         // refusal must never strand a running task without its session.
         let (start, ready) = oneshot::channel();
@@ -439,6 +430,7 @@ impl Runs {
             }
             let drive = async {
                 let emit = |event| {
+                    held.hear(&event);
                     tx.try_send(Update::Agent(event))
                         .map_err(|_| Error::Capacity)
                 };

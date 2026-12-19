@@ -24,6 +24,75 @@ pub(super) struct Web {
     pub watched: Arc<tokio::sync::Mutex<()>>,
     /// Reads waiting for that; showing a page gives way to them.
     pub wanted: Arc<AtomicUsize>,
+    pub held: Held,
+}
+
+/// The page whose offers the run may still take up. No other page comes into
+/// view meanwhile: one that left the window has to be read again before
+/// anything is done on it, and a person would have allowed it for nothing.
+#[derive(Clone, Default)]
+pub(super) struct Held(Arc<watch::Sender<Option<Hold>>>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Hold {
+    card: CardId,
+    asked: bool,
+}
+
+impl Held {
+    /// From the start of a read. An open question stays in front of it.
+    pub fn read(&self, card: CardId) {
+        self.change(|_| Some(Hold { card, asked: false }));
+    }
+    /// The read failed or offered nothing.
+    pub fn let_go(&self) {
+        self.change(|_| None);
+    }
+    fn change(&self, to: impl FnOnce(Option<Hold>) -> Option<Hold>) {
+        self.0.send_if_modified(|h| {
+            let next = if h.is_some_and(|h| h.asked) {
+                *h
+            } else {
+                to(*h)
+            };
+            std::mem::replace(h, next) != next
+        });
+    }
+    /// Follows what the run says of itself.
+    pub fn hear(&self, event: &w::Event) {
+        use w::{Activity::*, Event};
+        match event {
+            Event::Permission(q) => {
+                self.0.send_replace(Some(Hold {
+                    card: q.card,
+                    asked: true,
+                }));
+            }
+            Event::Step(Approved | Declined | Corrected | Paused | Stopped) => {
+                self.0.send_replace(None);
+            }
+            // Part of reading and of making up its mind.
+            Event::Step(Read(..) | Model(_) | Asked(..)) | Event::Result(..) => {}
+            // It went on without acting on the page.
+            _ => self.let_go(),
+        }
+    }
+    fn bars(&self, card: CardId) -> bool {
+        self.0.borrow().is_some_and(|h| h.card != card)
+    }
+    async fn until(&self, free: impl Fn(Hold) -> bool) {
+        let mut held = self.0.subscribe();
+        // Never closed: this is a sender too.
+        let _ = held.wait_for(|h| h.is_none_or(&free)).await;
+    }
+    /// Until a page may come into view just to be looked at.
+    async fn until_free(&self, card: CardId) {
+        self.until(|h| h.card == card).await
+    }
+    /// Until a page may come into view to be read.
+    pub async fn until_answered(&self, card: CardId) {
+        self.until(|h| h.card == card || !h.asked).await
+    }
 }
 
 /// Counts a waiting read, also when it is dropped while it waits.
@@ -39,12 +108,13 @@ pub(super) fn public_page(url: &url::Url) -> bool {
 }
 impl Web {
     /// By the profile's own way to the network, its proxy included.
-    pub fn by(routes: RouteSource) -> Self {
+    pub fn by(routes: RouteSource, held: Held) -> Self {
         Self {
             reader: PublicReader::new(Default::default(), routes.clone()),
             routes,
             watched: Arc::default(),
             wanted: Arc::default(),
+            held,
         }
     }
 
@@ -237,22 +307,24 @@ fn offers(records: &[String]) -> Vec<String> {
 impl Runs {
     /// Brings a page the run opened into view and clears its cookie banner,
     /// so the person sees the page and not the banner. Says how it stands,
-    /// or nothing when a read needs the view first.
+    /// or nothing when a read needs the view first or a page is held in it.
     async fn show(
         &self,
         key: Key,
         card: CardId,
         events: &mpsc::Sender<Update>,
         wanted: &AtomicUsize,
+        held: &Held,
     ) -> Option<Shown> {
         let started = Instant::now();
         let mut asked = None::<Instant>;
+        let way = || wanted.load(Ordering::SeqCst) > 0 || held.bars(card);
         let gone = || self.check(key).is_err() || events.is_closed();
         while started.elapsed() < Duration::from_secs(10) {
             if gone() {
                 return Some(Shown::Clear);
             }
-            if wanted.load(Ordering::SeqCst) > 0 {
+            if way() {
                 return None;
             }
             match self.visible.page(key.scope(), card, None) {
@@ -265,7 +337,7 @@ impl Runs {
                         if gone() {
                             return Some(Shown::Clear);
                         }
-                        if wanted.load(Ordering::SeqCst) > 0 {
+                        if way() {
                             return None;
                         }
                         let Ok(View::Page { title, .. }) = self.shown(key, card).await else {
@@ -321,7 +393,7 @@ impl Runs {
         })
     }
 
-    /// Shows a page in its turn, and again after the reads it gave way to.
+    /// Shows a page in its turn, and again after what it gave way to.
     pub(super) async fn show_in_turn(
         &self,
         key: Key,
@@ -329,11 +401,16 @@ impl Runs {
         events: mpsc::Sender<Update>,
         watched: Arc<tokio::sync::Mutex<()>>,
         wanted: Arc<AtomicUsize>,
+        held: Held,
     ) -> Shown {
-        let started = Instant::now();
+        let mut started = Instant::now();
         while started.elapsed() < Duration::from_secs(60) {
+            // A person may take as long as they like to answer.
+            let waiting = Instant::now();
+            held.until_free(card).await;
+            started += waiting.elapsed();
             let turn = watched.lock().await;
-            if let Some(shown) = self.show(key, card, &events, &wanted).await {
+            if let Some(shown) = self.show(key, card, &events, &wanted, &held).await {
                 return shown;
             }
             drop(turn);
@@ -465,6 +542,52 @@ pub(super) enum Banner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_other_page_comes_into_view_while_one_is_asked_about() {
+        use w::{Activity, Event};
+        let held = Held::default();
+        let (card, other) = (CardId::generate(), CardId::generate());
+        let effect = w::Effect::Send;
+        let looked = |held: Held, card| async move {
+            tokio::time::timeout(Duration::from_millis(20), held.until_free(card))
+                .await
+                .is_ok()
+        };
+        let read = |held: Held, card| async move {
+            tokio::time::timeout(Duration::from_millis(20), held.until_answered(card))
+                .await
+                .is_ok()
+        };
+        // Read, but nothing is asked yet. Another read goes on.
+        held.read(card);
+        held.hear(&Event::Step(Activity::Read(card, 1)));
+        assert!(held.bars(other) && !held.bars(card));
+        assert!(!looked(held.clone(), other).await && looked(held.clone(), card).await);
+        assert!(read(held.clone(), other).await);
+        // Asked: a read waits as well, and no read takes the question's place.
+        held.hear(&Event::Step(Activity::Asked(card, effect)));
+        held.hear(&Event::Permission(w::Permission {
+            id: ResourceId::generate(),
+            card,
+            effect,
+            target: "https://example.org".into(),
+            preview: "Send".into(),
+        }));
+        held.read(other);
+        held.let_go();
+        held.hear(&Event::Step(Activity::Search(other)));
+        assert!(held.bars(other) && !read(held.clone(), other).await);
+        // Answered either way, the look that waited goes on.
+        let waiting = tokio::spawn(looked(held.clone(), other));
+        tokio::task::yield_now().await;
+        held.hear(&Event::Step(Activity::Declined));
+        assert!(waiting.await.unwrap() && !held.bars(other));
+        // A run that goes on without acting lets go by itself.
+        held.read(card);
+        held.hear(&Event::Step(Activity::Search(other)));
+        assert!(!held.bars(other));
+    }
 
     #[test]
     fn a_shops_record_gives_its_price_as_the_page_writes_it() {
