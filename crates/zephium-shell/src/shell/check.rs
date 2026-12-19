@@ -2,6 +2,7 @@
 //! questions with system side effects are supplied by the harness.
 use super::*;
 mod a11y;
+mod front;
 mod look;
 mod work;
 use anyhow::{ensure, Context as _, Result};
@@ -813,11 +814,22 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
+    // Only the page in front, for work on it.
+    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "front") {
+        if check.front().await.is_err() {
+            record("front interrupted", false);
+        }
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if check.needs_you().await.is_err() {
         record("needs you interrupted", false);
     }
     if check.browse().await.is_err() {
         record("browsing interrupted", false);
+    }
+    if check.front().await.is_err() {
+        record("front interrupted", false);
     }
     if check.notes().await.is_err() {
         record("notes interrupted", false);

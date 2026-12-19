@@ -573,6 +573,9 @@ impl Host {
             .size_full(),
         )
     }
+    pub fn has_keyboard(&self, window: &Window, _: &App) -> bool {
+        self.focus.is_focused(window)
+    }
     pub fn focus(&self, w: &mut Window, cx: &mut App, tab: Option<bool>) {
         let reason = match tab {
             Some(true) => COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS,

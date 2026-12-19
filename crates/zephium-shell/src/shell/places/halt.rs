@@ -2,8 +2,8 @@
 //! happened in plain words and offers the one thing that helps.
 
 use gpui::{
-    div, px, AnyElement, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, Styled,
+    div, AnyElement, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    Styled,
 };
 use zephium_core::ports::engine::{NavigationBlockReason as Block, NavigationFailureReason as Why};
 use zephium_ui::parts::{Button, ButtonKind, Halt, Tone};
@@ -132,11 +132,10 @@ impl Shell {
     /// takes from the page.
     pub(in crate::shell) fn render_stopped(
         &mut self,
-        cw: f32,
-        ch: f32,
+        id: CardId,
+        room: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        let id = self.place.card()?;
         if self.places.open.is_some() || self.top.value() < 0.99 {
             return None;
         }
@@ -208,16 +207,11 @@ impl Shell {
             }
             halt
         };
-        let top = crate::shell::head::bar();
-        let room = Bounds::new(
-            gpui::point(px(0.), top),
-            gpui::size(px(cw), (px(ch) - top).max(px(0.))),
-        );
         let el = div()
-            .id("halt-place")
+            .id(("halt-place", crate::shell::canvas_id(id) as u64))
             .absolute()
-            .left_0()
-            .top(top)
+            .left(room.left())
+            .top(room.top())
             .w(room.size.width)
             .h(room.size.height)
             .occlude()
@@ -226,7 +220,7 @@ impl Shell {
             .justify_center()
             .px(space::s24())
             // A little above the middle, where the eye rests.
-            .pb(top * 1.5)
+            .pb(crate::shell::head::bar() * 1.5)
             .bg(cx.look().tone.well)
             .child(halt)
             .into_any_element();

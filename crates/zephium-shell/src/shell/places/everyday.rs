@@ -53,6 +53,8 @@ pub(in crate::shell) struct Everyday {
     pub(super) start: Option<super::start::Start>,
     pub(super) halt: super::halt::Known,
     pub(super) lines: std::cell::RefCell<super::history::Lines>,
+    /// Sites whose kept icon was looked for.
+    icons: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Taken off the list, and forgotten once it can't be taken back.
     pub(super) cleared: Vec<SharedString>,
 }
@@ -94,11 +96,16 @@ impl Shell {
         {
             cx.notify();
         }
+        if old.is_none() {
+            self.recall();
+        } else if !same(|v| std::sync::Arc::as_ptr(&v.memory.value).cast()) {
+            self.recalled(cx);
+        }
         self.start_if_new(window, cx);
     }
 
     /// Asks an owner. What it refuses is said in its own words.
-    pub(super) fn browse(&mut self, ask: BrowserAsk, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn browse(&mut self, ask: BrowserAsk, cx: &mut Context<Self>) {
         self.browse_then(
             ask,
             |this, done, cx| {
@@ -110,7 +117,7 @@ impl Shell {
         );
     }
 
-    pub(super) fn browse_then(
+    pub(in crate::shell) fn browse_then(
         &mut self,
         ask: BrowserAsk,
         then: impl FnOnce(&mut Self, Result<(), &'static str>, &mut Context<Self>) + 'static,
@@ -137,7 +144,7 @@ impl Shell {
     }
 
     /// Says what was done, with a way back while there is one.
-    pub(super) fn say(
+    pub(in crate::shell) fn say(
         &mut self,
         sign: Sign,
         words: impl Into<SharedString>,
@@ -367,14 +374,21 @@ impl Shell {
     }
 
     /// The picture or first letter a site is known by.
-    pub(super) fn site_lead(&self, url: &str, name: &str) -> Lead {
+    pub(in crate::shell) fn site_lead(&self, url: &str, name: &str) -> Lead {
         let site = crate::media::site(url);
         match site
             .as_deref()
             .and_then(|site| self.board.borrow().media.site_icon(site))
         {
             Some(icon) => Lead::Picture(icon),
-            None => Lead::Letter(site.unwrap_or_else(|| name.to_owned()).into()),
+            None => {
+                if let Some(site) = &site
+                    && self.everyday.icons.borrow_mut().insert(site.clone())
+                {
+                    self.pages.borrow().stored_icon(url);
+                }
+                Lead::Letter(site.unwrap_or_else(|| name.to_owned()).into())
+            }
         }
     }
 

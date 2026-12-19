@@ -10,8 +10,8 @@ use zephium_ui::parts::field::{
     body, controls, controls_height, tall, Field, Found, Hang, Rest, Writing,
 };
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, KeyHint, Lead, ListRow, Menu, MenuButton, MenuItem,
-    Opens, RunState, Segment, Segmented, Turning, Typed as _,
+    coming, Body, Button, ButtonKind, ButtonSize, KeyHint, Lead, ListRow, Menu, MenuButton,
+    MenuItem, Opens, Segment, Segmented, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
@@ -47,7 +47,7 @@ pub(in crate::shell) struct Drawn {
 
 impl Shell {
     /// A button of the field, as something to run on the shell.
-    fn on_shell(
+    pub(in crate::shell) fn on_shell(
         &self,
         cx: &Context<Self>,
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -158,12 +158,20 @@ impl Shell {
         if let Some(end) = end.filter(|_| runs || open == 0.) {
             field = field.end(end);
         }
+        let light = self.page_coming(window, cx);
         let covers = hang.bounds().extend(gpui::Edges {
             bottom: space::s24(),
             ..Default::default()
         });
         Drawn {
-            outline: body(hang).into_any_element(),
+            outline: div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(body(hang))
+                .children(light.map(|(part, strong)| coming(hang, part, strong)))
+                .into_any_element(),
             field: div()
                 .absolute()
                 .top_0()
@@ -195,7 +203,7 @@ impl Shell {
 
     /// What the line says while nobody types in it, and what it offers.
     fn rest(
-        &self,
+        &mut self,
         line: Option<&RunLine>,
         over_page: bool,
         cx: &mut Context<Self>,
@@ -211,13 +219,14 @@ impl Shell {
                 lead: Lead::Run(line.mark()),
                 words,
                 detail,
+                aside: false,
                 hint: false,
                 keys: None,
             };
             return (rest, Some(self.run_actions(line, cx)));
         }
         if let Some(rest) = over_page.then(|| self.open_card_line()).flatten() {
-            return (rest, None);
+            return (rest, self.page_end(cx));
         }
         let typed = self.field.text(cx);
         if typed.is_empty() {
@@ -225,6 +234,7 @@ impl Shell {
                 lead: Lead::Sign(Sign::Search),
                 words: HINT.into(),
                 detail: None,
+                aside: false,
                 hint: true,
                 keys: Some(side::keys("L")),
             };
@@ -242,14 +252,15 @@ impl Shell {
             lead: Lead::Sign(Sign::Search),
             words: typed.into(),
             detail: None,
+            aside: false,
             hint: false,
             keys: None,
         };
         (rest, Some(clear.into_any_element()))
     }
 
-    /// The open card's mark and address: the site plain, the rest quieter.
-    /// While the page loads, its mark works.
+    /// The open card's mark and address: the site, and the rest of it while
+    /// the pointer is here.
     fn open_card_line(&self) -> Option<Rest> {
         let id = self.shown_card()?;
         let card = self.card(id)?;
@@ -257,13 +268,9 @@ impl Shell {
         let board = self.board.borrow();
         let site = board.faces.get(&id).and_then(|f| f.site.clone());
         let page = matches!(card.kind, CardKind::Page(_));
-        let lead = if page && info.is_some_and(|i| i.loading) {
-            Lead::Run(RunState::Working(Turning::Going))
-        } else {
-            board
-                .icon(id, site.as_deref())
-                .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture)
-        };
+        let lead = board
+            .icon(id, site.as_deref())
+            .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture);
         let address = info.filter(|_| page).and_then(|i| view::pretty_url(&i.url));
         let (words, detail) = match address {
             Some(address) => {
@@ -278,6 +285,7 @@ impl Shell {
             lead,
             words: words.into(),
             detail: detail.map(SharedString::from),
+            aside: page,
             hint: false,
             keys: None,
         })
@@ -435,6 +443,15 @@ impl Shell {
                 .on_press(self.on_shell(cx, move |this, window, cx| {
                     this.pick(pick.clone(), window, cx)
                 }))
+                .when_some(row.tag.clone(), |el, tag| {
+                    el.end(
+                        div()
+                            .flex_none()
+                            .step(text::small())
+                            .text_color(look.ink.tertiary)
+                            .child(tag),
+                    )
+                })
                 .when(i == chosen, |row| row.end(KeyHint("↩".into())))
         });
         let shell = cx.weak_entity();

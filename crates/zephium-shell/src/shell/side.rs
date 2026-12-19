@@ -102,7 +102,9 @@ impl Shell {
     /// The card selected on the canvas or open in the window.
     fn selected_cards(&self, cx: &Context<Self>) -> HashSet<CardId> {
         match self.place {
-            Place::Open(id) | Place::Opening(id) => HashSet::from([id]),
+            Place::Open(id) | Place::Opening(id) => {
+                HashSet::from([self.front_card().unwrap_or(id)])
+            }
             _ => self
                 .canvas
                 .read(cx)
@@ -117,7 +119,7 @@ impl Shell {
 
     fn side_apps(&self) -> Vec<SidebarApp> {
         let board = self.board.borrow();
-        let here = self.place.card().and_then(|id| self.card(id));
+        let here = self.front_card().and_then(|id| self.card(id));
         let apps = self.store.state.places.apps.iter().map(|app| {
             let site = crate::media::site(&app.url);
             SidebarApp {

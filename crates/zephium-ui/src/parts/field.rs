@@ -83,6 +83,10 @@ impl Hang {
         }
     }
 
+    pub(super) fn corner(&self) -> Pixels {
+        self.cut().field_radius
+    }
+
     /// Where it lies in the window.
     pub fn bounds(&self) -> Bounds<Pixels> {
         let cut = self.cut();
@@ -128,6 +132,8 @@ pub struct Rest {
     pub words: SharedString,
     /// More about it, quieter.
     pub detail: Option<SharedString>,
+    /// That waits until the pointer is here.
+    pub aside: bool,
     /// Only says what the field is for.
     pub hint: bool,
     pub keys: Option<SharedString>,
@@ -239,10 +245,20 @@ impl Rest {
         line_of(ink)
             .gap(space::s8())
             .child(div().min_w_0().one_line().child(self.words.clone()))
-            .children(self.detail.clone().map(|detail| {
-                let detail = div().flex_1().min_w_0().one_line().child(detail);
-                detail.text_color(look.ink.tertiary)
-            }))
+            .children(
+                self.detail
+                    .clone()
+                    .filter(|_| near || !self.aside)
+                    .map(|detail| {
+                        let detail = div().flex_1().min_w_0().one_line().child(detail);
+                        let joined = if self.aside {
+                            -space::s8()
+                        } else {
+                            gpui::px(0.)
+                        };
+                        detail.ml(joined).text_color(look.ink.tertiary)
+                    }),
+            )
     }
 }
 

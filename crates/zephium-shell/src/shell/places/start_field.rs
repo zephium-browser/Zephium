@@ -278,6 +278,7 @@ impl Shell {
             lead: Lead::Sign(Sign::Search),
             words: HINT.into(),
             detail: None,
+            aside: false,
             hint: true,
             keys: Some(crate::shell::side::keys("L")),
         };

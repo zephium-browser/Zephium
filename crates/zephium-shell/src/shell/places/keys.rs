@@ -10,7 +10,7 @@ use gpui::{
 use zephium_core::accelerator::{Accelerator, Platform};
 
 use super::Panel;
-use crate::shell::{actions::*, Shell};
+use crate::shell::{actions::*, page::PageAsk, Shell};
 
 pub(super) struct Known {
     pub id: &'static str,
@@ -38,6 +38,15 @@ known! {
         "nav.back" GoBack "Back"
         "nav.forward" GoForward "Forward"
         "nav.reload" Reload "Reload"
+        "find.show" FindWords "Find in page"
+        "find.next" FindNext "Find the next one"
+        "find.previous" FindPrevious "Find the one before"
+        "page.reader" ReadPage "Reader"
+        "split.choose" SideBySide "Two pages side by side"
+        "page.copyLink" CopyLink "Copy the link"
+        "page.save" SavePage "Save the page"
+        "page.print" PrintPage "Print"
+        "page.viewSource" PageSource "View source"
         "bookmark.add" KeepPage "Bookmark this page"
     }
     "Places" {
@@ -47,6 +56,9 @@ known! {
         "browser.settings" OpenSettings "Settings"
     }
     "Window" {
+        "zoom.in" ZoomIn "Larger"
+        "zoom.out" ZoomOut "Smaller"
+        "zoom.reset" ShowAll "Usual size, or the whole canvas"
         "sidebar.toggleCompact" ToggleSidebar "Show or hide the sidebar"
         "tab.recent.next" NextRecent "Next recent card"
         "tab.recent.previous" PreviousRecent "Previous recent card"
@@ -216,7 +228,7 @@ impl Shell {
     }
 
     /// The keys of a command as they are now.
-    pub(super) fn keys_of(&self, id: &str) -> Option<SharedString> {
+    pub(in crate::shell) fn keys_of(&self, id: &str) -> Option<SharedString> {
         let entry = self.everyday.view.as_ref().and_then(|v| {
             let keymap = &v.settings.value.keymap;
             keymap.iter().find(|e| e.id == id).cloned()
@@ -239,6 +251,19 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
         .on_action(cx.listener(|this, _: &About, _, cx| this.show_about(cx)))
         .on_action(cx.listener(|this, _: &KeepPage, _, cx| this.keep_page(cx)))
         .on_action(cx.listener(|this, _: &PrivateWindow, _, cx| this.private_window(cx)))
+        .on_action(cx.listener(|this, _: &FindWords, window, cx| this.find_words(window, cx)))
+        .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
+        .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_next(false, cx)))
+        .on_action(cx.listener(|this, _: &ReadPage, _, cx| this.read_page(cx)))
+        .on_action(cx.listener(|this, _: &PageSource, _, cx| this.read_source(cx)))
+        .on_action(cx.listener(|this, _: &SideBySide, window, cx| this.side_by_side(window, cx)))
+        .on_action(cx.listener(|this, _: &CopyLink, _, cx| this.copy_link(cx)))
+        .on_action(cx.listener(|this, _: &SavePage, _, cx| {
+            this.ask_page(PageAsk::Save, cx);
+        }))
+        .on_action(cx.listener(|this, _: &PrintPage, _, cx| {
+            this.ask_page(PageAsk::Print, cx);
+        }))
 }
 
 impl Shell {

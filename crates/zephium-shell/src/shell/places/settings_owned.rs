@@ -25,7 +25,7 @@ type Row = (String, AnyElement);
 /// How many sites are listed before the rest is asked for.
 const SITES: usize = 6;
 
-fn what(given: &SitePermission) -> String {
+pub(in crate::shell) fn what(given: &SitePermission) -> String {
     use SitePermissionKind as K;
     let name = match given.kind {
         K::Camera => "Camera",

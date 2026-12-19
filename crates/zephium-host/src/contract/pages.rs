@@ -877,6 +877,30 @@ impl MainThread {
         }
     }
 
+    /// Stops loading; what has come stays.
+    pub fn stop(&mut self, id: CardId) {
+        if let Some(item) = self.resident(id).map(|p| p.item) {
+            let _ = self.engine.stop(item);
+        }
+    }
+
+    /// What is done with the page: words found in it, its size, its sound.
+    pub fn tools(&self, id: CardId) -> Option<crate::page_tools::PageFeed> {
+        self.resident(id)?;
+        self.core.page_feed(id)
+    }
+
+    /// Asks for the document that is on screen, never for one behind it.
+    pub fn ask_page(
+        &mut self,
+        id: CardId,
+        ask: crate::page_tools::PageAsk,
+    ) -> crate::owner::Result<()> {
+        let shown = self.resident(id).and_then(|p| p.presented);
+        self.core
+            .page_ask(id, shown.ok_or(crate::owner::STALE)?, ask)
+    }
+
     fn close(&mut self, id: CardId) {
         self.crashed.remove(&id);
         if let Some(p) = self.pages.remove(&id) {
@@ -953,11 +977,23 @@ impl MainThread {
     }
 
     pub fn fetch_icon(&mut self, url: &str) {
+        self.find_icon(url, true)
+    }
+    /// The icon kept from an earlier visit, without asking the site.
+    pub fn stored_icon(&mut self, url: &str) {
+        self.find_icon(url, false)
+    }
+    fn find_icon(&mut self, url: &str, ask: bool) {
         let icons = self.core.icons.clone();
         let tx = self.pictures.clone();
         let url = url.to_owned();
         self.spawn_icon(async move {
-            if let Some(rgba) = icons.load(&url).await
+            let found = if ask {
+                icons.load(&url).await
+            } else {
+                icons.stored(&url).await
+            };
+            if let Some(rgba) = found
                 && let Some(icon) = icon(rgba)
             {
                 let _ = tx.try_send(PageEvent::SiteIcon { url, icon });

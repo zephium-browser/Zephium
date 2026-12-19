@@ -43,7 +43,7 @@ impl Shell {
     pub(super) fn beside(&self) -> Pixels {
         let (left, right) = self.window_buttons();
         let tools = size::control_m() * (4. + self.away());
-        (left + tools).max(right + size::control_m() * 2.) + space::s24()
+        (left + tools).max(right + size::control_m() * 4.) + space::s24()
     }
 
     /// The line itself, in the canvas's own coordinates.
@@ -95,7 +95,7 @@ impl Shell {
         if self.places.open.is_some() {
             return Some(line(1.).into_any_element());
         }
-        let Some(id) = self.place.card() else {
+        let Some(id) = self.front_card() else {
             // An empty canvas says where you are in its middle.
             let room = (well.size.width - size::field_closed()) / 2. - left - space::s24();
             let room = room - size::control_m() * away;
@@ -157,9 +157,21 @@ impl Shell {
                         .help_keys(keys("]"))
                         .disabled(!info.forward),
                 )
-                .child(tool("reload", Sign::Reload, "Reload", Command::Reload).help_keys(keys("R")))
+                .child(if info.loading {
+                    tool(
+                        "stop-loading",
+                        Sign::Close,
+                        "Stop loading",
+                        Command::StopLoading,
+                    )
+                } else {
+                    tool("reload", Sign::Reload, "Reload", Command::Reload).help_keys(keys("R"))
+                })
             })
             .child(div().flex_1())
+            .when(self.front.beside.is_some(), |el| {
+                el.child(tool("alone", Sign::Split, "Only this page", Command::SideBySide).on(true))
+            })
             .when(page && !pointing, |el| {
                 el.when(self.flow.recorder.is_none(), |el| {
                     el.child(flow(
@@ -175,7 +187,8 @@ impl Shell {
                     "Take a piece of this page",
                     FlowIntent::Grab,
                 ))
-            });
+            })
+            .children(page.then(|| self.page_menu(cx)));
         Some(line.into_any_element())
     }
 

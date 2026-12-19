@@ -6,6 +6,7 @@ use crate::{
     cards::Profile,
     extensions::{ExtensionAsk, Extensions},
     history::{HistoryAsk, HistoryLine, HistoryPage},
+    memory::{Memory, MemoryAsk},
     migration::{MigrationAsk, MigrationLine, MigrationState},
     owner::{Line, Receipt, Result, State},
     profiles::{ProfileAsk, ProfilesView},
@@ -24,6 +25,7 @@ pub enum BrowserAsk {
     Site(SiteAsk),
     Bring(MigrationAsk),
     Extensions(ExtensionAsk),
+    Memory(MemoryAsk),
 }
 
 /// The owners' latest values, taken together at a frame boundary.
@@ -36,6 +38,7 @@ pub struct BrowserView {
     pub site: Arc<State<SiteState>>,
     pub bringing: Arc<MigrationState>,
     pub extensions: Arc<State<Extensions>>,
+    pub memory: Arc<State<Memory>>,
 }
 
 pub struct Browser {
@@ -46,6 +49,7 @@ pub struct Browser {
     site: Line<SiteAsk, SiteState>,
     bringing: MigrationLine,
     extensions: Line<ExtensionAsk, Extensions>,
+    memory: Line<MemoryAsk, Memory>,
     /// Nothing of this window outlives it.
     pub private: bool,
 }
@@ -60,6 +64,7 @@ impl Browser {
             site: profile.controls.line(),
             bringing: profile.migration.line(),
             extensions: profile.extensions.line(),
+            memory: profile.memory.line(),
             private: profile.temporary(),
         };
         follow(browser.history.feed(), changed);
@@ -69,6 +74,7 @@ impl Browser {
         follow(browser.site.feed(), changed);
         follow(browser.bringing.feed(), changed);
         follow(browser.extensions.feed(), changed);
+        follow(browser.memory.feed(), changed);
         browser
     }
 
@@ -81,6 +87,7 @@ impl Browser {
             site: self.site.latest(),
             bringing: self.bringing.latest(),
             extensions: self.extensions.latest(),
+            memory: self.memory.latest(),
         }
     }
 
@@ -93,6 +100,7 @@ impl Browser {
             BrowserAsk::Site(ask) => self.site.ask(ask),
             BrowserAsk::Bring(ask) => self.bringing.ask(ask),
             BrowserAsk::Extensions(ask) => self.extensions.ask(ask),
+            BrowserAsk::Memory(ask) => self.memory.ask(ask),
         }
     }
 

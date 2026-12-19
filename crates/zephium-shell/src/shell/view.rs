@@ -15,6 +15,7 @@ use super::captions::captions;
 use super::menu::Subject;
 use super::side::keys;
 use super::{head, Chrome, Command, Place, Shell};
+use crate::model::{CardId, CardKind};
 
 /// Below this width the sidebar steps aside for the canvas.
 const NARROW: f32 = 880.;
@@ -59,6 +60,8 @@ impl Render for Shell {
             b.center = well.center();
         }
         let bar = f32::from(head::bar());
+        self.follow_sides(window, cx);
+        self.follow_page(cx);
         let sidebar = self.render_sidebar(well, window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
         self.keep_clear(cx);
@@ -97,10 +100,35 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        let stopped = self.render_stopped(cw, ch, cx).map(|(el, b)| {
-            overlays.push(b);
-            el
-        });
+        let settled = self.top.value() > 0.99 && !placed;
+        let sides = if settled {
+            self.sides(cw, ch)
+        } else {
+            Vec::new()
+        };
+        self.board.borrow_mut().beside = sides.get(1).map(|(id, at)| (*id, *at + well.origin));
+        let mut stopped: Vec<_> = Vec::new();
+        for (id, room) in sides {
+            stopped.extend(self.render_stopped(id, room, cx));
+        }
+        if settled {
+            let room = self.front_room(cw, ch);
+            stopped.extend(self.render_reading(room, cx));
+            stopped.extend(self.render_find(room, cx));
+            if let Some((el, covers)) = self.render_divider(cw, ch, cx) {
+                overlays.extend(covers);
+                stopped.push((el, Default::default()));
+            }
+        }
+        let stopped: Vec<_> = stopped
+            .into_iter()
+            .map(|(el, b)| {
+                if !b.is_empty() {
+                    overlays.push(b);
+                }
+                el
+            })
+            .collect();
         let said = self.render_said_over(cw, ch, cx).map(|(el, b)| {
             overlays.push(b);
             el
@@ -165,6 +193,7 @@ impl Render for Shell {
                 let at = window.mouse_position();
                 this.drop_files(paths.paths().to_vec(), at, window, cx);
             }))
+            .children(self.beside_ground(cx))
             .child(
                 div()
                     .id("canvas-layer")
@@ -209,8 +238,14 @@ impl Render for Shell {
                         div()
                             .size_full()
                             .when(arriving, |el| el.opacity(((d - 0.7) / 0.3).clamp(0., 1.)))
-                            .child(self.canvas.clone())
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(self.first_width(well.size.width))
+                                    .child(self.canvas.clone()),
+                            )
                             .child(super::board::unseen(self.board.clone()))
+                            .child(super::board::second(self.board.clone()))
                     })
                     .when(
                         self.place == Place::Canvas && self.search.read(cx).is_shown(),
@@ -288,9 +323,9 @@ impl Render for Shell {
             .map(|el| super::places::keys::wire(el, cx))
             .on_action(|_: &Minimize, w, _| w.minimize_window())
             .on_action(|_: &FullScreen, w, _| w.toggle_fullscreen())
-            .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.show_all(cx)))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(1.25, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(0.8, cx)))
+            .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.zoom_keys(None, cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_keys(Some(true), cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_keys(Some(false), cx)))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
                 if !this.outside.is_empty()
@@ -340,6 +375,17 @@ impl Shell {
                 this.open_card(id.into(), window, cx)
             });
             with.push(open.sign(Sign::Open).keys("↩"));
+        }
+        let pages = selected
+            .iter()
+            .map(|id| CardId::from(*id))
+            .filter(|id| matches!(self.card(*id).map(|c| &c.kind), Some(CardKind::Page(_))));
+        if let ([a, b], 2) = (pages.collect::<Vec<_>>().as_slice(), many) {
+            let (a, b) = (*a, *b);
+            let both = self.item("both", "Open side by side", cx, move |this, window, cx| {
+                this.open_both(a, b, window, cx)
+            });
+            with.push(both.sign(Sign::Split));
         }
         if many > 1 {
             let group = self.item("group", "Group", cx, |this, _, cx| {

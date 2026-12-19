@@ -51,6 +51,20 @@ pub fn unseen(board: Rc<RefCell<Board>>) -> impl IntoElement {
     .absolute()
 }
 
+/// Paints the second of two open pages, which no card shows either.
+pub fn second(board: Rc<RefCell<Board>>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, (), window, cx| {
+            let layers = std::mem::take(&mut board.borrow_mut().second);
+            for mut layer in layers {
+                layer.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Page,
@@ -94,6 +108,9 @@ pub struct Board {
     pub needed: Option<CardId>,
     /// That page while no card shows it, to be painted at the window's corner.
     pub unseen: Option<AnyElement>,
+    /// The second of two open pages, and where it lies in the window.
+    pub beside: Option<(CardId, Bounds<Pixels>)>,
+    second: Vec<AnyElement>,
 }
 
 impl Board {
@@ -115,6 +132,8 @@ impl Board {
             runs: HashMap::new(),
             needed: None,
             unseen: None,
+            beside: None,
+            second: Vec::new(),
         }
     }
 
@@ -251,9 +270,19 @@ impl Cards for Painter {
             let c = p.bounds.center();
             (c.x - f32::from(center.x)).hypot(c.y - f32::from(center.y))
         };
+        let beside = board.beside.filter(|_| entered.is_some());
+        let beside = beside.map(|(id, at)| PagePlacement {
+            id: crate::shell::canvas_id(id),
+            bounds: rect(at),
+            clip: rect(at),
+            scale: 1.,
+            display_scale: window.scale_factor(),
+            order: placements.len(),
+        });
         let mut chosen: Vec<&PagePlacement> = placements
             .iter()
             .filter(|p| Some(CardId::from(p.id)) != entered)
+            .filter(|p| beside.is_none_or(|b| b.id != p.id))
             .collect();
         let needed = board.needed.filter(|id| !board.hold.contains(id));
         let spare = |p: &PagePlacement| Some(CardId::from(p.id)) != needed;
@@ -263,7 +292,13 @@ impl Cards for Painter {
         });
         // A page nobody sees takes one of the places.
         let unseen = needed.filter(|_| placements.iter().all(spare));
-        chosen.truncate(if unseen.is_some() { 1 } else { 2 });
+        // Two open pages cover all the others.
+        chosen.truncate(match (beside.is_some(), unseen.is_some()) {
+            (true, _) => 0,
+            (_, true) => 1,
+            _ => 2,
+        });
+        chosen.extend(&beside);
         chosen.extend(
             placements
                 .iter()
@@ -298,7 +333,8 @@ impl Cards for Painter {
             let Some(face) = board.faces.get(&id).cloned() else {
                 continue;
             };
-            let open = Some(CardId::from(p.id)) == entered;
+            let second = beside.is_some_and(|b| b.id == p.id);
+            let open = second || Some(CardId::from(p.id)) == entered;
             let slot = bounds(p.bounds);
             let clip = bounds(p.clip);
             let place = Live {
@@ -386,7 +422,11 @@ impl Cards for Painter {
                 cover.prepaint_as_root(origin, space, window, cx);
                 layers.push(cover);
             }
-            live.insert(id, layers);
+            if second {
+                board.second = layers;
+            } else {
+                live.insert(id, layers);
+            }
         }
         pages.placed();
         board.reveals.retain(|id, _| shown.contains(id));

@@ -155,6 +155,11 @@ impl Surface {
         self.focus(window, cx);
     }
 
+    /// The keyboard is in this page.
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.native.has_keyboard(window, cx)
+    }
+
     pub fn is_child_window(&self) -> bool {
         #[cfg(target_os = "windows")]
         {

@@ -11,12 +11,16 @@ use std::time::Duration;
 
 use anyhow::{ensure, Context as _};
 use gpui::*;
+use zephium_core::permissions::{
+    PageOrigin, RememberedPagePermission, SitePermission, SitePermissionKind,
+};
 use zephium_core::ports::engine::{NavigationBlockReason, NavigationFailureReason as Why};
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::bookmarks::{BookmarkAsk, Browser};
 use zephium_host::cards::Profile;
-use zephium_host::contract::{Ask, Outcome};
+use zephium_host::contract::{Ask, Outcome, PageState};
 use zephium_host::history::HistoryAsk;
+use zephium_host::page_tools::{PagePassage, PageRole, PageState as Tools, Reading};
 use zephium_host::product::{CardId, Intent, Open, Origin};
 use zephium_host::settings::SettingChange;
 use zephium_shell::ask::Question;
@@ -166,6 +170,10 @@ enum Shot {
     /// The mark it opens with, and on its way.
     StartOpens,
     Stopped(&'static str),
+    /// A page open in front, and what is done with it.
+    Page(&'static str),
+    /// Words in the field, over the canvas.
+    Field(&'static str),
 }
 
 impl Shot {
@@ -197,6 +205,8 @@ impl Shot {
             Self::StartBrought => "start-brought".into(),
             Self::StartApps => "start-apps-brought".into(),
             Self::Stopped(w) => format!("stopped-{w}"),
+            Self::Page(w) => format!("page-{w}"),
+            Self::Field(w) => format!("field-{}", w.replace(['.', ' '], "-")),
         }
     }
     /// Shown as on the first day, with nothing brought over yet.
@@ -263,6 +273,23 @@ const ALL: &[Shot] = &[
     Shot::Stopped("other"),
     Shot::Stopped("crashed"),
     Shot::Stopped("certificate"),
+    Shot::Page("open"),
+    Shot::Page("hover"),
+    Shot::Page("loading"),
+    Shot::Page("sound"),
+    Shot::Page("insecure"),
+    Shot::Page("site"),
+    Shot::Page("site-clear"),
+    Shot::Page("menu"),
+    Shot::Page("find"),
+    Shot::Page("find-none"),
+    Shot::Page("reader"),
+    Shot::Page("source"),
+    Shot::Page("beside"),
+    Shot::Page("address"),
+    Shot::Field("mu"),
+    Shot::Field("lisbon"),
+    Shot::Field("travel.example"),
 ];
 
 fn main() -> anyhow::Result<()> {
@@ -539,6 +566,54 @@ fn review() -> zephium_host::extensions::Review {
     }
 }
 
+fn of_site(site: &mut zephium_host::sites::SiteState) {
+    let Ok(url) = url::Url::parse("https://travel.example/") else {
+        return;
+    };
+    site.origin = PageOrigin::from_url(&url).ok();
+    site.blocking = Some(true);
+    site.blocked = Some(23);
+    if let Some(origin) = site.origin.clone() {
+        site.permissions = [
+            SitePermissionKind::Geolocation,
+            SitePermissionKind::Notifications,
+        ]
+        .into_iter()
+        .map(|kind| SitePermission {
+            origin: origin.clone(),
+            kind,
+            decision: RememberedPagePermission::Allow,
+            scheme: None,
+        })
+        .collect();
+    }
+}
+
+fn article() -> Vec<PagePassage> {
+    let part = |role, text: &str| PagePassage {
+        id: 0,
+        role,
+        text: text.into(),
+        verbatim: true,
+        value: None,
+        region: 0,
+        href: None,
+    };
+    use PageRole::{Heading, ListItem, Text};
+    vec![
+        part(Heading(1), "Quiet hotels in Alfama"),
+        part(Text, "Alfama wakes early. The first tram grinds up from the river a little after six, and by seven the bakeries on Rua dos Remédios have their doors open. If you want to sleep through it, what matters is less the hotel than the street it stands on."),
+        part(Text, "We spent nine nights in nine places between the cathedral and the pantheon, and kept a note of what could be heard at midnight and at six in the morning with the window open."),
+        part(Heading(2), "What to look for"),
+        part(Text, "A room on an inner courtyard is worth more than a view. The houses here share walls, and the sound that carries is the sound of the lane in front."),
+        part(ListItem, "Ask for the side away from the tram line."),
+        part(ListItem, "Streets that end in stairs have no cars at all."),
+        part(ListItem, "Fado houses close at two, and not all of them are quiet about it."),
+        part(Heading(2), "Three we would go back to"),
+        part(Text, "The smallest of them has five rooms around a lemon tree and no sign on the door. Breakfast is whatever the owner’s sister has baked, and it is on the table until you come down for it."),
+    ]
+}
+
 fn word(look: Appearance) -> &'static str {
     match look {
         Appearance::Light => "light",
@@ -664,6 +739,108 @@ fn render(
             pass(&mut cx, 3)?;
             act(&mut cx, &|s, w, cx| s.try_example(1, w, cx))?;
             pass(&mut cx, 40)?;
+        }
+        Shot::Page(which) => {
+            act(&mut cx, &|s, w, cx| s.open(page, w, cx))?;
+            pass(&mut cx, 14)?;
+            let state = PageState {
+                url: match which {
+                    "insecure" => "http://travel.example/hotels/alfama?guests=2".into(),
+                    _ => "https://travel.example/hotels/alfama?guests=2".into(),
+                },
+                title: "Quiet hotels in Alfama".into(),
+                loading: which == "loading",
+                back: true,
+                audible: which == "sound",
+                ..Default::default()
+            };
+            let mut tools = Tools::default();
+            tools.zoom = Some(if which == "sound" { 125 } else { 100 });
+            match which {
+                "find" => tools.matches = Some((14, Some(3))),
+                "find-none" => tools.matches = Some((0, None)),
+                "reader" => tools.reading = Some(Reading::Reader(article().into())),
+                "source" => {
+                    tools.reading = Some(Reading::Source {
+                        html: include_str!("page.html").into(),
+                        truncated: false,
+                    })
+                }
+                _ => {}
+            }
+            if which == "beside" {
+                act(&mut cx, &|s, _, cx| {
+                    s.command_open("https://maps.example/lisbon", cx)
+                })?;
+                pass(&mut cx, 16)?;
+                act(&mut cx, &|s, w, cx| s.open_first_two(w, cx))?;
+                pass(&mut cx, 14)?;
+            }
+            let (state, tools) = (&state, &tools);
+            act(&mut cx, &|s, _, cx| {
+                s.pretend_page(page, state.clone(), tools.clone(), cx)
+            })?;
+            match which {
+                "find" | "find-none" => act(&mut cx, &|s, w, cx| s.find_in_page("river", w, cx))?,
+                "address" => act(&mut cx, &|s, w, cx| {
+                    s.command(zephium_shell::Command::Field, w, cx)
+                })?,
+                "hover" => {
+                    cx.update_window(any, |_, window, cx| {
+                        let at = PlatformInput::MouseMove(MouseMoveEvent {
+                            position: point(px(820.), px(28.)),
+                            ..Default::default()
+                        });
+                        window.dispatch_event(at, cx);
+                    })?;
+                }
+                "site" | "site-clear" | "menu" => {
+                    draw(&mut cx)?;
+                    let at = if which == "menu" { 1408. } else { 1042. };
+                    let press = |cx: &mut HeadlessAppContext, at: f32, y: f32| {
+                        let (position, button) = (point(px(at), px(y)), MouseButton::Left);
+                        cx.update_window(any, |_, window, cx| {
+                            let down = MouseDownEvent {
+                                button,
+                                position,
+                                click_count: 1,
+                                ..Default::default()
+                            };
+                            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                            let up = MouseUpEvent {
+                                button,
+                                position,
+                                click_count: 1,
+                                ..Default::default()
+                            };
+                            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+                        })
+                    };
+                    press(&mut cx, at, 28.)?;
+                    pass(&mut cx, 8)?;
+                    act(&mut cx, &|s, _, cx| s.pretend_site(of_site, cx))?;
+                    act(&mut cx, &|s, _, cx| {
+                        s.pretend_page(page, state.clone(), tools.clone(), cx)
+                    })?;
+                    if which == "site-clear" {
+                        pass(&mut cx, 2)?;
+                        press(&mut cx, 1009., 226.)?;
+                        pass(&mut cx, 4)?;
+                    }
+                }
+                _ => {}
+            }
+            if which == "loading" {
+                for _ in 0..12 {
+                    cx.advance_clock(Duration::from_millis(60));
+                    draw(&mut cx)?;
+                }
+            }
+        }
+        Shot::Field(words) => {
+            act(&mut cx, &|s, w, cx| s.type_in_field("", w, cx))?;
+            pass(&mut cx, 8)?;
+            act(&mut cx, &|s, w, cx| s.type_in_field(words, w, cx))?;
         }
         Shot::StartOpens => {
             act(&mut cx, &|s, w, cx| s.open_start(w, cx))?;

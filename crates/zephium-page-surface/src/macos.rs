@@ -87,6 +87,9 @@ impl Host {
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.native.focus_handle(cx).focus(window, cx);
     }
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.native.focus_handle(cx).is_focused(window)
+    }
     pub fn blur(&self, _: &mut Window) {}
     pub fn reserve<A: gpui::Action>(&self) {
         self.native.reserve_action::<A>();

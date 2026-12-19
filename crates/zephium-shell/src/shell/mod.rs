@@ -18,6 +18,7 @@ mod icons;
 mod menu;
 mod note;
 mod notices;
+mod page;
 mod paint;
 pub mod places;
 pub mod search;
@@ -90,6 +91,15 @@ pub mod actions {
             OpenBookmarks,
             OpenDownloads,
             KeepPage,
+            FindWords,
+            FindNext,
+            FindPrevious,
+            ReadPage,
+            SideBySide,
+            CopyLink,
+            SavePage,
+            PrintPage,
+            PageSource,
             PrivateWindow,
             About,
         ]
@@ -123,9 +133,6 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
-        KeyBinding::new(key!("0"), ShowAll, at),
-        KeyBinding::new(key!("="), ZoomIn, at),
-        KeyBinding::new(key!("-"), ZoomOut, at),
     ]);
     cx.bind_keys([
         KeyBinding::new(key!("g"), GroupSelected, Some("Canvas")),
@@ -177,6 +184,9 @@ fn set_menus(cx: &mut gpui::App) {
             MenuItem::action("Open Address…", FocusField),
             MenuItem::action("New Private Window", PrivateWindow),
             MenuItem::separator(),
+            MenuItem::action("Save Page…", SavePage),
+            MenuItem::action("Print…", PrintPage),
+            MenuItem::separator(),
             MenuItem::action("Close Card", CloseCard),
         ]),
         Menu::new("Edit").items([
@@ -187,12 +197,21 @@ fn set_menus(cx: &mut gpui::App) {
             MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
             MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Copy Link", CopyLink),
+            MenuItem::action("Find in Page…", FindWords),
+            MenuItem::action("Find Next", FindNext),
+            MenuItem::action("Find Previous", FindPrevious),
         ]),
         Menu::new("View").items([
             MenuItem::action("Sidebar", ToggleSidebar),
             MenuItem::action("Downloads", Downloads),
             MenuItem::separator(),
-            MenuItem::action("Show Whole Canvas", ShowAll),
+            MenuItem::action("Reader", ReadPage),
+            MenuItem::action("Side by Side", SideBySide),
+            MenuItem::action("View Source", PageSource),
+            MenuItem::separator(),
+            MenuItem::action("Usual Size", ShowAll),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
         ]),
@@ -242,8 +261,10 @@ pub enum Command {
     Downloads,
     Recent,
     Reload,
+    StopLoading,
     Back,
     Forward,
+    SideBySide,
     Escape,
 }
 
@@ -302,6 +323,7 @@ pub struct Shell {
     material: Option<crate::material::Material>,
     top: Spring,
     place: Place,
+    front: page::Front,
     waiting: Option<(Move, CardId, Task<()>)>,
     remove_after: Option<CardId>,
 
@@ -469,6 +491,7 @@ impl Shell {
             material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
+            front: Default::default(),
             waiting: None,
             remove_after: None,
 
@@ -797,6 +820,7 @@ impl Shell {
         }
         self.waiting = None;
         self.place = Place::Canvas;
+        self.front.beside = None;
         self.board.borrow_mut().open = None;
         self.top.set(0., true);
         self.save_camera(cx);
@@ -897,6 +921,9 @@ impl Shell {
         self.focus_note = None;
         self.save_camera(cx);
         self.touch(id);
+        if self.enter_side(id, window, cx) {
+            return;
+        }
         match card.kind {
             CardKind::Note(_) => {
                 self.go_to(id, cx);
@@ -979,6 +1006,10 @@ impl Shell {
         }
         self.field.close(window, cx);
         self.pages.borrow_mut().blur(id, &self.focus, window, cx);
+        if let Some(beside) = self.front.beside.take() {
+            let mut pages = self.pages.borrow_mut();
+            pages.blur(beside.card, &self.focus, window, cx);
+        }
         self.top.set(0., self.reduce());
         self.place = Place::Closing(id);
         let fresh = self.remove_after != Some(id)
@@ -1029,6 +1060,9 @@ impl Shell {
     }
 
     fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_side(window, cx) {
+            return;
+        }
         match self.place {
             Place::Open(id) | Place::Opening(id) => {
                 self.remove_after = Some(id);
@@ -1215,6 +1249,7 @@ impl Shell {
     fn picture_live(&mut self, cx: &mut Context<Self>) {
         let mut ids: Vec<CardId> = self.board.borrow().reveals.keys().copied().collect();
         ids.extend(self.place.card());
+        ids.extend(self.front.beside.as_ref().map(|b| b.card));
         let pages = self.pages.borrow();
         for id in ids {
             if pages.presented(id) {
@@ -1272,6 +1307,12 @@ impl Shell {
                     cx.notify();
                 }
             }
+            Command::StopLoading => {
+                if let Some(id) = self.open_page_id() {
+                    self.pages.borrow_mut().stop(id);
+                }
+            }
+            Command::SideBySide => self.side_by_side(window, cx),
             Command::Back => {
                 if let Some(id) = self.open_page_id() {
                     self.pages.borrow_mut().back(id);
@@ -1294,7 +1335,7 @@ impl Shell {
 
     /// The card that fills the canvas, while nothing lies over it.
     fn shown_card(&self) -> Option<CardId> {
-        self.place.card().filter(|_| self.places.open.is_none())
+        self.front_card().filter(|_| self.places.open.is_none())
     }
 
     /// How the page on a card stands, as the host says it.
@@ -1332,6 +1373,9 @@ impl Shell {
             self.side.renaming = None;
             return;
         }
+        if self.end_find(window, cx) || self.end_reading(cx) {
+            return;
+        }
         if self.side.focus.is_focused(window) {
             self.return_focus(window, cx);
             return;
@@ -1348,7 +1392,10 @@ impl Shell {
 
     fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.place {
-            Place::Open(id) => self.pages.borrow_mut().focus(id, window, cx),
+            Place::Open(id) => {
+                let id = self.front_card().unwrap_or(id);
+                self.pages.borrow_mut().focus(id, window, cx)
+            }
             _ => self.focus_canvas(window, cx),
         }
     }
@@ -1365,7 +1412,7 @@ impl Shell {
         if list.is_empty() {
             return;
         }
-        if let Some(id) = self.place.card() {
+        if let Some(id) = self.front_card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
         self.focus.focus(window, cx);
@@ -1373,7 +1420,7 @@ impl Shell {
         let at = match self.switcher {
             Some(i) => i as isize + step,
             None => {
-                if self.place.card() == Some(list[0]) {
+                if self.front_card() == Some(list[0]) {
                     step
                 } else if step > 0 {
                     0
@@ -1413,7 +1460,7 @@ impl Shell {
             return;
         };
         if let Some(id) = self.recent_list().get(i).copied() {
-            if self.place.card() == Some(id) {
+            if self.front_card() == Some(id) {
                 self.return_focus(window, cx);
             } else {
                 self.open_card(id, window, cx);

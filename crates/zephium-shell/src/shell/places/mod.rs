@@ -7,6 +7,7 @@ use gpui::{
     IntoElement, ParentElement, SharedString, Styled, UniformListScrollHandle, Window,
 };
 use gpui_component::input::InputState;
+pub(in crate::shell) use settings_owned::what;
 use zephium_core::tasks::Date;
 use zephium_ui::parts::place::column;
 use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
@@ -389,7 +390,7 @@ impl Shell {
         let weak = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             let _ = weak.update(cx, |this, cx| {
-                if let Some(id) = this.place.card() {
+                if let Some(id) = this.front_card() {
                     let focus = this
                         .places
                         .focus
