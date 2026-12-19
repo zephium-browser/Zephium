@@ -264,16 +264,16 @@ impl WorkBrowserHumanCheck {
     }
     /// Native callback settles once; no result can revive an expired request.
     pub fn finish(&self, result: Option<bool>) {
-        if let Ok(mut value) = self.0.result.lock() {
-            if value.is_none() {
-                *value = Some(
-                    if self.0.requested.elapsed() < std::time::Duration::from_secs(2) {
-                        result
-                    } else {
-                        None
-                    },
-                );
-            }
+        if let Ok(mut value) = self.0.result.lock()
+            && value.is_none()
+        {
+            *value = Some(
+                if self.0.requested.elapsed() < std::time::Duration::from_secs(2) {
+                    result
+                } else {
+                    None
+                },
+            );
         }
     }
 }
@@ -312,12 +312,11 @@ impl WorkBrowserHumanProgress {
     /// Navigation or retirement invalidates even an already answered request.
     /// Late callbacks cannot overwrite this refusal.
     pub fn invalidate_wall_check(&self) {
-        if let Ok(slot) = self.0.check.lock() {
-            if let Some(check) = slot.as_ref() {
-                if let Ok(mut result) = check.0.result.lock() {
-                    *result = Some(None);
-                }
-            }
+        if let Ok(slot) = self.0.check.lock()
+            && let Some(check) = slot.as_ref()
+            && let Ok(mut result) = check.0.result.lock()
+        {
+            *result = Some(None);
         }
     }
     /// Captured only when a new native survey begins; an older in-flight

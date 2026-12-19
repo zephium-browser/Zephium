@@ -486,10 +486,9 @@ impl SemanticRetainedReadEvidence {
             .last_seen
             .as_ref()
             .is_some_and(|ack| !current.matches_acknowledgement(ack))
+            && let Some(stats) = self.last_empty
         {
-            if let Some(stats) = self.last_empty {
-                merge_omitted_stats(&mut current.stats, stats);
-            }
+            merge_omitted_stats(&mut current.stats, stats);
         }
         // Preserve focused details and earlier pages; old same-page viewport chrome
         // gets only unused space after current facts.

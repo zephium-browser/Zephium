@@ -555,16 +555,15 @@ impl EngineHost {
             }
         };
         self.finish_content_rule_preflight(digest, preflight);
-        if self.shutdown_completion.is_none() {
-            if let Ok(native) = &result {
-                self.content_rule_cache_gc_pending = true;
+        if self.shutdown_completion.is_none()
+            && let Ok(native) = &result
+        {
+            self.content_rule_cache_gc_pending = true;
+            self.declarative_content_policy_cache
+                .retain(|_, cached| cached.strong_count() != 0);
+            if self.declarative_content_policy_cache.len() < MAX_SHARED_NATIVE_CONTENT_POLICIES {
                 self.declarative_content_policy_cache
-                    .retain(|_, cached| cached.strong_count() != 0);
-                if self.declarative_content_policy_cache.len() < MAX_SHARED_NATIVE_CONTENT_POLICIES
-                {
-                    self.declarative_content_policy_cache
-                        .insert(digest, std::rc::Rc::downgrade(native));
-                }
+                    .insert(digest, std::rc::Rc::downgrade(native));
             }
         }
         for (profile, generation) in waiters {
@@ -1641,7 +1640,7 @@ fn parse_content_rule_identifier(identifier: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut digest = [0u8; 32];
-    for (index, pair) in encoded.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in encoded.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let high = hex_nibble(pair[0])?;
         let low = hex_nibble(pair[1])?;
         digest[index] = (high << 4) | low;

@@ -94,10 +94,8 @@ pub(crate) fn record_installed_block(
     counter: Option<&zephium_core::blocker::BlockedLoadCounter>,
     installed: bool,
 ) {
-    if installed {
-        if let Some(counter) = counter {
-            counter.0.fetch_add(1, Ordering::Relaxed);
-        }
+    if installed && let Some(counter) = counter {
+        counter.0.fetch_add(1, Ordering::Relaxed);
     }
 }
 

@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::RwLock;
+#[cfg(not(target_os = "windows"))]
+use std::sync::Arc;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, OnceLock,
+    OnceLock, RwLock,
 };
 use zephium_core::accelerator::{Accelerator, AcceleratorError, Platform};
 use zephium_core::commands::{self, Group, KeymapError, ResolvedCommand};

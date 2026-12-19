@@ -220,14 +220,13 @@ pub fn registrable_site(target: &ContextNavigationTarget) -> Option<String> {
         .host_str()?
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if matches!(target.as_url().host(), Some(url::Host::Domain(_))) {
-        if let Some(domain) =
+    if matches!(target.as_url().host(), Some(url::Host::Domain(_)))
+        && let Some(domain) =
             psl::domain(host.as_bytes()).filter(|domain| domain.suffix().is_known())
-        {
-            return std::str::from_utf8(domain.as_bytes())
-                .ok()
-                .map(str::to_owned);
-        }
+    {
+        return std::str::from_utf8(domain.as_bytes())
+            .ok()
+            .map(str::to_owned);
     }
     Some(host)
 }

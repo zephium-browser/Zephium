@@ -920,18 +920,17 @@ impl AgentContextTask {
             self.refuse(ContextPortFailure::NativeRefused);
             return;
         }
-        if let ContextNativeEvent::ShutdownAuditSettled(settlement) = &event {
-            if let Ok(snapshot) = settlement.outcome() {
-                self.permit.admission.verify_native_shutdown(snapshot);
-            }
+        if let ContextNativeEvent::ShutdownAuditSettled(settlement) = &event
+            && let Ok(snapshot) = settlement.outcome()
+        {
+            self.permit.admission.verify_native_shutdown(snapshot);
         }
-        if let ContextNativeEvent::ResourceAuditSettled(settlement) = &event {
-            if !settlement
+        if let ContextNativeEvent::ResourceAuditSettled(settlement) = &event
+            && !settlement
                 .outcome()
                 .is_ok_and(AgentPortAdmission::native_resources_are_empty)
-            {
-                self.permit.admission.invalidate_retirement_audit();
-            }
+        {
+            self.permit.admission.invalidate_retirement_audit();
         }
         self.request = None;
         self.permit.release();
@@ -1251,14 +1250,14 @@ impl AgentBrowserLifetimeFactory {
             group.retire()?;
         }
         state.group = None;
-        if let Some(active) = state.active.clone() {
-            if let Err(failure) = active.retire_for_successor() {
-                drop(state);
-                if failure == ContextPortFailure::Shutdown {
-                    active.report_fatal_once();
-                }
-                return Err(failure);
+        if let Some(active) = state.active.clone()
+            && let Err(failure) = active.retire_for_successor()
+        {
+            drop(state);
+            if failure == ContextPortFailure::Shutdown {
+                active.report_fatal_once();
             }
+            return Err(failure);
         }
         let mut admission = AgentPortAdmission::new(self.inner.fatal.clone());
         admission.lineage_failed = Some(self.inner.failed.clone());
@@ -1298,14 +1297,13 @@ impl AgentBrowserLifetimeFactory {
             active.retire_for_successor()?;
         }
         state.active = None;
-        if let Some(group) = &state.group {
-            if group.work != work
+        if let Some(group) = &state.group
+            && (group.work != work
                 || group.capacity != usize::from(capacity)
-                || group.sealed.load(Ordering::Acquire)
-            {
-                group.retire()?;
-                state.group = None;
-            }
+                || group.sealed.load(Ordering::Acquire))
+        {
+            group.retire()?;
+            state.group = None;
         }
         let group = state
             .group
@@ -1840,14 +1838,12 @@ fn dispatch_to_host(task: AgentContextTask) {
         if let Some(task) = task {
             host.handle_agent_context_task(task);
         }
-    }) {
-        if let Some(task) = slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            task.refuse(ContextPortFailure::Shutdown);
-        }
+    }) && let Some(task) = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    {
+        task.refuse(ContextPortFailure::Shutdown);
     }
 }
 
@@ -1863,14 +1859,12 @@ fn dispatch_screenshot_to_host(task: AgentScreenshotTask) {
         if let Some(task) = task {
             host.handle_agent_screenshot_task(task);
         }
-    }) {
-        if let Some(task) = slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            task.refuse(SemanticScreenshotNativeFailure::Shutdown);
-        }
+    }) && let Some(task) = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    {
+        task.refuse(SemanticScreenshotNativeFailure::Shutdown);
     }
 }
 
@@ -1886,14 +1880,12 @@ fn dispatch_action_to_host(task: AgentActionTask) {
         if let Some(task) = task {
             host.handle_agent_action_task(task);
         }
-    }) {
-        if let Some(task) = slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            task.refuse(SemanticActionNativeFailure::Shutdown);
-        }
+    }) && let Some(task) = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    {
+        task.refuse(SemanticActionNativeFailure::Shutdown);
     }
 }
 

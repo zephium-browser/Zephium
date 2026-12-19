@@ -54,13 +54,12 @@ pub fn remember_agent_work_record(
         return false;
     }
     let clean = inventory.len() - outstanding_agent_work_runs(inventory);
-    if clean > RETAINED_CLEAN_AGENT_WORK_RUNS {
-        if let Some(oldest) = inventory
+    if clean > RETAINED_CLEAN_AGENT_WORK_RUNS
+        && let Some(oldest) = inventory
             .iter()
             .position(|old| old.is_clean_terminal() && old.key() != record.key())
-        {
-            inventory.remove(oldest);
-        }
+    {
+        inventory.remove(oldest);
     }
     true
 }

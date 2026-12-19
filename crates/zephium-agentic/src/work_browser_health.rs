@@ -282,10 +282,6 @@ mod tests {
 
     #[test]
     fn construction_timeout_survives_retirement_without_reclassifying_other_failures() {
-        struct WakeOnce;
-        impl std::task::Wake for WakeOnce {
-            fn wake(self: Arc<Self>) {}
-        }
         for timed_out in [false, true] {
             let mut rows = WorkBrowserResources::new(
                 WorkId::generate(),
@@ -300,7 +296,7 @@ mod tests {
                 )
                 .unwrap();
             let (mut health, reporter) = track(request.resource().clone());
-            health.register(Arc::new(WakeOnce).into());
+            health.register(std::task::Waker::noop().clone());
             assert!(reporter.install(request.resource()));
             assert!(!health.construction_timed_out());
             if timed_out {
@@ -317,10 +313,6 @@ mod tests {
 
     #[test]
     fn poisoned_registration_cannot_remain_current() {
-        struct WakeOnce;
-        impl std::task::Wake for WakeOnce {
-            fn wake(self: Arc<Self>) {}
-        }
         let mut rows =
             WorkBrowserResources::new(WorkId::generate(), zephium_core::ids::ProfileId::generate());
         let request = rows
@@ -332,7 +324,7 @@ mod tests {
             )
             .unwrap();
         let (mut health, reporter) = track(request.resource().clone());
-        health.register(Arc::new(WakeOnce).into());
+        health.register(std::task::Waker::noop().clone());
         assert!(reporter.install(request.resource()));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _held = health.state.waker.lock().unwrap();

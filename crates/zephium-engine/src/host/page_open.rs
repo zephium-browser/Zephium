@@ -83,13 +83,13 @@ impl EngineHost {
                 )
             })
         });
-        if let Some((permit, navigation, epoch, finished)) = facts {
-            if self.emit_navigation_observation(id, &permit, &navigation, epoch) {
-                if finished {
-                    self.complete_title_attribution(id, &permit, &navigation, epoch);
-                }
-                self.emit_navigation_ready(id, &permit, &navigation, epoch);
+        if let Some((permit, navigation, epoch, finished)) = facts
+            && self.emit_navigation_observation(id, &permit, &navigation, epoch)
+        {
+            if finished {
+                self.complete_title_attribution(id, &permit, &navigation, epoch);
             }
+            self.emit_navigation_ready(id, &permit, &navigation, epoch);
         }
     }
 

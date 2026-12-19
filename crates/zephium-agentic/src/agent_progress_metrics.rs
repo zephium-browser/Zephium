@@ -479,12 +479,12 @@ impl AgentRunProgressMetrics {
             }
         }
 
-        if matches!(projection, ProjectionKind::SchedulingActive) {
-            if let Some(queued_at) = next_node.queued_at {
-                next_queue_wait =
-                    next_queue_wait.checked_record(duration_millis(recorded_at, queued_at)?)?;
-                next_node.queued_at = None;
-            }
+        if matches!(projection, ProjectionKind::SchedulingActive)
+            && let Some(queued_at) = next_node.queued_at
+        {
+            next_queue_wait =
+                next_queue_wait.checked_record(duration_millis(recorded_at, queued_at)?)?;
+            next_node.queued_at = None;
         }
 
         if let Some(human_wait_at) = next_node.human_wait_at {
@@ -618,15 +618,15 @@ impl AgentRunProgressMetrics {
                 next_terminal_nodes = next_terminal_nodes
                     .checked_add(1)
                     .ok_or(AgentProgressMetricError::Overflow)?;
-                if let AgentSupervisorExecutionOutcome::Cancelled(cancellation) = outcome {
-                    if cancellation.reason() == AgentSupervisorCancellationReason::HumanTakeover {
-                        match self
-                            .takeover_cancellations
-                            .binary_search(&cancellation.id())
-                        {
-                            Ok(_) => {}
-                            Err(index) => takeover_insert = Some((index, cancellation.id())),
-                        }
+                if let AgentSupervisorExecutionOutcome::Cancelled(cancellation) = outcome
+                    && cancellation.reason() == AgentSupervisorCancellationReason::HumanTakeover
+                {
+                    match self
+                        .takeover_cancellations
+                        .binary_search(&cancellation.id())
+                    {
+                        Ok(_) => {}
+                        Err(index) => takeover_insert = Some((index, cancellation.id())),
                     }
                 }
                 if node == self.root {

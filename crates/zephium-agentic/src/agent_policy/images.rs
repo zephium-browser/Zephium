@@ -285,10 +285,10 @@ impl AgentRunPolicy {
             .host
             .before_disclosure(image.id(), image.context(), &origin, public, deadline)
             .await;
-        if owners.host.private_disclosure_recorded() {
-            if let Some(proof) = &owners.anonymous {
-                proof.revoke_private_disclosure();
-            }
+        if owners.host.private_disclosure_recorded()
+            && let Some(proof) = &owners.anonymous
+        {
+            proof.revoke_private_disclosure();
         }
         let host = acknowledged.ok_or(AgentPolicyError::Authority)?;
         let owners = self

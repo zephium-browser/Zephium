@@ -674,10 +674,10 @@ impl ContextConstructionSettlement {
         outcome: Result<ContextConstructionProof, ContextPortFailure>,
     ) -> Result<Self, ContextPortContractError> {
         require_operation(operation, ContextOperationKind::Construct)?;
-        if let Ok(proof) = outcome {
-            if proof.kind() != operation.context().identity().kind() {
-                return Err(ContextPortContractError::ContextKind);
-            }
+        if let Ok(proof) = outcome
+            && proof.kind() != operation.context().identity().kind()
+        {
+            return Err(ContextPortContractError::ContextKind);
         }
         Ok(Self { operation, outcome })
     }

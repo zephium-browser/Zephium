@@ -717,10 +717,9 @@ impl AgentProviderObservationRefusal {
         if matches!(
             self.1,
             InspectionRefusal::Unchanged | InspectionRefusal::Streak | InspectionRefusal::Withheld
-        ) {
-            if let Some(targets) = &mut action_targets {
-                targets.initial_snapshot_refused = true;
-            }
+        ) && let Some(targets) = &mut action_targets
+        {
+            targets.initial_snapshot_refused = true;
         }
         // Match progressive capture checkpointing: keep current refs exactly
         // once, approved intent and policy-bound progress. Old tool replay is

@@ -970,44 +970,43 @@ impl<'a> SemanticReadResult<'a> {
                 })
             })
             .collect();
-        if let Some(name) = identity.first().and_then(|id| self.fragment(*id)) {
-            if name
+        if let Some(name) = identity.first().and_then(|id| self.fragment(*id))
+            && name
                 .record_root()
                 .is_some_and(|root| self.property_cards.contains(&root))
-                && name.provenance().frame().frame() == crate::FrameId::MAIN
-            {
-                let card_image = |fragment: &SemanticReadFragment<'_>| {
-                    fragment.record_root() == name.record_root()
-                        && fragment.provenance().frame() == name.provenance().frame()
-                        && fragment.provenance().snapshot() == name.provenance().snapshot()
-                        && fragment.provenance().observation() == name.provenance().observation()
-                        && fragment.field() == SemanticReadField::ImageSource
-                        && fragment.provenance().sensitivity() == SemanticSensitivity::Public
-                };
-                let primary = self
-                    .fragments
-                    .iter()
-                    .copied()
-                    .filter(card_image)
-                    .find(|image| {
-                        self.fragments.iter().any(|label| {
-                            label.provenance() == image.provenance()
-                                && label.field() == SemanticReadField::AccessibleName
-                                && label.verbatim_text() == Some("Property photo")
-                        })
-                    });
-                if let Some(primary) = primary {
-                    return vec![primary];
-                }
-                images.retain(card_image);
-                images.truncate(1);
-                if images.is_empty() {
-                    let mut structural = self.fragments.iter().copied().filter(card_image);
-                    if let Some(first) = structural.next() {
-                        if structural.all(|other| other.content() == first.content()) {
-                            images.push(first);
-                        }
-                    }
+            && name.provenance().frame().frame() == crate::FrameId::MAIN
+        {
+            let card_image = |fragment: &SemanticReadFragment<'_>| {
+                fragment.record_root() == name.record_root()
+                    && fragment.provenance().frame() == name.provenance().frame()
+                    && fragment.provenance().snapshot() == name.provenance().snapshot()
+                    && fragment.provenance().observation() == name.provenance().observation()
+                    && fragment.field() == SemanticReadField::ImageSource
+                    && fragment.provenance().sensitivity() == SemanticSensitivity::Public
+            };
+            let primary = self
+                .fragments
+                .iter()
+                .copied()
+                .filter(card_image)
+                .find(|image| {
+                    self.fragments.iter().any(|label| {
+                        label.provenance() == image.provenance()
+                            && label.field() == SemanticReadField::AccessibleName
+                            && label.verbatim_text() == Some("Property photo")
+                    })
+                });
+            if let Some(primary) = primary {
+                return vec![primary];
+            }
+            images.retain(card_image);
+            images.truncate(1);
+            if images.is_empty() {
+                let mut structural = self.fragments.iter().copied().filter(card_image);
+                if let Some(first) = structural.next()
+                    && structural.all(|other| other.content() == first.content())
+                {
+                    images.push(first);
                 }
             }
         }
@@ -1647,35 +1646,35 @@ impl<'a> SemanticReadBuilder<'a> {
                 SemanticReadContent::Text(text),
             );
         }
-        if self.url_sources & 1 != 0 {
-            if let Some(target) = node.link_destination() {
-                let value = target.as_url().as_str();
-                self.admit(
-                    snapshot,
-                    node,
-                    SemanticReadField::LinkDestination,
-                    SemanticReadContent::ValuePreview(SemanticValuePreview::retained(
-                        value,
-                        value.len(),
-                        false,
-                    )),
-                );
-            }
+        if self.url_sources & 1 != 0
+            && let Some(target) = node.link_destination()
+        {
+            let value = target.as_url().as_str();
+            self.admit(
+                snapshot,
+                node,
+                SemanticReadField::LinkDestination,
+                SemanticReadContent::ValuePreview(SemanticValuePreview::retained(
+                    value,
+                    value.len(),
+                    false,
+                )),
+            );
         }
-        if self.url_sources & 2 != 0 {
-            if let Some(target) = node.image_source() {
-                let value = target.as_url().as_str();
-                self.admit(
-                    snapshot,
-                    node,
-                    SemanticReadField::ImageSource,
-                    SemanticReadContent::ValuePreview(SemanticValuePreview::retained(
-                        value,
-                        value.len(),
-                        false,
-                    )),
-                );
-            }
+        if self.url_sources & 2 != 0
+            && let Some(target) = node.image_source()
+        {
+            let value = target.as_url().as_str();
+            self.admit(
+                snapshot,
+                node,
+                SemanticReadField::ImageSource,
+                SemanticReadContent::ValuePreview(SemanticValuePreview::retained(
+                    value,
+                    value.len(),
+                    false,
+                )),
+            );
         }
         match node.value() {
             Some(SemanticValueSummary::Text(value)) if !value.is_empty() => {

@@ -882,13 +882,12 @@ impl WorkBrowserResources {
             return Err(WorkBrowserResourceError::Capacity);
         }
         let sequence = self.next()?;
-        if let Some(proof) = &anonymous_read_authority {
-            if !document
+        if let Some(proof) = &anonymous_read_authority
+            && !document
                 .as_ref()
                 .is_some_and(|document| proof.claim_resource(context, self.profile, document, now))
-            {
-                return Err(WorkBrowserResourceError::Source);
-            }
+        {
+            return Err(WorkBrowserResourceError::Source);
         }
         let join = WorkBrowserResourceJoin {
             identity: WorkBrowserResourceIdentity {
@@ -1278,16 +1277,15 @@ impl WorkBrowserResources {
                     && row.observation.is_none()
                     && row.navigation.is_none()
                     && row.action.is_none()
+                    && let Some(lease) = row.lease.take()
                 {
-                    if let Some(lease) = row.lease.take() {
-                        row.phase = WorkBrowserResourcePhase::Retained;
-                        return Ok(WorkBrowserResourceEvent::LeaseEnded(
-                            WorkBrowserLeaseEnded {
-                                lease,
-                                delivery: completion.delivery,
-                            },
-                        ));
-                    }
+                    row.phase = WorkBrowserResourcePhase::Retained;
+                    return Ok(WorkBrowserResourceEvent::LeaseEnded(
+                        WorkBrowserLeaseEnded {
+                            lease,
+                            delivery: completion.delivery,
+                        },
+                    ));
                 }
                 WorkBrowserResourceFailure::DrainUnproven
             }

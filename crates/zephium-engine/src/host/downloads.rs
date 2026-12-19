@@ -753,10 +753,11 @@ impl Downloads {
             let Some((received, total)) = platform::progress(&native) else {
                 continue;
             };
-            if let Some(transfer) = self.active.borrow_mut().get_mut(&id) {
-                if !transfer.cancelling && transfer.record.update_progress(received, total) {
-                    changed.push(transfer.partition.profile());
-                }
+            if let Some(transfer) = self.active.borrow_mut().get_mut(&id)
+                && !transfer.cancelling
+                && transfer.record.update_progress(received, total)
+            {
+                changed.push(transfer.partition.profile());
             }
         }
         for (id, transfer) in self.active.borrow().iter() {
@@ -863,10 +864,8 @@ impl Downloads {
                     .retain(|owner, _| profile.is_some_and(|profile| *owner != profile));
                 let clean =
                     !self.persistence_failed.get() && self.finish_retirement_recovery(profile);
-                if clean {
-                    if let Some(profile) = profile {
-                        self.drained_profiles.borrow_mut().insert(profile);
-                    }
+                if clean && let Some(profile) = profile {
+                    self.drained_profiles.borrow_mut().insert(profile);
                 }
                 done(clean);
             }

@@ -94,15 +94,7 @@ impl EventPermit {
     }
 
     pub(super) fn allows_target(&self, target: &str) -> bool {
-        if navigation::is_allowed_str(target) {
-            return true;
-        }
-        #[cfg(target_os = "windows")]
-        if let (Some(grants), Ok(url)) = (&self.extensions, url::Url::parse(target)) {
-            return navigation::extension_document_id(&url)
-                .is_some_and(|id| grants.lock().is_ok_and(|grants| grants.contains(id)));
-        }
-        false
+        navigation::is_allowed_str(target)
     }
 
     #[cfg(any(not(all(unix, not(target_os = "macos"))), test))]
@@ -253,10 +245,10 @@ pub(super) fn queue_navigation_completion(
             host.complete_title_attribution(id, &queued_permit, &queued_navigation, epoch);
             host.emit_navigation_ready(id, &queued_permit, &queued_navigation, epoch);
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            if let Some((committed, url)) = queued_navigation.committed_snapshot() {
-                if committed == epoch {
-                    host.count_site_load(id, &url);
-                }
+            if let Some((committed, url)) = queued_navigation.committed_snapshot()
+                && committed == epoch
+            {
+                host.count_site_load(id, &url);
             }
         }
     });

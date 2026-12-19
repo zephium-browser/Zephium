@@ -333,11 +333,11 @@ impl WorkDocumentNavigation {
         })
     }
     pub(crate) fn bind_human_progress(&self, progress: zephium_agentic::WorkBrowserHumanProgress) {
-        if let Ok(mut state) = self.0.lock() {
-            if let Some(human) = state.human.as_mut() {
-                progress.record_verified_wall_clear(false);
-                human.progress = Some(progress);
-            }
+        if let Ok(mut state) = self.0.lock()
+            && let Some(human) = state.human.as_mut()
+        {
+            progress.record_verified_wall_clear(false);
+            human.progress = Some(progress);
         }
     }
     pub(crate) fn human_wall_probe(&self) -> Option<WorkHumanDocumentStamp> {

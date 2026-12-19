@@ -1682,13 +1682,13 @@ impl AgentSemanticRuntimeController {
         if let Some(completion) = actions.completion.take() {
             invoke_completion(completion, self.on_callback_panic.as_ref());
         }
-        if let Some((completion, parked)) = park_completion {
-            if std::panic::catch_unwind(AssertUnwindSafe(|| completion(parked))).is_err() {
-                invoke_unit_callback(
-                    self.on_invariant_failure.as_ref(),
-                    self.on_callback_panic.as_ref(),
-                );
-            }
+        if let Some((completion, parked)) = park_completion
+            && std::panic::catch_unwind(AssertUnwindSafe(|| completion(parked))).is_err()
+        {
+            invoke_unit_callback(
+                self.on_invariant_failure.as_ref(),
+                self.on_callback_panic.as_ref(),
+            );
         }
     }
 }
@@ -2423,15 +2423,15 @@ impl SemanticDocumentInstallation {
             }
             epochs.active.take()
         };
-        if let Some(old) = old {
-            if !clear_semantic_runtime_controller(
+        if let Some(old) = old
+            && !clear_semantic_runtime_controller(
                 &self.controller,
                 &self.handler_name,
                 Some(&old.world),
-            ) {
-                self.channel.registration_failed();
-                return Err(());
-            }
+            )
+        {
+            self.channel.registration_failed();
+            return Err(());
         }
         let Some(mtm) = MainThreadMarker::new() else {
             self.channel.registration_failed();

@@ -108,10 +108,10 @@ pub(crate) fn close_presentations(view: &wry::WebView, done: impl FnOnce() + 'st
     let completion = block2::RcBlock::new(move || {
         // WebKit has put the page back in its old slot, which the stage no
         // longer tracks; keep it from painting over the next tab meanwhile.
-        if let Some(page) = returned.load() {
-            if !in_transition(&page) {
-                page.setHidden(true);
-            }
+        if let Some(page) = returned.load()
+            && !in_transition(&page)
+        {
+            page.setHidden(true);
         }
         if let Some(done) = done.take() {
             done();

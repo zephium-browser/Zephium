@@ -94,10 +94,10 @@ impl WorkBrowserMediaProgress {
     }
     fn wake_public_asset(&self) {
         let waker = self.0.waker.lock().ok().and_then(|slot| slot.clone());
-        if let Some(waker) = waker {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake())).is_err() {
-                self.cancel();
-            }
+        if let Some(waker) = waker
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake())).is_err()
+        {
+            self.cancel();
         }
     }
     /// Native-only call after the retained runtime attests a CORS/network failure.

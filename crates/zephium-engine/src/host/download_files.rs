@@ -46,10 +46,10 @@ impl Destination {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&parent_path)
             .map_err(map_io)?;
-        if let Some(expected) = expected_directory {
-            if directory_identity(&parent.metadata().map_err(map_io)?) != expected {
-                return Err(DownloadError::Destination);
-            }
+        if let Some(expected) = expected_directory
+            && directory_identity(&parent.metadata().map_err(map_io)?) != expected
+        {
+            return Err(DownloadError::Destination);
         }
         let stage_name = CString::new(format!(".zephium-download-{id}"))
             .map_err(|_| DownloadError::Destination)?;

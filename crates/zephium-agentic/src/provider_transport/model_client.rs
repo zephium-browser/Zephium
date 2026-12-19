@@ -457,10 +457,10 @@ impl AgentProviderAttempt {
             }
             outcome.usage = spent;
             let action_error = contract.action_error(&outcome);
-            if let Some(error) = action_error {
-                if let Some(slot) = action_rejections.iter_mut().find(|slot| slot.is_none()) {
-                    *slot = Some(error);
-                }
+            if let Some(error) = action_error
+                && let Some(slot) = action_rejections.iter_mut().find(|slot| slot.is_none())
+            {
+                *slot = Some(error);
             }
             self.model_reply = Some(
                 crate::AgentProviderModelReplyFacts::default()
@@ -479,17 +479,16 @@ impl AgentProviderAttempt {
                     .saturating_add(last.input_tokens)
                     .saturating_add(REASK_INPUT_ALLOWANCE)
                     <= reserved
+                && let Some(messages) = contract.reask_runaway(&outcome)
             {
-                if let Some(messages) = contract.reask_runaway(&outcome) {
-                    ran_away = true;
-                    reasks += 1;
-                    request.messages.extend(messages);
-                    request.volatile_tail = 0;
-                    request.reasoning = None;
-                    request.max_output_tokens =
-                        u32::try_from(max_output - spent.output_tokens).unwrap_or(u32::MAX);
-                    continue;
-                }
+                ran_away = true;
+                reasks += 1;
+                request.messages.extend(messages);
+                request.volatile_tail = 0;
+                request.reasoning = None;
+                request.max_output_tokens =
+                    u32::try_from(max_output - spent.output_tokens).unwrap_or(u32::MAX);
+                continue;
             }
             // A provider without strict tool calling may answer with no call
             // or a malformed one. It is told exactly why and asked again,
