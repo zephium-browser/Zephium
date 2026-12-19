@@ -1,4 +1,5 @@
 //! Window authority is resolved before any work leaves the foreground thread.
+use crate::door::Product;
 use std::sync::{Arc, Mutex};
 use tokio::{
     sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore},
@@ -7,14 +8,11 @@ use tokio::{
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::WebviewEngine;
-use zephium_product::{
-    ProductService, Query, ResourceId, Scope, Step, TaskState, View, Workflow, WorkflowDetail,
-};
+use zephium_product::{Query, ResourceId, Scope, Step, TaskState, View, Workflow, WorkflowDetail};
+use zephium_workflows::{Browser, Draft, Recording};
 pub use zephium_workflows::{
-    Approval, Clock, Decision, Error, Follow, Outcome, Pause, PickChange, Picker, Preview, Reason,
-    Value,
+    Clock, Decision, Error, Follow, Outcome, Pause, PickChange, Picker, Preview, Reason, Value,
 };
-use zephium_workflows::{Browser, Draft, Recording, Runner};
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -52,6 +50,7 @@ impl Drop for Run {
 }
 
 pub(super) struct Jobs {
+    pub(super) actions: std::sync::OnceLock<Arc<crate::door::Native>>,
     settings: crate::owner::Feed<crate::settings::Settings>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     pub(super) unsaved: std::sync::atomic::AtomicBool,
@@ -62,6 +61,7 @@ impl Jobs {
     pub(super) fn new(settings: crate::owner::Feed<crate::settings::Settings>) -> Self {
         Self {
             settings,
+            actions: Default::default(),
             tasks: Default::default(),
             unsaved: Default::default(),
             playback: Default::default(),
@@ -124,7 +124,7 @@ pub(super) struct OpenPage {
 #[derive(Clone)]
 pub struct Workflows {
     pub(super) scope: Scope,
-    store: ProductService,
+    store: Product,
     browser: Browser,
     page: Option<OpenPage>,
     pub(super) jobs: Arc<Jobs>,
@@ -133,7 +133,7 @@ pub struct Workflows {
 impl Workflows {
     pub(super) fn new(
         partition: Partition,
-        store: ProductService,
+        store: Product,
         jobs: Arc<Jobs>,
         engine: Arc<WebviewEngine>,
         scope: Scope,
@@ -145,7 +145,8 @@ impl Workflows {
         Ok(Self {
             scope,
             store,
-            browser: Browser::new(engine, partition)?,
+            browser: Browser::new(engine, partition)?
+                .with_actions(jobs.actions.get().ok_or(Error::Unavailable)?.clone()),
             page,
             jobs,
         })
@@ -162,10 +163,6 @@ impl Workflows {
             _ => Err(Error::WorkflowNotFound),
         }
     }
-    pub fn allow_step(&self, workflow: &Workflow, index: usize) -> Result<Approval> {
-        Approval::exact(self.scope, workflow, index)
-    }
-
     fn acquire(&self) -> Result<(ItemId, watch::Receiver<bool>, OwnedSemaphorePermit)> {
         let page = self.page.as_ref().ok_or(Error::InvalidScope)?;
         if !matches!(page.visible.has_changed(), Ok(false)) || !*page.visible.borrow() {
@@ -317,25 +314,18 @@ impl Workflows {
             draft,
         })
     }
-    pub fn run(&self, id: ResourceId, allowed: Vec<Approval>) -> Result<Run> {
-        self.start(id, None, allowed, None)
-    }
     pub fn refresh(&self, id: ResourceId, piece: ResourceId) -> Result<Run> {
-        self.start(id, Some(piece), vec![], None)
+        self.start(id, Some(piece), None)
     }
-    pub fn run_reviewed(&self, workflow: Workflow) -> Result<Run> {
-        self.start(workflow.id, None, vec![], Some(workflow))
+    pub(super) fn run_reviewed(&self, workflow: Workflow) -> Result<Run> {
+        self.start(workflow.id, None, Some(workflow))
     }
     fn start(
         &self,
         id: ResourceId,
         piece: Option<ResourceId>,
-        allowed: Vec<Approval>,
         expected: Option<Workflow>,
     ) -> Result<Run> {
-        if allowed.len() > 128 {
-            return Err(Error::Capacity);
-        }
         let lease = self
             .jobs
             .playback
@@ -347,7 +337,9 @@ impl Workflows {
         let (pauses, mut waiting) = mpsc::channel(1);
         let (cancel, stop) = watch::channel(false);
         let report = tx.clone();
-        let runner = Runner::new(self.scope, self.store.clone(), self.browser.clone(), pauses)?
+        let runner = self
+            .store
+            .runner(self.scope, self.browser.clone(), pauses)?
             .on_step(move |run, index, step| {
                 let _ = report.try_send(Progress::Step {
                     run,
@@ -362,11 +354,7 @@ impl Workflows {
             let job = async {
                 match piece {
                     Some(p) => runner.refresh(id, p, stop).await,
-                    None => {
-                        runner
-                            .run_checked(id, expected.as_ref(), &allowed, stop)
-                            .await
-                    }
+                    None => runner.run_checked(id, expected.as_ref(), &[], stop).await,
                 }
             };
             tokio::pin!(job, shutdown);
@@ -498,7 +486,7 @@ impl Recorded {
         self.draft.name(name, command)?;
         let id = self.draft.workflow().id;
         let w = self.owner;
-        let mut runner = Runner::new(w.scope, w.store.clone(), w.browser, mpsc::channel(1).0)?;
+        let mut runner = w.store.runner(w.scope, w.browser, mpsc::channel(1).0)?;
         if let Some(page) = w.page {
             runner = runner.from_card(page.source);
         }

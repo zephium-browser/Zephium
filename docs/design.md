@@ -1,31 +1,28 @@
 # Design
 
 How Zephium looks, moves and behaves. Every builder reads this before touching
-an interface file. Numbers are measured and dated; change one only with a new
-measurement.
+an interface file.
 
-> **The look is in `crates/zephium-ui/src/look.toml`**: every colour, size,
-> corner, line and duration, each beside what it is for. `tokens.rs` reads it,
-> and `cargo run -p zephium-ui --example look -- --live` opens a window that
-> follows the file as it is saved. Screens use `zephium_ui::parts`.
->
-> Where the type, geometry, colour, material, icon and motion sections below
-> say something else, they describe the screens that have not moved over yet;
-> `zephium-ui/src/lib.rs` names them. The principles, interaction, agent-run
-> and checking sections stand.
+Every number is in one place, `crates/zephium-ui/src/look.toml`: each colour,
+size, corner, line and duration beside what it is for. `zephium_ui::tokens`
+reads it, `zephium_ui::parts` is everything a screen is built from, and
+`cargo run -p zephium-ui --example look -- --live` opens a window that follows
+the file as it is saved. This page says why; it repeats no numbers. The modules
+from before the look, named in `zephium-ui/src/lib.rs`, only serve screens that
+have not moved over yet.
 
 Zephium has its own look. The goal is a premium, polished product. Where
 someone else has solved a thing best, learn from it or take the idea whole.
 
 ## Principles
 
-1. **Quiet by default.** Neutral surfaces, one accent, colour only for meaning:
-   selection, links, states. No gradients, glows, sparkles, emoji or
-   "living" colour. The agent is shown by what it does: its status, the pages
-   it reads, its results.
-2. **The system decides what it already knows.** Accent, focus ring, window
-   controls, text size, reduced motion, reduced transparency and high contrast
-   come from the platform at runtime.
+1. **Quiet by default.** Neutral surfaces, colour only for meaning: links and
+   states. What is chosen is marked by tone and by a neutral ring. No colour
+   gradients, glows, sparkles, emoji or "living" colour. The agent is shown by
+   what it does: its status, the pages it reads, its results.
+2. **The system decides what it already knows.** Window controls, light or
+   dark, reduced motion and reduced transparency come from the platform at
+   runtime. The look itself is ours and the same on macOS and Windows.
 3. **Every state is designed.** Empty, one, many, long names, loading, slow,
    failed, offline, stopped, light, dark, narrow, wide, keyboard only, reduced
    motion, macOS and Windows. A component is not done until each one is drawn.
@@ -39,100 +36,69 @@ someone else has solved a thing best, learn from it or take the idea whole.
 
 ## Type
 
-System font: SF Pro on macOS, Segoe UI Variable on Windows. Size / line height
-in points, measured from `NSFont.preferredFont` on macOS 27.2.1, 2026-12-18.
-Leave tracking to the system font.
+Geist, which comes with the app, in three weights and seven steps
+(`tokens::text`). Steps differ by weight and ink as well as size, never by size
+alone. Prose that is read, in an answer, has its own step. Secondary words use
+the secondary ink, not smaller type.
 
-| Token | Size / line | Use |
-|---|---|---|
-| `title1` | 22 / 26 | Page and answer titles |
-| `title2` | 17 / 22 | Section titles in an answer |
-| `title3` | 15 / 20 | Card titles, sheet titles |
-| `body` | 13 / 16 | All interface text, sidebar rows, menus |
-| `callout` | 12 / 15 | Supporting text under a row or title |
-| `subhead` | 11 / 14 | Section headers (Semibold), help tags |
-| `footnote` | 10 / 13 | Counts, timestamps, key hints |
-| `reading` | 14 / 21 | Long answer prose only |
+## Shape and space
 
-Weight carries hierarchy: Regular for content, Medium for the current item,
-Semibold for headers. Secondary information uses `text.secondary`, never a
-smaller size than `footnote`.
+- What is pressed or slid is round to its ends. What holds a line of content or
+  a page has soft corners. A shape inside another shares its centre:
+  `radius::inner(outer, inset)`.
+- The window is one sheet of material. The sidebar lies in it; the canvas is
+  one solid panel raised from it, with the field in its top edge. Nothing else
+  divides the window.
+- Everything on the top line shares the closed field's middle: the window's
+  buttons, the sidebar's button, the title, the page's controls.
+- Rows, menus and the field carry one row height each. A heading starts on the
+  edge its rows' words or icons start on.
 
-## Geometry
+## Colour and light
 
-Measured from AppKit on macOS 27.2.1, 2026-12-18.
+- Four grounds, from far to near: the canvas, the window's material, what is
+  raised, what lies over everything. Nearer is lighter in the dark.
+- Edges carry depth. Light stands at the upper left: a raised edge is bright
+  there and falls away, a sunken one the other way round (`material::Edge`).
+  Shadows lean the same way and belong to cards, controls and overlays only.
+- Light is its own design, not the dark one turned round: paper, white near
+  edges and soft shade.
+- Accent is for links. Good, waiting and bad are for states. Nothing else has
+  colour but people's pages, pictures and site marks.
+- The material must look right with nothing behind it: where the system shows no
+  blurred desktop, or transparency is reduced, it is a solid tone.
 
-| Token | Value |
-|---|---|
-| Control height | 20 small, 24 regular, 28 large |
-| Control padding per side | 10 small, 12 regular, 14 large |
-| Menu row | 24, menu chrome 5 top and bottom, separator slot 11 |
-| Sidebar row | 28 pitch, icon 16, gap 8, child indent 16, selection inset 6 |
-| Window header | 52 with a toolbar; traffic lights placed from AppKit, never guessed |
-| Toolbar target | 28 visual, 36 hit area, groups 8 apart |
-| Inspector | 280 wide, 240 minimum |
-| Spacing | 4, 8, 12, 16, 20, 24 |
-| Focus ring | 2 wide, 2 offset, system focus colour |
-| Popover padding | 12; sheet and alert 20; help tag 6 × 4 |
+## Cards
 
-Radii start from a base of 8: window surface 12, panel 10, button 8, control
-6. A nested shape uses `inner = max(minimum, outer − inset)` so corners share a
-centre. Small glyph buttons get the full row height as their hit area.
-
-## Colour
-
-Text and lines sampled from AppKit in sRGB, 2026-12-18.
-
-| Token | Light | Dark |
-|---|---|---|
-| `text.primary / secondary / tertiary / quaternary` | black 85 / 50 / 26 / 10 % | white 85 / 55 / 25 / 10 % |
-| `surface.content` | `#FFFFFF` | `#1E1E1E` |
-| `surface.chrome` | `#F5F5F5` | `#252525` |
-| `separator` | black 10 % | white 12 % |
-| `control.fill / pressed` | black 7 / 13 % | white 8 / 15 % |
-| `selection.inactive` | `#DCDCDC` | `#464646` |
-| `accent`, `selection.active`, `focus` | system, live | system, live |
-| `positive / warning / danger` | status only, never decoration | |
-
-On macOS read `controlAccentColor`, `selectedContentBackgroundColor` and
-`keyboardFocusIndicatorColor`, and refresh when they change. On Windows use the
-system accent and the high-contrast roles.
-
-## Material and depth
-
-- The window keeps the system frame, traffic lights and corner. Window vibrancy
-  sits behind the sidebar (Mica on Windows 11). Content surfaces are opaque.
-- Elevation belongs to real overlays only. Shadow `y / blur / alpha`:
-  menu and popover 4 / 16 / 18 %, sheet 8 / 28 / 22 %; dark 38 % and 44 %.
-  A one device-pixel edge at the separator colour outlines every overlay.
-- Cards on the canvas rest flat with a 1 px separator edge; selection adds the
-  accent edge, not a shadow.
-- Honour Reduce Transparency: vibrancy becomes `surface.chrome`.
+- A page, a note, a picture and a file are the same raised card; a page shows
+  its site's mark and title at its head at every distance. Far away, words too
+  small to read become bars, then go.
+- A card in the hand lifts and stays where it is let go. The pointer brightens
+  its edge; what is chosen has a neutral ring. Nothing is added to the card.
+- A group is a name over its first row, with no tray. A line runs from a page
+  to the pages opened from it.
+- The view follows a run until the person moves it, then never again during
+  that run.
 
 ## Icons
 
-Hugeicons, Stroke Rounded, on both systems. One optical size per place, stroke
-weight matched to the text beside it, centred on the text's cap height. No icon
-carries colour except status and brand marks.
+Solar, one drawn weight everywhere, whatever the size, matched to the words
+beside it and centred on them. `sign::Sign` names each by its meaning. An icon
+has the ink of its words; only states and site marks have colour.
 
 ## Motion
 
-Named durations; no other values in feature code.
-
-| Name | Value | Use |
-|---|---|---|
-| `instant` | next frame | typing, caret, key repeat, hover, keyboard selection, status changes |
-| `press` | 60 in / 90 out, ease-out | pressed fill on pointer targets |
-| `fade` | 90 | small text and count changes on a fixed baseline |
-| `menu_in / menu_out` | 140 / 100 | menus, popovers, help tags |
-| `reveal` | 140 | disclosure height, reversible from the current height |
-| `select` | spring, 180 response, critical | pointer-driven tab and segment indicator |
-| `pane` | spring, 220 response, critical | field opening, pane and sheet moves |
-| `settle` | spring from release velocity, 220 response | drags on the canvas |
-
-Springs keep their velocity when retargeted and stop requesting frames at rest.
-Every animation can be reversed mid-flight from where it is drawn. Reduced
-motion removes travel and scale and keeps fades of at most 90 ms.
+- Typing, caret, focus, keyboard selection and presses answer on the next
+  frame. The pointer warms a thing quickly and leaves it slowly.
+- Things that move use a critically damped spring that keeps its speed when it
+  is sent elsewhere, so every movement can turn back from where it is
+  (`zephium_ui::movement`). A sliding piece is led by one side, so it stretches
+  on its way, and the light on its edge turns with it.
+- Leaving is faster than coming. One menu after another takes its place at
+  once.
+- At rest nothing asks for a frame. A working agent redraws its own mark and
+  nothing else.
+- Reduced motion takes away travel, lift and turning; short fades stay.
 
 ## Interaction
 
@@ -155,10 +121,9 @@ Stop shows Stopping at once and then says what was finished and what was kept.
 
 ## Checking a change
 
-1. Run the component gallery
-   (`cargo run -p zephium-shell --features gallery -- --temporary --gallery`) and
-   look at every state the change touches, light and dark. Add
-   `--gallery-out DIR` to write one PNG per section there and quit.
+1. Open the look window (`cargo run -p zephium-ui --example look -- --live`) and
+   look at every part the change touches, light and dark. Without `--live` it
+   writes a picture of every part and state and quits.
 2. Run `scripts/check-app.sh` and look at the pictures at full size.
 3. Record motion for anything that moves, including a reversal mid-flight and
    reduced motion.

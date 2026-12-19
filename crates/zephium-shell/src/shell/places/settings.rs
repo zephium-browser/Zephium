@@ -487,7 +487,7 @@ impl Shell {
             .enumerate()
             .map(|(n, (name, _))| {
                 let item = MenuItem::new(("rest", n), *name)
-                    .on_press(act(cx, move |this, _, cx| this.rest(n, cx)));
+                    .on_press(act(cx, move |this, _, cx| this.rest_pages(n, cx)));
                 if n == mode {
                     item.ticked()
                 } else {
@@ -513,7 +513,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn rest(&mut self, mode: usize, cx: &mut Context<Self>) {
+    fn rest_pages(&mut self, mode: usize, cx: &mut Context<Self>) {
         let modes = ["save-memory", "balanced", "keep-ready"];
         self.set(P::Sleep, V::Switch(mode < modes.len()), cx);
         if let Some(mode) = modes.get(mode) {

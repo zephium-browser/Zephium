@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use gpui::{
-    point, px, size, AppContext as _, Bounds, Context, Entity, IntoElement, Render, Subscription,
-    Task, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
+    px, size, AppContext as _, Bounds, Context, Entity, IntoElement, Render, Subscription, Task,
+    TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
 };
 use zephium_core::{ports::engine::EngineEvent, runtime_security::RuntimeSecurityAdvisories};
 use zephium_host::{
@@ -64,13 +64,6 @@ fn main() -> Result<()> {
             return Ok(());
         }
         zephium_host::cards::use_rule_helper();
-    }
-    #[cfg(feature = "gallery")]
-    if flags().any(|a| a == "--gallery") {
-        // Fixed data only: no profile, no pages, no network.
-        let mut args = std::env::args_os().skip_while(|a| a != "--gallery-out");
-        let out = args.nth(1).map(std::path::PathBuf::from);
-        return zephium_shell::gallery::run(out);
     }
     #[cfg(feature = "measure")]
     println!("MEASURE main");
@@ -207,7 +200,7 @@ fn main() -> Result<()> {
             titlebar: Some(TitlebarOptions {
                 title: Some("Zephium".into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(14.), px(12.))),
+                traffic_light_position: Some(zephium_ui::parts::ground::window_buttons()),
             }),
             ..Default::default()
         };

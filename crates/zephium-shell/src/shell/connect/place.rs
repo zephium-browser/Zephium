@@ -39,7 +39,7 @@ impl Shell {
                 holds: match l.applies {
                     p::AppliesTo::Profile => "for everything you do".into(),
                     p::AppliesTo::Space(_) => "for this space".into(),
-                    p::AppliesTo::Workspace(w) => self.workspace_name(w).map_or_else(
+                    p::AppliesTo::Workspace(w) => self.name_of_workspace(w).map_or_else(
                         || "for one workspace".into(),
                         |name| format!("for “{name}” only").into(),
                     ),
@@ -61,10 +61,11 @@ impl Shell {
         }
     }
 
-    fn workspace_name(&self, id: WorkspaceId) -> Option<String> {
+    /// The name of any workspace, as the sidebar says it.
+    fn name_of_workspace(&self, id: WorkspaceId) -> Option<String> {
         let state = &self.store.state;
-        if state.canvas.workspace.id == id {
-            return Some(state.canvas.workspace.title().to_owned());
+        if let Some(row) = state.places.active.iter().find(|row| row.id == id) {
+            return Some(self.name_of(row).to_string());
         }
         state
             .attention
@@ -100,12 +101,8 @@ impl Shell {
     pub(super) fn project_places(&mut self, cx: &mut Context<Self>) {
         self.hand_over(cx);
         let state = &self.store.state;
-        let connected: std::collections::HashSet<_> = self
-            .connected
-            .grants
-            .iter()
-            .map(|g| g.session.run)
-            .collect();
+        let connected: std::collections::HashSet<_> =
+            self.connected.grants.iter().map(|g| g.id).collect();
         let tasks = state
             .attention
             .tasks
@@ -165,10 +162,13 @@ impl Shell {
             .connected
             .grants
             .iter()
-            .filter(|g| g.session.scope.space == state.canvas.scope.space)
+            .filter(|g| g.space == state.canvas.scope.space)
             .filter_map(|g| {
-                let id = g.session.run;
-                let (t, _) = state.attention.tasks.get(&id)?;
+                let id = g.id;
+                let name = g
+                    .label
+                    .clone()
+                    .or_else(|| state.attention.tasks.get(&id).map(|(t, _)| t.title.clone()))?;
                 let mut may = vec!["Read this space".into()];
                 if g.pages {
                     may.push("Use browser pages".into())
@@ -186,9 +186,9 @@ impl Shell {
                 }
                 Some(Outside {
                     id,
-                    name: t.title.clone().into(),
+                    name: name.into(),
                     may,
-                    seen: "Connected".into(),
+                    seen: "Access granted".into(),
                     cut: false,
                 })
             })
@@ -207,7 +207,7 @@ impl Shell {
             ),
         ];
         if let Some(workspace) = state.canvas.scope.workspace {
-            let name = self.workspace_name(workspace);
+            let name = self.name_of_workspace(workspace);
             areas.push((
                 p::AppliesTo::Workspace(workspace),
                 name.map_or_else(|| "In this workspace".into(), |name| format!("In “{name}”")),
@@ -440,16 +440,12 @@ impl Shell {
             OpenWorkspace(_) => {}
             CutAccess(id) => {
                 let state = &self.store.state;
-                let Some((t, _)) = state.attention.tasks.get(id) else {
-                    return;
-                };
+
                 let Some(grant) = self
                     .connected
                     .grants
                     .iter()
-                    .find(|g| {
-                        g.session.run == t.id && g.session.scope.space == state.canvas.scope.space
-                    })
+                    .find(|g| g.id == *id && g.space == state.canvas.scope.space)
                     .cloned()
                 else {
                     return;

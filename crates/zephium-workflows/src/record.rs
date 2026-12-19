@@ -163,8 +163,13 @@ impl Draft {
             .iter()
             .map(|step| match step {
                 Step::Visit(url) => {
-                    let place = url.strip_prefix("https://").unwrap_or(url);
-                    format!("Open {}", place.trim_end_matches('/'))
+                    let url = url::Url::parse(url).ok();
+                    let host = url.as_ref().and_then(|u| u.host_str());
+                    let host = host.map(|h| h.strip_prefix("www.").unwrap_or(h));
+                    match host {
+                        Some(site) => format!("Open {}", zephium_product::sites::site_name(site)),
+                        None => "Open a page".into(),
+                    }
                 }
                 Step::Open { name, .. } | Step::Ask { name, .. } => name.clone(),
                 Step::Action { description, .. } => description.clone(),

@@ -5,6 +5,7 @@ mod contract;
 mod field;
 mod layout;
 mod pictures;
+mod places;
 mod source;
 mod subject;
 
@@ -12,6 +13,7 @@ pub use contract::*;
 pub use field::*;
 pub use layout::*;
 pub use pictures::*;
+pub use places::SearchPlaces;
 pub use source::*;
 pub use subject::*;
 

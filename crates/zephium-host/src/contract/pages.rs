@@ -187,6 +187,11 @@ impl MainThread {
     pub fn resident(&self, id: CardId) -> Option<&Page> {
         self.pages.get(&id).filter(|p| p.scope == self.canvas.scope)
     }
+    /// Whether `id` still lives on `stage`, also while another workspace is
+    /// shown. The engine attaches a stage once, so its surface stays with it.
+    pub fn holds(&self, id: CardId, stage: WindowId) -> bool {
+        self.pages.get(&id).is_some_and(|p| p.stage == stage)
+    }
     pub fn shown_pages(&self) -> impl Iterator<Item = (CardId, &Page)> {
         self.pages
             .iter()
@@ -595,9 +600,11 @@ impl MainThread {
             .filter(|c| !c.is_control())
             .take(200)
             .collect();
+        // A page that opens again has no title at first. It keeps the one it had.
         if !title.trim().is_empty()
             && let Some(p) = self.pages.get_mut(&id)
             && title != p.state.title
+            && (title != "Untitled" || p.state.title.is_empty())
         {
             Arc::make_mut(&mut p.state).title = title;
             self.save(id);

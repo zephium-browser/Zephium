@@ -1,31 +1,42 @@
-//! The sidebar: apps, the space, its workspaces and what is in this one.
+//! The sidebar: apps, the space, its workspaces and what is in the open one.
 //! What it shows is built here from the window's projection and drawn by
-//! `zephium_ui::sidebar`.
+//! `zephium_ui::parts::sidebar`.
 
+mod menus;
+mod names;
+mod peek;
+
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    canvas, div, point, px, quad, size, AnyElement, AppContext as _, Context, Div, Entity,
-    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    ScrollHandle, SharedString, Stateful, Styled, Window, WindowControlArea,
+    div, point, px, AnyElement, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, RenderImage, ScrollHandle, SharedString,
+    Stateful, Styled, Window, WindowControlArea,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
-use zephium_ui::activity::AgentState;
-use zephium_ui::look::{radius, space, text, Elevation, Look};
-use zephium_ui::sidebar::{
-    Band, Foot, Lead, OutlineKey, OutlineRow, Pill, Pills, RowKey, Sidebar, SidebarActions,
-    SidebarApp, SidebarModel, WorkspaceRow,
+use gpui_component::input::InputState;
+use zephium_ui::parts::sidebar::{
+    Band, Foot, FootPlace, OutlineKey, RowKey, Sidebar, SidebarActions, SidebarApp, SidebarModel,
+    SidebarRow,
 };
-use zephium_ui::style::TextStyled;
-use zephium_ui::{Glyph, IconName};
+use zephium_ui::parts::{AppIcon, Lead, RunState, Turning};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::size;
 
-use super::field::card_icon;
-use super::{Chrome, Place, Shell, SIDEBAR};
-use crate::model::{
-    self as m, CanvasBounds, CardId, CardKind, Destination, GroupId, Intent, Outline, Title,
-    WorkspaceId,
-};
+use super::board::run_state as card_run;
+use super::field::card_sign;
+use super::menu::Subject;
+use super::places::Panel;
+use super::{Chrome, Place, Shell};
+use crate::model::{self as m, CardId, CardKind, GroupId, Outline as _, ResourceId, WorkspaceId};
+use zephium_host::contract::WorkspaceRow;
+
+pub(super) use names::{chosen, NO_TITLE};
+use peek::quick_look;
+pub(super) use peek::Glance;
+pub(super) use zephium_ui::parts::sidebar::keys;
 
 /// The outline's rows that are not cards: the agent at work, the search.
 const RUN_ROW: OutlineKey = OutlineKey::Slot(0);
@@ -47,20 +58,15 @@ pub struct SideState {
     /// The keyboard's place while the sidebar has it.
     pub focus: FocusHandle,
     cursor: Option<RowKey>,
-    /// The last selection came from a click in the sidebar.
-    pointer: bool,
-    workspace_pill: Pill,
-    card_pill: Pill,
-    lists: (ScrollHandle, ScrollHandle),
+    list: ScrollHandle,
     /// What was last scrolled into view, so the person can scroll away.
-    revealed: (Option<RowKey>, Option<RowKey>),
-    menu: Option<RowKey>,
-    /// Where the space's name was last drawn, for its menu.
-    space_at: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    revealed: Option<RowKey>,
     /// A workspace to rename once the window has moved into it.
     rename_on_arrival: Option<WorkspaceId>,
     /// A name from content already asked of the store.
     named: Option<(WorkspaceId, String)>,
+    /// The apps' icons, each made once from its picture.
+    icons: RefCell<HashMap<ResourceId, (Arc<RenderImage>, AppIcon)>>,
 }
 
 impl SideState {
@@ -71,226 +77,28 @@ impl SideState {
             pinned: None,
             focus,
             cursor: None,
-            pointer: false,
-            workspace_pill: Pill::default(),
-            card_pill: Pill::default(),
-            lists: Default::default(),
-            revealed: (None, None),
-            menu: None,
-            space_at: Rc::default(),
+            list: ScrollHandle::default(),
+            revealed: None,
             rename_on_arrival: None,
             named: None,
+            icons: RefCell::default(),
         }
     }
-
-    /// Whether a pill still travels, so the window draws another frame.
-    pub fn step(&mut self, now: std::time::Instant) -> bool {
-        let a = self.workspace_pill.step(now);
-        let b = self.card_pill.step(now);
-        a || b
-    }
 }
 
-/// A name a person gave, as opposed to an empty one or one made up for them
-/// by an earlier version ("New workspace 3").
-pub(super) fn chosen(name: &str) -> Option<&str> {
-    let name = name.trim();
-    let made = name
-        .strip_prefix("New workspace")
-        .is_some_and(|rest| rest.is_empty() || rest.trim().parse::<u32>().is_ok());
-    (!name.is_empty() && !made).then_some(name)
+fn workspace_key(id: WorkspaceId) -> RowKey {
+    RowKey::Workspace(u128::from_be_bytes(id.bytes()))
 }
 
-/// A card's title as a name, when it is one: not empty, not an address.
-fn as_name(title: &str) -> Option<String> {
-    let t = title.trim();
-    (!t.is_empty() && !t.contains("://") && t != "Note").then(|| t.chars().take(120).collect())
+fn card_key(id: CardId) -> RowKey {
+    RowKey::Item(OutlineKey::Record(super::canvas_id(id)))
+}
+
+fn group_key(id: GroupId) -> RowKey {
+    RowKey::Item(OutlineKey::Record(u128::from_be_bytes(id.bytes())))
 }
 
 impl Shell {
-    pub(super) fn rename_workspace(
-        &mut self,
-        w: WorkspaceId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ws) = self.store.state.places.active.iter().find(|x| x.id == w) else {
-            return;
-        };
-        if ws.day.is_some() {
-            return;
-        }
-        // A workspace is renamed from inside it: the store names the one
-        // you are in. Elsewhere, go there first and rename on arrival.
-        if Some(w) != self.workspace() {
-            self.side.rename_on_arrival = Some(w);
-            self.switch_workspace(w, window, cx);
-            return;
-        }
-        self.side.rename_on_arrival = None;
-        let name = chosen(&ws.name)
-            .map(str::to_owned)
-            .or_else(|| {
-                (Some(w) == self.workspace())
-                    .then(|| self.content_name())
-                    .flatten()
-            })
-            .unwrap_or_default();
-        self.start_rename(Renaming::Workspace(w), name, window, cx);
-    }
-
-    pub(super) fn rename_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self
-            .store
-            .state
-            .places
-            .spaces
-            .iter()
-            .find(|s| s.id == self.store.state.places.space)
-            .map(|s| s.name.clone())
-            .unwrap_or_default();
-        self.start_rename(Renaming::Space, name, window, cx);
-    }
-
-    fn start_rename(
-        &mut self,
-        what: Renaming,
-        name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let placeholder = match what {
-            Renaming::Workspace(_) => "Name this workspace",
-            Renaming::Space => "Name this space",
-        };
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(placeholder)
-                .default_value(name)
-        });
-        let sub = cx.subscribe_in(
-            &input,
-            window,
-            move |this, _, e: &InputEvent, window, cx| {
-                if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.commit_rename(window, cx);
-                }
-            },
-        );
-        input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        self.side.renaming = Some((what, input, sub));
-        cx.notify();
-    }
-
-    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(intent) = self.take_rename(cx) {
-            self.submit(intent, window, cx);
-        }
-        cx.notify();
-    }
-
-    fn take_rename(&mut self, cx: &gpui::App) -> Option<Intent> {
-        let (what, input, _) = self.side.renaming.take()?;
-        let name = input.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            return None;
-        }
-        match what {
-            Renaming::Workspace(w) => {
-                (Some(w) == self.workspace()).then_some(Intent::RenameWorkspace(name))
-            }
-            Renaming::Space => {
-                let mut space = self
-                    .store
-                    .state
-                    .places
-                    .spaces
-                    .iter()
-                    .find(|s| s.id == self.store.state.places.space)?
-                    .clone();
-                space.name = name;
-                Some(Intent::SaveSpace(space))
-            }
-        }
-    }
-
-    pub fn save_before_quit(&mut self, cx: &gpui::App) {
-        if let Some(intent) = self.take_rename(cx) {
-            self.enqueue(m::Ask::Edit(intent));
-        }
-        self.save_camera(cx);
-    }
-
-    fn rename_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.key == "escape" {
-            self.side.renaming = None;
-            cx.stop_propagation();
-            self.side.focus.focus(window, cx);
-            cx.notify();
-        }
-    }
-
-    fn editor(&self, what: Renaming, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (w, input, _) = self.side.renaming.as_ref()?;
-        (*w == what).then(|| {
-            div()
-                .capture_key_down(cx.listener(Self::rename_key))
-                .child(
-                    Input::new(input)
-                        .appearance(false)
-                        .px_0()
-                        .py_0()
-                        .h(text::BODY.line)
-                        .text_size(text::BODY.size)
-                        .aria_label(match what {
-                            Renaming::Workspace(_) => "Workspace name",
-                            Renaming::Space => "Space name",
-                        }),
-                )
-                .into_any_element()
-        })
-    }
-
-    /// The name the open workspace takes from its first card: the question
-    /// asked, the first page's title, a note's first line.
-    fn content_name(&self) -> Option<String> {
-        let canvas = &self.store.state.canvas;
-        if canvas.workspace.day.is_some() {
-            return None;
-        }
-        let board = self.board.borrow();
-        canvas.outline().into_iter().find_map(|(_, cards)| {
-            let lead = cards.first()?;
-            let face = board.faces.get(&lead.id).map(|f| f.title.to_string());
-            face.as_deref()
-                .and_then(as_name)
-                .or_else(|| as_name(&lead.title))
-        })
-    }
-
-    /// Gives an unnamed workspace the name of its first card, once.
-    fn name_from_content(&mut self) {
-        let c = &self.store.state.canvas;
-        let w = c.workspace.id;
-        if c.workspace.day.is_some()
-            || chosen(&c.workspace.name).is_some()
-            || self.side.renaming.is_some()
-        {
-            return;
-        }
-        let Some(name) = self.content_name() else {
-            return;
-        };
-        if self.side.named.as_ref() == Some(&(w, name.clone())) {
-            return;
-        }
-        self.side.named = Some((w, name.clone()));
-        self.enqueue(m::Ask::Edit(Intent::RenameWorkspace(name)));
-    }
-
     /// The card selected on the canvas or open in the window.
     fn selected_cards(&self, cx: &Context<Self>) -> HashSet<CardId> {
         match self.place {
@@ -307,216 +115,212 @@ impl Shell {
         }
     }
 
-    /// Everything the sidebar shows, as plain values.
-    fn sidebar_model(&self, window: &Window, cx: &mut Context<Self>) -> SidebarModel {
+    fn side_apps(&self) -> Vec<SidebarApp> {
         let board = self.board.borrow();
-        let apps = self
-            .store
-            .state
-            .places
-            .apps
-            .iter()
-            .map(|a| {
-                let site = crate::media::site(&a.url);
-                let icon = board
-                    .site_icon(site.as_deref().unwrap_or(""))
-                    .map(Glyph::Image)
-                    .unwrap_or_else(|| Glyph::letter(&a.title));
-                SidebarApp {
-                    name: a.title.clone().into(),
-                    icon,
-                }
-            })
-            .collect();
-        let space: SharedString = self
-            .store
-            .state
-            .places
-            .spaces
-            .iter()
-            .find(|s| s.id == self.store.state.places.space)
-            .map(|s| s.name.clone())
-            .unwrap_or_default()
-            .into();
-        let current = self.workspace();
-        let runs = self.workspace_runs();
-        let derived = self.content_name();
-        let workspaces = self
-            .store
-            .state
-            .places
-            .active
-            .iter()
-            .map(|w| WorkspaceRow {
-                key: u128::from_be_bytes(w.id.bytes()),
-                name: if w.day.is_some() {
-                    "Today".into()
-                } else {
-                    chosen(&w.name)
-                        .map(str::to_owned)
-                        .or_else(|| derived.clone().filter(|_| Some(w.id) == current))
-                        .unwrap_or_default()
-                        .into()
-                },
-                today: w.day.and_then(|day| short_day(&day.to_string())),
-                run: runs.get(&w.id).copied(),
-            })
-            .collect();
+        let here = self.place.card().and_then(|id| self.card(id));
+        let apps = self.store.state.places.apps.iter().map(|app| {
+            let site = crate::media::site(&app.url);
+            SidebarApp {
+                name: app.title.clone().into(),
+                icon: board.site_icon(site.as_deref().unwrap_or("")).map_or_else(
+                    || AppIcon::Letter(app.title.clone().into()),
+                    |picture| self.app_icon(app.id, picture),
+                ),
+                open: here.is_some_and(|card| card.origin == m::Origin::App(app.id)),
+                news: false,
+            }
+        });
+        apps.collect()
+    }
 
-        let selected = self.selected_cards(cx);
-        let mut outline = Vec::new();
+    fn app_icon(&self, app: ResourceId, picture: Arc<RenderImage>) -> AppIcon {
+        let mut icons = self.side.icons.borrow_mut();
+        match icons.get(&app) {
+            Some((of, icon)) if Arc::ptr_eq(of, &picture) => icon.clone(),
+            _ => {
+                let icon = AppIcon::drawn(picture.clone());
+                icons.insert(app, (picture, icon.clone()));
+                icon
+            }
+        }
+    }
+
+    fn workspace_row(
+        &self,
+        workspace: &WorkspaceRow,
+        name: SharedString,
+        run: Option<RunState>,
+        cx: &mut Context<Self>,
+    ) -> SidebarRow {
+        let here = Some(workspace.id) == self.workspace();
+        let day = workspace.day;
+        let sign = if day.is_some() {
+            Sign::Today
+        } else {
+            Sign::Canvas
+        };
+        let mut row = SidebarRow::new(workspace_key(workspace.id), name, Lead::Sign(sign));
+        row.moves = day.is_none();
+        row.strong = here;
+        row.run = run;
+        row.end = day.and_then(|day| short_day(&day.to_string()));
+        if here {
+            row.inside = self.outline_rows(cx);
+            let cards = self.cards().len();
+            if row.end.is_none() && cards > 0 {
+                row.end = Some(cards.to_string().into());
+            }
+        }
+        row
+    }
+
+    /// What is in the open workspace: the agent at work, the search, then
+    /// groups and cards as they lie on the canvas.
+    fn outline_rows(&self, cx: &mut Context<Self>) -> Vec<SidebarRow> {
+        let mut rows = Vec::new();
         if let Some(run) = &self.running {
             let state = run_state(&run.view.now);
-            outline.push(OutlineRow {
-                key: RUN_ROW,
-                title: run.view.asked.clone(),
-                described: false,
-                kind: "agent",
-                lead: Lead::Run(state),
-                depth: 0,
-                fold: None,
-                run: Some(state),
-                selected: false,
-            });
+            let key = RowKey::Item(RUN_ROW);
+            let mut row = SidebarRow::new(key, run.view.asked.clone(), Lead::Run(state));
+            row.kind = "agent";
+            rows.push(row);
         }
-        let count;
-        {
-            let canvas = &self.store.state.canvas;
-            count = canvas.cards.len();
-            if let Some((query, mode, _)) = self.search.read(cx).summary() {
-                outline.push(OutlineRow {
-                    key: SEARCH_ROW,
-                    title: if mode == super::search::Mode::Everything {
-                        query
-                    } else {
-                        format!("{query} · {}", mode.name().to_lowercase()).into()
-                    },
-                    described: false,
-                    kind: "search",
-                    lead: Lead::Glyph(IconName::Search.into()),
-                    depth: 0,
-                    fold: None,
-                    run: None,
-                    selected: false,
-                });
-            }
-            let row = |card: &m::Card, depth: u8, fold: Option<(bool, usize)>| {
-                let id = card.id;
-                let face = board.faces.get(&id);
-                let title = face
-                    .map(|f| f.title.to_string())
-                    .filter(|t| !t.trim().is_empty())
-                    .or_else(|| Some(card.title.clone()).filter(|t| !t.trim().is_empty()));
-                let (title, described) = match (title, &card.kind) {
-                    (Some(t), CardKind::Note(_)) if t == "Note" => ("Empty note".into(), true),
-                    (Some(t), _) => (t, false),
-                    (None, CardKind::Note(_)) => ("Empty note".into(), true),
-                    (None, CardKind::Page(_)) => (
-                        face.and_then(|f| f.site.clone())
-                            .map_or_else(|| "Page".into(), |s| s.to_string()),
-                        true,
-                    ),
-                    (None, _) => ("File".into(), true),
-                };
-                let glyph: Glyph = match &card.kind {
-                    CardKind::Search(_) => IconName::Search.into(),
-                    CardKind::Note(_) => IconName::Note.into(),
-                    kind => board
-                        .icon(id, face.and_then(|f| f.site.as_deref()))
-                        .map(Glyph::Image)
-                        .unwrap_or_else(|| card_icon(kind).into()),
-                };
-                let run = board.runs.get(&id).map(|(state, _)| {
-                    use super::flow::RunState;
-                    match state {
-                        RunState::Waiting => AgentState::Starting,
-                        RunState::NeedsYou => AgentState::Waiting,
-                        RunState::Working => AgentState::Working,
-                        RunState::Done => AgentState::Done,
-                        RunState::Failed => AgentState::Failed,
-                    }
-                });
-                OutlineRow {
-                    key: OutlineKey::Record(super::canvas_id(id)),
-                    title: if self.store.unsaved(card) {
-                        format!("Unsaved · {title}").into()
-                    } else {
-                        title.into()
-                    },
-                    described,
-                    kind: match card.kind {
-                        CardKind::Page(_) => "page",
-                        CardKind::Note(_) => "note",
-                        CardKind::Image(_) | CardKind::Piece(_) => "picture",
-                        CardKind::File(_) => "file",
-                        CardKind::Search(_) => "search",
-                        CardKind::Answer(_)
-                        | CardKind::AgentSession(_)
-                        | CardKind::WorkflowBoard(_)
-                        | CardKind::Table(_)
-                        | CardKind::Objective(_)
-                        | CardKind::Artifact { .. } => "card",
-                    },
-                    // An agent at work leads with its state; once done, the
-                    // card is itself again.
-                    lead: match run {
-                        Some(s) if s != AgentState::Done => Lead::Run(s),
-                        _ => Lead::Glyph(glyph),
-                    },
-                    depth,
-                    fold,
-                    run: run.filter(|s| *s != AgentState::Done),
-                    selected: selected.contains(&id),
-                }
+        let canvas = &self.store.state.canvas;
+        if let Some((query, mode, _)) = self.search.read(cx).summary() {
+            let name = if mode == super::search::Mode::Everything {
+                query
+            } else {
+                format!("{query} · {}", mode.name().to_lowercase()).into()
             };
-            for (g, cards) in canvas.outline() {
-                let Some(lead) = cards.first() else {
-                    continue;
-                };
-                if cards.len() == 1 {
-                    outline.push(row(lead, 0, None));
+            let key = RowKey::Item(SEARCH_ROW);
+            let mut row = SidebarRow::new(key, name, Lead::Sign(Sign::Search));
+            row.kind = "search";
+            rows.push(row);
+        }
+        let selected = self.selected_cards(cx);
+        for (group, cards) in canvas.outline() {
+            let mut cards = cards.into_iter().map(|card| {
+                let mut row = self.card_row(card);
+                row.chosen = selected.contains(&card.id);
+                row
+            });
+            let count = cards.len();
+            let own = !matches!(group.name.trim(), "" | "Group");
+            // A group without a name of its own goes by its first card.
+            let mut head = match cards.next() {
+                Some(only) if cards.len() == 0 => {
+                    rows.push(only);
                     continue;
                 }
-                let holds = cards
-                    .iter()
-                    .any(|c| selected.contains(&c.id) && c.id != lead.id);
-                let open = self
-                    .side
-                    .folds
-                    .get(&g.id)
-                    .copied()
-                    .unwrap_or(holds || count <= ALL_OPEN);
-                outline.push(row(lead, 0, Some((open, cards.len() - 1))));
-                if open {
-                    for c in cards.iter().filter(|c| c.id != lead.id) {
-                        outline.push(row(c, 1, None));
-                    }
+                Some(first) if !own => first,
+                Some(first) => {
+                    let lead = Lead::Sign(Sign::Folder);
+                    let mut head =
+                        SidebarRow::new(group_key(group.id), group.name.trim().to_owned(), lead);
+                    head.inside.push(first);
+                    head
+                }
+                None => continue,
+            };
+            head.inside.extend(cards);
+            let open = self.side.folds.get(&group.id).copied();
+            let holds = head.inside.iter().any(|row| row.chosen);
+            head.arrow = Some(open.unwrap_or(holds || canvas.cards.len() <= ALL_OPEN));
+            head.end = Some(count.to_string().into());
+            rows.push(head);
+        }
+        rows
+    }
+
+    fn card_row(&self, card: &m::Card) -> SidebarRow {
+        let board = self.board.borrow();
+        let id = card.id;
+        let face = board.faces.get(&id);
+        let site = face.and_then(|face| face.site.clone());
+        let title = face
+            .map(|face| face.title.to_string())
+            .filter(|title| !title.trim().is_empty())
+            .or_else(|| Some(card.title.clone()).filter(|title| !title.trim().is_empty()));
+        let (title, described) = match (title, &card.kind) {
+            (Some(title), CardKind::Note(_)) if title == "Note" => ("Empty note".into(), true),
+            (Some(title), _) => (title, false),
+            (None, CardKind::Note(_)) => ("Empty note".into(), true),
+            (None, CardKind::Page(_)) => (
+                site.as_ref()
+                    .map_or_else(|| "Page".into(), ToString::to_string),
+                true,
+            ),
+            (None, _) => ("File".into(), true),
+        };
+        let run = board.runs.get(&id).map(|(state, _)| card_run(*state));
+        // An agent at work leads with its state; once done, the card is
+        // itself again.
+        let lead = match run.filter(|run| *run != RunState::Done) {
+            Some(run) => Lead::Run(run),
+            None => board
+                .icon(id, site.as_deref())
+                .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture),
+        };
+        let name = if self.store.unsaved(card) {
+            format!("Unsaved · {title}")
+        } else {
+            title
+        };
+        let mut row = SidebarRow::new(card_key(id), name, lead);
+        row.described = described;
+        row.kind = match card.kind {
+            CardKind::Page(_) => "page",
+            CardKind::Note(_) => "note",
+            CardKind::Image(_) | CardKind::Piece(_) => "picture",
+            CardKind::File(_) => "file",
+            CardKind::Search(_) => "search",
+            _ => "card",
+        };
+        row
+    }
+
+    /// Everything the sidebar shows, as plain values.
+    fn sidebar_model(&self, window: &Window, cx: &mut Context<Self>) -> SidebarModel {
+        let places = &self.store.state.places;
+        let runs = self.workspace_runs();
+        let mut unnamed = 0;
+        let rows = places.active.iter().map(|workspace| {
+            let mut name = self.name_of(workspace);
+            // Two that nobody has named are told apart.
+            if name == UNNAMED {
+                unnamed += 1;
+                if unnamed > 1 {
+                    name = format!("{UNNAMED} {unnamed}").into();
                 }
             }
-        }
-        drop(board);
-
-        let keyboard = self.side.focus.is_focused(window) && window.last_input_was_keyboard();
-        let renaming = self.side.renaming.as_ref().and_then(|(r, _, _)| match r {
-            Renaming::Workspace(w) => Some(RowKey::Workspace(u128::from_be_bytes(w.bytes()))),
-            Renaming::Space => None,
+            let run = runs.get(&workspace.id).copied();
+            self.workspace_row(workspace, name, run, cx)
         });
-        let open = self.places.open;
-        SidebarModel {
-            apps,
-            space,
-            workspaces,
-            // A place open over the canvas is where the person is, not the canvas.
-            current: current
-                .filter(|_| open.is_none())
-                .map(|w| u128::from_be_bytes(w.bytes())),
-            outline,
-            cards: count,
+        let rows: Vec<_> = rows.collect();
+        let space = places
+            .spaces
+            .iter()
+            .find(|space| space.id == self.store.state.places.space);
+        let current = self.workspace();
+        let keyboard = self.side.focus.is_focused(window) && window.last_input_was_keyboard();
+        let mut model = SidebarModel {
+            apps: self.side_apps(),
+            space: space
+                .map(|space| space.name.clone())
+                .unwrap_or_default()
+                .into(),
+            rows,
+            current: current.map(|w| u128::from_be_bytes(w.bytes())),
             foot: Foot {
                 needs_you: self.waiting(),
                 tasks: self.task_count(),
-                tasks_open: open == Some(super::places::Panel::Tasks),
-                system_open: open == Some(super::places::Panel::Knows),
+                open: self.places.open.and_then(|panel| match panel {
+                    Panel::Needs => Some(FootPlace::NeedsYou),
+                    Panel::Tasks => Some(FootPlace::Tasks),
+                    Panel::Knows => Some(FootPlace::System),
+                    // From the person's menu, and nowhere else in the sidebar.
+                    Panel::Settings | Panel::History | Panel::Bookmarks | Panel::Downloads => None,
+                }),
                 person: if self.store.link.browser.private {
                     "Private window".into()
                 } else {
@@ -524,13 +328,36 @@ impl Shell {
                 },
             },
             cursor: self.side.cursor.filter(|_| keyboard),
-            menu: self.side.menu.filter(|_| self.menu.is_some()),
-            renaming,
+            menu: match self.menu_subject(cx) {
+                Some(Subject::Row(key)) => Some(key),
+                _ => None,
+            },
+            renaming: self
+                .side
+                .renaming
+                .as_ref()
+                .and_then(|(what, _, _)| match what {
+                    Renaming::Workspace(w) => Some(workspace_key(*w)),
+                    Renaming::Space => None,
+                }),
+            hide_keys: keys("\\"),
+            new_keys: None,
+        };
+        // One thing is chosen: what the window shows, or else where you are.
+        if self.places.open.is_some() {
+            model.rows.iter_mut().for_each(unchoose);
+        } else if model.chosen().is_none()
+            && let Some(key) = current.map(workspace_key)
+            && let Some(row) = model.rows.iter_mut().find(|row| row.key == key)
+        {
+            row.chosen = true;
         }
+        model
     }
 
     pub(super) fn render_sidebar(
         &mut self,
+        well: gpui::Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -540,167 +367,123 @@ impl Shell {
         {
             self.rename_workspace(w, window, cx);
         }
+        let slot = div()
+            .id("sidebar-slot")
+            .absolute()
+            .top_0()
+            .left_0()
+            .h_full()
+            .w(well.left())
+            .overflow_hidden();
+        if self.sidebar.value() <= 0. {
+            return slot.into_any_element();
+        }
         let model = self.sidebar_model(window, cx);
-        let (_, vh) = self.size;
-        let reduce = self.reduce();
-        let pointer = std::mem::take(&mut self.side.pointer);
-
-        // The pills follow the workspace you are in and the card selected.
-        let ws_key = model.current.map(RowKey::Workspace);
-        let card_key = model.selected().map(RowKey::Item);
-        self.side
-            .workspace_pill
-            .aim(ws_key, ws_key.and_then(|k| model.row_y(k)), pointer, reduce);
-        self.side.card_pill.aim(
-            card_key,
-            card_key.and_then(|k| model.row_y(k)),
-            pointer,
-            reduce,
-        );
-        if self.side.step(cx.background_executor().now()) {
-            window.request_animation_frame();
-        }
-        // What is selected, or where the keyboard is, is always in view.
-        let ws_h = f32::from(Sidebar::workspaces_height(model.workspaces.len(), px(vh)));
-        let outline_h = f32::from(self.side.lists.1.bounds().size.height);
-        let cursor = model.cursor;
-        let ws_target = match cursor {
-            Some(k @ RowKey::Workspace(_)) => Some(k),
-            _ => ws_key,
-        };
-        let card_target = match cursor {
-            Some(k @ RowKey::Item(_)) => Some(k),
-            _ => card_key,
-        };
-        if ws_target != self.side.revealed.0 {
-            self.side.revealed.0 = ws_target;
-            if let Some(y) = ws_target.and_then(|k| model.row_y(k)) {
-                Sidebar::reveal(&self.side.lists.0, y, ws_h);
+        // What is chosen, or where the keyboard is, is always in view.
+        let seen = model.cursor.or_else(|| model.chosen());
+        if seen != self.side.revealed && self.side.list.bounds().size.height > px(0.) {
+            self.side.revealed = seen;
+            if let Some(key) = seen {
+                model.reveal(key, &self.side.list);
             }
         }
-        if card_target != self.side.revealed.1 && outline_h > 0. {
-            self.side.revealed.1 = card_target;
-            if let Some(y) = card_target.and_then(|k| model.row_y(k)) {
-                Sidebar::reveal(&self.side.lists.1, y, outline_h);
-            }
-        }
-
-        let editor = model.renaming.and_then(|k| match k {
+        let editor = model.renaming.and_then(|key| match key {
             RowKey::Workspace(w) => self.editor(Renaming::Workspace(w.into()), cx),
             RowKey::Item(_) => None,
         });
         let space_editor = self.editor(Renaming::Space, cx);
-        let actions = self.sidebar_actions(cx);
-        let band = match self.chrome {
-            Chrome::Mac => Band::Mac,
-            Chrome::Windows => Band::Windows,
-        };
-        let pills = Pills {
-            workspace: self.side.workspace_pill.y(),
-            card: self.side.card_pill.y(),
-        };
-        let sidebar = Sidebar::new(model, actions)
-            .pills(pills)
+        let download = self
+            .downloads_line(cx)
+            .map(|line| line.set_in().into_any_element());
+        let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
+            .over_foot(download)
             .editor(editor)
             .space_editor(space_editor)
-            .space_spot(self.side.space_at.clone())
-            .lists(self.side.lists.0.clone(), self.side.lists.1.clone())
-            .focus(self.side.focus.clone())
-            .size(px(SIDEBAR), px(vh))
-            .band(band, space::S32 + space::S6);
+            .space_menu(self.space_menu(cx))
+            .person_menu(self.person_menu(cx))
+            .list(&self.side.list)
+            .focus(&self.side.focus)
+            .band(match self.chrome {
+                Chrome::Mac => Band::Mac,
+                Chrome::Windows => Band::Windows,
+            });
         let pinned = self.side.pinned.map(|w| {
-            let look = self.look;
             let peek = self.peek(w);
             gpui::deferred(
                 gpui::anchored()
                     .snap_to_window()
-                    .position(point(px(SIDEBAR), px(vh / 3.)))
-                    .child(quick_look(&peek, &look)),
+                    .position(point(well.left(), well.top() + well.size.height / 3.))
+                    .child(quick_look(&peek, cx)),
             )
         });
-        div()
-            .id("sidebar-slot")
-            .relative()
-            .flex_none()
-            .h_full()
-            .w(px(SIDEBAR * self.sidebar.value()))
-            .overflow_hidden()
-            .bg(self.look.sidebar())
-            // It slides out with its edge rather than being cut by it.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(-SIDEBAR * (1. - self.sidebar.value())))
-                    .child(sidebar),
-            )
-            .children(pinned)
-            .into_any_element()
+        // It slides out with its edge rather than being cut by it.
+        slot.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(well.left() - size::sidebar())
+                .child(sidebar),
+        )
+        .children(pinned)
+        .into_any_element()
     }
 
     fn sidebar_actions(&self, cx: &mut Context<Self>) -> SidebarActions {
-        let weak = cx.entity().downgrade();
-        let on = |f: fn(&mut Shell, &mut Window, &mut Context<Shell>)| {
-            let weak = weak.clone();
-            Some(Rc::new(move |w: &mut Window, cx: &mut gpui::App| {
-                let _ = weak.update(cx, |this, cx| f(this, w, cx));
-            }) as zephium_ui::Handler)
+        type Act<T> = fn(&mut Shell, T, &mut Window, &mut Context<Shell>);
+        fn hears<T: 'static>(
+            cx: &Context<Shell>,
+            act: Act<T>,
+        ) -> Option<zephium_ui::parts::Changed<T>> {
+            let shell = cx.weak_entity();
+            Some(Rc::new(move |value, window, cx| {
+                let _ = shell.update(cx, |this, cx| act(this, value, window, cx));
+            }))
+        }
+        let does = |act: fn(&mut Shell, &mut Window, &mut Context<Shell>)| {
+            let shell = cx.weak_entity();
+            Some(Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
+                let _ = shell.update(cx, |this, cx| act(this, window, cx));
+            }) as zephium_ui::parts::Handler)
         };
-        let weak2 = weak.clone();
-        let weak3 = weak.clone();
-        let weak4 = weak.clone();
-        let weak5 = weak.clone();
-        let weak6 = weak.clone();
-        let weak7 = weak.clone();
-        let weak8 = weak.clone();
-        let weak9 = weak.clone();
+        let (keyed, peeked) = (cx.weak_entity(), cx.weak_entity());
         SidebarActions {
-            on_app: Some(Rc::new(move |i, w, cx| {
-                let _ = weak2.update(cx, |this, cx| this.open_app_at(i, w, cx));
-            })),
-            on_space: Some(Rc::new(move |_, w, cx| {
-                let _ = weak3.update(cx, |this, cx| this.space_menu(w, cx));
-            })),
-            on_new_workspace: on(|this, w, cx| this.create_workspace(w, cx)),
-            on_row: Some(Rc::new(move |(key, clicks), w, cx| {
-                let _ = weak4.update(cx, |this, cx| this.row_clicked(key, clicks, w, cx));
-            })),
-            on_fold: Some(Rc::new(move |key, _, cx| {
-                let _ = weak5.update(cx, |this, cx| this.toggle_fold(key, None, cx));
-            })),
-            on_menu: Some(Rc::new(move |(key, at), w, cx| {
-                let _ = weak6.update(cx, |this, cx| this.row_menu(key, at, w, cx));
-            })),
-            on_reorder: Some(Rc::new(move |(ws, to), w, cx| {
-                let _ = weak7.update(cx, |this, cx| {
-                    let _ = w;
-                    this.enqueue(m::Ask::Reorder {
-                        workspace: ws.into(),
-                        to,
-                    });
-                    cx.notify();
-                });
-            })),
-            on_hide: on(|this, _, cx| this.toggle_sidebar(cx)),
-            on_needs_you: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Needs), cx)),
-            on_tasks: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Tasks), cx)),
-            on_system: on(|this, _, cx| this.show_panel(Some(super::places::Panel::Knows), cx)),
-            on_person: Some(Rc::new(move |b, w, cx| {
-                let _ = weak8.update(cx, |this, cx| this.person_menu(b, w, cx));
-            })),
-            on_key: Some(Rc::new(move |e, w, cx| {
-                let _ = weak9.update(cx, |this, cx| this.sidebar_key(e, w, cx));
-            })),
-            peek: Some(Rc::new({
-                let weak = weak.clone();
-                move |id, _, cx| {
-                    let Some(shell) = weak.upgrade() else {
-                        return div().into_any_element();
-                    };
-                    let this = shell.read(cx);
-                    quick_look(&this.peek(id.into()), &this.look)
+            on_app: hears(cx, |this, app, window, cx| {
+                this.open_app_at(app, window, cx)
+            }),
+            on_new_workspace: does(Shell::create_workspace),
+            on_row: hears(cx, |this, (key, clicks), window, cx| {
+                this.row_clicked(key, clicks, window, cx)
+            }),
+            on_fold: hears(cx, |this, key, _, cx| this.toggle_fold(key, None, cx)),
+            on_menu: hears(cx, |this, (key, at), window, cx| {
+                if !matches!(key, RowKey::Item(OutlineKey::Slot(_))) {
+                    this.open_menu(Subject::Row(key), at, window, cx);
                 }
+            }),
+            on_reorder: hears(cx, |this, (workspace, to), _, cx| {
+                let workspace = workspace.into();
+                this.enqueue(m::Ask::Reorder { workspace, to });
+                cx.notify();
+            }),
+            on_hide: does(|this, _, cx| this.toggle_sidebar(cx)),
+            on_foot: hears(cx, |this, place, _, cx| {
+                let panel = match place {
+                    FootPlace::NeedsYou => Panel::Needs,
+                    FootPlace::Tasks => Panel::Tasks,
+                    FootPlace::System => Panel::Knows,
+                };
+                this.show_panel(Some(panel), cx);
+            }),
+            on_key: Some(Rc::new(move |event, window, cx| {
+                let _ = keyed.update(cx, |this, cx| this.sidebar_key(event, window, cx));
+            })),
+            peek: Some(Rc::new(move |id, _, cx| {
+                let Some(shell) = peeked.upgrade() else {
+                    return div().into_any_element();
+                };
+                let peek = shell.read(cx).peek(id.into());
+                quick_look(&peek, cx)
             })),
         }
     }
@@ -713,7 +496,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.side.cursor = Some(key);
-        self.side.pointer = true;
         self.side.rename_on_arrival = None;
         match key {
             RowKey::Workspace(id) if clicks >= 2 => self.rename_workspace(id.into(), window, cx),
@@ -735,7 +517,9 @@ impl Shell {
             RowKey::Item(OutlineKey::Slot(_)) => return,
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);
-                if clicks >= 2 || self.place != Place::Canvas {
+                if self.card(id).is_none() {
+                    self.toggle_fold(key, None, cx);
+                } else if clicks >= 2 || self.place != Place::Canvas {
                     self.open_card(id, window, cx);
                 } else {
                     self.go_to(id, cx);
@@ -746,33 +530,33 @@ impl Shell {
         cx.notify();
     }
 
-    /// Opens or closes a group; `open` forces one way.
-    fn toggle_fold(&mut self, lead: OutlineKey, open: Option<bool>, cx: &mut Context<Self>) {
+    /// Opens or closes the group a row stands for; `open` forces one way.
+    fn toggle_fold(&mut self, key: RowKey, open: Option<bool>, cx: &mut Context<Self>) {
+        let RowKey::Item(OutlineKey::Record(id)) = key else {
+            return;
+        };
         let canvas = &self.store.state.canvas;
-        let OutlineKey::Record(lead) = lead else {
+        let of_card = canvas.card(id.into()).map(|card| card.group);
+        let named = || {
+            canvas
+                .groups
+                .iter()
+                .map(|g| g.id)
+                .find(|g| group_key(*g) == key)
+        };
+        let Some(group) = of_card.or_else(named) else {
             return;
         };
-        let Some(g) = canvas.card(lead.into()).map(|c| c.group) else {
-            return;
-        };
-        let now = self.model_open(g);
-        let next = open.unwrap_or(!now);
-        self.side.folds.insert(g, next);
+        let many = canvas.cards.len();
+        let now = self.side.folds.get(&group).copied();
+        let next = open.unwrap_or(!now.unwrap_or(many <= ALL_OPEN));
+        self.side.folds.insert(group, next);
         cx.notify();
-    }
-
-    fn model_open(&self, g: GroupId) -> bool {
-        let count = self.cards().len();
-        self.side
-            .folds
-            .get(&g)
-            .copied()
-            .unwrap_or(count <= ALL_OPEN)
     }
 
     /// The arrow keys walk the rows and fold groups; Return opens; ⌘⌫ removes.
     fn sidebar_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.side.renaming.is_some() || self.menu.is_some() {
+        if self.side.renaming.is_some() {
             return;
         }
         let model = self.sidebar_model(window, cx);
@@ -780,65 +564,53 @@ impl Shell {
         let at = self
             .side
             .cursor
-            .and_then(|c| keys.iter().position(|k| *k == c));
+            .and_then(|cursor| keys.iter().position(|key| *key == cursor));
         let k = &e.keystroke;
         let command = if cfg!(target_os = "macos") {
             k.modifiers.platform
         } else {
             k.modifiers.control
         };
-        let row = |key: RowKey| model.outline.iter().find(|r| RowKey::Item(r.key) == key);
         match k.key.as_str() {
             "down" | "up" if !command => {
-                let n = keys.len();
-                if n == 0 {
+                let Some(last) = keys.len().checked_sub(1) else {
                     return;
-                }
+                };
                 let next = match (at, k.key == "down") {
                     (None, true) => 0,
-                    (None, false) => n - 1,
-                    (Some(i), true) => (i + 1).min(n - 1),
+                    (None, false) => last,
+                    (Some(i), true) => (i + 1).min(last),
                     (Some(i), false) => i.saturating_sub(1),
                 };
                 self.side.cursor = Some(keys[next]);
             }
             "left" | "right" => {
-                let Some(cur) = self.side.cursor else { return };
-                let Some(r) = row(cur) else { return };
+                let Some(cursor) = self.side.cursor else {
+                    return;
+                };
                 let right = k.key == "right";
-                match (r.fold, r.depth, right) {
-                    (Some((open, _)), _, _) if open != right => {
-                        let key = r.key;
-                        self.toggle_fold(key, Some(right), cx);
-                    }
-                    (_, 1, false) => {
-                        // Back up to the group's lead.
-                        if let Some(i) = at {
-                            let lead = model.outline[..i - model.workspaces.len()]
-                                .iter()
-                                .rev()
-                                .find(|r| r.depth == 0)
-                                .map(|r| RowKey::Item(r.key));
-                            self.side.cursor = lead.or(self.side.cursor);
-                        }
+                match model.row(cursor).and_then(|row| row.arrow) {
+                    Some(open) if open != right => self.toggle_fold(cursor, Some(right), cx),
+                    // Back up to what holds it.
+                    _ if !right => {
+                        let holds = |key: &&RowKey| {
+                            let row = model.row(**key);
+                            row.is_some_and(|row| row.inside.iter().any(|row| row.key == cursor))
+                        };
+                        let holder = keys.iter().find(holds).copied();
+                        self.side.cursor = holder.or(self.side.cursor);
                     }
                     _ => {}
                 }
             }
-            "enter" => {
-                let Some(cur) = self.side.cursor else { return };
-                self.side.pointer = false;
-                match cur {
-                    RowKey::Workspace(w) => self.switch_workspace(w.into(), window, cx),
-                    RowKey::Item(id) => {
-                        self.row_clicked(RowKey::Item(id), 2, window, cx);
-                        self.side.pointer = false;
-                    }
-                }
-            }
+            "enter" => match self.side.cursor {
+                Some(RowKey::Workspace(w)) => self.switch_workspace(w.into(), window, cx),
+                Some(key) => self.row_clicked(key, 2, window, cx),
+                None => return,
+            },
             "backspace" | "delete" if command => {
-                if let Some(cur) = self.side.cursor {
-                    self.remove_row(cur, window, cx);
+                if let Some(cursor) = self.side.cursor {
+                    self.remove_row(cursor, window, cx);
                 }
             }
             "escape" => {
@@ -856,6 +628,7 @@ impl Shell {
         match key {
             RowKey::Workspace(w) => self.remove_workspace(w.into(), window, cx),
             RowKey::Item(OutlineKey::Slot(_)) => {}
+            RowKey::Item(OutlineKey::Record(id)) if self.card(id.into()).is_none() => {}
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);
                 self.remove(vec![id], window, cx);
@@ -899,492 +672,29 @@ impl Shell {
             return false;
         };
         self.enqueue(m::Ask::RestoreWorkspace(w));
-        self.side.cursor = Some(RowKey::Workspace(u128::from_be_bytes(w.bytes())));
+        self.side.cursor = Some(workspace_key(w));
         cx.notify();
         true
     }
-
-    /// A row's menu, at the pointer.
-    fn row_menu(
-        &mut self,
-        key: RowKey,
-        at: gpui::Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use super::menu::{Entry, Place as At};
-        let mut entries = Vec::new();
-        let remove_keys = keys("⌫");
-        match key {
-            RowKey::Workspace(id) => {
-                let id = WorkspaceId::from(id);
-                let day = self
-                    .store
-                    .state
-                    .places
-                    .active
-                    .iter()
-                    .find(|w| w.id == id)
-                    .is_some_and(|w| w.day.is_some());
-                entries.push(
-                    Entry::action("Open", move |this, window, cx| {
-                        this.switch_workspace(id, window, cx)
-                    })
-                    .icon(IconName::Canvas),
-                );
-                if !day {
-                    entries.push(
-                        Entry::action("Rename", move |this, window, cx| {
-                            this.rename_workspace(id, window, cx)
-                        })
-                        .icon(IconName::Rename),
-                    );
-                    entries.push(Entry::Separator);
-                    entries.push(
-                        Entry::action("Remove", move |this, window, cx| {
-                            this.remove_workspace(id, window, cx)
-                        })
-                        .icon(IconName::Delete)
-                        .keys(remove_keys),
-                    );
-                }
-            }
-            RowKey::Item(OutlineKey::Slot(_)) => return,
-            RowKey::Item(OutlineKey::Record(id)) => {
-                let id = CardId::from(id);
-                let Some(card) = self.card(id).cloned() else {
-                    return;
-                };
-                entries.push(
-                    Entry::action("Open", move |this, window, cx| {
-                        this.open_card(id, window, cx)
-                    })
-                    .icon(IconName::Maximize),
-                );
-                entries.push(
-                    Entry::action("Show on canvas", move |this, window, cx| {
-                        if this.place != Place::Canvas {
-                            this.go_back(window, cx);
-                        }
-                        this.go_to(id, cx);
-                    })
-                    .icon(IconName::Canvas),
-                );
-                let url = self
-                    .store
-                    .address(card.id)
-                    .map(str::to_owned)
-                    .or_else(|| self.store.state.pages.cards.get(&id).map(|i| i.url.clone()))
-                    .filter(|u| !u.is_empty());
-                if let Some(url) = url {
-                    entries.push(
-                        Entry::action("Copy link", move |_, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
-                        })
-                        .icon(IconName::Link),
-                    );
-                }
-                entries.push(Entry::Header("Move to".into()));
-                let here = self.workspace();
-                for w in self
-                    .store
-                    .state
-                    .places
-                    .active
-                    .iter()
-                    .filter(|w| Some(w.id) != here)
-                    .take(8)
-                {
-                    let to = w.id;
-                    let name = if w.day.is_some() {
-                        "Today".to_owned()
-                    } else {
-                        chosen(&w.name).unwrap_or("Empty workspace").to_owned()
-                    };
-                    entries.push(Entry::action(name, move |this, _, cx| {
-                        this.move_cards(vec![id], Destination::Existing(to), cx)
-                    }));
-                }
-                if let Some(name) = self
-                    .board
-                    .borrow()
-                    .faces
-                    .get(&id)
-                    .and_then(|f| as_name(&f.title))
-                    .or_else(|| as_name(&card.title))
-                {
-                    entries.push(
-                        Entry::action("New workspace", move |this, _, cx| {
-                            this.move_cards(
-                                vec![id],
-                                Destination::New {
-                                    space: this.store.state.places.space,
-                                    name: name.clone(),
-                                },
-                                cx,
-                            )
-                        })
-                        .icon(IconName::Plus),
-                    );
-                }
-                entries.push(Entry::Separator);
-                entries.push(
-                    Entry::action("Remove", move |this, window, cx| {
-                        this.remove(vec![id], window, cx)
-                    })
-                    .icon(IconName::Delete)
-                    .keys(remove_keys),
-                );
-            }
-        }
-        self.side.menu = Some(key);
-        self.open_menu("Sidebar row", At::At(at), entries, window, cx);
-    }
-
-    fn move_cards(&mut self, cards: Vec<CardId>, to: Destination, cx: &mut Context<Self>) {
-        self.enqueue(m::Ask::Edit(Intent::Move { cards, to }));
-        cx.notify();
-    }
-
-    /// Every space, to switch to in one choice, and making or naming one.
-    pub(super) fn space_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use super::menu::{Entry, Place as At};
-        let current = self.store.state.places.space;
-        let mut entries = vec![Entry::Header("Spaces".into())];
-        for space in &self.store.state.places.spaces {
-            let id = space.id;
-            entries.push(
-                Entry::action(space.name.clone(), move |this, window, cx| {
-                    if id != this.store.state.places.space {
-                        this.select_space(id, window, cx);
-                    }
-                })
-                .checked(id == current),
-            );
-        }
-        entries.push(Entry::Separator);
-        entries.push(
-            Entry::action("New space", |this, window, cx| {
-                this.create_space(window, cx)
-            })
-            .icon(IconName::Plus),
-        );
-        entries.push(
-            Entry::action("Rename space", |this, window, cx| {
-                this.rename_space(window, cx)
-            })
-            .icon(IconName::Rename),
-        );
-        let at = match self.side.space_at.get().filter(|b| b.size.width > px(0.)) {
-            Some(b) => At::Below(b),
-            None => At::At(window.mouse_position()),
-        };
-        self.open_menu("Spaces", at, entries, window, cx);
-    }
-
-    /// What a quick look at another workspace shows.
-    pub(super) fn peek(&self, w: WorkspaceId) -> Peek {
-        let board = self.board.borrow();
-        let (name, cards) = match self.preview(w) {
-            Some(c) => (
-                chosen(&c.workspace.name)
-                    .unwrap_or(c.workspace.title())
-                    .to_owned(),
-                c.cards
-                    .iter()
-                    .map(|card| {
-                        let site = self.store.address(card.id).and_then(crate::media::site);
-                        PeekCard {
-                            rect: card.bounds.rect(),
-                            picture: board.media.picture(card.id),
-                            icon: board.icon(card.id, site.as_deref()),
-                            title: board
-                                .faces
-                                .get(&card.id)
-                                .map(|f| f.title.clone())
-                                .filter(|t| !t.is_empty())
-                                .unwrap_or_else(|| card.title.clone().into()),
-                            note: matches!(card.kind, crate::model::CardKind::Note(_)),
-                        }
-                    })
-                    .collect(),
-            ),
-            None => (String::new(), vec![]),
-        };
-        Peek { name, cards }
-    }
 }
 
-fn run_state(now: &super::answer::Now) -> AgentState {
+/// What a workspace is called until it has a name or something in it.
+const UNNAMED: &str = "New workspace";
+
+fn unchoose(row: &mut SidebarRow) {
+    row.chosen = false;
+    row.inside.iter_mut().for_each(unchoose);
+}
+
+pub(super) fn run_state(now: &super::answer::Now) -> RunState {
     use super::answer::Now;
     match now {
-        Now::Starting => AgentState::Starting,
-        Now::Working(_) => AgentState::Working,
-        Now::Stopping => AgentState::Stopping,
-        Now::Stopped(_) => AgentState::Stopped,
-        Now::Failed { .. } => AgentState::Failed,
-        Now::NotSetUp | Now::NeedsPage(_) => AgentState::Waiting,
-        Now::Done(_) => AgentState::Done,
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct PeekCard {
-    rect: zephium_canvas::model::Rect,
-    picture: Option<std::sync::Arc<gpui::RenderImage>>,
-    icon: Option<std::sync::Arc<gpui::RenderImage>>,
-    title: SharedString,
-    note: bool,
-}
-
-#[derive(Clone)]
-pub(super) struct Peek {
-    pub name: String,
-    pub cards: Vec<PeekCard>,
-}
-
-fn quick_look(peek: &Peek, look: &Look) -> gpui::AnyElement {
-    let p = look.palette;
-    let cards = peek.cards.clone();
-    let count = match cards.len() {
-        0 => "Empty".to_string(),
-        1 => "1 card".to_string(),
-        n => format!("{n} cards"),
-    };
-    let look = *look;
-    div()
-        .ml(px(10.))
-        .w(px(288.))
-        .p(space::S6)
-        .rounded(radius::PANEL)
-        .bg(p.surface.overlay)
-        .border_1()
-        .border_color(if look.is_dark() {
-            p.control.border
-        } else {
-            p.separator
-        })
-        .shadow(look.depth(Elevation::Popover))
-        .flex()
-        .flex_col()
-        .gap(space::S6)
-        .child(
-            div()
-                .h(px(164.))
-                .rounded(radius::BUTTON)
-                .bg(p.surface.canvas)
-                .overflow_hidden()
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |area, _, window, cx| paint_peek(area, &cards, &look, window, cx),
-                    )
-                    .size_full(),
-                ),
-        )
-        .child(
-            div()
-                .px(space::S4)
-                .pb(space::S2)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_step(text::BODY)
-                        .medium()
-                        .text_color(p.text.primary)
-                        .one_line()
-                        .child(peek.name.clone()),
-                )
-                .child(
-                    div()
-                        .text_step(text::CALLOUT)
-                        .text_color(p.text.tertiary)
-                        .child(count),
-                ),
-        )
-        .into_any_element()
-}
-
-pub(super) fn paint_peek(
-    area: gpui::Bounds<Pixels>,
-    cards: &[PeekCard],
-    look: &Look,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
-    let p = look.palette;
-    let Some(all) = cards.iter().map(|c| c.rect).reduce(crate::model::union) else {
-        return;
-    };
-    let pad = 14.;
-    let aw = f32::from(area.size.width) - pad * 2.;
-    let ah = f32::from(area.size.height) - pad * 2.;
-    let k = (aw / all.size.x).min(ah / all.size.y).min(0.4);
-    let ox = f32::from(area.origin.x) + pad + (aw - all.size.x * k) / 2.;
-    let oy = f32::from(area.origin.y) + pad + (ah - all.size.y * k) / 2.;
-    for c in cards {
-        let b = gpui::Bounds::new(
-            point(
-                px(ox + (c.rect.origin.x - all.origin.x) * k),
-                px(oy + (c.rect.origin.y - all.origin.y) * k),
-            ),
-            size(px(c.rect.size.x * k), px(c.rect.size.y * k)),
-        );
-        let r = px((super::board::RADIUS * k).max(2.));
-        window.paint_quad(quad(
-            b,
-            r,
-            p.surface.content,
-            px(0.5),
-            p.control.border,
-            Default::default(),
-        ));
-        if let Some(picture) = &c.picture {
-            let strip = crate::model::sizes::STRIP * k;
-            let slot = gpui::Bounds::new(
-                point(b.origin.x, b.origin.y + px(strip)),
-                size(b.size.width, b.size.height - px(strip)),
-            );
-            let radii = gpui::Corners {
-                top_left: px(0.),
-                top_right: px(0.),
-                bottom_left: r,
-                bottom_right: r,
-            };
-            super::paint::cover(window, slot, radii, picture.clone());
-        } else {
-            // No picture yet: the card's own mark, and its name where it fits.
-            let w = f32::from(b.size.width);
-            let h = f32::from(b.size.height);
-            let named = w > 90. && h > 40.;
-            let g = (h * 0.34).clamp(8., 18.);
-            let mid = b.center();
-            let gy = if named {
-                mid.y - px(g * 0.9)
-            } else {
-                mid.y - px(g / 2.)
-            };
-            if let Some(icon) = c.icon.clone().filter(|_| !c.note) {
-                let gb = gpui::Bounds::new(point(mid.x - px(g / 2.), gy), size(px(g), px(g)));
-                let _ =
-                    window.paint_image(gb, gb, gpui::Corners::all(px(g * 0.22)), icon, 0, false);
-            }
-            if named || c.note {
-                let t = 9.5;
-                let room = w - 16.;
-                let tw = (c.title.chars().count() as f32 * t * 0.55).min(room);
-                let y = if c.icon.is_some() && !c.note {
-                    gy + px(g + 5.)
-                } else {
-                    mid.y - px(t * 0.65)
-                };
-                super::paint::line(
-                    window,
-                    cx,
-                    &c.title,
-                    point(mid.x - px(tw / 2.), y),
-                    super::paint::Text {
-                        size: t,
-                        weight: gpui::FontWeight::MEDIUM,
-                        color: p.text.secondary,
-                        max: room,
-                    },
-                );
-            }
-        }
-    }
-}
-
-/// A workspace as one composed picture: its largest page large, the next two
-/// beside it. Without pictures, its pages as a short titled list.
-pub(super) fn paint_cover(
-    area: gpui::Bounds<Pixels>,
-    cards: &[PeekCard],
-    look: &Look,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
-    let p = look.palette;
-    let mut shown: Vec<&PeekCard> = cards.iter().filter(|c| c.picture.is_some()).collect();
-    shown.sort_by(|a, b| {
-        (b.rect.size.x * b.rect.size.y).total_cmp(&(a.rect.size.x * a.rect.size.y))
-    });
-    let (x0, y0) = (f32::from(area.origin.x), f32::from(area.origin.y));
-    let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
-    let bounds = |x: f32, y: f32, bw: f32, bh: f32| {
-        gpui::Bounds::new(point(px(x0 + x), px(y0 + y)), size(px(bw), px(bh)))
-    };
-    if let Some(lead) = shown.first() {
-        let pad = 10.;
-        let gap = 6.;
-        let side = (shown.len() > 1).then_some(((w - pad * 2.) * 0.36).floor());
-        let lw = w - pad * 2. - side.map_or(0., |s| s + gap);
-        let tile = |b: gpui::Bounds<Pixels>, c: &PeekCard, window: &mut Window| {
-            window.paint_quad(quad(
-                b,
-                px(7.),
-                p.surface.content,
-                px(0.5),
-                p.control.border,
-                Default::default(),
-            ));
-            if let Some(pic) = &c.picture {
-                super::paint::cover(window, b, gpui::Corners::all(px(7.)), pic.clone());
-            }
-        };
-        tile(bounds(pad, pad, lw, h - pad * 2.), lead, window);
-        if let Some(sw) = side {
-            let rest = &shown[1..shown.len().min(3)];
-            let each = (h - pad * 2. - gap * (rest.len() as f32 - 1.)) / rest.len() as f32;
-            for (i, c) in rest.iter().enumerate() {
-                tile(
-                    bounds(pad + lw + gap, pad + i as f32 * (each + gap), sw, each),
-                    c,
-                    window,
-                );
-            }
-        }
-        return;
-    }
-    // No page has a picture yet: name what is there.
-    let row = 26.;
-    let n = (((h - 24.) / row).floor() as usize).clamp(1, 4);
-    let top = (h - row * n.min(cards.len()) as f32) / 2.;
-    for (i, c) in cards.iter().take(n).enumerate() {
-        let y = top + i as f32 * row;
-        let g = 16.;
-        match c.icon.clone().filter(|_| !c.note) {
-            Some(icon) => {
-                let gb = bounds(18., y + (row - g) / 2., g, g);
-                let _ = window.paint_image(gb, gb, gpui::Corners::all(px(4.)), icon, 0, false);
-            }
-            None => window.paint_quad(quad(
-                bounds(20., y + (row - 12.) / 2., 12., 12.),
-                px(3.),
-                p.separator,
-                px(0.),
-                p.separator,
-                Default::default(),
-            )),
-        }
-        super::paint::line(
-            window,
-            cx,
-            &c.title,
-            point(px(x0 + 44.), px(y0 + y + (row - 17.) / 2.)),
-            super::paint::Text {
-                size: 13.,
-                weight: gpui::FontWeight::MEDIUM,
-                color: if i == 0 {
-                    p.text.primary
-                } else {
-                    p.text.secondary
-                },
-                max: w - 62.,
-            },
-        );
+        Now::Starting => RunState::Starting,
+        Now::Working(_) | Now::Stopping => RunState::Working(Turning::Going),
+        Now::Stopped(_) => RunState::Stopped,
+        Now::Failed { .. } => RunState::Failed,
+        Now::NotSetUp | Now::NeedsPage(_) => RunState::Waiting,
+        Now::Done(_) => RunState::Done,
     }
 }
 
@@ -1413,9 +723,6 @@ pub(super) fn person_name() -> String {
     } else {
         name.chars().take(48).collect()
     }
-}
-pub(super) fn keys(key: &str) -> SharedString {
-    zephium_ui::sidebar::keys(key)
 }
 
 /// Marks a band as the window's title bar.

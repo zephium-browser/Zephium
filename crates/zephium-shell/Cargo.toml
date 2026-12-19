@@ -20,8 +20,6 @@ check-app = [
     "zephium-page-surface/check-app",
     "gpui/test-support", "gpui_platform/test-support",
 ]
-# Every interface part in every state, from fixed data: `--gallery`.
-gallery = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 serde = { workspace = true, optional = true }

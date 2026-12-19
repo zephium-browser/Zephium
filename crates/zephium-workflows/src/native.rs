@@ -7,10 +7,6 @@ use tokio::{
     sync::{oneshot, Semaphore, SemaphorePermit},
     time::{sleep, timeout},
 };
-use zephium_agentic::{
-    SemanticActionIntent, SemanticActionProposal, SemanticEffectClass, SemanticSettleBudget,
-    SemanticVerification, SemanticWaitCondition,
-};
 use zephium_core::ports::engine::Partition;
 use zephium_engine::{
     page_reader::{planned_read, PageRole},
@@ -29,6 +25,25 @@ async fn receive<T>(rx: oneshot::Receiver<T>) -> Result<T, Error> {
 pub struct Browser {
     pub(crate) engine: Arc<WebviewEngine>,
     partition: Partition,
+    actions: Option<Arc<dyn Actions>>,
+}
+/// The profile pins one shown document before a question and owns dispatch.
+pub trait Actions: Send + Sync {
+    fn pin(&self, scope: Scope, workflow: ResourceId, at: &PagePlace) -> Option<Shown>;
+    fn press(
+        &self,
+        shown: Shown,
+        read: u64,
+        passage: u16,
+        cancel: tokio::sync::watch::Receiver<bool>,
+        done: oneshot::Sender<Result<(), Error>>,
+    );
+}
+pub struct Shown {
+    pub workflow: ResourceId,
+    pub item: ItemId,
+    pub epoch: u64,
+    pub valid: Box<dyn Fn() -> bool + Send + Sync>,
 }
 static VISITS: Semaphore = Semaphore::const_new(4);
 pub(crate) struct Page {
@@ -41,7 +56,21 @@ impl Browser {
         if !zephium_engine::workflow::workflow_allowed(partition, None) {
             return Err(Reason::PrivateWindow.into());
         }
-        Ok(Self { engine, partition })
+        Ok(Self {
+            engine,
+            partition,
+            actions: None,
+        })
+    }
+    pub fn with_actions(mut self, actions: Arc<dyn Actions>) -> Self {
+        self.actions = Some(actions);
+        self
+    }
+    pub(crate) fn pin(&self, scope: Scope, id: ResourceId, step: &Step) -> Option<Shown> {
+        let Step::Action { at, .. } = step else {
+            return None;
+        };
+        self.actions.as_ref()?.pin(scope, id, at)
     }
     pub fn profile(&self) -> ProfileId {
         self.partition.profile()
@@ -212,11 +241,17 @@ impl Browser {
     /// semantic read is actionable. A timeout is terminal, never a retry.
     pub(crate) async fn press(
         &self,
-        page: &Page,
+        shown: Shown,
         at: &PagePlace,
         cancel: &tokio::sync::watch::Receiver<bool>,
     ) -> Result<(), Error> {
-        let d = &page.doc;
+        if !(shown.valid)() {
+            return Err(Reason::DocumentChanged.into());
+        }
+        let d = &self.chosen(shown.item).await?;
+        if d.epoch != shown.epoch {
+            return Err(Reason::DocumentChanged.into());
+        }
         let target = Target::read(at)?;
         if at.url != address(&d.url)? || target.kind != Kind::Button {
             return Err(Error::Refused(Reason::InvalidTarget));
@@ -236,12 +271,16 @@ impl Browser {
             .passages
             .iter()
             .filter(|p| p.role == PageRole::Button && p.text == at.quote)
-            .map(|p| p.verbatim.then(|| plan.reference(p.id)).flatten());
-        let reference = matches
+            .map(|p| {
+                p.verbatim
+                    .then(|| plan.reference(p.id).map(|target| (p.id, target)))
+                    .flatten()
+            });
+        let (passage, reference) = matches
             .next()
             .flatten()
             .ok_or(Error::Refused(Reason::ButtonChanged))?;
-        if matches.any(|other| other != Some(reference)) {
+        if matches.any(|other| other.map(|(_, r)| r) != Some(reference)) {
             return Err(Error::Refused(Reason::InvalidTarget));
         }
         let Reply::Found { region } = self
@@ -266,25 +305,24 @@ impl Browser {
         if region.anchor != target.anchor || region.text != at.quote {
             return Err(Error::Refused(Reason::InvalidTarget));
         }
-        let proposal = SemanticActionProposal::try_new(
-            SemanticActionIntent::Click { target: reference },
-            SemanticEffectClass::ExternalWrite,
-            SemanticWaitCondition::Immediate,
-            SemanticVerification::PageChanged,
-            SemanticSettleBudget::try_new(3000)
-                .map_err(|_| Error::Refused(Reason::InvalidTarget))?,
-        )
-        .map_err(|_| Error::Refused(Reason::InvalidTarget))?;
         if *cancel.borrow() || cancel.has_changed().is_err() {
             return Err(Reason::Cancelled.into());
         }
         let (tx, rx) = oneshot::channel();
-        self.engine
-            .page_act(d.tab, d.epoch, read.read, proposal, move |result| {
-                let _ = tx.send(result);
-            });
-        receive(rx)
-            .await?
-            .map_err(|_| Error::Refused(Reason::ActionFailed))
+        self.engine.page_input(d.tab, d.epoch, move |input| {
+            let _ = tx.send(input);
+        });
+        if receive(rx).await? != Some(false) {
+            return Err(Reason::DocumentChanged.into());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.actions.as_ref().ok_or(Reason::Invisible)?.press(
+            shown,
+            read.read,
+            passage,
+            cancel.clone(),
+            tx,
+        );
+        receive(rx).await.map_err(|_| Error::IncompleteReceipt)?
     }
 }

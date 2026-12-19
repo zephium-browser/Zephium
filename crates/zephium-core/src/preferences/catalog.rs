@@ -117,6 +117,7 @@ catalog! {
         Exceptions "performance.exceptions" Lines => "Keep these sites awake, one site per line.";
     }
     "Work" {
+        Outside "outside.enabled" Switch => "Let outside agents ask for access.";
         Agents "ai.enabled" Switch => "Make agent assistance available.";
         Work "work.enabled" Switch => "Enable tools for work with agents.";
         Screenshots "work.screenshots" Switch => "Allow page pictures in authorised work.";

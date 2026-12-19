@@ -282,6 +282,11 @@ table_row = 44
 menu_row = 30
 # Between a menu's edge and its rows.
 menu_pad = 5
+# How wide a menu is: of a few choices, and of things to do with their keys.
+menu_choices = 200
+menu_wide = 220
+# A workspace at a glance.
+peek = 296
 indent = 18
 # The room at a button's end: beside an icon, then beside words, which
 # need more of it in a round end.
@@ -318,11 +323,15 @@ sidebar_top = 56
 window_button = 12
 # The room all three take, with the space after them.
 window_buttons = 68
+# One of the window's own buttons where the program draws them.
+caption_button = 46
 # The rim of material around the canvas.
 rim = 8
 # An app's tile where apps are chosen, and the icon in it.
 app = 72
 app_icon = 36
+# The mark as the first start opens. It comes to rest at half of it.
+greeting = 128
 # A place, like the tasks, and a question that is asked somewhere.
 place = 760
 ask = 420
@@ -395,6 +404,10 @@ words_come = 0.5
 # The part of the opening between which everything below the line comes in.
 rows_from = 0.2
 rows_by = 0.8
+# How long the mark stands as the first start opens, and how long it then
+# goes to its place.
+greets = 1050
+greeted = 380
 # Between two letters of an example that writes itself: quick, and still
 # seen to be written.
 letter = 16

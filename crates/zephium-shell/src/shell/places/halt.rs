@@ -208,7 +208,7 @@ impl Shell {
             }
             halt
         };
-        let top = px(crate::shell::board::TOP);
+        let top = crate::shell::head::bar();
         let room = Bounds::new(
             gpui::point(px(0.), top),
             gpui::size(px(cw), (px(ch) - top).max(px(0.))),

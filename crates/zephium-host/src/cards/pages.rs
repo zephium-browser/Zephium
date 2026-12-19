@@ -74,10 +74,10 @@ pub struct CardPages {
     engine: Arc<WebviewEngine>,
     partition: Partition,
     public: Partition,
-    visible: runs::Visible,
+    visible: runs::Presentation,
     public_applied: Option<ContentPolicyGeneration>,
     jobs: Arc<workflows::Jobs>,
-    product: ProductService,
+    product: Product,
     permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
     extensions: Arc<webext::WebExtensions>,
     store: Arc<SqliteStore>,
@@ -110,7 +110,7 @@ impl CardPages {
         profile: &Profile,
         panels: async_channel::Receiver<PanelRequest>,
         public: Partition,
-        visible: runs::Visible,
+        visible: runs::Presentation,
         downloads: Weak<crate::downloads::Library>,
     ) -> Self {
         let routes = RouteSource::new(&tokio::runtime::Handle::current());
@@ -151,7 +151,11 @@ impl CardPages {
         scope: zephium_core::product::Scope,
         card: Option<CardId>,
     ) -> Option<workflows::Workflows> {
-        if !self.active || !self.ready() || !self.jobs.enabled(false) {
+        if !self.visible.active_scope(scope)
+            || !self.active
+            || !self.ready()
+            || !self.jobs.enabled(false)
+        {
             return None;
         }
         let page = match card {
@@ -182,7 +186,7 @@ impl CardPages {
         )
         .ok()
     }
-    pub fn bind_cards(&self, window: Arc<runs::Window>) {
+    pub(crate) fn bind_cards(&self, window: Arc<runs::Window>) {
         self.visible.bind(window)
     }
     pub fn runs(&self, search: Search) -> Option<runs::Runs> {
@@ -210,8 +214,9 @@ impl CardPages {
             .get(&card)
             .map_or_else(|| self.visible.anonymous(card), |p| p.anonymous)
     }
-    pub fn product(&self) -> ProductService {
-        self.product.clone()
+    pub fn fixture(&self) -> Option<crate::door::Fixture> {
+        matches!(self.partition, Partition::Ephemeral(_))
+            .then(|| crate::door::Fixture(self.product.clone()))
     }
     pub fn page_feed(&self, card: CardId) -> Option<crate::page_tools::PageFeed> {
         Some(self.live.get(&card)?.tools.feed())
@@ -386,6 +391,7 @@ impl CardPages {
             && p.visible != visible
         {
             p.visible = visible;
+            self.visible.hold(card, visible);
             if !visible {
                 p.hidden_since = Instant::now();
             }

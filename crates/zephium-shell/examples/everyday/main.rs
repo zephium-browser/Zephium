@@ -15,8 +15,9 @@ use zephium_core::ports::engine::{NavigationBlockReason, NavigationFailureReason
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::bookmarks::{BookmarkAsk, Browser};
 use zephium_host::cards::Profile;
+use zephium_host::contract::{Ask, Outcome};
 use zephium_host::history::HistoryAsk;
-use zephium_host::product::{CanvasEdit, CardId, Change, Intent, Open, Origin};
+use zephium_host::product::{CardId, Intent, Open, Origin};
 use zephium_host::settings::SettingChange;
 use zephium_shell::ask::Question;
 use zephium_shell::downloads::{Downloading, Got};
@@ -162,6 +163,8 @@ enum Shot {
     StartTyped,
     /// Between two steps, part of the way in hundredths.
     StartBetween,
+    /// The mark it opens with, and on its way.
+    StartOpens,
     Stopped(&'static str),
 }
 
@@ -174,6 +177,7 @@ impl Shot {
             Self::HistoryTimes => "history-times".into(),
             Self::StartTyped => "start-try-typed".into(),
             Self::StartBetween => "start-between".into(),
+            Self::StartOpens => "start-opens".into(),
             Self::KeysListen => "settings-keys-listening".into(),
             Self::KeysClash => "settings-keys-clash".into(),
             Self::History => "history".into(),
@@ -207,6 +211,7 @@ impl Shot {
                 | Self::StartApps
                 | Self::StartTyped
                 | Self::StartBetween
+                | Self::StartOpens
         )
     }
 }
@@ -247,6 +252,7 @@ const ALL: &[Shot] = &[
     Shot::StartApps,
     Shot::StartTyped,
     Shot::StartBetween,
+    Shot::StartOpens,
     Shot::Stopped("offline"),
     Shot::Stopped("no-site"),
     Shot::Stopped("silent"),
@@ -330,7 +336,18 @@ async fn prepare(
         made.map_err(|e| anyhow::anyhow!("no workspace: {e:?}"))
     };
     let (product, writer) = connect().await?;
-    let (scope, revision) = product.scope();
+    // Opened as a person opens it.
+    let asked = product.link.ask(Ask::Edit(Intent::Open {
+        content: Open::Page {
+            url: "https://travel.example/hotels".into(),
+            title: "Quiet hotels in Alfama".into(),
+        },
+        origin: Origin::Field,
+    }));
+    let page = match asked.settled.await? {
+        Outcome::Done(done) => done.card,
+        refused => anyhow::bail!("no page: {refused:?}"),
+    };
     drop(product);
     ensure!(writer.finish().await, "could not finish setup");
     let set = async |what, to| settle(profile.settings.ask(SettingChange::Set(what, to))).await;
@@ -341,6 +358,7 @@ async fn prepare(
             | Shot::StartApps
             | Shot::StartTyped
             | Shot::StartBetween
+            | Shot::StartOpens
     ) {
         set(Preference::FirstStart, PreferenceValue::Text("done".into())).await?;
     }
@@ -369,22 +387,6 @@ async fn prepare(
         }))
         .await?;
     }
-    let edit = CanvasEdit::Intent(Intent::Open {
-        content: Open::Page {
-            url: "https://travel.example/hotels".into(),
-            title: "Quiet hotels in Alfama".into(),
-        },
-        origin: Origin::Field,
-    });
-    let op = profile
-        .product()
-        .edit(scope, revision, edit)
-        .await
-        .map_err(|e| anyhow::anyhow!("no page: {e:?}"))?;
-    let page = op.changes.into_iter().find_map(|c| match c {
-        Change::Card(_, id) => Some(id),
-        _ => None,
-    });
     let (product, writer) = connect().await?;
     Ok((product, writer, page.context("no page was made")?))
 }
@@ -537,6 +539,13 @@ fn review() -> zephium_host::extensions::Review {
     }
 }
 
+fn word(look: Appearance) -> &'static str {
+    match look {
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
+    }
+}
+
 type Act<'a> = dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'a;
 
 fn render(
@@ -656,6 +665,17 @@ fn render(
             act(&mut cx, &|s, w, cx| s.try_example(1, w, cx))?;
             pass(&mut cx, 40)?;
         }
+        Shot::StartOpens => {
+            act(&mut cx, &|s, w, cx| s.open_start(w, cx))?;
+            for part in 0..5 {
+                draw(&mut cx)?;
+                let image = cx.capture_screenshot(any)?;
+                image.save(dir.join(format!("start-opens-{part}-{}.png", word(look))))?;
+                let on = if part == 0 { 1060 } else { 90 };
+                cx.advance_clock(Duration::from_millis(on));
+            }
+            return Ok(());
+        }
         Shot::StartBetween => {
             act(&mut cx, &|s, w, cx| s.show_start(Step::Bring, w, cx))?;
             pass(&mut cx, 8)?;
@@ -723,10 +743,29 @@ fn render(
             s.show_panel(Some(Panel::Downloads), cx)
         })?,
         Shot::Person | Shot::PersonSpaces => {
-            act(&mut cx, &|s, w, cx| {
-                let at = Bounds::new(point(px(10.), px(856.)), size(px(220.), px(34.)));
-                s.person_menu(at, w, cx)
-            })?;
+            // The person's row, at the foot of the sidebar.
+            let (position, button) = (point(px(70.), px(874.)), MouseButton::Left);
+            for down in [true, false] {
+                let event = if down {
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    })
+                } else {
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    })
+                };
+                cx.update_window(any, |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                })?;
+                pass(&mut cx, 1)?;
+            }
             if shot == Shot::PersonSpaces {
                 pass(&mut cx, 6)?;
                 press(&mut cx, "down")?;

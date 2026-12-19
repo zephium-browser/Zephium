@@ -156,7 +156,9 @@ fn main() -> Result<()> {
         connection: rgb(0x939fa7).into(),
         selection: rgb(0x407aa8).into(),
         grid: None,
-        radius: 9.,
+        lift: Duration::ZERO,
+        drag: 0.,
+        connects: true,
         text_size: 16.,
         travel: Duration::ZERO,
     };

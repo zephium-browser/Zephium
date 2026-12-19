@@ -51,7 +51,6 @@ pub(in crate::shell) struct Everyday {
     said: Option<Said>,
     pub(super) settings: super::settings::Place,
     pub(super) start: Option<super::start::Start>,
-    pub(super) menus: super::person::Menus,
     pub(super) halt: super::halt::Known,
     pub(super) lines: std::cell::RefCell<super::history::Lines>,
     /// Taken off the list, and forgotten once it can't be taken back.

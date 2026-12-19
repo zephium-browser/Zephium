@@ -38,6 +38,7 @@ pub enum Why {
     Empty,
     CannotOpen,
     StepFailed,
+    Unknown,
     Stopped,
     NotSaved,
     FieldMoved,
@@ -83,6 +84,7 @@ pub fn say(why: Why) -> &'static str {
         Why::ProveHuman => "The site asked to prove this is a person.",
         Why::Empty => "That part of the page was empty.",
         Why::CannotOpen => "The page could not be opened.",
+        Why::Unknown => "The result is unknown. Check the page before trying again.",
         Why::StepFailed => "The step did not go through on the page.",
         Why::Stopped => "It was stopped.",
         Why::NotSaved => "It could not be saved.",
@@ -303,11 +305,11 @@ impl Consequence {
     /// What doing it means, said once, plainly.
     pub fn means(self) -> &'static str {
         match self {
-            Self::Send => "Once sent, it can't be called back.",
+            Self::Send => "Once sent, it can’t be called back.",
             Self::Publish => "Others will see it as soon as it is up.",
             Self::Pay => "Money leaves your account.",
-            Self::Delete => "It can't be brought back.",
-            Self::Irreversible => "This can't be undone.",
+            Self::Delete => "It can’t be brought back.",
+            Self::Irreversible => "This can’t be undone.",
         }
     }
 

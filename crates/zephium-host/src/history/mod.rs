@@ -1,3 +1,4 @@
+use crate::door::Product;
 use crate::owner::{Feed, Line, Owner, Receipt, Result, State};
 use std::sync::{
     atomic::{AtomicI64, Ordering},
@@ -10,7 +11,6 @@ use zephium_core::{
     },
     product::*,
 };
-use zephium_product::ProductService;
 use zephium_store::{SqliteStore, VisitEdit, VisitSpan};
 
 #[derive(Default, Clone)]
@@ -102,7 +102,7 @@ impl History {
     pub(crate) fn new(
         store: Arc<SqliteStore>,
         partition: Partition,
-        product: ProductService,
+        product: Product,
         zoom: std::sync::Weak<crate::page_tools::Zoom>,
     ) -> Self {
         // Only what the last removal took, and only until the next one.
@@ -277,7 +277,7 @@ fn brought_back(v: HistoryVisit) -> ImportedVisit {
 
 // Engine identifiers alone cannot distinguish a person's card from a run.
 // Follow the stored ancestry. Missing, cyclic or unreasonably deep chains fail closed.
-fn personal_page(product: &ProductService, scope: Scope, mut id: CardId) -> bool {
+fn personal_page(product: &Product, scope: Scope, mut id: CardId) -> bool {
     tokio::runtime::Handle::current().block_on(async {
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             for depth in 0..32 {

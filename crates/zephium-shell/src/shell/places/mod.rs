@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::input::InputState;
 use zephium_core::tasks::Date;
 use zephium_ui::parts::place::column;
-use zephium_ui::tokens::{size, space, ActiveLook as _};
+use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
 
 use super::Shell;
 use crate::model::{ResourceId, WorkspaceId};
@@ -26,6 +26,7 @@ mod settings;
 mod settings_owned;
 mod start;
 mod start_field;
+mod start_mark;
 mod system;
 mod tasks;
 pub mod words;
@@ -281,19 +282,19 @@ impl Shell {
     /// the person first, then failed, then working.
     pub(super) fn workspace_runs(
         &self,
-    ) -> std::collections::HashMap<WorkspaceId, zephium_ui::activity::AgentState> {
-        use zephium_ui::activity::AgentState;
-        let rank = |s: AgentState| match s {
-            AgentState::Waiting => 3,
-            AgentState::Failed => 2,
+    ) -> std::collections::HashMap<WorkspaceId, zephium_ui::parts::RunState> {
+        use zephium_ui::parts::{RunState, Turning};
+        let rank = |s: RunState| match s {
+            RunState::Waiting => 3,
+            RunState::Failed => 2,
             _ => 1,
         };
         let mut runs = std::collections::HashMap::new();
         for t in &self.places.tasks.tasks {
             let state = match t.state {
-                TaskState::Running => AgentState::Working,
-                TaskState::Waiting => AgentState::Waiting,
-                TaskState::Failed => AgentState::Failed,
+                TaskState::Running => RunState::Working(Turning::Going),
+                TaskState::Waiting => RunState::Waiting,
+                TaskState::Failed => RunState::Failed,
                 TaskState::Ready | TaskState::Paused | TaskState::Stopped | TaskState::Done => {
                     continue
                 }
@@ -373,6 +374,7 @@ impl Shell {
             .absolute()
             .inset_0()
             .occlude()
+            .rounded(radius::well())
             .bg(look.tone.well)
             .pt(size::field_bar() + space::s32())
             .child(body)

@@ -121,7 +121,7 @@ pub(in crate::shell) struct Start {
     adding: bool,
     /// The browsers' own icons, or nothing where the system has none.
     icons: HashMap<Browser, Option<Arc<RenderImage>>>,
-    mine: Option<Arc<RenderImage>>,
+    pub(super) greeting: super::start_mark::Greeting,
     pub(super) field: super::start_field::Trial,
 }
 
@@ -140,7 +140,7 @@ impl Start {
             site: None,
             adding: false,
             icons: HashMap::new(),
-            mine: None,
+            greeting: super::start_mark::Greeting::none(),
             field: Default::default(),
         }
     }
@@ -167,6 +167,7 @@ impl Shell {
         });
         if pending && self.everyday.start.is_none() {
             self.show_start(Step::Bring, window, cx);
+            self.greet(cx);
         }
     }
 
@@ -230,15 +231,13 @@ impl Shell {
                     (browser, icon.map(Arc::new))
                 })
                 .collect();
-            let mine = include_bytes!("../../../../../packaging/icons/128x128.png");
-            (icons, crate::media::decode(mine, side).map(Arc::new))
+            icons
         });
         cx.spawn(async move |this, cx| {
-            let (icons, mine) = read.await;
+            let icons = read.await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(start) = &mut this.everyday.start {
                     start.icons.extend(icons);
-                    start.mine = mine;
                     cx.notify();
                 }
             });
@@ -334,7 +333,7 @@ impl Shell {
                     _ => 0,
                 };
                 if let Some(list) = view {
-                    this.offer(list.pinned.iter().map(|e| (e.title.clone(), e.url.clone())));
+                    this.offer_sites(list.pinned.iter().map(|e| (e.title.clone(), e.url.clone())));
                 }
                 this.brought(browser, Bringing::History { bookmarks }, cx);
                 this.browse_then(
@@ -367,7 +366,7 @@ impl Shell {
         );
     }
 
-    fn offer(&mut self, sites: impl Iterator<Item = (String, String)>) {
+    fn offer_sites(&mut self, sites: impl Iterator<Item = (String, String)>) {
         let Some(start) = &mut self.everyday.start else {
             return;
         };
@@ -405,7 +404,7 @@ impl Shell {
                     }
                 }
                 seen.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-                this.offer(
+                this.offer_sites(
                     seen.into_iter()
                         .filter(|(_, n)| *n > 1)
                         .take(8)
@@ -597,7 +596,8 @@ impl Shell {
                 vec![tick()],
             ),
         };
-        let mine = self.everyday.start.as_ref().and_then(|s| s.mine.clone());
+        let start = self.everyday.start.as_ref();
+        let mine = start.and_then(|s| s.greeting.mark());
         Some(self.source_row(999, ("Zephium 1.0", mine), about, end, under, cx))
     }
 
@@ -970,13 +970,17 @@ impl Shell {
         } else {
             step.name()
         };
-        let head = div()
+        let start = self.everyday.start.as_ref();
+        let come = start.map_or(1., |s| s.greeting.come());
+        let mark = (step == Step::Bring && !alone)
+            .then(|| self.mark_slot())
+            .flatten();
+        let words = div()
             .flex()
             .flex_col()
-            .flex_none()
             .items_center()
             .gap(space::s12())
-            .text_center()
+            .opacity(come)
             .child(
                 div()
                     .id("start-name")
@@ -992,6 +996,15 @@ impl Shell {
                     .text_color(look.ink.secondary)
                     .child(step.about()),
             );
+        let head = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .gap(space::s24())
+            .text_center()
+            .children(mark)
+            .child(words);
         let tall = window.viewport_size().height;
         div()
             .id(("start-step", step as usize))
@@ -1022,6 +1035,7 @@ impl Shell {
                             .min_h_0()
                             // Room for the edges and shadows of what is in it.
                             .p(space::s4())
+                            .opacity(come)
                             .overflow_y_scroll()
                             .child(body),
                     ),
@@ -1131,11 +1145,12 @@ impl Shell {
     ) -> Option<AnyElement> {
         let now = cx.background_executor().now();
         let start = self.everyday.start.as_mut()?;
-        let moving = start.way.step(now) | start.field.step(now);
+        let moving = start.way.step(now) | start.field.step(now) | start.greeting.step(now);
         if moving {
             window.request_animation_frame();
         }
         let (alone, way) = (start.alone, start.way.value());
+        let come = start.greeting.come();
         let look = cx.look();
         let mut steps = Vec::new();
         for step in Step::ALL {
@@ -1143,7 +1158,10 @@ impl Shell {
                 steps.push(self.render_step(step, alone, way, window, cx));
             }
         }
-        let foot = self.start_foot(way, cx);
+        let line = self.greeting_line(window, cx);
+        let foot = self
+            .start_foot(way, cx)
+            .map(|foot| div().opacity(come).child(foot));
         let field = self.trial_field(way - 1., window, cx);
         let focus = self
             .places
@@ -1163,8 +1181,19 @@ impl Shell {
                 .overflow_hidden()
                 .bg(look.tone.well)
                 .text_color(look.ink.primary)
+                .capture_key_down(cx.listener(|this, _, _, cx| {
+                    if this.greeted(cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    if this.greeted(cx) {
+                        cx.stop_propagation();
+                    }
+                }))
                 .on_key_down(cx.listener(Self::trial_key))
                 .children(steps)
+                .children(line)
                 .children(foot)
                 .child(drag_area(
                     div()
@@ -1185,6 +1214,11 @@ impl Shell {
 
 #[cfg(debug_assertions)]
 impl Shell {
+    /// The start as a new person sees it open.
+    pub fn open_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_start(Step::Bring, window, cx);
+        self.greet(cx);
+    }
     /// Chooses the first few well-known sites, as presses on them do.
     pub fn keep_known(&mut self, sites: usize, cx: &mut Context<Self>) {
         for (name, url) in KNOWN.iter().take(sites) {

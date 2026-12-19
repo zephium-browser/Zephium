@@ -3,18 +3,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{point, px, size, App, AppContext as _, Bounds, TitlebarOptions};
+use gpui::{px, size, App, AppContext as _, Bounds, TitlebarOptions};
 use gpui::{WindowBackgroundAppearance, WindowBounds, WindowOptions};
 
 use crate::studio;
 use crate::window::pictures::Pictures;
 use crate::window::{self, Workspace};
 use zephium_ui::dress;
+use zephium_ui::parts::ground::window_buttons;
 use zephium_ui::tokens::{Look, Mode};
 
-/// Where the system draws its buttons, so their middle lies on the line of
-/// the closed field.
-const BUTTONS: (f32, f32) = (18., 22.);
 /// The smallest window the parts still fit in.
 const SMALLEST: (f32, f32) = (860., 560.);
 
@@ -54,7 +52,7 @@ fn open(
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             appears_transparent: true,
-            traffic_light_position: Some(point(px(BUTTONS.0), px(BUTTONS.1))),
+            traffic_light_position: Some(window_buttons()),
             ..Default::default()
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

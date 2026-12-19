@@ -4,8 +4,12 @@ use answer::{AnswerIntent, Now, RunIntent};
 use field::Pick;
 use flow::FlowIntent;
 use places::{Panel, PlaceIntent};
+use zephium_canvas::model;
 use zephium_host::cards::runs as core;
 use zephium_host::product as p;
+
+/// A place on the canvas that no card of the check is near.
+const AWAY: f32 = 40_000.;
 
 impl<H: Capture> Check<'_, H> {
     async fn fresh(&mut self) -> Result<()> {
@@ -112,7 +116,13 @@ impl<H: Capture> Check<'_, H> {
                     .await?
             );
             if calls == 2 {
-                self.picture("12-permission", None).await?
+                self.picture("12-permission", None).await?;
+                // The run goes on while the person looks somewhere else.
+                self.update(|s, _, cx| {
+                    let (origin, size) =
+                        (model::Point::new(AWAY, AWAY), model::Point::new(800., 600.));
+                    s.look_at(model::Rect { origin, size }, cx);
+                })?;
             }
             self.flow(choice)?;
         }
@@ -563,7 +573,7 @@ impl<H: Capture> Check<'_, H> {
         ensure!(record("page moved", self.reaches(page, at).await?));
         self.picture("28-place-before", Some(page)).await?;
         self.update(Shell::create_workspace)?;
-        // The view is gone, so only what was saved can bring the place back.
+        // The profile keeps the page alive, but this workspace cannot reach it.
         ensure!(
             self.wait("page put away", |s| s.workspace() != Some(home)
                 && !s.pages.borrow().exists(page))
@@ -608,6 +618,8 @@ impl<H: Capture> Check<'_, H> {
                 && !s.board.borrow().crashed.contains(&page))
                 .await?
         );
+        // The stopped view is gone, so this place comes from what was saved.
+        record("page place restored", self.reaches(page, at).await?);
         self.picture("28-page-reloaded", Some(page)).await?;
         self.back().await
     }

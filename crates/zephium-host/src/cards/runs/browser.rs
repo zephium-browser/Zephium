@@ -1,15 +1,15 @@
 use super::*;
-use page_reader::{PageActFailure, PageReadout, PageRole};
+use crate::door::plan;
+use page_reader::{PagePassage, PageReadout, PageRole};
 use w::{Action, Job, ReadMode, Reading};
-use zephium_core::work::runtime::WorkConfirmCategoryV1 as Category;
 use zephium_core::{
     resources::ResourceContent,
     work::context::{truncate, MAX_CONTEXT_ITEM_BYTES},
 };
-use zephium_page_assist::{
-    actions::Verb,
-    steps::{self, StepEffect, StepRequest},
-};
+use zephium_page_assist::{actions::Verb, steps::StepRequest};
+
+/// How long a window may take to show a page before the person is asked to.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 pub(super) struct Offer {
     key: Key,
@@ -19,6 +19,7 @@ pub(super) struct Offer {
     url: String,
     token: ResourceId,
     step: StepRequest,
+    passage: Option<PagePassage>,
     effect: Effect,
     preview: String,
     issued: Instant,
@@ -40,26 +41,6 @@ fn reading(text: String) -> Result<Reading> {
     })
 }
 
-fn plan(page: Page, step: &StepRequest) -> Result<(steps::PlannedStep, Effect)> {
-    let read = page_reader::planned_read(page.item, step.read)
-        .filter(|r| r.epoch() == page.epoch)
-        .ok_or(Error::Stale)?;
-    let target = match step.target {
-        Some(id) => Some(read.reference(id).ok_or(Error::Invalid)?),
-        None => None,
-    };
-    let plan =
-        steps::plan(read.observation(), read.frame(), target, step).map_err(|_| Error::Invalid)?;
-    // A site can attach arbitrary effects even to a navigation-looking control.
-    let effect = match plan.resolved.effect {
-        StepEffect::Read if step.verb == Verb::Scroll => Effect::Local,
-        StepEffect::Commit(Category::Communication) => Effect::Send,
-        StepEffect::Commit(Category::Destructive) => Effect::Delete,
-        StepEffect::Commit(Category::Purchase) => Effect::Pay,
-        _ => Effect::Irreversible,
-    };
-    Ok((plan, effect))
-}
 impl Host {
     async fn card(&self, key: Key, card: CardId, changed: p::Revision) -> Result<p::Card> {
         self.runs.check(key)?;
@@ -71,7 +52,14 @@ impl Host {
         else {
             return Err(Error::Missing);
         };
-        if item.changed != changed {
+        if super::super::Profile::admit(
+            p::authority::Caller::Agent(key),
+            &p::authority::Ask::Card {
+                scope: self.runs.scope,
+                revision_matches: item.changed == changed,
+            },
+        ) != p::authority::Decision::Allowed
+        {
             return Err(Error::Stale);
         }
         Ok(item)
@@ -120,6 +108,7 @@ impl Host {
         let current = || visible.page(key.scope(), s.card, revision);
         let mut started = Instant::now();
         let mut asked = None::<Instant>;
+        let mut waiting = None;
         let page = loop {
             self.runs.check(key)?;
             if mode == ReadMode::Workspace && current().is_none() {
@@ -145,16 +134,27 @@ impl Host {
                     break page;
                 }
             }
-            // Ask again if the person looked elsewhere meanwhile.
-            if current().is_none() && asked.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
+            if current().is_some() {
+                waiting = None;
+            } else if asked.is_none() {
                 let _ = self.events.try_send(Update::Show(s.card));
                 asked = Some(Instant::now());
+            } else if waiting.is_none()
+                && !visible.holds(s.card)
+                && asked.is_some_and(|t| t.elapsed() > PATIENCE)
+            {
+                // Its workspace is closed, or the window has no room for it.
+                waiting = Some(NeedsPage::say(s.card, &self.events)?);
+            }
+            if waiting.is_some() {
+                started = Instant::now();
             }
             if started.elapsed() > Duration::from_secs(25) {
                 return Err(Error::Unavailable);
             }
             tokio::time::sleep(Duration::from_millis(60)).await;
         };
+        drop(waiting);
         let _read = visible.reading(page)?;
         let valid = || {
             current() == Some(page) && page_reader::matches_document(page.item, page.epoch, &url)
@@ -172,7 +172,7 @@ impl Host {
             return reading(quote);
         }
         if mode == ReadMode::Public {
-            self.runs.refuse_cookies(page, &url).await?;
+            self.runs.refuse_cookies(key, s.card, page, &url).await?;
         }
         let armed = self.runs.untouched(page).await;
         let read = self.runs.observe(page).await?;
@@ -214,7 +214,7 @@ impl Host {
                 direction: None,
                 value: None,
             };
-            let Ok((plan, effect)) = plan(page, &step) else {
+            let Ok((plan, effect)) = plan(page.item, page.epoch, &step) else {
                 return;
             };
             let preview = plan.resolved.label;
@@ -236,13 +236,14 @@ impl Host {
                 url: url.clone(),
                 token,
                 step,
+                passage: target.and_then(|id| read.passages.iter().find(|p| p.id == id).cloned()),
                 effect,
                 preview,
                 issued: Instant::now(),
             });
         };
         let keep = chosen(&read.passages);
-        for (passage, _) in read.passages.into_iter().zip(keep).filter(|(_, k)| *k) {
+        for (passage, _) in read.passages.iter().zip(keep).filter(|(_, k)| *k) {
             if !text.is_empty() {
                 text.push('\n')
             }
@@ -275,45 +276,58 @@ impl Host {
         card: CardId,
         changed: p::Revision,
         action: Action,
+        approved: bool,
         cancel: watch::Receiver<bool>,
     ) -> Result<String> {
         let o = consume(&self.offers, key, card, changed, &action)?;
         self.card(key, card, changed).await?;
         let page = o.page;
-        let (plan, effect) = plan(page, &o.step)?;
-        if effect != o.effect || plan.resolved.label != o.preview {
-            return Err(Error::Invalid);
-        }
         let visible = self.runs.visible.clone();
         let _lease = visible.reading(page)?;
-        let read = page_reader::planned_read(page.item, o.step.read).ok_or(Error::Stale)?;
-        let valid = move || {
-            !*cancel.borrow()
-                && cancel.has_changed().is_ok()
-                && o.issued.elapsed() < Duration::from_secs(120)
-                && visible.page(key.scope(), card, Some(changed)) == Some(page)
-                && page_reader::matches_document(page.item, page.epoch, &o.url)
-        };
-        if !valid() || !self.runs.untouched(page).await || !valid() || !read.guard_action(valid) {
+        if o.issued.elapsed() >= Duration::from_secs(120)
+            || visible.page(key.scope(), card, Some(changed)) != Some(page)
+            || !self.runs.untouched(page).await
+        {
             return Err(Error::Stale);
         }
-        let (send, recv) = oneshot::channel();
-        self.runs.engine.page_act(
-            page.item,
-            page.epoch,
-            o.step.read,
-            plan.proposal,
-            move |r| {
-                let _ = send.send(r);
-            },
-        );
-        match tokio::time::timeout(Duration::from_secs(12), recv).await {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(PageActFailure::Refused | PageActFailure::Unsuitable))) => {
-                return Err(Error::Invalid)
-            }
-            _ => return Err(Error::Unknown),
+        let fresh = self.runs.observe(page).await?;
+        if let Some(id) = o.step.target
+            && (o.passage.is_none()
+                || fresh.passages.iter().find(|p| p.id == id) != o.passage.as_ref())
+        {
+            return Err(Error::Stale);
         }
+        let step = StepRequest {
+            read: fresh.read,
+            ..o.step.clone()
+        };
+        let (plan, effect) = plan(page.item, page.epoch, &step)?;
+        if effect != o.effect || plan.resolved.label != o.preview {
+            return Err(Error::Stale);
+        }
+        self.card(key, card, changed).await?;
+        let read = page_reader::planned_read(page.item, step.read).ok_or(Error::Stale)?;
+        self.runs
+            .jobs
+            .actions
+            .get()
+            .ok_or(Error::Stale)?
+            .agent(
+                crate::door::Offered {
+                    key,
+                    card,
+                    changed: Some(changed),
+                    page,
+                    url: o.url,
+                    issued: o.issued,
+                    effect,
+                    approved,
+                    cancel: Some(cancel),
+                },
+                &read,
+                plan.proposal,
+            )
+            .await?;
         // A click receipt cannot prove a payment, deletion or communication.
         if matches!(
             effect,
@@ -579,7 +593,11 @@ impl w::Host for Host {
                 card,
                 changed,
                 action,
-            } => self.use_action(key, card, changed, action, cancel).await,
+                approved,
+            } => {
+                self.use_action(key, card, changed, action, approved, cancel)
+                    .await
+            }
             Job::Workflow(workflow) => self.workflow(key, workflow, cancel).await,
         }
     }
@@ -773,6 +791,7 @@ mod tests {
                 },
                 url: "https://example.org/".into(),
                 token: action.token,
+                passage: None,
                 step: StepRequest {
                     verb: Verb::Click,
                     target: Some(1),

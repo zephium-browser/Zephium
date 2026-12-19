@@ -185,6 +185,7 @@ pub enum Job {
         card: CardId,
         changed: Revision,
         action: Action,
+        approved: bool,
     },
     Workflow(Workflow),
 }

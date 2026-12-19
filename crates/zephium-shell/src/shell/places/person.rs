@@ -1,55 +1,19 @@
 //! The menu behind the person's name: their spaces, the places of the
 //! browser, a private window, and what is about Zephium itself.
 
-use gpui::{AnyElement, AppContext as _, Bounds, Context, Entity, Pixels, Window};
+use gpui::Context;
 use zephium_host::contract::BrowserAsk;
 use zephium_host::profiles::ProfileAsk;
-use zephium_ui::parts::{menu_at, Flyout, Menu, MenuItem};
+use zephium_ui::parts::{Menu, MenuItem};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space};
 
 use super::{act, settings::Group, Panel};
 use crate::shell::Shell;
 
-#[derive(Default)]
-pub(in crate::shell) struct Menus {
-    person: Option<(Entity<Flyout>, Bounds<Pixels>)>,
-}
-
 impl Shell {
-    pub fn person_menu(&mut self, at: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let flyout = match &self.everyday.menus.person {
-            Some((flyout, _)) => flyout.clone(),
-            None => {
-                let flyout = cx.new(|cx| Flyout::new(cx));
-                cx.observe(&flyout, |_, _, cx| cx.notify()).detach();
-                flyout
-            }
-        };
-        // It stands on the name it belongs to.
-        let tall = self.person_items(cx).tall();
-        let top = (at.origin.y - tall - space::s4()).max(space::s8());
-        let from = gpui::point(at.origin.x, top);
-        flyout.update(cx, |flyout, cx| flyout.open_at(from, window, cx));
-        self.everyday.menus.person = Some((
-            flyout,
-            Bounds::new(from, gpui::size(size::sidebar() * 2., tall)),
-        ));
-        cx.notify();
-    }
-
-    /// The menu while it is open, and the room it and what it opens may take.
-    pub(in crate::shell) fn render_person(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        let (flyout, room) = self.everyday.menus.person.clone()?;
-        let menu = self.person_items(cx);
-        Some((menu_at(&flyout, menu, window, cx)?, room))
-    }
-
-    fn person_items(&self, cx: &Context<Self>) -> Menu {
+    /// What comes out of the person's row.
+    pub(in crate::shell) fn person_menu(&self, cx: &Context<Self>) -> Menu {
         let state = &self.store.state;
         let private = self.store.link.browser.private;
         let item = |id: &'static str, name: &'static str, sign: Sign, command: &str| {
