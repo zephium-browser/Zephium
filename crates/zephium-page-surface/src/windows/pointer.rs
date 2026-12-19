@@ -40,14 +40,15 @@ pub(super) fn register(page: &Rc<Page>) -> Result<()> {
     Ok(())
 }
 
+// Pages sit beneath GPUI's content, as WebKit views do on macOS, and show
+// through the cutouts their elements paint; what paints later covers them.
 pub(super) fn order(window: &Window, hwnd: HWND) -> Result<()> {
     let composition = window.enable_window_composition()?;
     let mut group = pages(hwnd);
     group.sort_by_key(|page| page.geometry.get().map(|(p, _)| p.order));
-    let mut below = composition.base_surface();
+    let base = composition.base_surface();
     for page in group {
-        composition.place_above(page.portal.id(), below)?;
-        below = page.portal.id();
+        composition.place_below(page.portal.id(), base)?;
     }
     Ok(())
 }

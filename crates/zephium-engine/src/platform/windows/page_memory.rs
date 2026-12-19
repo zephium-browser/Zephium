@@ -149,19 +149,19 @@ fn renderers(infos: &ICoreWebView2ProcessExtendedInfoCollection) -> Vec<(u64, Ve
         // iterator borrows its backing storage; releasing `frames` inside an
         // and_then before GetCurrent can cause a native access violation.
         // SAFETY: live collection and iterator, walked to a bounded end.
-        if let Ok(frames) = unsafe { info.AssociatedFrameInfos() } {
-            if let Ok(iterator) = unsafe { frames.GetIterator() } {
-                let mut more = windows_core::BOOL::default();
-                for _ in 0..FRAME_LIMIT {
-                    if unsafe { iterator.HasCurrent(&mut more) }.is_err() || !more.as_bool() {
-                        break;
-                    }
-                    if let Some(page) = unsafe { iterator.GetCurrent() }.ok().and_then(page_of) {
-                        pages.push(page);
-                    }
-                    if unsafe { iterator.MoveNext(&mut more) }.is_err() {
-                        break;
-                    }
+        if let Ok(frames) = unsafe { info.AssociatedFrameInfos() }
+            && let Ok(iterator) = unsafe { frames.GetIterator() }
+        {
+            let mut more = windows_core::BOOL::default();
+            for _ in 0..FRAME_LIMIT {
+                if unsafe { iterator.HasCurrent(&mut more) }.is_err() || !more.as_bool() {
+                    break;
+                }
+                if let Some(page) = unsafe { iterator.GetCurrent() }.ok().and_then(page_of) {
+                    pages.push(page);
+                }
+                if unsafe { iterator.MoveNext(&mut more) }.is_err() {
+                    break;
                 }
             }
         }
