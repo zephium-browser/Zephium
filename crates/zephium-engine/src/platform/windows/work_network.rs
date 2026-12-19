@@ -44,10 +44,17 @@ impl WorkNetworkPolicy {
                     // outgoing request, including scripts, media, frames and worker requests.
                     if unsafe {
                         args.Request().and_then(|r| r.Headers()).and_then(|h| {
-                            let mut present = Default::default();
-                            h.Contains(windows_core::w!("Referer"), &mut present)?;
-                            if present.as_bool() {
-                                h.RemoveHeader(windows_core::w!("Referer"))?;
+                            // A link's ping names the page in headers of its own.
+                            for name in [
+                                windows_core::w!("Referer"),
+                                windows_core::w!("Ping-From"),
+                                windows_core::w!("Ping-To"),
+                            ] {
+                                let mut present = Default::default();
+                                h.Contains(name, &mut present)?;
+                                if present.as_bool() {
+                                    h.RemoveHeader(name)?;
+                                }
                             }
                             Ok(())
                         })

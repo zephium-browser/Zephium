@@ -13,6 +13,7 @@ mod saves;
 mod worker;
 use saves::{Command, Queue};
 pub use worker::civil;
+pub(crate) use worker::DEFAULT_APPS;
 pub use zephium_product::Pending as Suggestion;
 
 #[cfg(test)]

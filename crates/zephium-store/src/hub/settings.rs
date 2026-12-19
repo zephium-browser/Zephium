@@ -7,7 +7,7 @@ pub(crate) const MAX_SETTING_VALUE_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_APP_SETTINGS: i64 = 128;
 
 impl Hub {
-    pub(crate) fn app_setting(&mut self, key: &str) -> Option<String> {
+    pub(crate) fn app_setting(&self, key: &str) -> Option<String> {
         match self.app_setting_readback(key) {
             zephium_core::ports::store::AppSettingReadback::Value(value) => Some(value),
             _ => None,
@@ -15,7 +15,7 @@ impl Hub {
     }
 
     pub(crate) fn app_setting_readback(
-        &mut self,
+        &self,
         key: &str,
     ) -> zephium_core::ports::store::AppSettingReadback {
         use zephium_core::ports::store::AppSettingReadback as Readback;

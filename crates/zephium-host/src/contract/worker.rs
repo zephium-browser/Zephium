@@ -1185,7 +1185,7 @@ impl Worker {
         queue.clean()
     }
 }
-const DEFAULT_APPS: [(&str, &str); 4] = [
+pub(crate) const DEFAULT_APPS: [(&str, &str); 4] = [
     ("YouTube", "https://www.youtube.com/"),
     ("GitHub", "https://github.com/"),
     ("Wikipedia", "https://www.wikipedia.org/"),

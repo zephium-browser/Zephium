@@ -4,8 +4,12 @@ use answer::{AnswerIntent, Now, RunIntent};
 use field::Pick;
 use flow::FlowIntent;
 use places::{Panel, PlaceIntent};
+use zephium_canvas::model;
 use zephium_host::cards::runs as core;
 use zephium_host::product as p;
+
+/// A place on the canvas that no card of the check is near.
+const AWAY: f32 = 40_000.;
 
 impl<H: Capture> Check<'_, H> {
     async fn fresh(&mut self) -> Result<()> {
@@ -112,7 +116,13 @@ impl<H: Capture> Check<'_, H> {
                     .await?
             );
             if calls == 2 {
-                self.picture("12-permission", None).await?
+                self.picture("12-permission", None).await?;
+                // The run goes on while the person looks somewhere else.
+                self.update(|s, _, cx| {
+                    let (origin, size) =
+                        (model::Point::new(AWAY, AWAY), model::Point::new(800., 600.));
+                    s.look_at(model::Rect { origin, size }, cx);
+                })?;
             }
             self.flow(choice)?;
         }

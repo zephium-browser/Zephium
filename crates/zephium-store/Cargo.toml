@@ -17,7 +17,7 @@ zephium-agentic.workspace = true
 zephium-ipc = { package = "zephium-session-records", path = "../zephium-session-records", version = "=0.1.0" }
 zephium-core.workspace = true
 zephium-private-fs.workspace = true
-rusqlite = { workspace = true, features = ["backup"] }
+rusqlite = { workspace = true, features = ["backup", "hooks"] }
 serde.workspace = true
 sha2 = "=0.10.9"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

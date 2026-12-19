@@ -386,6 +386,7 @@ impl CardPages {
             && p.visible != visible
         {
             p.visible = visible;
+            self.visible.hold(card, visible);
             if !visible {
                 p.hidden_since = Instant::now();
             }

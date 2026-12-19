@@ -38,4 +38,7 @@ pub enum VisitEdit {
     Site(String),
     Range { start: i64, end: i64 },
 }
-pub use hub::{import_browser, lock_import_destination, lock_legacy_store, BrowserImport};
+pub use hub::{
+    import_browser, lock_import_destination, lock_legacy_store, BrowserImport, ImportPlan,
+    ImportProgress, StagedProfiles, IMPORT_REPORT,
+};
