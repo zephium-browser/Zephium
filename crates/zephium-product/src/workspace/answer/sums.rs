@@ -39,6 +39,15 @@ impl Answer {
         let mut measures = Vec::with_capacity(ops.len());
         for op in ops {
             let (n, measure, name) = match op {
+                Op::Money { source: 0, text } => {
+                    let (_, request) = scope.ok_or(Error::Invalid)?;
+                    require(contains_value(request, text))?;
+                    (
+                        formula::amount(text).ok_or(Error::Invalid)?,
+                        text.as_str(),
+                        format!("input {text}"),
+                    )
+                }
                 Op::Money { source, text } => {
                     if let Some((label, request)) = scope {
                         scope::check(sources, *source, text, label, request)?;

@@ -43,7 +43,16 @@ pub(super) struct State {
     /// Why the last call was refused, for the next turn only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
-    /// Checked fallback while the one correction is pending, including on resume.
+    #[serde(default)]
+    guides: Vec<String>,
+    #[serde(default)]
+    recalled: Vec<ResourceId>,
+    #[serde(default)]
+    private_outline: bool,
+    /// Naming a new space from the question introduces no private context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    named: Option<String>,
+    /// Read old checkpoints without dispatching their pending writer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     draft: Option<Answer>,
 }
@@ -129,10 +138,6 @@ impl State {
                 .iter()
                 .any(|a| matches!(a, Activity::Asked(..) | Activity::Used(..)))
     }
-    /// Whether the person changed direction after asking.
-    pub(super) fn steered(&self) -> bool {
-        !self.corrections.is_empty()
-    }
     pub fn words(&self) -> String {
         let mut words = self.request.words.clone();
         for change in &self.corrections {
@@ -141,6 +146,12 @@ impl State {
         }
         words
     }
+    fn can_name(&self, canvas: &Canvas) -> bool {
+        canvas.workspace.day.is_none()
+            && canvas.workspace.name.is_empty()
+            && !self.record.iter().any(|a| matches!(a, Activity::Model(_)))
+    }
+
     fn admits(&self, card: &Card) -> bool {
         use crate::authority::{self, Ask, Caller, Decision};
         let revision_matches = if let Some(given) =
@@ -148,8 +159,10 @@ impl State {
         {
             given.changed == card.changed
         } else {
-            (self.request.workspace && self.issued.is_some_and(|r|card.changed<=r))
-                || self.record.iter().any(|a|matches!(a,Activity::Opened(id)|Activity::Search(id)|Activity::Note(id) if *id==card.id))
+            (self.request.workspace && self.issued.is_some_and(|r| card.changed <= r))
+                || self.record.iter().any(|a| {
+                    matches!(a, Activity::Opened(id) | Activity::Search(id) | Activity::Note(id) if *id == card.id)
+                })
         };
         authority::admit(
             Caller::Agent(self.key),
@@ -170,7 +183,14 @@ impl State {
                 && self.key == key
                 && self.generation > 0
                 && self.revision > 0
-                && self.plan.len() <= 5
+                && self
+                    .named
+                    .as_ref()
+                    .is_none_or(|name| safe(name, 160) && self.request.words.contains(name))
+                && self.plan.len() <= 64
+                && self.guides.len() <= 8
+                && self.guides.iter().all(|n| safe(n, 128))
+                && self.recalled.len() <= 8
                 && self.plan.iter().all(|s| safe(s, 80))
                 && self.record.len() <= 256
                 && self.corrections.len() <= 16
@@ -410,11 +430,11 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 version: 1,
                 key,
                 generation: 0,
-                issued: request.workspace.then_some(issued.min(snapshot.revision)),
+                issued: Some(issued.min(snapshot.revision)),
                 queue: request
                     .selected
                     .iter()
-                    .filter(|s| !earlier.cards.contains(&s.card))
+                    .filter(|s| s.quote.is_some() && !earlier.cards.contains(&s.card))
                     .cloned()
                     .collect(),
                 fetches: vec![],
@@ -433,6 +453,10 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 revision: op.revision,
                 refusal: None,
                 draft: None,
+                guides: vec![],
+                recalled: vec![],
+                private_outline: false,
+                named: None,
                 tried: vec![],
                 serves: vec![],
             };
@@ -461,7 +485,6 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     }
 
     fn attach(&self, state: State) -> Run<H> {
-        let correcting = state.draft.is_some();
         let (send, recv) = mpsc::channel(8);
         Run {
             state,
@@ -475,24 +498,13 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             failed: false,
             dropped: None,
             noted: std::collections::HashSet::new(),
-            asked: std::collections::HashSet::new(),
             stalls: 0,
-            repairs: u8::from(correcting),
-            retry_plan: false,
-            looked: false,
-            named: false,
+            opened_guide: false,
             told: false,
             written: false,
-            calls: 0,
-            dug: correcting,
-            lacking: false,
-            sought: false,
-            trusted: vec![],
             closing: false,
             turn: None,
             work: flow::Work::default(),
-            showing: tokio::task::JoinSet::new(),
-            unseen: vec![],
             queries: vec![],
             began: std::time::Instant::now(),
         }
@@ -553,7 +565,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         let item = card(&self.product, scope, s.card).await?;
         let state = self.answered(scope, s.card).await?;
         earlier.cards.push(s.card);
-        earlier.private |= state.request.workspace
+        earlier.private |= state.private_outline
+            || state.request.workspace
             || state.chosen().next().is_some()
             || !state.request.workflows.is_empty()
             || state.earlier.private;
@@ -742,35 +755,14 @@ pub struct Run<H> {
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,
-    /// Tables sent back once for what they lack.
-    asked: std::collections::HashSet<u16>,
-    /// Turns in a row whose calls were all refused.
     stalls: u8,
-    /// Turns spent correcting refused parts.
-    repairs: u8,
-    /// The run said what it will find out, that it reads, that it writes:
-    /// each once.
-    retry_plan: bool,
-    looked: bool,
-    named: bool,
+    opened_guide: bool,
     told: bool,
     written: bool,
-    /// Publish calls behind the answer, and whether more pages were asked
-    /// for since it was begun.
-    calls: u8,
-    dug: bool,
-    /// A total lacks an amount, which may be looked for once.
-    lacking: bool,
-    sought: bool,
-    trusted: Vec<String>,
     /// The answer is written; only a picture is still on its way.
     closing: bool,
     turn: Option<flow::Turn>,
     work: flow::Work,
-    /// Opened pages on their way into view, and what each was read as. A
-    /// page is called read once the person can see it.
-    showing: tokio::task::JoinSet<(CardId, Shown)>,
-    unseen: Vec<(CardId, Option<Citation>)>,
     /// What was searched for, which also says what matters on a page.
     queries: Vec<String>,
     began: std::time::Instant,
@@ -856,11 +848,25 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 };
                 Some(id)
             });
+            let computed = blocks.first().and_then(|b| match b.part {
+                Part::Time { .. } | Part::Conversion { .. } => {
+                    let outputs = self.outputs().ok()?;
+                    answer::plain(&b.part, outputs.get(&b.id)?, self.answer().language())
+                }
+                _ => None,
+            });
             let line = heading
+                .or(computed.as_deref())
                 .or_else(|| {
                     blocks.iter().find_map(|block| match &block.part {
                         Part::Text { text, .. } => Some(text.as_str()),
                         Part::Image { alt, .. } => Some(alt.as_str()),
+                        Part::Product { name, .. }
+                        | Part::Stay { name, .. }
+                        | Part::Place { name, .. } => Some(name.as_str()),
+                        Part::Flight { carrier, .. } => Some(carrier.as_str()),
+                        Part::DayPlan { date, .. } => Some(date.as_str()),
+                        Part::MessageDraft { body, .. } => Some(body.as_str()),
                         _ => None,
                     })
                 })
@@ -995,35 +1001,77 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(std::mem::take(&mut self.events))
     }
 
-    /// What the model may know of the canvas: the run's own cards, and the
-    /// rest only when the person gave the whole workspace.
-    async fn outline(&self, canvas: &Canvas) -> Result<Value> {
-        let outline = canvas
-            .cards
-            .iter()
-            .filter(|c| self.state.admits(c))
-            .take(128)
-            .map(|c| {
-                let quote_only = self
-                    .state
-                    .request
-                    .selected
-                    .iter()
-                    .any(|s| s.card == c.id && s.quote.is_some());
-                let title = if !quote_only && safe(&c.title, 256) {
+    async fn outline(&mut self, canvas: &Canvas) -> Result<Value> {
+        let pages = self.host.visible_pages(self.key());
+        let share = self.state.request.workspace || pages.is_some();
+        let pages = pages.unwrap_or_default();
+        let selected = |c: &Card| self.state.request.selected.iter().find(|s| s.card == c.id);
+        let mut cards = Vec::new();
+        for priority in [true, false] {
+            for c in &canvas.cards {
+                if cards.len() >= 32 {
+                    break;
+                }
+                let selection = selected(c);
+                let open = pages.contains(&c.id);
+                if (selection.is_some() || open) != priority
+                    || c.id == self.state.agent
+                    || self.state.record.iter().any(|a| {
+                        matches!(a, Activity::Opened(id) | Activity::Search(id) | Activity::Answer(id) if *id == c.id)
+                    })
+                {
+                    continue;
+                }
+                let admitted = self.state.admits(c);
+                if !admitted
+                    && (!share
+                        || selection.is_some()
+                        || self.state.issued.is_none_or(|r| c.changed > r))
+                {
+                    continue;
+                }
+                let title = if selection.is_none_or(|s| s.quote.is_none())
+                    && safe(&c.title, 256)
+                    && !c.title.contains("://")
+                {
                     c.title.as_str()
                 } else {
                     ""
                 };
-                json!({
-                    "card": c.id,
-                    "kind": c.kind,
-                    "bounds": c.bounds,
-                    "placed": c.placed_by,
-                    "title": title,
-                })
-            })
-            .collect::<Vec<_>>();
+                let kind = match c.kind {
+                    CardKind::Page(_) => "page",
+                    CardKind::Note(_) => "note",
+                    CardKind::Image(_) => "image",
+                    CardKind::File(_) => "file",
+                    CardKind::Search(_) => "search",
+                    CardKind::Answer(_) => "answer",
+                    CardKind::Table(_) => "table",
+                    CardKind::AgentSession(_) => "agent",
+                    CardKind::WorkflowBoard(_) => "workflow",
+                    CardKind::Piece(_) => "piece",
+                    CardKind::Objective(_) => "objective",
+                    CardKind::Artifact { .. } => "artifact",
+                };
+                let mut item = json!({"name":title,"kind":kind});
+                let read = self.state.sources.iter().position(|s| s.card == c.id);
+                if let Some(index) = read {
+                    item["source"] = json!(index + 1);
+                }
+                if admitted
+                    && (read.is_none() || matches!(c.kind, CardKind::Page(_)))
+                    && selection.is_none_or(|s| s.quote.is_none())
+                {
+                    item["card"] = json!(c.id);
+                }
+                if selection.is_some() {
+                    item["selected"] = json!(true);
+                }
+                if open {
+                    item["open"] = json!(true);
+                }
+                cards.push(item);
+            }
+        }
         let mut workflows = Vec::new();
         if !self.state.request.workflows.is_empty() {
             let View::Workflows(list) = self
@@ -1039,20 +1087,48 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
             }
         }
-        let mut outline = json!({"cards":outline,"workflows":workflows});
-        if self.state.request.workspace {
-            let mut library = self
+        let mut outline = json!({"cards":cards,"workflows":workflows});
+        if self.state.can_name(canvas) {
+            outline["unnamed"] = json!(true);
+        }
+        let mut personal = vec![];
+        if share {
+            let name = &canvas.workspace.name;
+            if safe(name, 160) && !name.contains("://") {
+                outline["name"] = json!(name);
+            }
+            let library = self
                 .product
                 .library(
                     self.key().scope(),
                     self.state.words().chars().take(240).collect(),
                 )
                 .await?;
-            library
-                .workflows
-                .retain(|w| self.state.request.workflows.contains(&w.id));
-            outline["library"] = library.context();
+            personal = library.skills;
+            let mut knowledge = vec![];
+            for k in library.knowledge {
+                let label = if safe(&k.page.source, 80) && !k.page.source.contains("://") {
+                    k.page.source.as_str()
+                } else {
+                    "Workspace memory"
+                };
+                let mut entry = json!({"id":k.page.id, "name":label});
+                if self.state.recalled.contains(&k.page.id) {
+                    entry["text"] = json!(k.page.text);
+                }
+                knowledge.push(entry);
+            }
+            self.state.private_outline |= !cards.is_empty()
+                || !knowledge.is_empty()
+                || !personal.is_empty()
+                || canvas.workspace.day.is_none()
+                    && !name.is_empty()
+                    && self.state.named.as_ref() != Some(name);
+            outline["knowledge"] = json!(knowledge);
         }
+        let (index, guides) = skills::index(&personal, &self.state.guides);
+        outline["skills"] = index;
+        outline["guides"] = json!(guides);
         Ok(outline)
     }
 
@@ -1079,7 +1155,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 }
 
 mod flow;
-mod names;
+
 mod tools;
 
 #[cfg(test)]

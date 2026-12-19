@@ -69,6 +69,7 @@ pub struct RunView {
     pub plan: Vec<String>,
     pub activity: Vec<Activity>,
     pub pages: Vec<String>,
+    read: HashSet<String>,
     pub results: HashMap<CardId, Vec<(String, Fate)>>,
     /// The step of the plan each search serves, counted from 0.
     pub serves: HashMap<CardId, usize>,
@@ -477,6 +478,7 @@ impl RunView {
                 .pages
                 .iter()
                 .chain(&self.plan)
+                .chain(&self.read)
                 .map(|s| size_of_val(s) + s.capacity())
                 .sum::<usize>()
             + self
@@ -500,6 +502,17 @@ impl RunView {
                         Output::Lead { values, .. } | Output::Chart(values) => {
                             size_of_val(values.as_slice())
                         }
+                        Output::Time {
+                            origin,
+                            destination,
+                            ..
+                        } => {
+                            origin.local.capacity()
+                                + destination.local.capacity()
+                                + origin.offset.capacity()
+                                + destination.offset.capacity()
+                        }
+                        Output::Conversion(n) => n.capacity(),
                         Output::Figures(values) => size_of_val(values.as_slice()),
                         Output::Table(rows, _) => rows
                             .iter()
@@ -523,16 +536,7 @@ impl RunView {
         bytes
     }
     pub fn pages_read(&self) -> usize {
-        self.results
-            .values()
-            .flatten()
-            .filter(|r| r.1 == Fate::Read)
-            .count()
-            + self
-                .activity
-                .iter()
-                .filter(|a| matches!(a, Activity::Read(..)))
-                .count()
+        self.read.len()
     }
     fn new(key: Key, words: String) -> Self {
         Self {
@@ -544,6 +548,7 @@ impl RunView {
             plan: vec![],
             activity: vec![],
             pages: vec![],
+            read: HashSet::new(),
             results: HashMap::new(),
             serves: HashMap::new(),
             reading: None,
@@ -570,27 +575,41 @@ impl RunView {
         } else {
             TaskState::Waiting
         };
-        for a in history {
-            if let Activity::Answer(id) = a {
-                row.answer = Some(id)
-            }
-            row.activity.push(a);
-        }
+        row.answer = history.iter().rev().find_map(|a| match a {
+            Activity::Answer(id) => Some(*id),
+            _ => None,
+        });
         if let Some(id) = row.answer {
             let doc = runs.document(id).await?;
             row.words = doc.request().to_owned();
-            for s in &doc.sources {
-                if let Some((url, _)) = &s.page {
-                    row.page(url.clone());
-                    if matches!(s.kind, p::CardKind::Search(_)) {
-                        row.results
-                            .entry(s.card)
-                            .or_default()
-                            .push((url.clone(), Fate::Read))
+            row.document = Some(Arc::new(doc));
+        }
+        for a in history {
+            if let Activity::Read(_, n) = a {
+                let Some(source) = row
+                    .document
+                    .as_ref()
+                    .and_then(|d| d.sources.get(usize::from(n).wrapping_sub(1)))
+                else {
+                    continue;
+                };
+                if let Some((url, _)) = &source.page {
+                    if matches!(source.kind, p::CardKind::Image(_)) || row.read.contains(url) {
+                        continue;
                     }
+                    let search =
+                        matches!(source.kind, p::CardKind::Search(_)).then_some(source.card);
+                    let url = url.clone();
+                    row.page(url.clone());
+                    if let Some(id) = search {
+                        row.results.entry(id).or_default().push((url, Fate::Read));
+                        continue;
+                    }
+                } else if matches!(source.kind, p::CardKind::Search(_)) {
+                    continue;
                 }
             }
-            row.document = Some(Arc::new(doc));
+            row.activity.push(a);
         }
         if runs
             .service(mpsc::channel(1).0, HashMap::new(), false)
@@ -602,13 +621,14 @@ impl RunView {
         Ok(row)
     }
     fn page(&mut self, url: String) {
-        self.pages.retain(|p| *p != url);
-        self.pages.insert(0, url);
-        self.pages.truncate(8)
+        if self.read.insert(url.clone()) {
+            self.pages.insert(0, url);
+            self.pages.truncate(8);
+        }
     }
     fn fold(&mut self, update: Update) {
         match update {
-            Update::Responding => self.status = "Preparing the next step".into(),
+            Update::Responding => self.status = "Working".into(),
             Update::Show(id) => self.show = Some(id),
             Update::NeedsPage(card, needs) => {
                 self.waiting.retain(|c| *c != card);
@@ -629,7 +649,6 @@ impl RunView {
             }
             Update::Agent(Event::Plan(plan)) => {
                 self.plan = plan;
-                self.status = "Looking for sources".into()
             }
             Update::Agent(Event::Serves(search, step)) => {
                 self.serves.insert(search, step);
@@ -648,6 +667,14 @@ impl RunView {
             Update::Agent(Event::Card(id, p::CardKind::Answer(_))) => self.answer = Some(id),
             Update::Agent(Event::Step(step)) => {
                 use Activity::*;
+                if let Read(card, _) = step
+                    && self
+                        .activity
+                        .iter()
+                        .any(|a| matches!(a,Read(id,_) if *id==card))
+                {
+                    return;
+                }
                 self.activity.push(step);
                 if !matches!(step, Model(_)) {
                     self.status = step.words().into()
@@ -668,9 +695,7 @@ impl RunView {
                     Fetch::Read(_) => Fate::Read,
                     Fetch::Failed => Fate::Failed,
                 };
-                if fate == Fate::Failed {
-                    self.pages.retain(|u| *u != url)
-                } else {
+                if fate == Fate::Read {
                     self.page(url.clone())
                 }
                 let list = self.results.entry(id).or_default();

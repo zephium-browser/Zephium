@@ -20,7 +20,7 @@ pub(super) enum Landed {
     /// A card read as it stands on the canvas.
     Card(Selection, Box<Card>, ReadMode, Result<Reading>),
     /// A page the run opened, read for its words.
-    Page(Selection, Box<Card>, Found),
+    Page(Selection, Box<Card>, String, Found, Shown),
     Result(CardId, String, Result<Found>),
     Picture(Block, Citation, Result<Vec<u8>>),
 }
@@ -46,7 +46,6 @@ enum Next {
     Call(Box<WorkModelToolCall>),
     End(Result<model::Ended>),
     Landed(Box<Landed>),
-    Seen(CardId, Shown),
     Late,
 }
 
@@ -54,10 +53,8 @@ enum Next {
 pub(super) struct Turn {
     model: model::Turn,
     calls: usize,
-    /// It says what to find out; what it asks for is no second look.
-    look: bool,
-    writing: bool,
-    reply: Option<Value>,
+    pub(super) skills: Vec<String>,
+    pub(super) memories: Vec<ResourceId>,
     done: bool,
     /// Parts that read a control not published yet.
     waiting: Vec<Block>,
@@ -66,9 +63,6 @@ pub(super) struct Turn {
     finish: bool,
     /// A part the answer needs was refused.
     broken: bool,
-    /// Parts this turn published, and how many there were before it.
-    published: usize,
-    blocks: usize,
     reasons: Vec<String>,
     started: Instant,
     first: Option<Instant>,
@@ -147,38 +141,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Err(Error::Stale);
         }
         self.state.revision = snapshot.revision;
-        let look = self.looks_first();
-        if look && self.queries.is_empty() {
-            self.search_at_once().await?;
-        }
         self.start_reads().await?;
-        if self.turn.is_none() && (look || self.work.jobs.is_empty()) {
-            if !look {
-                self.work.clear();
-            }
+        if self.turn.is_none() && self.work.jobs.is_empty() {
+            self.work.clear();
             if std::mem::take(&mut self.closing) && self.execute(Tool::Finish {}).await.is_ok() {
                 return Ok(());
             }
-            // Nothing came back of the searches: there is nothing to answer
-            // from, and asking again at once would not change it.
-            if !look
-                && self.host.reads_results()
-                && self.state.searches() > 0
-                && self.state.sources.is_empty()
-            {
-                return Err(Error::Unavailable);
-            }
             self.budget()?;
-            // Three turns in a row that changed nothing: what was already
-            // checked and published stands as the answer.
             if self.stalls >= 3 {
-                if self.execute(Tool::Finish {}).await.is_ok() {
-                    return Ok(());
-                }
                 return Err(Error::Capacity);
             }
-            self.start_turn(model, &canvas, look).await?;
-            self.looked = true;
+            self.start_turn(model, &canvas).await?;
             if !self.events.is_empty() {
                 return Ok(());
             }
@@ -214,7 +187,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Ok(landed) => Next::Landed(Box::new(landed)),
                     Err(_) => Next::Late,
                 },
-                Some(Ok((id, shown))) = self.showing.join_next() => Next::Seen(id, shown),
                 () = async {
                     match late {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -228,51 +200,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Next::Call(call) => self.call(*call).await,
             Next::End(end) => self.end_turn(end).await,
             Next::Landed(landed) => self.land(*landed).await,
-            Next::Seen(id, shown) => self.seen(id, shown).await,
             Next::Late => self.give_up_waiting().await,
-        }
-    }
-
-    /// Whether the run has yet to say what it will find out. A question
-    /// about cards or work the person named starts from those instead.
-    pub(super) fn looks_first(&self) -> bool {
-        self.retry_plan && !self.looked
-            || self.host.reads_results()
-                && !self.looked
-                && self.state.plan.is_empty()
-                && !self.state.steered()
-                && self.pages() == 0
-                && self.state.refusal.is_none()
-                && self.state.chosen().next().is_none()
-                && self.state.request.workflows.is_empty()
-                && !self.state.request.workspace
-    }
-
-    /// Searches for the person's own words while the model thinks, when
-    /// they read like a question for the web and hold nothing of their own.
-    async fn search_at_once(&mut self) -> Result<()> {
-        let words = self.state.request.words.trim().to_owned();
-        let digits = |w: &str| w.bytes().filter(u8::is_ascii_digit).count() > 6;
-        if words.len() > 200
-            || words.lines().count() != 1
-            || words.contains('@')
-            || words.contains("://")
-            || words.split_whitespace().any(digits)
-        {
-            return Ok(());
-        }
-        match self
-            .execute(Tool::WebSearch {
-                query: words,
-                step: None,
-            })
-            .await
-        {
-            Ok(()) | Err(Error::Invalid) => {
-                take_why();
-                Ok(())
-            }
-            Err(e) => Err(e),
         }
     }
 
@@ -327,7 +255,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
-    fn tried(&mut self, url: String) {
+    pub(super) fn tried(&mut self, url: String) {
         if self.state.tried.len() < 64 && !self.state.tried.contains(&url) {
             self.state.tried.push(url);
         }
@@ -435,14 +363,26 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         let host = self.host.clone();
         Ok(Box::pin(async move {
-            if let Some(url) = words
-                && let Ok(Ok(found)) =
-                    tokio::time::timeout(Duration::from_secs(10), host.read_result(key, from, url))
-                        .await
-                // A page that shows its words only when it runs is read live.
-                && found.passages.iter().map(|p| p.text.len()).sum::<usize>() >= PAGE_LEAST
-            {
-                return Landed::Page(s, Box::new(item), found);
+            if let Some(url) = words {
+                // A background snippet cannot vouch for a challenge in the live page.
+                let (shown, result) = tokio::join!(
+                    host.present(key, s.card),
+                    tokio::time::timeout(
+                        Duration::from_secs(10),
+                        host.read_result(key, from, url.clone())
+                    )
+                );
+                if shown == Shown::Blank {
+                    return Landed::Card(s, Box::new(item), mode, Err(Error::Invalid));
+                }
+                if let Ok(Ok(found)) = result {
+                    if found.blocked() {
+                        return Landed::Card(s, Box::new(item), mode, Err(Error::Invalid));
+                    }
+                    if found.passages.iter().map(|p| p.text.len()).sum::<usize>() >= PAGE_LEAST {
+                        return Landed::Page(s, Box::new(item), url, found, shown);
+                    }
+                }
             }
             let read = tokio::time::timeout(
                 if mode == ReadMode::Workspace {
@@ -484,16 +424,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 if search && mode == ReadMode::Public {
                     self.work.since = None;
-                    // The person's own words find the general pages; the plan's
-                    // searches find its facts.
-                    let first = self.state.draft.is_none()
-                        && self.state.serves.iter().all(|(c, _)| *c != s.card)
-                        && self.state.plan.len() > 2;
-                    self.choose(s.card, if first { 2 } else { 3 }).await?;
+                    self.choose(s.card, 3).await?;
                 }
                 Ok(())
             }
-            Landed::Page(s, item, found) => {
+            Landed::Page(s, item, requested, found, shown) => {
                 self.state.queue.retain(|q| q.card != s.card);
                 self.work.cards.remove(&s.card);
                 self.trace(|| "page read".into());
@@ -506,6 +441,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 else {
                     return Ok(());
                 };
+                if url != requested {
+                    self.tried(requested);
+                    return Ok(());
+                }
                 // The card as it is now is what the source names.
                 let Ok(item) = card(&self.product, scope, s.card).await else {
                     return Ok(());
@@ -514,10 +453,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     Ok(n) => {
                         let read = Activity::Read(s.card, n);
                         self.state.record.push(read);
-                        // Said when the person can see it too.
-                        match self.unseen.iter_mut().find(|(c, _)| *c == s.card) {
-                            Some(waiting) => waiting.1 = Some(n),
-                            None => self.events.push(Event::Step(read)),
+                        if shown == Shown::Covered {
+                            self.covered(s.card, n).await?;
+                        } else {
+                            self.events.push(Event::Step(read));
                         }
                         Ok(())
                     }
@@ -559,7 +498,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ) => {
                         self.events.push(Event::Result(search, url, Fetch::Failed));
                         // Another result of the same search takes its place.
-                        if self.state.draft.is_none() && (self.turn.is_none() || self.pages() < 6) {
+                        if self.pages() < MAX_PAGES {
                             self.choose(search, 1).await?;
                         }
                     }
@@ -582,7 +521,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Keeps a page as evidence: the part of it the question is about.
     fn keep(&mut self, item: Card, url: String, found: Found) -> Result<Citation> {
         let parsed = url::Url::parse(&url).map_err(|_| Error::Invalid)?;
-        if self.read_already(&parsed) {
+        if found.blocked()
+            || matches!(item.kind, CardKind::Page(_)) && access_challenge(&item.title, "")
+            || self.read_already(&parsed)
+        {
             return Err(Error::Invalid);
         }
         let words = self.state.words();
@@ -631,13 +573,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         else {
             return Ok(());
         };
-        // A price lookup spends at most three reads, including failures.
-        let pricing = self.state.draft.is_some();
         let opened = self.opened_pages().await?;
         let busy = self.state.fetches.len() + self.state.queue.len();
-        // What is looked for late is what is missing: it has room of its own.
-        let full = MAX_PAGES + if self.dug { 3 } else { 0 };
-        let room = full
+        let room = MAX_PAGES
             .saturating_sub(self.pages() + busy)
             .min(MAX_TRIED.saturating_sub(self.state.tried.len() + busy))
             .min(most);
@@ -647,23 +585,23 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .iter()
             .chain(self.state.fetches.iter().map(|(_, u)| u))
             .chain(opened.iter().map(|(_, u)| u))
+            .chain(
+                self.state
+                    .sources
+                    .iter()
+                    .filter_map(|s| s.page.as_ref().map(|(u, _)| u)),
+            )
             .filter_map(|u| url::Url::parse(u).ok())
             .collect();
         let words = self.state.words();
         let terms = Terms::new(
             std::iter::once(words.as_str()).chain(self.queries.iter().map(String::as_str)),
         );
-        let next = evidence::choose(
-            &evidence::hits(&list.text),
-            &terms,
-            &self.trusted,
-            &taken,
-            room,
-        );
+        let next = evidence::choose(&evidence::hits(&list.text), &terms, &[], &taken, room);
         let mut watched = opened.len();
         for url in next {
             let url = String::from(url);
-            if !pricing && watched < MAX_WATCHED && most > 1 && watched < self.state.searches() {
+            if watched < MAX_WATCHED && most > 1 && watched < self.state.searches() {
                 let tool = Tool::WebFetch {
                     url: url.clone(),
                     parent: Some(search),
@@ -681,8 +619,23 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
-    async fn start_turn(&mut self, model: &LeadModel, canvas: &Canvas, look: bool) -> Result<()> {
-        let outline = self.outline(canvas).await?;
+    async fn start_turn(&mut self, model: &LeadModel, canvas: &Canvas) -> Result<()> {
+        let mut outline = self.outline(canvas).await?;
+        if std::mem::take(&mut self.opened_guide) || self.state.guides.len() >= 8 {
+            outline["skills"] = json!([]);
+        }
+        let skills = outline["skills"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["name"].as_str().map(str::to_owned))
+            .collect();
+        let memories = outline["knowledge"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| serde_json::from_value(s["id"].clone()).ok())
+            .collect();
         let actions = self
             .actions
             .iter()
@@ -703,21 +656,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             outline,
             Value::Array(actions),
             self.host.reads_results(),
-            if look {
-                model::Stage::Look
-            } else {
-                model::Stage::Write {
-                    call: self.calls,
-                    dig: (!self.dug && self.calls == 0) || self.lacking,
-                }
-            },
         )?;
-        self.lacking = false;
         let pages = self.pages();
-        if !self.written && !look && pages > 0 {
-            self.written = true;
-            self.log(Activity::Writing);
-        }
         let host = self.host.clone();
         let quiet = pages > 0;
         self.trace(|| {
@@ -730,11 +670,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
             )
         });
+        if pages > 0
+            && matches!(
+                self.state.record.last(),
+                Some(Activity::Read(..) | Activity::Declining)
+            )
+        {
+            self.events.push(Event::Step(Activity::Considering));
+        }
         self.turn = Some(Turn {
             calls: 0,
-            look,
-            writing: request.tools.iter().any(|t| t.name == "answer"),
-            reply: None,
+            skills,
+            memories,
             model: model::start(model, request, move || {
                 if !quiet {
                     host.responding();
@@ -745,8 +692,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             alone: None,
             finish: false,
             broken: false,
-            published: 0,
-            blocks: self.answer().blocks().len(),
             reasons: vec![],
             started: Instant::now(),
             first: None,
@@ -764,34 +709,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if turn.calls > model::MAX_CALLS {
             return Ok(());
         }
-        let planning = turn.look && call.name == "look";
-        if turn.writing {
-            if call.name == "answer" && turn.reply.is_none() {
-                turn.reply = model::answer_parts(call.arguments);
-                return Ok(());
-            }
-            if self.dug
-                || answer::shopping(&self.state.request.words)
-                || turn.reply.is_some()
-                || !matches!(call.name.as_str(), "web_search" | "read_results")
-            {
-                return Ok(());
-            }
-        }
         let name = call.name.clone();
         let asked = match model::parse(call) {
             Ok(asked) => asked,
             Err(Error::Invalid) => vec![(Err(format!("{name}: its shape")), false)],
             Err(e) => return Err(e),
         };
-        self.trace(|| format!("call {name}, {} in it", asked.len()));
+        self.trace(|| format!("{} requests", asked.len()));
         for (tool, needed) in asked {
-            if planning
-                && self.answer().design.is_none()
-                && matches!(tool, Ok(Tool::WebSearch { .. } | Tool::WebFetch { .. }))
-            {
-                continue;
-            }
             let Some(turn) = self.turn.as_mut() else {
                 return Ok(());
             };
@@ -802,27 +727,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 Ok(Tool::Finish {}) => turn.finish = true,
                 Ok(tool @ (Tool::Use { .. } | Tool::Workflow { .. })) => turn.alone = Some(tool),
-                Ok(tool) => {
-                    // Only what the model asks for after reading; pages the
-                    // run opens by itself are no second look.
-                    self.dug |= !turn.look
-                        && matches!(
-                            tool,
-                            Tool::WebSearch { .. }
-                                | Tool::ReadResults { .. }
-                                | Tool::WebFetch { .. }
-                        );
-                    self.carry_out(tool, needed, false).await?
-                }
+                Ok(tool) => self.carry_out(tool, needed, false).await?,
             }
-        }
-        // A malformed look must not fall through to an unconstrained
-        // writing turn after its searches return.
-        if planning
-            && self.answer().design.is_none()
-            && let Some(turn) = self.turn.as_mut()
-        {
-            turn.broken = true;
         }
         Ok(())
     }
@@ -841,7 +747,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         match result {
             Ok(()) => {
                 turn.done = true;
-                turn.published += usize::from(block.is_some());
                 if block.is_some_and(|b| matches!(b.part, Part::Control { .. })) {
                     for block in std::mem::take(&mut turn.waiting) {
                         Box::pin(self.carry_out(Tool::Publish { block }, true, false)).await?;
@@ -886,18 +791,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };
-        let ended = match ended {
-            Ok(ended) => ended,
-            // The connection broke after the answer was written: it stands.
-            Err(_) if turn.writing && (turn.reply.is_some() || self.state.draft.is_some()) => {
-                model::Ended::default()
-            }
-            Err(Error::Invalid | Error::Model(WorkModelError::Protocol)) if turn.writing => {
-                model::Ended::default()
-            }
-            Err(Error::Model(_)) if turn.finish && turn.done => model::Ended::default(),
-            Err(e) => return Err(e),
-        };
+        let ended = ended?;
         self.log(Activity::Model(ended.usage));
         self.trace(|| {
             format!(
@@ -918,29 +812,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             );
             turn.broken = true;
         }
-        if turn.writing && !turn.done {
-            return self.finish_answer(turn.reply).await;
-        }
         self.budget()?;
-        if turn.look && turn.broken && self.answer().design.is_none() {
-            if self.retry_plan
-                && self.pages() == 0
-                && self.state.queue.is_empty()
-                && self.state.fetches.is_empty()
-            {
-                return Err(Error::Unavailable);
-            }
-            if self.retry_plan || self.pages() > 0 {
-                self.state.refusal = None;
-                return Ok(());
-            }
-            self.retry_plan = true;
-            self.looked = false;
-            turn.reasons
-                .push("Call look again with the corrected plan.".into());
-            self.state.refusal = Some(truncate(&turn.reasons.join("; "), 1500).0);
-            return Ok(());
-        }
         if let Some(tool) = turn.alone.take() {
             if turn.calls == 1 {
                 take_why();
@@ -957,34 +829,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
         }
         let reading = !self.state.queue.is_empty() || !self.state.fetches.is_empty();
-        if turn.published > 0 && self.host.reads_results() {
-            self.calls += 1;
-            // Updating existing blocks need not end a page task. It may
-            // still have another action to take before it says finish.
-            if !self.state.acts() {
-                let same = self.answer().blocks().len() <= turn.blocks && turn.reasons.is_empty();
-                turn.finish |= same || self.calls >= 5;
-            }
-        }
-        if turn.finish && !reading {
+        if turn.finish && !reading && !turn.broken {
             take_why();
-            if !turn.broken
-                && !self.answer().insufficient()
-                && self.repairs == 0
-                && self
-                    .answer()
-                    .tried(&self.state.sources, &self.state.request.words)
-                    == Err(Error::Invalid)
-            {
-                turn.broken = true;
-                turn.reasons
-                    .push(take_why().unwrap_or_else(|| "a control breaks the answer".into()));
-            }
-            // One more turn corrects what was refused; after that the
-            // answer stands with what could be supported.
-            if turn.broken && self.repairs == 0 {
-                self.repairs = 1;
-            } else if self.work.jobs.is_empty() {
+            if self.work.jobs.is_empty() {
                 match self.execute(Tool::Finish {}).await {
                     Ok(()) => return Ok(()),
                     Err(Error::Invalid) => turn.reasons.push(format!(
@@ -1003,80 +850,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         turn.reasons.extend(self.dropped.take());
         self.state.refusal =
             (!turn.reasons.is_empty()).then(|| truncate(&turn.reasons.join("; "), 1500).0);
-        #[cfg(debug_assertions)]
-        if let Some(r) = &self.state.refusal
-            && std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some()
-        {
-            eprintln!("REFUSED {r}");
-        }
-        if turn.done {
+        if turn.done && !turn.broken {
             self.stalls = 0;
         } else {
             self.stalls += 1;
         }
         Ok(())
-    }
-
-    /// Keep a usable first answer private until the one joint correction lands.
-    async fn finish_answer(&mut self, reply: Option<Value>) -> Result<()> {
-        let pages = self.read_pages();
-        let (mut answer, mut issues) = answer::check(
-            reply.as_ref().unwrap_or(&Value::Null),
-            &self.state.sources,
-            &self.state.words(),
-            &pages,
-        );
-        let retry = self.repairs == 0 && !self.retry_plan && self.budget().is_ok();
-        if retry
-            && !self.dug
-            && !self.private()
-            && self.state.searches() > 0
-            && self.state.searches_left() > 0
-            && let Some(query) = answer.price_query()
-        {
-            match self.execute(Tool::WebSearch { query, step: None }).await {
-                Ok(()) => issues.push(
-                    "Use any new listings for the same models, keeping supported choices.".into(),
-                ),
-                Err(Error::Invalid | Error::Capacity | Error::Unavailable) => {
-                    take_why();
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        if retry && !issues.is_empty() {
-            let correction = match reply {
-                Some(v) => format!(
-                    "Correct the whole answer once. {}. Previous draft: {v}",
-                    issues.join("; ")
-                ),
-                None => format!(
-                    "No complete answer arrived. Call answer once with a short lead. {}",
-                    issues.join(" ")
-                ),
-            };
-            self.state.refusal = Some(truncate(&correction, 6000).0);
-            self.repairs = 1;
-            self.dug = true;
-            self.state.draft = Some(answer);
-            return Ok(());
-        }
-        if let Some(first) = self.state.draft.take()
-            && !answer.has_verdict()
-            && (answer.only_fallback()
-                || !issues.is_empty()
-                    && (first.blocks().len() > answer.blocks().len()
-                        || answer.insufficient() && !first.insufficient())
-                || (first.blocks().iter().any(|b| b.id == 7)
-                    && !answer.blocks().iter().any(|b| b.id == 7)))
-        {
-            answer = first;
-        }
-        self.state.refusal = None;
-        let values = answer.render(&self.state.sources, &self.state.request.words)?;
-        let changed = answer.blocks().first().ok_or(Error::Invalid)?.id;
-        self.show_answer(answer, values, changed).await?;
-        self.complete().await
     }
 
     /// Fetches the picture a page names for itself, for an image part that

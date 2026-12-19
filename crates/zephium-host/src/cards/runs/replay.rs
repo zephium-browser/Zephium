@@ -47,12 +47,6 @@ impl WorkModelClient for Script {
             };
             let (name, arguments) = match turn {
                 9 => ("use", json!({"source":2,"index":0})),
-                0 if self.1 == Replay::LeaveAtPermission => (
-                    "look",
-                    json!({"name":"a7c-ii_and_a7-iii","language":"en",
-                        "steps":["Compare resolution","Compare prices"],
-                        "searches":[],"trust":[],"open":["https://cameras.example.org/a7c-ii"]}),
-                ),
                 0 => (
                     "web_fetch",
                     json!({"url":"https://cameras.example.org/a7c-ii"}),
@@ -96,11 +90,27 @@ impl WorkModelClient for Script {
                 name: name.into(),
                 arguments,
             };
+            let mut assistant = vec![];
+            if turn == 0 && request.tools.iter().any(|t| t.name == "name_workspace") {
+                let name = if self.1 == Replay::LeaveAtPermission {
+                    "A7C II and A7 III"
+                } else {
+                    "Compare the A7C II and A7 III"
+                };
+                let naming = WorkModelToolCall {
+                    id: "name".into(),
+                    name: "name_workspace".into(),
+                    arguments: json!({"name":name}),
+                };
+                events(WorkModelEvent::ToolCall(naming.clone()));
+                assistant.push(WorkModelPart::ToolCall(naming));
+            }
             events(WorkModelEvent::ToolCall(tool.clone()));
+            assistant.push(WorkModelPart::ToolCall(tool));
             Ok(WorkModelOutcome {
                 stop: WorkModelStop::ToolUse,
                 usage: WorkModelUsage::default(),
-                assistant: vec![WorkModelPart::ToolCall(tool)],
+                assistant,
             })
         })
     }

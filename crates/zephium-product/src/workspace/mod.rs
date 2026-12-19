@@ -8,10 +8,11 @@ mod formula;
 mod model;
 mod money;
 mod run;
+mod skills;
 use crate::*;
 pub use answer::*;
 pub use call::LeadModel;
-pub use evidence::Passage;
+pub use evidence::{access_challenge, Passage};
 pub use run::{Control, Document, Run, RunService};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -215,6 +216,10 @@ pub struct Found {
 /// own individual steps with no inherited approvals. Return verified results
 /// only. A lost receipt is Unknown, never an invitation to retry.
 pub trait Host: Send + Sync {
+    /// A bound window can share names without granting access to contents.
+    fn visible_pages(&self, _key: Key) -> Option<Vec<CardId>> {
+        None
+    }
     fn responding(&self) {}
     fn read(
         &self,
@@ -412,6 +417,7 @@ pub enum Activity {
     Model(WorkUsage),
     /// Pages being read side by side.
     Reading,
+    Considering,
     /// The answer being written.
     Writing,
     /// A page that opens only to those who accept its cookies was left.
@@ -425,7 +431,7 @@ impl Activity {
             Self::Started(_) => "Started work",
             Self::Opened(_) => "Opened a page",
             Self::Search(_) => "Started a search",
-            Self::Read(..) => "Read a page",
+            Self::Read(..) => "Read a card",
             Self::Arranged(_) => "Arranged a card",
             Self::Note(_) => "Took a note",
             Self::Answer(_) => "Started the answer",
@@ -451,6 +457,7 @@ impl Activity {
             Self::Model(_) => "Considered the evidence",
             Self::Reading => "Started reading the best results",
             Self::Declining => "Left a page that asks to accept cookies first",
+            Self::Considering => "Reviewing the sources",
             Self::Writing => "Started writing the answer",
         }
     }

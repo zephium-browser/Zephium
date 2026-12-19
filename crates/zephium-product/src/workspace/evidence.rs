@@ -325,6 +325,32 @@ pub(super) fn choose(
     out
 }
 
+/// Match access screens before excerpt selection can lose their heading.
+pub fn access_challenge(title: &str, text: &str) -> bool {
+    let challenge = |s: &str| {
+        zephium_agentic::WallHeading::classify(s)
+            .is_some_and(|h| h.reason() == zephium_agentic::WorkReadFailure::Challenge)
+    };
+    let start = text[..text.floor_char_boundary(2048)].to_ascii_lowercase();
+    challenge(title)
+        || start.lines().take(4).any(challenge)
+        || start.contains("performing security verification")
+        || start.contains("verify you are human")
+        || start.contains("checking your browser before accessing")
+        || title
+            .to_ascii_lowercase()
+            .contains("performing security verification")
+}
+impl super::Found {
+    pub(super) fn blocked(&self) -> bool {
+        self.passages
+            .iter()
+            .take(8)
+            .any(|p| access_challenge(&self.title, &p.text))
+            || access_challenge(&self.title, "")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

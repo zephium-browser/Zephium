@@ -14,6 +14,9 @@ impl Checkpoints for Cameras {
 }
 
 impl w::Host for Cameras {
+    fn visible_pages(&self, _: Key) -> Option<Vec<CardId>> {
+        Some(Vec::new())
+    }
     fn reads_results(&self) -> bool {
         true
     }

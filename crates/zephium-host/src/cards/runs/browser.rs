@@ -89,6 +89,15 @@ impl Runs {
         if read.epoch != page.epoch {
             return Err(Error::Stale);
         }
+        if page.anonymous
+            && read
+                .passages
+                .iter()
+                .take(8)
+                .any(|p| w::access_challenge("", &p.text))
+        {
+            return Err(Error::Invalid);
+        }
         Ok(read)
     }
 }
@@ -447,6 +456,12 @@ fn board(b: &p::ResultBoard) -> String {
 }
 
 impl w::Host for Host {
+    fn visible_pages(&self, key: Key) -> Option<Vec<CardId>> {
+        self.runs.check(key).ok()?;
+        let visible = self.runs.visible.0.lock().ok()?;
+        (visible.window.scope == Some(key.scope()))
+            .then(|| visible.shown.keys().copied().take(8).collect())
+    }
     fn responding(&self) {
         let _ = self.events.try_send(Update::Responding);
     }

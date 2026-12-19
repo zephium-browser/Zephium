@@ -125,7 +125,8 @@ pub(super) fn tidy(text: &str, kept: bool) -> String {
     format_text(text, kept, "en")
 }
 
-pub(super) fn local(text: &str, language: &str) -> String {
+#[cfg(test)]
+fn local(text: &str, language: &str) -> String {
     format_text(text, true, language)
 }
 
@@ -329,29 +330,9 @@ pub(super) fn measured(text: &str) -> String {
     out
 }
 
-/// Whether the words are English, told by its small words.
-pub(super) fn english(text: &str) -> bool {
-    const OURS: [&str; 24] = [
-        "the", "is", "are", "for", "of", "and", "which", "what", "how", "with", "does", "do",
-        "from", "under", "should", "these", "between", "cheaper", "best", "to", "it", "this",
-        "where", "why",
-    ];
-    const OTHERS: [&str; 30] = [
-        "der", "und", "ist", "für", "mit", "welche", "welches", "wie", "das", "ein", "eine", "im",
-        "el", "los", "para", "con", "que", "una", "le", "les", "et", "est", "pour", "quel", "il",
-        "per", "jest", "dla", "czy", "jak",
-    ];
-    let (mut ours, mut others) = (0, 0);
-    for w in text.to_lowercase().split(|c: char| !c.is_alphabetic()) {
-        ours += usize::from(OURS.contains(&w));
-        others += usize::from(OTHERS.contains(&w));
-    }
-    ours > others
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{english, local, measured, tidy};
+    use super::{local, measured, tidy};
 
     #[test]
     fn a_measure_reads_as_an_english_answer_writes_it() {
@@ -378,8 +359,6 @@ mod tests {
             let kept = same.replace(" per kWh", "/kWh");
             assert_eq!(measured(same), kept);
         }
-        assert!(english("Which of these is cheaper to run for a year?"));
-        assert!(!english("Welches Auto ist im Jahr günstiger?"));
     }
 
     #[test]

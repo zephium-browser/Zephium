@@ -253,14 +253,3 @@ pub(super) fn quoted<'a>(page: &'a str, text: &'a str) -> &'a str {
     };
     &page[at..at + text.len() + mark.0 + mark.1.len() + end]
 }
-
-pub(in crate::workspace::answer) fn same_currency(a: &str, b: &str) -> bool {
-    dimension(&a.to_lowercase()).is_some_and(|k| {
-        k.starts_with(char::is_uppercase) && Some(k) == dimension(&b.to_lowercase())
-    })
-}
-
-pub(in crate::workspace::answer) fn price_rate(unit: &str) -> bool {
-    let m = Measure::read(unit);
-    m.powers.keys().any(|k| k.starts_with(char::is_uppercase)) && m.powers.values().any(|n| *n < 0)
-}

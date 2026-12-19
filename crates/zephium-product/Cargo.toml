@@ -17,6 +17,7 @@ url.workspace = true
 tokio = { workspace = true, features = ["time"] }
 async-trait = "=0.1.89"
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+sys-locale = "=0.3.2"
 jiff = { version = "=0.2.39", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

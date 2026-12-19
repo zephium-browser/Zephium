@@ -35,8 +35,6 @@ impl Design {
     }
 }
 
-pub(super) mod language;
-
 impl Answer {
     pub(crate) fn has_verdict(&self) -> bool {
         self.design.as_ref().is_some_and(Design::ranked)
@@ -46,66 +44,13 @@ impl Answer {
                 .any(|b| matches!(b.part, Part::Table { pick: Some(_), .. }))
     }
 
-    pub(in crate::workspace) fn only_fallback(&self) -> bool {
-        matches!(&self.blocks[..], [Block { part: Part::Text { text, .. }, .. }]
-            if text == language::unknown(self.language()))
-    }
-
-    pub(crate) fn insufficient(&self) -> bool {
-        let comparison = self
-            .design
-            .as_ref()
-            .is_some_and(|d| d.ranked() || d.choice == Choice::None);
-        if !comparison || self.has_verdict() {
-            return false;
-        }
-        let lead = self.blocks.iter().find_map(|b| match &b.part {
-            Part::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        });
-        match lead {
-            Some(text) => text == language::unknown(self.language()),
-            None => self
-                .blocks
-                .iter()
-                .any(|b| matches!(b.id, 7 | 8) && matches!(b.part, Part::Table { pick: None, .. })),
-        }
-    }
-
-    /// The calculated lead already names the options and the result.
-    pub(in crate::workspace) fn qualitative(&self, text: &str) -> bool {
-        let words = text.to_lowercase();
-        self.has_verdict()
-            && !words
-                .split(|c: char| !c.is_numeric())
-                .any(|n| !n.is_empty() && !(n.len() == 4 && n.starts_with("20")))
-            && !words.contains(['{', '}', '$', '€', '£', '¥', '%'])
-            && !self.blocks.iter().any(|b| {
-                let Part::Table {
-                    columns,
-                    pick: Some(_),
-                    ..
-                } = &b.part
-                else {
-                    return false;
-                };
-                columns.iter().skip(1).any(|name| {
-                    let name = name.to_lowercase();
-                    words.match_indices(&name).any(|(at, _)| {
-                        !words[..at].ends_with(char::is_alphanumeric)
-                            && !words[at + name.len()..].starts_with(char::is_alphanumeric)
-                    })
-                })
-            })
-    }
-
     /// A ranked lead is published atomically with the table. Nothing from
     /// the writer can name a winner while the numbers are still missing.
     pub(crate) fn accepts(&self, block: &Block) -> Result<()> {
         let Some(plan) = &self.design else {
             return Ok(());
         };
-        if plan.choice == Choice::Plan || self.insufficient() {
+        if plan.choice == Choice::Plan {
             return Err(why(
                 "This saved answer is already closed to additional blocks.".into(),
             ));
@@ -147,54 +92,6 @@ impl Answer {
             _ => {}
         }
         Ok(())
-    }
-
-    pub(crate) fn missing_parts(&self) -> Option<String> {
-        let d = self.design.as_ref()?;
-        if self.insufficient() {
-            return None;
-        }
-        let idle = self.idle_controls();
-        let mut missing = vec![];
-        for (i, label) in d.controls.iter().enumerate() {
-            let id = (i + 1) as u16;
-            if idle.contains(&id)
-                || !self
-                    .blocks
-                    .iter()
-                    .any(|b| b.id == id && matches!(b.part, Part::Control { .. }))
-            {
-                missing.push(format!("control {id} ({label}) used as c{id} in a formula"));
-            }
-        }
-        if d.choice == Choice::Plan {
-            if !self
-                .blocks
-                .iter()
-                .any(|b| matches!(b.part, Part::Plan { .. }))
-                || !self
-                    .blocks
-                    .iter()
-                    .any(|b| matches!(b.part, Part::Text { .. }))
-            {
-                missing.push("the schedule with costs and first decision".into());
-            }
-        } else if d.choice != Choice::None
-            && !self
-                .blocks
-                .iter()
-                .any(|b| matches!(b.part, Part::Table { pick: Some(_), .. }))
-        {
-            missing.push(
-                if d.ranked() {
-                    "a table ending in a calculated result for each option in the same unit"
-                } else {
-                    "an options table with a pick formula following the controls"
-                }
-                .into(),
-            );
-        }
-        (!missing.is_empty()).then(|| format!("publish {}", missing.join(" and ")))
     }
 
     /// Shopping has a calculated column too. Publish the choice with its
@@ -243,7 +140,7 @@ impl Answer {
         }
         let (title, text) = match selected {
             Some(i) => (columns.get(i)?.clone(), details.join(" · ")),
-            None => (title.clone(), language::no_match(self.language()).into()),
+            None => (title.clone(), "—".into()),
         };
         Some(Part::Text {
             title,
@@ -349,13 +246,16 @@ pub(super) fn rank(
                 .map(|(i, _)| columns[*i].as_str())
                 .collect::<Vec<_>>()
                 .join(" = "),
-            language::tie(language, &cells[first]),
+            cells[first].clone(),
         )
     } else {
         let title = format!("{winner} · {}", cells[first]);
         let difference = show(gap)?;
         let other = &cells[second];
-        let text = language::gap(language, most, &difference, runner, other);
+        let text = format!(
+            "{runner} · {other} ({} {difference})",
+            if most { "−" } else { "+" }
+        );
         (title, text)
     };
     require(safe(&title, 160) && safe(&text, 4096))?;

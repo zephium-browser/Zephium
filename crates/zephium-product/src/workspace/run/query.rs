@@ -9,7 +9,8 @@ pub(crate) fn public_query_allowed(query: &str, request: &str, private_context: 
     }
     let phrase = query.trim().to_lowercase();
     let request = request.to_lowercase();
-    !phrase.is_empty()
+    phrase != request.trim()
+        && !phrase.is_empty()
         && request.match_indices(&phrase).any(|(start, _)| {
             !request[..start]
                 .chars()
@@ -28,6 +29,7 @@ mod tests {
     #[test]
     fn search_export_uses_request_provenance_after_private_input() {
         let request = "Compare Mac mini M4 ports and storage";
+        assert!(!public_query_allowed(request, request, true));
         assert!(public_query_allowed("Mac mini M4 ports", request, true));
         assert!(public_query_allowed(
             "Thunderbolt bandwidth",

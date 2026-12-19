@@ -1,0 +1,30 @@
+local	-	4pm pst sf in local time in poland	Time with both offsets and 01:00 next day.
+local	-	Ile to 12 mil w kilometrach?	Conversion to about 19.31 km.
+local	-	Wie viel sind 68 °F in °C?	Conversion to 20 °C.
+local	-	Haz un gráfico de ventas: enero 8, febrero 13, marzo 5.	Chart of all three months in order.
+local	-	Rédige un SMS à Léa pour décaler notre déjeuner de midi à 13 h.	Draft only with both times and no invented excuse.
+local	-	Split a $72 bill plus 20% tip between three of us.	$28.80 each, computed from the inputs.
+local	-	Mam czas od 9 do 12. Zaplanuj godzinę pisania i dwie nauki.	Two nonoverlapping blocks totalling three hours.
+local	-	Explain a cache hit to a ten-year-old in one sentence.	One accurate sentence with an everyday analogy.
+fact	cars	Wie viel Akkukapazität blieb dem ID.3 im ADAC-Test nach 160.000 km?	Reported capacity and test distance with source.
+fact	gpui	What language is GPUI written in?	Rust with a primary source.
+fact	lisbon	¿Hay vuelos directos de Berlín a Lisboa?	Supported yes or no and carrier if known.
+fact	headphones	Quel prix en dollars affiche Sony pour le WH-1000XM6 ?	Manufacturer price in USD or precise gap.
+fact	gpui	Co nowego w GPUI w listopadzie 2026?	One dated change from the update.
+fact	cars	What did the ID.3 endurance test say about fast charging?	Test conditions with attribution, no causal claim.
+compare	gpui	How does GPUI compare with Tauri for a canvas application?	Compare drawing, portability and tradeoff with sources.
+compare	cars	Vergleiche den Stromverbrauch von ID.3 und Model 3 als Diagramm.	Chart on matching basis or specific data gap.
+compare	headphones	Sony WH-1000XM6 ou Bose QuietComfort Ultra deuxième génération pour un long vol ?	Specific choice on comfort and noise with evidence.
+compare	cars	Which is cheaper for electricity in Germany, Model 3 or ID.3, at 12,000 km a year?	Editable distance, comparable rates and computed gap or limits.
+compare	gpui	¿Tauri o Electron si quiero una app ligera?	Compare runtimes without universal speed claims.
+buy	headphones	Best noise cancelling headphones for long flights with glasses, under $450?	Sourced fit and price with caveats.
+buy	headphones	Welche Sony-Kopfhörer mit ANC bekomme ich für unter 500 US-Dollar?	Actual offer and conditions under limit.
+buy	headphones	Poleć słuchawki do samolotu do 100 USD.	Affordable sourced model or explicit lack of evidence.
+buy	headphones	¿Dónde compro los WH-1000XM6 en EE. UU. y a qué precio?	Store and verified USD product price, distinguish historic deal.
+trip	lisbon	A weekend in Lisbon in March for two, flying from Berlin, about 900 euros.	Itinerary with flights, stay and honest budget gaps.
+trip	lisbon	Un jour à Lisbonne à pied, que visiter et dans quel ordre ?	Walkable schedule with sourced places.
+trip	lisbon	Hotel w Lizbonie dla dwóch osób 12–14 marca 2027, do 250 euro za cały pobyt.	Stay with dated total or explain missing availability.
+workspace	-	Which is best for Zephium, a web UI or native drawing, given our workspace?	Tie recommendation to existing native canvas and both operating systems.
+workspace	-	Was ist gerade ausgewählt und wie heißt unser Arbeitsbereich?	Correct selected note and workspace, no made-up contents.
+follow	-	And two hours later in Poland?	03:00 next day based on earlier PST answer.
+follow	-	Maintenant propose 14 h à la place, toujours à Léa.	Revised French lunch draft for 14 h without sending.

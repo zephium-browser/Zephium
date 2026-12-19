@@ -170,7 +170,7 @@ async fn workspace_access_stops_at_the_revision_the_window_shared() {
 }
 
 async fn proposal(run: &mut Run<Fixture>) -> ResourceId {
-    let selection = run.state.queue[0].clone();
+    let selection = run.state.request.selected[0].clone();
     run.read(selection).await.unwrap();
     run.execute(Tool::Use {
         source: run.state.sources.len() as u16,
@@ -458,13 +458,6 @@ async fn cited_options_reopen_and_filter_by_exact_price_without_a_client() {
     request.words = "Headphones under $300".into();
     let mut run = original.start(scope, request).await.unwrap();
     let key = run.key();
-    run.execute(Tool::Plan {
-        design: None,
-        name: Some("Two kettles".into()),
-        steps: vec!["Check listings".into(), "Compare prices".into()],
-    })
-    .await
-    .unwrap();
     for (name, price) in [("Studio", "$299.99"), ("Travel", "$199.00")] {
         let url = format!("https://example.org/{name}");
         let item = run
@@ -543,7 +536,7 @@ async fn cited_options_reopen_and_filter_by_exact_price_without_a_client() {
         .await
         .unwrap(),
     );
-    assert_eq!(reopened.progress(key).await.unwrap().0.len(), 2);
+    assert!(reopened.progress(key).await.unwrap().0.is_empty());
     let winner = |d: Document| match &d.outputs[&2] {
         Output::Comparison { recommended, .. } => *recommended,
         _ => panic!(),
@@ -675,7 +668,8 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
         }
     };
     let mut chosen = service.start(scope, request.clone()).await.unwrap();
-    let selection = chosen.state.queue[0].clone();
+    assert!(chosen.state.queue.is_empty());
+    let selection = chosen.state.request.selected[0].clone();
     moved(selection.card).await;
     assert_eq!(chosen.read(selection).await, Err(Error::Invalid));
     assert!(chosen.state.sources.is_empty());
@@ -763,18 +757,13 @@ async fn only_the_planned_options_can_win_even_after_reopening() {
     request.words = "Which subscription costs less?".into();
     request.selected[0].quote = Some("A costs $10 plus $2 a month. B costs $3 a month.".into());
     let mut run = service.start(scope, request.clone()).await.unwrap();
-    run.execute(Tool::Plan {
-        name: None,
-        steps: vec!["Check fees".into(), "Check monthly rates".into()],
-        design: Some(Design {
-            choice: Choice::Least,
-            options: vec!["A".into(), "B".into()],
-            language: "en".into(),
-            controls: vec!["Months".into()],
-        }),
-    })
-    .await
-    .unwrap();
+    // A ranked answer saved before incremental publication.
+    run.state.answer.design = Some(Design {
+        choice: Choice::Least,
+        options: vec!["A".into(), "B".into()],
+        language: "en".into(),
+        controls: vec!["Months".into()],
+    });
     run.read(request.selected[0].clone()).await.unwrap();
     let block = |id: u16, part: Value| -> Block {
         serde_json::from_value(json!({"id":id,"part":part})).unwrap()
@@ -823,7 +812,7 @@ async fn only_the_planned_options_can_win_even_after_reopening() {
     let saved = service.document(scope, card).await.unwrap();
     assert!(matches!(saved.outputs[&2], Output::Table(_, Some(2))));
     let words = run.state.written().unwrap();
-    assert!(words.contains("B · $15\nThat’s $5 less than A ($20)."));
+    assert!(words.contains("B · $15\nA · $20 (+ $5)"));
     assert!(words.contains("Recommended: B"));
     service.product.close().await.unwrap();
 }
