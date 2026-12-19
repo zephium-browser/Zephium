@@ -1,127 +1,168 @@
-//! Something said over the window in one line, with what can be done about it.
+//! A small line that says what just happened or is happening, with at most a
+//! button or two. It asks nothing.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    div, AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
-use super::flyout::{stands, Spot};
-use super::{Button, ButtonKind, ButtonSize, Handler, Tone, Typed};
-use crate::material::{Lit, Reach, Relief};
+use super::{Handler, Held, Progress, Tone, Touch, Typed};
+use crate::material::{focus_ring, Lit, Reach, Relief};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
 
-/// Lies over something and says so to the pages, which are drawn by the
-/// system and must leave the place free. Its parent must be `relative`.
-pub fn covers(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> AnyElement {
-    let spot: Spot = window
-        .use_keyed_state(id, cx, |_, _| {
-            let spot = Rc::new(Cell::new(Bounds::default()));
-            stands(&spot);
-            spot
-        })
-        .read(cx)
-        .clone();
-    canvas(move |bounds, _, _| spot.set(bounds), |_, (), _, _| {})
-        .absolute()
-        .size_full()
-        .into_any_element()
-}
-
-/// One line over the window. It stays until it is answered or its cause has
-/// gone; nothing here goes away by the clock.
 #[derive(IntoElement)]
 pub struct Notice {
     id: ElementId,
+    sign: Sign,
+    tone: Tone,
     words: SharedString,
-    sign: Option<(Sign, Tone)>,
-    act: Option<(SharedString, Handler)>,
-    close: Option<Handler>,
+    detail: Option<SharedString>,
+    /// From 0 to 1, for something under way.
+    part: Option<f32>,
+    width: Option<Pixels>,
+    actions: Vec<AnyElement>,
+    press: Option<Handler>,
 }
 
 impl Notice {
-    pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
+    pub fn new(id: impl Into<ElementId>, sign: Sign, words: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            sign,
+            tone: Tone::Plain,
             words: words.into(),
-            sign: None,
-            act: None,
-            close: None,
+            detail: None,
+            part: None,
+            width: None,
+            actions: Vec::new(),
+            press: None,
         }
     }
-    pub fn sign(mut self, sign: Sign, tone: Tone) -> Self {
-        self.sign = Some((sign, tone));
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
         self
     }
-    /// The one thing that helps.
-    pub fn act(
-        mut self,
-        name: impl Into<SharedString>,
-        press: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.act = Some((name.into(), Rc::new(press)));
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
-    pub fn on_close(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.close = Some(Rc::new(press));
+    pub fn part(mut self, part: f32) -> Self {
+        self.part = Some(part);
+        self
+    }
+    pub fn width(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
+        self
+    }
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Rc::new(press));
         self
     }
 }
 
 impl RenderOnce for Notice {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let covers = covers((self.id.clone(), "covers"), window, cx);
         let look = cx.look();
-        let pressed = self.act.is_some() || self.close.is_some();
-        let end = if pressed { space::s8() } else { space::s16() };
-        div()
+        let ink = match self.tone {
+            Tone::Plain => look.ink.secondary,
+            Tone::Good => look.status.good.text,
+            Tone::Wait => look.status.wait.text,
+            Tone::Bad => look.status.bad.text,
+        };
+        let touch = Touch::new(&self.id, Held::default(), window, cx);
+        let warm = touch.warm(window, cx);
+        let presses = self.press.is_some();
+        let level = look.edge(Relief::Raised, Reach::Panel);
+        let lit = level.gain(look.edge.hover_gain);
+        let edge = if presses {
+            warm.edge(level, lit, lit)
+        } else {
+            level
+        };
+        let spoken = match &self.detail {
+            Some(detail) => format!("{}, {detail}", self.words).into(),
+            None => self.words.clone(),
+        };
+        let el = div()
             .id(self.id)
-            .role(Role::Alert)
-            .aria_label(self.words.clone())
+            .role(if presses { Role::Button } else { Role::Status })
+            .aria_label(spoken)
+            .relative()
+            .occlude()
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::s12())
-            .max_w_full()
-            .h(size::control_l() + space::s8())
-            .pl(space::s16())
-            .pr(end)
+            .gap(space::s8() + space::s2())
+            .min_h(size::control_l())
+            .pl(space::s12())
+            .pr(if self.actions.is_empty() {
+                space::s12()
+            } else {
+                space::s6()
+            })
+            .py(space::s6())
+            .when_some(self.width, |el, width| el.w(width))
             .bg(look.tone.overlay)
             .shadow(look.shadow(Depth::Overlay))
-            .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
-            .occlude()
-            .child(covers)
-            .children(
-                self.sign.map(|(sign, tone)| {
-                    Glyph::new(sign).size(size::icon_m()).color(tone.ink(&look))
-                }),
-            )
+            .lit(radius::card(), edge)
+            .child(Glyph::new(self.sign).color(ink))
             .child(
                 div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
                     .min_w_0()
-                    .one_line()
-                    .step(text::body())
-                    .text_color(look.ink.primary)
-                    .child(self.words),
+                    .child(
+                        div()
+                            .one_line()
+                            .step(text::body())
+                            .text_color(look.ink.primary)
+                            .child(self.words),
+                    )
+                    .when_some(self.detail, |el, detail| {
+                        el.child(
+                            div()
+                                .one_line()
+                                .step(text::small())
+                                .figures()
+                                .text_color(look.ink.tertiary)
+                                .child(detail),
+                        )
+                    })
+                    .when_some(self.part, |el, part| {
+                        el.child(
+                            div()
+                                .pt(space::s4())
+                                .pb(space::s2())
+                                .child(Progress::new(part)),
+                        )
+                    }),
             )
-            .when_some(self.act, |el, (name, press)| {
+            .when(!self.actions.is_empty(), |el| {
                 el.child(
-                    Button::new("act", name)
-                        .size(ButtonSize::Small)
-                        .on_press(move |window, cx| press(window, cx)),
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap(space::s2())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .children(self.actions),
                 )
             })
-            .when_some(self.close, |el, press| {
-                el.child(
-                    Button::icon("close", Sign::Close, "Close")
-                        .kind(ButtonKind::Bare)
-                        .size(ButtonSize::Small)
-                        .on_press(move |window, cx| press(window, cx)),
-                )
-            })
+            .when(presses && touch.shows_focus(window), |el| {
+                el.child(focus_ring(radius::card(), &look))
+            });
+        if presses {
+            touch.wire(el, self.press)
+        } else {
+            el
+        }
     }
 }

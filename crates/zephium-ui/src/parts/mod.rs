@@ -18,13 +18,13 @@ mod text_field;
 
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
-pub use flyout::{flyouts, menu_at, panel_size, Body, Flyout, Opens};
+pub use flyout::{covers, flyouts, menu_at, panel_size, Body, Flyout, Opens};
 pub use marks::{
     site, to_render, AppIcon, AppTile, Avatar, Badge, KeyHint, Lead, Progress, RunMark, RunState,
     Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
-pub use notice::{covers, Notice};
+pub use notice::Notice;
 pub use row::{Fold, ListRow, TabRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};

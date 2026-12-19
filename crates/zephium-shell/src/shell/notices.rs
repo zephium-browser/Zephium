@@ -1,100 +1,64 @@
-//! What the window has to say on its own account, in its lower left corner, and
-//! the window's own buttons where the program draws them.
+//! What the window has to say on its own account, in its lower left corner.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window,
-    WindowControlArea,
+    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Styled, Window,
 };
-use zephium_ui::parts::{Notice, Tone};
-use zephium_ui::sign::{Glyph, Sign};
-use zephium_ui::tokens::{size, space, ActiveLook as _};
+use zephium_ui::parts::{covers, Button, ButtonKind, ButtonSize, Notice, Tone};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::space;
 
 use super::{Command, Shell};
 
 impl Shell {
-    pub(super) fn render_notices(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_notices(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let stopped = self
             .place
             .card()
             .is_some_and(|id| self.board.borrow().crashed.contains(&id));
-        let reload = cx.weak_entity();
-        let close = reload.clone();
         let mut notices = Vec::new();
         if let Some(message) = self.store.state.pending.warning {
-            notices.push(Notice::new("warning", message).sign(Sign::Warning, Tone::Wait));
+            notices.push(Notice::new("warning", Sign::Warning, message).tone(Tone::Wait));
         }
         if let Some(message) = self.connected.message {
-            notices.push(Notice::new("notice", message).on_close(move |_, cx| {
-                let _ = close.update(cx, |this, cx| {
-                    this.connected.message = None;
-                    cx.notify()
+            let shell = cx.weak_entity();
+            let close = Button::icon("notice-close", Sign::Close, "Close")
+                .kind(ButtonKind::Bare)
+                .size(ButtonSize::Small)
+                .on_press(move |_, cx| {
+                    let _ = shell.update(cx, |this, cx| {
+                        this.connected.message = None;
+                        cx.notify()
+                    });
                 });
-            }));
+            notices.push(Notice::new("notice", Sign::Comment, message).action(close));
         }
         if stopped {
-            let notice = Notice::new("stopped", "This page stopped working")
-                .sign(Sign::Wrong, Tone::Bad)
-                .act("Reload", move |window, cx| {
-                    let _ = reload.update(cx, |this, cx| this.command(Command::Reload, window, cx));
+            let shell = cx.weak_entity();
+            let reload = Button::new("reload-stopped", "Reload")
+                .size(ButtonSize::Small)
+                .on_press(move |window, cx| {
+                    let _ = shell.update(cx, |this, cx| this.command(Command::Reload, window, cx));
                 });
-            notices.push(notice);
+            let words = "This page stopped working";
+            notices.push(
+                Notice::new("stopped", Sign::Wrong, words)
+                    .tone(Tone::Bad)
+                    .action(reload),
+            );
         }
+        let covers = (!notices.is_empty()).then(|| covers("notices-cover", window, cx));
         div()
+            .id("notices")
             .absolute()
             .left(space::s16())
-            .right(space::s16())
             .bottom(space::s16())
+            .max_w_full()
             .flex()
             .flex_col()
             .items_start()
             .gap(space::s8())
+            .children(covers)
             .children(notices)
             .into_any_element()
     }
-}
-
-/// The window's own buttons, as Windows places them. The close button turns
-/// the red that every window there has.
-pub(super) fn captions(window: &Window, cx: &gpui::App) -> AnyElement {
-    let look = cx.look();
-    let button = |id: &'static str, sign: Sign, place: WindowControlArea| {
-        let closes = place == WindowControlArea::Close;
-        let danger = zephium_ui::look::platform::CLOSE_HOVER;
-        div()
-            .id(id)
-            .w(size::caption_button())
-            .h(size::rim() + size::field_bar())
-            .flex()
-            .items_center()
-            .justify_center()
-            .window_control_area(place)
-            .map(|el| {
-                if closes {
-                    el.hover(move |style| style.bg(danger))
-                } else {
-                    el.hover(move |style| style.bg(look.fill.quiet_hover))
-                }
-            })
-            .child(
-                Glyph::new(sign)
-                    .size(size::icon_s())
-                    .color(look.ink.primary),
-            )
-    };
-    let whole = if window.is_maximized() {
-        Sign::WindowRestore
-    } else {
-        Sign::WindowFill
-    };
-    div()
-        .absolute()
-        .top_0()
-        .right_0()
-        .flex()
-        .occlude()
-        .child(button("min", Sign::Minus, WindowControlArea::Min))
-        .child(button("max", whole, WindowControlArea::Max))
-        .child(button("close", Sign::Close, WindowControlArea::Close))
-        .into_any_element()
 }

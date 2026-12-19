@@ -447,16 +447,22 @@ impl Sheet {
             WIDE,
             px(60.),
             vec![
-                Notice::new("notice-words", "Saved to Downloads").into_any_element(),
-                Notice::new("notice-wait", "Changes are not saved yet")
-                    .sign(Sign::Warning, Tone::Wait)
+                Notice::new("notice-words", Sign::Download, "Saved to Downloads")
+                    .detail("itinerary.pdf, 2.4 MB")
                     .into_any_element(),
-                Notice::new("notice-act", "This page stopped")
-                    .sign(Sign::Wrong, Tone::Bad)
-                    .act("Reload", |_, _| {})
+                Notice::new("notice-wait", Sign::Warning, "Changes are not saved yet")
+                    .tone(Tone::Wait)
                     .into_any_element(),
-                Notice::new("notice-close", "Could not read it")
-                    .on_close(|_, _| {})
+                Notice::new("notice-act", Sign::Wrong, "This page stopped")
+                    .tone(Tone::Bad)
+                    .action(Button::new("notice-reload", "Reload").size(ButtonSize::Small))
+                    .into_any_element(),
+                Notice::new("notice-close", Sign::Comment, "Could not read it")
+                    .action(
+                        Button::icon("notice-gone", Sign::Close, "Close")
+                            .kind(ButtonKind::Bare)
+                            .size(ButtonSize::Small),
+                    )
                     .into_any_element(),
             ],
             cx,

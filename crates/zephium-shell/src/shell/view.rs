@@ -11,8 +11,8 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{self, size, ActiveLook as _};
 
 use super::actions::*;
+use super::captions::captions;
 use super::menu::Subject;
-use super::notices::captions;
 use super::side::keys;
 use super::{head, Chrome, Command, Place, Shell};
 
@@ -66,6 +66,7 @@ impl Render for Shell {
         let head = self.render_head(well, cx);
         let zoom = self.render_zoom(cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
+        let notices = self.render_notices(window, cx);
         let switcher = self.render_switcher(well.size.width, window, cx);
         let question = (self.top.value() > 0.99)
             .then(|| self.render_question(cw, bar, cx))
@@ -223,7 +224,7 @@ impl Render for Shell {
             .children(review)
             .children(panel)
             .children(downloads)
-            .child(self.render_notices(cx))
+            .child(notices)
             .children(permission);
 
         div()

@@ -30,10 +30,6 @@ pub enum Tone {
 }
 
 impl Tone {
-    /// A sign's ink beside words.
-    pub(super) fn ink(self, look: &Look) -> Hsla {
-        self.inks(look).1
-    }
     /// The wash, the words and the dot of this tone.
     fn inks(self, look: &Look) -> (Hsla, Hsla, Hsla) {
         let t = match self {

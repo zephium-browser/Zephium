@@ -30,7 +30,7 @@ struct Beside {
 }
 
 /// Where a button or an open menu lies.
-pub(super) type Spot = Rc<Cell<Bounds<Pixels>>>;
+type Spot = Rc<Cell<Bounds<Pixels>>>;
 /// The same, for as long as its owner is there.
 type Lent = Weak<Cell<Bounds<Pixels>>>;
 
@@ -46,7 +46,7 @@ thread_local! {
 
 /// Remembers where something that lies over the window stands, for as long as
 /// `spot` is kept.
-pub(super) fn stands(spot: &Spot) {
+fn stands(spot: &Spot) {
     PANELS.with_borrow_mut(|panels| panels.push(Rc::downgrade(spot)));
 }
 
@@ -69,6 +69,23 @@ pub fn flyouts() -> Vec<Bounds<Pixels>> {
             .filter(|bounds| !bounds.is_empty())
             .collect()
     })
+}
+
+/// Laid into something that lies over the window, it tells the pages, which
+/// the system draws, to leave that place free. The parent must be `relative`.
+pub fn covers(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let spot: Spot = window
+        .use_keyed_state(id, cx, |_, _| {
+            let spot = Spot::default();
+            stands(&spot);
+            spot
+        })
+        .read(cx)
+        .clone();
+    canvas(move |bounds, _, _| spot.set(bounds), |_, (), _, _| {})
+        .absolute()
+        .size_full()
+        .into_any_element()
 }
 
 /// Where the lines of a menu lie, as they were last laid out.

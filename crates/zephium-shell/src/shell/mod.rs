@@ -6,6 +6,7 @@ pub mod ask;
 mod binding;
 mod board;
 mod camera;
+mod captions;
 #[path = "../host/canvas.rs"]
 mod cards;
 mod connect;
