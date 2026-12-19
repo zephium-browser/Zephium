@@ -87,8 +87,10 @@ impl Shell {
         }
     }
 
-    fn open_extensions_tab(&mut self) -> OperationDisposition {
-        let page = zephium_core::item::BrowserOwnedTab::Extensions;
+    fn open_browser_tab(
+        &mut self,
+        page: zephium_core::item::BrowserOwnedTab,
+    ) -> OperationDisposition {
         let Some((profile, space)) = self
             .windows
             .focused()
@@ -127,6 +129,7 @@ impl Shell {
                     section: SpaceSection::Today,
                 },
                 page,
+                self.tab_preferences.settings_tab == Some(true),
             ) {
                 return operation_result(
                     OperationOutcome::Rejected,
@@ -177,7 +180,21 @@ impl Shell {
             return operation_result(OperationOutcome::Rejected, OperationReason::FeatureDisabled);
         }
         if let Some(crate::BrowserPage::Extensions) = page {
-            return self.open_extensions_tab();
+            return self.open_browser_tab(zephium_core::item::BrowserOwnedTab::Extensions);
+        }
+        // Keep the window-page return path for Work and other full-window tools.
+        // A tab already in front must stay closable if the switch is turned off.
+        if page == Some(crate::BrowserPage::Settings)
+            && self.windows.focused().is_some_and(|window| {
+                !self.incognito_profile(window.profile)
+                    && self
+                        .browser_page
+                        .is_none_or(|(owner, _)| owner != window.id)
+            })
+            && (self.tab_preferences.settings_tab == Some(true)
+                || self.active_browser_page() == Some(crate::BrowserPage::Settings))
+        {
+            return self.open_browser_tab(zephium_core::item::BrowserOwnedTab::Settings);
         }
         // A source tab brings its own page; nothing opens it by name.
         if page == Some(crate::BrowserPage::Source) {

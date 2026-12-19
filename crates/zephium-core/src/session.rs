@@ -823,11 +823,19 @@ mod tests {
             extensions_tab,
             today(space),
             BrowserOwnedTab::Extensions,
+            false,
         ));
         assert!(!items.insert_browser_tab(
             ItemId::from(34),
             today(space),
-            BrowserOwnedTab::Settings
+            BrowserOwnedTab::Settings,
+            false,
+        ));
+        assert!(!items.insert_browser_tab(
+            ItemId::from(34),
+            Placement::Favorites { space },
+            BrowserOwnedTab::Settings,
+            true,
         ));
         assert!(items.insert_extension_tab(extension, today(space)));
         let mut state = snapshot(
@@ -876,7 +884,12 @@ mod tests {
         let (profiles, spaces, mut items, _profile, space) = seed();
         let source = ItemId::from(41);
         assert!(items.insert_source_tab(source, today(space), "view-source:example.com"));
-        assert!(!items.insert_browser_tab(ItemId::from(42), today(space), BrowserOwnedTab::Source));
+        assert!(!items.insert_browser_tab(
+            ItemId::from(42),
+            today(space),
+            BrowserOwnedTab::Source,
+            true
+        ));
         assert_eq!(
             items.tab(source).map(|tab| tab.title.as_str()),
             Some("view-source:example.com")

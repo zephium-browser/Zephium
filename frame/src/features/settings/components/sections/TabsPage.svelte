@@ -6,7 +6,8 @@
 </script>
 
 <SettingsGroup title={m.tabs_group_opening()}
-  ><PreferenceSelect id="tabs.new-position" preference="tabs.new-position" /><PreferenceSelect
+  ><PreferenceSwitch id="tabs.settings-tab" preference="tabs.settings-tab" />
+  <PreferenceSelect id="tabs.new-position" preference="tabs.new-position" /><PreferenceSelect
     id="tabs.external"
     preference="tabs.external-position"
   /><PreferenceSwitch id="tabs.duplicates" preference="tabs.switch-to-open" /><PreferenceSwitch

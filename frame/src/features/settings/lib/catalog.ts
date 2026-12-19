@@ -303,6 +303,12 @@ export const fields = {
       { value: "recent", label: m.pref_tabs_close_option_0 },
     ],
   },
+  "tabs.settings-tab": {
+    section: "tabs",
+    label: m.pref_tabs_settings_tab,
+    description: m.pref_tabs_settings_tab_help,
+    initial: false,
+  },
   "tabs.duplicates": {
     section: "tabs",
     label: m.pref_tabs_duplicates,
