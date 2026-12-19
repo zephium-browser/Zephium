@@ -123,7 +123,7 @@ impl ResultsSource for Search {
     }
 }
 
-type Index = (i64, Arc<Field>, SearchEngine, bool);
+type Index = ((i64, u64, u64), Arc<Field>, SearchEngine, bool);
 
 /// A subject is a durable card. Its live results use the search layout,
 /// translated by the card's centre. Drop a running future to cancel its read.
@@ -136,6 +136,8 @@ pub struct Search {
     engine: Arc<WebviewEngine>,
     ready: Arc<AtomicBool>,
     index: Arc<tokio::sync::Mutex<Option<Index>>>,
+    history: crate::owner::Feed<crate::history::HistoryPage>,
+    settings: crate::owner::Feed<crate::settings::Settings>,
 }
 
 impl Search {
@@ -153,6 +155,8 @@ impl Search {
             engine,
             ready,
             index: Default::default(),
+            history: profile.history.feed(),
+            settings: profile.settings.feed(),
         }
     }
     pub(super) fn anonymous(mut self, partition: Partition) -> Self {
@@ -220,7 +224,15 @@ impl Search {
             return Err(Error::Refused);
         }
         let mut cache = self.index.lock().await;
-        if !matches!(&*cache,Some((v,..)) if *v==revision) {
+        let current = || {
+            (
+                revision,
+                self.history.borrow().revision,
+                self.settings.borrow().revision,
+            )
+        };
+        let generation = current();
+        if !matches!(&*cache,Some((v,..)) if *v==generation) {
             let product::View::Field(mut rows) = self
                 .product
                 .read(scope, product::Query::Field)
@@ -254,7 +266,7 @@ impl Search {
                         );
                     }
                     (
-                        revision,
+                        generation,
                         Arc::new(Field::new(profile, rows)),
                         engine,
                         enabled,
@@ -266,6 +278,9 @@ impl Search {
         }
         let (_, index, engine, enabled) = cache.clone().ok_or(Error::Unavailable)?;
         drop(cache);
+        if generation != current() {
+            return Ok(());
+        }
         publish(index.suggest(profile, &input, None)?);
         if !enabled || !remote_query_allowed(&input) {
             return Ok(());
@@ -274,6 +289,9 @@ impl Search {
             return Ok(());
         };
         tokio::time::sleep(Duration::from_millis(180)).await;
+        if generation != current() {
+            return Ok(());
+        }
         let mut response = reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
@@ -296,7 +314,9 @@ impl Search {
             bytes.extend_from_slice(&chunk);
         }
         let web = WebSuggestions::parse(profile, &input, &bytes)?;
-        publish(index.suggest(profile, &input, Some(&web))?);
+        if generation == current() {
+            publish(index.suggest(profile, &input, Some(&web))?);
+        }
         Ok(())
     }
 

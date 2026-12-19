@@ -932,3 +932,6 @@ mod tests {
         }
     }
 }
+
+mod catalog;
+pub use catalog::{Preference, PreferenceValue, SettingSpec, ValueKind, SETTINGS};

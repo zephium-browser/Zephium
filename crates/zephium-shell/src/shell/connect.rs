@@ -25,7 +25,6 @@ pub(super) struct Connected {
     listener: Option<Task<()>>,
     pub(super) permission_reply: Option<Task<()>>,
     cut: Option<Task<()>>,
-    transfers: HashMap<String, u64>,
     replies: HashMap<String, Task<()>>,
     place: place::Waiting,
     pub(super) open_task: Option<p::ResourceId>,
@@ -146,32 +145,12 @@ impl Shell {
             } => {
                 self.downloads
                     .retain(|d| !removed.iter().any(|id| id == d.id.as_ref()));
-                for id in removed {
-                    // Only the initial list can still contain a removed row.
-                    if self.connected.replies.contains_key("") {
-                        self.connected.transfers.insert(id.clone(), u64::MAX);
-                    } else {
-                        self.connected.transfers.remove(id);
-                    }
-                }
                 entries
             }
             _ => return,
         };
         let before = self.downloads.clone();
         for d in entries.iter().rev() {
-            let Ok(rev) = d.revision.parse::<u64>() else {
-                continue;
-            };
-            if self
-                .connected
-                .transfers
-                .get(&d.id)
-                .is_some_and(|old| *old >= rev)
-            {
-                continue;
-            }
-            self.connected.transfers.insert(d.id.clone(), rev);
             let got = match d.state {
                 D::Pending => Got::Starting,
                 D::Receiving | D::Cancelling | D::Finalizing => Got::Coming,
@@ -208,7 +187,7 @@ impl Shell {
             Delete(id) => (id, DownloadCall::Discard { id: id.to_string() }),
             Resume(id) => (id, DownloadCall::Resume { id: id.to_string() }),
             Cancel(id) => (id, DownloadCall::Cancel { id: id.to_string() }),
-            Dismiss(_) => return,
+            Dismiss(id) => (id, DownloadCall::Forget { id: id.to_string() }),
         };
         self.download_call(id.to_string(), call, cx)
     }
@@ -235,9 +214,6 @@ impl Shell {
                         }
                         Ok(value) => s.receive_downloads(&value, cx),
                         _ => {}
-                    }
-                    if id.is_empty() {
-                        s.connected.transfers.retain(|_, rev| *rev != u64::MAX);
                     }
                 });
             }),

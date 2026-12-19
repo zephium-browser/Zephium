@@ -22,7 +22,7 @@ enum Original {
 /// Which sites an extension may read and change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase")]
-enum Access {
+pub enum Access {
     /// Every site it asked for.
     #[default]
     All,
@@ -348,9 +348,9 @@ impl WebExtensions {
         };
         let original_path = |kind: &str| packages.join(format!("{key}.{kind}"));
         let original = if original_path("crx").is_file() {
-            Original::Crx(std::fs::read(original_path("crx")).map_err(|e| e.to_string())?)
+            Original::Crx(read_package(&original_path("crx"))?)
         } else if original_path("zip").is_file() {
-            Original::Zip(std::fs::read(original_path("zip")).map_err(|e| e.to_string())?)
+            Original::Zip(read_package(&original_path("zip"))?)
         } else {
             Original::Folder(original_path("src"))
         };
@@ -516,13 +516,28 @@ fn record_removal(
     extensions.save_existing(profile, &registry)
 }
 fn read_package(path: &Path) -> Result<Vec<u8>, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|_| "That file can't be read.")?
-        .len();
-    if size > MAX_PACKAGE_BYTES {
-        return Err("The extension is too large.".into());
+    use std::io::Read;
+    const BAD: &str = "That file can’t be read.";
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
-    std::fs::read(path).map_err(|_| "That file can't be read.".into())
+    let file = options.open(path).map_err(|_| BAD)?;
+    let meta = file.metadata().map_err(|_| BAD)?;
+    if !meta.is_file() || meta.len() > MAX_PACKAGE_BYTES {
+        return Err("Choose a smaller extension file.".into());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(meta.len() + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| BAD)?;
+    if bytes.len() as u64 != meta.len() {
+        return Err(BAD.into());
+    }
+    Ok(bytes)
 }
 /// Stores what a package was installed from, so it can be rebuilt when the
 /// compatibility layer changes.
@@ -590,3 +605,6 @@ fn keep_original(packages: &Path, source: &str, original: &Original) -> Result<(
         }
     }
 }
+
+#[path = "../extensions/mod.rs"]
+pub mod management;

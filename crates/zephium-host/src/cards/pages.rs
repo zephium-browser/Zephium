@@ -48,6 +48,9 @@ pub struct Prompt {
 }
 
 struct Resident {
+    tools: crate::page_tools::Tools,
+    visit: Option<crate::history::Visit>,
+    hidden_since: Instant,
     anonymous: bool,
     item: ItemId,
     visible: bool,
@@ -64,6 +67,10 @@ struct Resident {
 }
 
 pub struct CardPages {
+    downloads: Weak<crate::downloads::Library>,
+    zoom: Weak<crate::page_tools::Zoom>,
+    settings: crate::owner::Feed<crate::settings::Settings>,
+    history: std::sync::Weak<crate::history::History>,
     engine: Arc<WebviewEngine>,
     partition: Partition,
     public: Partition,
@@ -71,7 +78,7 @@ pub struct CardPages {
     public_applied: Option<ContentPolicyGeneration>,
     jobs: Arc<workflows::Jobs>,
     product: ProductService,
-    permissions: Arc<PagePermissionCatalog>,
+    permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
     extensions: Arc<webext::WebExtensions>,
     store: Arc<SqliteStore>,
     pub(crate) ready: Arc<AtomicBool>,
@@ -104,9 +111,10 @@ impl CardPages {
         panels: async_channel::Receiver<PanelRequest>,
         public: Partition,
         visible: runs::Visible,
+        downloads: Weak<crate::downloads::Library>,
     ) -> Self {
         let routes = RouteSource::new(&tokio::runtime::Handle::current());
-        routes.set_app_proxy(None);
+        routes.set_app_proxy(profile.settings.latest().value.proxy());
         let icons = Icons {
             store: profile.store.clone(),
             profile: profile.id(),
@@ -114,6 +122,10 @@ impl CardPages {
             routes,
         };
         Self {
+            downloads,
+            zoom: Arc::downgrade(&profile.zoom),
+            settings: profile.settings.feed(),
+            history: Arc::downgrade(&profile.history),
             engine,
             partition: profile.partition,
             public,
@@ -139,7 +151,7 @@ impl CardPages {
         scope: zephium_core::product::Scope,
         card: Option<CardId>,
     ) -> Option<workflows::Workflows> {
-        if !self.active || !self.ready() {
+        if !self.active || !self.ready() || !self.jobs.enabled(false) {
             return None;
         }
         let page = match card {
@@ -174,7 +186,7 @@ impl CardPages {
         self.visible.bind(window)
     }
     pub fn runs(&self, search: Search) -> Option<runs::Runs> {
-        if !self.active || !self.ready() {
+        if !self.active || !self.ready() || !self.jobs.enabled(true) {
             return None;
         }
         self.profile_runs(search)
@@ -200,6 +212,33 @@ impl CardPages {
     }
     pub fn product(&self) -> ProductService {
         self.product.clone()
+    }
+    pub fn page_feed(&self, card: CardId) -> Option<crate::page_tools::PageFeed> {
+        Some(self.live.get(&card)?.tools.feed())
+    }
+    pub fn page_ask(
+        &mut self,
+        card: CardId,
+        document: NavigationPresentationId,
+        ask: crate::page_tools::PageAsk,
+    ) -> crate::owner::Result<()> {
+        if !self.active || !self.ready() {
+            return Err(crate::owner::STALE);
+        }
+        let page = self
+            .live
+            .get_mut(&card)
+            .filter(|p| p.visible && p.acknowledged && p.document == Some(document))
+            .ok_or(crate::owner::STALE)?;
+        if matches!(ask, crate::page_tools::PageAsk::PasswordSuggestions)
+            && (page.anonymous
+                || self.visible.anonymous(card)
+                || page.prompt.is_some()
+                || !matches!(self.partition, Partition::Persistent(_)))
+        {
+            return Err("Choose a sign-in field in a regular page.");
+        }
+        page.tools.ask(&self.engine, ask)
     }
     pub fn engine(&self) -> Arc<WebviewEngine> {
         self.engine.clone()
@@ -278,6 +317,17 @@ impl CardPages {
         self.live.insert(
             card,
             Resident {
+                tools: crate::page_tools::Tools::new(
+                    item,
+                    if anonymous || matches!(self.partition, Partition::Ephemeral(_)) {
+                        Weak::new()
+                    } else {
+                        self.zoom.clone()
+                    },
+                    self.settings.clone(),
+                ),
+                visit: None,
+                hidden_since: Instant::now(),
                 item,
                 anonymous,
                 visible: false,
@@ -337,6 +387,19 @@ impl CardPages {
         {
             p.visible = visible;
             if !visible {
+                p.hidden_since = Instant::now();
+            }
+            if matches!(
+                self.settings
+                    .borrow()
+                    .value
+                    .values
+                    .get(&zephium_core::preferences::Preference::Pip),
+                Some(zephium_core::preferences::PreferenceValue::Switch(true))
+            ) {
+                let _ = self.engine.automatic_pip(p.item, !visible);
+            }
+            if !visible {
                 self.visible.revoke(p.item)
             } else if p.acknowledged
                 && let Some(nav) = p.document
@@ -356,6 +419,7 @@ impl CardPages {
         }
     }
     fn sleep_hidden(&mut self) {
+        let settings = self.settings.borrow().value.clone();
         self.serial += 1;
         self.engine.set_dormant(
             self.live
@@ -366,6 +430,7 @@ impl CardPages {
                         && !p.capturing
                         && p.prompt.is_none()
                         && !self.visible.in_use(p.item)
+                        && settings.may_sleep(&p.url)
                 })
                 .map(|p| p.item)
                 .collect(),
@@ -376,7 +441,14 @@ impl CardPages {
         self.engine.set_memory_pressure(level);
         if level != MemoryPressure::Normal {
             self.sleep_hidden();
-            for card in self.live.keys().copied().collect::<Vec<_>>() {
+            let settings = self.settings.borrow().value.clone();
+            for card in self
+                .live
+                .iter()
+                .filter(|(_, p)| !p.visible && settings.may_sleep(&p.url))
+                .map(|(&card, _)| card)
+                .collect::<Vec<_>>()
+            {
                 self.discard(card)
             }
         }
@@ -456,6 +528,24 @@ impl CardPages {
         p.panel = Some(request);
     }
     pub fn expire(&mut self) -> bool {
+        if self.settings.has_changed().unwrap_or(false) {
+            let settings = self.settings.borrow_and_update().value.clone();
+            self.icons.routes.set_app_proxy(settings.proxy());
+            self.sleep_hidden();
+        }
+        let settings = self.settings.borrow().value.clone();
+        let delay = settings.sleep_after();
+        for card in self
+            .live
+            .iter()
+            .filter(|(_, p)| {
+                !p.visible && p.hidden_since.elapsed() >= delay && settings.may_sleep(&p.url)
+            })
+            .map(|(&card, _)| card)
+            .collect::<Vec<_>>()
+        {
+            self.discard(card);
+        }
         let expired = self
             .live
             .values()
@@ -598,7 +688,9 @@ impl CardPages {
         call: zephium_core::downloads::DownloadCall,
         done: zephium_core::downloads::DownloadCompletion,
     ) -> bool {
-        self.engine.download_call(self.partition, call, done)
+        self.downloads
+            .upgrade()
+            .is_some_and(|library| library.submit(call, Some(done)).is_ok())
     }
 
     /// Retire the exact discarded view without sending a second close.
@@ -639,6 +731,16 @@ impl CardPages {
             }
             WebExtensionAccessRemoved(removal) if removal.profile == self.partition.profile() => {
                 webext::access_removed(&self.extensions, removal.as_ref().clone());
+                return None;
+            }
+            FindResult { id, .. }
+            | ZoomSettled { id, .. }
+            | ZoomGesture { id, .. }
+            | MediaChanged { id, .. }
+            | DocumentRead { id, .. } => {
+                if let Some(p) = self.live.values_mut().find(|p| p.item == *id) {
+                    p.tools.observe(event)
+                }
                 return None;
             }
             UrlChanged { id, .. }
@@ -704,24 +806,40 @@ impl CardPages {
                 _ => {}
             }
         }
+        let record = |url: &str| {
+            if anonymous
+                || matches!(self.partition, Partition::Ephemeral(_))
+                || url.len() > 8 * 1024
+                || !navigation::is_allowed_str(url)
+                || url == "about:blank"
+            {
+                return None;
+            }
+            let scope = self.visible.history_scope(card)?;
+            self.history
+                .upgrade()?
+                .record(scope, card, url.to_owned())
+                .ok()
+        };
         let q = match event {
             LoadingChanged { loading: true, .. } if p.panel.is_some() => None,
             UrlChanged { url, .. } => {
                 if p.url == *url {
                     return None;
                 }
+                p.tools.reset();
                 p.url = url.clone();
                 p.document = None;
-                if !anonymous && navigation::is_allowed_str(url) && url != "about:blank" {
-                    self.store.record_visit(profile, url.clone(), String::new())
-                }
+                p.visit = record(url);
                 None
             }
             TitleChanged { title, .. } => {
-                if !anonymous && !p.url.is_empty() && title.len() <= 4096 {
-                    let _ = self
-                        .store
-                        .amend_visit_title(profile, p.url.clone(), title.clone());
+                if !anonymous
+                    && title.len() <= 4096
+                    && let Some(visit) = &p.visit
+                    && let Some(history) = self.history.upgrade()
+                {
+                    let _ = history.title(visit.clone(), title.clone());
                 }
                 return None;
             }
@@ -734,8 +852,13 @@ impl CardPages {
                 if &p.url != url || p.document == Some(*navigation) {
                     return None;
                 }
+                if p.document.is_some() {
+                    // A reload can commit a new document at the identical address.
+                    p.visit = record(url);
+                }
                 p.capturing = false;
                 p.document = Some(*navigation);
+                p.tools.document(&self.engine, navigation.into_raw(), url);
                 None
             }
             MediaCaptureChanged {
@@ -801,11 +924,12 @@ impl CardPages {
                     && origin.as_ref() == Some(&request.origin)
                     && !request.blocked_by_system;
                 let mut granted = 0;
-                let mut denied = !valid;
+                let mut denied = !valid || self.permissions.borrow().is_none();
                 for grant in self
                     .permissions
-                    .grants()
+                    .borrow()
                     .iter()
+                    .flat_map(|catalog| catalog.grants())
                     .filter(|g| g.origin == request.origin && request.kind.contains(g.kind))
                 {
                     if grant.decision == RememberedPagePermission::Deny {
@@ -845,6 +969,7 @@ impl CardPages {
                 ..
             } => {
                 let url = Url::parse(url).ok().filter(navigation::is_allowed)?;
+                p.tools.certificate_failed(&self.engine, &url, *problem);
                 Some(Question::Certificate {
                     can_continue: certificates::may_continue(&url),
                     url,

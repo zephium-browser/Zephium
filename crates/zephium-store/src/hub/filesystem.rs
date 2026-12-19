@@ -278,6 +278,7 @@ pub(super) fn profile_owned_artifacts(
         paths.push(dir.join(owner).join(profile.to_string()));
         paths.push(dir.join(owner).join(format!(".erasing-{profile}")));
     }
+    paths.extend(product_artifacts(dir, profile)?);
     let connections = dir.join("connections");
     match std::fs::symlink_metadata(&connections) {
         Ok(meta) if meta.file_type().is_dir() => {}
@@ -315,6 +316,21 @@ pub(super) fn profile_owned_artifacts(
             paths.push(entry.path());
         }
     }
+    Ok(paths)
+}
+
+pub(super) fn product_artifacts(dir: &Path, profile: ProfileId) -> rusqlite::Result<Vec<PathBuf>> {
+    let product = std::fs::canonicalize(dir)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+        .join("product");
+    validate_directory(&product)?;
+    validate_directory(&product.join("media"))?;
+    let mut paths = Vec::new();
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        paths.push(product.join(format!("product-{profile}.sqlite{suffix}")));
+    }
+    paths.push(product.join("media").join(profile.to_string()));
+    paths.push(product.join("media").join(format!(".erasing-{profile}")));
     Ok(paths)
 }
 

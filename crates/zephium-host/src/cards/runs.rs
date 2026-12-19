@@ -114,6 +114,13 @@ impl Visible {
         }
         s.window.cards.contains_key(&card).then_some(card)
     }
+    pub(super) fn history_scope(&self, card: CardId) -> Option<Scope> {
+        let s = self.0.lock().ok()?;
+        (s.window.cards.contains_key(&card)
+            && s.window.pages.contains(&card)
+            && !s.window.anonymous.contains(&card))
+        .then_some(s.window.scope)?
+    }
     pub fn anonymous(&self, card: CardId) -> bool {
         self.0.lock().map_or(true, |s| {
             !s.window.cards.contains_key(&card) || s.window.anonymous.contains(&card)
@@ -340,7 +347,10 @@ impl Runs {
         })
     }
     fn current(&self) -> Result<()> {
-        if self.scope.profile != self.partition.profile() {
+        if self.scope.profile != self.partition.profile()
+            || *self.jobs.stopping.borrow()
+            || !self.jobs.enabled(true)
+        {
             return Err(Error::Stale);
         }
         Ok(())
@@ -544,7 +554,7 @@ impl Runs {
         // refusal must never strand a running task without its session.
         let (start, ready) = oneshot::channel();
         let runs = self.clone();
-        let mut shutdown = self.jobs.stopping.subscribe();
+        let shutdown = self.jobs.until_disabled(true);
         let task = async move {
             let begin = async {
                 runs.current()?;
@@ -575,7 +585,10 @@ impl Runs {
                 adjustments,
             };
             let control = run.control();
-            if start.send(Ok(session)).is_err() || *shutdown.borrow() {
+            if start.send(Ok(session)).is_err()
+                || *runs.jobs.stopping.borrow()
+                || !runs.jobs.enabled(true)
+            {
                 let _ = control.pause();
             }
             let drive = async {
@@ -600,7 +613,7 @@ impl Runs {
             tokio::pin!(drive);
             let cancel = async {
                 tokio::select! {
-                    _ = shutdown.changed() => {},
+                    _ = shutdown => {},
                     _ = tx.closed() => {},
                 }
             };
@@ -612,7 +625,7 @@ impl Runs {
                     tokio::time::timeout(Duration::from_secs(5), drive).await.unwrap_or(Err(Error::Unknown))
                 }
             };
-            if *shutdown.borrow() && result.is_err() {
+            if *runs.jobs.stopping.borrow() && result.is_err() {
                 runs.jobs
                     .unsaved
                     .store(true, std::sync::atomic::Ordering::Release);
@@ -705,6 +718,8 @@ mod tests {
         }));
         visible.active(true);
         let item = ItemId::generate();
+        assert!(visible.history_scope(card).is_none());
+        assert!(visible.history_scope(CardId::from(1)).is_none());
         let page = || visible.page(scope, card, Some(5));
         visible.present(card, item, 6, false);
         assert!(page().is_none());

@@ -17,18 +17,15 @@ pub(in crate::shell) struct Waiting {
 
 impl Shell {
     pub(super) fn read_clock(&mut self, cx: &mut Context<Self>) {
-        self.connected.place.clock = Some(cx.spawn(async move |this, cx| {
-            loop {
-                if let Ok(Ok((today, _))) =
-                    tokio::task::spawn_blocking(wf::Clock::local_minute).await
-                    && this.update(cx, |s, cx| s.set_today(today, cx)).is_err()
-                {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_secs(30))
-                    .await;
+        self.connected.place.clock = Some(cx.spawn(async move |this, cx| loop {
+            if let Ok(Ok((today, _))) = tokio::task::spawn_blocking(wf::Clock::local_minute).await
+                && this.update(cx, |s, cx| s.set_today(today, cx)).is_err()
+            {
+                break;
             }
+            cx.background_executor()
+                .timer(Duration::from_secs(30))
+                .await;
         }));
     }
 
@@ -290,7 +287,8 @@ impl Shell {
     }
 
     fn can_start(&self) -> bool {
-        self.connected.agent.driver.is_none()
+        !self.connected.agent.live
+            && self.connected.agent.start.is_none()
             && !self.connected.workflow.busy()
             && self.runs().is_some()
     }
@@ -302,7 +300,7 @@ impl Shell {
             return;
         };
         let agent = &self.connected.agent;
-        if agent.key.is_none() && agent.driver.is_some() {
+        if agent.start.is_some() {
             return;
         }
         let began = agent.key.is_some();
