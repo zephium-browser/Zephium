@@ -626,6 +626,150 @@ test("a write native never answers is kept, and retried as one request", async (
   session.stop();
 });
 
+test("a later refusal cannot change the result of an applied task edit", async () => {
+  const { server, session, id } = await editingSession("Two edits");
+  let writes = 0;
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && ++writes === 2)
+      return { profile, response: { kind: "error", error: "unavailable" } };
+    return server.call(owner, call);
+  });
+  const first = session.setStatus(id, "done");
+  const second = session.setPinned(id, true);
+  expect(await Promise.all([first, second])).toEqual([true, false]);
+  expect(session.failure).toBe("unavailable");
+  expect(server.records.get(id)?.draft).toMatchObject({
+    pinned: false,
+    content: { status: "done" },
+  });
+  await session.retry();
+  expect(writes).toBe(3);
+  expect(server.records.get(id)?.draft.pinned).toBe(true);
+  session.stop();
+});
+
+test.each([true, false])(
+  "a discarded task write gets its own reply (applied=%s)",
+  async (applied) => {
+    const { server, session, id } = await editingSession("Before discard");
+    const requests: string[] = [];
+    const acknowledged: string[] = [];
+    let release!: () => void;
+    let sent!: () => void;
+    const waiting = new Promise<void>((done) => (sent = done));
+    const held = new Promise<void>((done) => (release = done));
+    host.call.mockImplementation(async (owner, call) => {
+      if (call.kind === "acknowledge") acknowledged.push(call.request_id);
+      if (call.kind === "mutate") {
+        requests.push(call.command.request_id);
+        if (requests.length === 1) {
+          sent();
+          await held;
+          if (!applied) return { profile, response: { kind: "error", error: "conflict" } };
+        }
+      }
+      return server.call(owner, call);
+    });
+    const discarded = session.setPinned(id, true);
+    await waiting;
+    await session.discard();
+    const next = session.setStatus(id, "active");
+    release();
+    const results = await Promise.all([discarded, next]);
+    expect(await session.flush()).toBe(true);
+    expect(acknowledged).toEqual(applied ? requests : requests.slice(1));
+    expect(results).toEqual([false, true]);
+    expect(requests).toHaveLength(2);
+    expect(session.failure).toBeNull();
+    expect(session.rows[0]).toMatchObject({ pinned: applied, status: "active", pending: false });
+    session.stop();
+  },
+);
+
+test("a confirmed write outliving Discard is read back without an undo entry", async ({
+  onTestFinished,
+}) => {
+  const { server, session, id } = await editingSession("Reconcile");
+  let sent!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>((done) => (sent = done));
+  const held = new Promise<void>((done) => (release = done));
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate") {
+      sent();
+      await held;
+    }
+    return server.call(owner, call);
+  });
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const saving = session.setStatus(id, "done");
+  await waiting;
+  await session.discard();
+  expect(session.rows[0]?.status).toBe("open");
+  release();
+  expect(await saving).toBe(false);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(session.rows[0]?.status).toBe("done");
+  expect(session.notice).toBeNull();
+  // Undo still belongs to creation.
+  await session.undo();
+  expect(session.rows).toHaveLength(0);
+  session.stop();
+});
+
+test("trash refuses the revision of a different task before issuing a write", async () => {
+  const { server, session, id } = await editingSession("First");
+  const other = (await session.create({ title: "Second" }))!;
+  const writes: string[] = [];
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate") writes.push(call.command.request_id);
+    return server.call(owner, call.kind === "get" ? { ...call, id: other } : call);
+  });
+  expect(await session.setTrashed(id, true)).toBe(false);
+  expect(writes).toEqual([]);
+  expect(server.records.get(id)?.trashed).toBe(false);
+  expect(session.failure).toBe("unavailable");
+  await session.discard();
+  session.stop();
+});
+
+test.each(["request", "task", "kind", "missing"] as const)(
+  "a mismatched %s in a task reply keeps the original request for retry",
+  async (mismatch) => {
+    const { server, session, id } = await editingSession("Keep this task");
+    const requests: string[] = [];
+    const acknowledged: string[] = [];
+    host.call.mockImplementation(async (owner, call) => {
+      const reply = await server.call(owner, call);
+      if (call.kind === "acknowledge") acknowledged.push(call.request_id);
+      if (call.kind !== "mutate" || reply.response.kind !== "applied") return reply;
+      requests.push(call.command.request_id);
+      if (requests.length > 1) return reply;
+      const { record } = reply.response;
+      const wrong = {
+        request: { request_id: "another-request" },
+        task: { record: { ...record, id: "00000000000000000000000099" } },
+        kind: { record: { ...record, draft: { ...record.draft, content: { kind: "note" } } } },
+        missing: { record: null },
+      }[mismatch];
+      return { profile, response: { ...reply.response, ...wrong } };
+    });
+    expect(await session.setPinned(id, true)).toBe(false);
+    expect(session.failure).toBe("outcome_unknown");
+    expect(acknowledged).toEqual([]);
+    expect(session.rows.map((row) => row.id)).toEqual([id]);
+    await session.retry();
+    expect(requests).toEqual([requests[0], requests[0]]);
+    expect(acknowledged).toEqual([requests[0]]);
+    expect(session.failure).toBeNull();
+    expect(session.rows[0]).toMatchObject({ pinned: true, pending: false });
+    session.stop();
+  },
+);
+
 test("a busy native takes the same edit a moment later", async () => {
   const { server, session, id } = await editingSession("Busy");
   let busy = true;

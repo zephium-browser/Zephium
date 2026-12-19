@@ -127,6 +127,7 @@ type Job = {
   /** A whole-record intent, which needs the current revision to build. */
   build?: (record: ResourceRecord) => ResourceIntent | null;
   command?: ResourceCommand;
+  applied?: boolean;
   error: string | null;
   undo?: Undoable;
   hide?: boolean;
@@ -340,7 +341,7 @@ export class TaskSession {
   #bodies = new SvelteMap<string, Body>();
   #drafts = new SvelteMap<string, Patch>();
   #jobs = new SvelteMap<string, Job[]>();
-  #chain = new SvelteMap<string, Promise<boolean>>();
+  #chain = new SvelteMap<string, Promise<void>>();
   #textTimers = new SvelteMap<string, ReturnType<typeof setTimeout>>();
   /** A text field's pending save. `settle` is the reader leaving the field,
    *  which may tidy what they typed; a pause in typing may not. */
@@ -1024,48 +1025,64 @@ export class TaskSession {
     });
   }
 
-  #enqueue(id: string, job: Job): Promise<boolean> {
-    if (id.startsWith(PLACEHOLDER)) return Promise.resolve(false);
+  async #enqueue(id: string, job: Job): Promise<boolean> {
+    if (id.startsWith(PLACEHOLDER)) return false;
     this.#jobs.set(id, [...(this.#jobs.get(id) ?? []), job]);
-    return this.#drain(id);
+    await this.#drain(id);
+    // One drain can apply an edit and then refuse the next one.
+    return job.applied === true;
   }
 
-  #drain(id: string): Promise<boolean> {
+  #drain(id: string): Promise<void> {
     const running = this.#chain.get(id);
     if (running) return running;
     let counted = false;
     const run = (async () => {
       while (this.#jobs.get(id)?.length) {
         const job = this.#jobs.get(id)![0]!;
-        if (job.error) return false;
+        if (job.error) return;
         if (!job.command) {
           let intent: ResourceIntent | null;
           if (job.set) intent = { kind: "update_task", id, set: job.set, expect: job.expect ?? [] };
           else {
             const found = await this.#call({ kind: "get", id });
             if (this.#jobs.get(id)?.[0] !== job) continue;
-            if (found.kind !== "record" || found.record.draft.content.kind !== "task") {
+            if (
+              found.kind !== "record" ||
+              found.record?.id !== id ||
+              found.record.draft?.content?.kind !== "task"
+            ) {
               this.#fail(id, job, found.kind === "error" ? found.error : "unavailable");
-              return false;
+              return;
             }
             intent = job.build?.(found.record) ?? null;
           }
           if (!intent) {
             this.#fail(id, job, "invalid");
-            return false;
+            return;
           }
           job.command = { version: 1, request_id: crypto.randomUUID(), intent };
         }
         const response = await this.#mutate(job.command);
-        // A discard may have dropped this job while its write was unanswered.
-        // Its reply still describes what native holds, but it no longer owns
-        // the queue: read as the head, it would delete the edit queued behind it.
-        if (this.#jobs.get(id)?.[0] !== job) continue;
-        if (response.kind !== "applied" || response.request_id !== job.command.request_id) {
+        const current = this.#jobs.get(id)?.[0] === job;
+        if (
+          response.kind !== "applied" ||
+          response.request_id !== job.command.request_id ||
+          response.record?.id !== id ||
+          response.record.draft?.content?.kind !== "task"
+        ) {
+          if (!current) continue;
           this.#fail(id, job, response.kind === "error" ? response.error : "outcome_unknown");
-          return false;
+          return;
         }
         this.#ack(job.command.request_id);
+        // Discard can drop a write that native already accepted. Reconcile
+        // its revision without consuming a newer edit or announcing success.
+        if (!current) {
+          if (this.#active) this.#observe(id, response.record.revision);
+          continue;
+        }
+        job.applied = true;
         this.#accept(response.record);
         const rest = this.#jobs.get(id)!.slice(1);
         if (rest.length) this.#jobs.set(id, rest);
@@ -1073,7 +1090,6 @@ export class TaskSession {
         if (job.undo) this.#remember(job.undo);
         counted ||= !job.set || job.set.some((field) => COUNTED.has(field.field));
       }
-      return true;
     })().finally(() => {
       // Totals only move with what places a task; typing a title moves none.
       // A write that settled before a later one failed still moved them.
@@ -1081,7 +1097,7 @@ export class TaskSession {
       this.#chain.delete(id);
       // A discarded head can leave a newer edit queued with no chain to carry it.
       const head = this.#jobs.get(id)?.[0];
-      if (head && !head.error) void this.#drain(id);
+      if (head && !head.error) return this.#drain(id);
       const held = this.#held.get(id);
       if (held === undefined) return;
       this.#held.delete(id);
