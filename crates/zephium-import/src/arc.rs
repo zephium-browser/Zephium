@@ -82,23 +82,25 @@ pub(crate) fn bookmarks(
     profile: &str,
 ) -> Result<(Vec<ImportNode>, bool), ImportError> {
     let sidebar = sidebar(locations, profile)?;
-    Ok((sidebar.spaces, sidebar.partial))
+    Ok((sidebar.spaces, sidebar.spaces_partial))
 }
 
 pub(crate) fn essentials(
     locations: &Locations,
     profile: &str,
-) -> Result<Vec<Essential>, ImportError> {
-    Ok(sidebar(locations, profile)?.favorites)
+) -> Result<(Vec<Essential>, bool), ImportError> {
+    let sidebar = sidebar(locations, profile)?;
+    Ok((sidebar.favorites, sidebar.favorites_partial))
 }
 
 /// What one profile's sidebar keeps: its favorites, and one folder per space
 /// holding the space's pinned tabs.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Sidebar {
-    partial: bool,
     favorites: Vec<Essential>,
+    favorites_partial: bool,
     spaces: Vec<ImportNode>,
+    spaces_partial: bool,
 }
 
 pub(crate) fn parse_sidebar(bytes: &[u8], profile: &str) -> Result<Sidebar, ImportError> {
@@ -141,11 +143,15 @@ fn parse_with_budget(bytes: &[u8], profile: &str, budget: usize) -> Result<Sideb
     let kept = favorite_containers(top_apps, profile)
         .into_iter()
         .flat_map(|id| tree.children(id, &mut HashSet::new(), 0));
+    let mut favorites_partial = false;
     flatten(kept, &mut |title, url| {
-        if favorites.len() < crate::MAX_ESSENTIALS && seen.insert(url.clone()) {
+        if favorites.len() == crate::MAX_ESSENTIALS {
+            favorites_partial |= !seen.contains(&url);
+        } else if seen.insert(url.clone()) {
             favorites.push(Essential { title, url });
         }
     });
+    favorites_partial |= std::mem::take(&mut tree.partial);
     for space in entries(container.get("spaces")) {
         if space.get("profile").and_then(profile_of).unwrap_or(DEFAULT) != profile {
             continue;
@@ -174,9 +180,10 @@ fn parse_with_budget(bytes: &[u8], profile: &str, budget: usize) -> Result<Sideb
         });
     }
     Ok(Sidebar {
-        partial: tree.partial,
         favorites,
+        favorites_partial,
         spaces: nodes,
+        spaces_partial: tree.partial,
     })
 }
 
@@ -531,7 +538,9 @@ mod tests {
         let (folders, partial) = bookmarks(&locations, "Profile 2").unwrap();
         assert_eq!(folders.len(), 1);
         assert!(!partial);
-        assert_eq!(essentials(&locations, "Default").unwrap().len(), 1);
+        let (sites, partial) = essentials(&locations, DEFAULT).unwrap();
+        assert_eq!(sites.len(), 1);
+        assert!(!partial);
     }
 
     #[test]
@@ -589,11 +598,55 @@ mod tests {
         }]}}"#;
         let sidebar = parse_with_budget(file, DEFAULT, 5).unwrap();
         assert_eq!(sidebar.favorites.len(), 1);
-        assert!(sidebar.partial);
+        assert!(!sidebar.favorites_partial);
+        assert!(sidebar.spaces_partial);
         assert!(
             matches!(&sidebar.spaces[..], [ImportNode::Folder { children, .. }] if children.len() == 3)
         );
-        assert!(!parse_with_budget(file, DEFAULT, 6).unwrap().partial);
+        assert!(!parse_with_budget(file, DEFAULT, 6).unwrap().spaces_partial);
+    }
+
+    #[test]
+    fn truncating_favorites_does_not_mark_empty_spaces_as_partial() {
+        let file = br#"{"sidebar":{"containers":[{
+            "topAppsContainerIDs":["top"],
+            "spaces":[],
+            "items":[
+                {"id":"top","childrenIds":["tab"]},
+                {"id":"tab","data":{"tab":{"savedURL":"https://example.org/"}}}
+            ]
+        }]}}"#;
+        let sidebar = parse_with_budget(file, DEFAULT, 0).unwrap();
+        assert!(sidebar.favorites.is_empty());
+        assert!(sidebar.favorites_partial);
+        assert!(!sidebar.spaces_partial);
+    }
+
+    #[test]
+    fn a_duplicate_beyond_the_favorites_limit_loses_nothing() {
+        let ids: Vec<_> = (0..=crate::MAX_ESSENTIALS)
+            .map(|id| id.to_string())
+            .collect();
+        let mut items: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                serde_json::json!({
+                    "id": id, "data": {"tab": {"savedURL": format!("https://example.org/{id}")}}
+                })
+            })
+            .collect();
+        items.push(serde_json::json!({"id": "top", "childrenIds": ids}));
+        let read = |items: &[Value]| {
+            let file = serde_json::json!({"sidebar": {"containers": [{
+                "topAppsContainerIDs": ["top"], "spaces": [], "items": items
+            }]}});
+            parse_sidebar(file.to_string().as_bytes(), DEFAULT).unwrap()
+        };
+        let sidebar = read(&items);
+        assert_eq!(sidebar.favorites.len(), crate::MAX_ESSENTIALS);
+        assert!(sidebar.favorites_partial);
+        items[crate::MAX_ESSENTIALS]["data"] = items[0]["data"].clone();
+        assert!(!read(&items).favorites_partial);
     }
 
     #[test]

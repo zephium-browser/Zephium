@@ -391,11 +391,13 @@ pub fn essentials(
     locations: &Locations,
     browser: Browser,
     profile: &str,
-) -> Result<Vec<Essential>, ImportError> {
+) -> Result<(Vec<Essential>, bool), ImportError> {
     match browser {
         Browser::Arc => arc::essentials(locations, profile),
-        Browser::Zen => zen::essentials(&profile_dir(locations, browser, profile)?),
-        _ => Ok(Vec::new()),
+        Browser::Zen => {
+            zen::essentials(&profile_dir(locations, browser, profile)?).map(|sites| (sites, false))
+        }
+        _ => Ok((Vec::new(), false)),
     }
 }
 
