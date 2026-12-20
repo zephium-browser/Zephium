@@ -47,10 +47,10 @@ test("keyboard selection sends typed intents and waits for native selection", as
   expect(screen.container.querySelectorAll('[role="option"]')).toHaveLength(12);
 });
 
-test("sideways arrows follow changes to the grid direction", async () => {
+test("sideways arrows follow inherited and overridden grid direction", async () => {
   const screen = await render(TabSwitcher, { snapshot: state });
   const grid = screen.getByRole("listbox").element();
-  grid.setAttribute("dir", "rtl");
+  screen.container.setAttribute("dir", "rtl");
   await userEvent.keyboard("{ArrowLeft}{ArrowRight}");
   grid.setAttribute("dir", "ltr");
   await userEvent.keyboard("{ArrowLeft}{ArrowRight}");
