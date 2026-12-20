@@ -1,4 +1,3 @@
-// A dotted host before a colon is a host unless the colon opens a scheme's "//".
 const HOST = /^(?:localhost|[\w-]+(?:\.[\w-]+)+):(?!\/\/)/iu;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/iu;
 
@@ -6,7 +5,9 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:/iu;
 export function parseLinkAddress(raw: string) {
   const text = raw.trim();
   if (!text) return null;
-  const href = SCHEME.test(text) && !HOST.test(text) ? text : `https://${text}`;
+  const host = HOST.exec(text);
+  if (host && !/^\d+(?:[/?#]|$)/u.test(text.slice(host[0].length))) return null;
+  const href = SCHEME.test(text) && !host ? text : `https://${text}`;
   try {
     const url = new URL(href);
     // Chromium can accept a space in the host and encode it as %20.
