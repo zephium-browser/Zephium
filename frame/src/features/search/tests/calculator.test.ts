@@ -11,6 +11,8 @@ describe("launcher calculator", () => {
     expect(value("-2^2")).toBe(-4);
     expect(value("10 ÷ 4 × 2")).toBe(5);
     expect(value("3(4+5)")).toBe(27);
+    expect(value("2(3)")).toBe(6);
+    expect(value("(2)(3)")).toBe(6);
   });
 
   it("reads percentages, decimal commas, functions and constants", () => {
@@ -85,6 +87,7 @@ describe("launcher calculator", () => {
       "",
       "2024",
       "-5",
+      "(2)",
       "e",
       "rust",
       "5 apples + 2",
