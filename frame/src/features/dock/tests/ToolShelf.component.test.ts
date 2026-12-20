@@ -12,7 +12,6 @@ import ToolShelf from "../components/ToolShelf.svelte";
 const native = vi.hoisted(() => ({
   run: vi.fn(async () => ({ accepted: true, operation_id: null })),
   toolsMenu: vi.fn(async () => true),
-  // A null reply keeps the last known profile, including its name on the Tools button.
   profiles: vi.fn(async () => ({
     status: "ok" as const,
     data: { current: null, private: false, profiles: [] } as ProfilesView,
