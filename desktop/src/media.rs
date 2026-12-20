@@ -223,8 +223,6 @@ fn windows_open_request(
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // Blob names are digests. Only the kind identified from the bytes can
-    // supply a file association, never the name chosen during import.
     if kind == MediaKind::Pdf {
         request.fMask |= SEE_MASK_CLASSNAME;
         request.lpClass = w!(".pdf");
