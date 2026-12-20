@@ -1071,7 +1071,8 @@ pub async fn run<H: Capture>(
     if scene!(needs_you, check.needs_you()).is_err() {
         record("needs you interrupted", false);
     }
-    if scene!(browse, check.browse()).is_err() {
+    if let Err(why) = scene!(browse, check.browse()) {
+        println!("SEEN browsing interrupted ({why:#})");
         record("browsing interrupted", false);
     }
     if scene!(front, check.front()).is_err() {
