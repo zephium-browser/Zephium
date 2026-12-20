@@ -1084,7 +1084,6 @@ impl Shell {
                 if text.len() > MAX_MENU_SELECTION_BYTES {
                     return;
                 }
-                // Do not interpret a site shortcut or a URL in highlighted text.
                 self.search
                     .engine
                     .configured_search(&text, &self.search.custom_url)
@@ -1100,8 +1099,6 @@ impl Shell {
             {
                 return;
             }
-            // Keep the explicit new-tab choice across the return. Opening an
-            // address through the launcher could reuse a tab with this URL.
             self.browser_after_return = Some(Box::new(Command::OpenBackgroundTab {
                 profile,
                 space,

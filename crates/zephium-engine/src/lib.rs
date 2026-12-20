@@ -1930,7 +1930,6 @@ impl WebviewEngine {
         self.agent_context_port.take(Arc::new(sink))
     }
 
-    /// Resolve labels when the menu opens so existing tabs follow language changes.
     #[cfg(target_os = "windows")]
     pub fn set_page_menu_labels(
         &self,

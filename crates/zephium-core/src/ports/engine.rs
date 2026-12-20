@@ -1589,8 +1589,6 @@ pub enum MediaAction {
     PictureInPicture,
 }
 
-/// A native page menu supplies either a link destination or literal text.
-/// A selection must go through the user's search engine, never URL dispatch.
 #[derive(Clone, PartialEq)]
 pub enum PageMenuAction {
     OpenLinkInTab(String),
@@ -1608,7 +1606,6 @@ impl std::fmt::Debug for PageMenuAction {
     }
 }
 
-/// Bound selection capture before handing it to the shell.
 pub const MAX_MENU_SELECTION_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1991,7 +1988,6 @@ pub enum EngineEvent {
         id: ItemId,
         url: String,
     },
-    /// An explicit choice in a native page menu on one committed document.
     PageMenuRequested {
         id: ItemId,
         navigation: NavigationPresentationId,

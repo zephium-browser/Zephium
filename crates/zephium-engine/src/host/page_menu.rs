@@ -1,5 +1,3 @@
-//! Add explicit shell actions to the admitted WebView2 page menu.
-
 use super::{page_open::windows_context_foreground, permits::EventPermit};
 use crate::navigation_epoch::{NavigationActivity, NavigationEpochTracker};
 use std::{
@@ -29,7 +27,6 @@ pub(crate) struct Labels {
     pub(crate) search: fn() -> String,
 }
 
-/// The view owns the lifetime. Only the native menu owns the link or text.
 #[derive(Default)]
 pub(super) struct PageMenu(Cell<Option<Rc<Cell<bool>>>>);
 
@@ -75,7 +72,6 @@ fn enabled_item(
             item.IsEnabled(&mut enabled).ok()?;
             (name, enabled.as_bool())
         };
-        // Leave ambiguous or disabled commands to WebView2.
         if !enabled || found.is_some() {
             return None;
         }
@@ -89,8 +85,6 @@ impl Labels {
         let Some(url) = navigation::external_target(raw) else {
             return;
         };
-        // Both entries follow the original. Install the background action
-        // first so replacing the original leaves the two in reading order.
         entries.push(Entry {
             anchor,
             label: self.background,
@@ -109,7 +103,6 @@ impl Labels {
 impl Offer {
     fn entries(self, args: &ICoreWebView2ContextMenuRequestedEventArgs) -> Option<Vec<Entry>> {
         let mut entries = Vec::with_capacity(3);
-        // Locate both anchors in the filtered menu, after any rows were removed.
         let link = if self.link {
             enabled_item(args, &["openLinkInNewWindow", "openLinkInNewTab"])
         } else {
@@ -126,7 +119,6 @@ impl Offer {
             }
         }
         if self.selected {
-            // A disabled or filtered Copy must never cause a selection read.
             if let Some((anchor, _)) = enabled_item(args, &["copy"]) {
                 // SAFETY: SelectionText has the same lifetime and allocator as LinkUri.
                 let text = unsafe {
@@ -155,7 +147,6 @@ impl PageMenu {
         tracker: &NavigationEpochTracker,
         labels: Option<Labels>,
     ) -> Option<Offer> {
-        // Even a refused or empty menu retires the previous commands.
         self.0.set(None);
         let labels = labels?;
         let activity = tracker.activity_snapshot()?;
@@ -208,8 +199,6 @@ impl PageMenu {
         if entries.is_empty() {
             return None;
         }
-        // Sort stably from the end. Siblings at the same anchor install in
-        // their original order, without shifting any later anchor.
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.anchor));
         // SAFETY: the host lends the controller for this callback. Query
         // versioned interfaces on its apartment without retaining the view.
@@ -450,7 +439,6 @@ mod tests {
         let exact = "a".repeat(MAX_MENU_SELECTION_BYTES);
         assert!(search_selection(exact.clone()).is_some());
         assert_eq!(search_selection(exact + "x"), None);
-        // Within the selection bound, but over the URL limit after percent-encoding.
         assert_eq!(
             search_selection("é".repeat(MAX_MENU_SELECTION_BYTES / 2)),
             None
