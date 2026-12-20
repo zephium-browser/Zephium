@@ -340,7 +340,7 @@ async fn the_two_tabs_extend_the_original_in_order_and_a_wall_is_local() {
         }
         assert!(full.at_address("https://coast.example.org/dunes").is_some());
         assert_eq!(web.hits()[0].first.item.id, full.hits()[0].first.item.id);
-        let story = Story::new(&full, &Details::default());
+        let mut story = Story::new(&full, &Details::default());
         assert_eq!(story.branch(Topic::Videos).unwrap().entries.len(), count);
         assert_eq!(
             story.branch(Topic::Pictures).unwrap().entries.len(),
@@ -372,6 +372,21 @@ async fn the_two_tabs_extend_the_original_in_order_and_a_wall_is_local() {
             clips[1].seconds,
             Some(if engine == Google { 4334 } else { 882 })
         );
+        // A keyword in a third-party address cannot vouch for a photograph.
+        story.select_pictures(&full, &Details::default());
+        assert!(story
+            .branch(Topic::Videos)
+            .unwrap()
+            .entries
+            .iter()
+            .all(|e| e.pictures.is_empty()));
+        assert!(story
+            .branch(Topic::Pictures)
+            .unwrap()
+            .entries
+            .iter()
+            .filter(|e| e.title.starts_with("Dunes"))
+            .all(|e| e.pictures.is_empty()));
     }
 }
 

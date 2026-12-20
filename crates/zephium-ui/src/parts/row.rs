@@ -368,6 +368,7 @@ impl RenderOnce for Fold {
 /// A row of a list: what it is, a few words about it, and what can be done.
 #[derive(IntoElement)]
 pub struct ListRow {
+    stacked: bool,
     id: ElementId,
     name: SharedString,
     detail: Option<SharedString>,
@@ -384,8 +385,18 @@ pub struct ListRow {
 held!(ListRow);
 
 impl ListRow {
+    pub fn stacked(mut self) -> Self {
+        self.stacked = true;
+        self
+    }
+
+    pub fn stacked_height() -> Pixels {
+        text::label().line + text::small().line + space::s16()
+    }
+
     pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
         Self {
+            stacked: false,
             id: id.into(),
             name: name.into(),
             detail: None,
@@ -450,7 +461,11 @@ impl RenderOnce for ListRow {
             .flex_none()
             .items_center()
             .gap(space::s8() + space::s2())
-            .h(size::control_l())
+            .h(if self.stacked {
+                Self::stacked_height()
+            } else {
+                size::control_l()
+            })
             .px(space::s8() + space::s2())
             .rounded(radius::groove())
             .bg(tone)
@@ -461,7 +476,23 @@ impl RenderOnce for ListRow {
             })
             .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .children(self.lead)
-            .child(
+            .child(if self.stacked {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().step(text::label()).one_line().child(self.name))
+                    .when_some(self.detail.filter(|d| !d.is_empty()), |el, detail| {
+                        el.child(
+                            div()
+                                .step(text::small())
+                                .one_line()
+                                .text_color(look.ink.secondary)
+                                .child(detail),
+                        )
+                    })
+            } else {
                 div()
                     .flex()
                     .flex_1()
@@ -483,8 +514,8 @@ impl RenderOnce for ListRow {
                                 .text_color(look.ink.tertiary)
                                 .child(detail),
                         )
-                    }),
-            )
+                    })
+            })
             .when(here && !self.actions.is_empty(), |el| {
                 el.child(
                     div()

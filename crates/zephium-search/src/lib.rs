@@ -7,7 +7,7 @@ mod detail;
 mod field;
 pub mod formula;
 mod instant;
-pub use instant::{answer_at, currency_query, instant, InstantAnswer, Rates};
+pub use instant::{answer_at, currency_query, instant, InstantAnswer, Quick, Rates};
 mod catalog;
 mod pictures;
 mod places;

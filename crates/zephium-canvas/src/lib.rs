@@ -536,6 +536,18 @@ impl Canvas {
         self.viewport
     }
 
+    /// Frame new content within a fixed time, including on the way out of a page.
+    pub fn frame_view(&mut self, camera: Camera, duration: Duration, cx: &mut Context<Self>) {
+        self.settle = None;
+        if let Some((_, home)) = &mut self.opened {
+            *home = camera;
+        }
+        let to = travel::Place { camera, open: 0. };
+        self.travel = Some(travel::Travel::timed(self.place(), to, duration));
+        self.tick(cx);
+        cx.notify();
+    }
+
     /// Moves the view to `to`, unless a card is open.
     pub fn glide(&mut self, to: Camera, cx: &mut Context<Self>) {
         if self.opened.is_none() {

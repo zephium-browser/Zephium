@@ -33,13 +33,41 @@ fn kept(mode: Mode) -> Kept {
     }
 }
 
+struct Saved(String);
+impl zephium_search::ResultsSource for Saved {
+    fn load(
+        &self,
+        url: url::Url,
+    ) -> zephium_search::Reading<Result<zephium_search::ResultsPage, zephium_search::PageFailure>>
+    {
+        let html = self.0.clone();
+        Box::pin(async move {
+            Ok(zephium_search::ResultsPage {
+                url,
+                html,
+                truncated: false,
+            })
+        })
+    }
+}
+
 pub fn recorded(mode: Mode, words: &str, file: &PathBuf) -> anyhow::Result<Recorded> {
     let bytes = std::fs::read(file)?;
     let mut request = Request::new(words, kept(mode));
     if mode == Mode::Pictures {
         request.parts = vec![Kind::Image];
     }
-    let found = replay(request, [bytes.as_slice()], |_| {}).map(Arc::new);
+    let found = if file.extension().is_some_and(|ext| ext == "html") {
+        use zephium_search::{Access, HiddenPage, Source};
+        let page = HiddenPage {
+            engine: Default::default(),
+            reader: &Saved(String::from_utf8(bytes)?),
+        };
+        tokio::runtime::Handle::current().block_on(page.search(request, Access::Ordinary, |_| {}))
+    } else {
+        replay(request, [bytes.as_slice()], |_| {})
+    }
+    .map(Arc::new);
     Ok(Recorded {
         mode,
         words: words.to_owned(),

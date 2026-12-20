@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, linear_color_stop, linear_gradient, px, App, Div, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, App, Div, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::{high, lines, mark, say, Pane, Scale, Source, Still};
@@ -19,7 +19,7 @@ const PICTURE: f32 = 204.;
 const PAD: f32 = 16.;
 const FACT: f32 = 22.;
 const FACT_NAME: f32 = 96.;
-const WORDS: usize = 5;
+const WORDS: usize = 1;
 
 #[derive(IntoElement)]
 pub struct SubjectCard {
@@ -74,13 +74,6 @@ impl SubjectCard {
 fn open_button(words: SharedString, press: Handler, look: &Look, scale: Scale) -> impl IntoElement {
     let m = look.main;
     let round = scale.of(size::control_m() / 2.);
-    let ground = |top, bottom| {
-        linear_gradient(
-            180.,
-            linear_color_stop(top, 0.),
-            linear_color_stop(bottom, 1.),
-        )
-    };
     div().flex().child(
         div()
             .id("open-subject")
@@ -91,8 +84,8 @@ fn open_button(words: SharedString, press: Handler, look: &Look, scale: Scale) -
             .h(scale.of(size::control_m()))
             .px(scale.of(space::s16()))
             .rounded(round)
-            .bg(ground(m.top, m.bottom))
-            .hover(move |s| s.bg(ground(m.hover_top, m.hover_bottom)))
+            .bg(m.top)
+            .hover(move |s| s.bg(m.hover_top))
             .shadow(look.shadow(Depth::Control))
             .child(say(words, text::label(), 1, look.ink.on_ink, scale))
             .on_click(move |_, window, cx| {
@@ -190,6 +183,7 @@ pub struct PartRow {
     pub name: SharedString,
     /// The mark of another site, where it leads to one.
     pub icon: Option<std::sync::Arc<gpui::RenderImage>>,
+    pub account: bool,
     pub lit: bool,
     pub focused: bool,
     pub scale: Scale,
@@ -218,6 +212,25 @@ impl RenderOnce for PartRow {
             .px(s.of(space::s8()))
             .rounded(corner)
             .when(self.lit, |el| el.bg(look.fill.quiet))
+            .when(self.account && self.icon.is_none(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(s.at(super::MARK))
+                        .rounded(s.of(radius::mark()))
+                        .bg(look.fill.quiet)
+                        .child(say(
+                            self.name.chars().take(1).collect::<String>(),
+                            text::small(),
+                            1,
+                            ink,
+                            s,
+                        )),
+                )
+            })
             .children(self.icon.map(|icon| mark(icon, s)))
             .child(say(self.name, text::body(), 1, ink, s))
             .when(self.lit, |el| {

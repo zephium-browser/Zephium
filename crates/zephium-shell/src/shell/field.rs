@@ -2,6 +2,7 @@
 
 mod draw;
 mod find;
+mod quick;
 mod today;
 
 use std::collections::VecDeque;
@@ -13,10 +14,8 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use zephium_core::product::{FieldPlace, MAX_FIELD_DRAFTS};
-use zephium_ui::movement::{Opening, Spring};
 use zephium_ui::parts::Lead;
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::motion;
 
 use super::search::Mode;
 use super::{Place, SearchAsked, Shell};
@@ -35,6 +34,8 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
     Go(String),
+    Site(String),
+    Copy(Box<zephium_search::Quick>),
     Search {
         url: String,
         words: String,
@@ -90,8 +91,8 @@ pub struct FieldState {
     pub agent: Option<bool>,
     /// The suggestions put away with Escape, the words kept.
     pub folded: bool,
-    opening: Opening,
-    tall: Spring,
+    opening: draw::Extent,
+    tall: draw::Extent,
     /// What it last opened into, drawn until it has closed.
     shows: draw::Shows,
     /// Holds everything in the field, its menus too.
@@ -124,8 +125,8 @@ impl FieldState {
             mode: None,
             agent: None,
             folded: false,
-            opening: Opening::field(),
-            tall: Spring::at(0., motion::open()),
+            opening: Default::default(),
+            tall: Default::default(),
             shows: draw::Shows::Line,
             within: cx.focus_handle(),
             at: None,
@@ -498,7 +499,9 @@ impl Shell {
             words if here && words.starts_with('/') && !self.store.link.private => {
                 self.commands(words)
             }
-            words => self.offer(words, here),
+            words => self
+                .direct(&typed)
+                .map_or_else(|| self.offer(words, here), |row| vec![row]),
         };
         self.field.rows = rows;
         self.field.highlight = 0;
@@ -517,7 +520,13 @@ impl Shell {
 
     /// The memory has news: the rows follow, and the chosen one stays chosen.
     pub(super) fn recalled(&mut self, cx: &mut Context<Self>) {
-        if !self.field.open || self.field.folded {
+        if !self.field.open
+            || self.field.folded
+            || matches!(
+                self.field.rows.first().map(|r| &r.pick),
+                Some(Pick::Copy(_))
+            )
+        {
             return;
         }
         let (at, by_keys) = (self.field.highlight, self.field.by_keys);
@@ -594,6 +603,11 @@ impl Shell {
         let target = self.field.target;
         let Some(at) = self.field_place() else { return };
         self.show_panel(None, cx);
+        if let Pick::Copy(answer) = &pick {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(answer.copy.clone()));
+            self.notice("Result copied", cx);
+            return;
+        }
         if let (Pick::Search { words, .. }, Target::New, true) =
             (&pick, target, self.maps_enabled())
         {
@@ -650,11 +664,12 @@ impl Shell {
         // the agent's only once its run is accepted.
         let mut sent = true;
         match (pick, target) {
-            (Pick::Go(url) | Pick::Search { url, .. }, Target::Page(id)) => {
+            (Pick::Copy(_), _) => return,
+            (Pick::Go(url) | Pick::Site(url) | Pick::Search { url, .. }, Target::Page(id)) => {
                 sent = self.pages.borrow_mut().navigate(id, &url);
                 self.return_focus(window, cx);
             }
-            (Pick::Go(url) | Pick::Search { url, .. }, Target::New) => {
+            (Pick::Go(url) | Pick::Site(url) | Pick::Search { url, .. }, Target::New) => {
                 return create(
                     self,
                     Ask::Edit(Intent::Open {
@@ -674,7 +689,11 @@ impl Shell {
                 self.start_agent(words, None, window, cx)
             }
             (Pick::Card(id), _) => {
-                if self.place == Place::Canvas {
+                if self.place == Place::Canvas
+                    && !self
+                        .card(id)
+                        .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
+                {
                     self.go_to(id, cx);
                     self.focus_canvas(window, cx);
                 } else {

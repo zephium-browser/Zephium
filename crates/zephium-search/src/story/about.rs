@@ -450,7 +450,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
     } else {
         about.parts.truncate(crate::detail::MAX_PARTS);
     }
-    if engine && about.text.is_none() {
+    if about.text.is_none() {
         about.text = item.text.as_deref().map(|text| words::brief(text, 210));
     }
     if engine && let (Some(_), Some(article)) = (own, told) {
@@ -479,6 +479,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
             .iter()
             .find(|s| crate::catalog::agrees(**s, &item.url))
         {
+            about.kind = Some(site.kind);
             about.places = site.accounts().collect();
         }
         crate::detail::organize(&mut about.parts);

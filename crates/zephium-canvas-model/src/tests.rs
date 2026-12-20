@@ -105,6 +105,8 @@ fn a_search_map_grows_without_moving_anything_seen() {
             let map = search_map(&SearchPlan {
                 subject: 400.,
                 compact: false,
+                centered: false,
+                local: 0,
                 needs: 160.,
                 parts: 4,
                 part: 30.,
@@ -155,6 +157,8 @@ fn a_search_map_grows_without_moving_anything_seen() {
     let map = search_map(&SearchPlan {
         subject: 400.,
         compact: false,
+        centered: false,
+        local: 0,
         needs: 0.,
         parts: 2,
         part: 30.,

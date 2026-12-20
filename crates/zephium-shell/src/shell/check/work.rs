@@ -943,7 +943,15 @@ impl<H: Capture> Check<'_, H> {
         );
         ensure!(
             self.until(8, |s, cx| {
-                s.search.read(cx).card().is_some() && !s.canvas.read(cx).travelling()
+                let layer = s.search.read(cx);
+                let canvas = s.canvas.read(cx);
+                layer.card().is_some()
+                    && !layer.unseen()
+                    && !canvas.travelling()
+                    && s.place == crate::shell::Place::Canvas
+                    && layer
+                        .subject_bounds()
+                        .is_some_and(|r| crate::shell::camera::shows(canvas.camera(), r, s.area()))
             })
             .await
         );

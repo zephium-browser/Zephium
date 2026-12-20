@@ -211,7 +211,16 @@ impl Shell {
     /// A workspace comes in from where it stands in the list, seen from the
     /// one before: a lower one from below.
     pub(super) fn come_in(&mut self, cx: &mut Context<Self>) {
+        let map = self
+            .search
+            .read(cx)
+            .unseen()
+            .then(|| self.map_camera(cx))
+            .flatten();
         let Some(from) = self.left.take().filter(|_| !self.reduce()) else {
+            if let Some(to) = map {
+                self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
+            }
             return;
         };
         let rows = &self.store.state.places.active;
@@ -222,9 +231,18 @@ impl Shell {
         } else {
             motion::arrive()
         };
+        // Workspace arrival replaces the current glide. Keep its destination
+        // if a search has yet to reach the screen.
         self.canvas.update(cx, |canvas, cx| {
-            let to = canvas.camera();
-            canvas.arrive(to, Point::new(0., way), cx);
+            let offset = Point::new(0., way);
+            if let Some(to) = map {
+                let mut from = to;
+                from.pan(offset);
+                canvas.set_camera(from, cx);
+                canvas.frame_view(to, motion::lead(), cx);
+            } else {
+                canvas.arrive(canvas.camera(), offset, cx);
+            }
         });
     }
 

@@ -350,7 +350,7 @@ impl Shell {
             && let Some(host) = self.search_source()
         {
             let search = requested(&ticket.borrow().request);
-            self.begin_search(search, cx);
+            self.begin_map(search, ticket.borrow().card, cx);
             self.follow_map(ticket, host, false, window, cx);
             return;
         }
@@ -378,7 +378,9 @@ impl Shell {
             l.restore(searches, origin, narrow, cx);
         });
         self.link_search(cx);
-        self.frame_map(cx);
+        if self.search.read(cx).unseen() {
+            self.frame_map(cx);
+        }
     }
     pub(in crate::shell) fn choose_result(
         &mut self,

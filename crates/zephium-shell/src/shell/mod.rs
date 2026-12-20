@@ -497,6 +497,13 @@ impl Shell {
         ));
         subs.push(
             cx.subscribe(&search, |this: &mut Self, _, _: &search::LaidOut, cx| {
+                if this.search.read(cx).unseen()
+                    && this.search.read(cx).subject().is_some()
+                    && matches!(this.place, Place::Canvas | Place::Closing(_))
+                    && !this.canvas.read(cx).touched()
+                {
+                    this.frame_map(cx);
+                }
                 this.keep_answer_clear(cx)
             }),
         );
@@ -732,6 +739,10 @@ impl Shell {
     /// it; a first one stands beside what is already there. Results added
     /// later never move the view.
     pub fn begin_search(&mut self, s: search::Search, cx: &mut Context<Self>) {
+        self.begin_map(s, None, cx);
+    }
+
+    fn begin_map(&mut self, s: search::Search, card: Option<CardId>, cx: &mut Context<Self>) {
         let layer = self.search.read(cx);
         let origin = layer
             .next_origin()
@@ -739,8 +750,11 @@ impl Shell {
             .unwrap_or_else(|| self.map_origin(cx));
         let narrow = self.map_narrow();
         self.search
-            .update(cx, |l, cx| l.begin(s, origin, narrow, cx));
-        self.frame_map(cx);
+            .update(cx, |l, cx| l.resume(s, card, origin, narrow, cx));
+        if self.search.read(cx).unseen() {
+            self.lead_view(cx);
+            self.frame_map(cx);
+        }
     }
 
     /// Whether a map at `origin` covers none of the cards. Those kept from a
@@ -775,17 +789,24 @@ impl Shell {
     }
 
     /// Glides to the map's first view: as wide as fits, its top at the top.
-    fn frame_map(&mut self, cx: &mut Context<Self>) {
-        let Some(first) = self.search.read(cx).first_view() else {
-            return;
-        };
+    fn map_camera(&self, cx: &gpui::App) -> Option<Camera> {
+        let first = self.search.read(cx).first_view()?;
         let area = self.area();
         let free = area.free;
         let z = (free.size.x / first.size.x).clamp(0.6, 1.);
         let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
         let from = area.view.center() - Point::new(left, free.origin.y);
-        let to = Camera::new(first.origin + from.scaled(1. / z), z);
-        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        Some(Camera::new(first.origin + from.scaled(1. / z), z))
+    }
+
+    fn frame_map(&mut self, cx: &mut Context<Self>) {
+        let Some(to) = self.map_camera(cx) else {
+            return;
+        };
+        if matches!(self.place, Place::Canvas | Place::Closing(_)) {
+            self.canvas
+                .update(cx, |c, cx| c.frame_view(to, motion::lead(), cx));
+        }
         cx.notify();
     }
 
@@ -1225,7 +1246,7 @@ impl Shell {
         self.carry(id, cx);
         // The canvas stands where it was left, unless the page would be lost
         // from sight there, as one opened by its address can be.
-        if self.in_sight_at_home(id, cx) {
+        if self.kept().any(|(_, card)| card == id) || self.in_sight_at_home(id, cx) {
             self.canvas.update(cx, |c, cx| c.back(cx));
         } else {
             self.land(id, cx);

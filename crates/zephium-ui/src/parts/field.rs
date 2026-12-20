@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, point, AnyElement, App, Bounds, Div, ElementId, Entity, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window,
+    canvas, div, point, AnyElement, App, Bounds, Div, ElementId, Entity, Focusable, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
 
@@ -169,6 +169,7 @@ pub struct Field {
     hang: Hang,
     rest: Rest,
     writing: Writing,
+    site: Option<Lead>,
     end: Option<AnyElement>,
     parts: Vec<AnyElement>,
     open: Option<Handler>,
@@ -180,10 +181,15 @@ impl Field {
             hang,
             rest,
             writing,
+            site: None,
             end: None,
             parts: Vec::new(),
             open: None,
         }
+    }
+    pub fn site(mut self, site: Lead) -> Self {
+        self.site = Some(site);
+        self
     }
     /// What stands at the end of the line, closed or open.
     pub fn end(mut self, end: impl IntoElement) -> Self {
@@ -280,7 +286,9 @@ impl RenderOnce for Field {
         let rise = motion::menu_rise() * (1. - open);
         let Writing { input, typed, hint } = self.writing;
         let name = hint.clone();
-        let writes = open > 0.;
+        // The editor must receive Return on the very first frame, before
+        // the opening animation has advanced.
+        let writes = open > 0. || input.read(cx).focus_handle(cx).is_focused(window);
         let stays = self.rest.hint && !typed;
         let seen = Seen::at(open, stays);
         let words = div()
@@ -339,6 +347,14 @@ impl RenderOnce for Field {
                         .child(self.rest.lead.clone().draw(lead_ink, &look)),
                 )
             })
+            .when_some(self.site.filter(|_| writes), |el, site| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .opacity(seen.typed)
+                        .child(site.draw(lead_ink, &look)),
+                )
+            })
             .child(words)
             .when_some(self.rest.keys.filter(|_| closed > 0.), |el, keys| {
                 el.child(div().flex_none().opacity(closed).child(KeyHint(keys)))
@@ -354,7 +370,7 @@ impl RenderOnce for Field {
                 )
             });
         // Open, the line belongs to the words in it.
-        let line = if open == 0. {
+        let line = if !writes {
             bar.wire(line, self.open).into_any_element()
         } else {
             line.into_any_element()

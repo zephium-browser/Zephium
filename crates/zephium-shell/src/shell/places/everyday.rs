@@ -408,7 +408,7 @@ impl Shell {
         let site = crate::media::site(url);
         match site
             .as_deref()
-            .and_then(|site| self.board.borrow().media.site_icon(site))
+            .and_then(|site| self.board.borrow().site_icon(site))
         {
             Some(icon) => Lead::Picture(icon),
             None => {

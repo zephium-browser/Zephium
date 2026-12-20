@@ -6,7 +6,8 @@ use gpui::{
     IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
     Window,
 };
-use zephium_ui::movement::Spring;
+use std::time::{Duration, Instant};
+use zephium_ui::motion::Fade;
 use zephium_ui::parts::field::{
     body, controls, controls_height, tall, Field, Found, Hang, Rest, Writing,
 };
@@ -24,6 +25,36 @@ use crate::shell::{view, Place, Shell};
 
 const HINT: &str = "Search, open or ask";
 const PRIVATE_HINT: &str = "Search or open";
+
+/// A change of size starts where the previous frame left the field.
+#[derive(Default)]
+pub(super) struct Extent {
+    value: f32,
+    from: f32,
+    to: f32,
+    fade: Fade,
+}
+
+impl Extent {
+    fn step(&mut self, to: f32, now: Instant, time: Duration, instant: bool) -> bool {
+        if self.to != to || instant {
+            self.from = self.value;
+            self.to = to;
+            self.fade = if instant {
+                Fade::done()
+            } else {
+                Fade::start(now, time)
+            };
+        }
+        let (part, moving) = self.fade.progress(now);
+        self.value = if moving {
+            self.from + (self.to - self.from) * part
+        } else {
+            self.to
+        };
+        moving
+    }
+}
 
 /// What the field opens into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +88,7 @@ impl Shell {
 
     /// How far the field is open.
     pub(in crate::shell) fn field_part(&self) -> f32 {
-        self.field.opening.part()
+        self.field.opening.value
     }
 
     /// Draws the field into the canvas at `well`, with `beside` left free on
@@ -78,10 +109,17 @@ impl Shell {
         if opens {
             self.field.shows = Shows::Words;
         }
-        self.field.opening.turn(opens, reduce);
         let now = cx.background_executor().now();
-        let mut moving = self.field.opening.step(now);
-        let open = self.field.opening.part();
+        let duration = if opens {
+            motion::lead()
+        } else {
+            motion::menu_close()
+        };
+        let mut moving = self
+            .field
+            .opening
+            .step(f32::from(opens), now, duration, reduce);
+        let open = self.field.opening.value;
         if open == 0. && !opens {
             self.field.shows = Shows::Line;
             self.field.rows.clear();
@@ -93,12 +131,10 @@ impl Shell {
             Shows::Words => self.words_parts(&mut parts, well, cx),
         };
         let high = f32::from(height);
-        if open == 0. {
-            self.field.tall = Spring::at(high, motion::open());
-        } else if self.field.tall.target() != high {
-            self.field.tall.aim(high, motion::open(), reduce);
-        }
-        moving |= self.field.tall.step(now);
+        moving |= self
+            .field
+            .tall
+            .step(high, now, motion::lead(), reduce || open == 0.);
         let (over, gliding) = self.over_side(well.size.width, beside, now);
         moving |= gliding;
         if moving {
@@ -108,7 +144,7 @@ impl Shell {
         let hang = Hang {
             well,
             open,
-            tall: px(self.field.tall.value()),
+            tall: px(self.field.tall.value),
             beside,
             over,
         };
@@ -134,6 +170,14 @@ impl Shell {
         let mut field = Field::new(hang, rest, writing)
             .children(parts)
             .on_open(self.on_shell(cx, |this, window, cx| this.press_field(window, cx)));
+        if let Some(row) = self
+            .field
+            .rows
+            .first()
+            .filter(|row| matches!(row.pick, Pick::Site(_)))
+        {
+            field = field.site(row.lead.clone());
+        }
         // What the closed line offers has no place beside words being typed.
         if let Some(end) = end.filter(|_| open == 0.) {
             field = field.end(end);
@@ -260,13 +304,24 @@ impl Shell {
         if self.field.folded || !anew && self.field.rows.is_empty() {
             return size::field_bar();
         }
+        if let Some(Row {
+            pick: Pick::Copy(answer),
+            ..
+        }) = self.field.rows.first()
+        {
+            let (card, height) = self.quick_card(answer, well.size.width, cx);
+            parts.push(card);
+            return tall(height);
+        }
+        let direct = self.field.rows.len() == 1
+            && matches!(self.field.rows[0].pick, Pick::Go(_) | Pick::Site(_));
         let mut high = px(0.);
         // There is no agent to turn to, and nothing to record.
-        if anew && !self.store.link.private {
-            parts.push(self.controls(cx).into_any_element());
+        if anew && !direct && !self.store.link.private {
+            parts.push(self.controls(well.size.width, cx).into_any_element());
             high += controls_height();
         }
-        if anew && self.search.read(cx).offline() {
+        if anew && !direct && self.search.read(cx).offline() {
             let look = cx.look();
             let note = div()
                 .flex()
@@ -284,15 +339,15 @@ impl Shell {
         }
         // It never grows past the foot of the canvas.
         let room = well.size.height - tall(high) - space::s32();
-        let fits = (room / size::control_l()).floor().max(1.) as usize;
+        let fits = (room / ListRow::stacked_height()).floor().max(1.) as usize;
         let rows = self.field.rows.len().min(fits);
         parts.push(self.found(rows, cx).into_any_element());
-        tall(high + size::control_l() * rows as f32)
+        tall(high + ListRow::stacked_height() * rows as f32)
     }
 
     /// Who answers, what a search looks for, what else the words can become,
     /// and sending them.
-    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let asks = self.agent_first();
         let typed = !self.field.text(cx).trim().is_empty();
         let shell = cx.weak_entity();
@@ -314,7 +369,17 @@ impl Shell {
             });
         });
         let mut left = vec![who.into_any_element()];
-        if self.maps_enabled() && !asks {
+        let words = self.field.text(cx);
+        if self.maps_enabled()
+            && !asks
+            && width >= size::field_open()
+            && matches!(
+                self.field.rows.first().map(|r| &r.pick),
+                Some(Pick::Search { .. })
+            )
+            && (words.split_whitespace().count() > 1 || Mode::guess(&words).is_some())
+            && !zephium_search::currency_query(&words)
+        {
             left.extend(self.modes(cx));
         }
         let note = self.on_shell(cx, |this, window, cx| {
@@ -377,16 +442,38 @@ impl Shell {
         let look = cx.look();
         let rows = self.field.rows.iter().skip(first).take(many).enumerate();
         let rows = rows.map(|(i, row)| {
+            let icon = match &row.lead {
+                Lead::Letter(site) => self.board.borrow().site_icon(site).map(Lead::Picture),
+                _ => None,
+            };
             let lead = div()
                 .flex()
                 .flex_none()
                 .justify_center()
-                .w(size::control_s())
-                .child(match &row.lead {
+                .items_center()
+                .size(size::control_s())
+                .child(match icon.as_ref().unwrap_or(&row.lead) {
                     // A site's own picture is larger here than beside words.
                     Lead::Picture(picture) => img(picture.clone())
                         .size(size::icon_l())
                         .rounded(radius::mark())
+                        .into_any_element(),
+                    Lead::Letter(site) => div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(size::control_s())
+                        .rounded(radius::mark())
+                        .bg(look.fill.quiet)
+                        .step(text::label())
+                        .text_color(look.ink.secondary)
+                        .child(
+                            site.chars()
+                                .next()
+                                .unwrap_or_default()
+                                .to_uppercase()
+                                .to_string(),
+                        )
                         .into_any_element(),
                     lead => lead.clone().draw(look.ink.secondary, &look),
                 });
@@ -403,25 +490,21 @@ impl Shell {
                 })
             });
             let pick = row.pick.clone();
+            let detail = match &row.tag {
+                Some(tag) if row.detail != row.name && !row.detail.is_empty() => {
+                    format!("{tag} · {}", row.detail).into()
+                }
+                Some(tag) => tag.clone(),
+                None if row.detail == row.name => "".into(),
+                None => row.detail.clone(),
+            };
             ListRow::new(("found", first + i), self.row_name(row, cx))
+                .stacked()
                 .lead(lead)
-                .detail(if row.detail == row.name {
-                    "".into()
-                } else {
-                    row.detail.clone()
-                })
+                .detail(detail)
                 .on_press(self.on_shell(cx, move |this, window, cx| {
                     this.pick(pick.clone(), window, cx)
                 }))
-                .when_some(row.tag.clone(), |el, tag| {
-                    el.end(
-                        div()
-                            .flex_none()
-                            .step(text::small())
-                            .text_color(look.ink.tertiary)
-                            .child(tag),
-                    )
-                })
                 .when(i == chosen, |row| row.end(KeyHint("↩".into())))
         });
         let shell = cx.weak_entity();
