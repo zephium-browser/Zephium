@@ -1423,7 +1423,6 @@ fn actor_boundary_admits_browser_length_session_urls() {
     let store = SqliteStore::open(dir.path()).unwrap();
     let mut session = sample();
     let prefix = "https://example.test/";
-    // Longer than the history/queue bound but still an ordinary browser URL.
     let long = format!("{prefix}{}", "x".repeat(hub::MAX_URL_BYTES));
     assert!(long.len() > hub::MAX_URL_BYTES);
     assert!(long.len() <= navigation::MAX_URL_BYTES);

@@ -1826,9 +1826,6 @@ impl Store for SqliteStore {
 
 fn admissible_session(session: &SessionState) -> bool {
     const MAX_NAME_BYTES: usize = MAX_SESSION_NAME_CHARS * 4;
-    // The hub's bounded session decoder persists every URL the browser
-    // admits. The smaller history/queue bound belongs to non-session
-    // records, so an ordinary long redirect must not discard the snapshot.
     const MAX_URL_BYTES: usize = navigation::MAX_URL_BYTES;
     const MAX_TITLE_BYTES: usize = zephium_core::item::MAX_PAGE_TITLE_CHARS * 4;
 
