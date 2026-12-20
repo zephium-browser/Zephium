@@ -975,6 +975,9 @@ impl Shell {
 
     /// Whether a run lays this card out, beside its answer.
     fn is_run_card(&self, card: &m::Card) -> bool {
+        if matches!(card.kind, CardKind::Note(_)) && matches!(card.origin, m::Origin::Card(_)) {
+            return false;
+        }
         let runs = self.run_cards();
         let parent = card.origin.parent();
         runs.contains_key(&card.id) || parent.is_some_and(|p| runs.contains_key(&p))

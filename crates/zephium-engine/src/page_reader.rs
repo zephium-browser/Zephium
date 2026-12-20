@@ -107,6 +107,31 @@ pub struct PageOutline {
     pub dark: bool,
 }
 
+/// Untrusted structural hint for local questions. Grants no authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageKind {
+    Product,
+    Article,
+    Video,
+    Repository,
+    Mail,
+    Form,
+}
+
+impl PageKind {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "product" => Self::Product,
+            "article" => Self::Article,
+            "video" => Self::Video,
+            "repository" => Self::Repository,
+            "mail" => Self::Mail,
+            "form" => Self::Form,
+            _ => return None,
+        })
+    }
+}
+
 /// A form field's kind.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageFieldKind {

@@ -226,6 +226,9 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
         assert!(source.text.contains("33 MP"));
         if let Some(Selection { card, .. }) = page {
             assert_eq!(source.card, card);
+            assert_eq!(doc.answer.blocks().len(), 1);
+            assert!(!canvas.cards.iter().any(|c| canvas.outline.contains(&c.id)
+                && (c.kind == p::CardKind::AgentSession(run.key().run) || c.id == answer)));
             let earlier = canvas.cards.iter().find(|c| c.id == answer).unwrap();
             previous = Some(Selection {
                 card: answer,
@@ -291,6 +294,38 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
         .await
         .unwrap()
         .contains(&Activity::Paused));
+    use crate::contract::{Ask, Content, Outcome};
+    let answer = saved[1].0;
+    let (mut link, writer) = Window::connect(&reopened).await.unwrap();
+    let words = "33 MP\n\nCamera\nhttps://cameras.example.org/a7c-ii";
+    for ask in [
+        Ask::Enter(scope.workspace.unwrap()),
+        Ask::KeepNote(answer, words.into()),
+        Ask::KeepNote(answer, words.into()),
+    ] {
+        let reply = link.ask(ask).settled.await.unwrap();
+        assert!(matches!(reply, Outcome::Done(_)), "{reply:?}");
+        link.advance();
+    }
+    let notes: Vec<_> = link
+        .current()
+        .canvas
+        .cards
+        .iter()
+        .filter(|c| c.origin == p::Origin::Card(answer) && matches!(c.kind, p::CardKind::Note(_)))
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(notes.len(), 1);
+    let note = notes[0];
+    assert!(link.current().canvas.outline.contains(&note));
+    assert!(matches!(link.content(note).await.unwrap(),Content::Note(body) if &*body == words));
+    assert!(matches!(
+        link.ask(Ask::Undo).settled.await.unwrap(),
+        Outcome::Done(_)
+    ));
+    assert!(link.advance().canvas.card(note).is_none());
+    drop(link);
+    assert!(writer.finish().await);
     for (answer, question) in saved {
         assert_eq!(
             service.document(scope, answer).await.unwrap().request(),

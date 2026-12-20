@@ -263,7 +263,7 @@ def report(out, log, status, samples, windows):
         "composer retained focus", "answer streaming",
         "page answer", "passage lit", "passage clicked", "passage scrolled", "follow up",
         "answer pending", "answer stopped", "navigation accepted",
-        "page changed", "margin closed", "page thread restored", "note kept",
+        "page changed", "margin closed", "page thread restored", "note on canvas", "note kept", "kept opens note",
     ) if talk else (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
                      "agent page runs on Today", "agent page released on Today",

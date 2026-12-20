@@ -15,7 +15,7 @@ use zephium_core::{
 };
 pub use zephium_engine::page_reader::{PagePassage, PageRole};
 use zephium_engine::{
-    page_reader::{self, PageReadFailure},
+    page_reader::{self, PageKind, PageReadFailure},
     WebviewEngine,
 };
 use zephium_store::SqliteStore;
@@ -128,7 +128,20 @@ async fn read_about(
                         .ok()
                         .and_then(|v| v.ok())
                         .flatten();
-                    return Ok(about(url, &r.passages, marked));
+                    let kind = if marked.is_some() {
+                        None
+                    } else {
+                        let (send, kind) = oneshot::channel();
+                        engine.page_kind(id, epoch, move |v| {
+                            let _ = send.send(v);
+                        });
+                        tokio::time::timeout(Duration::from_secs(1), kind)
+                            .await
+                            .ok()
+                            .and_then(|v| v.ok())
+                            .flatten()
+                    };
+                    return Ok(about(url, &r.passages, kind, marked));
                 }
                 Err(NotReady) => (),
                 Err(failure) => return Err(failure),
@@ -139,15 +152,62 @@ async fn read_about(
     }
 }
 
-fn about(url: &str, parts: &[PagePassage], marked: Option<String>) -> About {
+fn inferred_kind(url: &str, parts: &[PagePassage]) -> Option<PageKind> {
+    use page_reader::PageFieldKind;
+    use PageKind::*;
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let mut fields = 0;
+    let mut hint = None;
+    for part in parts {
+        let words = part.text.to_ascii_lowercase();
+        let has = |terms: &[&str]| terms.iter().any(|term| words.contains(term));
+        if (has(&["product:", "sku:"]) && has(&["price:", "cost:"]))
+            || (matches!(part.role, PageRole::Button | PageRole::Link { .. })
+                && has(&["add to cart", "add to bag", "buy now"]))
+        {
+            return Some(Product);
+        }
+        if part.region == 0 && matches!(part.role,PageRole::Field(k) if k != PageFieldKind::Search)
+        {
+            fields += 1;
+        }
+        if hint.is_none() {
+            hint = if has(&["add to cart", "buy now", "in stock", "list price:"]) {
+                Some(Product)
+            } else if has(&["transcript", "captions"]) {
+                Some(Video)
+            } else if has(&["reply all", "inbox"]) {
+                Some(Mail)
+            } else if has(&["fn ", "function ", "import ", "git clone ", "readme.md"]) {
+                Some(Repository)
+            } else {
+                None
+            };
+        }
+    }
+    if path.contains("/watch") {
+        Some(Video)
+    } else if path.contains("://mail.") || path.contains("/mail/") {
+        Some(Mail)
+    } else if path.contains("/blob/") || path.contains("/tree/") {
+        Some(Repository)
+    } else if fields >= 2 {
+        Some(Form)
+    } else {
+        hint
+    }
+}
+
+fn about(
+    url: &str,
+    parts: &[PagePassage],
+    kind: Option<PageKind>,
+    marked: Option<String>,
+) -> About {
+    use PageKind::*;
     let marked = marked
         .filter(|q| !zephium_agentic::contains_recognized_secret(q))
         .map(Arc::from);
-    let has = |needle: &str| {
-        parts
-            .iter()
-            .any(|p| p.text.to_ascii_lowercase().contains(needle))
-    };
     let questions: &[&str] = if marked.is_some() {
         &[
             "What does this passage mean?",
@@ -155,41 +215,50 @@ fn about(url: &str, parts: &[PagePassage], marked: Option<String>) -> About {
         ]
     } else if parts.is_empty() {
         &[]
-    } else if url.contains("/watch") || has("transcript") || has("captions") {
-        &[
-            "What are the key moments?",
-            "What examples does the speaker give?",
-        ]
-    } else if has("add to cart") || has("buy now") || has("in stock") {
-        &[
-            "What’s included in the price?",
-            "What are the trade-offs?",
-            "Can I return it?",
-        ]
-    } else if url.contains("mail.") || has("reply all") || has("inbox") {
-        &[
-            "What needs a reply?",
-            "Which dates matter?",
-            "Draft a short reply",
-        ]
-    } else if url.contains("/blob/") || has("fn ") || has("function ") || has("import ") {
-        &[
-            "How does this work?",
-            "What could go wrong?",
-            "Show a usage example",
-        ]
-    } else if parts.len() > 80 || url.ends_with(".pdf") {
-        &[
-            "Give me a section outline",
-            "What are the main conclusions?",
-            "Which details are easy to miss?",
-        ]
     } else {
-        &[
-            "What’s the main point?",
-            "What evidence supports it?",
-            "What’s left unanswered?",
-        ]
+        match kind.or_else(|| inferred_kind(url, parts)) {
+            Some(Product) => &[
+                "What does it cost and what’s included?",
+                "How does it compare to alternatives?",
+                "What do buyers complain about?",
+            ],
+            Some(Video) => &[
+                "What are the key moments?",
+                "What examples does the speaker give?",
+            ],
+            Some(Mail) => &[
+                "What needs a reply?",
+                "Which dates matter?",
+                "Draft a short reply",
+            ],
+            Some(Repository) => &[
+                "How does this work?",
+                "What could go wrong?",
+                "Show a usage example",
+            ],
+            Some(Form) => &[
+                "What do I need to fill this out?",
+                "Which fields are required?",
+                "What happens when I submit?",
+            ],
+            None if parts.len() > 80
+                || url
+                    .split(['?', '#'])
+                    .next()
+                    .is_some_and(|p| p.ends_with(".pdf")) =>
+            {
+                &[
+                    "Give me a section outline",
+                    "What are the main conclusions?",
+                    "Which details are easy to miss?",
+                ]
+            }
+            Some(Article) | None => &[
+                "What’s the main point?",
+                "What evidence supports it?",
+                "What’s left unanswered?",
+            ],
+        }
     };
     About {
         marked,

@@ -89,7 +89,8 @@ impl Shell {
         let page = selected
             .first()
             .map(|s| s.card)
-            .filter(|id| self.open_page_id() == Some(*id));
+            .filter(|id| self.open_page_id() == Some(*id))
+            .or_else(|| resume.and_then(|key| self.thread_page(key.run)));
         self.connected.agent.page = page;
         if page.is_none() {
             if self.place != Place::Canvas {
@@ -298,6 +299,23 @@ impl Shell {
         self.board.borrow().faces.get(&card)?.url.clone()
     }
 
+    fn thread_page(&self, run: p::ResourceId) -> Option<CardId> {
+        let session = self
+            .run_cards()
+            .values()
+            .find(|c| c.kind == p::CardKind::AgentSession(run))?;
+        let p::Origin::Card(id) = session.origin else {
+            return None;
+        };
+        self.store
+            .state
+            .canvas
+            .bindings
+            .pages
+            .contains(&id)
+            .then_some(id)
+    }
+
     pub(in crate::shell) fn view_agent(
         &mut self,
         id: p::ResourceId,
@@ -307,6 +325,20 @@ impl Shell {
         if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
             return;
         }
+        self.select_agent(id, w, cx);
+        self.show_thread(w, cx);
+    }
+
+    fn show_thread(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.connected.agent.page {
+            if self.open_page_id() != Some(page) {
+                self.show_page(page, w, cx);
+            }
+            self.open_talk(w, cx);
+        }
+    }
+
+    fn select_agent(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
         let scope = self.store.state.canvas.scope;
         let Some(workspace) = scope.workspace else {
             return;
@@ -317,6 +349,7 @@ impl Shell {
             workspace,
             run: id,
         };
+        let page = self.thread_page(id);
         self.stop_before(None, cx);
         let agent = &mut self.connected.agent;
         agent.live = false;
@@ -324,7 +357,7 @@ impl Shell {
         agent.answer = None;
         agent.load = None;
         agent.permission = None;
-        agent.page = None;
+        agent.page = page;
         agent.key = Some(key);
         agent.projected = None;
         agent.shown = None;
@@ -395,7 +428,7 @@ impl Shell {
         let state = self.store.state.clone();
         let cards = &state.canvas.run_cards;
         let Some(key) = self.connected.agent.key else {
-            if self.running.is_none()
+            if self.running.is_none() && !self.connected.workflow.busy()
                 && let Some(id) = state
                     .runs
                     .entries
@@ -406,14 +439,16 @@ impl Shell {
                         cards
                             .values()
                             .filter_map(|c| match c.kind {
-                                p::CardKind::AgentSession(id) => Some((c.changed, id)),
+                                p::CardKind::AgentSession(id)
+                                    if !matches!(c.origin, p::Origin::Card(page) if state.canvas.bindings.pages.contains(&page)) =>
+                                        Some((c.changed, id)),
                                 _ => None,
                             })
                             .max()
                             .map(|v| v.1)
                     })
             {
-                self.view_agent(id, w, cx)
+                self.select_agent(id, w, cx)
             }
             return;
         };
@@ -425,6 +460,9 @@ impl Shell {
         else {
             return;
         };
+        if self.connected.agent.page.is_none() && self.connected.agent.projected.is_none() {
+            self.connected.agent.page = self.thread_page(key.run);
+        }
         let agent = &mut self.connected.agent;
         let changed = agent
             .projected
@@ -479,10 +517,13 @@ impl Shell {
                 Now::Working(doing(row))
             } else if row.state == p::TaskState::Done {
                 Now::Done(match self.pages_read() {
+                    0 if self.connected.agent.page.is_some() => "Answer ready".into(),
                     0 => "The answer is on the canvas".into(),
                     1 => "An answer from 1 page".into(),
                     n => format!("An answer from {n} pages").into(),
                 })
+            } else if self.connected.agent.page.is_some() {
+                Now::Stopped("Stopped".into())
             } else {
                 Now::Stopped(self.stopped_words().into())
             };
@@ -501,6 +542,10 @@ impl Shell {
                     cx,
                 );
             }
+        }
+        // A page thread has its own reading surface, even while closed.
+        if self.connected.agent.page.is_some() {
+            return;
         }
         // The run may name a page before its card is on the canvas.
         if row.show != self.connected.agent.shown
@@ -782,6 +827,9 @@ impl Shell {
             SetUp => return self.start_agent(a.words.clone(), a.key, w, cx),
             Open(id) => return self.open_card(*id, w, cx),
             Result => {
+                if a.page.is_some() {
+                    return self.show_thread(w, cx);
+                }
                 if self.place != Place::Canvas {
                     self.go_back(w, cx)
                 }

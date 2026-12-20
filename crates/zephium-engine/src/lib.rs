@@ -2232,6 +2232,17 @@ impl WebviewEngine {
         });
     }
 
+    /// A structural hint for local suggestions in the page margin.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_kind(
+        &self,
+        id: ItemId,
+        epoch: u64,
+        done: impl FnOnce(Option<page_reader::PageKind>) + Send + 'static,
+    ) {
+        let _ = self.run_for_active_item(id, move |host| host.page_kind(id, epoch, Box::new(done)));
+    }
+
     /// The text selected in `tab`'s document at `epoch`, when any.
     #[cfg(feature = "agentic-browser")]
     pub fn page_selection(

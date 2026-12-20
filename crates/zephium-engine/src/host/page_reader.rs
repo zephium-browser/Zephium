@@ -412,6 +412,26 @@ impl EngineHost {
         self.page_recipe(id, epoch, PageRecipe::captions(), done);
     }
 
+    pub(crate) fn page_kind(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        done: Box<dyn FnOnce(Option<crate::page_reader::PageKind>) + Send>,
+    ) {
+        self.page_recipe(
+            id,
+            epoch,
+            PageRecipe::category(),
+            Box::new(move |answer| {
+                done(
+                    answer
+                        .as_deref()
+                        .and_then(crate::page_reader::PageKind::parse),
+                )
+            }),
+        );
+    }
+
     pub(crate) fn page_selection(
         &mut self,
         id: ItemId,

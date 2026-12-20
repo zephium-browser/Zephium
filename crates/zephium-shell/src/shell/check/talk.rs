@@ -212,15 +212,14 @@ impl<H: Capture> Check<'_, H> {
         .await?;
         self.talk_step(
             "local questions",
-            "suggestions without another model call",
+            "price and comparison questions without another model call",
             |s| {
                 s.front.talk.is_some()
                     && script.calls() == before
-                    && s.front
-                        .tools
-                        .about
-                        .as_ref()
-                        .is_some_and(|a| !a.questions.is_empty())
+                    && s.front.tools.about.as_ref().is_some_and(|a| {
+                        a.questions.iter().any(|q| q.contains("cost"))
+                            && a.questions.iter().any(|q| q.contains("compare"))
+                    })
             },
         )
         .await?;
@@ -253,14 +252,14 @@ impl<H: Capture> Check<'_, H> {
                         .as_ref()
                         .is_some_and(|t| t.citation.get().is_some())
                     && a.document.as_ref().is_some_and(|d| {
-                        d.sources
-                            .iter()
-                            .any(|source| source.card == id && source.text.contains("33 MP"))
+                        d.answer.blocks().len() == 1
+                            && d.sources
+                                .iter()
+                                .any(|source| source.card == id && source.text.contains("33 MP"))
                     })
             },
         )
         .await?;
-        self.picture("talk-answer", Some(id)).await?;
         self.passage(id).await?;
         self.question(SECOND)?;
         self.talk_step(
@@ -296,7 +295,7 @@ impl<H: Capture> Check<'_, H> {
             !s.connected.agent.live
                 && matches!(
                     s.running.as_ref().map(|r| &r.view.now),
-                    Some(answer::Now::Stopped(_))
+                    Some(answer::Now::Stopped(label)) if label == "Stopped"
                 )
         })
         .await?;
@@ -341,6 +340,7 @@ impl<H: Capture> Check<'_, H> {
                                 return false;
                             };
                             c.origin == Origin::Card(id)
+                                && !s.store.state.canvas.outline.contains(&c.id)
                                 && s.store.state.runs.entries.get(&run).is_some_and(|row| {
                                     row.document.is_some() && row.words == *words
                                 })
@@ -349,24 +349,52 @@ impl<H: Capture> Check<'_, H> {
             },
         )
         .await?;
-        self.picture("talk-restored", Some(id)).await?;
+        let (answer, expected) = self.update(|s, _, cx| {
+            ensure!(s.answer_layer.read(cx).is_empty(), "page run on canvas");
+            let row = s
+                .store
+                .state
+                .runs
+                .entries
+                .values()
+                .find(|r| r.words == SECOND)
+                .context("second turn")?;
+            let card = row.answer.context("second answer")?;
+            let view = s.answer_view(card, row.document.as_ref().context("missing document")?);
+            Ok::<_, anyhow::Error>((card, view.kept()))
+        })??;
         println!("SEEN clicking Keep on the restored answer");
         let at = self
             .update(|s, _, _| s.front.talk.as_ref()?.keep.get())?
             .context("keep button")?;
         self.click(at)?;
-        self.talk_step(
-            "note kept",
-            "note containing answer and original camera address",
-            |s| {
-                s.board.borrow().faces.values().any(|f| {
-                    f.body.as_ref().is_some_and(|b| {
-                        b.text.contains("cameras.example.org")
-                            && (b.text.contains("33 MP") || b.text.contains("2199"))
-                    })
-                })
-            },
-        )
+        self.talk_step("note on canvas", "Kept beside the same page", |s| {
+            s.place == Place::Open(id)
+                && s.front.talk.is_some()
+                && s.kept_note(answer)
+                    .is_some_and(|note| s.store.state.canvas.outline.contains(&note))
+        })
+        .await?;
+        let read = self
+            .update(|s, _, _| s.kept_note(answer).map(|note| s.store.link.content(note)))?
+            .context("kept note")?;
+        let body = tokio::time::timeout(Duration::from_secs(5), read).await?;
+        ensure!(
+            record(
+                "note kept",
+                matches!(body, Ok(zephium_host::contract::Content::Note(text))
+            if !expected.trim().is_empty() && text.contains(expected.trim()) && text.contains("/a7c-ii"))
+            ),
+            "missing answer or original source in note document"
+        );
+        self.picture("talk-restored", Some(id)).await?;
+        let kept = self
+            .update(|s, _, _| s.front.talk.as_ref()?.keep.get())?
+            .context("Kept link")?;
+        self.click(kept)?;
+        self.talk_step("kept opens note", "Notes open from Kept", |s| {
+            s.places.open == Some(places::Panel::Notes)
+        })
         .await
     }
 }

@@ -13,10 +13,12 @@ use gpui::{
     div, point, AppContext as _, Bounds, Entity, InteractiveElement, KeyDownEvent, Pixels,
     ScrollHandle, StatefulInteractiveElement as _, Window,
 };
+use std::rc::Rc;
 use zephium_ui::{
     parts::{
+        answer::{citation, Trace},
         inline::{self, InputEvent, TextareaState},
-        Lead, ListRow,
+        ButtonKind, Lead, ListRow,
     },
     tokens::radius,
 };
@@ -38,6 +40,39 @@ pub(in crate::shell) struct Talk {
     pub(in crate::shell) citation: crate::shell::check::Target,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) keep: crate::shell::check::Target,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Actions {
+    Live,
+    Latest,
+    Earlier,
+}
+
+#[derive(gpui::IntoElement)]
+struct Answer {
+    body: gpui::Div,
+    actions: gpui::Div,
+    latest: bool,
+}
+
+impl gpui::RenderOnce for Answer {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let handle = window
+            .use_keyed_state("answer-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let show = self.latest || handle.contains_focused(window, cx);
+        self.body.track_focus(&handle).group("talk-answer").child(
+            self.actions
+                .opacity(if show { 1. } else { 0. })
+                .group_hover("talk-answer", |el| el.opacity(1.)),
+        )
+    }
+}
+
+fn same_page(address: Option<&str>, source: &str) -> bool {
+    address.is_some_and(|url| url.split(['?', '#']).next() == source.split(['?', '#']).next())
 }
 
 impl Shell {
@@ -402,6 +437,7 @@ impl Shell {
     fn turn_body(
         &self,
         row: &runs::RunView,
+        latest: Option<CardId>,
         page: CardId,
         wide: Pixels,
         cx: &mut Context<Self>,
@@ -413,15 +449,38 @@ impl Shell {
                 page,
                 &view,
                 |index| doc.sources.get(index).map(|s| s.text.as_str()),
-                row.live,
+                if row.live {
+                    Actions::Live
+                } else if Some(card) == latest {
+                    Actions::Latest
+                } else {
+                    Actions::Earlier
+                },
                 wide,
                 cx,
             ));
         } else {
             body = body.child(div().step(text::title()).child(row.words.clone()));
         }
-        if row.live && !row.streaming.is_empty() {
+        if row.live
+            && !row.streaming.is_empty()
+            && row
+                .document
+                .as_ref()
+                .is_none_or(|d| d.answer.blocks().is_empty())
+        {
             body = body.child(div().step(text::reading()).child(row.streaming.to_string()));
+        }
+        if !row.live
+            && row.state == zephium_core::product::TaskState::Waiting
+            && row.error.is_none()
+        {
+            body = body.child(
+                div()
+                    .step(text::small())
+                    .text_color(cx.look().ink.tertiary)
+                    .child("Stopped"),
+            );
         }
         if row.error.is_some() {
             body = body.child(
@@ -433,36 +492,20 @@ impl Shell {
         body.into_any_element()
     }
 
-    fn talk_answer<'a>(
+    fn talk_links<'a>(
         &self,
         page: CardId,
         view: &answer::AnswerView,
         passage: impl Fn(usize) -> Option<&'a str>,
-        live: bool,
-        wide: Pixels,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+        cx: &Context<Self>,
+    ) -> Vec<Vec<AnyElement>> {
         let look = cx.look();
-        let card = view.card;
-        let mut body = div().flex().flex_col().gap(space::s12()).flex_none();
-        let source = view.sources.iter().find(|s| s.card == Some(page));
-        if let Some(s) = source {
-            body = body.child(
-                div()
-                    .step(text::small())
-                    .text_color(look.ink.tertiary)
-                    .truncate()
-                    .child(s.title.clone()),
-            );
-        }
-        body = body.child(div().step(text::title()).child(view.asked.clone()));
-        let parts = self
-            .answer_layer
-            .update(cx, |layer, cx| layer.margin(view, wide.into(), cx));
-        for (index, (part, cites)) in parts.into_iter().enumerate() {
-            body = body.child(part);
+        let address = self.page_address(page);
+        let mut marks = Vec::with_capacity(view.blocks.len());
+        for block in &view.blocks {
+            let mut links = vec![];
             let mut seen = Vec::new();
-            for n in cites {
+            for n in block.citations() {
                 if seen.contains(&n) {
                     continue;
                 }
@@ -474,20 +517,13 @@ impl Shell {
                 let (Some(url), Some(words)) = (&s.url, passage(at)) else {
                     continue;
                 };
-                let title = &s.title;
-                let quote = words[..words.floor_char_boundary(2048)].to_owned();
+                let quote: Rc<str> = words[..words.floor_char_boundary(2048)].into();
                 let epoch = self.front.tools.epoch;
                 let card = s.card;
-                let label = if card == Some(page) {
-                    format!("[{n}] {}", answer::short(&quote, 55))
-                } else {
-                    format!("[{n}] {title}")
-                };
+                let label = answer::short(&quote, 180);
                 let target = url.to_string();
                 let hover = quote.clone();
-                let current = self
-                    .page_address(page)
-                    .is_some_and(|address| address.split(['?', '#']).next() == Some(url.as_ref()));
+                let current = same_page(address.as_deref(), url);
                 let click = self.on_shell(cx, move |s, w, cx| {
                     if Some(page) == card {
                         if !current {
@@ -495,7 +531,7 @@ impl Shell {
                         }
                         s.ask_page(
                             PageAsk::Passage {
-                                quote: quote.clone(),
+                                quote: quote.to_string(),
                                 scroll: true,
                                 epoch,
                             },
@@ -507,71 +543,128 @@ impl Shell {
                         s.open_page(target.clone(), m::Origin::Field);
                     }
                 });
-                let row = div()
-                    .id(("talk-source", index * 64 + n as usize))
-                    .on_hover(cx.listener(move |s, over: &bool, _, cx| {
-                        if *over && current && card == Some(page) {
-                            s.ask_page(
-                                PageAsk::Passage {
-                                    quote: hover.clone(),
-                                    scroll: false,
-                                    epoch,
-                                },
-                                cx,
-                            );
+                let over = self.on_shell(cx, move |s, _, cx| {
+                    if current && card == Some(page) {
+                        s.ask_page(
+                            PageAsk::Passage {
+                                quote: hover.to_string(),
+                                scroll: false,
+                                epoch,
+                            },
+                            cx,
+                        );
+                    }
+                });
+                let trace = Trace {
+                    lit: None,
+                    open: Rc::new(move |_, w, cx| click(w, cx)),
+                    over: Rc::new(move |source, w, cx| {
+                        if source.is_some() {
+                            over(w, cx)
                         }
-                    }))
-                    .child(ListRow::new("source", label).on_press(click));
+                    }),
+                };
+                let mark = citation(n, label.into(), &trace, &look);
                 #[cfg(all(debug_assertions, feature = "check-app"))]
                 if let Some(t) = &self.front.talk
-                    && index == 0
-                    && seen.len() == 1
+                    && marks.is_empty()
+                    && links.is_empty()
                 {
-                    body = body.child(crate::shell::check::locate(row, t.citation.clone()));
+                    links.push(
+                        crate::shell::check::locate(mark, t.citation.clone()).into_any_element(),
+                    );
                     continue;
                 }
-                body = body.child(row);
+                links.push(mark.into_any_element());
             }
+            marks.push(links);
         }
-        if !live && !view.blocks.is_empty() {
+        marks
+    }
+
+    fn talk_answer<'a>(
+        &self,
+        page: CardId,
+        view: &answer::AnswerView,
+        passage: impl Fn(usize) -> Option<&'a str>,
+        actions: Actions,
+        wide: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let card = view.card;
+        let mut body = div().flex().flex_col().gap(space::s12()).flex_none();
+        let source = view.sources.iter().rev().find(|s| s.card == Some(page));
+        body = body.child(div().step(text::title()).child(view.asked.clone()));
+        let marks = self.talk_links(page, view, passage, cx);
+        let parts = self
+            .answer_layer
+            .update(cx, |layer, cx| layer.margin(view, wide.into(), marks, cx));
+        body = body.children(parts);
+        if actions != Actions::Live && !view.blocks.is_empty() {
             let mut words = view.kept();
             if let Some(source) = source
                 && let Some(url) = &source.url
             {
                 words.push_str(&format!("\n\n{}\n{url}", source.title));
             }
-            let copy = words.clone();
-            let keep = Button::icon("talk-note", Sign::Note, "Keep as a note with source")
-                .on_press(self.on_shell(cx, move |s, _, _| s.new_note(words.clone())));
+            let copy = Rc::new(words);
+            let keep = if let Some(note) = self.kept_note(card) {
+                Button::new("talk-note", "Kept")
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(self.on_shell(cx, move |s, w, cx| s.open_card(note, w, cx)))
+            } else {
+                let words = copy.clone();
+                Button::icon("talk-note", Sign::Note, "Keep as a note with source").on_press(
+                    self.on_shell(cx, move |s, _, _| {
+                        s.enqueue(m::Ask::KeepNote(card, words.to_string()));
+                    }),
+                )
+            };
             #[cfg(all(debug_assertions, feature = "check-app"))]
-            let keep = if let Some(t) = &self.front.talk {
+            let keep = if let Some(t) = &self.front.talk
+                && actions == Actions::Latest
+            {
                 crate::shell::check::locate(keep, t.keep.clone()).into_any_element()
             } else {
                 keep.into_any_element()
             };
             let title = view.asked.to_string();
-            body = body.child(
-                div()
-                    .flex()
-                    .gap(space::s4())
-                    .child(
-                        Button::icon("talk-copy", Sign::Copy, "Copy answer with source").on_press(
-                            self.on_shell(cx, move |s, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                                s.notice("Answer copied", cx)
-                            }),
-                        ),
-                    )
-                    .child(keep)
-                    .child(
-                        Button::icon("talk-task", Sign::Task, "Make a task from this answer")
-                            .on_press(self.on_shell(cx, move |_, _, cx| {
-                                cx.emit(AnswerIntent::Task(card, title.clone()))
-                            })),
+            let buttons = div()
+                .flex()
+                .items_center()
+                .gap(space::s4())
+                .child(
+                    Button::icon("talk-copy", Sign::Copy, "Copy answer with source").on_press(
+                        self.on_shell(cx, move |s, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
+                            s.notice("Answer copied", cx)
+                        }),
                     ),
-            );
+                )
+                .child(keep)
+                .child(
+                    Button::icon("talk-task", Sign::Task, "Make a task from this answer").on_press(
+                        self.on_shell(cx, move |_, _, cx| {
+                            cx.emit(AnswerIntent::Task(card, title.clone()))
+                        }),
+                    ),
+                );
+            return Answer {
+                body,
+                actions: buttons,
+                latest: actions == Actions::Latest,
+            }
+            .into_any_element();
         }
         body.into_any_element()
+    }
+
+    pub(in crate::shell) fn kept_note(&self, answer: CardId) -> Option<CardId> {
+        self.cards()
+            .iter()
+            .find(|c| matches!(c.kind, CardKind::Note(_)) && c.origin == m::Origin::Card(answer))
+            .map(|c| c.id)
     }
 
     pub(in crate::shell) fn render_talk(
@@ -658,7 +751,14 @@ impl Shell {
         let wide = width - pad * 2.;
         #[cfg(debug_assertions)]
         if let Some((view, quote)) = &t.sample {
-            body = body.child(self.talk_answer(page, view, |_| Some(quote), false, wide, cx));
+            body = body.child(self.talk_answer(
+                page,
+                view,
+                |_| Some(quote),
+                Actions::Latest,
+                wide,
+                cx,
+            ));
         }
         if turns.len() > t.shown {
             body = body.child(
@@ -673,13 +773,46 @@ impl Shell {
                     })),
             );
         }
-        for (i, key) in turns.iter().take(t.shown).enumerate().rev() {
+        let latest = turns
+            .iter()
+            .take(t.shown)
+            .filter_map(|k| self.store.state.runs.entries.get(&k.run))
+            .find(|row| {
+                !row.live
+                    && row
+                        .document
+                        .as_ref()
+                        .is_some_and(|doc| !doc.answer.blocks().is_empty())
+            })
+            .and_then(|row| row.answer);
+        let address = self.page_address(page);
+        let mut previous = None;
+        for key in turns.iter().take(t.shown).rev() {
             if let Some(row) = self.store.state.runs.entries.get(&key.run) {
+                if let Some((url, title)) = row.document.as_ref().and_then(|doc| {
+                    doc.sources
+                        .iter()
+                        .rev()
+                        .find(|s| s.card == page)
+                        .and_then(|s| s.page.as_ref())
+                }) {
+                    if !same_page(address.as_deref(), url) && !same_page(previous, url) {
+                        body = body.child(
+                            div()
+                                .step(text::small())
+                                .text_color(look.ink.tertiary)
+                                .truncate()
+                                .child(title.clone()),
+                        );
+                    }
+                    previous = Some(url.as_str());
+                }
                 body = body.child(
                     div()
-                        .id(("talk-turn", i))
+                        .id(gpui::SharedString::from(format!("talk-turn-{}", key.run)))
+                        .role(gpui::Role::Article)
                         .flex_none()
-                        .child(self.turn_body(row, page, wide, cx)),
+                        .child(self.turn_body(row, latest, page, wide, cx)),
                 );
             }
         }
@@ -702,6 +835,9 @@ impl Shell {
                     .child(message),
             );
         }
+        if empty {
+            body = body.min_h_full().pb(space::s2()).child(div().flex_grow(1.));
+        }
         if can_ask && let Some(about) = &tools.about {
             if let Some(marked) = &about.marked {
                 body = body.child(
@@ -714,8 +850,9 @@ impl Shell {
                 );
             }
             if empty && !self.talking_here() && t.input.read(cx).value().is_empty() {
+                let mut questions = div().flex_none().flex().flex_col();
                 for (i, &question) in about.questions.iter().enumerate() {
-                    body = body.child(ListRow::new(("ask-page", i), question).on_press(
+                    questions = questions.child(ListRow::new(("ask-page", i), question).on_press(
                         self.on_shell(cx, move |s, w, cx| {
                             if let Some(t) = &s.front.talk {
                                 t.input.update(cx, |i, cx| i.set_value(question, w, cx));
@@ -724,9 +861,10 @@ impl Shell {
                         }),
                     ));
                 }
+                body = body.child(questions);
             }
         }
-        let mut send = Button::icon("talk-send", Sign::Send, "Ask about this page")
+        let mut send = Button::icon("talk-send", Sign::Send, "Send question")
             .on_press(self.on_shell(cx, |s, w, cx| s.ask_talk(w, cx)));
         if self.talking_here()
             && let Some(r) = &self.running
@@ -740,7 +878,7 @@ impl Shell {
                         }),
                     );
                 }
-                Now::Failed { what, .. } | Now::Stopped(what) => {
+                Now::Failed { what, .. } => {
                     body = body.child(div().step(text::small()).child(what.clone()))
                 }
                 Now::NotSetUp => {

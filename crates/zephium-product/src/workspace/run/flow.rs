@@ -1019,13 +1019,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         };
         let partial = turn.model.text.borrow().clone();
-        if !partial.is_empty() && self.pages() == 0 {
+        if !partial.is_empty() {
             self.events.push(Event::Text(String::new()));
         }
         let ended = match ended {
             Ok(e) => e,
             Err(e) => {
-                let interrupted = safe(&partial, 32768);
+                let interrupted = turn.received == 0 && safe(&partial, 32768);
                 if interrupted {
                     self.speak(&partial).await?;
                     self.state
@@ -1080,7 +1080,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
             })
             .collect::<String>();
-        let text = if text.is_empty() {
+        // Stream deltas preview a turn. A tool call can replace that draft
+        // entirely, including when it published the answer itself.
+        let text = if text.is_empty() && turn.received == 0 {
             partial.as_str()
         } else {
             text.as_str()

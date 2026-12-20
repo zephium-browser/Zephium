@@ -461,6 +461,7 @@ impl RenderOnce for Menu {
 #[derive(Clone, IntoElement)]
 pub struct Tooltip {
     words: SharedString,
+    wrap: bool,
     keys: Option<SharedString>,
 }
 
@@ -468,6 +469,7 @@ impl Tooltip {
     pub fn new(words: impl Into<SharedString>) -> Self {
         Self {
             words: words.into(),
+            wrap: false,
             keys: None,
         }
     }
@@ -505,6 +507,11 @@ impl Render for Help {
 }
 
 impl Tooltip {
+    pub(in crate::parts) fn wrapped(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
+
     pub fn view(self, cx: &mut App) -> AnyView {
         let now = cx.background_executor().now();
         let mut arrival = Arrival::new();
@@ -534,7 +541,8 @@ impl RenderOnce for Tooltip {
             .flex_none()
             .items_center()
             .gap(space::s8())
-            .h(size::control_m())
+            .when(self.wrap, |el| el.max_w(size::menu_wide()).py(space::s8()))
+            .when(!self.wrap, |el| el.h(size::control_m()).whitespace_nowrap())
             .pl(space::s12())
             .pr(if self.keys.is_some() {
                 space::s6()
@@ -545,9 +553,14 @@ impl RenderOnce for Tooltip {
             .shadow(look.shadow(Depth::Card))
             .step(text::small())
             .text_color(look.ink.primary)
-            .whitespace_nowrap()
             .lit(radius::groove(), look.edge(Relief::Raised, Reach::Control))
-            .child(self.words)
+            .map(|el| {
+                if self.wrap {
+                    el.child(div().min_w_0().lines(6).child(self.words))
+                } else {
+                    el.child(self.words)
+                }
+            })
             .when_some(self.keys, |el, keys| el.child(KeyHint(keys)))
     }
 }

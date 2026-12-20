@@ -124,8 +124,9 @@ impl AnswerLayer {
         &mut self,
         doc: &AnswerView,
         width: f32,
+        marks: Vec<Vec<AnyElement>>,
         cx: &mut Context<Self>,
-    ) -> Vec<(AnyElement, Vec<Cite>)> {
+    ) -> Vec<AnyElement> {
         use zephium_ui::{
             parts::Typed as _,
             tokens::{space, text},
@@ -138,10 +139,26 @@ impl AnswerLayer {
         };
         doc.blocks
             .iter()
-            .filter_map(|block| {
-                let cites = super::parts::cited(&block.part);
-                let mut section = div().flex().flex_col().gap(space::s8());
+            .zip(marks)
+            .filter_map(|(block, mut marks)| {
+                let mut section = div()
+                    .id(("talk-part", block.id as usize))
+                    .flex()
+                    .flex_col()
+                    .gap(space::s8());
                 match &block.part {
+                    Part::Text {
+                        title, text: words, ..
+                    } if !marks.is_empty() => {
+                        if !title.is_empty() {
+                            section = section.child(div().step(text::title()).child(title.clone()));
+                        }
+                        section = section.child(zephium_ui::parts::answer::cited_text(
+                            words.clone(),
+                            std::mem::take(&mut marks),
+                            &sight.look,
+                        ));
+                    }
                     Part::Text { .. }
                     | Part::Excerpt { .. }
                     | Part::Figures { .. }
@@ -157,7 +174,10 @@ impl AnswerLayer {
                             section.child(div().step(text::reading()).child(block.part.kept()?))
                     }
                 }
-                Some((section.into_any_element(), cites))
+                if !marks.is_empty() {
+                    section = section.child(div().flex().flex_wrap().children(marks));
+                }
+                Some(section.into_any_element())
             })
             .collect()
     }
