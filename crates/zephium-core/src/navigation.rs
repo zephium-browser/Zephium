@@ -381,23 +381,19 @@ const NOT_FOR_APPS: &[&str] = &[
 /// Application link grants one profile keeps.
 pub const MAX_APP_LINK_SITES: usize = 512;
 
-fn application_scheme(scheme: &str) -> bool {
-    (2..=64).contains(&scheme.len())
-        && !NOT_FOR_APPS.contains(&scheme)
-        && !scheme.starts_with("zephium")
-}
-
 /// A scheme an application link grant may name: one `external_app_link`
 /// itself would hand on.
 pub fn app_link_scheme(scheme: &str) -> bool {
-    scheme
-        .bytes()
-        .next()
-        .is_some_and(|b| b.is_ascii_lowercase())
+    (2..=64).contains(&scheme.len())
+        && scheme
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase())
         && scheme.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.')
         })
-        && application_scheme(scheme)
+        && !NOT_FOR_APPS.contains(&scheme)
+        && !scheme.starts_with("zephium")
 }
 
 /// The https address an `http` page is first tried at, as Chrome's HTTPS
@@ -428,7 +424,7 @@ pub fn external_app_link(target: &str) -> Option<Url> {
         return None;
     }
     let url = Url::parse(target).ok()?;
-    (application_scheme(url.scheme()) && url.username().is_empty() && url.password().is_none())
+    (app_link_scheme(url.scheme()) && url.username().is_empty() && url.password().is_none())
         .then_some(url)
 }
 
@@ -764,13 +760,14 @@ mod tests {
             r"C:\Windows\System32\calc.exe",
             "C:/Windows/System32/calc.exe",
             r"d:\payload.bat",
+            "z:notes.txt",
         ] {
             assert!(super::external_app_link(target).is_none(), "{target}");
             let scheme = target.split(':').next().unwrap().to_ascii_lowercase();
             assert!(!super::app_link_scheme(&scheme), "{target}");
         }
-        assert!(super::external_app_link("zoommtg://zoom.us/join").is_some());
-        assert!(super::app_link_scheme("zoommtg"));
+        assert!(super::external_app_link("ab:notes").is_some());
+        assert!(super::app_link_scheme("ab"));
     }
 
     use super::*;
