@@ -229,6 +229,13 @@ Windows and macOS: desktop registers management commands, constructs the
 manager, restores enabled installations, and starts updates. It is not globally
 disabled behind an opt-in desktop feature.
 
+On Windows, an extension that declares the `userScripts` permission can be
+allowed from its extension row. The registry stores that choice with the
+installation; desktop applies it to each profile's WebView2 Secure Preferences
+at startup, before the content engine can create a profile browser environment,
+and recomputes the protected preference hashes Chromium validates on load. The
+change therefore takes effect on the next launch, not in a running profile.
+
 `zephium-webext` handles package verification, extraction, manifests, permissions,
 and preparation. The platform crates and engine adapters own native runtime
 integration; desktop owns install review and management. Compatibility remains

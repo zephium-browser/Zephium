@@ -7927,6 +7927,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "rfd 0.18.0",
+ "ring",
  "serde",
  "serde_json",
  "specta",
