@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { preferences } from "$domain/preferences";
 import AppearanceStage from "./AppearanceStage.svelte";
 
@@ -172,29 +172,26 @@ test("the mode pictures choose the mode by click and by arrow keys", async () =>
   await page.screenshot({ path: `${shots}/mode-nord-light-glass.png` });
 });
 
-test("the mode pictures mirror the sideways arrows in a right-to-left window", async () => {
-  await page.viewport(1100, 1200);
-  native.settings = { appearance: "dark", "ui.theme": "nord", "ui.material": "liquid_glass" };
-  document.documentElement.dataset.theme = "light";
-  document.documentElement.dataset.material = "liquid_glass";
-  document.documentElement.dir = "rtl";
-  try {
-    await preferences.init();
-    const screen = await render(AppearanceStage);
-    const modes = screen.getByRole("radiogroup", { name: "Appearance" });
-    const dark = modes.getByRole("radio", { name: "Dark" });
-    await expect.element(dark).toBeChecked();
-    const system = modes.getByRole("radio", { name: "System" });
-    const press = async (from: typeof dark, key: string, to: typeof dark) => {
-      from.element().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-      await expect.element(to).toBeChecked();
-      await expect.element(to).toHaveFocus();
-    };
-    await press(dark, "ArrowLeft", system);
-    await press(system, "ArrowRight", dark);
-    await press(dark, "ArrowDown", system);
-  } finally {
-    document.documentElement.removeAttribute("dir");
+test("the mode picker mirrors only horizontal arrows in a right-to-left group", async () => {
+  native.settings = { appearance: "dark" };
+  await preferences.init();
+  const screen = await render(AppearanceStage);
+  const modes = screen.getByRole("radiogroup", { name: "Appearance" });
+  modes.element().setAttribute("dir", "rtl");
+  const dark = modes.getByRole("radio", { name: "Dark" });
+  const system = modes.getByRole("radio", { name: "System" });
+  await expect.element(dark).toBeChecked();
+  (dark.element() as HTMLElement).focus();
+
+  for (const [key, next] of [
+    ["{ArrowLeft}", system],
+    ["{ArrowRight}", dark],
+    ["{ArrowDown}", system],
+    ["{ArrowUp}", dark],
+  ] as const) {
+    await userEvent.keyboard(key);
+    await expect.element(next).toBeChecked();
+    await expect.element(next).toHaveFocus();
   }
 });
 
