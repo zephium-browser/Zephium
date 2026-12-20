@@ -112,6 +112,14 @@ test("a limit tokenizes only the leading lines and odd input never throws", () =
   ).toBe("😀 é");
 });
 
+test("a doubled carriage return before a line ending keeps later rows aligned", () => {
+  const rows = tokenize("rust", "let a = 1;\r\r\nlet b = 2;\n");
+  expect(rows.map((row) => row.map((token) => token.text).join(""))).toEqual([
+    "let a = 1;",
+    "let b = 2;",
+  ]);
+});
+
 test("calls, types and properties", () => {
   const [row] = tokenize("typescript", "const user: User = api.fetch(id).profile as string;");
   expect(kinds(row, "function")).toEqual(["fetch"]);

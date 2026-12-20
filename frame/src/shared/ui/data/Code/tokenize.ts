@@ -523,7 +523,7 @@ const MAX_TEXT = 1 << 17;
  * lines), plain text between. `limit` reads only the leading lines.
  */
 export function tokenize(language: string, text: string, limit = Infinity): Token[][] {
-  const source = text.slice(0, MAX_TEXT).replace(/\r\n/gu, "\n");
+  const source = text.slice(0, MAX_TEXT).replace(/\r+\n/gu, "\n");
   const rows = codeLines(source).slice(0, Math.max(0, limit));
   const length = rows.reduce((sum, row) => sum + row.length + 1, 0);
   const marks = scanCode(source.slice(0, length), language);
