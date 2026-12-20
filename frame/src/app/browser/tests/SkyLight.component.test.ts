@@ -34,6 +34,5 @@ test("the sidebar reads the light from the first print without loading the rende
   expect(edge()?.style.top).toBe("8px");
   await sky.unmount();
   await sidebar.rerender({ shown: false });
-  // Keep the last light through the fade back to a web page.
   expect(edge()?.style.backgroundImage).toContain("linear-gradient");
 });

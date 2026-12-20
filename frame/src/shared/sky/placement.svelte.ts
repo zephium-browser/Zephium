@@ -17,7 +17,6 @@ let placed = $state.raw<SkyPlacement | null>(null);
 
 export const skyPlacement = () => placed;
 
-/** The light the last printed sky throws from its left edge onto the window. */
 let light = $state.raw<{ scene: Scene; bands: Rgb[] } | null>(null);
 export const skyEdgeLight = () => light;
 
