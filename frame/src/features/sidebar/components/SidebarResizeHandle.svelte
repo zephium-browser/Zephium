@@ -14,6 +14,7 @@
     MAX_EXPANDED_WIDTH,
     MIN_EXPANDED_WIDTH,
   } from "$session/sidebar-mode.svelte";
+  import * as m from "$shared/i18n/messages";
   import { commands } from "$shared/ipc/bindings";
   import { IS_MAC } from "$shared/platform";
   import { onDestroy } from "svelte";
@@ -200,7 +201,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
   role="separator"
-  aria-label="Resize sidebar"
+  aria-label={m.sidebar_resize()}
   aria-orientation="vertical"
   data-tauri-drag-region="false"
   aria-valuemin={isHidden() ? MIN_EXPANDED_WIDTH : COMPACT_WIDTH}
