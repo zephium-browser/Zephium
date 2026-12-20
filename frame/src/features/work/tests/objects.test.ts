@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { inline } from "../components/objects/inline";
 import { blocks, noteBlocks } from "../components/objects/markdown";
+import { splitPath } from "../components/objects/path";
 import { bests, cellOrder, fitColumns, figure, rating, yesNo } from "../components/objects/sheet";
 import { size } from "../components/objects/size-text";
 import type { SheetColumn } from "../lib/board/types";
@@ -74,6 +75,17 @@ test("a file's size reads as the system writes it", () => {
   expect(size(18_400_000)).toBe("18 MB");
   expect(size(999_950)).toBe("1 MB");
   expect(size(999_999_999)).toBe("1 GB");
+});
+
+test("a path's folder and name split at either separator", () => {
+  expect(splitPath("/home/me/notes/trip.md")).toEqual({
+    folder: "/home/me/notes/",
+    name: "trip.md",
+  });
+  expect(splitPath("C:\\Users\\me\\notes\\trip.md")).toEqual({
+    folder: "C:\\Users\\me\\notes\\",
+    name: "trip.md",
+  });
 });
 
 test("a sheet keeps its subject and the columns that say most in the width it has", () => {
