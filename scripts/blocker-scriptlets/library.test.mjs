@@ -310,6 +310,24 @@ const playerText = () => JSON.stringify({
   qoe.open('GET', '/api/stats/qoe?x=1#frag', false);
   qoe.send();
   assert.equal(qoe.responseURL, 'https://www.youtube.com/api/stats/qoe?x=1');
+  const zero = open('POST', 'https://www.youtube.com/api/stats/atr?ns=yt&docid=abc');
+  const zeroEvents = [];
+  for (const type of ['readystatechange', 'load', 'loadend']) {
+    zero.addEventListener(type, () => zeroEvents.push(type));
+  }
+  zero.open('POST', 'https://www.youtube.com/api/stats/atr?ns=yt&docid=abc', 0);
+  zero.send();
+  assert.deepEqual(zeroEvents, ['readystatechange', 'load', 'loadend']);
+  const unset = open('POST', 'https://www.youtube.com/api/stats/atr?ns=yt&docid=abc');
+  const unsetEvents = [];
+  for (const type of ['readystatechange', 'load', 'loadend']) {
+    unset.addEventListener(type, () => unsetEvents.push(type));
+  }
+  unset.open('POST', 'https://www.youtube.com/api/stats/atr?ns=yt&docid=abc', undefined);
+  unset.send();
+  assert.deepEqual(unsetEvents, []);
+  await task();
+  assert.deepEqual(unsetEvents, ['readystatechange', 'load', 'loadend']);
   const get = open('GET', 'https://www.youtube.com/api/stats/atr?ns=yt&docid=abc');
   get.send();
   await task();
