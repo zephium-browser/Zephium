@@ -1,4 +1,6 @@
 use super::*;
+use tokio::sync::Notify;
+use zephium_core::blocker::{BlockerConfig, ContentRules};
 
 pub(super) struct Supply<F> {
     pub seed: Option<tokio::process::Child>,
@@ -55,47 +57,19 @@ pub(super) async fn protect(
     })
     .await??;
     install_sites(&engine, id, sites).await?;
-    let wake = Arc::new(tokio::sync::Notify::new());
-    if changes.is_none() {
-        let signal = wake.clone();
-        blocker.set_change_waker(Arc::new(move || signal.notify_one()));
-    }
-    let mut revision = 0;
-    let mut installed = None;
+    // A private window shares the blocker and its one waker with the profile.
+    let mut driver = Protection::new(profiles, blocker.clone(), lists, changes.is_none());
     loop {
         let config = policy.borrow_and_update().config;
-        let catalog = blocker.maintain();
-        let status = crate::sites::Lists {
-            phase: catalog.phase,
-            count: catalog.source_count,
-            revision: catalog.package_revision,
-            refresh: catalog.refresh_supported && !catalog.enabled_policy_terminal,
-        };
-        lists.send_if_modified(|old| {
-            if **old == Some(status) {
-                return false;
-            }
-            *old = Arc::new(Some(status));
-            true
-        });
-        ensure!(
-            !config.enabled || !catalog.enabled_policy_terminal,
-            "policy unavailable"
-        );
-        if revision == 0 || installed.as_ref() != Some(&(config, catalog.installed_manifest_sha256))
-        {
-            revision += 1;
-            let generation = ContentPolicyGeneration::new(revision).context("generation")?;
-            tokio::select! {
-                _ = &mut shutdown => return Ok(()),
-                result = compile(profiles, generation, &engine, &blocker,config) => result?,
-            }
-            installed = Some((config, catalog.installed_manifest_sha256));
+        tokio::select! {
+            _ = &mut shutdown => return Ok(()),
+            result = driver.update(config, |id, generation, rules| {
+                engine.install_content_rules(id, generation, rules)
+            }) => { result?; }
         }
         tokio::select! {
             _ = &mut shutdown => return Ok(()),
             Ok(()) = policy.changed() => {},
-            _ = wake.notified() => {},
             sites = async {
                 let Some(changes) = &mut changes else { return std::future::pending().await };
                 changes.changed().await?;
@@ -106,8 +80,81 @@ pub(super) async fn protect(
                 let next = tokio::task::spawn_blocking(move || blocker.prepare_site_preferences(&sites)).await?.context("site policy")?;
                 install_sites(&engine, id, next).await?;
             },
-            _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+            _ = driver.wait() => {}
         }
+    }
+}
+
+struct Protection {
+    profiles: [ProfileId; 2],
+    blocker: Arc<ManagedBlocker>,
+    changed: Arc<Notify>,
+    revision: u64,
+    installed: Option<(BlockerConfig, Option<[u8; 32]>)>,
+    lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
+}
+
+impl Protection {
+    fn new(
+        profiles: [ProfileId; 2],
+        blocker: Arc<ManagedBlocker>,
+        lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
+        owner: bool,
+    ) -> Self {
+        let changed = Arc::new(Notify::new());
+        if owner {
+            let wake = changed.clone();
+            // notify_one keeps a permit if a worker finishes before we wait.
+            blocker.set_change_waker(Arc::new(move || wake.notify_one()));
+        }
+        Self {
+            profiles,
+            blocker,
+            changed,
+            revision: 0,
+            installed: None,
+            lists,
+        }
+    }
+
+    async fn wait(&self) {
+        let _ = tokio::time::timeout(Duration::from_secs(10), self.changed.notified()).await;
+    }
+
+    async fn update(
+        &mut self,
+        config: BlockerConfig,
+        install: impl Fn(ProfileId, ContentPolicyGeneration, Arc<ContentRules>) -> NativeDispatch,
+    ) -> Result<BlockerCatalogSnapshot> {
+        let catalog = self.blocker.maintain();
+        let status = Some(crate::sites::Lists {
+            phase: catalog.phase,
+            count: catalog.source_count,
+            revision: catalog.package_revision,
+            refresh: catalog.refresh_supported && !catalog.enabled_policy_terminal,
+        });
+        self.lists.send_if_modified(|old| {
+            let changed = **old != status;
+            if changed {
+                *old = Arc::new(status);
+            }
+            changed
+        });
+        ensure!(
+            !config.enabled || !catalog.enabled_policy_terminal,
+            "policy unavailable"
+        );
+        let next = (config, catalog.installed_manifest_sha256);
+        if self.installed != Some(next) {
+            self.revision += 1;
+            let generation = ContentPolicyGeneration::new(self.revision).context("generation")?;
+            let rules = compile(self.profiles[0], generation, &self.blocker, config).await?;
+            for id in self.profiles {
+                ensure!(install(id, generation, rules.clone()) == NativeDispatch::Scheduled);
+            }
+            self.installed = Some(next);
+        }
+        Ok(catalog)
     }
 }
 
@@ -129,16 +176,15 @@ async fn install_sites(
 }
 
 async fn compile(
-    profiles: [ProfileId; 2],
+    profile: ProfileId,
     generation: ContentPolicyGeneration,
-    engine: &WebviewEngine,
     blocker: &ManagedBlocker,
-    config: zephium_core::blocker::BlockerConfig,
-) -> Result<()> {
+    config: BlockerConfig,
+) -> Result<Arc<ContentRules>> {
     let (send, recv) = oneshot::channel();
     ensure!(
         blocker.compile(
-            profiles[0],
+            profile,
             generation,
             config,
             Box::new(move |v| {
@@ -155,11 +201,235 @@ async fn compile(
         rules.enabled() == config.enabled
             && (!config.enabled || rules.coverage().has_blocking_entries())
     );
-    for id in profiles {
-        ensure!(
-            engine.install_content_rules(id, generation, rules.clone())
-                == NativeDispatch::Scheduled
-        );
+    Ok(rules)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::{mpsc, RwLock};
+    use tokio::time::timeout;
+    use zephium_core::blocker::{
+        NetworkDecision, NetworkRequest, NetworkRequestSourceKind, NetworkResourceType,
+    };
+
+    const LIMIT: Duration = Duration::from_secs(6);
+    const BOTH: &str = "https://always.invalid/ad.js";
+    const OLD: &str = "https://old.invalid/ad.js";
+    const NEW: &str = "https://new.invalid/ad.js";
+    const CANDIDATE: &str = "||always.invalid^\n||new.invalid^";
+
+    fn blocked(rules: &ContentRules, url: &str) -> bool {
+        let request = NetworkRequest::top_level_approximation(
+            url,
+            "https://publisher.invalid/",
+            "GET",
+            NetworkResourceType::Script,
+            NetworkRequestSourceKind::Document,
+        )
+        .unwrap();
+        rules.runtime_policy().unwrap().decide(&request) == NetworkDecision::Block
     }
-    Ok(())
+
+    type Installed = Arc<RwLock<HashMap<ProfileId, Arc<ContentRules>>>>;
+
+    struct Run {
+        driver: Protection,
+        installed: Installed,
+        validation: tokio::sync::mpsc::Receiver<ContentRuleValidationCompletion>,
+        _root: tempfile::TempDir,
+    }
+
+    impl Run {
+        async fn start(candidate: &str) -> Self {
+            let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+            zephium_blocker_update::stage_test_update(
+                root.path().join("blocker-official-v1"),
+                "||always.invalid^\n||old.invalid^",
+                candidate,
+            )
+            .unwrap();
+            let (send, validation) = tokio::sync::mpsc::channel(1);
+            let blocker = blocker_service::start_with_updates(
+                root.path(),
+                Arc::new(move |_, done| {
+                    send.try_send(done).unwrap();
+                }),
+                None,
+            )
+            .unwrap();
+            let mut run = Self {
+                driver: Protection::new(
+                    [ProfileId::from(1), ProfileId::from(2)],
+                    blocker,
+                    tokio::sync::watch::channel(Default::default()).0,
+                    true,
+                ),
+                installed: Installed::default(),
+                validation,
+                _root: root,
+            };
+            let catalog = run.update().await;
+            assert!(catalog.candidate_revision.is_some());
+            let installed = run.installed.read().unwrap();
+            assert_eq!(installed.len(), 2);
+            for rules in installed.values() {
+                assert_eq!(
+                    [BOTH, OLD, NEW].map(|url| blocked(rules, url)),
+                    [true, true, false],
+                    "{:?}",
+                    rules.runtime_policy().unwrap().diagnostics()
+                );
+            }
+            drop(installed);
+            run
+        }
+
+        async fn update(&mut self) -> BlockerCatalogSnapshot {
+            self.driver
+                .update(BlockerConfig::default(), |id, _, rules| {
+                    self.installed.write().unwrap().insert(id, rules);
+                    NativeDispatch::Scheduled
+                })
+                .await
+                .unwrap()
+        }
+
+        async fn next(&mut self) -> BlockerCatalogSnapshot {
+            self.driver.wait().await;
+            self.update().await
+        }
+
+        async fn finish(&mut self) -> BlockerCatalogSnapshot {
+            loop {
+                let catalog = self.next().await;
+                if catalog.candidate_revision.is_none() {
+                    return catalog;
+                }
+            }
+        }
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            let _ = self
+                .driver
+                .blocker
+                .shutdown_until(Instant::now() + Duration::from_secs(2));
+        }
+    }
+
+    #[tokio::test]
+    async fn both_profiles_block_through_replacement_and_release_the_old_matcher() {
+        let mut run = Run::start(CANDIDATE).await;
+        let installed = run.installed.clone();
+        let (old, matcher) = {
+            let profiles = installed.read().unwrap();
+            let old = &profiles[&run.driver.profiles[0]];
+            (
+                Arc::downgrade(old),
+                Arc::downgrade(old.runtime_policy().unwrap()),
+            )
+        };
+        let (started, ready) = oneshot::channel();
+        let (stop, done) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let check = || {
+                let profiles = installed.read().unwrap();
+                assert_eq!(profiles.len(), 2);
+                for rules in profiles.values() {
+                    assert!(
+                        blocked(rules, BOTH),
+                        "{:?}",
+                        rules.runtime_policy().unwrap().diagnostics()
+                    );
+                }
+            };
+            check();
+            started.send(()).unwrap();
+            while matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                check();
+                std::thread::yield_now();
+            }
+            check();
+        });
+        ready.await.unwrap();
+        timeout(LIMIT, async {
+            let candidate = run.next().await.candidate_revision.unwrap();
+            let done = run.validation.recv().await.unwrap();
+            assert!(old.upgrade().is_some());
+            done.finish(ContentRuleValidationOutcome::Valid);
+            assert_eq!(run.finish().await.installed_revision, Some(candidate));
+            assert!(old.upgrade().is_none() && matcher.upgrade().is_none());
+        })
+        .await
+        .expect("replacement waited for the ten-second tick");
+        let _ = stop.send(());
+        reader.join().unwrap();
+        for rules in run.installed.read().unwrap().values() {
+            assert_eq!(
+                [BOTH, OLD, NEW].map(|url| blocked(rules, url)),
+                [true, false, true],
+                "{:?}",
+                rules.runtime_policy().unwrap().diagnostics()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_compile_failure_keeps_the_installed_rules() {
+        // The store accepts the list, but a single line exceeds the compiler limit.
+        let mut run = Run::start(&format!("{CANDIDATE}\n||{}^", "a".repeat(65536))).await;
+        let old = Arc::downgrade(&run.installed.read().unwrap()[&run.driver.profiles[0]]);
+        let catalog = timeout(LIMIT, run.finish()).await.unwrap();
+        assert_eq!(
+            catalog.phase,
+            BlockerCatalogPhase::Failed(BlockerCatalogFailure::Catalog)
+        );
+        assert!(run.validation.try_recv().is_err());
+        for rules in run.installed.read().unwrap().values() {
+            assert!(Arc::ptr_eq(rules, &old.upgrade().unwrap()));
+            assert!(blocked(rules, OLD) && blocked(rules, BOTH) && !blocked(rules, NEW));
+        }
+    }
+
+    #[tokio::test]
+    async fn native_rejection_leaves_both_profiles_protected() {
+        let mut run = Run::start(CANDIDATE).await;
+        timeout(LIMIT, async {
+            run.next().await;
+            let done = run.validation.recv().await.unwrap();
+            done.finish(ContentRuleValidationOutcome::Rejected(
+                zephium_core::blocker::ContentRuleApplyFailure::NativeCompilation,
+            ));
+            let catalog = run.finish().await;
+            assert_eq!(
+                catalog.phase,
+                BlockerCatalogPhase::Failed(BlockerCatalogFailure::Catalog)
+            );
+            for rules in run.installed.read().unwrap().values() {
+                assert!(blocked(rules, OLD) && blocked(rules, BOTH) && !blocked(rules, NEW));
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_completion_before_wait_wakes_once_then_respects_the_retry_deadline() {
+        let mut run = Run::start(CANDIDATE).await;
+        timeout(LIMIT, async {
+            run.next().await;
+            let done = run.validation.recv().await.unwrap();
+            done.finish(ContentRuleValidationOutcome::Unavailable);
+            assert!(run.next().await.candidate_revision.is_some());
+        })
+        .await
+        .unwrap();
+        assert!(timeout(Duration::from_millis(100), run.driver.wait())
+            .await
+            .is_err());
+        assert!(run.validation.try_recv().is_err());
+    }
 }

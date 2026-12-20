@@ -866,9 +866,8 @@ pub(super) fn object_name_for_test(hash: &[u8; 32]) -> String {
     object_name(hash)
 }
 
-/// A valid copy of `filter`'s list with enough rules for its spec.
-#[cfg(test)]
-pub(super) fn test_list(filter: OfficialFilter) -> Vec<u8> {
+#[cfg(any(test, feature = "test-official-store"))]
+fn test_header(filter: OfficialFilter) -> String {
     let spec = spec(filter);
     let mut text = String::new();
     if spec.adblock_header {
@@ -882,6 +881,64 @@ pub(super) fn test_list(filter: OfficialFilter) -> Vec<u8> {
         text.push_str(homepage);
         text.push('\n');
     }
+    text
+}
+
+/// Stage two local packages through the real store for offline host tests.
+#[cfg(feature = "test-official-store")]
+pub fn stage_test_update(root: PathBuf, current: &str, candidate: &str) -> Result<(), StoreError> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut store = OfficialStore::open(root, 1, now)?;
+    for (first, rules) in [(true, current), (false, candidate)] {
+        let mut sources = Vec::new();
+        for filter in OfficialFilter::ALL {
+            let mut text = test_header(filter);
+            if filter == OfficialFilter::EasyList {
+                text.push_str("||doubleclick.com^\n");
+                text.push_str(rules);
+                text.push('\n');
+            } else if filter == OfficialFilter::EasyPrivacy {
+                text.push_str("||googletagmanager.com^\n");
+            }
+            // Keep the publisher's minimums without crowding the tested hosts.
+            for n in 0..spec(filter).min_rules {
+                text.push_str(&format!("||padding{n}.{}.test^\n", filter.id()));
+            }
+            while text.len() < spec(filter).min_bytes {
+                text.push_str("! padding for the local list\n");
+            }
+            sources.push(store.put_source(
+                filter,
+                text.as_bytes(),
+                FilterValidators::default(),
+                None,
+            )?);
+        }
+        let package = store.new_package(sources, now)?;
+        let mut record = store.record.clone();
+        record.highest_revision = package.identity.revision;
+        if first {
+            record.current = Some(package);
+        } else {
+            record.candidate = Some(package);
+        }
+        record.due = now + DAY;
+        for schedule in &mut record.schedule {
+            schedule.checked = Some(now);
+            schedule.due = record.due;
+        }
+        store.persist(record)?;
+    }
+    Ok(())
+}
+
+/// A valid copy of `filter`'s list with enough rules for its spec.
+#[cfg(test)]
+pub(super) fn test_list(filter: OfficialFilter) -> Vec<u8> {
+    let mut text = test_header(filter);
     for n in 0..12000 {
         text.push_str(&format!("||ads{n}.{}.example.invalid^\n", filter.id()));
     }

@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 default = []
+test-official-store = ["official-https"]
 official-https = ["dep:rustix", "dep:tokio", "dep:windows", "dep:zephium-update-transport"]
 tuf = [
     "dep:async-trait",

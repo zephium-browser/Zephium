@@ -626,11 +626,12 @@ impl Shell {
                 let Some(c) = flow.collects.iter().find(|c| c.id == piece.id) else {
                     continue;
                 };
-                let Some((&id, _)) = state.canvas.pieces.iter().find(|(_, p)| p.id == piece.id)
-                else {
+                // Its own card may be out of view, where its reading isn't loaded.
+                let kind = p::CardKind::Piece(piece.id);
+                let Some(card) = self.cards().iter().find(|c| c.kind == kind) else {
                     continue;
                 };
-                let view = self.piece_view(id, piece, c);
+                let view = self.piece_view(card.id, piece, c);
                 rows.push(view);
             }
             let view = flow::BoardView {

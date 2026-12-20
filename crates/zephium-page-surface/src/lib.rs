@@ -420,9 +420,7 @@ impl Surface {
         self.native.click(x, y)
     }
 
-    /// The same press sent to the window, which finds the page under it and
-    /// gives it the keyboard.
-    #[cfg(target_os = "macos")]
+    /// Prepare a window press once the page has painted.
     pub fn replay_press(&self, x: f64, y: f64) -> Result<Option<platform::Sent>> {
         let p = self
             .placement

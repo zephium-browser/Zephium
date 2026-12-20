@@ -48,9 +48,11 @@ impl Shell {
         if self.store.link.private {
             return;
         }
+        // A tilted wheel supplies steps without a release.
+        let wheel = cfg!(windows) && matches!(e.delta, ScrollDelta::Lines(_));
         let delta = match e.delta {
             ScrollDelta::Pixels(delta) => delta,
-            ScrollDelta::Lines(_) if cfg!(windows) => e.delta.pixel_delta(size::row()),
+            ScrollDelta::Lines(_) if wheel => e.delta.pixel_delta(size::row()),
             _ => return,
         };
         if e.touch_phase == TouchPhase::Started {
@@ -64,7 +66,8 @@ impl Shell {
             }
             return;
         }
-        if !cfg!(windows) && !self.side.swiping {
+        // What glides on after the fingers lift moves nothing here.
+        if !wheel && !self.side.swiping {
             return;
         }
         self.side.swipe += f32::from(delta.x);
@@ -75,8 +78,7 @@ impl Shell {
                 self.side.swipe_end = None;
             }
             TouchPhase::Ended => self.end_swipe(w, cx),
-            // Windows supplies horizontal wheel deltas without a release.
-            TouchPhase::Moved if cfg!(windows) && !self.side.swiping => {
+            TouchPhase::Moved if wheel => {
                 self.side.swipe_end = Some(cx.spawn_in(w, async move |this, cx| {
                     cx.background_executor()
                         .timer(zephium_ui::motion::REVEAL)
@@ -208,5 +210,63 @@ impl Shell {
         };
         self.enqueue(ask);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::bench::{run, Bench};
+
+    fn here(b: &mut Bench) -> Option<usize> {
+        b.read(|s| {
+            let places = &s.store.state.places;
+            places.spaces.iter().position(|v| v.id == places.space)
+        })
+    }
+
+    fn swipe(b: &mut Bench, parts: &[(TouchPhase, f32)]) -> anyhow::Result<()> {
+        b.update(|s, w, cx| {
+            for (touch_phase, x) in parts {
+                let delta = ScrollDelta::Pixels(gpui::point(px(*x), px(0.)));
+                let event = ScrollEvent {
+                    delta,
+                    touch_phase: *touch_phase,
+                    ..Default::default()
+                };
+                s.swipe_space(&event, w, cx);
+            }
+        })
+    }
+
+    #[test]
+    fn only_the_fingers_move_between_spaces_and_not_the_glide() -> anyhow::Result<()> {
+        use TouchPhase::{Ended, Moved, Started};
+        run(|b| {
+            b.update(Shell::create_space)?;
+            b.settle(|_| true, |s| s.store.state.places.spaces.len() == 2)?;
+            assert_eq!(here(b), Some(1));
+            // A short swipe stays, however far it glides.
+            swipe(
+                b,
+                &[(Started, 10.), (Moved, 20.), (Ended, 0.), (Moved, 400.)],
+            )?;
+            assert_eq!(b.read(|s| (s.side.swipe, s.side.swiping)), (0., false));
+            assert_eq!(here(b), Some(1));
+            // A long one moves once, as the fingers lift.
+            swipe(
+                b,
+                &[(Started, 10.), (Moved, 200.), (Ended, 0.), (Moved, 400.)],
+            )?;
+            b.settle(
+                |_| true,
+                |s| {
+                    let places = &s.store.state.places;
+                    places.spaces.first().is_some_and(|v| v.id == places.space)
+                },
+            )?;
+            assert_eq!(b.read(|s| s.side.swipe), 0.);
+            Ok(())
+        })
     }
 }

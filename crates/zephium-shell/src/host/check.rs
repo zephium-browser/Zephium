@@ -28,6 +28,13 @@ impl Surfaces {
 }
 
 impl Surfaces {
+    fn check_click_target(&self, id: CardId, url: &str) -> Result<()> {
+        let main = self.main.as_ref().context("missing host")?.borrow();
+        let p = main.resident(id).context("missing card")?;
+        ensure!(self.presented(id) && p.url == url && !main.covered);
+        Ok(())
+    }
+
     pub(crate) fn page_stage(&self, id: CardId) -> Option<zephium_core::ids::WindowId> {
         self.main.as_ref()?.borrow().resident(id).map(|p| p.stage)
     }
@@ -47,9 +54,7 @@ impl crate::check::Capture for Surfaces {
     }
 
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()> {
-        let main = self.main.as_ref().context("missing host")?.borrow();
-        let p = main.resident(id).context("missing card")?;
-        ensure!(self.presented(id) && p.url == url && !main.covered);
+        self.check_click_target(id, url)?;
         self.surfaces
             .get(&id)
             .map(|(_, s)| s)
@@ -57,13 +62,16 @@ impl crate::check::Capture for Surfaces {
             .replay_click(100., y)
     }
 
-    fn press(&self, id: CardId, y: f64) -> Result<Option<Press>> {
+    fn press(&self, id: CardId, url: Option<&str>, y: f64) -> Result<Option<Press>> {
+        if let Some(url) = url {
+            self.check_click_target(id, url)?;
+        }
         let (_stage, surface) = self.surfaces.get(&id).context("missing surface")?;
+        let Some(press) = surface.replay_press(100., y)? else {
+            return Ok(None);
+        };
         #[cfg(target_os = "macos")]
         {
-            let Some(press) = surface.replay_press(100., y)? else {
-                return Ok(None);
-            };
             let main = self.main.as_ref().context("missing host")?.borrow();
             println!(
                 "SEEN press current={} covered={} placed={} shown={} presented={}",
@@ -73,12 +81,14 @@ impl crate::check::Capture for Surfaces {
                 main.shown_pages().count(),
                 self.presented(id)
             );
-            Ok(Some(Box::new(move || press.send())))
+            Ok(Some(Box::new(move || {
+                press.send();
+                Ok(())
+            })))
         }
         #[cfg(target_os = "windows")]
         {
-            surface.replay_click(100., y)?;
-            Ok(Some(Box::new(|| ())))
+            Ok(Some(Box::new(move || press.send())))
         }
     }
 
@@ -221,7 +231,7 @@ impl Surfaces {
     }
 
     /// A letter typed while this page is in front of its window.
-    pub(crate) fn letter(&self, id: CardId, letter: char) -> Result<Press> {
+    pub(crate) fn letter(&self, id: CardId, letter: char) -> Result<Box<dyn FnOnce()>> {
         let surface = self.surfaces.get(&id).map(|(_, s)| s);
         let surface = surface.context("missing surface")?;
         #[cfg(target_os = "macos")]

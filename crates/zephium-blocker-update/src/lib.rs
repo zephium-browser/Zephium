@@ -13,6 +13,8 @@ mod manifest;
 mod official;
 #[cfg(feature = "official-https")]
 mod official_store;
+#[cfg(feature = "test-official-store")]
+pub use official_store::stage_test_update;
 mod types;
 
 #[cfg(any(feature = "tuf", feature = "official-https"))]
