@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use zephium_core::ports::engine::{ContentScope, UserContentGeneration, UserContentSettlement};
 
-const MAX_USER_CONTENT_SCOPES: usize = zephium_core::session::MAX_SESSION_PROFILES + 1;
+const MAX_USER_CONTENT_SCOPES: usize =
+    zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES + 1;
 
 #[derive(Clone, Copy)]
 struct ScopeStatus {
@@ -247,6 +248,19 @@ mod tests {
                 UserContentObservation::Changed
             );
         }
+        for raw in (zephium_core::session::MAX_SESSION_PROFILES + 1)
+            ..=(zephium_core::session::MAX_SESSION_PROFILES
+                + zephium_core::session::MAX_SESSION_SPACES)
+        {
+            assert_eq!(
+                status.observe(
+                    ContentScope::Profile(zephium_core::ids::ProfileId::from(raw as u128)),
+                    generation(1),
+                    &applied,
+                ),
+                UserContentObservation::Changed
+            );
+        }
         assert_eq!(status.degraded_scope_count(), 0);
         assert_eq!(
             status.observe(
@@ -268,6 +282,19 @@ mod tests {
             UserContentObservation::Changed
         );
         for raw in 1..=zephium_core::session::MAX_SESSION_PROFILES {
+            assert_eq!(
+                status.observe(
+                    ContentScope::Profile(zephium_core::ids::ProfileId::from(raw as u128)),
+                    generation(2),
+                    &unavailable,
+                ),
+                UserContentObservation::Changed
+            );
+        }
+        for raw in (zephium_core::session::MAX_SESSION_PROFILES + 1)
+            ..=(zephium_core::session::MAX_SESSION_PROFILES
+                + zephium_core::session::MAX_SESSION_SPACES)
+        {
             assert_eq!(
                 status.observe(
                     ContentScope::Profile(zephium_core::ids::ProfileId::from(raw as u128)),

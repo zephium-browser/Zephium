@@ -201,7 +201,7 @@ fn open_with_os(path: &std::path::Path) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_shell_path(path: &std::path::Path, reveal: bool) -> bool {
+pub(crate) fn windows_shell_path(path: &std::path::Path, reveal: bool) -> bool {
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::System::Com::{

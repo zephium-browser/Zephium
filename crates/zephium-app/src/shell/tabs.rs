@@ -598,7 +598,7 @@ impl Shell {
     /// The profile join prevents a stale or cross-profile callback from
     /// removing any ordinary tab or a replacement extension tab.
     pub(super) fn close_extension_owned_marker(&mut self, profile: ProfileId, id: ItemId) {
-        if self.profile_of_item(id) != Some(profile)
+        if self.storage_profile_of_item(id) != Some(profile)
             || !self
                 .items
                 .tab(id)
@@ -675,7 +675,7 @@ impl Shell {
             self.tab_previews.forget(item);
             self.new_tab_destinations.remove(&item);
             self.sources.retain(|held| held != item);
-            if let Some(profile) = self.profile_of_item(item) {
+            if let Some(profile) = self.storage_profile_of_item(item) {
                 self.engine.forget_discarded_state(profile, Some(item));
             }
             pending.extend_from_slice(self.items.children(item));

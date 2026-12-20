@@ -422,7 +422,21 @@ impl IndicatorTracker {
         {
             entry.state = IndicatorEntryState::Held;
             entry.speed_bps = 0.0;
+            // A held file was received in full and waits only for the
+            // person: its ring is complete, never the last sample's share.
+            match entry.total {
+                Some(total) if total > 0 => entry.received = total,
+                _ if entry.received > 0 => entry.total = Some(entry.received),
+                _ => {}
+            }
         }
+    }
+
+    /// Takes a transfer off the list without a result: it was handed to
+    /// another downloader before it wrote anything.
+    pub fn withdraw(&mut self, profile: ProfileId, id: &str) {
+        self.active
+            .retain(|entry| !(entry.id == id && entry.profile == profile));
     }
 
     /// Updates progress from a sampling tick. Samples closer together than
@@ -1190,6 +1204,28 @@ mod tests {
         let resuming = tracker.snapshot(p, start + Duration::from_secs(31));
         assert_eq!(resuming.entries[0].state, IndicatorEntryState::Downloading);
         assert_eq!(resuming.total_speed_bps, 0);
+    }
+
+    #[test]
+    fn a_held_download_shows_its_full_ring_whatever_the_last_sample_said() {
+        let p = profile();
+        let start = Instant::now();
+        let mut tracker = IndicatorTracker::new();
+        // WebView2's last sample before completion came in at 0 bytes.
+        tracker.started(p, "a", "setup.exe", Some(4096), start);
+        tracker.progress(p, "a", 0, Some(4096), start + Duration::from_millis(250));
+        tracker.held(p, "a");
+        let held = tracker.snapshot(p, start + Duration::from_millis(300));
+        assert_eq!(held.entries[0].percent, Some(100));
+        assert_eq!(held.entries[0].received, 4096);
+        // No size was ever known: what arrived is the whole file.
+        tracker.started(p, "b", "tool.msi", None, start);
+        tracker.progress(p, "b", 2048, None, start + Duration::from_millis(250));
+        tracker.held(p, "b");
+        let held = tracker.snapshot(p, start + Duration::from_millis(300));
+        let b = held.entries.iter().find(|e| e.id == "b").unwrap();
+        assert_eq!(b.percent, Some(100));
+        assert_eq!(b.total, Some(2048));
     }
 
     #[test]

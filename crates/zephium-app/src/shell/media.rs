@@ -88,11 +88,12 @@ impl Shell {
         } else {
             media.artist.clone()
         };
+        let icon_profile = self.storage_profile_of_item(id).or(profile);
         let view = MediaPlayerView {
             tab_id: id.to_string(),
             title,
             artist,
-            icon: self.tab_icon(id, tab, profile),
+            icon: self.tab_icon(id, tab, icon_profile),
             duration: media.duration,
             position: media.position,
             rate: media.rate,

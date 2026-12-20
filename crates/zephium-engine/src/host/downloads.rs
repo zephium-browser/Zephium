@@ -11,6 +11,8 @@ mod platform;
 mod recovery;
 mod site;
 mod ui;
+#[cfg(target_os = "windows")]
+pub(in crate::host) use platform::{cookie_header, take_string};
 use platform::{Delegate, DialogLease, DirectoryPanel, Native, SavePanel, Source, Timer};
 pub(in crate::host) use site::SiteAsk;
 
@@ -502,7 +504,14 @@ impl Downloads {
                 transfer.record.insecure,
             ) {
                 // Received in full, but not placed among the person's files
-                // until they have been asked.
+                // until they have been asked: its progress is complete.
+                match transfer.record.total {
+                    Some(total) if total > 0 => transfer.record.received = total,
+                    _ if transfer.record.received > 0 => {
+                        transfer.record.total = Some(transfer.record.received);
+                    }
+                    _ => {}
+                }
                 transfer.record.state = DownloadState::Held;
                 // The native transfer is complete: nothing writes any more.
                 transfer.record.writer_released = true;
@@ -1368,6 +1377,45 @@ fn log_warning(arguments: std::fmt::Arguments<'_>) {
     let mut stderr = stderr.lock();
     let _ = stderr.write_fmt(arguments);
     let _ = stderr.write_all(b"\n");
+}
+
+/// A browser download handed to the Prism download manager instead of
+/// WebView2's own transfer. Carries the Space's cookies for the URL in
+/// memory only; never log it.
+pub struct PrismHandoffRequest {
+    pub storage_profile: ProfileId,
+    pub url: String,
+    pub file_name: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub cookies: Option<String>,
+}
+
+impl std::fmt::Debug for PrismHandoffRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrismHandoffRequest")
+            .field("total_bytes", &self.total_bytes)
+            .field("has_cookies", &self.cookies.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Decides, synchronously on the UI thread and without IO, whether a Space
+/// hands a download of this size to Prism; then receives it.
+pub struct PrismHandoff {
+    pub wants: Arc<dyn Fn(ProfileId, Option<u64>) -> bool + Send + Sync>,
+    pub take: Arc<dyn Fn(PrismHandoffRequest) + Send + Sync>,
+}
+
+static PRISM_HANDOFF: std::sync::OnceLock<PrismHandoff> = std::sync::OnceLock::new();
+
+/// Registers the Prism handoff once; later calls are ignored.
+pub fn set_prism_handoff(handoff: PrismHandoff) {
+    let _ = PRISM_HANDOFF.set(handoff);
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(in crate::host) fn prism_handoff() -> Option<&'static PrismHandoff> {
+    PRISM_HANDOFF.get()
 }
 
 #[cfg(test)]

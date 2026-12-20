@@ -55,7 +55,7 @@ impl Hub {
         }
         let mut grouped: HashMap<ProfileId, Vec<(String, String)>> = HashMap::new();
         for (profile, url, title) in visits {
-            if self.registry.contains(&profile)
+            if self.knows(profile)
                 && !self.degraded_profiles.contains(&profile)
                 && navigation::is_allowed_str(&url)
             {
@@ -125,7 +125,7 @@ impl Hub {
         query: &str,
         limit: u32,
     ) -> Vec<HistoryHit> {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || query.len() > MAX_HISTORY_QUERY_BYTES
             || limit == 0
@@ -248,7 +248,7 @@ impl Hub {
         before: Option<i64>,
         limit: u32,
     ) -> Result<Vec<HistoryVisit>, HistoryPageError> {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
         {
@@ -348,7 +348,7 @@ impl Hub {
         profile: ProfileId,
         visits: &[ImportedVisit],
     ) -> Option<u32> {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
         {
@@ -416,7 +416,7 @@ impl Hub {
         profile: ProfileId,
         urls: &[String],
     ) -> Option<u32> {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
             || urls.is_empty()
@@ -471,7 +471,7 @@ impl Hub {
         profile: ProfileId,
         since: Option<i64>,
     ) -> Option<u32> {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
         {
@@ -522,7 +522,7 @@ impl Hub {
     /// publishes a title, so the row initially holds a URL-derived placeholder.
     /// The real title replaces it while that visit is still the newest one.
     pub(crate) fn amend_visit_title(&mut self, profile: ProfileId, url: &str, title: &str) {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
             || !navigation::is_allowed_str(url)
@@ -707,7 +707,7 @@ impl Hub {
     /// newest visits first, and whether every place was read. Bounded by row
     /// counts and a time budget.
     pub(crate) fn site_origins(&mut self, profile: ProfileId, site: &str) -> (Vec<String>, bool) {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
             || !zephium_core::browsing_data::is_site_name(site)
@@ -1020,7 +1020,7 @@ impl Hub {
         profile: ProfileId,
         request: HistoryRequest,
     ) -> HistoryReply {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
         {

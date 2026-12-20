@@ -307,6 +307,7 @@ fn activity_deletion_unblocks_survivor_fifo_without_unrelated_traffic() {
             profile: ProfileId::from(3),
             name: "Work".into(),
             look: Default::default(),
+            storage_profile: Some(ProfileId::from(3)),
         }],
         active_space: Some(SpaceId::from(4)),
         ..SessionState::default()

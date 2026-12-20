@@ -7,6 +7,7 @@ use std::{fs, path::Path};
 pub const HOST_DIRECTORY: &str = "zephium-windows-host";
 const READY_FILE: &str = "zephium-windows-prepared.txt";
 const OBSERVER: &str = include_str!("windows/action-observer.js");
+const WORKER_TABS: &str = include_str!("windows/worker-tabs.js");
 const WORKER_COMPAT: &str = include_str!("windows/worker-compat.js");
 const HOST_SCRIPT: &str = include_str!("windows/action-host.js");
 const NATIVE_SHIM: &str = include_str!("windows/native-shim.js");
@@ -29,7 +30,7 @@ pub fn prepare(dir: &Path, sites: Option<&[String]>) -> Result<(), String> {
     fs::create_dir(&owned).map_err(|e| e.to_string())?;
     fs::write(
         owned.join("observer.js"),
-        format!("{WORKER_COMPAT}\n{OBSERVER}\n{NATIVE_SHIM}"),
+        format!("{WORKER_TABS}\n{WORKER_COMPAT}\n{OBSERVER}\n{NATIVE_SHIM}"),
     )
     .map_err(|e| e.to_string())?;
     fs::write(
@@ -183,6 +184,7 @@ pub fn access_revision(sites: Option<&[String]>) -> String {
     let mut hash = Sha256::new();
     hash.update(b"zephium-windows-manifest-v3");
     hash.update(OBSERVER);
+    hash.update(WORKER_TABS);
     hash.update(WORKER_COMPAT);
     hash.update(HOST_SCRIPT);
     hash.update(NATIVE_SHIM);
@@ -444,6 +446,9 @@ mod tests {
         assert!(!sandbox.contains("native-shim.js"));
         let observer = fs::read_to_string(dir.join(HOST_DIRECTORY).join("observer.js")).unwrap();
         assert!(observer.contains("connectNative"));
+        assert!(observer.contains("__zephiumActiveTab"));
+        assert!(observer.contains("__zephiumGetActiveTab"));
+        assert!(observer.contains("detectLanguage"));
         let host = fs::read_to_string(dir.join(HOST_DIRECTORY).join("host.js")).unwrap();
         assert!(host.contains("__zephiumNative"));
         assert!(

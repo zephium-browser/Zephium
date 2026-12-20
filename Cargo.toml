@@ -3,6 +3,7 @@ resolver = "2"
 members = ["crates/*", "desktop", "xtask"]
 exclude = [
     "vendor/adblock",
+    "vendor/prism",
     "vendor/tao",
     "vendor/tauri",
     "vendor/tauri-runtime-wry",
@@ -36,6 +37,7 @@ zephium-notes = { path = "crates/zephium-notes", version = "=0.1.0" }
 zephium-import = { path = "crates/zephium-import", version = "=0.1.0" }
 zephium-private-fs = { path = "crates/zephium-private-fs", version = "=0.1.0" }
 zephium-store = { path = "crates/zephium-store", version = "=0.1.0" }
+zephium-prism = { path = "crates/zephium-prism", version = "=0.1.0" }
 zephium-voice = { path = "crates/zephium-voice", version = "=0.1.0" }
 zephium-update-transport = { path = "crates/zephium-update-transport", version = "=0.1.0", default-features = false }
 zephium-app = { path = "crates/zephium-app", version = "=0.1.0" }

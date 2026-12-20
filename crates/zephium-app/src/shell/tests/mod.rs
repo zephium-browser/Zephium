@@ -343,6 +343,7 @@ pub(crate) struct FakeEngine {
     pub(crate) popup_sites: Mutex<Vec<(ProfileId, Vec<String>)>>,
     pub(crate) download_sites: Mutex<Vec<DownloadSitesPushed>>,
     warm_spare_calls: std::sync::atomic::AtomicUsize,
+    warm_spare_partitions: Mutex<Vec<Partition>>,
     release_spare_calls: std::sync::atomic::AtomicUsize,
     media_capture_stops: Mutex<Vec<(ItemId, NavigationPresentationId)>>,
     navigation_requests: Mutex<Vec<NavigationRequestId>>,
@@ -416,6 +417,10 @@ impl FakeEngine {
     fn warm_spare_calls(&self) -> usize {
         self.warm_spare_calls
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn warm_spare_partitions(&self) -> Vec<Partition> {
+        self.warm_spare_partitions.lock().unwrap().clone()
     }
     fn last_layout(&self) -> Vec<String> {
         self.calls
@@ -1117,9 +1122,10 @@ impl Engine for FakeEngine {
         self.native_admission()
     }
     fn set_shortcuts(&self, _shortcuts: Vec<zephium_core::ports::engine::Shortcut>) {}
-    fn warm_spare(&self, _partition: Partition) {
+    fn warm_spare(&self, partition: Partition) {
         self.warm_spare_calls
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.warm_spare_partitions.lock().unwrap().push(partition);
     }
     fn release_spare(&self) {
         self.release_spare_calls
@@ -1211,6 +1217,7 @@ pub(crate) struct FakeStore {
         Mutex<std::collections::HashMap<ProfileId, zephium_core::blocker::BlockerStatistics>>,
     pub(crate) statistics_writes: std::sync::atomic::AtomicUsize,
     saved: Mutex<Option<SessionState>>,
+    purged_storage_profiles: Mutex<Vec<ProfileId>>,
     events: Mutex<Vec<&'static str>>,
     flush_result: Mutex<Option<bool>>,
     shutdown_outcome: Mutex<Option<StoreShutdownOutcome>>,
@@ -1329,6 +1336,9 @@ type AvatarWrite = (
 );
 
 impl FakeStore {
+    pub(crate) fn purged_storage_profiles(&self) -> Vec<ProfileId> {
+        self.purged_storage_profiles.lock().unwrap().clone()
+    }
     fn complete_blocker_update(&self, outcome: BlockerConfigUpdateOutcome) {
         let (_, _, _, done) = self
             .held_blocker_updates
@@ -1552,6 +1562,10 @@ impl Store for FakeStore {
         true
     }
 
+    fn purge_storage_profile_data(&self, profile: ProfileId) -> bool {
+        self.purged_storage_profiles.lock().unwrap().push(profile);
+        true
+    }
     fn save_session(&self, session: SessionState) {
         if let Some(order) = self.barrier_order.lock().unwrap().as_ref() {
             order.lock().unwrap().push("persist");
@@ -1639,15 +1653,24 @@ impl Store for FakeStore {
             .unwrap()
             .clone()
             .unwrap_or_else(|| {
-                state
+                let restored = zephium_core::session::restore(state.clone());
+                let mut seen = std::collections::HashSet::new();
+                let mut configs = Vec::new();
+                for profile in restored
                     .profiles
                     .iter()
-                    .map(|profile| ProfileBlockerConfig {
-                        profile: profile.id,
-                        revision: BlockerConfigRevision::INITIAL,
-                        config: BlockerConfig::default(),
-                    })
-                    .collect()
+                    .map(|profile| profile.id)
+                    .chain(restored.spaces.iter().map(|space| space.storage_profile))
+                {
+                    if seen.insert(profile) {
+                        configs.push(ProfileBlockerConfig {
+                            profile,
+                            revision: BlockerConfigRevision::INITIAL,
+                            config: BlockerConfig::default(),
+                        });
+                    }
+                }
+                configs
             });
         if profiles.is_empty() {
             SessionLoad::Loaded {
@@ -2608,6 +2631,7 @@ fn add_inactive_named_profile(shell: &mut Shell, seed: u128) -> ProfileId {
         profile,
         name: "Deletable".into(),
         look: Default::default(),
+        storage_profile: profile,
     }));
     profile
 }

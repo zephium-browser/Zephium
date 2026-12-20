@@ -90,6 +90,16 @@ export const architecture = {
             from: { element: { type: "features", captured: { module: "library" } } },
             allow: { to: { element: { type: "features", captured: { module: "downloads" } } } },
           },
+          // The Downloads page opens Settings → Downloads.
+          {
+            from: { element: { type: "features", captured: { module: "library" } } },
+            allow: { to: { element: { type: "features", captured: { module: "settings" } } } },
+          },
+          // Settings → Downloads shows the download manager's own preferences.
+          {
+            from: { element: { type: "features", captured: { module: "settings" } } },
+            allow: { to: { element: { type: "features", captured: { module: "downloads" } } } },
+          },
           {
             from: { file: { categories: "entry" } },
             allow: { to: element(["app", "shared", "styles"]) },

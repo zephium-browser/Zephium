@@ -180,6 +180,7 @@ pub(super) fn recover_spaces(
                 profile,
                 name: "Recovered drafts".into(),
                 look: Default::default(),
+                storage_profile: None,
             });
         }
     }
@@ -225,6 +226,7 @@ mod tests {
                     profile,
                     name: format!("Space {offset}"),
                     look: Default::default(),
+                    storage_profile: None,
                 });
             }
         }

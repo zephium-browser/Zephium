@@ -1635,3 +1635,27 @@ fn background_download_picker_rechecks_focus_before_native_presentation_on_both_
         assert!(choose[..recheck].contains("transfer.panel.is_none()"));
     }
 }
+
+#[test]
+fn auto_allow_answers_only_before_a_card_and_through_the_core_gate() {
+    let source = include_str!("../downloads/site.rs");
+    let hold = source
+        .split("fn hold_for_site(")
+        .nth(1)
+        .unwrap()
+        .split("pub(in crate::host) fn answer_site(")
+        .next()
+        .unwrap();
+    let gate = hold
+        .find("download_gate(remembered, hold.clicked, preferences.auto_allow_sites)")
+        .expect("auto-allow goes through the core gate");
+    // The site's own decision is read fresh, and the card is never built
+    // for a download auto-allow let through.
+    assert!(hold[..gate].contains(".sites"));
+    assert!(hold[..gate].contains("hold.request.is_some()"));
+    let card = hold.find("DownloadPermissionPrompt {").unwrap();
+    assert!(gate < card);
+    assert!(hold[gate..card].contains("== DownloadGate::Open"));
+    // Admission itself never auto-allows: it has no preferences yet.
+    assert!(source.contains("download_gate(remembered, clicked, false)"));
+}

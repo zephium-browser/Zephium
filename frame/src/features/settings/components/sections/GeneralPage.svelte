@@ -3,7 +3,6 @@
   import PreferenceSelect from "../PreferenceSelect.svelte";
   import ImportBrowserData from "../ImportBrowserData.svelte";
   import ExportBrowserData from "../ExportBrowserData.svelte";
-  import DownloadPreferences from "../DownloadPreferences.svelte";
   import LoginItemRow from "../LoginItemRow.svelte";
   import LanguageRow from "../LanguageRow.svelte";
   import StartupPages from "../StartupPages.svelte";
@@ -69,4 +68,3 @@
   <ImportBrowserData />
   <ExportBrowserData />
 </SettingsGroup>
-<DownloadPreferences />

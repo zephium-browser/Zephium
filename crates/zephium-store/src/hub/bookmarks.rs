@@ -69,7 +69,7 @@ impl Hub {
         profile: ProfileId,
         request: BookmarkRequest,
     ) -> BookmarkReply {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
         {
@@ -915,6 +915,7 @@ mod tests {
                 profile,
                 name: "Space".into(),
                 look: Default::default(),
+                storage_profile: Some(profile),
             }],
             items: Vec::new(),
             active_space: Some(space),

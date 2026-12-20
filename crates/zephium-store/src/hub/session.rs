@@ -8,6 +8,7 @@ pub(super) struct PreparedSession {
     state: SessionState,
     snapshot: String,
     pub(super) registry: HashSet<ProfileId>,
+    pub(super) storage_profiles: HashSet<ProfileId>,
 }
 
 /// Allocation-bounded wire representation for the authoritative snapshot.
@@ -46,6 +47,8 @@ struct BoundedSpace {
     name: String,
     #[serde(default)]
     look: zephium_core::spaces::SpaceLook,
+    #[serde(default)]
+    storage_profile: Option<ProfileId>,
 }
 
 fn space_look_bounded(look: &zephium_core::spaces::SpaceLook) -> bool {
@@ -187,6 +190,7 @@ impl BoundedSessionState {
                 profile: space.profile,
                 name: space.name,
                 look: space.look,
+                storage_profile: space.storage_profile,
             })
             .collect();
         let mut homes = HashMap::new();
@@ -521,6 +525,7 @@ mod qa_settings_recovery_tests {
                 profile,
                 name: "Browse".into(),
                 look: Default::default(),
+                storage_profile: Some(profile),
             }],
             items: vec![
                 PersistedItem {
@@ -1819,12 +1824,14 @@ mod space_look_wire_tests {
                     profile,
                     name: "Home".into(),
                     look: SpaceLook::default(),
+                    storage_profile: Some(profile),
                 },
                 PersistedSpace {
                     id: SpaceId::from(3),
                     profile,
                     name: "Studio".into(),
                     look,
+                    storage_profile: Some(ProfileId::from(30)),
                 },
             ],
             active_space: Some(SpaceId::from(3)),
@@ -1898,7 +1905,7 @@ impl Hub {
         {
             return Ok(());
         }
-        self.validate_session_transition(&prepared.registry)?;
+        self.validate_session_transition(&prepared.registry, &prepared.storage_profiles)?;
         self.commit_prepared_session(prepared, None)
     }
 
@@ -1931,28 +1938,39 @@ impl Hub {
             ));
         }
         let registry: HashSet<ProfileId> = s.profiles.iter().map(|profile| profile.id).collect();
+        let storage_profiles: HashSet<ProfileId> = s
+            .spaces
+            .iter()
+            .filter_map(|space| space.storage_profile)
+            .filter(|profile| !registry.contains(profile))
+            .collect();
         Ok(PreparedSession {
             state: s,
             snapshot,
             registry,
+            storage_profiles,
         })
     }
 
     pub(super) fn validate_session_transition(
         &self,
         next_registry: &HashSet<ProfileId>,
+        next_storage_profiles: &HashSet<ProfileId>,
     ) -> rusqlite::Result<()> {
         let pending_deletions = self.profile_deletion_journal_entries()?;
-        if pending_deletions
-            .iter()
-            .any(|deletion| next_registry.contains(&deletion.profile))
-        {
+        if pending_deletions.iter().any(|deletion| {
+            next_registry.contains(&deletion.profile)
+                || next_storage_profiles.contains(&deletion.profile)
+        }) {
             return Err(invalid_data(
                 "active profile collides with pending deletion authorization",
             ));
         }
         if let Some(dir) = &self.dir {
-            for added in next_registry.difference(&self.registry) {
+            for added in next_registry
+                .difference(&self.registry)
+                .chain(next_storage_profiles.difference(&self.storage_profiles))
+            {
                 if profile_artifacts_exist(dir, *added)? {
                     return Err(invalid_data(
                         "new profile id collides with unclaimed on-disk data",
@@ -1972,9 +1990,11 @@ impl Hub {
             state,
             snapshot,
             registry,
+            storage_profiles,
         } = prepared;
+        let cohort = self.profile_cohort();
         let tx = self.meta.transaction()?;
-        Self::validate_blocker_cohort_before_session_commit(&tx, &self.registry)?;
+        Self::validate_blocker_cohort_before_session_commit(&tx, &cohort)?;
         let backup_saved_at = now_secs();
         let mut inserted_backup = false;
         if let Some(source) = &self.pending_session_backup {
@@ -2027,7 +2047,9 @@ impl Hub {
                 ));
             }
         }
-        Self::reconcile_blocker_cohort_for_session_commit(&tx, &registry)?;
+        let mut next_cohort = registry.clone();
+        next_cohort.extend(storage_profiles.iter().copied());
+        Self::reconcile_blocker_cohort_for_session_commit(&tx, &next_cohort)?;
         let composer_erased = super::work_composer::retain_scopes(&tx, &state)?;
         let last = state
             .active_space
@@ -2070,6 +2092,7 @@ impl Hub {
             ));
         }
         self.registry = registry;
+        self.storage_profiles = storage_profiles;
         self.session_scopes = state
             .spaces
             .iter()
@@ -2088,8 +2111,10 @@ impl Hub {
         }
         // Release removed connections immediately. Their files remain until
         // exact journal authorization plus native-erasure proof permits purge.
+        let registry = &self.registry;
+        let storage_profiles = &self.storage_profiles;
         self.profiles
-            .retain(|profile, _| self.registry.contains(profile));
+            .retain(|profile, _| registry.contains(profile) || storage_profiles.contains(profile));
         self.session_backup_checkpoint_pending |= composer_erased;
         if self.session_backup_checkpoint_pending {
             checkpoint_session_backup(&self.meta)?;
@@ -2173,6 +2198,12 @@ impl Hub {
                         .map_err(|_| invalid_data("session backup repair could not be encoded"))?,
                 });
             }
+            self.storage_profiles = canonical
+                .spaces
+                .iter()
+                .filter_map(|space| space.storage_profile)
+                .filter(|profile| !self.registry.contains(profile))
+                .collect();
             self.session_scopes = canonical
                 .spaces
                 .iter()
@@ -2302,12 +2333,27 @@ impl Hub {
             ));
         }
         let canonical = core_session::canonicalize(out.clone());
-        if canonical != out {
+        if canonical.spaces.len() != out.spaces.len() {
             return Err(invalid_data(
                 "compatibility session is not in exact canonical form",
             ));
         }
-        Ok(Some(out))
+        let mut normalized = out.clone();
+        for (space, resolved) in normalized.spaces.iter_mut().zip(&canonical.spaces) {
+            space.storage_profile = resolved.storage_profile;
+        }
+        if canonical != normalized {
+            return Err(invalid_data(
+                "compatibility session is not in exact canonical form",
+            ));
+        }
+        self.storage_profiles = canonical
+            .spaces
+            .iter()
+            .filter_map(|space| space.storage_profile)
+            .filter(|profile| !self.registry.contains(profile))
+            .collect();
+        Ok(Some(canonical))
     }
 
     pub(crate) fn recovery_reason(&self) -> Option<&str> {
@@ -2631,6 +2677,7 @@ fn restarted_session(registry: &HashSet<ProfileId>, preserved: Option<&[u8]>) ->
                 profile: space.profile,
                 name: space.name,
                 look: space.look,
+                storage_profile: space.storage_profile,
             })
         })
         .collect();
@@ -2738,11 +2785,18 @@ mod essentials_per_space_tests {
     /// Two spaces in one profile, one in another, with the kept sites of the
     /// first profile in its second space and the other's in its only one.
     fn session(active: u128) -> SessionState {
-        let space = |id, profile| PersistedSpace {
+        let space = |id: u128, profile: u128| PersistedSpace {
             id: SpaceId::from(id),
             profile: ProfileId::from(profile),
             name: "Space".into(),
             look: Default::default(),
+            // The first Space of each profile is its primary identity; later
+            // Spaces carry their own explicit isolation identity.
+            storage_profile: Some(if id == HOME || id == WORK {
+                ProfileId::from(profile)
+            } else {
+                ProfileId::from(1000 + id)
+            }),
         };
         let profile = |id, name: &str, kind| PersistedProfile {
             id: ProfileId::from(id),

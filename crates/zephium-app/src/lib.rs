@@ -90,8 +90,8 @@ pub use api::{
     BrowserPage, ChromePresentation, ChromePresentationCallback, ChromePresentationDispatch,
     Command, ContentPolicyStatusQueryOutcome, EmitFn, MiniAction, PagePermissionPromptDecision,
     PageRequestDecision, PresentationChrome, SharedBlocker, SharedChrome, SharedEngine,
-    SharedStore, ShellTerminalFailure, ShellTerminalFailureCallback, ShutdownOutcome, TabMetadata,
-    WorkPaneTarget,
+    SharedStore, ShellTerminalFailure, ShellTerminalFailureCallback, ShutdownOutcome,
+    SpaceStorageInfo, TabMetadata, WorkPaneTarget,
 };
 pub use lookup::{NoteMatch, TaskMatch};
 pub use onboarding::{finish_onboarding, onboarding_due};

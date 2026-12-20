@@ -7,7 +7,8 @@
   flex: 1;
   min-width: 0;
   height: 100%;
-  padding-inline-start: 8px;
+  /* Matches the core layout gap between the column and a page. */
+  padding-inline-start: 6px;
 
   /* Nothing here scrolls sideways: clipped, not hidden, so a focus reveal has
      no offset to leave behind and the page cannot slide off its column. */
@@ -277,11 +278,16 @@
   background: var(--color-fill);
   border-color: var(--color-accent);
 }
+/* The page's one scroller: it spans the shell, so its scrollbar sits at the
+   window edge, while the padding keeps the column 920px wide and centred. */
 .library-content {
+  flex: 1;
   width: 100%;
-  max-width: 920px;
-  margin-inline: auto;
-  padding: 40px clamp(24px, 6vw, 72px);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block: 40px;
+  padding-inline: calc(max(0px, (100% - 920px) / 2) + clamp(24px, 6vw, 72px));
 }
 @container (max-width: 450px) {
   .settings-page .ui-settings-row {

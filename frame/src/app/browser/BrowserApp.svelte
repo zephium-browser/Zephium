@@ -23,7 +23,7 @@
   import { tabs } from "$domain/tabs";
   import { theme } from "$domain/appearance";
   import { uiCommands as ui } from "$domain/ui-commands";
-  import { surface as browserPage } from "$domain/surface";
+  import { holdChromeModal, surface as browserPage } from "$domain/surface";
   import * as motion from "$session/motion.svelte";
   import * as tools from "$session/tools.svelte";
   import { preferences } from "$domain/preferences";
@@ -97,6 +97,15 @@
   let consentActive = $derived(
     pagePermissionSheet !== null || webext.review() !== null || webext.accessRequest() !== null,
   );
+  // The top bar has no sidebar column to hold an extension prompt: the native
+  // page view would cover it. Take pages off the stage while the prompt shows,
+  // as the page-permission sheet and account dialogs already do.
+  let topBar = $derived(preferences.value("ui.tab-layout") === "horizontal");
+  let extensionPrompt = $derived(webext.review() !== null || webext.accessRequest() !== null);
+  $effect(() => {
+    if (!topBar || !extensionPrompt) return;
+    return holdChromeModal();
+  });
 
   // Page keystrokes are matched natively (menu bar, engine key tables, the
   // GTK window handler); these are the same keys while chrome has focus,

@@ -43,8 +43,9 @@
 -->
 <li
   data-motion-key={motionKey}
+  data-split-count={tabs.length}
   class={[
-    "overflow-hidden rounded-row transition-[box-shadow] duration-[var(--motion-fast)]",
+    "split-group overflow-hidden rounded-row border border-border transition-[box-shadow] duration-[var(--motion-fast)]",
     className,
   ]}
   class:bg-fill={!holdsActive}

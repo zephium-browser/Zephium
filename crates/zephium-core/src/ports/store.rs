@@ -908,4 +908,11 @@ pub trait Store {
     ) -> ProfileDeletionFinalizeOutcome {
         ProfileDeletionFinalizeOutcome::NotAuthorized
     }
+
+    /// Scrubs and removes every store-owned artifact of a Space isolation
+    /// identity that the authoritative session no longer references. Returns
+    /// false while the identity is still known or when cleanup could not run.
+    fn purge_storage_profile_data(&self, _profile: ProfileId) -> bool {
+        false
+    }
 }

@@ -350,7 +350,7 @@ impl Shell {
         self.window_visible
             && self.window_focused
             && self.windows.focused().is_some_and(|window| {
-                window.profile == profile
+                self.storage_profile_of_space(window.space) == Some(profile)
                     && match self.active_browser_page() {
                         None => window.active == Some(item),
                         Some(_) => self.work_pane_shows(item),
@@ -400,7 +400,10 @@ impl Shell {
         navigation: NavigationPresentationId,
         request: PagePermissionRequest,
     ) {
-        let profile_kind = self.profiles.get(profile).map(|profile| profile.kind);
+        let profile_kind = self.storage_profile_kind(profile);
+        let degraded = self
+            .owner_profile_of_storage(profile)
+            .is_some_and(|owner| self.degraded_storage_profiles.contains(&owner));
         // Private profiles never read or write durable policy.
         let rememberable = matches!(
             profile_kind,
@@ -411,7 +414,7 @@ impl Shell {
             || self.page_permissions.failed_until_restart
             || self.page_permissions.pending.is_some()
             || profile_kind.is_none()
-            || (rememberable && self.degraded_storage_profiles.contains(&profile))
+            || (rememberable && degraded)
             || request_kinds(request.kind).is_empty()
             || !self.page_permission_request_is_foreground(profile, item)
         {

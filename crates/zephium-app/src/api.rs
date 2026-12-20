@@ -29,6 +29,15 @@ pub type SharedEngine = Arc<dyn Engine + Send + Sync>;
 pub type SharedStore = Arc<dyn Store + Send + Sync>;
 pub type SharedBlocker = Arc<dyn ContentBlocker + Send + Sync>;
 pub type SharedChrome = Arc<dyn PresentationChrome + Send + Sync>;
+
+/// Authoritative mapping from a Space to its isolated storage identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpaceStorageInfo {
+    pub space_id: SpaceId,
+    pub space_name: String,
+    pub storage_profile: ProfileId,
+    pub is_private: bool,
+}
 /// Unique application-owned lifecycle authority for the agent browser.
 ///
 /// This exists only in the dormant agentic composition graph. It is consumed
@@ -689,6 +698,12 @@ pub enum Command {
     ShowStoreButton {
         tab: ItemId,
         button: zephium_core::ports::engine::StoreButton,
+    },
+    /// Resolves a Space (or the focused window's active Space when `None`) to
+    /// its isolated `storage_profile` identity.
+    ResolveSpaceStorage {
+        space: Option<SpaceId>,
+        reply: SyncSender<Option<SpaceStorageInfo>>,
     },
     /// The profile an installation from `tab` would go to.
     ResolveWebExtensionTarget {

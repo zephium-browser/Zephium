@@ -160,13 +160,15 @@ impl Shell {
             return None;
         }
         let window = self.windows.focused()?;
-        let profile = window.profile;
+        let profile = self
+            .storage_profile_of_space(window.space)
+            .unwrap_or(window.profile);
+        let owner = self.owner_profile_of_storage(profile)?;
         let counted = self
-            .profiles
-            .get(profile)
-            .is_some_and(|p| p.kind != ProfileKind::Incognito)
-            && !self.degraded_storage_profiles.contains(&profile)
-            && !self.profile_deletion_quarantines(profile);
+            .storage_profile_kind(profile)
+            .is_some_and(|kind| kind != ProfileKind::Incognito)
+            && !self.degraded_storage_profiles.contains(&owner)
+            && !self.profile_deletion_quarantines(owner);
         if !counted {
             return None;
         }
@@ -277,11 +279,13 @@ impl Shell {
         call: TimeCall,
         done: TimeCompletion,
     ) {
-        let focused = self
-            .windows
-            .focused()
-            .is_some_and(|window| window.profile == expected_profile);
-        if !focused || !call.validate() {
+        let Some(storage_profile) = self.focused_storage_for_profile(expected_profile) else {
+            done.finish(TimeResponse::Error {
+                error: TimeError::Invalid,
+            });
+            return;
+        };
+        if !call.validate() {
             done.finish(TimeResponse::Error {
                 error: TimeError::Invalid,
             });
@@ -300,22 +304,24 @@ impl Shell {
                 site,
             } => {
                 let private = self
-                    .profiles
-                    .get(expected_profile)
-                    .is_none_or(|p| p.kind == ProfileKind::Incognito);
-                if private || self.degraded_storage_profiles.contains(&expected_profile) {
+                    .storage_profile_kind(storage_profile)
+                    .is_none_or(|kind| kind == ProfileKind::Incognito);
+                let degraded = self
+                    .owner_profile_of_storage(storage_profile)
+                    .is_some_and(|owner| self.degraded_storage_profiles.contains(&owner));
+                if private || degraded {
                     unavailable(done);
                     return;
                 }
                 // The store runs writes and reads in one queue, so this report
                 // sees everything counted up to now.
-                self.flush_time(Some(expected_profile));
+                self.flush_time(Some(storage_profile));
                 let callback = self.self_queue.as_ref().map(|queue| CallbackHandle {
                     queue: Arc::downgrade(&queue.inner),
                 });
                 let returned = done.clone();
                 let accepted = self.store.time_report(
-                    expected_profile,
+                    storage_profile,
                     TimeQuery {
                         from_hour: i64::from(from_hour),
                         bucket_hours,
@@ -325,7 +331,7 @@ impl Shell {
                     Box::new(move |report| {
                         let delivered = callback.is_some_and(|callback| {
                             callback.dispatch(Command::TimeReportRead {
-                                profile: expected_profile,
+                                profile: storage_profile,
                                 report,
                                 done: returned.clone(),
                             })
@@ -777,7 +783,7 @@ impl Shell {
     /// A shut site's icon, as held for the site or its `www.` host. Anything
     /// missing is fetched, and arrives with the next projection.
     fn shut_site_views(&mut self) -> Vec<ShutSiteView> {
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
+        let Some(profile) = self.focused_storage_profile() else {
             return Vec::new();
         };
         let pages = |site: &str| [format!("https://{site}/"), format!("https://www.{site}/")];

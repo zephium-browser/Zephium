@@ -45,7 +45,7 @@ fn table_of(key: &str) -> Option<&'static Table> {
 
 impl Hub {
     pub(crate) fn favicon_age(&mut self, profile: ProfileId, key: &str) -> Option<i64> {
-        if !self.registry.contains(&profile) || self.degraded_profiles.contains(&profile) {
+        if !self.knows(profile) || self.degraded_profiles.contains(&profile) {
             return None;
         }
         let table = table_of(key)?;
@@ -79,7 +79,7 @@ impl Hub {
         let Some(content_type) = validated_favicon(key, bytes) else {
             return;
         };
-        if !self.registry.contains(&profile) || self.degraded_profiles.contains(&profile) {
+        if !self.knows(profile) || self.degraded_profiles.contains(&profile) {
             return;
         }
         let now = now_secs();
@@ -129,7 +129,7 @@ impl Hub {
     }
 
     pub(crate) fn forget_page_favicon(&mut self, profile: ProfileId, page: &str) {
-        if !self.registry.contains(&profile)
+        if !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
             || !valid_favicon_page(page)
@@ -154,7 +154,7 @@ impl Hub {
         icons: &[(String, Vec<u8>)],
     ) -> Option<u32> {
         if self.recovery_required.is_some()
-            || !self.registry.contains(&profile)
+            || !self.knows(profile)
             || self.degraded_profiles.contains(&profile)
         {
             return None;
@@ -200,7 +200,7 @@ impl Hub {
         profile: ProfileId,
         key: &str,
     ) -> Option<(Option<String>, Vec<u8>)> {
-        if !self.registry.contains(&profile) || self.degraded_profiles.contains(&profile) {
+        if !self.knows(profile) || self.degraded_profiles.contains(&profile) {
             return None;
         }
         let table = table_of(key)?;
@@ -261,7 +261,7 @@ impl Hub {
         profile: ProfileId,
         key: &str,
     ) -> Option<(Vec<u8>, i64)> {
-        if !self.registry.contains(&profile) || self.degraded_profiles.contains(&profile) {
+        if !self.knows(profile) || self.degraded_profiles.contains(&profile) {
             return None;
         }
         let table = table_of(key)?;

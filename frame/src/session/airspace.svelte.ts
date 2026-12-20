@@ -7,6 +7,12 @@ import { commands } from "$shared/ipc/bindings";
  * indicator's own keyed cut.
  */
 const KEY = "popovers";
+let refreshShared = () => {};
+
+/** Re-measures the shared popover cuts after a panel moves without resizing. */
+export function refreshAirspaceCuts() {
+  refreshShared();
+}
 const SELECTOR = [
   '.ui-disclosure-panel[data-open="true"]:not([data-airspace-key])',
   '.space-panel[data-open="true"]:not([data-airspace-key])',
@@ -141,6 +147,7 @@ export function installAirspaceCuts(): () => void {
   function schedule() {
     if (!frame && !disposed) frame = requestAnimationFrame(measure);
   }
+  refreshShared = schedule;
   const observer = new MutationObserver(schedule);
   observer.observe(document.body, {
     subtree: true,
@@ -152,13 +159,17 @@ export function installAirspaceCuts(): () => void {
   const resize = new ResizeObserver(schedule);
   resize.observe(document.documentElement);
   window.addEventListener("resize", schedule);
+  // Panels open with a scale/translate transition; its end is the final rect.
+  document.addEventListener("transitionend", schedule, true);
   schedule();
   return () => {
     disposed = true;
+    if (refreshShared === schedule) refreshShared = () => {};
     observer.disconnect();
     resize.disconnect();
     watched = [];
     window.removeEventListener("resize", schedule);
+    document.removeEventListener("transitionend", schedule, true);
     if (frame) cancelAnimationFrame(frame);
     if (last !== "[]") {
       last = "[]";

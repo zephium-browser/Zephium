@@ -488,6 +488,7 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         {
             let mut woken = Vec::new();
+            let mut newly_hidden = Vec::new();
             for id in self.views.keys() {
                 // A layout belongs to one window; resource policy belongs to
                 // the whole host. Updating window A must not mark a visible
@@ -498,6 +499,7 @@ impl EngineHost {
                 }
                 if off {
                     self.hidden.insert(*id);
+                    newly_hidden.push(*id);
                 } else {
                     self.hidden.remove(id);
                     self.dormant.remove(id);
@@ -510,10 +512,22 @@ impl EngineHost {
                     woken.push(*id);
                 }
             }
+            for id in newly_hidden {
+                self.pause_autofill_poll(id);
+                self.pause_media_grabber_poll(id);
+            }
             for id in woken {
                 self.cancel_suspend_guard(id);
                 self.refresh_missed_styles(id);
                 self.resume_store_button_poll(id);
+            }
+            if let Some(region) = region {
+                for id in &tabs {
+                    if !self.hidden.contains(id) {
+                        self.sync_autofill_for_visible_tab(*id, region);
+                        self.sync_media_grabber_for_visible_tab(*id);
+                    }
+                }
             }
         }
         self.refresh_visible_generic_styles();

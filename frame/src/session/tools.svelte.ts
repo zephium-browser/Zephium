@@ -39,6 +39,16 @@ async function initialize(owner: number) {
   const unsubscribe = await events.uiCommand.listen(({ payload }) => {
     if (owner !== generation) return;
     const kind = payload.slice(5);
+    if (payload === "tool.downloads") {
+      // Ctrl+J and the Downloads menu item open the full download manager,
+      // which both chrome shapes show; pressing it again goes back.
+      if (browser.currentPage() === "downloads") void browser.close();
+      else {
+        close();
+        void browser.open("downloads");
+      }
+      return;
+    }
     if (
       payload.startsWith("tool.") &&
       ["notes", "tasks", "ai", "time", "history", "downloads", "bookmarks"].includes(kind)

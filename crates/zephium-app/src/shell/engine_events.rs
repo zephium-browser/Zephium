@@ -153,7 +153,7 @@ impl Shell {
                 requested,
                 settlement,
             } => {
-                if matches!(scope, ContentScope::Profile(profile) if self.profiles.get(profile).is_none())
+                if matches!(scope, ContentScope::Profile(profile) if self.owner_profile_of_storage(profile).is_none())
                 {
                     crate::diagnostic!(
                         "engine: ignored user-content settlement for unknown profile"
@@ -211,7 +211,7 @@ impl Shell {
                 can_go_back,
                 can_go_forward,
             } => {
-                if self.profile_of_item(id) == Some(profile)
+                if self.storage_profile_of_item(id) == Some(profile)
                     && self.items.tab(id).is_some_and(|tab| {
                         tab.content == zephium_core::item::TabContent::ExtensionOwned
                     })
@@ -786,10 +786,9 @@ impl Shell {
                 self.maybe_discover_favicon(id);
                 // History is attributed to the profile that owns the item,
                 // not the focused window; incognito profiles never record.
-                let recording = self.profile_of_item(id).filter(|p| {
-                    self.profiles
-                        .get(*p)
-                        .is_some_and(|x| x.kind != ProfileKind::Incognito)
+                let recording = self.storage_profile_of_item(id).filter(|p| {
+                    self.storage_profile_kind(*p)
+                        .is_some_and(|kind| kind != ProfileKind::Incognito)
                 });
                 if let Some(profile) = recording.filter(|_| self.should_record_visit(id, &url)) {
                     let title = self
@@ -816,7 +815,7 @@ impl Shell {
     }
 
     pub(super) fn sync_extension_browser_surface_metadata(&mut self, id: ItemId) {
-        let Some(profile) = self.profile_of_item(id) else {
+        let Some(profile) = self.storage_profile_of_item(id) else {
             return;
         };
         let settlement = self.sync_extension_browser_surface(profile);
@@ -918,7 +917,12 @@ impl Shell {
             | EngineEvent::WorkPageFavicon { profile, .. } => Some(*profile),
             EngineEvent::ShortcutPressed { item, .. } => self.profile_of_item(*item),
         };
-        profile.is_some_and(|profile| self.profile_deletion_quarantines(profile))
+        profile.is_some_and(|profile| {
+            self.profile_deletion_quarantines(profile)
+                || self
+                    .owner_profile_of_storage(profile)
+                    .is_some_and(|owner| self.profile_deletion_quarantines(owner))
+        })
     }
 
     /// A visit is recorded when its URL commits, which is before the document
@@ -963,10 +967,9 @@ impl Shell {
         {
             return true;
         }
-        let Some(profile) = self.profile_of_item(id).filter(|profile| {
-            self.profiles
-                .get(*profile)
-                .is_some_and(|profile| profile.kind != ProfileKind::Incognito)
+        let Some(profile) = self.storage_profile_of_item(id).filter(|profile| {
+            self.storage_profile_kind(*profile)
+                .is_some_and(|kind| kind != ProfileKind::Incognito)
         }) else {
             return true;
         };

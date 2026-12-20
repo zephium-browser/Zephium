@@ -121,7 +121,12 @@ pub fn space_name(name: &str) -> Option<String> {
 #[derive(Clone, Debug)]
 pub struct Space {
     pub id: SpaceId,
+    /// The user-facing profile this Space belongs to.
     pub profile: ProfileId,
+    /// The isolated storage identity for this Space's browsing data. The
+    /// profile's primary Space keeps the profile's own id so existing data
+    /// stays reachable; every other Space has its own identity.
+    pub storage_profile: ProfileId,
     pub name: String,
     pub look: SpaceLook,
 }
@@ -208,19 +213,41 @@ impl Spaces {
     }
 
     /// Adds a space for `profile` within both the profile's and the
-    /// aggregate's bounds.
+    /// aggregate's bounds. A profile's first Space owns the profile's own
+    /// storage identity; later Spaces receive fresh isolated identities.
     pub fn create(&mut self, id: SpaceId, profile: ProfileId, name: &str, look: SpaceLook) -> bool {
         let Some(name) = space_name(name) else {
             return false;
         };
-        look.valid()
-            && self.of(profile).len() < MAX_PROFILE_SPACES
-            && self.insert(Space {
-                id,
-                profile,
-                name,
-                look,
-            })
+        if !look.valid() || self.of(profile).len() >= MAX_PROFILE_SPACES {
+            return false;
+        }
+        let storage_profile = if self.of(profile).is_empty() {
+            profile
+        } else {
+            self.fresh_storage_profile(profile)
+        };
+        self.insert(Space {
+            id,
+            profile,
+            storage_profile,
+            name,
+            look,
+        })
+    }
+
+    fn fresh_storage_profile(&self, profile: ProfileId) -> ProfileId {
+        for _ in 0..16 {
+            let id = ProfileId::generate();
+            if id != profile
+                && !self
+                    .iter()
+                    .any(|space| space.storage_profile == id || space.profile == id)
+            {
+                return id;
+            }
+        }
+        ProfileId::generate()
     }
 
     pub fn update(&mut self, id: SpaceId, name: &str, look: SpaceLook) -> bool {
@@ -286,6 +313,7 @@ mod tests {
         Space {
             id: SpaceId::from(id),
             profile: ProfileId::from(profile),
+            storage_profile: ProfileId::from(profile),
             name: format!("Space {id}"),
             look: SpaceLook::default(),
         }

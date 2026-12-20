@@ -172,6 +172,7 @@ impl Hub {
                     profile,
                     name,
                     look: Default::default(),
+                    storage_profile: None,
                 });
             }
             if spaces.len() != space_count as usize {

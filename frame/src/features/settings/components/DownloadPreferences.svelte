@@ -63,6 +63,19 @@
       onchange={(enabled) => void session.perform({ kind: "set_ask_destination", enabled })}
     />
   </SettingsRow>
+  <SettingsRow
+    settingId="downloads.auto-allow"
+    title={m.pref_downloads_auto_allow()}
+    description={m.pref_downloads_auto_allow_help()}
+  >
+    <Switch
+      label={m.pref_downloads_auto_allow()}
+      labelHidden
+      checked={session.preferences?.auto_allow_sites ?? false}
+      disabled={session.busy || !session.preferences || !session.supported}
+      onchange={(enabled) => void session.perform({ kind: "set_auto_allow_sites", enabled })}
+    />
+  </SettingsRow>
 </SettingsGroup>
 
 <SettingsGroup

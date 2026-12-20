@@ -9,7 +9,7 @@ use zephium_core::permissions::PageOrigin;
 
 impl Hub {
     fn app_link_sites_available(&self, profile: ProfileId) -> bool {
-        self.registry.contains(&profile)
+        self.knows(profile)
             && !self.degraded_profiles.contains(&profile)
             && self.recovery_required.is_none()
     }

@@ -205,6 +205,11 @@ pub struct DownloadPreferences {
     /// Read-only native directory identity; only the OS picker can mint it.
     #[serde(default)]
     pub directory_identity: Option<String>,
+    /// "Auto-allow downloads": a site this Space has not decided about may
+    /// save a file someone clicked without the Allow card. Blocked sites
+    /// stay refused and a download nobody clicked is still asked about.
+    #[serde(default)]
+    pub auto_allow_sites: bool,
 }
 impl DownloadPreferences {
     pub fn validate(&self) -> bool {
@@ -272,6 +277,9 @@ pub enum DownloadCall {
     Preferences,
     ChooseDirectory,
     SetAskDestination {
+        enabled: bool,
+    },
+    SetAutoAllowSites {
         enabled: bool,
     },
 }
@@ -653,6 +661,7 @@ pub enum DownloadStoreCall {
 #[derive(Clone, Debug)]
 pub enum DownloadPreferenceChange {
     AskDestination(bool),
+    AutoAllowSites(bool),
     Directory { path: String, identity: String },
 }
 

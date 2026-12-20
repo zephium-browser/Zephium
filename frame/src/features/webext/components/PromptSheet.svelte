@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { onDestroy } from "svelte";
+  import { preferences } from "$domain/preferences";
   import {
     COMPACT_WIDTH,
     effectiveWidth,
@@ -15,35 +15,69 @@
   }: { labelledby: string; describedby: string; children: Snippet } = $props();
 
   const INSET = 8;
+  let topBar = $derived(preferences.value("ui.tab-layout") === "horizontal");
+  let beside = $derived(hasPanel());
+  let card = $state<HTMLDivElement>();
 
   // The page is a native view drawn over the window, so a prompt in the
-  // middle of it would sit underneath. It belongs to the sidebar instead: at
-  // rail width the full column opens for it and folds away after, and beside
-  // an open tool it covers the tool's panel.
-  const beside = hasPanel();
-  const restore = beside ? () => {} : expandBriefly();
-  onDestroy(restore);
+  // middle of it would sit underneath. In the sidebar shapes it belongs to
+  // the sidebar column instead: at rail width the full column opens for it
+  // and folds away after, and beside an open tool it covers the tool's panel.
+  // The top bar has no column, so there it is a centered window modal and
+  // the browser takes the pages off the stage while it shows.
+  $effect(() => {
+    if (topBar || beside) return;
+    return expandBriefly();
+  });
 
-  const left = beside ? COMPACT_WIDTH + INSET : INSET;
+  // A live layout switch replaces the sheet; keep keyboard focus inside it.
+  // On first mount the prompt's own button already took focus, so this only
+  // catches a sheet that appears without one or is swapped in by a switch.
+  $effect(() => {
+    void topBar;
+    queueMicrotask(() => {
+      if (card && !card.contains(document.activeElement)) card.focus();
+    });
+  });
+
+  const left = $derived(beside ? COMPACT_WIDTH + INSET : INSET);
+  const width = $derived(Math.max(effectiveWidth() - left - INSET, 220));
 </script>
 
-<div
-  role="alertdialog"
-  aria-modal="true"
-  aria-labelledby={labelledby}
-  aria-describedby={describedby}
-  class="sheet prompt-sheet"
-  style:left={`${left}px`}
-  style:width={`${Math.max(effectiveWidth() - left - INSET, 220)}px`}
->
-  {@render children()}
-</div>
+{#if topBar}
+  <div class="prompt-backdrop" aria-hidden="true"></div>
+  <div
+    bind:this={card}
+    role="alertdialog"
+    aria-modal="true"
+    aria-labelledby={labelledby}
+    aria-describedby={describedby}
+    tabindex="-1"
+    class="sheet prompt-sheet modal"
+  >
+    {@render children()}
+  </div>
+{:else}
+  <div
+    bind:this={card}
+    role="alertdialog"
+    aria-modal="true"
+    aria-labelledby={labelledby}
+    aria-describedby={describedby}
+    tabindex="-1"
+    class="sheet prompt-sheet sidebar-sheet"
+    style:left={`${left}px`}
+    style:width={`${width}px`}
+  >
+    {@render children()}
+  </div>
+{/if}
 
 <style>
   /* As under the column's own menus, what the prompt lies over steps back
      and holds still; a veil would stop at the column's edge, short of the
      page and the window's frame. */
-  :global(body:has(.prompt-sheet) .sidebar-browser-column > *) {
+  :global(body:has(.prompt-sheet.sidebar-sheet) .sidebar-browser-column > *) {
     opacity: 0.18;
     pointer-events: none;
     transition: opacity var(--motion-base) var(--ease-out);
@@ -66,10 +100,34 @@
     animation: sheet-in var(--motion-slow) var(--ease-out) both;
   }
 
+  .prompt-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: color-mix(in srgb, var(--color-canvas) 80%, transparent);
+  }
+
+  .sheet.modal {
+    left: 50%;
+    translate: -50% -50%;
+    width: min(360px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+  }
+
+  .sheet:focus {
+    outline: none;
+  }
+
   @keyframes sheet-in {
     from {
       opacity: 0;
       scale: 0.97;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sheet {
+      animation: none;
     }
   }
 </style>

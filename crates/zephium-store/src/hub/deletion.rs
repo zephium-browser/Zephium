@@ -58,7 +58,7 @@ impl Hub {
                     "profile deletion journal exceeds persistence limit",
                 ));
             }
-            self.validate_session_transition(&prepared.registry)?;
+            self.validate_session_transition(&prepared.registry, &prepared.storage_profiles)?;
             // Only the live, validated deletion request may establish this
             // protected cleanup intent. Imported AppData tombstones alone
             // cannot authorize deleting bodies from the private Work journal.
@@ -74,7 +74,7 @@ impl Hub {
             if prepared.registry != self.registry {
                 return Ok(ProfileDeletionAuthorizeOutcome::SessionConflict);
             }
-            self.validate_session_transition(&prepared.registry)?;
+            self.validate_session_transition(&prepared.registry, &prepared.storage_profiles)?;
             self.commit_prepared_session(prepared, None)?;
             Ok(ProfileDeletionAuthorizeOutcome::AlreadyAuthorized)
         } else {
@@ -452,6 +452,77 @@ impl Hub {
             ));
         }
         tx.commit()?;
+        self.degraded_profiles.remove(&profile);
+        Ok(true)
+    }
+
+    /// Scrubs and unlinks every store-owned artifact of a Space isolation
+    /// identity the authoritative session no longer references. User-facing
+    /// profiles and journal-authorized deletions never pass through here.
+    pub(crate) fn purge_storage_profile_data(
+        &mut self,
+        profile: ProfileId,
+    ) -> rusqlite::Result<bool> {
+        if self.recovery_required.is_some() {
+            return Ok(false);
+        }
+        if self.knows(profile) {
+            return Ok(false);
+        }
+        if self
+            .profile_deletion_journal_entries()?
+            .iter()
+            .any(|deletion| deletion.profile == profile)
+        {
+            return Ok(false);
+        }
+        self.profiles.remove(&profile);
+        if let Some(media) = &self.media {
+            media
+                .retire_profile(profile)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        }
+        let tx = self.meta.transaction()?;
+        tx.execute(
+            "DELETE FROM profile_blocker_sites WHERE profile_id = ?1",
+            [profile.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM profile_blocker_settings WHERE profile_id = ?1",
+            [profile.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM network_configs WHERE scope_key = ?1",
+            [profile.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM saved_logins WHERE storage_profile = ?1",
+            [profile.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM saved_cards WHERE storage_profile = ?1",
+            [profile.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM saved_form_entries WHERE storage_profile = ?1",
+            [profile.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM autofill_never_save WHERE storage_profile = ?1",
+            [profile.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM prism_download_jobs WHERE storage_profile = ?1",
+            [profile.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM prism_download_settings WHERE storage_profile = ?1",
+            [profile.to_string()],
+        )?;
+        tx.commit()?;
+        if let Some(dir) = &self.dir {
+            purge_profile_file(dir, profile)?;
+        }
         self.degraded_profiles.remove(&profile);
         Ok(true)
     }
@@ -1075,5 +1146,112 @@ mod tests {
         let mut shm = path.as_os_str().to_owned();
         shm.push("-shm");
         [path.to_path_buf(), PathBuf::from(wal), PathBuf::from(shm)]
+    }
+
+    #[test]
+    fn purge_storage_profile_data_removes_only_an_orphaned_space_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = ProfileId::from(81);
+        let first = SpaceId::from(82);
+        let second = SpaceId::from(83);
+        let storage = ProfileId::from(84);
+        let space = |id, name: &str, storage_profile| PersistedSpace {
+            id,
+            profile,
+            name: name.into(),
+            look: zephium_core::spaces::SpaceLook::default(),
+            storage_profile: Some(storage_profile),
+        };
+        let with_secondary = SessionState {
+            profiles: vec![PersistedProfile {
+                id: profile,
+                name: "Personal".into(),
+                kind: ProfileKind::Default,
+            }],
+            spaces: vec![
+                space(first, "Home", profile),
+                space(second, "Studio", storage),
+            ],
+            items: Vec::new(),
+            active_space: Some(first),
+            active_item: None,
+            splits: None,
+            recently_closed: Vec::new(),
+        };
+        assert_eq!(
+            core_session::canonicalize(with_secondary.clone()),
+            with_secondary
+        );
+        let mut hub = Hub::open(temp.path().to_path_buf()).unwrap();
+        hub.save(&with_secondary).unwrap();
+        assert!(hub.knows(storage));
+        hub.record_visit(storage, "https://space-studio.example/", "Studio");
+        let database = temp.path().join(format!("profile-{storage}.sqlite"));
+        assert!(database.exists());
+        assert!(
+            !hub.purge_storage_profile_data(storage).unwrap(),
+            "a live Space identity must never be purged"
+        );
+
+        let without_secondary = SessionState {
+            spaces: vec![space(first, "Home", profile)],
+            ..with_secondary
+        };
+        assert_eq!(
+            core_session::canonicalize(without_secondary.clone()),
+            without_secondary
+        );
+        hub.save(&without_secondary).unwrap();
+        hub.record_visit(profile, "https://home.example/", "Home");
+        assert!(!hub.knows(storage));
+        let webext = temp.path().join("webext").join("profiles");
+        std::fs::create_dir_all(&webext).unwrap();
+        let extension_registry = webext.join(format!("{storage}.json"));
+        std::fs::write(&extension_registry, b"{}").unwrap();
+        let staging = temp
+            .path()
+            .join("webext")
+            .join("staging")
+            .join(storage.to_string());
+        std::fs::create_dir_all(&staging).unwrap();
+        hub.meta
+            .execute(
+                "INSERT OR REPLACE INTO profile_blocker_settings(profile_id, revision, enabled) VALUES (?1, 1, 0)",
+                [storage.to_string()],
+            )
+            .unwrap();
+        hub.meta
+            .execute(
+                "INSERT OR REPLACE INTO profile_blocker_sites(profile_id, revision, payload) VALUES (?1, 1, '{}')",
+                [storage.to_string()],
+            )
+            .unwrap();
+
+        assert!(hub.purge_storage_profile_data(storage).unwrap());
+        assert!(!database.exists());
+        for suffix in ["-wal", "-shm"] {
+            assert!(!temp
+                .path()
+                .join(format!("profile-{storage}.sqlite{suffix}"))
+                .exists());
+        }
+        assert!(!extension_registry.exists());
+        assert!(!staging.exists());
+        let blocker_rows: i64 = hub
+            .meta
+            .query_row(
+                "SELECT (SELECT count(*) FROM profile_blocker_settings WHERE profile_id = ?1)
+                      + (SELECT count(*) FROM profile_blocker_sites WHERE profile_id = ?1)",
+                [storage.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(blocker_rows, 0);
+        assert!(hub.purge_storage_profile_data(storage).is_ok());
+        assert!(hub.knows(profile), "the primary profile must remain");
+        assert!(temp
+            .path()
+            .join(format!("profile-{profile}.sqlite"))
+            .exists());
     }
 }

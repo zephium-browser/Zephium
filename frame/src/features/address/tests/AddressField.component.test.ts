@@ -10,11 +10,13 @@ import { uiCommands } from "$domain/ui-commands";
 import * as attention from "$session/attention.svelte";
 import type { AddressCompletion } from "$shared/ipc/bindings";
 import AddressFieldHost from "./AddressFieldHost.svelte";
+import DownloadRequestOverlay from "../components/DownloadRequestOverlay.svelte";
 
 type CompletionReply = { status: "ok"; data: AddressCompletion | null };
 
 const native = vi.hoisted(() => ({
   defaultZoom: "100",
+  tabLayout: null as string | null,
   page: null as string | null,
   edit: vi.fn(async () => true),
   run: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
@@ -27,6 +29,7 @@ const native = vi.hoisted(() => ({
     status: "ok",
     data: null,
   })),
+  prepare: vi.fn(async (_id: string) => ({ status: "ok" as const, data: null })),
 }));
 
 vi.mock("$domain/surface", () => ({ surface: { currentPage: () => native.page } }));
@@ -62,7 +65,14 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsNavigate: native.navigate,
     addressComplete: native.complete,
     tabsAnswerPageRequest: native.answer as never,
-    settingGet: async (key: string) => (key === "zoom.default" ? native.defaultZoom : null),
+    webExtensionList: async () => ({ status: "ok" as const, data: [] }),
+    webExtensionPrepare: native.prepare as never,
+    settingGet: async (key: string) =>
+      key === "zoom.default"
+        ? native.defaultZoom
+        : key === "ui.tab-layout"
+          ? native.tabLayout
+          : null,
   });
 });
 
@@ -83,10 +93,11 @@ afterEach(() => {
   native.navigate.mockClear();
   native.complete.mockReset();
   native.complete.mockImplementation(async () => ({ status: "ok", data: null }));
+  native.prepare.mockClear();
 });
 
 async function field(
-  props: { compact?: boolean; sidebarVisible?: boolean } = {},
+  props: { compact?: boolean; sidebarVisible?: boolean; storeAction?: boolean } = {},
   overrides: Partial<Parameters<typeof tabFixture>[0]> = {},
 ) {
   await tabs.init();
@@ -274,6 +285,50 @@ test("a page that stopped responding offers to wait or reload", async () => {
   });
   await expect.element(screen.getByRole("alertdialog")).not.toBeInTheDocument();
 });
+
+test.each([
+  ["vertical", true],
+  ["horizontal", false],
+] as const)(
+  "the download question sits under the field in the %s layout: %s",
+  async (layout, inline) => {
+    native.tabLayout = layout;
+    await preferences.init();
+    const { screen } = await field();
+    emitNativeEvent("tabChanged", {
+      ...tabs.activeTab()!,
+      projection_revision: stamp(),
+      page_request: {
+        kind: "download",
+        request: 1,
+        site: "https://example.com",
+        filename: "a.zip",
+        allowed: false,
+        unclicked: false,
+      },
+      page_request_serial: 2,
+    });
+    if (inline) {
+      await expect
+        .element(screen.getByRole("alertdialog"))
+        .toHaveTextContent("Allow downloads from");
+    } else {
+      // The top bar asks from the centred overlay instead of spilling the
+      // card over the tab row.
+      await tick();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.container.querySelector("[role=alertdialog]")).toBeNull();
+      const overlay = await render(DownloadRequestOverlay);
+      await expect
+        .element(overlay.getByRole("alertdialog"))
+        .toHaveTextContent("Allow downloads from");
+      const card = overlay.container.querySelector<HTMLElement>(".download-request")!;
+      expect(getComputedStyle(card).position).toBe("fixed");
+      expect(getComputedStyle(card).top).toBe(`${Math.round(innerHeight / 2)}px`);
+    }
+    native.tabLayout = null;
+  },
+);
 
 const told = (screen: { container: Element }) =>
   JSON.parse(screen.container.querySelector("[data-trailing]")?.textContent ?? "undefined");
@@ -583,4 +638,29 @@ test("IME composition suspends suggestions until the text is committed", async (
   input.value = "ins";
   input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "ins" }));
   await expect.poll(() => ghostSuffixOf(screen)?.textContent).toBe("tagram.com");
+});
+
+test("the top bar hides the store install row while the sidebar keeps it", async () => {
+  const { webext } = await import("$domain/webext");
+  await webext.refresh();
+  const listing =
+    "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh";
+  const topbar = await field({ compact: false, storeAction: false }, { url: listing });
+  expect(topbar.screen.container.querySelector("[data-extension-store-install]")).toBeNull();
+  expect(topbar.screen.container.textContent).not.toContain("Add to Zephium");
+  topbar.screen.unmount();
+
+  const sidebar = await field({ compact: false, storeAction: true }, { url: listing });
+  await expect
+    .poll(() => sidebar.screen.container.querySelector("[data-extension-store-install]"))
+    .not.toBeNull();
+  const install = sidebar.screen.container.querySelector<HTMLElement>(
+    "[data-extension-store-install]",
+  )!;
+  expect(install).not.toBeNull();
+  expect(install.textContent?.trim()).toBe("Add to Zephium");
+  install.click();
+  await expect.poll(() => native.prepare.mock.calls.length).toBe(1);
+  expect(native.prepare).toHaveBeenCalledWith(tabs.activeId());
+  sidebar.screen.unmount();
 });

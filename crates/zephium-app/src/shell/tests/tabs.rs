@@ -141,6 +141,7 @@ fn forged_runtime_ids_cannot_cross_the_focused_space_or_profile() {
         profile,
         name: "Sibling".into(),
         look: Default::default(),
+        storage_profile: profile,
     }));
     let foreign_profile = ProfileId::from(9002);
     let foreign_space = SpaceId::from(9003);
@@ -154,6 +155,7 @@ fn forged_runtime_ids_cannot_cross_the_focused_space_or_profile() {
         profile: foreign_profile,
         name: "Foreign".into(),
         look: Default::default(),
+        storage_profile: foreign_profile,
     }));
 
     let sibling = ItemId::from(9004);
@@ -544,6 +546,7 @@ fn native_download_cleanup_survives_a_space_switch() {
         profile,
         name: "Other".into(),
         look: Default::default(),
+        storage_profile: profile,
     }));
     let window = shell.windows.focused_mut().unwrap();
     window.space = other;
@@ -717,6 +720,7 @@ fn a_background_tab_is_refused_outside_the_persons_scope_or_for_other_addresses(
         profile: foreign_profile,
         name: "Foreign".into(),
         look: Default::default(),
+        storage_profile: foreign_profile,
     }));
     let tabs = shell.items.view_ids().len();
     let calls = engine.calls();

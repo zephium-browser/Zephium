@@ -18,6 +18,9 @@ let page = $state<BrowserPage | null>(null);
 // The page a browser page was opened over, so closing it returns there: Settings
 // opened from Work gives the window back to Work, not to Browse.
 let underneath: BrowserPage | null = null;
+// Extensions is a browser-owned tab; when it was opened from Settings, its Back
+// returns to Settings rather than to the webpage underneath.
+let extensionsFromSettings = false;
 let error = $state(false);
 let generation = 0;
 let navigationEpoch = 0;
@@ -39,6 +42,7 @@ async function initialize(epoch: number) {
     events.browserReturn.listen(() => {
       if (epoch !== generation) return;
       underneath = null;
+      extensionsFromSettings = false;
       flushSync(() => {
         page = null;
       });
@@ -67,8 +71,19 @@ async function initialize(epoch: number) {
             : undefined;
       if (confirmed !== undefined) {
         navigationEpoch++;
-        if (confirmed === null || confirmed === "work") underneath = null;
-        else if (page === "work") underneath = "work";
+        if (confirmed === null || confirmed === "work") {
+          underneath = null;
+          extensionsFromSettings = false;
+        } else if (confirmed === "extensions" && page === "settings") {
+          // Extensions opened from Settings: Back returns to Settings, while
+          // Settings keeps whatever page it was opened over.
+          extensionsFromSettings = true;
+        } else if (confirmed === "settings" && page === "extensions") {
+          extensionsFromSettings = false;
+        } else {
+          extensionsFromSettings = false;
+          if (page === "work") underneath = "work";
+        }
         flushSync(() => {
           error = false;
           page = confirmed;
@@ -111,6 +126,7 @@ export function dispose() {
   stop = null;
   page = null;
   underneath = null;
+  extensionsFromSettings = false;
   error = false;
 }
 export async function open(next: BrowserPage | null): Promise<Settlement["outcome"]> {
@@ -135,5 +151,12 @@ export async function open(next: BrowserPage | null): Promise<Settlement["outcom
 
 /** Closes the current page, returning to the one it was opened over. */
 export function close() {
-  return open(page === "work" ? null : underneath);
+  if (page === "work") return open(null);
+  if (page === "extensions") {
+    // Settings owns the return target in Rust: Back goes to Settings when it
+    // was opened from there, otherwise to the active webpage.
+    if (extensionsFromSettings) return open(null);
+    return open(underneath);
+  }
+  return open(underneath);
 }

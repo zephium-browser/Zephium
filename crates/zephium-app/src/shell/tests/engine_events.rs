@@ -428,3 +428,43 @@ fn browsing_keeps_a_warm_spare_and_memory_pressure_hands_it_to_the_engine() {
     shell.handle(Command::Tick);
     assert_eq!(engine.release_spare_calls(), 0);
 }
+
+#[test]
+fn warm_spare_partitions_follow_each_space_isolation_identity() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let home = shell.windows.focused().unwrap().space;
+    let home_storage = shell.spaces.get(home).unwrap().storage_profile;
+    let id = active_id(&screen);
+    shell.handle(Command::Navigate {
+        id,
+        input: "home.example".into(),
+    });
+    finish_load(&mut shell, id);
+
+    shell.handle(Command::Space(Box::new(crate::SpaceCommand::Create {
+        name: "Studio".into(),
+        look: Default::default(),
+    })));
+    let studio = shell.windows.focused().unwrap().space;
+    let studio_storage = shell.spaces.get(studio).unwrap().storage_profile;
+    assert_ne!(studio_storage, home_storage);
+    let studio_tab = active_id(&screen);
+    shell.handle(Command::Navigate {
+        id: studio_tab,
+        input: "studio.example".into(),
+    });
+    finish_load(&mut shell, studio_tab);
+
+    assert_eq!(
+        engine.warm_spare_partitions(),
+        vec![
+            shell.partition_of_storage(home_storage),
+            shell.partition_of_storage(studio_storage),
+        ]
+    );
+    assert_ne!(
+        shell.partition_of_storage(home_storage),
+        shell.partition_of_storage(studio_storage)
+    );
+}

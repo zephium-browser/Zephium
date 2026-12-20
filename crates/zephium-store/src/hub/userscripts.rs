@@ -21,7 +21,7 @@ impl Hub {
         &mut self,
         profile: ProfileId,
     ) -> rusqlite::Result<UserscriptCatalogLoadOutcome> {
-        if !self.registry.contains(&profile) {
+        if !self.knows(profile) {
             return Ok(UserscriptCatalogLoadOutcome::NotRegistered);
         }
         if self.degraded_profiles.contains(&profile) {
@@ -42,7 +42,7 @@ impl Hub {
         if self.recovery_required.is_some() {
             return Err(invalid_data("session recovery mode is read-only"));
         }
-        if !self.registry.contains(&profile) {
+        if !self.knows(profile) {
             return Ok(UserscriptCatalogMutationOutcome::NotRegistered);
         }
         if self.degraded_profiles.contains(&profile) {

@@ -523,6 +523,7 @@ fn native_split_update_cannot_ratify_a_cross_space_tree() {
         profile,
         name: "Foreign".into(),
         look: Default::default(),
+        storage_profile: profile,
     }));
     assert!(shell.items.insert_tab(
         foreign,

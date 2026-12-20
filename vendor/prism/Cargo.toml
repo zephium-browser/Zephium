@@ -1,0 +1,42 @@
+# Vendored from FortoGraphy/prism-download-manager (MIT); see UPSTREAM.md.
+# Its own workspace with its own lockfile, like Zephium's other forks: the
+# crate manifests are upstream's, unchanged, and inherit from this file.
+# `[workspace.dependencies]` and `[workspace.package]` are upstream's root
+# values; only the member paths differ, and prism-core is not carried.
+[workspace]
+resolver = "3"
+members = ["prism-engine", "prism-video", "prism-testserver"]
+
+[workspace.package]
+version = "1.4.1"
+edition = "2024"
+license = "MIT"
+authors = ["Prism contributors"]
+rust-version = "1.88"
+
+[workspace.dependencies]
+tokio = { version = "1.53", features = ["full"] }
+tokio-util = "0.7"
+futures-util = "0.3"
+bytes = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "socks", "http2", "charset", "system-proxy"] }
+url = { version = "2.5", features = ["serde"] }
+percent-encoding = "2.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+regex = "1"
+mime_guess = "2"
+tempfile = "3"
+sha2 = "0.11"
+sha1 = "0.11"
+md-5 = "0.11"
+prism-engine = { path = "prism-engine" }
+prism-video = { path = "prism-video" }
+
+[profile.dev.package."*"]
+opt-level = 2

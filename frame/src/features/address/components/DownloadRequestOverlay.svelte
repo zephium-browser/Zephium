@@ -1,13 +1,15 @@
 <script lang="ts">
   import type { Component } from "svelte";
+  import { preferences } from "$domain/preferences";
   import { tabs } from "$domain/tabs";
   import { isCompact, isHidden } from "$session/sidebar-mode.svelte";
   import type { PageRequestView } from "$shared/ipc/bindings";
 
   /** The download permission card lives under the address field, which is
-   *  out of view while the sidebar is hidden or folded to its rail. When the
-   *  active tab asks to save a file, this floating copy keeps the question in
-   *  front of the page until answered. */
+   *  out of view while the sidebar is hidden or folded to its rail, and has no
+   *  room below it in the top bar, where it would spill over the tab row. In
+   *  those shapes this centred copy keeps the question in front of the page
+   *  until answered. */
   let RequestCard = $state.raw<Component<{
     tab: string;
     serial: number;
@@ -16,7 +18,8 @@
   let request = $derived(tabs.activeTab()?.page_request ?? null);
   let serial = $derived(tabs.activeTab()?.page_request_serial ?? 0);
   let download = $derived(request?.kind === "download" ? request : null);
-  let show = $derived(download !== null && (isHidden() || isCompact()));
+  let topBar = $derived(preferences.value("ui.tab-layout") === "horizontal");
+  let show = $derived(download !== null && (topBar || isHidden() || isCompact()));
 
   $effect(() => {
     if (show && RequestCard === null)

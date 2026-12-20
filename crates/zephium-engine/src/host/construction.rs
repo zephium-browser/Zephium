@@ -1583,15 +1583,41 @@ impl EngineHost {
         }
 
         #[cfg(target_os = "windows")]
+        let autofill_slot = if !matches!(partition, Partition::Ephemeral(_)) {
+            let (slot, script) = super::autofill::AutofillSlot::new_enabled();
+            builder = builder.with_initialization_script_for_main_only(&script, true);
+            slot
+        } else {
+            super::autofill::AutofillSlot::default()
+        };
+        #[cfg(target_os = "windows")]
+        let media_grab_slot = if !matches!(partition, Partition::Ephemeral(_)) {
+            let (slot, script) = super::media_grabber::MediaGrabSlot::new_enabled();
+            builder = builder.with_initialization_script_for_main_only(&script, true);
+            slot
+        } else {
+            super::media_grabber::MediaGrabSlot::default()
+        };
+        #[cfg(target_os = "windows")]
         {
             use wry::WebViewBuilderExtWindows;
             let observed_environment = construction_environment.clone();
             let capture_failed = construction_environment_capture_failed.clone();
+            let network_profile = partition.profile();
+            let prepared_network = if cached_environment.is_none() {
+                Some(crate::network::prepare_windows_profile_network(
+                    &expected_user_data_folder,
+                    network_profile,
+                ))
+            } else {
+                None
+            };
+            let browser_args = crate::network::browser_arguments_for(network_profile);
             builder = builder
                 // Wry disables SmartScreen in its default argument set. Keep
                 // only the browser-UI suppressions so content protection stays
                 // enabled in the WebView2 runtime.
-                .with_additional_browser_args(crate::network::browser_arguments())
+                .with_additional_browser_args(browser_args)
                 .with_browser_accelerator_keys(false)
                 // A page's bars are Windows 11's own thin overlay ones, as in
                 // Edge with them on, not the classic gutter and arrows. Every
@@ -1612,6 +1638,9 @@ impl EngineHost {
                 // gap: even a later Wry error leaves a retained Environment5,
                 // PID/generation, and exact process HANDLE obligation.
                 .with_environment_created_handler(move |environment| {
+                    if let Some(config) = prepared_network.clone() {
+                        crate::network::record_applied_for(network_profile, config);
+                    }
                     let Ok(mut observed) = observed_environment.try_borrow_mut() else {
                         capture_failed.set(true);
                         return;
@@ -2423,7 +2452,24 @@ impl EngineHost {
                 return None;
             }
             let auth_broker = Rc::downgrade(&http_auth);
+            let auth_profile = partition.profile();
+            let last_auto_proxy_auth = Cell::new(None::<std::time::Instant>);
             if let Err(error) = security_policy.route_basic_authentication(move |uri, responder| {
+                // Answer configured proxy auth automatically (once per 5s window to
+                // avoid an infinite loop if credentials are rejected by the proxy).
+                let now = std::time::Instant::now();
+                let recently_tried = last_auto_proxy_auth.get().is_some_and(|prev| {
+                    now.saturating_duration_since(prev) < std::time::Duration::from_secs(5)
+                });
+                if !recently_tried {
+                    if let Some((username, password)) =
+                        crate::network::proxy_credentials_for(auth_profile, uri)
+                    {
+                        last_auto_proxy_auth.set(Some(now));
+                        responder.respond(Some((username.as_str(), password.as_str())));
+                        return;
+                    }
+                }
                 if let (Some(broker), Some(challenge)) = (
                     auth_broker.upgrade(),
                     super::http_auth::native_challenge(uri),
@@ -2462,23 +2508,22 @@ impl EngineHost {
                 }
                 return None;
             }
-            // WebView2's own password and form autofill, saved in this
-            // profile's data folder, until Zephium has its own manager.
-            // Private tabs and agent views keep it off.
-            if !matches!(partition, Partition::Ephemeral(_))
-                && unsafe { view.webview().Settings() }
-                    .and_then(|settings| {
-                        windows_core::Interface::cast::<
-                            webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4,
-                        >(&settings)
-                    })
-                    .and_then(|settings| unsafe {
-                        settings.SetIsPasswordAutosaveEnabled(true)?;
-                        settings.SetIsGeneralAutofillEnabled(true)
-                    })
-                    .is_err()
+            // Zephium owns its own Space-isolated Autofill & Save Manager.
+            // Explicitly keep WebView2's built-in password and general autofill
+            // disabled so users never see duplicate or competing popups.
+            if unsafe { view.webview().Settings() }
+                .and_then(|settings| {
+                    windows_core::Interface::cast::<
+                        webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4,
+                    >(&settings)
+                })
+                .and_then(|settings| unsafe {
+                    settings.SetIsPasswordAutosaveEnabled(false)?;
+                    settings.SetIsGeneralAutofillEnabled(false)
+                })
+                .is_err()
             {
-                eprintln!("engine: WebView2 autofill could not be enabled");
+                eprintln!("engine: WebView2 native autofill could not be disabled");
             }
             debug_assert!(!self.construction_unproven.contains(&partition.profile()));
         }
@@ -2998,6 +3043,12 @@ impl EngineHost {
             store_button,
             #[cfg(target_os = "windows")]
             store_button: Default::default(),
+            #[cfg(target_os = "windows")]
+            autofill: autofill_slot,
+            #[cfg(target_os = "windows")]
+            media_grab: media_grab_slot,
+            #[cfg(not(target_os = "windows"))]
+            media_grab: super::media_grabber::MediaGrabSlot::default(),
             #[cfg(all(
                 feature = "agentic-browser",
                 any(target_os = "macos", target_os = "windows")
@@ -3220,12 +3271,23 @@ impl EngineHost {
                 .with_download_policy(DownloadPolicy::DenyWithoutMetadata)
                 .with_page_close_policy(wry::PageClosePolicy::Ignore);
             use wry::WebViewBuilderExtWindows;
+            let prepared_network = if existing_environment.is_none() {
+                Some(crate::network::prepare_windows_profile_network(
+                    &path, profile,
+                ))
+            } else {
+                None
+            };
+            let browser_args = crate::network::browser_arguments_for(profile);
             let builder = builder
-                .with_additional_browser_args(crate::network::browser_arguments())
+                .with_additional_browser_args(browser_args)
                 .with_browser_accelerator_keys(false)
                 // The same as a page's, or this profile's pages are refused.
                 .with_scroll_bar_style(wry::ScrollBarStyle::FluentOverlay)
                 .with_environment_created_handler(move |environment| {
+                    if let Some(config) = prepared_network.clone() {
+                        crate::network::record_applied_for(profile, config);
+                    }
                     let Ok(mut slot) = observed.try_borrow_mut() else {
                         capture_failed.set(true);
                         return;

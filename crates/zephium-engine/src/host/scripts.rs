@@ -807,7 +807,8 @@ impl UserContentRegistry {
                 .keys()
                 .filter(|scope| matches!(scope, ContentScope::Profile(_)))
                 .count()
-                >= zephium_core::session::MAX_SESSION_PROFILES
+                >= (zephium_core::session::MAX_SESSION_PROFILES
+                    + zephium_core::session::MAX_SESSION_SPACES)
         {
             return Err(UserContentApplyFailure::TooManyScopes);
         }
@@ -1415,7 +1416,9 @@ function fixture(capabilities = true) {
     #[test]
     fn profile_scope_capacity_is_bounded_and_removal_releases_it() {
         let mut registry = UserContentRegistry::default();
-        for value in 1..=zephium_core::session::MAX_SESSION_PROFILES as u128 {
+        let capacity =
+            zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES;
+        for value in 1..=capacity as u128 {
             registry
                 .replace(
                     ContentScope::Profile(ProfileId::from(value)),

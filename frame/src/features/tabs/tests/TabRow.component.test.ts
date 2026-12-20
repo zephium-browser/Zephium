@@ -181,6 +181,72 @@ test("a split pane shows only a compact icon glyph with its slot and focus state
   other.unmount();
 });
 
+test("a split cell shares one trailing slot between its glyph and close control", async () => {
+  const tab = tabFixture({
+    title: "Docs",
+    split_group_id: "split:a:b",
+    split_index: 0,
+    split_count: 2,
+    is_split_focused: true,
+  });
+  const onClose = vi.fn();
+  const host = document.createElement("div");
+  host.style.cssText = "width:56px";
+  document.body.append(host);
+  const screen = await render(TabRow, {
+    target: host,
+    props: {
+      tab,
+      active: true,
+      grouped: true,
+      splitCandidate: false,
+      onSelect: vi.fn(),
+      onClose,
+      onContextMenu: vi.fn(),
+      onPointerDown: vi.fn(),
+      onPointerMove: vi.fn(),
+      onPointerUp: vi.fn(),
+      onPointerCancel: vi.fn(),
+    },
+  });
+  const row = host.querySelector<HTMLElement>("[data-zephium-tab-id]")!;
+  expect(row.dataset.split).toBe("2");
+  const open = row.querySelector<HTMLElement>(".tab-open")!;
+  const glyph = row.querySelector<HTMLElement>(".tab-split")!;
+  const close = row.querySelector<HTMLElement>(".tab-close")!;
+  const label = row.querySelector<HTMLElement>(".tab-label")!;
+  expect(getComputedStyle(label).display).toBe("none");
+  expect(getComputedStyle(open).gap).toBe("0px");
+  expect(getComputedStyle(open).paddingInlineEnd).toBe("22px");
+
+  const glyphRect = glyph.getBoundingClientRect();
+  const closeRect = close.getBoundingClientRect();
+  expect(glyphRect.width).toBeGreaterThan(0);
+  expect(Math.abs(glyphRect.left - closeRect.left)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(glyphRect.right - closeRect.right)).toBeLessThanOrEqual(0.5);
+  expect(
+    Math.abs(glyphRect.top + glyphRect.height / 2 - (closeRect.top + closeRect.height / 2)),
+  ).toBeLessThanOrEqual(0.5);
+  const favicon = row.querySelector<HTMLElement>(".favicon")!;
+  expect(favicon.getBoundingClientRect().right).toBeLessThanOrEqual(glyphRect.left);
+  expect(getComputedStyle(glyph).opacity).toBe("1");
+  expect(getComputedStyle(close).opacity).toBe("0");
+  expect(getComputedStyle(close).pointerEvents).toBe("none");
+
+  const widthBefore = row.getBoundingClientRect().width;
+  await userEvent.hover(open);
+  await expect.poll(() => getComputedStyle(close).opacity).toBe("1");
+  expect(getComputedStyle(glyph).opacity).toBe("0");
+  expect(getComputedStyle(close).pointerEvents).toBe("auto");
+  expect(row.getBoundingClientRect().width).toBe(widthBefore);
+  expect(glyph.getBoundingClientRect().toJSON()).toEqual(glyphRect.toJSON());
+  expect(close.getBoundingClientRect().toJSON()).toEqual(closeRect.toJSON());
+  await userEvent.click(close);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(tab.id);
+  screen.unmount();
+  host.remove();
+});
+
 test("a tab outside any split group renders no split glyph", async () => {
   const screen = await render(TabRow, {
     tab: tabFixture({ title: "Plain" }),

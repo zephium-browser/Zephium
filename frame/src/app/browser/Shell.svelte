@@ -6,6 +6,7 @@
     return import("$features/account").then((account) => account.loadAccountButton());
   }
   const loadAccountButton = () => (accountButton ??= importAccountButton());
+  // Prism stays off the startup graph: the button and picker load after.
   // Dynamic like the panel's own path to Notes, so the feature's entry is
   // never a startup request.
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
@@ -25,7 +26,12 @@
   } from "$features/address";
   import { SidebarPagePermission } from "$features/permissions";
   import { Dock } from "$features/dock";
-  import { DownloadIndicator, DownloadPulse, DownloadStatus } from "$features/downloads";
+  import {
+    DownloadIndicator,
+    DownloadPulse,
+    DownloadStatus,
+    loadPrismChrome,
+  } from "$features/downloads";
   import { loadMediaPlayer } from "$features/media";
   import { mediaPlayer } from "$domain/media-player";
   import { UpdateNotice } from "$features/updates";
@@ -61,6 +67,12 @@
   import { loadLibraryPage } from "$features/library";
   import { loadHistoryPage } from "$features/history";
   import { loadSourcePage } from "$features/source";
+  import {
+    autofill,
+    AutofillIndicatorButton,
+    AutofillSavePopover,
+    AutofillSuggestionDropdown,
+  } from "$features/autofill";
   import {
     bookmarkReveal,
     BookmarksBar,
@@ -132,6 +144,7 @@
   }
   // The sidebar's own menu stands where the engine would offer Reload.
   onMount(() => installAirspaceCuts());
+  onMount(() => autofill.init());
   onMount(() =>
     installChromeMenu((event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".browser-sidebar")) return;
@@ -275,6 +288,9 @@
     releaseSplit?.();
   });
   let inWork = $derived(browserPage.currentPage() === "work");
+  // Every "Open Downloads" lands on the full page, which hosts the download
+  // manager and exists in both chrome shapes; the tool column does not.
+  const openDownloads = () => void browserPage.open("downloads");
   // Settings stands beside the rail the way a tool panel does.
   let paneled = $derived(
     toolHost.activeTool() !== null || browserPage.currentPage() === "settings",
@@ -602,7 +618,7 @@
       {@const failedTab = tabs.activeTab()}
       {@const failure = failedTab?.failure}
       <!-- A page that could not be shown: the pane says why instead of staying blank. -->
-      <main class="min-w-0 flex-1 ps-2">
+      <main class="min-w-0 flex-1 ps-1.5">
         <div class="content-pane h-full w-full overflow-hidden">
           {#if failedTab && failure}<LazyView
               loader={loadNavigationError}
@@ -621,7 +637,7 @@
       page and the new tab never changes the window's shape. The inline start
       inset matches the core layout gap between chrome and content.
     -->
-      <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab>
+      <main class="min-w-0 flex-1 ps-1.5" data-zephium-new-tab>
         <!-- New Tab paints its own ground, so its dock can open onto the frame. -->
         <div class="content-pane h-full w-full overflow-hidden" data-ground="own">
           <LazyView
@@ -759,7 +775,15 @@
   {#if topBar}
     <div class="top-chrome" class:has-bookmarks-bar={bookmarksBar} data-tauri-drag-region="deep">
       <header class="top-toolbar" data-tauri-drag-region>
+        <!-- Workspace context: which Space, and Browse or Work. -->
         <div class="toolbar-left">
+          <div class="top-space"><SpaceBar /></div>
+          {#if !incognito && preferences.enabled("work")}<div class="top-modes">
+              <ModeTabs compact standalone />
+            </div>{/if}
+        </div>
+        <!-- Back, forward and reload sit against the address they act on. -->
+        <div class="toolbar-main" data-tauri-drag-region>
           <div class="top-nav" role="group" aria-label={m.ui_navigation()}>
             <IconButton
               icon={ArrowLeft02Icon}
@@ -791,46 +815,35 @@
               onclick={tabs.reloadActive}
             />
           </div>
-          <div class="top-space"><SpaceBar /></div>
-          {#if !incognito && preferences.enabled("work")}<div class="top-modes">
-              <ModeTabs compact standalone />
-            </div>{/if}
-        </div>
-        <div class="toolbar-center">
-          <AddressField compact={false} sidebarVisible={true}>
-            {#snippet trailing(page)}
-              <StarButton />
-              <UtilityTray
-                label={page === null
-                  ? m.utilities()
-                  : page.warning
-                    ? m.site_info_label_status({ status: page.warning })
-                    : m.site_info_label()}
-                warning={page?.warning}
-              >
-                {#snippet children(open)}
-                  {#snippet siteHead(name: string | null, control?: Snippet)}
-                    <SiteHead {page} label={name}>{@render control?.()}</SiteHead>
+          <div class="toolbar-center">
+            <AddressField compact={false} sidebarVisible={true} storeAction={false}>
+              {#snippet trailing(page)}
+                <AutofillIndicatorButton />
+                <StarButton />
+                <UtilityTray
+                  label={page === null
+                    ? m.utilities()
+                    : page.warning
+                      ? m.site_info_label_status({ status: page.warning })
+                      : m.site_info_label()}
+                  warning={page?.warning}
+                >
+                  {#snippet children(open)}
+                    {#snippet siteHead(name: string | null, control?: Snippet)}
+                      <SiteHead {page} label={name}>{@render control?.()}</SiteHead>
+                    {/snippet}
+                    <BlockerShield {open} head={page ? siteHead : undefined} />
+                    <ExtensionsSection />
+                    <SiteDetails {page} {open} />
                   {/snippet}
-                  <BlockerShield {open} head={page ? siteHead : undefined} />
-                  <ExtensionsSection />
-                  <SiteDetails {page} {open} />
-                {/snippet}
-              </UtilityTray>
-            {/snippet}
-          </AddressField>
+                </UtilityTray>
+              {/snippet}
+            </AddressField>
+          </div>
         </div>
         <div class="toolbar-right">
           <div class="top-extensions"><PinnedExtensions /></div>
           <div class="top-bookmarks"><BookmarksMenuButton /></div>
-          <IconButton
-            icon={Add01Icon}
-            label={m.new_tab()}
-            shape="rounded"
-            buttonSize={28}
-            size={16}
-            onclick={openNewTab}
-          />
           {#await loadAccountButton() then { default: AccountButton }}<AccountButton
               name={tabs.profile()?.name ?? ""}
               direction="down"
@@ -926,6 +939,7 @@
           -->
               <AddressField {compact} {sidebarVisible}>
                 {#snippet trailing(page)}
+                  <AutofillIndicatorButton />
                   <StarButton />
                   <UtilityTray
                     label={page === null
@@ -972,7 +986,7 @@
               <SidebarNotice />
               {#if tabs.profile()?.id}<DownloadStatus
                   profile={tabs.profile()!.id}
-                  onopen={() => toolHost.open("downloads")}
+                  onopen={openDownloads}
                 />{/if}
               <UpdateNotice view="cards" />
               <PrivateReturn />
@@ -1075,6 +1089,11 @@
 {/if}
 <BookmarkSavePopover />
 <BookmarksMenuPanel />
+<AutofillSavePopover />
+<AutofillSuggestionDropdown />
+{#await loadPrismChrome() then { default: PrismChrome }}<PrismChrome
+    onopen={openDownloads}
+  />{/await}
 {#if tabs.profile()?.id}
   <DownloadIndicator profile={tabs.profile()!.id}>
     {#snippet prompt()}
@@ -1213,9 +1232,13 @@
     flex: 1;
   }
 
+  /* One flex row, never a grid of fixed tracks: a track that may shrink to
+     zero while its content may not lets that content paint over the
+     address. Here every cluster is sized by what it holds, the address
+     takes the slack and gives it back first, and the caption reserve is a
+     real item no control can slide under. */
   .top-toolbar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(260px, 560px) minmax(0, 1fr);
+    display: flex;
     align-items: center;
     gap: 8px;
     height: 44px;
@@ -1223,19 +1246,36 @@
     padding-inline: 8px;
   }
 
+  /* Shrinks ahead of the address: a truncated Space name costs less than a
+     URL squeezed to its floor. */
   .toolbar-left {
     display: flex;
+    flex: 0 4 auto;
     align-items: center;
     gap: 6px;
     min-width: 0;
-    max-width: 100%;
-    justify-self: start;
   }
 
+  /* Keeps its natural floor (the buttons plus the address minimum): it is
+     the left cluster that yields, never this one. */
+  .toolbar-main {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+
+  /* Sized by the row, not by its contents: without containment the field's
+     intrinsic width becomes the cluster's floor and the row overflows. */
   .toolbar-center {
-    width: 100%;
-    min-width: 0;
-    justify-self: center;
+    flex: 1 1 220px;
+
+    /* The floor grows with the window, so the Space label and pinned
+       extensions give way before the URL is squeezed to a few letters. */
+    min-width: clamp(140px, 50vw - 170px, 360px);
+    max-width: 640px;
+    contain: inline-size;
   }
 
   .toolbar-center :global(form) {
@@ -1245,15 +1285,16 @@
 
   .toolbar-center :global(.address-field) {
     width: 100%;
+    min-width: 0;
+    overflow: hidden;
   }
 
   .toolbar-right {
     display: flex;
+    flex: 0 1 auto;
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
-    min-width: 0;
-    justify-self: end;
   }
 
   .top-nav {
@@ -1263,21 +1304,33 @@
     gap: 2px;
   }
 
+  /* Never narrower than a few letters and the chevron: the label truncates,
+     the control stays recognisable and clickable. */
   .top-space {
     display: flex;
     flex: 0 1 auto;
-    min-width: 0;
+    min-width: 72px;
     max-width: 168px;
   }
 
+  /* The bar is rigid in the sidebar; here it must give way to the toolbar. */
   .top-space :global(.space-bar) {
+    flex: 0 1 auto;
     padding: 0;
     min-width: 0;
   }
 
+  /* The tab strip carries this layout's one New Tab button. */
+  .top-space :global(.space-end) {
+    display: none;
+  }
+
+  /* The chip clips its own label as the toolbar tightens, so it can never
+     spill onto the mode switch; the switcher panel lives outside the chip. */
   .top-space :global(.space-chip) {
     height: 28px;
     min-width: 0;
+    overflow: hidden;
   }
 
   .top-space :global(.space-name) {
@@ -1302,10 +1355,14 @@
     align-items: center;
   }
 
+  /* Pinned extensions are the one right-hand item that yields: they clip
+     before the address shrinks below its floor or anything overlaps. */
   .top-extensions {
     display: flex;
+    flex: 0 1 auto;
     align-items: center;
     min-width: 0;
+    overflow: hidden;
   }
 
   .top-toolbar :global(.pins) {
@@ -1318,6 +1375,23 @@
     flex: none;
     width: 138px;
     height: 32px;
+  }
+
+  /* Narrower than the native window minimum: a safety net for embedded or
+     scaled-down frames, so the controls that stay still never overlap. */
+  @media (width < 600px) {
+    .top-modes,
+    .top-bookmarks {
+      display: none;
+    }
+
+    .top-space {
+      min-width: 44px;
+    }
+
+    .toolbar-center {
+      min-width: 112px;
+    }
   }
 
   .top-tabs {
@@ -1451,8 +1525,8 @@
     padding-inline-start: 0;
   }
 
-  /* Narrow windows: drop the Space label and tighten gaps before anything
-     can overlap the centered URL bar or the native caption controls. */
+  /* Narrow windows tighten the gaps; the Space name then truncates with an
+     ellipsis instead of vanishing, and the address gives way first. */
   @media (width <= 900px) {
     .top-toolbar {
       gap: 4px;
@@ -1461,20 +1535,6 @@
 
     .toolbar-left {
       gap: 3px;
-    }
-
-    .top-space :global(.space-name),
-    .top-space :global(.space-chevron) {
-      display: none;
-    }
-  }
-
-  /* Below this the right cluster (extensions, favorites, new tab, account,
-     caption) would squeeze the centered URL column: favorites fold away and
-     stay reachable from the Bookmarks tool and Ctrl+Shift+O. */
-  @media (width <= 860px) {
-    .top-bookmarks {
-      display: none;
     }
   }
 </style>

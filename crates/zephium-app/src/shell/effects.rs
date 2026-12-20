@@ -85,9 +85,27 @@ impl Shell {
         // effect reaches the native FIFO. This lets WebKit resolve a content
         // script's tab without making discarded-tab enumeration create views.
         // Toolbar actions are read only after the Create effects are queued.
+        let mut created_profiles = Vec::new();
+        for effect in &effects {
+            if let Effect::CreateView { id, .. } = effect {
+                if let Some(profile) = self.storage_profile_of_item(*id) {
+                    if !created_profiles.contains(&profile) {
+                        created_profiles.push(profile);
+                    }
+                }
+            }
+        }
         let extension_surfaces = self.publish_extension_browser_surfaces();
         let native = self.apply_effects(effects, &extension_surfaces);
         self.refresh_published_extension_actions(&extension_surfaces);
+        // A new native view can satisfy an unchanged logical surface (startup
+        // after a blocker hold, or a hibernated tab returning). Queue its
+        // action read after the Create effect so WebView2 can bind the tab.
+        for profile in created_profiles {
+            if !extension_surfaces.published(profile) {
+                let _ = self.refresh_extension_actions(profile);
+            }
+        }
         native
     }
 
@@ -156,7 +174,7 @@ impl Shell {
         for effect in effects {
             match effect {
                 Effect::CreateView { id, url } => {
-                    let profile = self.profile_of_item(id);
+                    let profile = self.storage_profile_of_item(id);
                     if profile.is_some_and(|profile| extension_surfaces.failed(profile)) {
                         // Extensions lose sight of this tab until the next
                         // publication; the page itself must still open.

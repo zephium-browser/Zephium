@@ -93,7 +93,7 @@ impl Shell {
                 failed_generation,
             } => self.operation_retry_content_policy(profile, failed_generation),
             Command::RetryFocusedContentPolicy { failed_generation } => {
-                let Some(profile) = self.windows.focused().map(|window| window.profile) else {
+                let Some(profile) = self.focused_storage_profile() else {
                     return operation_result(
                         OperationOutcome::Rejected,
                         OperationReason::NoFocusedWindow,
@@ -568,6 +568,18 @@ impl Shell {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
         let active = self.windows.focused().and_then(|window| window.active);
+        if self.items.tab(id).is_some_and(|tab| {
+            tab.content
+                == zephium_core::item::TabContent::BrowserOwned(
+                    zephium_core::item::BrowserOwnedTab::Extensions,
+                )
+        }) {
+            if self.active_browser_page() == Some(crate::BrowserPage::Settings) {
+                self.browser_extensions_return = Some(crate::BrowserPage::Settings);
+            }
+        } else {
+            self.browser_extensions_return = None;
+        }
         if active == Some(id)
             && self
                 .items
@@ -618,6 +630,14 @@ impl Shell {
         }
         if self.is_lone_new_tab(id) {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        }
+        if self.items.tab(id).is_some_and(|tab| {
+            tab.content
+                == zephium_core::item::TabContent::BrowserOwned(
+                    zephium_core::item::BrowserOwnedTab::Extensions,
+                )
+        }) {
+            self.browser_extensions_return = None;
         }
         if !self.browser_return_ready
             && self
@@ -695,13 +715,12 @@ impl Shell {
         };
         if let Some(query) = searched {
             if let Some(profile) = self
-                .profile_of_item(id)
-                .or_else(|| self.windows.focused().map(|window| window.profile))
+                .storage_profile_of_item(id)
+                .or_else(|| self.focused_storage_profile())
             {
                 if self
-                    .profiles
-                    .get(profile)
-                    .is_none_or(|profile| profile.kind != ProfileKind::Incognito)
+                    .storage_profile_kind(profile)
+                    .is_none_or(|kind| kind != ProfileKind::Incognito)
                 {
                     self.store.record_search(profile, query, input.clone());
                 }

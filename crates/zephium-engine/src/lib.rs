@@ -33,6 +33,59 @@ mod layout_queue;
 mod motion_curve;
 mod navigation_epoch;
 mod network;
+
+/// Updates the process-wide Global and per-Space (`storage_profile`) network
+/// configurations (DoH DNS + Proxy) used by new WebView2 environments and
+/// proxy authentication handlers.
+pub fn set_network_configs(
+    global: zephium_core::network::NetworkConfig,
+    overrides: std::collections::HashMap<
+        zephium_core::ids::ProfileId,
+        zephium_core::network::NetworkConfig,
+    >,
+) {
+    network::set_configs(global, overrides);
+}
+
+pub use network::OutboundProxy;
+
+/// The effective proxy of `profile` (its Space override, else Global) for
+/// Zephium's own outbound transfers, with the password decrypted in memory.
+pub fn outbound_proxy_for(profile: zephium_core::ids::ProfileId) -> OutboundProxy {
+    network::outbound_proxy_for(profile)
+}
+
+/// Registers the platform secret decryptor (Windows DPAPI) for proxy auth.
+pub fn set_proxy_secret_decryptor(decryptor: network::ProxySecretDecryptor) {
+    network::set_secret_decryptor(decryptor);
+}
+
+/// Returns whether running WebView2 environments require a restart to adopt
+/// saved network settings (`None` = any running environment, `Some` = one Space).
+pub fn network_pending_restart(scope: Option<zephium_core::ids::ProfileId>) -> bool {
+    network::pending_restart(scope)
+}
+
+/// Returns the network configuration that was applied when `profile`'s
+/// currently running WebView2 environment launched, if any.
+pub fn applied_network_config(
+    profile: zephium_core::ids::ProfileId,
+) -> Option<zephium_core::network::NetworkConfig> {
+    network::applied_for(profile)
+}
+
+pub use host::autofill::{
+    AutofillFieldRect, AutofillFillDone, AutofillFillOutcome, AutofillFillPayload,
+    AutofillFillRequest, AutofillObservedEvent, AutofillObserver, AutofillPageSignal,
+    ObservedFormEntry,
+};
+
+/// Registers the desktop Autofill & Save Manager observer for host-verified
+/// content page focus/submit signals.
+pub fn set_autofill_observer(observer: AutofillObserver) {
+    host::autofill::set_observer(observer);
+}
+
 #[cfg(any(target_os = "windows", test))]
 mod replay_witness;
 #[cfg(any(target_os = "windows", test))]
@@ -75,6 +128,18 @@ pub struct DownloadIndicatorRect {
     pub width: f64,
     pub height: f64,
     pub radius: f64,
+}
+
+pub use host::downloads::{set_prism_handoff, PrismHandoff, PrismHandoffRequest};
+pub use host::media_grabber::{
+    GrabbedMedia, MediaGrabObserved, MediaGrabObserver, MediaGrabPolicy, MediaIntent,
+    MediaIntentKind, PageCookiesDone,
+};
+
+/// Registers the media grabber's observer (detected videos and pill
+/// presses of the visible tab) and its per-Space pill policy.
+pub fn set_media_grab_hooks(observer: MediaGrabObserver, policy: MediaGrabPolicy) {
+    host::media_grabber::set_hooks(observer, policy);
 }
 
 /// Replaces the indicator rectangles that stay above the main window's pages.
@@ -738,7 +803,8 @@ const MAX_TRACKED_ITEMS: usize = zephium_core::session::MAX_SESSION_ITEMS;
 // Deleting more profiles than there can be live items in one process is not a
 // normal browser workload. Saturation must still fail closed: switching to a
 // global retirement bit preserves every tombstone without unbounded memory.
-const MAX_RETIRED_PROFILE_TOMBSTONES: usize = zephium_core::session::MAX_SESSION_PROFILES;
+const MAX_RETIRED_PROFILE_TOMBSTONES: usize =
+    zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES;
 
 thread_local! {
     static EVENT_DELIVERY_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -1146,7 +1212,9 @@ impl RetirementGate {
             return ErasureAdmission::Duplicate;
         }
         if !self.erasure_attempts.contains_key(&profile)
-            && self.erasure_attempts.len() >= zephium_core::session::MAX_SESSION_PROFILES
+            && self.erasure_attempts.len()
+                >= (zephium_core::session::MAX_SESSION_PROFILES
+                    + zephium_core::session::MAX_SESSION_SPACES)
         {
             self.seal_all_profiles();
             return ErasureAdmission::TerminalCapacity;
@@ -1665,7 +1733,9 @@ impl UserContentDispatchGate {
             || state.active.contains_key(&scope)
             || state.active.len() >= MAX_IN_FLIGHT_USER_CONTENT_REQUESTS
             || (new_profile_scope
-                && state.known_profile_scopes.len() >= zephium_core::session::MAX_SESSION_PROFILES)
+                && state.known_profile_scopes.len()
+                    >= (zephium_core::session::MAX_SESSION_PROFILES
+                        + zephium_core::session::MAX_SESSION_SPACES))
             || retained_bytes > MAX_IN_FLIGHT_USER_CONTENT_BYTES
             || state
                 .retained_bytes
@@ -2386,6 +2456,69 @@ impl WebviewEngine {
 
     fn run(&self, f: impl FnOnce() + Send + 'static) -> bool {
         (self.dispatch)(Box::new(f))
+    }
+
+    /// Schedules an explicit user-triggered autofill action on
+    /// `request.tab_id`. Callable from any thread: the request is posted to
+    /// the engine's UI thread, where the host re-verifies storage profile,
+    /// committed origin and navigation epoch before touching the page.
+    /// `done` runs exactly once, with `Unavailable` when the host refuses.
+    pub fn autofill_fill(&self, request: AutofillFillRequest, done: AutofillFillDone) {
+        #[cfg(target_os = "windows")]
+        host::autofill::route_fill(
+            |task| (self.dispatch)(task),
+            move |slot| host::try_with(move |host| host.perform_autofill_fill(request, slot)),
+            done,
+        );
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = request;
+            done(AutofillFillOutcome::Unavailable);
+        }
+    }
+
+    /// Reads a tab's Space cookies for `url` on the UI thread and answers
+    /// once with the `Cookie` header (or `None`). Never log the answer.
+    pub fn page_cookies(
+        &self,
+        tab: ItemId,
+        storage_profile: zephium_core::ids::ProfileId,
+        url: String,
+        done: PageCookiesDone,
+    ) {
+        #[cfg(target_os = "windows")]
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| host.page_cookies(tab, storage_profile, url, done),
+        );
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (tab, storage_profile, url);
+            done(None);
+        }
+    }
+
+    /// Answers once with the User-Agent a tab of `storage_profile` sends,
+    /// read from its native settings; `None` for a private tab, another
+    /// Space's tab, a closed one, or off Windows.
+    pub fn page_user_agent(
+        &self,
+        tab: ItemId,
+        storage_profile: zephium_core::ids::ProfileId,
+        done: PageCookiesDone,
+    ) {
+        #[cfg(target_os = "windows")]
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| done(host.page_user_agent(tab, storage_profile)),
+        );
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (tab, storage_profile);
+            done(None);
+        }
     }
 
     /// Runs `f` on the host with `done`, or answers with `refused` when the
@@ -4399,7 +4532,9 @@ mod tests {
         let gate = Arc::new(UserContentDispatchGate::default());
         let generation = UserContentGeneration::new(1).unwrap();
 
-        for value in 1..=zephium_core::session::MAX_SESSION_PROFILES as u128 {
+        let capacity =
+            zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES;
+        for value in 1..=capacity as u128 {
             let mut permit = gate
                 .reserve(ContentScope::Profile(ProfileId::from(value)), generation, 1)
                 .unwrap();
@@ -5704,25 +5839,21 @@ mod tests {
             ErasureAdmission::Admitted(_)
         ));
 
-        for value in 1..zephium_core::session::MAX_SESSION_PROFILES {
+        let capacity =
+            zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES;
+        for value in 1..capacity {
             assert!(matches!(
                 gate.admit_erasure_attempt(ProfileId::from(value as u128 + 10_000)),
                 ErasureAdmission::Admitted(_)
             ));
         }
-        assert_eq!(
-            gate.erasure_attempts.len(),
-            zephium_core::session::MAX_SESSION_PROFILES
-        );
+        assert_eq!(gate.erasure_attempts.len(), capacity);
         assert!(matches!(
             gate.admit_erasure_attempt(ProfileId::from(99_999)),
             ErasureAdmission::TerminalCapacity
         ));
         assert!(gate.retire_all_profiles);
-        assert_eq!(
-            gate.erasure_attempts.len(),
-            zephium_core::session::MAX_SESSION_PROFILES
-        );
+        assert_eq!(gate.erasure_attempts.len(), capacity);
     }
 }
 

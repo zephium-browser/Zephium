@@ -5,6 +5,8 @@ pub mod accelerator;
 pub mod address_completion;
 /// Whether a tab is making sound, and whether the person muted it.
 pub mod audio;
+/// Autofill & Save Manager domain rules (logins, payment cards without CVV, form answers).
+pub mod autofill;
 pub mod blocker;
 pub mod bookmarks;
 pub mod browsing_data;
@@ -27,6 +29,8 @@ pub mod macos;
 /// What a tab's media is doing, and which tab the sidebar's player follows.
 pub mod media;
 pub mod navigation;
+/// Custom DNS-over-HTTPS (DoH) and Proxy configuration models and validation.
+pub mod network;
 /// Markdown notes the person owns, described by an index built from the files.
 pub mod notes;
 pub mod permissions;

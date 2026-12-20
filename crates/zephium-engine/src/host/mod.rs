@@ -2,6 +2,7 @@
 mod agent_context;
 #[cfg(all(feature = "agentic-browser", target_os = "windows"))]
 mod agent_cookie_source;
+pub(crate) mod autofill;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod automatic_pip;
 #[cfg(all(
@@ -44,6 +45,7 @@ mod generic_styles;
 mod http_auth;
 mod lifecycle;
 mod media;
+pub(crate) mod media_grabber;
 mod navigation;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod page_open;
@@ -312,6 +314,9 @@ struct ObservedView {
     find: Option<crate::platform::imp::FindSession>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     store_button: store_button::StoreButtonSlot,
+    #[cfg(target_os = "windows")]
+    autofill: autofill::AutofillSlot,
+    media_grab: media_grabber::MediaGrabSlot,
     // Before `view`: the Ask panel's reader removes its scripts and
     // handlers from the view's controller while the view lives.
     #[cfg(all(

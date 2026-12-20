@@ -23,7 +23,8 @@ use super::EngineHost;
 use super::MAX_WINDOWS_CLEANUP_DEBTS;
 
 #[cfg(all(unix, not(target_os = "macos")))]
-const MAX_LINUX_RETAINED_DATA_MANAGERS: usize = zephium_core::session::MAX_SESSION_PROFILES * 2;
+const MAX_LINUX_RETAINED_DATA_MANAGERS: usize =
+    (zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES) * 2;
 
 // A distinct WebView2 environment/UDF owns its own browser/network process
 // group. This is separate from the 64-profile persistence format limit and
@@ -191,9 +192,13 @@ fn admit_profile_erasure(
         return false;
     }
     if (!tombstones.contains(&profile)
-        && tombstones.len() >= zephium_core::session::MAX_SESSION_PROFILES)
+        && tombstones.len()
+            >= (zephium_core::session::MAX_SESSION_PROFILES
+                + zephium_core::session::MAX_SESSION_SPACES))
         || (!attempts.contains_key(&profile)
-            && attempts.len() >= zephium_core::session::MAX_SESSION_PROFILES)
+            && attempts.len()
+                >= (zephium_core::session::MAX_SESSION_PROFILES
+                    + zephium_core::session::MAX_SESSION_SPACES))
     {
         // Never evict an old process-lifetime proof to admit an arbitrary new
         // identifier. The outer gate has already globally sealed access when
@@ -213,7 +218,7 @@ pub(super) enum ProfilePersistenceClass {
 }
 
 pub(super) const MAX_PROFILE_PERSISTENCE_BINDINGS: usize =
-    zephium_core::session::MAX_SESSION_PROFILES;
+    zephium_core::session::MAX_SESSION_PROFILES + zephium_core::session::MAX_SESSION_SPACES;
 
 fn profile_persistence_class(partition: Partition) -> ProfilePersistenceClass {
     match partition {
@@ -1033,6 +1038,8 @@ impl EngineHost {
         self.browser_version_observers.remove(&profile);
         #[cfg(target_os = "windows")]
         self.environments.remove(&profile);
+        #[cfg(target_os = "windows")]
+        crate::network::clear_applied_for(profile);
 
         // WebKit removes a named store only once nothing holds it.
         #[cfg(all(target_os = "macos", feature = "agentic-browser"))]
@@ -1249,6 +1256,7 @@ impl EngineHost {
                 // ownership or turn a missing/mismatched pair into absence.
                 self.browser_version_observers.remove(&profile);
                 self.environments.remove(&profile);
+                crate::network::clear_applied_for(profile);
                 self.web_contexts.remove(&profile);
                 self.browser_processes.remove(&profile);
                 self.browser_process_exit_observers.remove(&profile);
@@ -1392,6 +1400,7 @@ impl EngineHost {
         }
         self.browser_version_observers.remove(&profile);
         self.environments.remove(&profile);
+        crate::network::clear_applied_for(profile);
         self.browser_processes.remove(&profile);
         self.browser_process_exit_observers.remove(&profile);
         self.exiting_browser_processes.remove(&profile);

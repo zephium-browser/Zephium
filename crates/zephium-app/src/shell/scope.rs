@@ -7,8 +7,9 @@ impl Shell {
     /// the tab currently borrowed or owned by the Work pane. Agent contexts
     /// have separate identities and are never members of `items`.
     pub(super) fn extension_tab_in_scope(&self, id: ItemId, profile: ProfileId) -> bool {
-        !self.profile_deletion_quarantines(profile)
-            && self.profile_of_item(id) == Some(profile)
+        let owner = self.owner_profile_of_storage(profile);
+        owner.is_none_or(|owner| !self.profile_deletion_quarantines(owner))
+            && self.storage_profile_of_item(id) == Some(profile)
             && self.items.tab(id).is_some()
             && self.work_pane.as_ref().is_none_or(|pane| pane.tab != id)
     }
@@ -20,6 +21,90 @@ impl Shell {
             }
             Placement::Mini { profile } => Some(profile),
         }
+    }
+
+    /// The isolated storage identity that owns an item's native partition.
+    pub(super) fn storage_profile_of_item(&self, id: ItemId) -> Option<ProfileId> {
+        match self.items.get(id)?.placement {
+            Placement::Favorites { space } | Placement::Space { space, .. } => {
+                self.spaces.get(space).map(|s| s.storage_profile)
+            }
+            Placement::Mini { profile } => Some(
+                self.windows
+                    .iter()
+                    .find(|window| window.active == Some(id) && window.profile == profile)
+                    .and_then(|window| self.storage_profile_of_space(window.space))
+                    .unwrap_or(profile),
+            ),
+        }
+    }
+
+    pub(super) fn storage_profile_of_space(&self, space: SpaceId) -> Option<ProfileId> {
+        self.spaces.get(space).map(|s| s.storage_profile)
+    }
+
+    pub(super) fn space_storage_info(
+        &self,
+        requested: Option<SpaceId>,
+    ) -> Option<crate::SpaceStorageInfo> {
+        let window = self.windows.focused()?;
+        let space_id = requested.unwrap_or(window.space);
+        let space = self.spaces.get(space_id)?;
+        if space.profile != window.profile {
+            return None;
+        }
+        let is_private = self.storage_profile_incognito(space.storage_profile);
+        Some(crate::SpaceStorageInfo {
+            space_id: space.id,
+            space_name: space.name.clone(),
+            storage_profile: space.storage_profile,
+            is_private,
+        })
+    }
+
+    /// Authorizes a frontend call naming the user-facing focused profile and
+    /// resolves the focused Space's isolated storage identity for its data.
+    pub(super) fn focused_storage_for_profile(&self, expected: ProfileId) -> Option<ProfileId> {
+        let window = self.windows.focused()?;
+        if window.profile != expected || self.profile_deletion_quarantines(expected) {
+            return None;
+        }
+        match self.spaces.get(window.space) {
+            Some(space) if space.profile == expected => Some(space.storage_profile),
+            Some(_) => None,
+            None => Some(window.profile),
+        }
+    }
+
+    pub(super) fn focused_storage_profile(&self) -> Option<ProfileId> {
+        let window = self.windows.focused()?;
+        Some(
+            self.spaces
+                .get(window.space)
+                .map(|space| space.storage_profile)
+                .unwrap_or(window.profile),
+        )
+    }
+
+    /// The user-facing profile that owns an isolation identity (or the
+    /// profile itself when passed a user profile id).
+    pub(super) fn owner_profile_of_storage(&self, storage: ProfileId) -> Option<ProfileId> {
+        if self.profiles.get(storage).is_some() {
+            return Some(storage);
+        }
+        self.spaces
+            .iter()
+            .find(|space| space.storage_profile == storage)
+            .map(|space| space.profile)
+    }
+
+    pub(super) fn storage_profile_kind(&self, storage: ProfileId) -> Option<ProfileKind> {
+        let owner = self.owner_profile_of_storage(storage)?;
+        self.profiles.get(owner).map(|profile| profile.kind)
+    }
+
+    pub(super) fn storage_profile_incognito(&self, storage: ProfileId) -> bool {
+        self.storage_profile_kind(storage) == Some(ProfileKind::Incognito)
     }
 
     /// A space is an authorization boundary for UI-directed item IDs: its
@@ -67,22 +152,42 @@ impl Shell {
     }
 
     pub(super) fn partition_of(&self, id: ItemId) -> Partition {
-        let profile = self
-            .profile_of_item(id)
-            .or_else(|| self.windows.focused().map(|w| w.profile))
+        let storage = self
+            .storage_profile_of_item(id)
+            .or_else(|| self.focused_storage_profile())
             .unwrap_or_else(|| {
-                self.profiles
+                let profile = self
+                    .profiles
                     .default_profile()
-                    .unwrap_or(ProfileId::from(0))
+                    .unwrap_or(ProfileId::from(0));
+                self.spaces
+                    .first_for(profile)
+                    .and_then(|space| self.spaces.get(space))
+                    .map(|space| space.storage_profile)
+                    .unwrap_or(profile)
             });
-        self.partition_of_profile(profile)
+        self.partition_of_storage(storage)
+    }
+
+    pub(super) fn partition_of_storage(&self, storage: ProfileId) -> Partition {
+        match self.storage_profile_kind(storage) {
+            Some(ProfileKind::Named) => Partition::Persistent(storage),
+            Some(ProfileKind::Incognito) => Partition::Ephemeral(storage),
+            Some(ProfileKind::Default) | None => Partition::Default(storage),
+        }
     }
 
     pub(super) fn partition_of_profile(&self, profile: ProfileId) -> Partition {
-        match self.profiles.get(profile).map(|p| p.kind) {
-            Some(ProfileKind::Named) => Partition::Persistent(profile),
-            Some(ProfileKind::Incognito) => Partition::Ephemeral(profile),
-            Some(ProfileKind::Default) | None => Partition::Default(profile),
+        if self.profiles.get(profile).is_some() {
+            let storage = self
+                .spaces
+                .first_for(profile)
+                .and_then(|space| self.spaces.get(space))
+                .map(|space| space.storage_profile)
+                .unwrap_or(profile);
+            self.partition_of_storage(storage)
+        } else {
+            self.partition_of_storage(profile)
         }
     }
 
@@ -92,7 +197,7 @@ impl Shell {
         ids: &[ItemId],
     ) -> Vec<crate::TabMetadata> {
         ids.iter()
-            .filter(|id| self.profile_of_item(**id) == Some(profile))
+            .filter(|id| self.storage_profile_of_item(**id) == Some(profile))
             .filter_map(|id| {
                 let tab = self.items.tab(*id)?;
                 Some(crate::TabMetadata {
@@ -104,12 +209,13 @@ impl Shell {
             .collect()
     }
 
-    /// The open tabs of the focused window, when it shows `profile`.
+    /// The open tabs of the focused window, when it shows the storage
+    /// identity `profile` (a profile id or a Space isolation id).
     pub(super) fn window_tabs(&self, profile: ProfileId) -> Vec<crate::TabMetadata> {
         let Some(window) = self
             .windows
             .focused()
-            .filter(|window| window.profile == profile)
+            .filter(|window| self.storage_profile_of_space(window.space) == Some(profile))
         else {
             return Vec::new();
         };

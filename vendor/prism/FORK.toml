@@ -1,0 +1,53 @@
+schema = 1
+fork = "Zephium Prism download engine"
+reviewed_on = "2026-12-20"
+production_status = "pre-production; native WebView2 handoff and media-tool qualification remain required"
+
+[upstream]
+repository = "https://github.com/FortoGraphy/prism-download-manager"
+version = "1.4.1"
+commit = "8de30b32e7afbbe1f3ff03983b1b56c7bd38fb51"
+license = "MIT"
+
+[reproducibility]
+standalone_manifest = "Cargo.toml"
+standalone_lockfile = "Cargo.lock"
+application_lockfile = "../../Cargo.lock"
+
+[[patch_sets]]
+name = "std-only time parsing and formatting instead of chrono"
+paths = ["prism-engine/src/transfer.rs", "prism-video/src/media/pack.rs", "prism-video/src/probe.rs", "prism-engine/Cargo.toml", "prism-video/Cargo.toml", "Cargo.toml"]
+
+[[patch_sets]]
+name = "proxy credentials through the child environment, never argv"
+paths = ["prism-video/src/process.rs", "prism-video/src/probe.rs"]
+
+[[patch_sets]]
+name = "managed yt-dlp preference, YouTube solver components and bounded probe"
+paths = ["prism-video/src/model.rs", "prism-video/src/lib.rs", "prism-video/src/probe.rs"]
+
+[[patch_sets]]
+name = "no-watermark format choice respecting yt-dlp preference"
+paths = ["prism-video/src/model.rs", "prism-video/src/choices.rs"]
+
+[[patch_sets]]
+name = "TikTok and Instagram impersonation"
+paths = ["prism-video/src/model.rs", "prism-video/src/probe.rs", "prism-video/tests/plan.rs"]
+
+[[patch_sets]]
+name = "carousel slide media and medium row thumbnails"
+paths = ["prism-video/src/model.rs"]
+
+[[patch_sets]]
+name = "release tag checks for tool and upstream updates"
+paths = ["prism-video/src/lib.rs"]
+
+[release_gates]
+standalone_test = "cargo test --manifest-path vendor/prism/Cargo.toml --locked"
+standalone_clippy = "cargo clippy --manifest-path vendor/prism/Cargo.toml --locked --all-targets"
+native_platforms = ["windows", "macos"]
+
+[maintenance]
+procedure = "UPSTREAM.md"
+minimum_reviewers = 1
+update_policy = "complete upstream diff and explicit disposition of every patch set"

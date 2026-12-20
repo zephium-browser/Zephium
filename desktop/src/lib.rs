@@ -67,6 +67,7 @@ pub use work::{
 
 mod about;
 mod account;
+mod autofill;
 #[cfg(feature = "adblock-qa")]
 mod blocker_bench;
 mod blocker_service;
@@ -103,6 +104,7 @@ mod media;
 mod memory_pressure;
 mod menu_text;
 mod mini;
+mod network;
 mod notes;
 #[cfg(target_os = "windows")]
 mod onboarding_host;
@@ -113,6 +115,7 @@ mod page_source;
 mod panel;
 mod platform;
 mod presence;
+mod prism_downloads;
 mod private_window;
 #[cfg(target_os = "windows")]
 mod privileged_runtime_windows;
@@ -1105,6 +1108,8 @@ impl ShutdownCoordinator {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.terminal_started.store(true, Ordering::Release);
         drop(admission);
+        // Running Prism downloads stop at a checkpoint and resume next time.
+        prism_downloads::shutdown();
     }
 
     fn try_startup_admission(&self, admit: impl FnOnce() -> bool) -> bool {
@@ -2249,7 +2254,42 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             swipe::swipe_region,
             mini::mini_ready,
             mini::mini_action,
-            mini::mini_space_menu
+            mini::mini_space_menu,
+            network::network_state_get,
+            network::network_config_save,
+            network::network_config_reset,
+            network::network_test_dns,
+            network::network_test_proxy,
+            autofill::autofill_prompt_accept,
+            autofill::autofill_prompt_dismiss,
+            autofill::autofill_prompt_reopen,
+            autofill::autofill_prompt_never,
+            autofill::autofill_suggestions_dismiss,
+            autofill::autofill_suggestion_pick,
+            autofill::autofill_vault_list,
+            autofill::autofill_login_reveal,
+            autofill::autofill_login_save,
+            autofill::autofill_login_delete,
+            autofill::autofill_card_save,
+            autofill::autofill_card_delete,
+            autofill::autofill_form_entry_delete,
+            autofill::autofill_form_entries_clear,
+            autofill::autofill_never_save_remove,
+            prism_downloads::prism_downloads_list,
+            prism_downloads::prism_download_start,
+            prism_downloads::prism_download_action,
+            prism_downloads::prism_downloads_bulk,
+            prism_downloads::prism_settings_save,
+            prism_downloads::prism_tools_status,
+            prism_downloads::prism_tools_install_or_update,
+            prism_downloads::prism_media_probe,
+            prism_downloads::prism_thumbnail,
+            prism_downloads::prism_media_download,
+            prism_downloads::prism_media_quick_download,
+            prism_downloads::fallback::prism_fallback_download,
+            prism_downloads::prism_tools_check_updates,
+            prism_downloads::prism_tool_update,
+            prism_downloads::prism_upstream_status
         ])
         .events(collect_events![
             keymap::KeymapChanged,
@@ -2278,6 +2318,13 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             WebExtensionAccessRequested,
             WebExtensionStoreClicked,
             browser_credentials::BrowserCredentialCapabilityChanged,
+            autofill::AutofillPromptChanged,
+            autofill::AutofillSuggestionsChanged,
+            prism_downloads::PrismJobChanged,
+            prism_downloads::PrismToolsChanged,
+            prism_downloads::PrismMediaDetected,
+            prism_downloads::PrismPickerRequested,
+            prism_downloads::PrismNotice,
             PagePermissionPromptChanged,
             UiCommand,
             FindChanged,
@@ -7795,6 +7842,8 @@ fn finish_browser_setup(
     runtime_engine_slot
         .set(engine.clone())
         .map_err(|_| std::io::Error::other("runtime engine callback slot already set"))?;
+    autofill::attach_engine(&engine);
+    prism_downloads::attach_engine(&engine);
     let operation_ledger = OperationLedger::default();
     app.manage(operation_ledger.clone());
     app.manage(TabMenuTarget::default());
@@ -9041,6 +9090,9 @@ pub fn run() {
                 APP_STORE.set(store.clone()).map_err(|_| {
                     std::io::Error::other("process-global application store is already installed")
                 })?;
+                network::init(&store);
+                autofill::init(app.handle().clone());
+                prism_downloads::init(app.handle().clone(), &data_dir);
                 let startup = startup_recovery::begin(&data_dir);
                 let recovery_needed = match &startup {
                     Ok(attempt) => attempt.requires_recovery(),

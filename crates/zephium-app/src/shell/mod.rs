@@ -321,6 +321,10 @@ pub struct Shell {
     content_fullscreen: std::cell::Cell<Option<fullscreen::ContentFullscreen>>,
     host_fullscreen: std::cell::Cell<bool>,
     browser_page: Option<(WindowId, crate::BrowserPage)>,
+    /// Where the Extensions tab returns when it was opened from Settings.
+    browser_extensions_return: Option<crate::BrowserPage>,
+    /// The browser page to show once a pending chrome restore lands.
+    browser_page_after_return: Option<crate::BrowserPage>,
     browser_page_projected: Option<(WindowId, Option<crate::BrowserPage>)>,
     browser_return_revision: u64,
     browser_after_return: Option<Box<Command>>,
@@ -573,6 +577,8 @@ impl Shell {
             content_fullscreen: std::cell::Cell::new(None),
             host_fullscreen: std::cell::Cell::new(false),
             browser_page: None,
+            browser_extensions_return: None,
+            browser_page_after_return: None,
             browser_page_projected: None,
             browser_return_revision: 0,
             browser_after_return: None,
@@ -900,6 +906,9 @@ impl Shell {
             Command::RemoveWebExtension { profile, extension } => {
                 self.remove_web_extension(profile, *extension)
             }
+            Command::ResolveSpaceStorage { space, reply } => {
+                let _ = reply.try_send(self.space_storage_info(space));
+            }
             Command::ResolveWebExtensionTarget { tab, reply } => {
                 let _ = reply.try_send(self.web_extension_target(tab));
             }
@@ -1147,37 +1156,17 @@ impl Shell {
                 done,
             } => {
                 use zephium_core::downloads::{DownloadError, DownloadResponse};
-                let authorized = self
-                    .windows
-                    .focused()
-                    .is_some_and(|window| window.profile == expected_profile)
-                    && !self.profile_deletion_quarantines(expected_profile)
-                    && call.validate();
-                if !authorized {
+                let storage = self
+                    .focused_storage_for_profile(expected_profile)
+                    .filter(|_| call.validate());
+                let Some(storage) = storage else {
                     done.finish(DownloadResponse::Error {
                         error: DownloadError::Invalid,
                     });
-                } else {
-                    let partition = match self
-                        .profiles
-                        .get(expected_profile)
-                        .map(|profile| profile.kind)
-                    {
-                        Some(zephium_core::profiles::ProfileKind::Incognito) => {
-                            zephium_core::ports::engine::Partition::Ephemeral(expected_profile)
-                        }
-                        Some(_) => {
-                            zephium_core::ports::engine::Partition::Persistent(expected_profile)
-                        }
-                        None => {
-                            done.finish(DownloadResponse::Error {
-                                error: DownloadError::Invalid,
-                            });
-                            return;
-                        }
-                    };
-                    self.engine.download_call(partition, *call, done);
-                }
+                    return;
+                };
+                let partition = self.partition_of_storage(storage);
+                self.engine.download_call(partition, *call, done);
             }
             Command::HistoryCall {
                 expected_profile,

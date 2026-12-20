@@ -2,7 +2,7 @@
 //! Restore validates every reference and drops anything dangling: store data
 //! is semi-trusted input.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use url::Url;
 
@@ -54,6 +54,11 @@ pub struct PersistedSpace {
     /// Absent on snapshots from before spaces had looks.
     #[serde(default, skip_serializing_if = "SpaceLook::is_default")]
     pub look: SpaceLook,
+    /// The Space's isolated storage identity. Absent on snapshots written
+    /// before Spaces had their own storage; restore migrates those
+    /// deterministically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_profile: Option<ProfileId>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -153,6 +158,7 @@ pub fn snapshot_with_recently_closed(
             profile: space.profile,
             name: space.name.clone(),
             look: space.look.clone(),
+            storage_profile: Some(space.storage_profile),
         });
         for placement in space_placements(space.id) {
             collect(items, placement, &mut state.items);
@@ -280,15 +286,35 @@ pub fn restore(state: SessionState) -> Restored {
     }
 
     let mut spaces = Spaces::default();
+    let mut pending_spaces = Vec::new();
     for s in state.spaces.into_iter().take(MAX_SESSION_SPACES) {
         if profiles.get(s.profile).is_some() {
-            spaces.insert(Space {
-                id: s.id,
-                profile: s.profile,
-                name: bounded_name(&s.name, "Space"),
-                look: s.look.sanitized(),
-            });
+            pending_spaces.push((
+                s.id,
+                s.profile,
+                bounded_name(&s.name, "Space"),
+                s.look.sanitized(),
+                s.storage_profile,
+            ));
         }
+    }
+    let resolved_storage = resolve_storage_profiles(
+        &profiles,
+        &pending_spaces
+            .iter()
+            .map(|(id, profile, _, _, storage)| (*id, *profile, *storage))
+            .collect::<Vec<_>>(),
+    );
+    for ((id, profile, name, look, _), storage_profile) in
+        pending_spaces.into_iter().zip(resolved_storage)
+    {
+        spaces.insert(Space {
+            id,
+            profile,
+            storage_profile,
+            name,
+            look,
+        });
     }
 
     let mut items = Items::default();
@@ -381,6 +407,90 @@ pub fn restore(state: SessionState) -> Restored {
         splits,
         recently_closed,
     }
+}
+
+/// A stable 128-bit identity for a migrated Space that must never share its
+/// profile's original storage. Deterministic so canonicalization and repeated
+/// restores produce the same value.
+fn derived_storage_profile(profile: ProfileId, space: SpaceId, salt: u32) -> ProfileId {
+    const FNV_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const FNV_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut input = Vec::with_capacity(64);
+    input.extend_from_slice(b"zephium:space-storage:v1:");
+    input.extend_from_slice(&profile.bytes());
+    input.extend_from_slice(&space.bytes());
+    input.extend_from_slice(&salt.to_be_bytes());
+    let mut hash = FNV_OFFSET;
+    for byte in input {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    ProfileId::from(hash)
+}
+
+/// Resolves the storage identity of every validated Space. A profile's
+/// primary Space keeps the profile's own id (so its existing data is never
+/// lost); legacy secondary Spaces and any missing/conflicting identity get a
+/// deterministic unique id. New Spaces receive generated ids at creation.
+fn resolve_storage_profiles(
+    profiles: &Profiles,
+    spaces: &[(SpaceId, ProfileId, Option<ProfileId>)],
+) -> Vec<ProfileId> {
+    let user_ids: HashSet<ProfileId> = profiles.iter().map(|profile| profile.id).collect();
+    // Reserve every explicit, unique, non-owner identity before deriving
+    // anything so a later explicit value can never collide with an earlier
+    // migration-derived id.
+    let mut used = user_ids.clone();
+    let mut keep: Vec<Option<ProfileId>> = vec![None; spaces.len()];
+    for (index, &(_, profile, explicit)) in spaces.iter().enumerate() {
+        let Some(storage) = explicit else {
+            continue;
+        };
+        if storage != profile && !user_ids.contains(&storage) && used.insert(storage) {
+            keep[index] = Some(storage);
+        }
+    }
+    // Pick exactly one primary Space per profile: the first Space explicitly
+    // owning the profile id, else the first legacy Space (no explicit id),
+    // else the first Space of the profile.
+    let mut owner: HashMap<ProfileId, usize> = HashMap::new();
+    for (index, &(_, profile, explicit)) in spaces.iter().enumerate() {
+        if explicit == Some(profile) {
+            owner.entry(profile).or_insert(index);
+        }
+    }
+    for (index, &(_, profile, explicit)) in spaces.iter().enumerate() {
+        if explicit.is_none() {
+            owner.entry(profile).or_insert(index);
+        }
+    }
+    let mut result = vec![ProfileId::from(0); spaces.len()];
+    for (index, &(_, profile, _)) in spaces.iter().enumerate() {
+        if owner.get(&profile) == Some(&index) {
+            result[index] = profile;
+        }
+    }
+    for (index, &(space, profile, _)) in spaces.iter().enumerate() {
+        if owner.get(&profile) == Some(&index) {
+            continue;
+        }
+        if let Some(storage) = keep[index] {
+            result[index] = storage;
+            continue;
+        }
+        let mut salt = 0_u32;
+        loop {
+            let candidate = derived_storage_profile(profile, space, salt);
+            if used.insert(candidate) {
+                result[index] = candidate;
+                break;
+            }
+            salt = salt
+                .checked_add(1)
+                .expect("storage profile derivation exhausted");
+        }
+    }
+    result
 }
 
 fn canonical_recently_closed(
@@ -530,6 +640,7 @@ mod tests {
         spaces.insert(Space {
             id: space,
             profile,
+            storage_profile: profile,
             name: "Space".into(),
             look: Default::default(),
         });
@@ -584,6 +695,7 @@ mod tests {
         spaces.insert(Space {
             id: second,
             profile,
+            storage_profile: ProfileId::from(30),
             name: "Second".into(),
             look: Default::default(),
         });
@@ -801,6 +913,7 @@ mod tests {
         spaces.insert(Space {
             id: incognito_space,
             profile: incognito,
+            storage_profile: incognito,
             name: "Private".into(),
             look: Default::default(),
         });
@@ -954,6 +1067,7 @@ mod tests {
                 profile,
                 name: "S".into(),
                 look: Default::default(),
+                storage_profile: Some(profile),
             }],
             items: vec![tab(10, Some(1_700_000_000_000)), tab(11, None)],
             ..SessionState::default()
@@ -989,6 +1103,7 @@ mod tests {
                 profile: ProfileId::from(1),
                 name: "Orphan".into(),
                 look: Default::default(),
+                storage_profile: Some(ProfileId::from(1)),
             }],
             items: vec![PersistedItem {
                 id: ItemId::from(10),
@@ -1041,12 +1156,14 @@ mod tests {
                     profile,
                     name: "\u{2066}Work\n".into(),
                     look: Default::default(),
+                    storage_profile: Some(profile),
                 },
                 PersistedSpace {
                     id: private_space,
                     profile: private,
                     name: "Secret".into(),
                     look: Default::default(),
+                    storage_profile: Some(private),
                 },
             ],
             items: vec![
@@ -1129,6 +1246,7 @@ mod tests {
         spaces.insert(Space {
             id: sibling_space,
             profile,
+            storage_profile: ProfileId::from(6),
             name: "Sibling".into(),
             look: Default::default(),
         });
@@ -1142,6 +1260,7 @@ mod tests {
         spaces.insert(Space {
             id: foreign_space,
             profile: foreign_profile,
+            storage_profile: foreign_profile,
             name: "Foreign".into(),
             look: Default::default(),
         });
@@ -1292,5 +1411,62 @@ mod tests {
         let look = &restored.spaces.get(SpaceId::from(3)).unwrap().look;
         assert_eq!((look.color, &look.theme), (0, &None));
         assert_eq!(look.icon, Some(SpaceIcon::Symbol(4)));
+    }
+
+    #[test]
+    fn legacy_spaces_migrate_to_one_primary_and_distinct_deterministic_isolation_ids() {
+        let profile = ProfileId::from(500);
+        let (first, second, third) = (SpaceId::from(501), SpaceId::from(502), SpaceId::from(503));
+        let space = |id, name: &str| PersistedSpace {
+            id,
+            profile,
+            name: name.into(),
+            look: SpaceLook::default(),
+            storage_profile: None,
+        };
+        let mut state = SessionState {
+            profiles: vec![PersistedProfile {
+                id: profile,
+                name: "Personal".into(),
+                kind: ProfileKind::Default,
+            }],
+            spaces: vec![
+                space(first, "Home"),
+                space(second, "Work"),
+                space(third, "Play"),
+            ],
+            items: Vec::new(),
+            active_space: Some(third),
+            active_item: None,
+            splits: None,
+            recently_closed: Vec::new(),
+        };
+        let restored = restore(state.clone());
+        let storage = |restored: &Restored, id| restored.spaces.get(id).unwrap().storage_profile;
+        assert_eq!(
+            storage(&restored, first),
+            profile,
+            "the first Space keeps the profile's existing data"
+        );
+        let second_storage = storage(&restored, second);
+        let third_storage = storage(&restored, third);
+        assert_ne!(second_storage, profile);
+        assert_ne!(third_storage, profile);
+        assert_ne!(second_storage, third_storage);
+
+        let canonical = canonicalize(state.clone());
+        assert_eq!(canonicalize(canonical.clone()), canonical);
+        let restored_again = restore(canonical.clone());
+        assert_eq!(storage(&restored_again, first), profile);
+        assert_eq!(storage(&restored_again, second), second_storage);
+        assert_eq!(storage(&restored_again, third), third_storage);
+
+        // Focusing another Space must never move which Space owns the
+        // profile's original storage directory.
+        state.active_space = Some(second);
+        let refocused = restore(state);
+        assert_eq!(storage(&refocused, first), profile);
+        assert_eq!(storage(&refocused, second), second_storage);
+        assert_eq!(storage(&refocused, third), third_storage);
     }
 }

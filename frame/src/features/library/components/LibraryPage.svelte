@@ -2,11 +2,16 @@
   import * as m from "$shared/i18n/messages";
   import { surface as browser } from "$domain/surface";
   import { tabs } from "$domain/tabs";
-  import { loadDownloadsList } from "$features/downloads";
+  import { loadDownloadsList, loadPrismDownloads } from "$features/downloads";
+  import { handleNativeSection } from "$features/settings";
   import LazyView from "$shared/ui/LazyView";
   import IconButton from "$shared/ui/IconButton";
   import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
   let { kind }: { kind: "downloads" } = $props();
+  function openDownloadSettings() {
+    handleNativeSection("settings.section.downloads");
+    void browser.open("settings");
+  }
 </script>
 
 <section class="library-shell" data-library={kind}>
@@ -23,6 +28,15 @@
       <p>{m.browser_downloads_description()}</p>
     </header>
     {#if tabs.profile()?.id}{#key tabs.profile()?.id}<LazyView
+          loader={loadPrismDownloads}
+          loadingLabel={m.download_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+          >{#snippet children(PrismDownloads)}<PrismDownloads
+              profile={tabs.profile()!.id}
+              openSettings={openDownloadSettings}
+            />{/snippet}</LazyView
+        ><LazyView
           loader={loadDownloadsList}
           loadingLabel={m.download_loading()}
           failureLabel={m.surface_render_failed()}

@@ -179,7 +179,13 @@ fn a_history_read_failure_refuses_export_instead_of_claiming_an_empty_backup() {
         name: "Unavailable".into(),
         kind: ProfileKind::Named,
     });
-    shell.windows.focused_mut().unwrap().profile = removed;
+    let space = SpaceId::from(999_998);
+    assert!(shell
+        .spaces
+        .create(space, removed, "Unavailable", Default::default()));
+    let window = shell.windows.focused_mut().unwrap();
+    window.profile = removed;
+    window.space = space;
     let reply = exporting(&mut shell, ExportKind::History);
     drive(&mut shell, &store, &queue);
     assert_eq!(reply.recv().unwrap(), Err(ExportRefusal::Unavailable));

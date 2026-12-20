@@ -3,13 +3,16 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { AccountV1, ProfileEntryView, ProfilesView } from "$shared/ipc/bindings";
 import { accountFixture, usageFixture } from "$shared/testing/account";
+import { installAirspaceCuts } from "$session/airspace.svelte";
 import AccountMenuStage from "./AccountMenuStage.svelte";
+import AccountMenuTopBarStage from "./AccountMenuTopBarStage.svelte";
 
 const native = vi.hoisted(() => ({
   account: null as unknown as AccountV1,
   profiles: null as unknown as ProfilesView,
   command: vi.fn(async (_id: string) => ({ operation_id: "op", accepted: true })),
   switch: vi.fn(async (_id: string) => ({ status: "ok", data: null })),
+  airspace: vi.fn(async (_key: string, _rects: unknown[]) => true),
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -19,6 +22,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     profilesGet: vi.fn(async () => ({ status: "ok" as const, data: native.profiles })),
     profilesSwitch: native.switch as never,
     runCommand: native.command as never,
+    airspaceCuts: native.airspace as never,
   });
 });
 
@@ -64,6 +68,123 @@ const signedIn = accountFixture({
   email: "ada@example.com",
   plan: "pro",
   usage: usageFixture(),
+});
+
+async function openTopBar(account: AccountV1, profiles: ProfileEntryView[]) {
+  native.account = account;
+  native.profiles = { current: ID(1), private: false, profiles };
+  const screen = await render(AccountMenuTopBarStage);
+  await settle(100);
+  await screen.getByRole("button", { name: "Account", exact: true }).click();
+  await expect.element(page.getByRole("menuitem", { name: /^Settings/u })).toBeVisible();
+  await expect.poll(() => document.querySelector<HTMLElement>(".work-menu")?.inert).toBe(false);
+  await settle(350);
+  return screen;
+}
+
+function panelGeometry() {
+  const menu = document.querySelector<HTMLElement>(".work-menu")!;
+  const trigger = document.querySelector<HTMLElement>(".work-case")!;
+  return { menu, panel: menu.getBoundingClientRect(), trigger: trigger.getBoundingClientRect() };
+}
+
+test("the top bar account menu opens down, right-aligned to its trigger inside the window", async () => {
+  await page.viewport(520, 420);
+  const screen = await openTopBar(signedIn, three);
+  const { menu, panel, trigger } = panelGeometry();
+  expect(getComputedStyle(menu).position).toBe("fixed");
+  expect(panel.left).toBeGreaterThanOrEqual(8 - 0.5);
+  expect(panel.right).toBeLessThanOrEqual(520 - 8 + 0.5);
+  expect(panel.top).toBeGreaterThanOrEqual(trigger.bottom + 7.5);
+  expect(panel.bottom).toBeLessThanOrEqual(420 - 8 + 0.5);
+  expect(panel.width).toBeGreaterThanOrEqual(232);
+  expect(panel.width).toBeLessThanOrEqual(320);
+  expect(Math.abs(panel.right - trigger.right)).toBeLessThanOrEqual(1);
+  for (const item of document.querySelectorAll<HTMLElement>('[role="menuitem"]')) {
+    const rect = item.getBoundingClientRect();
+    expect(rect.left).toBeGreaterThanOrEqual(panel.left - 0.5);
+    expect(rect.right).toBeLessThanOrEqual(panel.right + 0.5);
+  }
+  await screen.unmount();
+});
+
+test("the account menu stays clamped at a narrow width and follows a resize", async () => {
+  await page.viewport(360, 300);
+  const screen = await openTopBar(signedIn, three);
+  const first = panelGeometry();
+  expect(first.panel.left).toBeGreaterThanOrEqual(8 - 0.5);
+  expect(first.panel.right).toBeLessThanOrEqual(360 - 8 + 0.5);
+  expect(first.panel.width).toBeLessThanOrEqual(320);
+  expect(first.panel.top).toBeGreaterThanOrEqual(first.trigger.bottom + 7.5);
+  expect(first.panel.bottom).toBeLessThanOrEqual(300 - 8 + 0.5);
+  expect(getComputedStyle(first.menu).overflowY).toBe("auto");
+
+  await page.viewport(480, 360);
+  await expect
+    .poll(() => {
+      const rect = document.querySelector<HTMLElement>(".work-menu")!.getBoundingClientRect();
+      return rect.right <= 480 - 8 + 0.5 && rect.bottom <= 360 - 8 + 0.5;
+    })
+    .toBe(true);
+  const resized = panelGeometry();
+  expect(resized.panel.left).toBeGreaterThanOrEqual(8 - 0.5);
+  expect(resized.panel.bottom).toBeLessThanOrEqual(360 - 8 + 0.5);
+  await screen.unmount();
+});
+
+test("the sidebar account menu opens up and stays inside the window", async () => {
+  await page.viewport(520, 420);
+  const screen = await open(signedIn, three);
+  await settle(350);
+  const { panel, trigger } = panelGeometry();
+  expect(panel.left).toBeGreaterThanOrEqual(8 - 0.5);
+  expect(panel.right).toBeLessThanOrEqual(520 - 8 + 0.5);
+  expect(panel.top).toBeGreaterThanOrEqual(8 - 0.5);
+  expect(panel.bottom).toBeLessThanOrEqual(trigger.top - 7.5);
+  expect(Math.abs(panel.left - trigger.left)).toBeLessThanOrEqual(1);
+  await screen.unmount();
+});
+
+test("the account menu's keyed airspace cut follows its clamped rect on resize", async () => {
+  await page.viewport(520, 420);
+  const dispose = installAirspaceCuts();
+  native.airspace.mockClear();
+  try {
+    const screen = await openTopBar(signedIn, three);
+    const { panel } = panelGeometry();
+    type Cut = { x: number; y: number; width: number; height: number };
+    const cuts = () =>
+      native.airspace.mock.calls.filter(([key]) => key === "popovers").map(([, rects]) => rects);
+    await expect
+      .poll(() => {
+        const last = cuts().at(-1) as Cut[] | undefined;
+        return last?.length === 1 && Math.abs(last[0]!.x - panel.left) <= 1;
+      })
+      .toBe(true);
+    const last = cuts().at(-1) as Cut[];
+    expect(last[0]!.x).toBeCloseTo(panel.left, 0);
+    expect(last[0]!.y).toBeCloseTo(panel.top, 0);
+    expect(last[0]!.width).toBeCloseTo(panel.width, 0);
+    expect(last[0]!.height).toBeCloseTo(panel.height, 0);
+    expect(native.airspace.mock.calls.every(([key]) => key === "popovers")).toBe(true);
+
+    await page.viewport(360, 300);
+    await expect
+      .poll(() => {
+        const last = cuts().at(-1) as Cut[] | undefined;
+        const rect = document.querySelector<HTMLElement>(".work-menu")!.getBoundingClientRect();
+        return (
+          last?.[0] !== undefined &&
+          Math.abs(last[0].x - rect.left) <= 1 &&
+          Math.abs(last[0].width - rect.width) <= 1 &&
+          Math.abs(last[0].height - rect.height) <= 1
+        );
+      })
+      .toBe(true);
+    await screen.unmount();
+  } finally {
+    dispose();
+  }
 });
 
 test("the menu leads with who you are, then account, models and settings", async () => {

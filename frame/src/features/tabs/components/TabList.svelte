@@ -384,4 +384,22 @@
     min-width: 92px;
     max-width: 188px;
   }
+
+  /* A split group is a single compact object: two or three fixed-width
+     cells, each wide enough for its favicon and trailing split/close slot. */
+  .tab-list-horizontal > :global(li.split-group) {
+    flex: 0 0 auto;
+  }
+
+  .tab-list-horizontal > :global(li.split-group[data-split-count="2"]) {
+    width: 112px;
+    min-width: 112px;
+    max-width: 112px;
+  }
+
+  .tab-list-horizontal > :global(li.split-group[data-split-count="3"]) {
+    width: 168px;
+    min-width: 168px;
+    max-width: 168px;
+  }
 </style>

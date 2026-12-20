@@ -73,6 +73,10 @@ impl NavigationEpoch {
     pub(crate) const fn presentation_id(self) -> NavigationPresentationId {
         NavigationPresentationId::from_raw(self.0)
     }
+
+    pub(crate) const fn raw(self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

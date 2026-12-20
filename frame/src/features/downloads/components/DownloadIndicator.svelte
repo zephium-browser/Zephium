@@ -333,7 +333,8 @@
     if (viewDisplay !== "downloading" || pillState === "cancelling") return null;
     if (pillState === "starting" || pillState === "waiting") return null;
     if (multi) return indicatorPercent(snapshot?.percent ?? null);
-    if (pillState === "held" && primaryActive?.percent == null) return 100;
+    // Held files arrived in full and wait only for the person.
+    if (pillState === "held") return 100;
     return indicatorPercent(primaryActive?.percent ?? null);
   });
   let ringOffset = $derived(ringPercent === null ? 0 : RING_LENGTH * (1 - ringPercent / 100));
@@ -441,7 +442,7 @@
   function entryRingPercent(entry: DownloadIndicatorEntry): number | null {
     if (entry.state === "completed") return 100;
     if (entry.state === "starting" || entry.state === "waiting") return null;
-    if (entry.state === "held" && entry.percent == null) return 100;
+    if (entry.state === "held") return 100;
     return indicatorPercent(entry.percent);
   }
   function entrySpinning(entry: DownloadIndicatorEntry): boolean {
@@ -797,30 +798,30 @@
                   <span class="row-name" title={entry.filename}
                     >{middleTruncateFilename(entry.filename, 34)}</span
                   >
-                  <span class="row-line">{entryMeta(entry)}</span>
+                  {#if entry.state === "held"}<span class="row-ask"
+                      >{m.download_held_ask({
+                        name: middleTruncateFilename(entry.filename, 28),
+                      })}</span
+                    >{:else}<span class="row-line">{entryMeta(entry)}</span>{/if}
                 </span>
-                <span class="row-actions">
+                <span class="row-actions" data-decision={entry.state === "held" || undefined}>
                   {#if entry.state === "held"}
                     <button
                       type="button"
-                      class="icon-btn keep"
-                      aria-label={m.download_keep()}
-                      title={m.download_keep()}
-                      disabled={actionBusy}
-                      onclick={() => void act({ kind: "keep", id: entry.id })}
-                    >
-                      <Icon icon={Tick02Icon} size={12} strokeWidth={2.4} />
-                    </button>
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      aria-label={m.download_discard()}
-                      title={m.download_discard()}
+                      class="text-btn"
+                      aria-label={m.download_discard_named({ name: entry.filename })}
                       disabled={actionBusy}
                       onclick={() => void act({ kind: "discard", id: entry.id })}
+                      >{m.download_discard_file()}</button
                     >
-                      <Icon icon={Cancel01Icon} size={12} strokeWidth={2.2} />
-                    </button>
+                    <button
+                      type="button"
+                      class="text-btn keep"
+                      aria-label={m.download_keep_named({ name: entry.filename })}
+                      disabled={actionBusy}
+                      onclick={() => void act({ kind: "keep", id: entry.id })}
+                      >{m.download_keep()}</button
+                    >
                   {:else}
                     {#if entry.can_cancel}
                       <button
@@ -1283,6 +1284,64 @@
     color: var(--indicator-amber);
   }
 
+  /* A held file asks first: the question in full, its two answers below. */
+  .row[data-state="held"] {
+    flex-wrap: wrap;
+  }
+
+  .row-ask {
+    color: var(--indicator-text);
+    font-size: 11.5px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .row-actions[data-decision] {
+    justify-content: flex-end;
+    gap: 6px;
+    width: 100%;
+    padding-inline-start: 38px;
+  }
+
+  .text-btn {
+    min-height: 26px;
+    padding: 0 12px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-capsule);
+    outline: none;
+    background: transparent;
+    color: var(--indicator-text);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 550;
+    cursor: pointer;
+    transition: background-color var(--motion-base) var(--ease-out);
+  }
+
+  .text-btn.keep {
+    border-color: transparent;
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+  }
+
+  .text-btn:focus-visible {
+    outline: 2px solid var(--indicator-ring-focus);
+    outline-offset: 1px;
+  }
+
+  .text-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .text-btn:hover:not(:disabled) {
+    background: var(--indicator-hover);
+  }
+
+  .text-btn.keep:hover:not(:disabled) {
+    background: var(--color-accent-hover);
+  }
+
   .row-actions {
     display: flex;
     flex: none;
@@ -1315,10 +1374,6 @@
   .icon-btn:disabled {
     opacity: 0.45;
     cursor: default;
-  }
-
-  .icon-btn.keep {
-    color: var(--indicator-green);
   }
 
   .icon-btn:hover:not(:disabled) {

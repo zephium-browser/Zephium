@@ -135,21 +135,17 @@ impl Shell {
         call: BrowsingDataCall,
         done: BrowsingDataCompletion,
     ) {
-        let focused = self
-            .windows
-            .focused()
-            .is_some_and(|window| window.profile == expected_profile);
-        if !focused || !call.validate() || self.profile_deletion_quarantines(expected_profile) {
+        let Some(storage_profile) = self.focused_storage_for_profile(expected_profile) else {
+            done.finish(error(BrowsingDataError::Invalid));
+            return;
+        };
+        if !call.validate() {
             done.finish(error(BrowsingDataError::Invalid));
             return;
         }
-        let partition = match self
-            .profiles
-            .get(expected_profile)
-            .map(|profile| profile.kind)
-        {
-            Some(ProfileKind::Named) => Partition::Persistent(expected_profile),
-            Some(ProfileKind::Default) => Partition::Default(expected_profile),
+        let partition = match self.storage_profile_kind(storage_profile) {
+            Some(ProfileKind::Named) => Partition::Persistent(storage_profile),
+            Some(ProfileKind::Default) => Partition::Default(storage_profile),
             // A private window keeps nothing to clear, and its engine store is
             // never reachable from here.
             Some(ProfileKind::Incognito) => {
@@ -170,6 +166,7 @@ impl Shell {
                 downloads,
             } => self.clear_browsing_data(
                 expected_profile,
+                storage_profile,
                 partition,
                 range,
                 [history, cookies, cache, downloads],
@@ -220,7 +217,7 @@ impl Shell {
         // store adds the ones its history names.
         let mut origins: Vec<String> = origin.into_iter().collect();
         for id in self.items.view_ids() {
-            let open = (self.profile_of_item(id) == Some(profile))
+            let open = (self.storage_profile_of_item(id) == Some(profile))
                 .then(|| self.items.tab(id).and_then(|tab| tab.url.as_ref()))
                 .flatten()
                 .and_then(|url| site_origin(url.as_str(), &site));
@@ -306,8 +303,10 @@ impl Shell {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn clear_browsing_data(
         &mut self,
+        user_profile: ProfileId,
         profile: ProfileId,
         partition: Partition,
         range: BrowsingDataRange,
@@ -355,7 +354,7 @@ impl Shell {
         if history {
             let settled = join.clone();
             self.history_call(
-                profile,
+                user_profile,
                 since.map_or(
                     HistoryCall::Clear {
                         range: HistoryRange::Everything,

@@ -975,6 +975,7 @@ mod tests {
             assert!(spaces.insert(Space {
                 id,
                 profile,
+                storage_profile: profile,
                 name: "Space".into(),
                 look: Default::default(),
             }));

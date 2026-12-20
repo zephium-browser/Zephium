@@ -25,7 +25,7 @@ impl Shell {
         };
         let (true, Some(profile), Some(origin)) = (
             may_continue(&url),
-            self.profile_of_item(id),
+            self.storage_profile_of_item(id),
             AuthOrigin::of_url(&url),
         ) else {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
@@ -48,7 +48,7 @@ impl Shell {
         let Some(origin) = tab.url.as_ref().and_then(AuthOrigin::of_url) else {
             return false;
         };
-        self.profile_of_item(id)
+        self.storage_profile_of_item(id)
             .is_some_and(|profile| self.continued_certificates.contains(&(profile, origin)))
     }
 }

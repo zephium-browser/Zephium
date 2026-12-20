@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
+  import { refreshAirspaceCuts } from "$session/airspace.svelte";
   import { CubeIcon, Settings02Icon, UserCircleIcon, UserIcon } from "@hugeicons/core-free-icons";
   import { accountFoot, accountSession } from "$domain/account";
   import { keymap } from "$domain/keymap";
@@ -39,6 +40,119 @@
     return accelerator ? acceleratorKeys(accelerator, IS_MAC).join(IS_MAC ? "" : "+") : null;
   }
   const run = (id: string) => void commands.runCommand(id).catch(() => {});
+
+  // The panel is fixed-positioned from its trigger's measured rect so it stays
+  // fully inside the window in either layout, at any width or text scale.
+  let anchor = $state<HTMLDivElement>();
+  let frame = 0;
+  let watching = false;
+  let panelObserver: ResizeObserver | null = null;
+  let triggerObserver: ResizeObserver | null = null;
+  let naturalWidth = 0;
+  const SAFE_MARGIN = 8;
+  const TRIGGER_GAP = 8;
+
+  function setStyle(
+    menu: HTMLElement,
+    name: "left" | "top" | "right" | "bottom" | "width" | "maxHeight" | "overflowY" | "position",
+    value: string,
+  ) {
+    if (menu.style[name] !== value) menu.style[name] = value;
+  }
+
+  function layoutPanel() {
+    const trigger = anchor?.querySelector<HTMLElement>(".work-case");
+    const menu = anchor?.querySelector<HTMLElement>(".work-menu");
+    if (!trigger || !menu || menu.dataset.open !== "true") return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (vw < 1 || vh < 1) return;
+    const margin = SAFE_MARGIN;
+    const rect = trigger.getBoundingClientRect();
+    const maxWidth = Math.max(120, Math.min(320, vw - margin * 2));
+    const minWidth = Math.min(232, maxWidth);
+    if (naturalWidth <= 0) {
+      // Measure the natural width once per opening, under the viewport's own
+      // clamp; later layouts reuse it so observing the panel cannot loop.
+      setStyle(menu, "position", "fixed");
+      setStyle(menu, "left", "0px");
+      setStyle(menu, "top", "0px");
+      setStyle(menu, "right", "auto");
+      setStyle(menu, "bottom", "auto");
+      setStyle(menu, "width", "");
+      setStyle(menu, "maxHeight", "none");
+      setStyle(menu, "overflowY", "");
+      naturalWidth = menu.getBoundingClientRect().width || minWidth;
+    }
+    const width = Math.min(maxWidth, Math.max(minWidth, naturalWidth));
+    let left = direction === "down" ? rect.right - width : rect.left;
+    left = Math.max(margin, Math.min(left, vw - margin - width));
+    let maxHeight: number;
+    if (direction === "down") {
+      const top = Math.max(margin, Math.min(rect.bottom + TRIGGER_GAP, vh - margin));
+      maxHeight = Math.max(48, vh - top - margin);
+      setStyle(menu, "top", `${top}px`);
+      setStyle(menu, "bottom", "auto");
+    } else {
+      const above = Math.max(margin, rect.top - TRIGGER_GAP);
+      maxHeight = Math.max(48, Math.min(vh - margin * 2, above - margin));
+      setStyle(menu, "top", "auto");
+      setStyle(menu, "bottom", `${Math.max(margin, vh - rect.top + TRIGGER_GAP)}px`);
+    }
+    setStyle(menu, "left", `${left}px`);
+    setStyle(menu, "right", "auto");
+    setStyle(menu, "width", `${width}px`);
+    setStyle(menu, "maxHeight", `${maxHeight}px`);
+    setStyle(menu, "overflowY", "auto");
+    refreshAirspaceCuts();
+  }
+
+  function scheduleLayout() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      layoutPanel();
+    });
+  }
+
+  function startWatching() {
+    if (watching) return;
+    watching = true;
+    window.addEventListener("resize", scheduleLayout);
+    if (typeof ResizeObserver === "undefined") return;
+    const trigger = anchor?.querySelector<HTMLElement>(".work-case");
+    if (trigger) {
+      triggerObserver = new ResizeObserver(scheduleLayout);
+      triggerObserver.observe(trigger);
+    }
+    const menu = anchor?.querySelector<HTMLElement>(".work-menu");
+    if (menu) {
+      panelObserver = new ResizeObserver(scheduleLayout);
+      panelObserver.observe(menu);
+    }
+  }
+
+  function stopWatching() {
+    if (!watching) return;
+    watching = false;
+    window.removeEventListener("resize", scheduleLayout);
+    triggerObserver?.disconnect();
+    triggerObserver = null;
+    panelObserver?.disconnect();
+    panelObserver = null;
+    if (frame) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+  }
+
+  function opened() {
+    naturalWidth = 0;
+    void tick().then(() => {
+      layoutPanel();
+      startWatching();
+    });
+  }
 </script>
 
 {#snippet face(size: number)}{#if foot.face}<ProfileAvatar view={foot.face} {size} />{:else}<span
@@ -68,75 +182,85 @@
   It is the rail's own light menu rather than the page-wide one, since it
   loads with Work into a chrome that pays for every dependency at launch.
 -->
-<Disclosure
-  label={m.account_menu()}
-  menu
-  triggerClass="work-case"
-  panelClass={`work-menu ${direction === "down" ? "work-menu-down" : ""} ui-shine-sheet sidebar-softens`}
->
-  {#snippet trigger()}{#if foot.face}<ProfileAvatar view={foot.face} size={36} />{:else}<Icon
-        icon={UserIcon}
-        size={16}
-        strokeWidth={1.7}
-      />{/if}{#if tone !== "calm"}<span class="pip" data-tone={tone} aria-hidden="true"
-      ></span>{/if}{/snippet}
-  <div class="head" role="presentation" style:--step={3}>
-    <button
-      type="button"
-      role="menuitem"
-      class="ui-menu-item me"
-      aria-label={`${shown} — ${m.browse_profile_settings()}`}
-      title={m.browse_profile_settings()}
-      onclick={() => run("settings.profiles")}
-    >
-      {@render face(22)}
-      <span class="me-name">{shown}</span>
-    </button>
-    {#if others.length > 0}<div class="chips" role="presentation">
-        {#each others as profile (profile.id)}
-          <button
-            type="button"
-            role="menuitem"
-            class="chip"
-            title={profile.name}
-            aria-label={m.profiles_menu_label({ name: profile.name })}
-            onclick={() => void profiles.switchTo(profile.id)}
-            ><ProfileAvatar view={drawn(profile)} size={20} /></button
-          >
-        {/each}
-      </div>{/if}
-  </div>
-  <div class="rule" role="separator"></div>
-  {#if foot.available && !privately}
-    {#if foot.signedIn}<button
+<div bind:this={anchor} class="account-anchor">
+  <Disclosure
+    label={m.account_menu()}
+    menu
+    align={direction === "down" ? "end" : "start"}
+    triggerClass="work-case"
+    panelClass={`work-menu ${direction === "down" ? "work-menu-down" : ""} ui-shine-sheet sidebar-softens`}
+    onopen={opened}
+    onclose={stopWatching}
+  >
+    {#snippet trigger()}{#if foot.face}<ProfileAvatar view={foot.face} size={36} />{:else}<Icon
+          icon={UserIcon}
+          size={16}
+          strokeWidth={1.7}
+        />{/if}{#if tone !== "calm"}<span class="pip" data-tone={tone} aria-hidden="true"
+        ></span>{/if}{/snippet}
+    <div class="head" role="presentation" style:--step={3}>
+      <button
         type="button"
         role="menuitem"
-        class="ui-menu-item account"
-        style:--step={2}
-        aria-label={`${m.account_menu()} — ${foot.email ?? ""}`}
-        onclick={() => run("settings.account")}
-        ><AccountSummary
-          email={foot.email}
-          initials={foot.initials}
-          avatar={foot.avatar}
-          plan={foot.plan}
-          used={foot.used}
-          metered={foot.metered}
-          tone={foot.tone}
-        /></button
-      >{:else}{@render row(UserCircleIcon, m.settings_sign_in(), null, 2, () =>
-        run("settings.account"),
-      )}{/if}
+        class="ui-menu-item me"
+        aria-label={`${shown} — ${m.browse_profile_settings()}`}
+        title={m.browse_profile_settings()}
+        onclick={() => run("settings.profiles")}
+      >
+        {@render face(22)}
+        <span class="me-name">{shown}</span>
+      </button>
+      {#if others.length > 0}<div class="chips" role="presentation">
+          {#each others as profile (profile.id)}
+            <button
+              type="button"
+              role="menuitem"
+              class="chip"
+              title={profile.name}
+              aria-label={m.profiles_menu_label({ name: profile.name })}
+              onclick={() => void profiles.switchTo(profile.id)}
+              ><ProfileAvatar view={drawn(profile)} size={20} /></button
+            >
+          {/each}
+        </div>{/if}
+    </div>
     <div class="rule" role="separator"></div>
-  {/if}
-  {@render row(CubeIcon, m.settings_models(), null, 1, () => run("settings.ai"))}
-  <div class="rule" role="separator"></div>
-  {@render row(Settings02Icon, m.command_browser_settings(), keysFor("browser.settings"), 0, () =>
-    run("browser.settings"),
-  )}
-</Disclosure>
+    {#if foot.available && !privately}
+      {#if foot.signedIn}<button
+          type="button"
+          role="menuitem"
+          class="ui-menu-item account"
+          style:--step={2}
+          aria-label={`${m.account_menu()} — ${foot.email ?? ""}`}
+          onclick={() => run("settings.account")}
+          ><AccountSummary
+            email={foot.email}
+            initials={foot.initials}
+            avatar={foot.avatar}
+            plan={foot.plan}
+            used={foot.used}
+            metered={foot.metered}
+            tone={foot.tone}
+          /></button
+        >{:else}{@render row(UserCircleIcon, m.settings_sign_in(), null, 2, () =>
+          run("settings.account"),
+        )}{/if}
+      <div class="rule" role="separator"></div>
+    {/if}
+    {@render row(CubeIcon, m.settings_models(), null, 1, () => run("settings.ai"))}
+    <div class="rule" role="separator"></div>
+    {@render row(Settings02Icon, m.command_browser_settings(), keysFor("browser.settings"), 0, () =>
+      run("browser.settings"),
+    )}
+  </Disclosure>
+</div>
 
 <style>
+  .account-anchor {
+    display: flex;
+    min-width: 0;
+  }
+
   /* Up out of the trigger, clear of it and of the window's foot, the way the
      tool stack rises from Browse's: fully on screen at any rail or column width. */
   :global(.work-menu.ui-disclosure-panel) {

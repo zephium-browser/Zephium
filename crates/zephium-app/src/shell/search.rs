@@ -312,8 +312,11 @@ impl Shell {
                         if self.profiles.get(profile).is_some_and(|profile| {
                             profile.kind != zephium_core::profiles::ProfileKind::Incognito
                         }) {
+                            let storage = SpaceId::parse(&context.space_id)
+                                .and_then(|space| self.storage_profile_of_space(space))
+                                .unwrap_or(profile);
                             self.store
-                                .record_search(profile, query.to_owned(), url.clone());
+                                .record_search(storage, query.to_owned(), url.clone());
                         }
                     }
                 }
@@ -381,11 +384,12 @@ impl Shell {
     }
 
     pub(super) fn search(&mut self, query: &str) {
-        let Some((profile, space)) = self
-            .windows
-            .focused()
-            .map(|window| (window.profile, window.space))
-        else {
+        let Some((profile, space, storage)) = self.windows.focused().map(|window| {
+            let storage = self
+                .storage_profile_of_space(window.space)
+                .unwrap_or(window.profile);
+            (window.profile, window.space, storage)
+        }) else {
             return;
         };
         let (scope, scoped) = scoped_query(query);
@@ -454,7 +458,7 @@ impl Shell {
                             tab_result(
                                 *id,
                                 t,
-                                self.icon_ref(self.search_surface(), t, Some(profile)),
+                                self.icon_ref(self.search_surface(), t, Some(storage)),
                                 self.search.mini,
                             )
                         })
@@ -478,7 +482,7 @@ impl Shell {
                 tab_result(
                     *id,
                     t,
-                    self.icon_ref(self.search_surface(), t, Some(profile)),
+                    self.icon_ref(self.search_surface(), t, Some(storage)),
                     self.search.mini,
                 )
             }));
@@ -516,7 +520,7 @@ impl Shell {
                         kind: "url".into(),
                         title: format!("Open {url}"),
                         detail: "New Tab".into(),
-                        icon: self.icon_ref_for_url(self.search_surface(), profile, url.as_str()),
+                        icon: self.icon_ref_for_url(self.search_surface(), storage, url.as_str()),
                         action: SearchAction::OpenUrl {
                             url: url.to_string(),
                         },
@@ -573,9 +577,9 @@ impl Shell {
             let sources = Sources {
                 history: scope == SearchScope::History || self.search.include_history,
                 bookmarks: scope == SearchScope::All
-                    && self.profiles.get(profile).is_some_and(|profile| {
-                        profile.kind != zephium_core::profiles::ProfileKind::Incognito
-                    }),
+                    && self
+                        .storage_profile_kind(profile)
+                        .is_some_and(|kind| kind != zephium_core::profiles::ProfileKind::Incognito),
             };
             if q.len() > MAX_ASYNC_SEARCH_QUERY_BYTES
                 || !matches!(scope, SearchScope::All | SearchScope::History)
@@ -585,24 +589,24 @@ impl Shell {
             }
             self.search.pending = Some(PendingSearch {
                 generation,
-                profile,
+                profile: storage,
                 lookup_query: q.to_owned(),
                 display_query: query.to_owned(),
                 open_urls,
                 base_results: results,
             });
             if let Some(reads) = &self.store_reads {
-                if !reads.request_history(generation, profile, q.to_owned(), sources) {
+                if !reads.request_history(generation, storage, q.to_owned(), sources) {
                     self.search.pending = None;
                 }
             } else {
                 #[cfg(test)]
                 {
                     let (hits, bookmarks) =
-                        crate::store_reads::read_suggestions(&*self.store, profile, q, sources);
+                        crate::store_reads::read_suggestions(&*self.store, storage, q, sources);
                     self.on_store_read(StoreReadResult::History {
                         generation,
-                        profile,
+                        profile: storage,
                         query: q.to_owned(),
                         hits,
                         bookmarks,
@@ -656,11 +660,7 @@ impl Shell {
         let Some(pending) = self.search.pending.take() else {
             return;
         };
-        if self
-            .windows
-            .focused()
-            .is_none_or(|window| window.profile != profile)
-        {
+        if self.focused_storage_profile() != Some(profile) {
             return;
         }
 

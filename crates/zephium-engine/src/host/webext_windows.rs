@@ -982,6 +982,26 @@ impl super::EngineHost {
             ExtensionActionSnapshot::new(profile, tab, generation, states)
                 .map_err(|_| ExtensionActionRejection::InvalidRequest)
         })();
+        if result.is_err() {
+            // No active web controller is available (blocker-held view,
+            // discarded tab, or an internal page). Clear both the host-page
+            // binding and the native action so workers never query a stale tab.
+            for ((owner, _), install) in &self.windows_extensions.installs {
+                if *owner != profile {
+                    continue;
+                }
+                {
+                    let mut action = install.action.borrow_mut();
+                    action.binding = None;
+                    action.state = None;
+                    action.popup = None;
+                }
+                let _ = install
+                    .bridge
+                    .view
+                    .evaluate_script("window.__zephiumClearActiveTab?.()");
+            }
+        }
         match result {
             Ok(snapshot) => ExtensionActionSnapshotSettlement::Applied(snapshot),
             Err(error) => ExtensionActionSnapshotSettlement::Rejected(error),

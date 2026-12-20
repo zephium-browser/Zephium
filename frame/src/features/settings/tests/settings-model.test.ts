@@ -62,6 +62,9 @@ it("groups sections as Browser, Work and App with stable ids", async () => {
     "newtab",
     "search",
     "privacy",
+    "network",
+    "autofill",
+    "downloads",
     "focus",
     "performance",
   ]);

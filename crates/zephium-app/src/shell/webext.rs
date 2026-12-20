@@ -34,11 +34,14 @@ pub struct WebExtensionTarget {
 
 impl Shell {
     pub(super) fn web_extension_profile_admitted(&self, profile: ProfileId) -> bool {
-        !self.profile_deletion.states.contains_key(&profile)
+        let Some(owner) = self.owner_profile_of_storage(profile) else {
+            return false;
+        };
+        !self.profile_deletion.states.contains_key(&owner)
+            && !self.profile_deletion_quarantines(owner)
             && self
-                .profiles
-                .get(profile)
-                .is_some_and(|profile| profile.kind != ProfileKind::Incognito)
+                .storage_profile_kind(profile)
+                .is_some_and(|kind| kind != ProfileKind::Incognito)
     }
 
     pub(super) fn retire_web_extensions(&mut self, profile: ProfileId) {
@@ -66,6 +69,7 @@ impl Shell {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn set_web_extensions(&mut self, profile: ProfileId, wanted: Vec<WebExtensionLoad>) {
         self.set_web_extensions_for(profile, wanted, None);
     }
@@ -76,7 +80,17 @@ impl Shell {
         wanted: Vec<WebExtensionLoad>,
         retry: Option<ExtensionInstallId>,
     ) {
-        if !self.bootstrapped {
+        self.set_web_extensions_inner(profile, wanted, retry, false);
+    }
+
+    fn set_web_extensions_inner(
+        &mut self,
+        profile: ProfileId,
+        wanted: Vec<WebExtensionLoad>,
+        retry: Option<ExtensionInstallId>,
+        before_bootstrap: bool,
+    ) {
+        if !self.bootstrapped && !before_bootstrap {
             self.web_extensions.deferred.insert(profile, wanted);
             return;
         }
@@ -152,16 +166,7 @@ impl Shell {
         #[cfg(target_os = "windows")]
         self.pump_waiting_windows_extensions();
 
-        let mut active = zephium_core::extensions::ExtensionActiveProfiles::EMPTY;
-        for (profile, installs) in &self.web_extensions.loaded {
-            if !installs.is_empty() && !active.try_insert(*profile) {
-                crate::diagnostic!("extensions: too many profiles run extensions");
-            }
-        }
-        if self
-            .extension_browser_surfaces
-            .replace_active_profiles(active)
-        {
+        if self.refresh_extension_active_profiles() {
             let sync = self.sync_extension_browser_surfaces();
             if sync.native.rejected {
                 crate::diagnostic!("extensions: browser-surface synchronization awaits retry");
@@ -171,6 +176,33 @@ impl Shell {
             self.project_extension_actions(profile);
         }
         let _ = self.refresh_extension_actions(profile);
+    }
+
+    /// Recomputes the bounded set of storage profiles with an active
+    /// extension runtime. The focused Space is admitted first so switching
+    /// Spaces can never leave the Space in front without its extension
+    /// surface when more than the fixed active cohort have extensions
+    /// installed.
+    pub(super) fn refresh_extension_active_profiles(&mut self) -> bool {
+        #[cfg(target_os = "windows")]
+        self.pump_waiting_windows_extensions();
+        let mut active = zephium_core::extensions::ExtensionActiveProfiles::EMPTY;
+        let focused = self.focused_storage_profile();
+        let mut profiles: Vec<ProfileId> = self
+            .web_extensions
+            .loaded
+            .iter()
+            .filter(|(_, installs)| !installs.is_empty())
+            .map(|(profile, _)| *profile)
+            .collect();
+        profiles.sort_by_key(|profile| (Some(*profile) != focused, *profile));
+        for profile in profiles {
+            if !active.try_insert(profile) {
+                crate::diagnostic!("extensions: too many profiles run extensions");
+            }
+        }
+        self.extension_browser_surfaces
+            .replace_active_profiles(active)
     }
 
     #[cfg(target_os = "windows")]
@@ -189,7 +221,11 @@ impl Shell {
             })
             })
             .collect();
-        waiting.sort_by_key(|(profile, id, _)| (*profile, *id));
+        let focused = self.focused_storage_profile();
+        // The Space in front gets first claim on the global Windows slots;
+        // dormant Spaces keep their explicit capacity status and retry when
+        // a running extension exits or is removed.
+        waiting.sort_by_key(|(profile, id, _)| (Some(*profile) != focused, *profile, *id));
         for (profile, id, load) in waiting {
             let active = self
                 .web_extensions
@@ -232,14 +268,27 @@ impl Shell {
         self.pump_waiting_windows_extensions();
     }
 
+    #[cfg(test)]
     pub(super) fn apply_deferred_web_extensions(&mut self) {
+        self.apply_deferred_web_extensions_inner(false);
+    }
+
+    /// Starts restored extensions before the bootstrap queues native page
+    /// views, so WebView2 registers their content scripts for those
+    /// controllers. `Startup::authenticate` still disables persisted native
+    /// extensions on the first controller before anything is enabled.
+    pub(super) fn apply_deferred_web_extensions_before_bootstrap(&mut self) {
+        self.apply_deferred_web_extensions_inner(true);
+    }
+
+    fn apply_deferred_web_extensions_inner(&mut self, before_bootstrap: bool) {
         let deferred: std::collections::BTreeMap<_, _> =
             std::mem::take(&mut self.web_extensions.deferred)
                 .into_iter()
                 .collect();
         for (profile, wanted) in deferred {
             let failures = self.web_extensions.preparation_failures.remove(&profile);
-            self.set_web_extensions(profile, wanted);
+            self.set_web_extensions_inner(profile, wanted, None, before_bootstrap);
             if self.web_extension_profile_admitted(profile) {
                 if let Some(failures) = failures {
                     self.web_extensions
@@ -289,10 +338,7 @@ impl Shell {
     #[cfg(target_os = "windows")]
     pub(super) fn open_web_extension_options(&mut self, profile: ProfileId, extension_id: String) {
         if !self.web_extension_profile_admitted(profile)
-            || self
-                .windows
-                .focused()
-                .is_none_or(|window| window.profile != profile)
+            || self.focused_storage_profile() != Some(profile)
         {
             return;
         }
@@ -340,7 +386,7 @@ impl Shell {
 
     #[cfg(target_os = "windows")]
     pub(super) fn extension_document_may_close(&self, id: ItemId) -> bool {
-        let Some(profile) = self.profile_of_item(id) else {
+        let Some(profile) = self.storage_profile_of_item(id) else {
             return false;
         };
         let Some(extension) = self
@@ -401,19 +447,18 @@ impl Shell {
             return None;
         }
         let window = self.windows.focused()?;
-        if !self.web_extension_profile_admitted(window.profile) {
+        let profile = self.storage_profile_of_space(window.space)?;
+        if !self.web_extension_profile_admitted(profile) {
             return None;
         }
         let listing_url = tab
-            .filter(|tab| {
-                window.active == Some(*tab) && self.extension_tab_in_scope(*tab, window.profile)
-            })
+            .filter(|tab| window.active == Some(*tab) && self.extension_tab_in_scope(*tab, profile))
             .and_then(|tab| self.items.tab(tab))
             .and_then(|tab| tab.url.as_ref())
             .filter(|url| super::extension_store::store_listing_url(url))
             .map(|url| url.as_str().to_owned());
         Some(WebExtensionTarget {
-            profile: window.profile,
+            profile,
             listing_url,
         })
     }

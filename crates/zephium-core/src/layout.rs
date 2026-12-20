@@ -31,7 +31,7 @@ impl Default for Metrics {
         Self {
             sidebar_width: 240.0,
             padding: 8.0,
-            gap: 8.0,
+            gap: 6.0,
             caption: 0.0,
             sidebar_hidden: false,
             bookmarks_bar: false,
@@ -381,7 +381,7 @@ mod tests {
             Metrics::default(),
             true,
         );
-        assert_eq!(l.content, Some(Rect::new(256.0, 8.0, 936.0, 784.0)));
+        assert_eq!(l.content, Some(Rect::new(254.0, 8.0, 938.0, 784.0)));
     }
 
     #[test]

@@ -22,6 +22,8 @@ import {
   Plug01Icon,
   DashboardSquare02Icon,
   Bookmark02Icon,
+  Key01Icon,
+  Download04Icon,
 } from "@hugeicons/core-free-icons";
 /** Navigation order: groups in `groups` order, sections within a group as
  *  listed here. Ids are deep-link targets, so a rename changes titles only. */
@@ -74,6 +76,27 @@ const allSections = [
     title: m.section_privacy,
     description: m.section_privacy_description,
     icon: Shield01Icon,
+  },
+  {
+    id: "network",
+    group: "browser",
+    title: m.section_network,
+    description: m.section_network_description,
+    icon: Globe02Icon,
+  },
+  {
+    id: "autofill",
+    group: "browser",
+    title: m.section_autofill,
+    description: m.section_autofill_description,
+    icon: Key01Icon,
+  },
+  {
+    id: "downloads",
+    group: "browser",
+    title: m.section_downloads,
+    description: m.section_downloads_description,
+    icon: Download04Icon,
   },
   {
     id: "focus",

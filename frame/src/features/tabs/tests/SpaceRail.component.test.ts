@@ -170,6 +170,49 @@ test("the full flow opens the column in place and hands the rail back when it is
   expect(sidebar.isCompact()).toBe(true);
 });
 
+test("a split member carries a tiny split glyph on its rail corner", async () => {
+  const open = [
+    tabFixture({
+      id: "a",
+      title: "Alpha",
+      split_group_id: "split:a:b",
+      split_index: 0,
+      split_count: 2,
+      is_split_focused: true,
+    }),
+    tabFixture({
+      id: "b",
+      title: "Beta",
+      split_group_id: "split:a:b",
+      split_index: 1,
+      split_count: 2,
+      is_split_focused: false,
+    }),
+  ];
+  const nodes: SidebarNodeView[] = open.map((tab) => ({
+    id: tab.id,
+    parent_id: null,
+    section: "today",
+    kind: { type: "tab", tab_id: tab.id },
+  }));
+  const screen = await rail({ open, nodes });
+  const row = (id: string) =>
+    screen.container.querySelector<HTMLElement>(`[data-zephium-tab-id="${id}"]`)!;
+  const focused = row("a").querySelector<HTMLElement>(".rail-split")!;
+  const sibling = row("b").querySelector<HTMLElement>(".rail-split")!;
+  expect(focused).not.toBeNull();
+  expect(focused.getAttribute("aria-label")).toBe("Split view (1 of 2)");
+  expect(focused.getAttribute("title")).toBe("Split view (1 of 2)");
+  expect(focused.getAttribute("data-split-count")).toBe("2");
+  expect(focused.getAttribute("data-split-index")).toBe("0");
+  expect(focused.getAttribute("data-split-focused")).toBe("true");
+  expect(focused.querySelectorAll("svg rect")).toHaveLength(3);
+  expect(getComputedStyle(focused).pointerEvents).toBe("none");
+  expect(sibling.getAttribute("aria-label")).toBe("Split view (2 of 2)");
+  expect(sibling.getAttribute("data-split-focused")).toBe("false");
+  expect(row("a").querySelectorAll(".rail-split")).toHaveLength(1);
+});
+
 test("New Space from the menu bar asks for it in the column, not in a panel beside the rail", async () => {
   await rail();
   emitNativeEvent("uiCommand", "space.new");

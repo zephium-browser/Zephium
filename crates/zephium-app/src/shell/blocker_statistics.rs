@@ -187,10 +187,10 @@ impl Statistics {
 
 impl Shell {
     pub(super) fn ensure_blocker_statistics(&mut self, profile: ProfileId, fresh: bool) {
-        let Some(profile_info) = self.profiles.get(profile) else {
+        let Some(kind) = self.storage_profile_kind(profile) else {
             return;
         };
-        let private = profile_info.kind == ProfileKind::Incognito;
+        let private = kind == ProfileKind::Incognito;
         let statistics = match self.blocker_statistics.entry(profile) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -211,7 +211,7 @@ impl Shell {
     }
 
     pub(super) fn query_blocker_statistics(&mut self, profile: ProfileId, reply: Reply) {
-        if self.windows.focused().is_none_or(|w| w.profile != profile) {
+        if self.focused_storage_profile() != Some(profile) {
             let _ = reply.try_send(None);
             return;
         }

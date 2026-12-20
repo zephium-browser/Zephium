@@ -2,12 +2,15 @@ import { beforeEach, expect, it, vi } from "vitest";
 const host = vi.hoisted(() => ({
   page: null as string | null,
   open: vi.fn(),
+  close: vi.fn(),
   extent: vi.fn(),
   stop: vi.fn(),
   listener: null as ((event: { payload: string }) => void) | null,
   listen: vi.fn(),
 }));
-vi.mock("$domain/surface", () => ({ surface: { currentPage: () => host.page, open: host.open } }));
+vi.mock("$domain/surface", () => ({
+  surface: { currentPage: () => host.page, open: host.open, close: host.close },
+}));
 vi.mock("../sidebar-mode.svelte", () => ({ setPanelExtent: host.extent }));
 vi.mock("$shared/ipc/native-events", () => ({ events: { uiCommand: { listen: host.listen } } }));
 beforeEach(() => {
@@ -159,4 +162,19 @@ it("releases a subscription that resolves after disposal", async () => {
   finish(host.stop);
   await pending;
   expect(host.stop).toHaveBeenCalledOnce();
+});
+
+it("Ctrl+J opens the full Downloads page in either chrome shape and closes it again", async () => {
+  const tools = await import("../tools.svelte");
+  await tools.init();
+  tools.open("notes");
+  host.listener?.({ payload: "tool.downloads" });
+  expect(host.open).toHaveBeenCalledExactlyOnceWith("downloads");
+  expect(tools.activeTool()).toBeNull();
+  expect(host.extent).toHaveBeenLastCalledWith(0);
+  host.page = "downloads";
+  host.listener?.({ payload: "tool.downloads" });
+  expect(host.close).toHaveBeenCalledOnce();
+  expect(host.open).toHaveBeenCalledOnce();
+  tools.dispose();
 });

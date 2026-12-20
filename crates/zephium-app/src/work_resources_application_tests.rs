@@ -471,6 +471,7 @@ fn coordinator_with_storage(
                 profile,
                 name: "Fixture".into(),
                 look: Default::default(),
+                storage_profile: Some(profile),
             }],
             items: vec![],
             active_space: Some(space),

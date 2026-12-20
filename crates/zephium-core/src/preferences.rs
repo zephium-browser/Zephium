@@ -72,6 +72,9 @@ pub const KEYS: &[&str] = &[
     "work.favourite-models",
     "zoom.default",
     "privacy.smartscreen",
+    "autofill.save-passwords",
+    "autofill.save-cards",
+    "autofill.save-forms",
     "download-indicator.visibility",
     "download-indicator.completion",
     "download-indicator.show-percentage",
@@ -367,6 +370,9 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         | "performance.sleep"
         | "updates.auto-check"
         | "privacy.smartscreen"
+        | "autofill.save-passwords"
+        | "autofill.save-cards"
+        | "autofill.save-forms"
         | "focus.breaks" => {
             matches!(value, "true" | "false")
         }

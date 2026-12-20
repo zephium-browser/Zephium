@@ -19,7 +19,7 @@ impl Hub {
         &mut self,
         profile: ProfileId,
     ) -> rusqlite::Result<PagePermissionCatalogLoadOutcome> {
-        if !self.registry.contains(&profile) {
+        if !self.knows(profile) {
             return Ok(PagePermissionCatalogLoadOutcome::NotRegistered);
         }
         if self.degraded_profiles.contains(&profile) {
@@ -40,7 +40,7 @@ impl Hub {
         if self.recovery_required.is_some() {
             return Err(invalid_data("session recovery mode is read-only"));
         }
-        if !self.registry.contains(&profile) {
+        if !self.knows(profile) {
             return Ok(PagePermissionCatalogMutationOutcome::NotRegistered);
         }
         if self.degraded_profiles.contains(&profile) {

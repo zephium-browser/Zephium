@@ -82,10 +82,7 @@ impl Shell {
         {
             return;
         }
-        let private = self
-            .profiles
-            .get(profile)
-            .is_some_and(|p| p.kind == ProfileKind::Incognito);
+        let private = self.storage_profile_incognito(profile);
         let value = entry
             .sites
             .value
@@ -97,7 +94,7 @@ impl Shell {
         };
         {
             let mut inbox = self.blocker.inbox.lock().unwrap_or_else(|p| p.into_inner());
-            if inbox.site_results.len() >= zephium_core::session::MAX_SESSION_PROFILES
+            if inbox.site_results.len() >= super::blocker::MAX_BLOCKER_PROFILES
                 && !inbox.site_results.contains_key(&profile)
             {
                 return;
@@ -294,17 +291,18 @@ impl Shell {
         }
         let tab = self.items.tab(id)?;
         let site = BlockerSite::from_url(tab.url.as_ref()?.as_str())?;
-        let state = &self.blocker.profiles.get(&window.profile)?.sites;
+        let profile = self.storage_profile_of_space(window.space)?;
+        let state = &self.blocker.profiles.get(&profile)?.sites;
         let value = state.value.as_ref()?;
         Some(BlockerSiteView {
             context: BlockerSiteContext {
-                profile: window.profile.to_string(),
+                profile: profile.to_string(),
                 tab: id.to_string(),
                 site: site.as_str().to_owned(),
                 revision: format!("{:016x}", value.revision()),
             },
             paused: value.paused(&site),
-            private_session: self.profiles.get(window.profile)?.kind == ProfileKind::Incognito,
+            private_session: self.storage_profile_incognito(profile),
             ready: state.native_ready
                 && !state.failed
                 && !tab.loading
@@ -338,10 +336,8 @@ impl Shell {
         }
         if matches!(action, BlockerSiteAction::Retry) && !view.busy {
             let profile = self
-                .windows
-                .focused()
-                .expect("site view has a focused window")
-                .profile;
+                .focused_storage_profile()
+                .expect("site view has a focused window");
             let state = &mut self
                 .blocker
                 .profiles
@@ -359,7 +355,7 @@ impl Shell {
         if !view.ready || view.busy {
             return reject(OperationReason::StoreWorkPending);
         }
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
+        let Some(profile) = self.focused_storage_profile() else {
             return reject(OperationReason::InvalidScope);
         };
         let Ok(site) = BlockerSite::try_from(context.site.clone()) else {

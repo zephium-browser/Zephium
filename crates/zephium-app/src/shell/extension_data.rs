@@ -63,10 +63,11 @@ impl Shell {
             call,
         } = request;
         let keeps_data = self.bootstrapped
-            && self.profiles.get(profile).is_some()
-            && !self.incognito_profile(profile)
-            && !self.degraded_storage_profiles.contains(&profile)
-            && !self.profile_deletion_quarantines(profile);
+            && self.owner_profile_of_storage(profile).is_some_and(|owner| {
+                !self.incognito_profile(owner)
+                    && !self.degraded_storage_profiles.contains(&owner)
+                    && !self.profile_deletion_quarantines(owner)
+            });
         if !keeps_data || !call.validate() {
             return self.answer_extension_data(profile, request, ExtensionDataReply::Unavailable);
         }
@@ -170,7 +171,7 @@ impl Shell {
         self.recently_closed
             .iter()
             .rev()
-            .filter(move |entry| entry.profile == profile)
+            .filter(move |entry| self.storage_profile_of_space(entry.space) == Some(profile))
             .filter_map(|entry| {
                 Some(ClosedTab {
                     session: entry.session_id?.to_string(),
@@ -191,7 +192,7 @@ impl Shell {
         let focused = self
             .windows
             .focused()
-            .is_some_and(|window| window.profile == profile);
+            .is_some_and(|window| self.storage_profile_of_space(window.space) == Some(profile));
         let named = match session {
             Some(id) => match zephium_core::ids::ClosedSessionId::parse(id) {
                 Some(id) => Some(id),
@@ -208,7 +209,8 @@ impl Shell {
         if !focused {
             return ExtensionDataReply::Unavailable;
         }
-        match self.operation_reopen_closed_tab(named).outcome {
+        let chosen = named.or_else(|| zephium_core::ids::ClosedSessionId::parse(&closed.session));
+        match self.operation_reopen_closed_tab(chosen).outcome {
             OperationOutcome::Applied | OperationOutcome::Deferred => {
                 ExtensionDataReply::Restored(closed)
             }

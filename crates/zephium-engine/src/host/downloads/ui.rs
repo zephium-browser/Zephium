@@ -156,7 +156,13 @@ impl Downloads {
                     );
                 }
             }
-            DownloadCall::SetAskDestination { enabled } => {
+            DownloadCall::SetAskDestination { enabled }
+            | DownloadCall::SetAutoAllowSites { enabled } => {
+                let change = if matches!(call, DownloadCall::SetAskDestination { .. }) {
+                    DownloadPreferenceChange::AskDestination(enabled)
+                } else {
+                    DownloadPreferenceChange::AutoAllowSites(enabled)
+                };
                 if let Some(request) = self.calls.borrow_mut().get_mut(&token) {
                     request.call = DownloadCall::Preferences;
                 }
@@ -167,16 +173,18 @@ impl Downloads {
                         .get(&partition.profile())
                         .cloned()
                         .unwrap_or_default();
-                    preferences.ask_destination = enabled;
+                    match change {
+                        DownloadPreferenceChange::AskDestination(enabled) => {
+                            preferences.ask_destination = enabled;
+                        }
+                        DownloadPreferenceChange::AutoAllowSites(enabled) => {
+                            preferences.auto_allow_sites = enabled;
+                        }
+                        DownloadPreferenceChange::Directory { .. } => {}
+                    }
                     self.ui_reply(token, DownloadStoreReply::Preferences(preferences));
                 } else {
-                    self.ui_store(
-                        token,
-                        partition,
-                        DownloadStoreCall::SetPreferences(
-                            DownloadPreferenceChange::AskDestination(enabled),
-                        ),
-                    );
+                    self.ui_store(token, partition, DownloadStoreCall::SetPreferences(change));
                 }
             }
             DownloadCall::Preferences | DownloadCall::ChooseDirectory => {

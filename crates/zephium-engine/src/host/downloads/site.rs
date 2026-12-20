@@ -37,6 +37,16 @@ pub(super) struct SiteHold {
     clicked: bool,
     preferences: Option<DownloadPreferences>,
     request: Option<u32>,
+    /// Hands the download to Prism once the person allows it, when it would
+    /// have gone there had the site not asked first. True when it went.
+    prism: Option<Box<dyn FnOnce() -> bool>>,
+}
+
+impl SiteHold {
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(super) fn hand_to_prism_on_allow(&mut self, hand: Box<dyn FnOnce() -> bool>) {
+        self.prism = Some(hand);
+    }
 }
 
 pub(super) struct Prompt {
@@ -67,6 +77,21 @@ impl Downloads {
         );
     }
 
+    /// Whether this Space blocked downloads from the site `page_url` shows.
+    pub(in crate::host) fn site_blocked(&self, profile: ProfileId, page_url: &str) -> bool {
+        let Some(origin) = url::Url::parse(page_url)
+            .ok()
+            .and_then(|url| PageOrigin::from_url(&url).ok())
+        else {
+            return false;
+        };
+        self.sites
+            .borrow()
+            .get(&profile)
+            .and_then(|sites| sites.get(&origin).copied())
+            == Some(false)
+    }
+
     /// `ask` is None for a download the person started from the browser
     /// itself. `fallback` names the site when the tab has not committed one.
     pub(super) fn site_admission(
@@ -85,7 +110,10 @@ impl Downloads {
             .borrow()
             .get(&profile)
             .and_then(|sites| sites.get(&site).copied());
-        match download_gate(remembered, clicked) {
+        // The Space's preferences, and with them "Auto-allow downloads", are
+        // read after admission: `hold_for_site` answers for it before any
+        // card is shown.
+        match download_gate(remembered, clicked, false) {
             DownloadGate::Open => SiteAdmission::Open,
             DownloadGate::Refuse => SiteAdmission::Refuse,
             DownloadGate::Ask => SiteAdmission::Hold(SiteHold {
@@ -95,6 +123,7 @@ impl Downloads {
                 clicked,
                 preferences: None,
                 request: None,
+                prism: None,
             }),
         }
     }
@@ -116,12 +145,30 @@ impl Downloads {
         }
         let filename = transfer.record.filename.clone();
         let profile = transfer.partition.profile();
-        let Some(hold) = transfer.site.as_mut() else {
+        let Some(hold) = transfer.site.as_ref() else {
             return false;
         };
         if hold.request.is_some() {
             return true;
         }
+        // "Auto-allow downloads" stands in for the person's Allow on a site
+        // they have not decided about, for a clicked download only. Read the
+        // site's decision again: a block made since admission still refuses
+        // through the card's own answer path.
+        let remembered = self
+            .sites
+            .borrow()
+            .get(&profile)
+            .and_then(|sites| sites.get(&hold.site).copied());
+        if download_gate(remembered, hold.clicked, preferences.auto_allow_sites)
+            == DownloadGate::Open
+        {
+            transfer.site = None;
+            return false;
+        }
+        let Some(hold) = transfer.site.as_mut() else {
+            return false;
+        };
         hold.preferences = Some(preferences);
         let shown_on = hold.ask.item.get();
         let gathers = !hold.allowed;
@@ -217,14 +264,16 @@ impl Downloads {
             return false;
         };
         for id in prompt.transfers {
+            let prism;
             let preferences = {
                 let mut active = self.active.borrow_mut();
                 let Some(transfer) = active.get_mut(&id) else {
                     continue;
                 };
-                let Some(hold) = transfer.site.take() else {
+                let Some(mut hold) = transfer.site.take() else {
                     continue;
                 };
+                prism = hold.prism.take();
                 let remembered = self
                     .sites
                     .borrow()
@@ -241,11 +290,29 @@ impl Downloads {
                 }
             };
             match preferences {
+                Some(_) if prism.is_some_and(|hand| hand()) => self.withdraw_to_prism(id),
                 Some(preferences) => self.choose_destination(id, preferences),
                 None => self.cancel(id, None),
             }
         }
         true
+    }
+
+    /// The allowed download went to Prism: the native transfer, which never
+    /// chose a destination or wrote a byte, leaves without a result.
+    fn withdraw_to_prism(&self, id: DownloadId) {
+        let transfer = self.active.borrow_mut().remove(&id);
+        let Some(transfer) = transfer else {
+            return;
+        };
+        let profile = transfer.partition.profile();
+        // Dropped outside the borrow: its destination reply completes the
+        // native deferral and looks the (gone) transfer up again.
+        drop(transfer);
+        self.indicator
+            .borrow_mut()
+            .withdraw(profile, &id.to_string());
+        self.changed(profile);
     }
 
     /// The transfer stops waiting on its prompt; a prompt nothing waits on

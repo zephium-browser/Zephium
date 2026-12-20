@@ -72,13 +72,17 @@ fn candidates(open_tabs: Vec<Candidate>, lookup: CompletionLookup) -> Vec<Candid
 }
 
 impl Shell {
-    /// Open web tabs of every space belonging to `profile`, in sidebar order.
-    /// Only the profile's own spaces contribute, so another profile's tabs can
-    /// never suggest an address here.
+    /// Open web tabs of the focused Space (the exact storage identity), in
+    /// sidebar order. Another Space's or profile's tabs can never suggest an
+    /// address here.
     fn completion_open_tabs(&self, profile: ProfileId) -> Vec<Candidate> {
         let mut tabs = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for space in self.spaces.iter().filter(|space| space.profile == profile) {
+        for space in self
+            .spaces
+            .iter()
+            .filter(|space| space.storage_profile == profile)
+        {
             let ids = self
                 .placement_tabs(Placement::Favorites { space: space.id })
                 .into_iter()
@@ -134,12 +138,11 @@ impl Shell {
             done.finish(None);
             return;
         };
-        let profile = window.profile;
+        let profile = self.focused_storage_profile().unwrap_or(window.profile);
         let now = now_secs();
         let private = self.private_shown()
-            || self.profiles.get(profile).is_some_and(|profile| {
-                profile.kind == zephium_core::profiles::ProfileKind::Incognito
-            });
+            || self.storage_profile_kind(profile)
+                == Some(zephium_core::profiles::ProfileKind::Incognito);
         if private {
             // No personal candidates in a private session; the curated
             // offline list keeps typing pleasant without touching history.
@@ -192,13 +195,9 @@ impl Shell {
             && pending.query == query
             && self.search.autocomplete
             && !self.private_shown()
-            && self
-                .windows
-                .focused()
-                .is_some_and(|window| window.profile == profile)
-            && self.profiles.get(profile).is_none_or(|profile| {
-                profile.kind != zephium_core::profiles::ProfileKind::Incognito
-            });
+            && self.focused_storage_profile() == Some(profile)
+            && self.storage_profile_kind(profile)
+                != Some(zephium_core::profiles::ProfileKind::Incognito);
         if !current {
             pending.done.finish(None);
             return;

@@ -59,7 +59,7 @@ impl Shell {
         let Some(window) = self
             .windows
             .focused()
-            .filter(|window| window.profile == profile)
+            .filter(|window| self.storage_profile_of_space(window.space) == Some(profile))
         else {
             return;
         };
@@ -86,7 +86,10 @@ impl Shell {
         });
         (self.emit)(Projection::ExtensionActions(ExtensionActionsView {
             projection_revision: format!("{:032x}", self.next_projection_revision()),
-            profile_id: profile.to_string(),
+            profile_id: self
+                .owner_profile_of_storage(profile)
+                .unwrap_or(profile)
+                .to_string(),
             tab_id: tab.map(|(tab, _)| tab.to_string()),
             actions,
         }));
@@ -101,7 +104,7 @@ impl Shell {
         let Some(tab) = self
             .windows
             .focused()
-            .filter(|window| window.profile == profile)
+            .filter(|window| self.storage_profile_of_space(window.space) == Some(profile))
             .and_then(|window| window.active)
             .filter(|tab| expected_tab.is_none_or(|expected| expected == *tab))
         else {
@@ -110,7 +113,10 @@ impl Shell {
         (self.emit)(Projection::ExtensionActionFailed(
             ExtensionActionFailedView {
                 projection_revision: format!("{:032x}", self.next_projection_revision()),
-                profile_id: profile.to_string(),
+                profile_id: self
+                    .owner_profile_of_storage(profile)
+                    .unwrap_or(profile)
+                    .to_string(),
                 tab_id: tab.to_string(),
                 reason: extension_action_failure_view(reason),
             },
@@ -126,7 +132,10 @@ impl Shell {
         let current = self
             .windows
             .focused()
-            .filter(|window| window.profile == runtime.profile() && window.active == Some(tab))
+            .filter(|window| {
+                self.storage_profile_of_space(window.space) == Some(runtime.profile())
+                    && window.active == Some(tab)
+            })
             .is_some();
         if !current {
             return;
@@ -134,7 +143,10 @@ impl Shell {
         (self.emit)(Projection::ExtensionActionShortcut(
             ExtensionActionShortcutView {
                 projection_revision: format!("{:032x}", self.next_projection_revision()),
-                profile_id: runtime.profile().to_string(),
+                profile_id: self
+                    .owner_profile_of_storage(runtime.profile())
+                    .unwrap_or(runtime.profile())
+                    .to_string(),
                 tab_id: tab.to_string(),
                 runtime: ExtensionActionRuntimeView {
                     install_id: runtime.install_id().to_string(),
@@ -236,7 +248,10 @@ impl Shell {
 
     pub(super) fn items_snapshot(&self) -> Option<ItemsState> {
         let win = self.windows.focused()?;
-        self.select_icon_profile(zephium_ipc::IconSurface::Chrome, win.profile);
+        let icon_profile = self
+            .storage_profile_of_space(win.space)
+            .unwrap_or(win.profile);
+        self.select_icon_profile(zephium_ipc::IconSurface::Chrome, icon_profile);
         self.items_snapshot_from(
             &self.profiles,
             &self.spaces,
@@ -456,7 +471,8 @@ impl Shell {
         tab: &TabState,
         profile: Option<ProfileId>,
     ) -> TabView {
-        let mut view = self.presentation_tab_view(id, tab, self.tab_icon(id, tab, profile));
+        let icon_profile = self.storage_profile_of_item(id).or(profile);
+        let mut view = self.presentation_tab_view(id, tab, self.tab_icon(id, tab, icon_profile));
         if self
             .presentation
             .deferred_first_content_layout
@@ -526,7 +542,7 @@ impl Shell {
         // A profile only a restart can trust again says so on every tab, in
         // place of whatever its views last failed with.
         if self
-            .profile_of_item(id)
+            .storage_profile_of_item(id)
             .is_some_and(|profile| self.restart_profiles.contains(&profile))
         {
             view.failure = Some(zephium_ipc::TabFailure {

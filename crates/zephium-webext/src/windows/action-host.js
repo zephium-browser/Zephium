@@ -3,8 +3,23 @@
   const manifest = chrome.runtime.getManifest();
   const action = chrome.action;
   let windowId;
+  let activeBinding = null;
   let running = false;
   let queued = false;
+  // Broadcast the active native controller binding to the extension's worker.
+  // The host page and worker are the same extension/profile; no page receives it.
+  const broadcastBinding = value => {
+    try {
+      const pending = chrome.runtime.sendMessage({__zephiumActiveTab: value});
+      if (pending && typeof pending.then === 'function') pending.then(() => {}, () => {});
+    } catch { /* The worker may not be listening; refresh still completes. */ }
+  };
+  const setActiveBinding = value => {
+    if (activeBinding === value || (activeBinding && value &&
+        activeBinding.windowId === value.windowId && activeBinding.tabId === value.tabId)) return;
+    activeBinding = value;
+    broadcastBinding(value);
+  };
   // Package files are immutable for this manager's lifetime. Retain only the
   // last decoded path, not a growing per-tab cache. setIcon(imageData) remains live.
   let cachedPath, cachedPixels;
@@ -46,10 +61,13 @@
     // Native queries can finish after the human switches tabs. Tag the whole
     // snapshot with its original binding so the host can reject stale results.
     const requestedWindowId = windowId;
+    let resolved = false;
     try {
       const tabs = await chrome.tabs.query({windowId: requestedWindowId});
       if (tabs.length !== 1) throw new Error('Human controller identity unavailable');
       const tabId = tabs[0].id;
+      resolved = true;
+      setActiveBinding({windowId: requestedWindowId, tabId});
       // Native metadata reads need no worker RPC. Reuse the last raster until
       // a per-tab icon changes or the observer reports a change, allowing idle workers
       // to sleep between real events. Clear before awaiting so a concurrent
@@ -77,6 +95,7 @@
         title: (title || manifest.name || '').slice(0, 256), badge: (badge || '').slice(0, 32),
         popup: (popup || '').slice(0, 2048), enabled, icon: actionPixels}));
     } catch (error) {
+      if (!resolved) setActiveBinding(null);
       if (++failedReads < 2) iconDirty = true;
       chrome.webview.postMessage(JSON.stringify({kind: 'action-error', windowId: requestedWindowId, error: String(error).slice(0, 256)}));
     } finally {
@@ -85,13 +104,21 @@
     }
   }
   window.__zephiumRefresh = id => { if (Number.isInteger(id)) { windowId = id; void refresh(); } };
+  window.__zephiumClearActiveTab = () => setActiveBinding(null);
   window.__zephiumClick = tabId => {
     if (!Number.isInteger(tabId)) return;
     chrome.runtime.sendMessage({__zephiumActionClick: true, tabId})
       .then(() => refresh(), () => refresh());
   };
-  chrome.runtime.onMessage.addListener((message, sender) => {
-    if (sender.id === chrome.runtime.id && message?.__zephiumActionChanged === true) {
+  chrome.runtime.onMessage.addListener((message, sender, reply) => {
+    if (sender.id !== chrome.runtime.id) return;
+    if (message?.__zephiumGetActiveTab === true) {
+      if (typeof reply === 'function') reply(activeBinding
+        ? {windowId: activeBinding.windowId, tabId: activeBinding.tabId}
+        : {windowId: null, tabId: null});
+      return;
+    }
+    if (message?.__zephiumActionChanged === true) {
       iconDirty = true;
       void refresh();
     }

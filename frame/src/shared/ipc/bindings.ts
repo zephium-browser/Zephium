@@ -750,10 +750,153 @@ export const commands = {
 	 *  toolbar's button at `x`, `y`.
 	 */
 	miniSpaceMenu: (x: number | null, y: number | null) => __TAURI_INVOKE<boolean>("mini_space_menu", { x, y }),
+	networkStateGet: (spaceId: string | null) => __TAURI_INVOKE<{
+	global: NetworkConfigView,
+	active_space_id: string | null,
+	active_space_name: string | null,
+	active_space_private: boolean,
+	space_override: NetworkConfigView | null,
+	effective: NetworkConfigView,
+	pending_restart: boolean,
+	space_pending_restart: boolean,
+	dpapi_available: boolean,
+	presets: DohPresetView[],
+} | null>("network_state_get", { spaceId }),
+	networkConfigSave: (input: NetworkSaveInput) => __TAURI_INVOKE<NetworkSaveResult>("network_config_save", { input }),
+	networkConfigReset: (scope: NetworkScopeInput) => __TAURI_INVOKE<NetworkSaveResult>("network_config_reset", { scope }),
+	networkTestDns: (dns: NetworkDnsInput) => __TAURI_INVOKE<NetworkTestResult>("network_test_dns", { dns }),
+	networkTestProxy: (proxy: NetworkProxyInput, scope: NetworkScopeInput) => __TAURI_INVOKE<NetworkTestResult>("network_test_proxy", { proxy, scope }),
+	autofillPromptAccept: (input: AutofillPromptAcceptInput) => __TAURI_INVOKE<boolean>("autofill_prompt_accept", { input }),
+	autofillPromptDismiss: () => __TAURI_INVOKE<boolean>("autofill_prompt_dismiss"),
+	autofillPromptReopen: () => __TAURI_INVOKE<boolean>("autofill_prompt_reopen"),
+	autofillPromptNever: () => __TAURI_INVOKE<boolean>("autofill_prompt_never"),
+	autofillSuggestionsDismiss: () => __TAURI_INVOKE<boolean>("autofill_suggestions_dismiss"),
+	autofillSuggestionPick: (itemId: string, generation: number) => __TAURI_INVOKE<AutofillPickOutcome>("autofill_suggestion_pick", { itemId, generation }),
+	autofillVaultList: (spaceId: string | null) => __TAURI_INVOKE<{
+	space_id: string | null,
+	space_name: string | null,
+	is_private: boolean,
+	logins: SavedLoginView[],
+	cards: SavedCardView[],
+	form_entries: SavedFormEntryView[],
+	never_save: NeverSaveSiteView[],
+} | null>("autofill_vault_list", { spaceId }),
+	autofillLoginReveal: (id: string, spaceId: string | null) => __TAURI_INVOKE<string | null>("autofill_login_reveal", { id, spaceId }),
+	autofillLoginSave: (input: AutofillLoginSaveInput) => __TAURI_INVOKE<AutofillMutationResult>("autofill_login_save", { input }),
+	autofillLoginDelete: (id: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_login_delete", { id, spaceId }),
+	autofillCardSave: (input: AutofillCardSaveInput) => __TAURI_INVOKE<AutofillMutationResult>("autofill_card_save", { input }),
+	autofillCardDelete: (id: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_card_delete", { id, spaceId }),
+	autofillFormEntryDelete: (id: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_form_entry_delete", { id, spaceId }),
+	autofillFormEntriesClear: (spaceId: string | null) => __TAURI_INVOKE<number>("autofill_form_entries_clear", { spaceId }),
+	autofillNeverSaveRemove: (origin: string, category: string, spaceId: string | null) => __TAURI_INVOKE<boolean>("autofill_never_save_remove", { origin, category, spaceId }),
+	prismDownloadsList: (spaceId: string | null) => __TAURI_INVOKE<{
+	space_id: string,
+	space_name: string,
+	/**  The Space's storage profile, which every job event of it carries. */
+	storage_profile: string,
+	settings: PrismSettings,
+	jobs: PrismJobView[],
+	folder: string | null,
+} | null>("prism_downloads_list", { spaceId }),
+	prismDownloadStart: (input: PrismFileInput) => __TAURI_INVOKE<PrismStartResult>("prism_download_start", { input }),
+	prismDownloadAction: (input: PrismJobActionInput) => __TAURI_INVOKE<boolean>("prism_download_action", { input }),
+	prismDownloadsBulk: (spaceId: string | null, action: PrismBulkAction) => __TAURI_INVOKE<boolean>("prism_downloads_bulk", { spaceId, action }),
+	prismSettingsSave: (spaceId: string | null, settings: PrismSettings, fallbackApiKey: string | null, keepExistingFallbackApiKey: boolean) => __TAURI_INVOKE<{
+	/**  Connections per file, `1..=32`. */
+	max_connections?: number,
+	/**  Downloads running at once, `1..=10`; the rest wait in the queue. */
+	max_concurrent?: number,
+	/**  Speed limit in KiB/s for the Space, `0` for none. */
+	speed_limit_kib?: number,
+	/**  Hand browser downloads to Prism. */
+	accelerate_browser_downloads?: boolean,
+	/**  Smallest browser download, in MiB, Prism takes over (`0` for all). */
+	accelerate_min_mib?: number,
+	default_video_quality?: VideoPreset,
+	/**  The floating Download button starts a download at once. */
+	auto_download_on_button_click?: boolean,
+	/**
+	 *  Give yt-dlp this Space's cookies for the site, for private posts
+	 *  (Instagram, TikTok, Facebook and other sites; YouTube has its own).
+	 */
+	use_space_cookies_for_media?: boolean,
+	/**
+	 *  Give yt-dlp this Space's YouTube sign-in. Off by default: signed-in
+	 *  requests are steered to YouTube clients that want a PO token, which
+	 *  breaks public videos; turn it on for private, members-only or
+	 *  age-restricted ones.
+	 */
+	youtube_space_cookies?: boolean,
+	/**  Show the floating Download button on videos. */
+	floating_button?: boolean,
+	subtitles?: boolean,
+	/**
+	 *  Ask the fallback REST API when yt-dlp cannot read a TikTok or
+	 *  Instagram post. Off until the person turns it on.
+	 */
+	fallback_api_enabled?: boolean,
+	/**  The fallback service's public `https` base address. */
+	fallback_api_base_url?: string,
+	/**
+	 *  Whether a key is stored for it; set by the host from the sealed key,
+	 *  never read from the frame.
+	 */
+	has_fallback_api_key?: boolean,
+} | null>("prism_settings_save", { spaceId, settings, fallbackApiKey, keepExistingFallbackApiKey }),
+	prismToolsStatus: () => __TAURI_INVOKE<{
+	ready: boolean,
+	yt_dlp: ToolView,
+	ffmpeg: ToolView,
+	ffprobe: ToolView,
+} | null>("prism_tools_status"),
+	/**
+	 *  Installs or updates the managed tools in the background, reporting
+	 *  progress events; queued one-click downloads start when it succeeds.
+	 */
+	prismToolsInstallOrUpdate: () => __TAURI_INVOKE<boolean>("prism_tools_install_or_update"),
+	prismMediaProbe: (input: PrismProbeInput) => __TAURI_INVOKE<PrismProbeResult>("prism_media_probe", { input }),
+	/**
+	 *  A video thumbnail as a `data:` URL, fetched through the Space's proxy
+	 *  without its cookies: the frame's CSP admits no remote images.
+	 */
+	prismThumbnail: (input: PrismThumbnailInput) => __TAURI_INVOKE<string | null>("prism_thumbnail", { input }),
+	/**  Downloads a video with the given preset, or the Space's default. */
+	prismMediaDownload: (input: PrismMediaInput) => __TAURI_INVOKE<PrismStartResult>("prism_media_download", { input }),
+	/**  One-click download with the Space's default preset. */
+	prismMediaQuickDownload: (input: PrismQuickInput) => __TAURI_INVOKE<PrismStartResult>("prism_media_quick_download", { input }),
+	/**  "Try via fallback API" from the Quality Picker. */
+	prismFallbackDownload: (input: PrismFallbackInput) => __TAURI_INVOKE<PrismFallbackResult>("prism_fallback_download", { input }),
+	/**  The tools' status with the newest yt-dlp release; installs nothing. */
+	prismToolsCheckUpdates: () => __TAURI_INVOKE<{
+	ready: boolean,
+	yt_dlp: ToolView,
+	ffmpeg: ToolView,
+	ffprobe: ToolView,
+} | null>("prism_tools_check_updates"),
+	/**
+	 *  Updates one tool (yt-dlp, or ffmpeg with ffprobe) in the background,
+	 *  reporting progress events like a first install.
+	 */
+	prismToolUpdate: (tool: ToolChoice) => __TAURI_INVOKE<boolean>("prism_tool_update", { tool }),
+	/**  The vendored Prism fork's pin against upstream's latest release. */
+	prismUpstreamStatus: () => __TAURI_INVOKE<{
+	pinned_version: string,
+	/**  The pinned commit, shortened. */
+	pinned_commit: string,
+	/**  The latest release tag, when GitHub answered. */
+	latest_version: string | null,
+	update_available: boolean,
+	/**  The release's notes, on GitHub. */
+	release_notes_url: string,
+	/**  How the fork is brought up to a new release (see SYNC.md). */
+	sync_command: string,
+} | null>("prism_upstream_status"),
 };
 
 /** Events */
 export const events = {
+	autofillPromptChanged: makeEvent<AutofillPromptChanged>("autofill-prompt-changed"),
+	autofillSuggestionsChanged: makeEvent<AutofillSuggestionsChanged>("autofill-suggestions-changed"),
 	blockerStatusChanged: makeEvent<BlockerStatusChanged>("blocker-status-changed"),
 	browserCredentialCapabilityChanged: makeEvent<BrowserCredentialCapabilityChanged>("browser-credential-capability-changed"),
 	downloadsChanged: makeEvent<DownloadsChanged>("downloads-changed"),
@@ -771,6 +914,11 @@ export const events = {
 	notesChanged: makeEvent<NotesChanged>("notes-changed"),
 	operationProcessed: makeEvent<OperationProcessed>("operation-processed"),
 	pagePermissionPromptChanged: makeEvent<PagePermissionPromptChanged>("page-permission-prompt-changed"),
+	prismJobChanged: makeEvent<PrismJobChanged>("prism-job-changed"),
+	prismMediaDetected: makeEvent<PrismMediaDetected>("prism-media-detected"),
+	prismNotice: makeEvent<PrismNotice>("prism-notice"),
+	prismPickerRequested: makeEvent<PrismPickerRequested>("prism-picker-requested"),
+	prismToolsChanged: makeEvent<PrismToolsChanged>("prism-tools-changed"),
 	resourceChanged: makeEvent<ResourceChanged>("resource-changed"),
 	runtimeStatusChanged: makeEvent<RuntimeStatusChanged>("runtime-status-changed"),
 	searchChanged: makeEvent<SearchChanged>("search-changed"),
@@ -1074,6 +1222,109 @@ export type AddressCompletion = {
 	 *  phrase for `Search`.
 	 */
 	target: string,
+};
+
+/**  Payment card save input. Intentionally has ZERO CVV/CVC fields. */
+export type AutofillCardSaveInput = {
+	id: string | null,
+	space_id: string | null,
+	nickname: string,
+	cardholder_name: string,
+	/**  Full PAN when adding or replacing; `None` when editing metadata only. */
+	pan: string | null,
+	exp_month: number,
+	exp_year: number,
+};
+
+export type AutofillLoginSaveInput = {
+	id: string | null,
+	space_id: string | null,
+	origin: string,
+	username: string,
+	password: string,
+};
+
+export type AutofillMutationResult = {
+	ok: boolean,
+	id: string | null,
+	error: string | null,
+};
+
+/**  Result of one suggestion pick, reported to the frame. */
+export type AutofillPickOutcome =
+/**  A field was written; the list can close. */
+"filled" |
+/**  The page moved on (navigation, tab, newer focus); the list is stale. */
+"stale" |
+/**  The page refused the field; nothing was written. */
+"rejected" |
+/**  A transient failure; the list stays so the user can retry. */
+"failed";
+
+export type AutofillPromptAcceptInput = {
+	username: string | null,
+	nickname: string | null,
+};
+
+export type AutofillPromptChanged = {
+	prompt: AutofillPromptView | null,
+	/**
+	 *  True while a candidate is pending on the active tab so the address bar
+	 *  can show a subtle key/card indicator to reopen before navigating away.
+	 */
+	indicator: string | null,
+};
+
+export type AutofillPromptView = {
+	/**  `"save_password"` | `"update_password"` | `"save_card"` | `"update_card"` */
+	kind: string,
+	origin: string,
+	host: string,
+	visible: boolean,
+	username: string,
+	password_length: number,
+	card_brand: string,
+	card_last4: string,
+	cardholder_name: string,
+	exp_month: number,
+	exp_year: number,
+	nickname: string,
+};
+
+export type AutofillRectView = {
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+};
+
+export type AutofillSuggestionItemView = {
+	id: string,
+	/**  `"password"` | `"payment"` | `"form"` */
+	kind: string,
+	primary: string,
+	secondary: string,
+};
+
+export type AutofillSuggestionsChanged = {
+	suggestions: AutofillSuggestionsView | null,
+};
+
+export type AutofillSuggestionsView = {
+	/**  Monotonic token of the focus this list belongs to; echoed on pick. */
+	generation: number,
+	rect: AutofillRectView,
+	items: AutofillSuggestionItemView[],
+};
+
+export type AutofillVaultView = {
+	space_id: string | null,
+	space_name: string | null,
+	is_private: boolean,
+	logins: SavedLoginView[],
+	cards: SavedCardView[],
+	form_entries: SavedFormEntryView[],
+	never_save: NeverSaveSiteView[],
 };
 
 /**
@@ -1396,6 +1647,14 @@ export type DefaultBrowserStatus = {
 	can_request: boolean,
 };
 
+/**  A video the page shows, re-validated. */
+export type DetectedMediaView = {
+	url: string,
+	site: MediaSite,
+	title: string | null,
+	thumbnail_url: string | null,
+};
+
 /**
  *  Split divider hit-strip in window logical coordinates; the chrome renders
  *  these as drag targets on platforms without native stage dividers.
@@ -1478,6 +1737,15 @@ export type DocumentNode_Serialize = {
 	marks?: DocumentMark_Serialize[],
 };
 
+export type DohPresetView = {
+	id: string,
+	name: string,
+	endpoint: string,
+	summary: string,
+	tags: string[],
+	requires_profile_id: boolean,
+};
+
 export type DoubleTap = "off" | "command" | "option";
 
 export type DownloadCall = { kind: "updates" } |
@@ -1488,7 +1756,7 @@ export type DownloadCall = { kind: "updates" } |
 /**  Publishes a finished download that was held for its type. */
 { kind: "keep"; id: string } |
 /**  Deletes a finished download that was held for its type. */
-{ kind: "discard"; id: string } | { kind: "open"; id: string } | { kind: "reveal"; id: string } | { kind: "forget"; id: string } | { kind: "clear" } | { kind: "preferences" } | { kind: "choose_directory" } | { kind: "set_ask_destination"; enabled: boolean };
+{ kind: "discard"; id: string } | { kind: "open"; id: string } | { kind: "reveal"; id: string } | { kind: "forget"; id: string } | { kind: "clear" } | { kind: "preferences" } | { kind: "choose_directory" } | { kind: "set_ask_destination"; enabled: boolean } | { kind: "set_auto_allow_sites"; enabled: boolean };
 
 export type DownloadCleanup = {
 	running: boolean,
@@ -1552,6 +1820,12 @@ export type DownloadPreferences = {
 	directory: string | null,
 	/**  Read-only native directory identity; only the OS picker can mint it. */
 	directory_identity?: string | null,
+	/**
+	 *  "Auto-allow downloads": a site this Space has not decided about may
+	 *  save a file someone clicked without the Allow card. Blocked sites
+	 *  stay refused and a download nobody clicked is still asked about.
+	 */
+	auto_allow_sites?: boolean,
 };
 
 export type DownloadResponse = { kind: "updates"; entries: DownloadView[]; removed: string[]; cleanup: DownloadCleanup } | { kind: "indicator"; snapshot: DownloadIndicatorSnapshot } | { kind: "page"; entries: DownloadView[]; next: string | null; supported: boolean; cleanup: DownloadCleanup } | { kind: "preferences"; preferences: DownloadPreferences; supported: boolean; site_downloads_require_confirmation: boolean } | { kind: "accepted" } | { kind: "applied" } | { kind: "error"; error: DownloadError };
@@ -1996,6 +2270,17 @@ export type MediaCaptureView = {
 	microphone: CaptureDeviceStateView,
 };
 
+/**  One quality the picker offers. */
+export type MediaChoiceView = {
+	id: string,
+	audio: boolean,
+	label: string,
+	detail: string,
+	height: number | null,
+	est_bytes: number | null,
+	container: string,
+};
+
 /**  Outcome of a native file import into the profile's media store. */
 export type MediaImportV1 = MediaImportV1_Serialize | MediaImportV1_Deserialize;
 
@@ -2048,6 +2333,23 @@ export type MediaPlayerView = {
 	can_mute: boolean,
 };
 
+/**  What a probe found, for the Quality Picker. */
+export type MediaProbeView = {
+	url: string,
+	title: string,
+	site: MediaSite,
+	uploader: string | null,
+	duration_secs: number | null,
+	thumbnail_url: string | null,
+	has_subtitles: boolean,
+	choices: MediaChoiceView[],
+};
+
+export type MediaRefusal = "invalid_url" | "tools_missing" | "unsupported" | "drm" | "failed";
+
+/**  Sites the media grabber knows by name. */
+export type MediaSite = "youtube" | "tiktok" | "instagram" | "facebook" | "video";
+
 export type MiniChanged = MiniView;
 
 /**  What a mini window's toolbar may ask of its page or its window. */
@@ -2080,6 +2382,110 @@ export type MiniView = {
 	space: string | null,
 	/**  The window stays above other applications' windows. */
 	pinned: boolean,
+};
+
+export type NetworkConfigView = {
+	dns: NetworkDnsView,
+	proxy: NetworkProxyView,
+};
+
+export type NetworkDnsInput = {
+	mode: string,
+	fallback: string,
+	preset_id: string | null,
+	nextdns_profile_id: string | null,
+	custom_url: string | null,
+};
+
+export type NetworkDnsView = {
+	/**  `"system"` | `"preset"` | `"custom"` */
+	mode: string,
+	/**  `"automatic"` | `"secure"` */
+	fallback: string,
+	preset_id: string | null,
+	nextdns_profile_id: string,
+	custom_url: string,
+	resolved_url: string | null,
+};
+
+export type NetworkProxyInput = {
+	mode: string,
+	protocol: string,
+	host: string,
+	port: number,
+	bypass_list: string,
+	username: string,
+	/**  New plaintext password to seal with DPAPI, `None` when unchanged. */
+	password: string | null,
+	/**  True to keep an already-stored encrypted password when `password` is `None`. */
+	keep_existing_password: boolean,
+	remote_dns_over_socks5: boolean,
+	pac_url: string,
+};
+
+export type NetworkProxyView = {
+	/**  `"system"` | `"direct"` | `"manual"` | `"pac_url"` */
+	mode: string,
+	/**  `"http"` | `"https"` | `"socks4"` | `"socks5"` */
+	protocol: string,
+	host: string,
+	port: number,
+	bypass_list: string,
+	username: string,
+	has_password: boolean,
+	remote_dns_over_socks5: boolean,
+	pac_url: string,
+};
+
+export type NetworkSaveInput = {
+	scope: NetworkScopeInput,
+	/**  For Space scope: true removes any Space override (`InheritGlobal`). */
+	inherit_global: boolean,
+	dns: NetworkDnsInput,
+	proxy: NetworkProxyInput,
+};
+
+export type NetworkSaveResult = {
+	ok: boolean,
+	error: string | null,
+	state: NetworkStateView | null,
+};
+
+export type NetworkScopeInput = { kind: "global" } | { kind: "space"; space_id: string };
+
+export type NetworkStateView = {
+	global: NetworkConfigView,
+	active_space_id: string | null,
+	active_space_name: string | null,
+	active_space_private: boolean,
+	space_override: NetworkConfigView | null,
+	effective: NetworkConfigView,
+	pending_restart: boolean,
+	space_pending_restart: boolean,
+	dpapi_available: boolean,
+	presets: DohPresetView[],
+};
+
+/**  Coarse, credential-free failure class. Never carries raw error text. */
+export type NetworkTestErrorKind = "unauthorized" | "invalid_config" | "timeout" | "tls_error" | "unreachable" | "http_status" | "invalid_url" | "empty_response" | "auth_required" | "invalid_response" | "other";
+
+/**  What a diagnostics probe exercised. */
+export type NetworkTestKind = "system_dns" | "doh" | "proxy";
+
+export type NetworkTestResult = {
+	ok: boolean,
+	kind: NetworkTestKind,
+	/**  Display name of the built-in provider under test, when there is one. */
+	provider_label: string | null,
+	latency_ms: number | null,
+	error_kind: NetworkTestErrorKind | null,
+	/**  Remote HTTP status for `http_status` / `auth_required` failures. */
+	http_status: number | null,
+};
+
+export type NeverSaveSiteView = {
+	origin: string,
+	category: string,
 };
 
 export type NoteCall = { kind: "list"; query: NoteQuery } | { kind: "get"; id: string } | { kind: "create"; request_id: string; markdown: string } |
@@ -2840,6 +3246,210 @@ export type PersonalHideView = {
 	enabled: boolean,
 };
 
+export type PrismBulkAction = "pause_all" | "resume_all" | "clear_finished";
+
+/**  Why a job failed, as a fixed, non-identifying code. */
+export type PrismErrorCode = "network" | "server" | "authentication" | "link_expired" | "not_a_file" | "integrity" | "disk_full" | "storage" | "tools_missing" | "tool_failed" | "unsupported" | "drm" | "internal";
+
+export type PrismFallbackInput = {
+	space_id: string | null,
+	url: string,
+	title: string | null,
+};
+
+/**  Why the fallback found nothing, for the picker. No service text. */
+export type PrismFallbackRefusal = "off" | "unsupported" | "unauthorized" | "unreachable" | "timeout" | "empty";
+
+export type PrismFallbackResult = { kind: "started"; job: PrismJobView } | { kind: "refused"; reason: PrismFallbackRefusal };
+
+export type PrismFileInput = {
+	space_id: string | null,
+	url: string,
+};
+
+export type PrismJobAction = "pause" | "resume" | "cancel" | "remove" | "open_file" | "show_in_folder";
+
+export type PrismJobActionInput = {
+	space_id: string | null,
+	id: string,
+	action: PrismJobAction,
+};
+
+export type PrismJobChanged = {
+	job: PrismJobView,
+};
+
+export type PrismJobKind = "file" | "media";
+
+/**  One job as the Downloads page and the indicator see it. */
+export type PrismJobView = {
+	id: string,
+	kind: PrismJobKind,
+	url: string,
+	file_name: string,
+	dir: string,
+	status: PrismStatus,
+	bytes_done: number | null,
+	total_bytes: number | null,
+	speed_bps: number | null,
+	eta_secs: number | null,
+	active_connections: number,
+	segments: PrismSegmentView[],
+	storage_profile: string,
+	media_site: MediaSite | null,
+	thumbnail_url: string | null,
+	page_title: string | null,
+	format_preset: string | null,
+	error: PrismErrorCode | null,
+	/**
+	 *  What the video tool said when it stopped, cleaned of addresses'
+	 *  query strings, secrets and local paths ([`error_detail`]). Kept for
+	 *  the session only, never stored.
+	 */
+	error_detail?: string | null,
+	/**  Saved from an address the fallback REST API gave, not by yt-dlp. */
+	via_fallback?: boolean,
+	created_at: number | null,
+};
+
+export type PrismMediaDetected = {
+	tab_id: string,
+	media: DetectedMediaView[],
+};
+
+export type PrismMediaInput = {
+	space_id: string | null,
+	tab_id: string | null,
+	url: string,
+	preset: VideoPreset | null,
+	title: string | null,
+	thumbnail_url: string | null,
+	subtitles: boolean,
+	use_space_cookies: boolean,
+	make_default: boolean,
+};
+
+export type PrismNotice = {
+	kind: PrismNoticeKind,
+	site: MediaSite | null,
+	title: string | null,
+	job_id: string | null,
+};
+
+export type PrismNoticeKind = "media_started" | "file_taken_over" | "needs_tools" | "refused" |
+/**  The fallback API took over a post yt-dlp could not read. */
+"fallback_started" |
+/**  yt-dlp and the fallback API both failed for the post. */
+"fallback_failed";
+
+export type PrismPickerRequested = {
+	tab_id: string,
+	media: DetectedMediaView,
+};
+
+export type PrismProbeInput = {
+	space_id: string | null,
+	tab_id: string | null,
+	url: string,
+	use_space_cookies: boolean,
+};
+
+export type PrismProbeResult = { kind: "found"; probe: MediaProbeView } | { kind: "refused"; reason: MediaRefusal;
+/**
+ *  What the video tool said, made safe to show (never cookies,
+ *  tokens or local paths).
+ */
+detail: string | null;
+/**  The Space's fallback API may try this TikTok or Instagram post. */
+fallback_available: boolean };
+
+export type PrismQuickInput = {
+	space_id: string | null,
+	tab_id: string | null,
+	url: string,
+	page_title: string | null,
+};
+
+export type PrismSegmentStatus = "active" | "idle" | "done" | "retrying" | "failed";
+
+/**  One connection's share of a file, for the multi-segment bar. */
+export type PrismSegmentView = {
+	start: number | null,
+	end: number | null,
+	pos: number | null,
+	status: PrismSegmentStatus,
+};
+
+/**  Download preferences of one Space. */
+export type PrismSettings = {
+	/**  Connections per file, `1..=32`. */
+	max_connections?: number,
+	/**  Downloads running at once, `1..=10`; the rest wait in the queue. */
+	max_concurrent?: number,
+	/**  Speed limit in KiB/s for the Space, `0` for none. */
+	speed_limit_kib?: number,
+	/**  Hand browser downloads to Prism. */
+	accelerate_browser_downloads?: boolean,
+	/**  Smallest browser download, in MiB, Prism takes over (`0` for all). */
+	accelerate_min_mib?: number,
+	default_video_quality?: VideoPreset,
+	/**  The floating Download button starts a download at once. */
+	auto_download_on_button_click?: boolean,
+	/**
+	 *  Give yt-dlp this Space's cookies for the site, for private posts
+	 *  (Instagram, TikTok, Facebook and other sites; YouTube has its own).
+	 */
+	use_space_cookies_for_media?: boolean,
+	/**
+	 *  Give yt-dlp this Space's YouTube sign-in. Off by default: signed-in
+	 *  requests are steered to YouTube clients that want a PO token, which
+	 *  breaks public videos; turn it on for private, members-only or
+	 *  age-restricted ones.
+	 */
+	youtube_space_cookies?: boolean,
+	/**  Show the floating Download button on videos. */
+	floating_button?: boolean,
+	subtitles?: boolean,
+	/**
+	 *  Ask the fallback REST API when yt-dlp cannot read a TikTok or
+	 *  Instagram post. Off until the person turns it on.
+	 */
+	fallback_api_enabled?: boolean,
+	/**  The fallback service's public `https` base address. */
+	fallback_api_base_url?: string,
+	/**
+	 *  Whether a key is stored for it; set by the host from the sealed key,
+	 *  never read from the frame.
+	 */
+	has_fallback_api_key?: boolean,
+};
+
+export type PrismSpaceView = {
+	space_id: string,
+	space_name: string,
+	/**  The Space's storage profile, which every job event of it carries. */
+	storage_profile: string,
+	settings: PrismSettings,
+	jobs: PrismJobView[],
+	folder: string | null,
+};
+
+export type PrismStartResult = { kind: "started"; job: PrismJobView } | { kind: "needs_tools" } | { kind: "refused" };
+
+export type PrismStatus = "queued" | "probing" | "downloading" | "downloading_video" | "downloading_audio" | "merging" | "converting" | "finalizing" | "paused" | "completed" | "failed" | "cancelled";
+
+export type PrismThumbnailInput = {
+	space_id: string | null,
+	url: string,
+};
+
+export type PrismToolsChanged = {
+	status: ToolsView | null,
+	progress: ToolInstallProgress | null,
+	installing: boolean,
+	failed: boolean,
+};
+
 export type ProfileAvatarInputV1 = {
 	style: ProfileAvatarStyleView,
 	color: number,
@@ -3209,6 +3819,36 @@ export type RuntimeStatus = {
 };
 
 export type RuntimeStatusChanged = RuntimeStatus;
+
+export type SavedCardView = {
+	id: string,
+	nickname: string,
+	cardholder_name: string,
+	last4: string,
+	brand: string,
+	exp_month: number,
+	exp_year: number,
+	updated_at: number | null,
+};
+
+export type SavedFormEntryView = {
+	id: string,
+	field_key: string,
+	value: string,
+	origin_scope: string | null,
+	last_used_at: number | null,
+	use_count: number,
+};
+
+export type SavedLoginView = {
+	id: string,
+	origin: string,
+	host: string,
+	username: string,
+	updated_at: number | null,
+	last_used_at: number | null,
+	use_count: number,
+};
 
 export type SearchAction = { type: "OpenNote"; id: string } | { type: "ActivateTab"; id: string } | { type: "OpenUrl"; url: string } | { type: "RunCommand"; id: string };
 
@@ -3724,7 +4364,42 @@ export type TimeResponse = { kind: "report"; buckets: TimeBucketView[];
 /**  The same span just before, for comparison. */
 previous: TimeBucketView; sites: SiteTimeView[] } | { kind: "focus_days"; days: FocusDayView[] } | { kind: "error"; error: TimeError };
 
+/**  A tool the person asks to update. */
+export type ToolChoice = "yt_dlp" |
+/**  ffmpeg and ffprobe, which come together. */
+"ffmpeg";
+
+export type ToolInstallPhase = "resolving" | "downloading" | "verifying" | "extracting" | "installed";
+
+export type ToolInstallProgress = {
+	tool: string,
+	phase: ToolInstallPhase,
+	bytes_done: number | null,
+	total_bytes: number | null,
+};
+
 export type ToolKind = "notes" | "tasks" | "ai" | "history" | "downloads" | "bookmarks" | "time";
+
+/**  Status of one managed tool. */
+export type ToolView = {
+	available: boolean,
+	managed: boolean,
+	version: string | null,
+	/**
+	 *  The newest release, once checked; `None` before a check or for a
+	 *  build that names no version (ffmpeg's rolling builds).
+	 */
+	latest_version?: string | null,
+	/**  A newer release than the managed one is out. */
+	update_available?: boolean,
+};
+
+export type ToolsView = {
+	ready: boolean,
+	yt_dlp: ToolView,
+	ffmpeg: ToolView,
+	ffprobe: ToolView,
+};
 
 export type TriggerChange = { type: "applied"; trigger: LauncherTrigger } | { type: "rejected"; reason: Rejection; trigger: LauncherTrigger };
 
@@ -3746,6 +4421,23 @@ export type UpdateStatus = UpdateStatus_Serialize | UpdateStatus_Deserialize;
 export type UpdateStatus_Deserialize = ({ state: "unavailable" }) & { retry_reason?: never; version?: never } | ({ state: "idle" }) & { retry_reason?: never; version?: never } | ({ state: "checking" }) & { retry_reason?: never; version?: never } | ({ state: "upToDate" }) & { retry_reason?: never; version?: never } | ({ state: "downloading" }) & { retry_reason?: never; version?: never } | { state: "ready"; version: string; retry_reason: UpdateRetryReason | null } | ({ state: "manualInstall"; version: string }) & { retry_reason?: never } | ({ state: "installing" }) & { retry_reason?: never; version?: never } | ({ state: "failed" }) & { retry_reason?: never; version?: never };
 
 export type UpdateStatus_Serialize = ({ state: "unavailable" }) & { retry_reason?: never; version?: never } | ({ state: "idle" }) & { retry_reason?: never; version?: never } | ({ state: "checking" }) & { retry_reason?: never; version?: never } | ({ state: "upToDate" }) & { retry_reason?: never; version?: never } | ({ state: "downloading" }) & { retry_reason?: never; version?: never } | { state: "ready"; version: string; retry_reason?: UpdateRetryReason | null } | ({ state: "manualInstall"; version: string }) & { retry_reason?: never } | ({ state: "installing" }) & { retry_reason?: never; version?: never } | ({ state: "failed" }) & { retry_reason?: never; version?: never };
+
+/**  The vendored Prism fork against its upstream's latest release. */
+export type UpstreamStatus = {
+	pinned_version: string,
+	/**  The pinned commit, shortened. */
+	pinned_commit: string,
+	/**  The latest release tag, when GitHub answered. */
+	latest_version: string | null,
+	update_available: boolean,
+	/**  The release's notes, on GitHub. */
+	release_notes_url: string,
+	/**  How the fork is brought up to a new release (see SYNC.md). */
+	sync_command: string,
+};
+
+/**  A quality preset for one-click and picker media downloads. */
+export type VideoPreset = "best_mp4_2160p" | "best_mp4_1080p" | "mp4_720p" | "mp4_480p" | "mp3_320k" | "mp3_192k" | "m4a";
 
 /**  A take moved on. `text` is set once, when it is done. */
 export type VoiceChanged = {

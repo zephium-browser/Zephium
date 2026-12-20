@@ -144,7 +144,10 @@ impl Shell {
         // item token. The settlement path applies held effects before calling
         // `relayout`, so the first visible layout remains correctly ordered
         // after native policy registration and view admission.
-        let native_policy_available = self.blocker.native_policy_available(win.profile);
+        let native_policy_available = self.blocker.native_policy_available(
+            self.storage_profile_of_space(win.space)
+                .unwrap_or(win.profile),
+        );
         if !self.window_visible || !native_policy_available || privileged_overlay_active {
             l.content = None;
         }

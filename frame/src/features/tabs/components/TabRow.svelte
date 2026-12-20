@@ -79,6 +79,7 @@
   class={["browse-tab", grouped && "browse-tab-grouped", className]}
   data-selected={active}
   data-multi-selected={selected || undefined}
+  data-split={split ? split.count : undefined}
   data-split-candidate={splitCandidate}
   data-split-sibling={split ? !split.focused : undefined}
   data-cascade={cascade < CASCADE_ROWS || undefined}
@@ -302,6 +303,15 @@
     margin-inline-end: 22px;
   }
 
+  .browse-tab[data-split] .tab-open .tab-label {
+    display: none;
+  }
+
+  .browse-tab[data-split]:is(:hover, :focus-within) .tab-label,
+  :global([data-close-buttons="always"]) .browse-tab[data-split] .tab-label {
+    margin-inline-end: 0;
+  }
+
   .tab-status {
     display: flex;
     flex: none;
@@ -341,6 +351,45 @@
 
   .browse-tab:hover .tab-close {
     opacity: 1;
+  }
+
+  /* A split cell is a compact slot: only the favicon and one trailing
+     control live in it. The split glyph and the close button share that
+     exact trailing slot, so hovering swaps them without shifting anything. */
+  .browse-tab[data-split] .tab-open {
+    gap: 0;
+    padding-inline: 8px 22px;
+  }
+
+  .browse-tab[data-split] .tab-split {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-end: 4px;
+    justify-content: center;
+    width: 18px;
+    translate: 0 -50%;
+    pointer-events: none;
+    transition: opacity var(--motion-fast) var(--ease-out);
+  }
+
+  .browse-tab[data-split] .tab-close {
+    inset-block-start: 50%;
+    inset-inline-end: 4px;
+    width: 18px;
+    height: 18px;
+    translate: 0 -50%;
+    pointer-events: none;
+  }
+
+  .browse-tab[data-split]:is(:hover, :focus-within) .tab-split,
+  :global([data-close-buttons="always"]) .browse-tab[data-split] .tab-split {
+    opacity: 0;
+  }
+
+  .browse-tab[data-split]:is(:hover, :focus-within) .tab-close,
+  :global([data-close-buttons="always"]) .browse-tab[data-split] .tab-close {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   @media (forced-colors: active) {

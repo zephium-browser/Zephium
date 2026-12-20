@@ -116,7 +116,7 @@ impl Drop for TaskMemory {
         }
     }
 }
-fn take_string(value: PWSTR, limit: usize) -> Option<String> {
+pub(in crate::host) fn take_string(value: PWSTR, limit: usize) -> Option<String> {
     let _allocation = TaskMemory(value);
     if value.is_null() {
         return None;
@@ -508,12 +508,40 @@ impl Downloads {
         };
         // DownloadStarting says neither who clicked nor which frame asked, so
         // the site's own decision is what guards a download nobody started.
-        let site = match self.site_admission(partition.profile(), ask, &origin, true) {
+        let mut site = match self.site_admission(partition.profile(), ask, &origin, true) {
             super::site::SiteAdmission::Refuse => return,
             super::site::SiteAdmission::Open => None,
             super::site::SiteAdmission::Hold(hold) => Some(hold),
         };
         let insecure = url::Url::parse(&uri).is_ok_and(|url| is_insecure_source(&url));
+        let prism_eligible = !insecure
+            && !ask_destination
+            && !initial_open
+            && !matches!(partition, Partition::Ephemeral(_));
+        // A held site decision keeps the native transfer while it waits; once
+        // the person allows it, an otherwise eligible download still goes to
+        // Prism (which checks the Space's own wish and the size again).
+        if let (Some(hold), true) = (site.as_mut(), prism_eligible) {
+            let (controller, event, operation, uri) = (
+                controller.clone(),
+                args.clone(),
+                operation.clone(),
+                uri.clone(),
+            );
+            let profile = partition.profile();
+            hold.hand_to_prism_on_allow(Box::new(move || {
+                hand_to_prism(profile, &controller, &event, &operation, &uri)
+            }));
+        }
+        // An ordinary, allowed, secure download in a persistent Space may go
+        // to Prism. "Ask where to save", a held site decision, an insecure
+        // source and Private Spaces keep the native transfer.
+        if site.is_none()
+            && prism_eligible
+            && hand_to_prism(partition.profile(), controller, args, &operation, &uri)
+        {
+            return;
+        }
         let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
             return;
         };
@@ -1236,6 +1264,121 @@ impl Downloads {
             self.persist(id);
         }
     }
+}
+
+/// Cancels WebView2's transfer and hands the download to Prism, reading the
+/// Space's cookies for the URL from its own cookie manager. Returns whether
+/// Prism took it.
+fn hand_to_prism(
+    profile: ProfileId,
+    controller: &ICoreWebView2Controller,
+    args: &ICoreWebView2DownloadStartingEventArgs,
+    operation: &ICoreWebView2DownloadOperation,
+    uri: &str,
+) -> bool {
+    let Some(handoff) = super::prism_handoff() else {
+        return false;
+    };
+    if !uri.starts_with("https://") {
+        return false;
+    }
+    let mut total = 0i64;
+    let total = (unsafe { operation.TotalBytesToReceive(&mut total) }.is_ok() && total > 0)
+        .then_some(total as u64);
+    if !(handoff.wants)(profile, total) {
+        return false;
+    }
+    if unsafe { args.SetCancel(true) }.is_err() {
+        return false;
+    }
+    let mut path = PWSTR::null();
+    let file_name = unsafe { args.ResultFilePath(&mut path) }
+        .ok()
+        .and_then(|_| take_string(path, 32 * 1024))
+        .and_then(|p| {
+            Path::new(&p)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        });
+    let request = PrismHandoffRequest {
+        storage_profile: profile,
+        url: uri.to_string(),
+        file_name,
+        total_bytes: total,
+        cookies: None,
+    };
+    use windows::core::Interface as _;
+    let take = handoff.take.clone();
+    let manager = unsafe { controller.CoreWebView2() }
+        .ok()
+        .and_then(|core| core.cast::<ICoreWebView2_2>().ok())
+        .and_then(|core| unsafe { core.CookieManager() }.ok());
+    let Some(manager) = manager else {
+        take(request);
+        return true;
+    };
+    let pending = Rc::new(RefCell::new(Some(request)));
+    let fallback = pending.clone();
+    let callback_take = take.clone();
+    let handler =
+        webview2_com::GetCookiesCompletedHandler::create(Box::new(move |status, cookies| {
+            let Some(mut request) = pending.borrow_mut().take() else {
+                return Ok(());
+            };
+            if status.is_ok() {
+                request.cookies = cookies.and_then(|list| cookie_header(&list));
+            }
+            callback_take(request);
+            Ok(())
+        }));
+    let value = HSTRING::from(uri);
+    if unsafe { manager.GetCookies(PCWSTR(value.as_ptr()), &handler) }.is_err() {
+        if let Some(request) = fallback.borrow_mut().take() {
+            take(request);
+        }
+    }
+    true
+}
+
+/// `name=value; …` for a cookie list, bounded; `None` when empty.
+pub(in crate::host) fn cookie_header(list: &ICoreWebView2CookieList) -> Option<String> {
+    const MAX_COOKIES: u32 = 256;
+    const MAX_HEADER: usize = 64 * 1024;
+    let mut count = 0u32;
+    unsafe { list.Count(&mut count) }.ok()?;
+    let mut header = String::new();
+    for index in 0..count.min(MAX_COOKIES) {
+        let Ok(cookie) = (unsafe { list.GetValueAtIndex(index) }) else {
+            continue;
+        };
+        let mut name = PWSTR::null();
+        let mut value = PWSTR::null();
+        let name = unsafe { cookie.Name(&mut name) }
+            .ok()
+            .and_then(|_| take_string(name, 4096));
+        let value = unsafe { cookie.Value(&mut value) }
+            .ok()
+            .and_then(|_| take_string(value, MAX_HEADER));
+        let (Some(name), Some(value)) = (name, value) else {
+            continue;
+        };
+        if name.is_empty()
+            || name.contains([';', '=', '\r', '\n'])
+            || value.contains([';', '\r', '\n'])
+        {
+            continue;
+        }
+        if header.len() + name.len() + value.len() + 2 > MAX_HEADER {
+            break;
+        }
+        if !header.is_empty() {
+            header.push_str("; ");
+        }
+        header.push_str(&name);
+        header.push('=');
+        header.push_str(&value);
+    }
+    (!header.is_empty()).then_some(header)
 }
 
 #[cfg(test)]

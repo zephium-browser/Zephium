@@ -2,6 +2,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import type {
   WebExtensionAccessRequestView,
   WebExtensionReview,
+  WebExtensionStoreButtonState,
   WebExtensionView,
 } from "$shared/ipc/bindings";
 
@@ -12,7 +13,9 @@ const native = vi.hoisted(() => ({
   list: vi.fn(),
   answer: vi.fn(),
   setPinned: vi.fn(),
+  storeButton: vi.fn(),
   accessListen: vi.fn(),
+  storeClicksListen: vi.fn(),
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -24,11 +27,15 @@ vi.mock("$shared/ipc/bindings", async () => {
     webExtensionList: native.list,
     webExtensionAnswerAccess: native.answer,
     webExtensionSetPinned: native.setPinned,
+    webExtensionStoreButton: native.storeButton,
   });
 });
 
 vi.mock("$shared/ipc/native-events", () => ({
-  events: { webExtensionAccessRequested: { listen: native.accessListen } },
+  events: {
+    webExtensionAccessRequested: { listen: native.accessListen },
+    webExtensionStoreClicked: { listen: native.storeClicksListen },
+  },
 }));
 
 function extension(id: string, pinned: boolean): WebExtensionView {
@@ -77,7 +84,23 @@ beforeEach(() => {
   native.cancel.mockResolvedValue(undefined);
   native.list.mockResolvedValue({ status: "ok", data: [] });
   native.setPinned.mockResolvedValue({ status: "ok", data: null });
+  native.storeButton.mockResolvedValue(true);
+  native.storeClicksListen.mockResolvedValue(() => {});
 });
+
+function storeLabel(state: WebExtensionStoreButtonState): string {
+  return state === "remove"
+    ? "Remove from Zephium"
+    : state === "adding"
+      ? "Adding…"
+      : "Add to Zephium";
+}
+
+function shownStoreButton() {
+  const last = native.storeButton.mock.lastCall as
+    [string, string, WebExtensionStoreButtonState, string] | undefined;
+  return last === undefined ? null : { state: last[2], label: last[3] };
+}
 
 test("confirmation identifies the exact displayed review", async () => {
   const webext = await import("../webext.svelte");
@@ -215,4 +238,117 @@ test("a fourth enabled extension can be pinned and native is notified", async ()
       .map((item) => item.id),
   ).toEqual(["extension-a", "extension-b", "extension-c", "extension-d"]);
   expect(native.setPinned).toHaveBeenCalledExactlyOnceWith("extension-d", true);
+});
+
+test("the store button stays adding from prepare through review, confirming and settling until the extension runs", async () => {
+  const webext = await import("../webext.svelte");
+  webext.showStoreButton("tab", "same-extension", storeLabel);
+  expect(shownStoreButton()).toEqual({ state: "add", label: "Add to Zephium" });
+
+  let finishPrepare!: (value: { status: "ok"; data: WebExtensionReview }) => void;
+  native.prepare.mockReturnValueOnce(new Promise((resolve) => (finishPrepare = resolve)));
+  const preparing = webext.prepare("tab");
+  expect(webext.isInstalling()).toBe(true);
+  webext.showStoreButton("tab", "same-extension", storeLabel);
+  expect(shownStoreButton()).toEqual({ state: "adding", label: "Adding…" });
+
+  finishPrepare({ status: "ok", data: review("review-a") });
+  await preparing;
+  expect(webext.review()?.review_id).toBe("review-a");
+  expect(webext.isInstalling()).toBe(true);
+  webext.showStoreButton("tab", "same-extension", storeLabel);
+  expect(shownStoreButton()).toEqual({ state: "adding", label: "Adding…" });
+
+  let finishConfirm!: (value: { status: "ok"; data: null }) => void;
+  native.confirm.mockReturnValueOnce(new Promise((resolve) => (finishConfirm = resolve)));
+  let finishList!: (value: { status: "ok"; data: WebExtensionView[] }) => void;
+  native.list.mockReturnValueOnce(new Promise((resolve) => (finishList = resolve)));
+  const confirming = webext.confirm("review-a");
+  expect(webext.isConfirming()).toBe(true);
+  expect(webext.isInstalling()).toBe(true);
+  webext.showStoreButton("tab", "same-extension", storeLabel);
+  expect(shownStoreButton()).toEqual({ state: "adding", label: "Adding…" });
+
+  finishConfirm({ status: "ok", data: null });
+  await vi.waitFor(() => expect(webext.review()).toBeNull());
+  // Between confirmation and the list read the extension is still settling.
+  expect(webext.isInstalling()).toBe(true);
+  webext.showStoreButton("tab", "same-extension", storeLabel);
+  expect(shownStoreButton()).toEqual({ state: "adding", label: "Adding…" });
+
+  finishList({
+    status: "ok",
+    data: [{ ...extension("x", false), id: "same-extension", install_id: "install-1" }],
+  });
+  await confirming;
+  expect(webext.isInstalling()).toBe(false);
+  webext.showStoreButton("tab", "same-extension", storeLabel);
+  expect(shownStoreButton()).toEqual({ state: "remove", label: "Remove from Zephium" });
+});
+
+test("a second prepare or store click cannot start a duplicate download while reviewing", async () => {
+  const webext = await import("../webext.svelte");
+  let finishPrepare!: (value: { status: "ok"; data: WebExtensionReview }) => void;
+  native.prepare.mockReturnValueOnce(new Promise((resolve) => (finishPrepare = resolve)));
+  let receive!: (event: { payload: { tab_id: string; extension_id: string } }) => void;
+  native.storeClicksListen.mockImplementation((listener) => {
+    receive = listener;
+    return Promise.resolve(() => {});
+  });
+  await webext.listenForStoreClicks();
+
+  const first = webext.prepare("tab");
+  receive({ payload: { tab_id: "tab", extension_id: "same-extension" } });
+  expect(native.prepare).toHaveBeenCalledTimes(1);
+
+  finishPrepare({ status: "ok", data: review("review-a") });
+  await first;
+  await webext.prepare("tab");
+  receive({ payload: { tab_id: "tab", extension_id: "same-extension" } });
+  expect(native.prepare).toHaveBeenCalledTimes(1);
+  expect(webext.review()?.review_id).toBe("review-a");
+});
+
+test("cancelling a review returns the store button to add", async () => {
+  const webext = await import("../webext.svelte");
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("review-a") });
+  await webext.prepare("tab");
+  webext.showStoreButton("tab", "same-extension", storeLabel);
+  expect(shownStoreButton()?.state).toBe("adding");
+
+  webext.cancel("review-a");
+  expect(webext.review()).toBeNull();
+  expect(webext.isInstalling()).toBe(false);
+  webext.showStoreButton("tab", "same-extension", storeLabel);
+  expect(shownStoreButton()).toEqual({ state: "add", label: "Add to Zephium" });
+});
+
+test.each(["result", "rejection"])(
+  "a failed prepare (%s) clears the pending state and returns the button to add",
+  async (failure) => {
+    const webext = await import("../webext.svelte");
+    if (failure === "result")
+      native.prepare.mockResolvedValueOnce({ status: "error", error: "Could not download." });
+    else native.prepare.mockRejectedValueOnce(new Error("Network down."));
+
+    await webext.prepare("tab");
+    expect(webext.error()).toBe(failure === "result" ? "Could not download." : "Network down.");
+    expect(webext.review()).toBeNull();
+    expect(webext.isInstalling()).toBe(false);
+    webext.showStoreButton("tab", "same-extension", storeLabel);
+    expect(shownStoreButton()).toEqual({ state: "add", label: "Add to Zephium" });
+  },
+);
+
+test("a failed confirmation keeps the review open and the button adding", async () => {
+  const webext = await import("../webext.svelte");
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("review-a") });
+  await webext.prepare("tab");
+  native.confirm.mockResolvedValueOnce({ status: "error", error: "Could not install." });
+  await webext.confirm("review-a");
+  expect(webext.review()?.review_id).toBe("review-a");
+  expect(webext.error()).toBe("Could not install.");
+  expect(webext.isInstalling()).toBe(true);
+  webext.showStoreButton("tab", "same-extension", storeLabel);
+  expect(shownStoreButton()).toEqual({ state: "adding", label: "Adding…" });
 });

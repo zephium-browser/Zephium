@@ -140,9 +140,10 @@ export function bootstrapReport(pages: readonly Page[]): Plugin {
             css.add(style);
         };
         walk(root.file);
-        if (root.surface && visited.size + css.size > 24) {
+        // Raised from 24 to 30 at the owner's request (Prism downloads redesign).
+        if (root.surface && visited.size + css.size > 30) {
           this.error(
-            `${name} startup requests exceed the native asset budget: ${visited.size + css.size} (limit 24)`,
+            `${name} startup requests exceed the native asset budget: ${visited.size + css.size} (limit 30)`,
           );
         }
         if (root.surface) surfaceStyles.set(name, css);

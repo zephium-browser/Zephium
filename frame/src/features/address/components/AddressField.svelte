@@ -41,10 +41,14 @@
   let {
     compact = false,
     sidebarVisible = true,
+    storeAction = true,
     trailing,
   }: {
     compact?: boolean;
     sidebarVisible?: boolean;
+    /** Render the non-compact store install row beneath the field. Off in the
+     *  top bar, where the page's own header carries the store action. */
+    storeAction?: boolean;
     /** Controls that act on the page, at the far end of the field. Told which
      *  page it is, or null where there is no site to describe. */
     trailing?: Snippet<[SitePage | null]>;
@@ -505,6 +509,13 @@
 
   let pageRequest = $derived(tabs.activeTab()?.page_request ?? null);
   let pageRequestSerial = $derived(tabs.activeTab()?.page_request_serial ?? 0);
+  // In the top bar the field sits in a 44px row with the tabs right below:
+  // the download question is asked from a centred card instead (see
+  // DownloadRequestOverlay), never spilled over the tab row.
+  let inlineRequest = $derived(
+    pageRequest !== null &&
+      !(pageRequest.kind === "download" && preferences.value("ui.tab-layout") === "horizontal"),
+  );
 
   // What appears only on demand is fetched the first time it is wanted, not
   // at startup; a failed fetch is tried again at the next request.
@@ -679,7 +690,7 @@
         >{/if}
     {/if}
   </div>
-  {#if !compact && listedInstalled}
+  {#if !compact && storeAction && listedInstalled}
     {#if removing}
       <div
         class="store-remove"
@@ -707,7 +718,7 @@
         onclick={() => (removing = true)}>{m.webext_store_remove()}</Button
       >
     {/if}
-  {:else if !compact && listedId !== null}
+  {:else if !compact && storeAction && listedId !== null}
     <Button
       variant="primary"
       size="compact"
@@ -735,7 +746,7 @@
     <p class="popup-notice" role="status" title={m.page_request_waiting()}>
       <Icon icon={Alert02Icon} size={14} />
     </p>
-  {:else if pageRequest && RequestCard}
+  {:else if pageRequest && inlineRequest && RequestCard}
     {#key `${tabs.activeId()}:${pageRequestSerial}:${JSON.stringify(pageRequest)}`}
       <RequestCard tab={tabs.activeId()!} serial={pageRequestSerial} request={pageRequest} />
     {/key}

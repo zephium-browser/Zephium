@@ -165,6 +165,7 @@
         {#each entries as tab, index (tab.id)}
           {@const active = tab.id === tabs.shownActiveId()}
           {@const canClose = closable.has(tab.id) && !tabs.loneNewTab(tab.id)}
+          {@const split = tabs.splitMembership(tab)}
           <li
             data-cascade
             style:--cascade={index + 1}
@@ -200,6 +201,41 @@
               />
               <span data-zephium-tab-label class="sr-only">{tab.title}</span>
             </button>
+            {#if split}
+              <span
+                class="rail-split"
+                data-split-focused={split.focused}
+                data-split-index={split.index}
+                data-split-count={split.count}
+                role="img"
+                aria-label={`Split view (${split.index + 1} of ${split.count})`}
+                title={`Split view (${split.index + 1} of ${split.count})`}
+              >
+                <svg viewBox="0 0 14 12" width="11" height="9" aria-hidden="true" focusable="false">
+                  <rect
+                    x="0.75"
+                    y="1.25"
+                    width="12.5"
+                    height="9.5"
+                    rx="2"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                  />
+                  {#each Array.from({ length: split.count }, (_, cell) => cell) as cell (cell)}
+                    <rect
+                      x={1.7 + cell * (10.6 / split.count)}
+                      y="2.2"
+                      width={10.6 / split.count - 0.8}
+                      height="7.6"
+                      rx="0.8"
+                      fill="currentColor"
+                      fill-opacity={cell === split.index ? 1 : 0.35}
+                    />
+                  {/each}
+                </svg>
+              </span>
+            {/if}
             {#if tab.capture}<span class="rail-capture"
                 ><CaptureControl
                   badge
@@ -349,6 +385,27 @@
     position: absolute;
     inset-block-end: -3px;
     inset-inline-start: -3px;
+  }
+
+  /* A split member's tiny pane glyph sits on the opposite foot corner from
+     capture, out of the item's flow so the rail stays one column wide. */
+  .rail-split {
+    position: absolute;
+    inset-block-end: -2px;
+    inset-inline-end: -2px;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-float);
+    box-shadow: var(--shadow-badge);
+    color: var(--color-faint);
+    pointer-events: none;
+  }
+
+  .rail-split[data-split-focused="true"] {
+    color: var(--color-accent);
   }
 
   /* A small raised disc on the mark's corner: it waits a beat before it

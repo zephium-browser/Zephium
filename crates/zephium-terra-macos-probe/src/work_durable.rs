@@ -596,6 +596,7 @@ fn run_mode(mode: Mode) -> Result<(), super::ProbeFailure> {
             profile,
             name: "Public research".into(),
             look: Default::default(),
+            storage_profile: None,
         }],
         active_space: Some(space),
         ..SessionState::default()

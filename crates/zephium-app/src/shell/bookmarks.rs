@@ -45,11 +45,13 @@ fn error(failure: BookmarkFailure) -> BookmarkError {
 impl Shell {
     /// Private profiles keep nothing, and a degraded profile cannot answer.
     fn bookmarks_writable(&self, profile: ProfileId) -> bool {
-        self.profiles
-            .get(profile)
-            .is_some_and(|p| p.kind != zephium_core::profiles::ProfileKind::Incognito)
-            && !self.degraded_storage_profiles.contains(&profile)
-            && !self.profile_deletion_quarantines(profile)
+        let Some(owner) = self.owner_profile_of_storage(profile) else {
+            return false;
+        };
+        self.storage_profile_kind(profile)
+            .is_some_and(|kind| kind != zephium_core::profiles::ProfileKind::Incognito)
+            && !self.degraded_storage_profiles.contains(&owner)
+            && !self.profile_deletion_quarantines(owner)
     }
 
     fn queue_bookmarks(
@@ -79,17 +81,19 @@ impl Shell {
         call: BookmarkCall,
         done: BookmarkCompletion,
     ) {
-        let focused = self
-            .windows
-            .focused()
-            .is_some_and(|window| window.profile == expected_profile);
-        if !focused || !call.validate() {
+        let Some(storage_profile) = self.focused_storage_for_profile(expected_profile) else {
+            done.finish(BookmarkResponse::Error {
+                error: BookmarkError::Invalid,
+            });
+            return;
+        };
+        if !call.validate() {
             done.finish(BookmarkResponse::Error {
                 error: BookmarkError::Invalid,
             });
             return;
         }
-        if !self.bookmarks_writable(expected_profile) {
+        if !self.bookmarks_writable(storage_profile) {
             done.finish(BookmarkResponse::Error {
                 error: BookmarkError::Unavailable,
             });
@@ -97,7 +101,7 @@ impl Shell {
         }
         let capacity = self.bookmarks.pending.len() >= MAX_PENDING_BOOKMARK_CALLS;
         if let Err(Pending::Surface(done)) = self.queue_bookmarks(
-            expected_profile,
+            storage_profile,
             BookmarkWork::Surface(call),
             Pending::Surface(done),
         ) {
@@ -122,7 +126,7 @@ impl Shell {
         } else {
             self.windows.focused().and_then(|window| window.active)
         };
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
+        let Some(profile) = self.focused_storage_profile() else {
             return operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow);
         };
         let target = page.and_then(|id| self.items.tab(id)).and_then(|tab| {
@@ -245,11 +249,10 @@ impl Shell {
                 space: window.space,
             })
             .filter(|destination| {
-                self.bookmarks_writable(destination.profile)
-                    && self
-                        .spaces
-                        .get(destination.space)
-                        .is_some_and(|space| space.profile == destination.profile)
+                self.spaces
+                    .get(destination.space)
+                    .filter(|space| space.profile == destination.profile)
+                    .is_some_and(|space| self.bookmarks_writable(space.storage_profile))
             })
     }
 
@@ -260,12 +263,16 @@ impl Shell {
         done: ImportCompletion,
     ) {
         let crate::ImportDestination { profile, space } = destination;
-        if !self.bookmarks_writable(profile)
-            || self
-                .spaces
-                .get(space)
-                .is_none_or(|space| space.profile != profile)
-        {
+        let Some(storage_profile) = self
+            .spaces
+            .get(space)
+            .filter(|candidate| candidate.profile == profile)
+            .map(|candidate| candidate.storage_profile)
+        else {
+            done.finish(None);
+            return;
+        };
+        if !self.bookmarks_writable(storage_profile) {
             done.finish(None);
             return;
         }
@@ -284,10 +291,10 @@ impl Shell {
         self.bookmarks.next_token = self.bookmarks.next_token.wrapping_add(1);
         let token = self.bookmarks.next_token;
         let icons = matches!(work, ImportWork::Icons(_));
-        if reads.request_import(token, profile, work) {
+        if reads.request_import(token, storage_profile, work) {
             self.bookmarks.imports.insert(token, done);
             if icons {
-                self.bookmarks.icon_imports.insert(token, profile);
+                self.bookmarks.icon_imports.insert(token, storage_profile);
             }
         } else {
             done.finish(None);
@@ -302,19 +309,24 @@ impl Shell {
         done: ExportCompletion,
     ) {
         use zephium_core::export::ExportRefusal;
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
+        let Some(user_profile) = self.windows.focused().map(|window| window.profile) else {
             done.finish(Err(ExportRefusal::Unavailable));
             return;
         };
         if self
             .profiles
-            .get(profile)
+            .get(user_profile)
             .is_some_and(|p| p.kind == zephium_core::profiles::ProfileKind::Incognito)
         {
             done.finish(Err(ExportRefusal::Private));
             return;
         }
-        if !self.bookmarks_writable(profile) || self.bookmarks.exports.len() >= MAX_PENDING_EXPORTS
+        let Some(storage_profile) = self.focused_storage_for_profile(user_profile) else {
+            done.finish(Err(ExportRefusal::Unavailable));
+            return;
+        };
+        if !self.bookmarks_writable(storage_profile)
+            || self.bookmarks.exports.len() >= MAX_PENDING_EXPORTS
         {
             done.finish(Err(ExportRefusal::Unavailable));
             return;
@@ -325,7 +337,7 @@ impl Shell {
         };
         self.bookmarks.next_token = self.bookmarks.next_token.wrapping_add(1);
         let token = self.bookmarks.next_token;
-        if reads.request_export(token, profile, kind) {
+        if reads.request_export(token, storage_profile, kind) {
             self.bookmarks.exports.insert(token, done);
         } else {
             done.finish(Err(ExportRefusal::Unavailable));
@@ -352,7 +364,7 @@ impl Shell {
             if let Some(space) = self
                 .windows
                 .focused()
-                .filter(|window| window.profile == profile)
+                .filter(|window| self.storage_profile_of_space(window.space) == Some(profile))
                 .map(|window| window.space)
             {
                 self.hydrate_favicon_cache(profile, space);
