@@ -21,6 +21,7 @@ export async function writeRegistry(
       }
     }
   } catch {
+    return { kind: "unconfirmed" };
   }
   return { kind: "unconfirmed" };
 }
