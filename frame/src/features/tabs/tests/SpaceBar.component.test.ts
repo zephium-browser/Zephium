@@ -104,7 +104,6 @@ test("the row names the space and its plus opens a tab, with no pager beside the
   const screen = await mount();
   const chip = screen.getByRole("button", { name: "Spaces — Home" });
   await expect.element(chip).toBeVisible();
-  // Hover can preload the closed switcher before the plus is pressed.
   await chip.hover();
   await expect.poll(() => screen.container.querySelector(".switcher")).not.toBeNull();
   await screen.getByRole("button", { name: "New tab", exact: true }).click();
@@ -507,7 +506,6 @@ test.each(["vertical", "sideways"])(
       swipe(list, 24, 1);
       await frame();
       expect(sheet.style.transform).toContain("-24px");
-      // The next input ran before the queued timer on a busy frame.
       clock.mockReturnValue(start + 160);
       if (direction === "vertical") swipe(list, 0, 1, 80);
       else {

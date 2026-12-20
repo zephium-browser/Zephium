@@ -282,7 +282,6 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       event.target.closest("input, textarea, select, [data-pins-overflow]")
     )
       return;
-    // On a busy frame the next gesture can arrive before the idle timer runs.
     const now = performance.now();
     if (idle !== undefined && now - heard >= IDLE) finishWheel();
     heard = now;
