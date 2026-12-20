@@ -21,7 +21,6 @@ export const MESSAGE_LIMIT = 2048;
 const FRESH = 3;
 const MAX_ATTACHMENTS = 6;
 const MAX_OTHERS = 3;
-// The native picker drops the oldest mark if a tab exceeds this limit.
 const MAX_PICKS_PER_TAB = 3;
 
 /** A picked element, with the address its page had when it was picked. */
@@ -49,7 +48,6 @@ export class AssistSession {
   arrivals = $state.raw<Readonly<Record<string, readonly Arrival[]>>>({});
   picks = $state.raw<Pick[]>([]);
   private activePick = $state.raw<{ tab: string; url: string | null } | null>(null);
-  // Choosing the same attachment again while Send is pending is a new choice.
   private omittedPage = $state<symbol | null>(null);
   private chosenSelection = $state<symbol | null>(null);
   private extraTabs = $state.raw<{ id: string }[]>([]);
@@ -60,7 +58,6 @@ export class AssistSession {
   styles = $state.raw<PageStylesV1 | null>(null);
   past = $state.raw<PageAssistPastV1[] | null>(null);
 
-  // A status refresh (for example on focus) keeps the same Space.
   private spaceVersion = 0;
   private historyRead: symbol | null = null;
   private generation = 0;
@@ -110,14 +107,12 @@ export class AssistSession {
     return this.status?.availability === "ready" && !!this.status.page;
   }
 
-  // A pick already in progress needs a place when it comes back.
   private get chosenCount() {
     const selection = this.selectionOn && this.status?.selection ? 1 : 0;
     return this.others.length + this.picks.length + selection + (this.picking ? 1 : 0);
   }
 
   get pageAttached(): boolean {
-    // Following the foreground tab must never displace a deliberate attachment.
     return this.attachable && !this.pageOff && this.chosenCount < MAX_ATTACHMENTS;
   }
 
@@ -224,7 +219,6 @@ export class AssistSession {
     }
     if (generation !== this.generation) return;
     this.unavailable = !status.conversation.id && status.availability === "unavailable";
-    // A site may have saved styles even when none are enabled.
     const refreshStyles = status.styled || this.styles !== null || this.styleRequest !== null;
     if (status.page?.host !== this.status?.page?.host) this.clearStyles();
     this.status = status;
@@ -302,7 +296,6 @@ export class AssistSession {
     return out;
   }
 
-  /** True when Rust admitted a question for the conversation still on screen. */
   async ask(text: string, suggestion: PageAssistSuggestionV1 | null = null): Promise<boolean> {
     const words = text.trim().slice(0, MESSAGE_LIMIT);
     const space = this.space;
@@ -360,7 +353,6 @@ export class AssistSession {
         Number.isSafeInteger(response.reply) &&
         response.reply > 0 &&
         response.fault === null;
-      // Native consumes element IDs on admission, even if another chat is now open.
       if (composed && admitted && sent.picks.length)
         this.picks = this.picks.filter((pick) => !sent.picks.includes(pick));
       if (this.pendingQuestion !== question) return false;
@@ -434,7 +426,6 @@ export class AssistSession {
       fault: { reason: "unavailable" } as const,
     });
     if (this.activePick !== request) {
-      // A late success still owns its outline, even if another pick is using this tab.
       if (result.pick?.tab === tab)
         void quietly(commands.pageAssistDetach(tab, result.pick.pick), false);
       return;
@@ -501,7 +492,6 @@ export class AssistSession {
     if (!space) return false;
     const version = this.spaceVersion;
     const opened = await quietly(commands.pageAssistOpen(space, id), false);
-    // A previous visit can change the native selection, but may not close this visit's history.
     if (opened && this.space === space) this.refresh();
     return opened && version === this.spaceVersion;
   }
@@ -516,10 +506,8 @@ export class AssistSession {
       this.historyRead = null;
       this.past = this.past.filter((entry) => entry.id !== id);
     } else if (this.past || this.historyRead) {
-      // The list belongs to a later visit or has not arrived yet.
       void this.history();
     }
-    // A status requested before Delete may still contain the deleted chat.
     if (id === this.conversation.id || this.queue) this.refresh();
   }
 
@@ -539,7 +527,6 @@ export class AssistSession {
     this.styleRequest = request;
     const view = await quietly(reply, null);
     if (this.styleRequest !== request) {
-      // A late edit can have landed after a newer read. Ask the current page what it holds.
       if (changed && this.tab === tab) await this.readStyles();
       return;
     }
