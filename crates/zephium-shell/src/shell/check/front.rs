@@ -150,7 +150,7 @@ impl<H: Capture> Check<'_, H> {
         let start = Instant::now();
         let mut waiting = false;
         loop {
-            let event = host.borrow().press(page, y)?;
+            let event = host.borrow().press(page, None, y)?;
             if let Some(send) = event {
                 if waiting {
                     println!(
@@ -158,7 +158,7 @@ impl<H: Capture> Check<'_, H> {
                         start.elapsed().as_millis()
                     );
                 }
-                send();
+                send()?;
                 break;
             }
             if !waiting {
@@ -181,12 +181,14 @@ impl<H: Capture> Check<'_, H> {
         // press until it is there.
         let since = std::time::Instant::now();
         loop {
-            let pressed = self.host()?.borrow().click(id, &self.url, 464.);
-            if pressed.is_ok() {
+            let pressed = self.host()?.borrow().press(id, Some(&self.url), 464.);
+            if let Ok(Some(send)) = pressed {
+                send()?;
                 break;
             }
-            if since.elapsed() > std::time::Duration::from_secs(2) {
-                return pressed;
+            if since.elapsed() > Duration::from_secs(2) {
+                pressed?;
+                anyhow::bail!("fullscreen page did not paint");
             }
             self.pause(20).await;
         }

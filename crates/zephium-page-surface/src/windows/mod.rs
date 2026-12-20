@@ -62,6 +62,8 @@ struct Page {
 }
 
 struct Binding {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    paint: Cell<Option<PaintAsk>>,
     controller: ICoreWebView2Controller3,
     visual: ICoreWebView2CompositionController,
     environment: ICoreWebView2Environment3,
@@ -271,6 +273,8 @@ impl Page {
                 .context("automation element")?
         };
         let mut binding = Binding {
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            paint: Cell::default(),
             controller,
             environment,
             visual,
@@ -849,7 +853,109 @@ pub fn configure_frame(window: &Window) -> Result<()> {
 }
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
+struct PaintAsk {
+    core: ICoreWebView2,
+    loading: i64,
+    answer: Rc<Cell<Option<bool>>>,
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl PaintAsk {
+    fn new(core: ICoreWebView2) -> Result<Self> {
+        use webview2_com::{ContentLoadingEventHandler, ExecuteScriptCompletedHandler};
+        let answer = Rc::new(Cell::new(None));
+        // A new document invalidates even a reply already waiting to be used.
+        let stale = answer.clone();
+        let loading = ContentLoadingEventHandler::create(Box::new(move |_, _| {
+            stale.set(Some(false));
+            Ok(())
+        }));
+        let mut token = 0;
+        unsafe { core.add_ContentLoading(&loading, &mut token)? };
+        let ask = Self {
+            core,
+            loading: token,
+            answer: answer.clone(),
+        };
+        let callback = ExecuteScriptCompletedHandler::create(Box::new(move |result, value| {
+            if answer.get().is_none() {
+                answer.set(Some(result.is_ok() && value == "true"));
+            }
+            Ok(())
+        }));
+        unsafe {
+            ask.core.ExecuteScript(
+                windows_core::w!(
+                    "performance.getEntriesByName('first-contentful-paint').length > 0"
+                ),
+                &callback,
+            )?;
+        }
+        Ok(ask)
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Drop for PaintAsk {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.core.remove_ContentLoading(self.loading);
+        }
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub struct Sent {
+    page: Weak<Page>,
+    binding: Weak<Binding>,
+    paint: PaintAsk,
+    x: f64,
+    y: f64,
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Sent {
+    pub fn send(self) -> Result<()> {
+        let page = self.page.upgrade().context("missing page")?;
+        let binding = page.live().context("page not shown")?;
+        ensure!(
+            self.binding.ptr_eq(&Rc::downgrade(&binding)) && self.paint.answer.get() == Some(true),
+            "page changed before press"
+        );
+        Page::click(&page, self.x, self.y)
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
 impl Host {
+    pub(super) fn press(&self, x: f64, y: f64) -> Result<Option<Sent>> {
+        let page = self.page.as_ref().context("missing page")?;
+        let Some(binding) = page.live() else {
+            return Ok(None);
+        };
+        if let Some(paint) = binding.paint.take() {
+            match paint.answer.get() {
+                Some(true) => {
+                    return Ok(Some(Sent {
+                        page: Rc::downgrade(page),
+                        binding: Rc::downgrade(&binding),
+                        paint,
+                        x,
+                        y,
+                    }))
+                }
+                None => {
+                    binding.paint.set(Some(paint));
+                    return Ok(None);
+                }
+                Some(false) => {}
+            }
+        }
+        let core = unsafe { binding.controller.CoreWebView2()? };
+        binding.paint.set(Some(PaintAsk::new(core)?));
+        Ok(None)
+    }
+
     pub(super) fn letter(&self, letter: char) -> Result<()> {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         let page = self.page.as_ref().context("missing page")?;
@@ -870,8 +976,15 @@ impl Host {
     }
 
     pub(super) fn click(&self, x: f64, y: f64) -> Result<()> {
-        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
         let page = self.page.as_ref().context("missing page")?;
+        Page::click(page, x, y)
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Page {
+    fn click(page: &Rc<Self>, x: f64, y: f64) -> Result<()> {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
         let (p, _) = page.geometry.get().context("missing placement")?;
         let position = point(px((p.bounds.x + x) as f32), px((p.bounds.y + y) as f32));
         for event in [
