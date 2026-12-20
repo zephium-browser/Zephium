@@ -445,7 +445,6 @@ function fromElk(
 
 type Engine = { layout: (graph: ElkNode) => Promise<ElkNode> };
 let local: Promise<Engine> | null = null;
-/** Undefined starts a worker on demand. Null keeps using the in-page engine. */
 let worker: Engine | null | undefined;
 class WorkerUnavailable extends Error {}
 /** An idle worker is let go: ELK's heap is tens of megabytes, and a new one starts in a moment. */
