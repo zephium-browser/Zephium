@@ -41,7 +41,7 @@ workflows.each do |path|
 
     pinned_lines += 1
     match = USES_LINE.match(line.chomp)
-    ref = match && match[:ref]
+    ref = match && match[:ref].sub(/\A(["'])(.*)\1\z/, '\2')
     next if ref&.start_with?("./", "docker://")
 
     if ref.nil? || !PINNED_ACTION.match?(ref)
