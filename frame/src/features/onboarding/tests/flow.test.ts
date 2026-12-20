@@ -20,10 +20,26 @@ describe("flow", () => {
 
 describe("flow without Work and AI", () => {
   it("skips Work and its models, and counts what is left", () => {
-    expect(stepsFor(false)).not.toContain("work");
-    expect(stepsFor(false)).not.toContain("ai");
-    expect(position("ready", false)).toEqual({ at: 4, of: 4 });
-    expect(neighbour("launcher", 1, false)).toBe("ready");
-    expect(neighbour("ready", -1, false)).toBe("launcher");
+    expect(stepsFor({ work: false, ai: false })).not.toContain("work");
+    expect(stepsFor({ work: false, ai: false })).not.toContain("ai");
+    expect(position("ready", { work: false, ai: false })).toEqual({ at: 4, of: 4 });
+    expect(neighbour("launcher", 1, { work: false, ai: false })).toBe("ready");
+    expect(neighbour("ready", -1, { work: false, ai: false })).toBe("launcher");
+  });
+});
+
+describe("flow with Work and AI switched apart", () => {
+  it("keeps Work while AI is off, without its models", () => {
+    expect(stepsFor({ work: true, ai: false })).toContain("work");
+    expect(stepsFor({ work: true, ai: false })).not.toContain("ai");
+    expect(neighbour("launcher", 1, { work: true, ai: false })).toBe("work");
+    expect(neighbour("work", 1, { work: true, ai: false })).toBe("ready");
+  });
+
+  it("drops Work when Work is off, even with AI on", () => {
+    expect(stepsFor({ work: false, ai: true })).not.toContain("work");
+    expect(stepsFor({ work: false, ai: true })).toContain("ai");
+    expect(neighbour("launcher", 1, { work: false, ai: true })).toBe("ai");
+    expect(neighbour("ai", -1, { work: false, ai: true })).toBe("launcher");
   });
 });

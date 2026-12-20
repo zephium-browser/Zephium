@@ -90,9 +90,11 @@
   let masked = $derived(
     step === "welcome" || step === "import" || step === "ai" || step === "ready",
   );
-  // Work and its models are offered only while Work and AI are on.
+  // Each switch offers its own part: Work its step and the mode switch, AI its models.
+  let work = $derived(preferences.enabled("work"));
   let ai = $derived(preferences.aiEnabled());
-  let place = $derived(position(step, ai));
+  let offered = $derived({ work, ai });
+  let place = $derived(position(step, offered));
 
   // The name forms once the window is actually on screen and its sky in
   // place, never into a window native has not revealed yet.
@@ -177,7 +179,7 @@
   const advance = () => {
     if (waitingForLocal) return;
     if (step === "ready") void finish();
-    else go(neighbour(step, 1, ai));
+    else go(neighbour(step, 1, offered));
   };
 
   function keydown(event: KeyboardEvent) {
@@ -255,7 +257,7 @@
         {sites}
         {imported}
         playing={step === "work"}
-        modes={ai}
+        modes={work}
         scene={sky}
         skyZoom={fit * close.scale}
         space={tabs.activeSpace()?.name ?? ""}
@@ -309,17 +311,17 @@
 
     <nav class="bar" aria-label={m.onb_label()} data-glass-text>
       <span class="side">
-        {#if neighbour(step, -1, ai)}<Button
+        {#if neighbour(step, -1, offered)}<Button
             variant="ghost"
             size="large"
             shape="capsule"
-            onclick={() => go(neighbour(step, -1, ai))}>{m.onb_back()}</Button
+            onclick={() => go(neighbour(step, -1, offered))}>{m.onb_back()}</Button
           >{/if}
       </span>
       <span class="middle">
         {#if notice}<span class="notice" role="status">{notice}</span>{:else}
           <ol aria-label={m.onb_progress({ current: place.at, total: place.of })}>
-            {#each stepsFor(ai).slice(1) as candidate, index (candidate)}
+            {#each stepsFor(offered).slice(1) as candidate, index (candidate)}
               <li
                 data-state={index + 1 < place.at ? "done" : index + 1 === place.at ? "now" : ""}
               ></li>
