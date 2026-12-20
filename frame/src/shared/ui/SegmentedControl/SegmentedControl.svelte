@@ -58,7 +58,9 @@
     const at = tabStop;
     let next: number | null = null;
     if (step !== null) {
-      const rtl = getComputedStyle(event.currentTarget as HTMLElement).direction === "rtl";
+      const sideways = event.key === "ArrowLeft" || event.key === "ArrowRight";
+      const rtl =
+        sideways && getComputedStyle(event.currentTarget as HTMLElement).direction === "rtl";
       const way = rtl ? -step : step;
       for (let i = 1; i <= options.length; i += 1) {
         const candidate = (at + way * i + options.length) % options.length;
