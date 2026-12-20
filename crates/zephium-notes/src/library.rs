@@ -273,6 +273,8 @@ impl Library {
             .map(|row| (path_key(&row.path), row))
             .collect();
         let mut fresh: Vec<(Entry, bool)> = Vec::new();
+        // Rebuild direct note links once, preserving identities and receipt history.
+        let reindex = self.index.setting("direct-links")?.is_none();
         let mut kept: HashSet<String> = HashSet::new();
         for (entry, trashed) in notes
             .into_iter()
@@ -282,7 +284,7 @@ impl Library {
             match by_key.remove(&path_key(&entry.path)) {
                 Some(row) => {
                     kept.insert(row.id.clone());
-                    if unchanged(&row, &entry.meta) {
+                    if !reindex && unchanged(&row, &entry.meta) {
                         if row.path != entry.path {
                             self.index.relocate(&Row {
                                 path: entry.path,
@@ -344,6 +346,9 @@ impl Library {
             self.index.remove(&row.id)?;
             changes.ids.push(row.id.clone());
             changes.reset = true;
+        }
+        if reindex {
+            self.index.set_setting("direct-links", "1")?;
         }
         // Preserve the scan order without searching the entire batch for every file.
         let mut seen = HashSet::new();

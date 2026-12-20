@@ -629,7 +629,12 @@ impl Window {
         if !crate::door::window_scope(self.queue.id, f.window, !self.private) {
             return Err(Error::Missing);
         }
-        let place = if !active {
+        use zephium_core::preferences::{Preference as P, PreferenceValue as V};
+        let days = match f.settings.value.value(P::Retention) {
+            V::Number(n) => n,
+            _ => 90,
+        };
+        let place = if !active || f.settings.value.value(P::Track) != V::Switch(true) {
             None
         } else if let Some(id) = card {
             f.pages
@@ -641,7 +646,8 @@ impl Window {
         } else {
             Some(Place::Work)
         };
-        self.service.attend(f.window, f.canvas.workspace.id, place)
+        self.service
+            .attend(f.window, f.canvas.workspace.id, place, days)
     }
     pub fn clock(
         &self,

@@ -491,6 +491,15 @@ impl Downloads {
         self.active.borrow_mut().insert(
             id,
             Transfer {
+                retry: network_url
+                    .as_ref()
+                    .filter(|_| unsafe {
+                        native
+                            .originalRequest()
+                            .and_then(|r| r.HTTPMethod())
+                            .is_some_and(|m| m.to_string() == "GET")
+                    })
+                    .and_then(|u| super::retry_address(u.as_str())),
                 partition,
                 record,
                 native: native.into(),

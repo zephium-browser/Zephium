@@ -77,7 +77,12 @@ impl Library {
                 .map_err(|_| "The download change couldn’t be confirmed.")?;
             let mut next = old.clone();
             let reply = match response {
-                DownloadResponse::Error { error } => return Err(message(error)),
+                DownloadResponse::Error { error } => {
+                    if let Some(done) = req.done {
+                        done.finish(DownloadResponse::Error { error });
+                    }
+                    return Err(message(error));
+                }
                 DownloadResponse::Page {
                     entries,
                     next: cursor,
@@ -131,6 +136,7 @@ fn admit(old: &Downloads, ask: &DownloadAsk) -> Result<()> {
     use DownloadState::*;
     let (id, allowed): (&str, fn(DownloadState) -> bool) = match ask {
         Pause { id } => (id, |s| s == Receiving),
+        Restart { id } => (id, |s| matches!(s, Failed | Interrupted)),
         Resume { id } => (id, |s| s == Paused),
         Cancel { id } => (id, |s| matches!(s, Receiving | Pending | Paused)),
         Open { id } | Reveal { id } => (id, |s| s == Completed),

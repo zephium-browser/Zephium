@@ -17,12 +17,13 @@ use zephium_ui::{
     tokens::{motion, radius, size, space, text, ActiveLook as _},
 };
 
-const LISTS: [(List, &str, Sign); 5] = [
+const LISTS: [(List, &str, Sign); 6] = [
     (List::Today, "Today", Sign::Today),
     (List::Upcoming, "Upcoming", Sign::Calendar),
     (List::Anytime, "Anytime", Sign::Inbox),
     (List::Someday, "Someday", Sign::Moon),
     (List::Done, "Done", Sign::Tick),
+    (List::Trash, "Trash", Sign::Delete),
 ];
 
 fn bare(id: impl Into<gpui::ElementId>, name: impl Into<SharedString>) -> Button {
@@ -109,7 +110,11 @@ impl Shell {
                     .find(|(k, _, _)| *k == list)
                     .map(|(_, n, _)| *n)
             })
-            .unwrap_or("Project");
+            .unwrap_or(if list == List::Board {
+                "Board"
+            } else {
+                "Project"
+            });
         let mut head = place::toolbar()
             .px(space::s8())
             .child(
@@ -161,6 +166,36 @@ impl Shell {
         }
         let icon = |id, sign, name| Button::icon(id, sign, name).kind(ButtonKind::Bare);
         head = head
+            .child({
+                let button = icon(
+                    "board",
+                    if list == List::Board {
+                        Sign::Task
+                    } else {
+                        Sign::Split
+                    },
+                    if list == List::Board {
+                        "Task list"
+                    } else {
+                        "Board"
+                    },
+                )
+                .on_press(act(cx, move |s, w, cx| {
+                    s.show_list(
+                        if list == List::Board {
+                            List::Today
+                        } else {
+                            List::Board
+                        },
+                        0,
+                        w,
+                        cx,
+                    )
+                }));
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                let button = crate::shell::check::locate(button, self.places.control.clone());
+                button
+            })
             .child(
                 icon("calendar", Sign::Calendar, "Calendar")
                     .on_press(act(cx, |s, w, cx| s.open_calendar(false, w, cx))),
@@ -170,14 +205,16 @@ impl Shell {
                     .help_keys("B")
                     .on_press(act(cx, |s, _, cx| s.split_tasks(cx))),
             )
-            .child(
-                icon("task-menu", Sign::More, "Task actions")
-                    .on(plan.menu)
-                    .on_press(act(cx, |s, w, cx| {
-                        s.focus_place(w, cx);
-                        s.task_menu(cx);
-                    })),
-            );
+            .when(list != List::Trash, |el| {
+                el.child(
+                    icon("task-menu", Sign::More, "Task actions")
+                        .on(plan.menu)
+                        .on_press(act(cx, |s, w, cx| {
+                            s.focus_place(w, cx);
+                            s.task_menu(cx);
+                        })),
+                )
+            });
         let mut main = div()
             .relative()
             .flex()
@@ -313,11 +350,13 @@ impl Shell {
         let outside = plan
             .editor
             .as_ref()
-            .filter(|e| !plan.rows().iter().any(|r| r.id == e.task.id));
+            .filter(|e| list == List::Board || !plan.rows().iter().any(|r| r.id == e.task.id));
         if let Some(e) = outside {
             main = main.child(self.task_note(e, None, cx));
         }
-        let body = if plan.rows().is_empty() {
+        let body = if list == List::Board && plan.page.is_some() {
+            self.task_board(wide, cx)
+        } else if plan.rows().is_empty() {
             let empty = if plan.loading.is_some() {
                 Empty::new("Loading tasks…", "")
             } else if plan.page.is_none() {
@@ -353,7 +392,9 @@ impl Shell {
             .into_any_element()
         };
         main = main
-            .child(self.render_compose(today, window, cx))
+            .when(list != List::Trash, |el| {
+                el.child(self.render_compose(today, window, cx))
+            })
             .child(
                 div()
                     .id("task-list")
@@ -412,6 +453,8 @@ impl Shell {
                 List::Anytime => Change::Schedule(None, None),
                 List::Project(id) => Change::Project(Some(id), None),
                 List::Done => Change::Complete,
+                List::Trash => Change::Remove,
+                List::Board => Change::Reopen,
                 List::Someday => Change::Someday,
             };
             div()
@@ -513,6 +556,9 @@ impl Shell {
             .iter()
             .copied()
             .filter(|(key, _)| {
+                if matches!(*key, "raise" | "lower") && self.places.planner.list == List::Board {
+                    return false;
+                }
                 !bulk
                     || matches!(
                         *key,
@@ -565,12 +611,17 @@ impl Shell {
                     "up" => "↑",
                     "down" => "↓",
                     "extend" => "Shift ↑ / ↓",
+                    "raise" if cfg!(windows) => "Ctrl Alt ↑",
+                    "lower" if cfg!(windows) => "Ctrl Alt ↓",
+                    "raise" => "⌘⌥↑",
+                    "lower" => "⌘⌥↓",
                     "backspace" if cfg!(windows) => "Backspace",
                     "backspace" => "⌫",
                     _ => key,
                 };
                 let name = match key {
                     "e" if self.places.planner.list == List::Done => "Reopen",
+                    "e" if self.places.planner.list == List::Board => "Done or reopen",
                     "e" => "Mark done",
                     "b" => place::split_label(self.places.planner.split),
                     _ => name,
@@ -611,6 +662,21 @@ impl Shell {
             .ticks
             .iter()
             .any(|tick| tick.scope == self.store.scope().0 && tick.ids.contains(&id));
+        if plan.list == List::Trash {
+            return ListRow::new(("trashed", i), t.title.clone())
+                .chosen(self.places.cursor == Some(id))
+                .end(
+                    bare(("restore", i), "Restore").on_press(act(cx, move |s, _, cx| {
+                        s.commit_plan(Edit::Change(vec![id], Change::Restore), cx)
+                    })),
+                )
+                .on_press(act(cx, move |s, w, cx| {
+                    s.places.cursor = Some(id);
+                    s.focus_place(w, cx);
+                    cx.notify()
+                }))
+                .into_any_element();
+        }
         let checked = done != ticking;
         let date = |t: &p::TaskSummary| t.due.into_iter().chain(t.deadline).min();
         let due = date(t);
@@ -918,5 +984,115 @@ impl Shell {
             );
         }
         block.into_any_element()
+    }
+}
+
+pub(super) const STATES: [(p::TaskState, &str); 4] = [
+    (p::TaskState::Ready, "Open"),
+    (p::TaskState::Running, "Active"),
+    (p::TaskState::Waiting, "Blocked"),
+    (p::TaskState::Done, "Done"),
+];
+pub(super) fn column_for(state: p::TaskState) -> usize {
+    STATES
+        .iter()
+        .position(|(s, _)| *s == state)
+        .unwrap_or_default()
+}
+impl Shell {
+    fn task_board(&self, width: Pixels, cx: &Context<Self>) -> AnyElement {
+        let look = cx.look();
+        let plan = &self.places.planner;
+        let mut board = div()
+            .id("status-board")
+            .track_scroll(&plan.board_scroll)
+            .flex()
+            .size_full()
+            .gap(space::s8())
+            .overflow_x_scroll();
+        let col = ((width - space::s8() * 3.) / 4.).max(size::menu_choices() - space::s32());
+        for (i, (state, name)) in STATES.into_iter().enumerate() {
+            let mut lane = div()
+                .id(("column", i))
+                .track_scroll(&plan.lanes[i])
+                .w(col)
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(space::s8())
+                .p(space::s6())
+                .rounded(radius::card())
+                .overflow_y_scroll()
+                .drag_over::<Carry>(move |el, _, _, _| el.bg(look.fill.quiet_on))
+                .on_drop(cx.listener(move |s, d: &Carry, _, cx| {
+                    if let Carry::Task(task) = *d
+                        && let Some(row) =
+                            s.places.planner.rows().iter().find(|r| r.id == task.into())
+                        && column_for(row.state) != i
+                    {
+                        s.commit_plan(Edit::Change(vec![row.id], Change::MoveTo(state)), cx)
+                    }
+                }))
+                .child(
+                    div()
+                        .step(text::label())
+                        .text_color(look.ink.secondary)
+                        .child(name),
+                );
+            for (j, row) in plan
+                .rows()
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| column_for(r.state) == i)
+            {
+                let id = row.id;
+                let title = row.title.clone();
+                let date = row.due.map(|d| say_day(d, self.today()));
+                lane = lane.child(
+                    div()
+                        .id(("board-task", j))
+                        .cursor_pointer()
+                        .flex_none()
+                        .bg(look.tone.raised)
+                        .rounded(radius::row())
+                        .p(space::s12())
+                        .shadow(look.lifted(0.))
+                        .when(self.places.cursor == Some(id), |el| {
+                            el.border(zephium_ui::tokens::line::edge())
+                                .border_color(look.focus)
+                        })
+                        .hover(move |e| e.bg(look.fill.quiet_hover))
+                        .child(div().step(text::label()).line_clamp(3).child(title.clone()))
+                        .when_some(date, |e, d| {
+                            e.child(
+                                div()
+                                    .step(text::small())
+                                    .text_color(look.ink.secondary)
+                                    .child(d),
+                            )
+                        })
+                        .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+                            s.places.cursor = Some(id);
+                            s.focus_place(w, cx);
+                            if e.click_count() == 2 {
+                                s.unfold(id, false, w, cx)
+                            }
+                            cx.notify()
+                        }))
+                        .on_drag(
+                            Carry::Task(u128::from_be_bytes(id.bytes())),
+                            move |_, _, _, cx| {
+                                cx.new(|_| Drag {
+                                    title: title.clone(),
+                                    detail: name.into(),
+                                    done: state.closed(),
+                                })
+                            },
+                        ),
+                );
+            }
+            board = board.child(lane);
+        }
+        board.into_any_element()
     }
 }

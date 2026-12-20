@@ -11,4 +11,4 @@ mod service;
 
 pub use library::Library;
 pub use markdown::paragraph;
-pub use service::{Host, NoteService};
+pub use service::{Host, NoteService, SETTLE as WATCH_SETTLE};

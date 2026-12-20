@@ -9,6 +9,7 @@ mod draw;
 
 #[derive(PartialEq)]
 struct Front {
+    policy: (bool, u16),
     active: bool,
     workspace: WorkspaceId,
     card: Option<CardId>,
@@ -18,6 +19,9 @@ struct Front {
 #[derive(Default)]
 pub(super) struct Hours {
     observed: Option<Front>,
+    previous: i32,
+    site: Option<String>,
+    confirm_clear: bool,
     week: bool,
     selected: Option<u32>,
     pinned: Option<u32>,
@@ -82,6 +86,17 @@ fn local() -> i64 {
 }
 
 impl Shell {
+    fn time_policy(&self) -> (bool, u16) {
+        use zephium_core::preferences::{Preference as P, PreferenceValue as V};
+        let settings = &self.store.state.settings.value;
+        (
+            settings.value(P::Track) == V::Switch(true),
+            match settings.value(P::Retention) {
+                V::Number(n) => n,
+                _ => 90,
+            },
+        )
+    }
     pub(in crate::shell) fn account_time(&mut self, w: &Window) {
         if self.store.link.private {
             return;
@@ -92,6 +107,7 @@ impl Shell {
         let active =
             w.is_window_active() && w.is_visible() && self.places.open != Some(Panel::Time);
         let key = Front {
+            policy: self.time_policy(),
             active,
             workspace: self.store.state.canvas.workspace.id,
             card,
@@ -120,12 +136,13 @@ impl Shell {
     fn hours_query(&mut self, cx: &mut Context<Self>) {
         let offset = i64::from((self.today().weekday() + 7 - super::week_start()) % 7);
         let h = &mut self.places.hours;
-        let today = local().div_euclid(24 * HOUR_MS) * 24;
+        let today = local().div_euclid(24 * HOUR_MS) * 24
+            - i64::from(h.previous) * if h.week { 168 } else { 24 };
         let q = TimeQuery {
             from_hour: if h.week { today - offset * 24 } else { today },
             bucket_hours: if h.week { 24 } else { 1 },
             buckets: if h.week { 7 } else { 24 },
-            site: None,
+            site: h.site.clone(),
         };
         let selected = h.selected;
         let week = h.week;
@@ -138,7 +155,7 @@ impl Shell {
             let _ = weak.update(cx, |s, cx| {
                 let same = s.store.scope().0 == scope;
                 let h = &mut s.places.hours;
-                if selected != h.selected || week != h.week {
+                if !same || selected != h.selected || week != h.week {
                     return;
                 }
                 h.read = None;
@@ -208,6 +225,7 @@ impl Shell {
         cx.notify()
     }
     fn save_clock(&mut self, call: Clock, cx: &mut Context<Self>) {
+        let clear = matches!(call, Clock::Clear);
         let finished = matches!(call, Clock::Finished(_));
         let write = self.store.link.clock(call);
         let h = &mut self.places.hours;
@@ -222,7 +240,16 @@ impl Shell {
                     if failed {
                         s.places.hours.options_loaded = false;
                         s.notice("Couldn’t save Time changes", cx)
+                    } else if clear {
+                        s.places.hours.observed = None;
+                        s.places.hours.data.report = Default::default();
+                        s.places.hours.reopen(false);
+                        s.hours_query(cx);
+                        cx.notify()
                     } else if finished {
+                        if s.places.open == Some(Panel::Time) {
+                            s.hours_query(cx)
+                        }
                         s.refresh_calendar(cx);
                     }
                 });
@@ -440,6 +467,16 @@ impl Shell {
             r.session.allow(site, r.now());
             self.advance_focus(cx)
         }
+    }
+}
+
+impl super::PlacesState {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn earlier_report(&self) -> bool {
+        self.hours.previous == 1
+            && self.hours.read.is_none()
+            && !self.hours.failed
+            && self.hours.loaded
     }
 }
 

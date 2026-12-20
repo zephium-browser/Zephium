@@ -494,13 +494,10 @@ impl Index {
         // Resolve each of the two keys once, rather than once per source note.
         let named = self.resolve(&stem)?.is_some_and(|note| note.id == id);
         let titled = title != stem && self.resolve(&title)?.is_some_and(|note| note.id == id);
-        if !named && !titled {
-            return Ok(Vec::new());
-        }
         let mut statement = self.conn.prepare_cached(&format!(
             "SELECT {} FROM notes n WHERE n.trashed_at IS NULL AND n.id<>?1 AND EXISTS(
                SELECT 1 FROM note_links l WHERE l.source=n.id
-                 AND (l.target=?2 OR l.target=?3))
+                 AND (l.target=?2 OR l.target=?3 OR l.target='note:'||?1))
              ORDER BY n.modified DESC LIMIT ?4",
             COLUMNS
                 .split(',')

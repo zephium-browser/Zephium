@@ -52,23 +52,33 @@ impl Shell {
             cx.subscribe(&shell, |s, _, i: &DownloadProgress, cx| {
                 s.receive_downloads(&i.0, cx)
             }),
-            cx.subscribe(&shell, |s, _, i: &downloads::DownloadIntent, cx| {
-                s.handle_download(i, cx)
-            }),
+            cx.subscribe_in(
+                &shell,
+                window,
+                |s, _, i: &downloads::DownloadIntent, w, cx| s.handle_download(i, w, cx),
+            ),
         ]);
         let source = self.pages.borrow().search();
         self.draw_searches(source.is_some());
         self.search.update(cx, |layer, _| {
             layer.offers_deeper = source.is_some_and(|s| s.offers_deeper());
         });
-        self.download_call(
-            String::new(),
-            DownloadCall::List {
-                before: None,
-                limit: 100,
-            },
-            cx,
-        );
+        let owner = &self.store.state.downloads.value;
+        if owner.loaded {
+            self.set_downloads(
+                owner.rows.iter().map(|d| Self::download_row(d)).collect(),
+                cx,
+            )
+        } else {
+            self.download_call(
+                String::new(),
+                DownloadCall::List {
+                    before: None,
+                    limit: 100,
+                },
+                cx,
+            );
+        }
         self.project_work(window, cx);
         self.follow_watches(cx);
         self.read_clock(cx);
@@ -144,9 +154,38 @@ impl Shell {
             }
         }));
     }
-    fn receive_downloads(&mut self, response: &DownloadResponse, cx: &mut Context<Self>) {
+    fn download_row(d: &zephium_core::downloads::DownloadView) -> downloads::Downloading {
         use downloads::*;
         use zephium_core::downloads::DownloadState as D;
+        let got = match d.state {
+            D::Pending => Got::Starting,
+            D::Receiving => Got::Coming,
+            D::Cancelling => Got::Stopping,
+            D::Finalizing => Got::Finishing,
+            D::Paused => Got::Paused,
+            D::Held => Got::Held,
+            D::Completed => Got::Done,
+            D::Cancelled => Got::Stopped,
+            D::Failed | D::Interrupted => Got::Failed(
+                d.error
+                    .map(zephium_host::downloads::message)
+                    .unwrap_or("Download interrupted")
+                    .into(),
+            ),
+        };
+        Downloading {
+            id: d.id.clone().into(),
+            name: d.filename.clone().into(),
+            site: media::site(&d.source)
+                .unwrap_or_else(|| "this site".into())
+                .into(),
+            received: d.received.parse().unwrap_or_default(),
+            total: d.total.as_ref().and_then(|v| v.parse().ok()),
+            got,
+            insecure: d.insecure,
+        }
+    }
+    fn receive_downloads(&mut self, response: &DownloadResponse, cx: &mut Context<Self>) {
         let entries = match response {
             DownloadResponse::Page { entries, .. } => entries,
             DownloadResponse::Updates {
@@ -158,39 +197,66 @@ impl Shell {
             }
             _ => return,
         };
-        let before = self.downloads.clone();
+        let mut ended = None;
         for d in entries.iter().rev() {
-            let got = match d.state {
-                D::Pending => Got::Starting,
-                D::Receiving | D::Cancelling | D::Finalizing => Got::Coming,
-                D::Paused => Got::Paused,
-                D::Held => Got::Held,
-                D::Completed => Got::Done,
-                D::Cancelled => Got::Stopped,
-                D::Failed | D::Interrupted => Got::Failed("Download interrupted".into()),
-            };
-            let row = Downloading {
-                id: d.id.clone().into(),
-                name: d.filename.clone().into(),
-                site: media::site(&d.source)
-                    .unwrap_or_else(|| "this site".into())
-                    .into(),
-                received: d.received.parse().unwrap_or_default(),
-                total: d.total.as_ref().and_then(|v| v.parse().ok()),
-                got,
-                insecure: d.insecure,
-            };
-            if let Some(old) = self.downloads.iter_mut().find(|old| old.id == row.id) {
-                *old = row
+            let row = Self::download_row(d);
+            let at = self.downloads.partition_point(|old| old.id > row.id);
+            if let Some(old) = self.downloads.get_mut(at).filter(|old| old.id == row.id) {
+                if row.just_ended(old) {
+                    ended = Some(row.id.clone());
+                }
+                *old = row;
             } else {
-                self.downloads.insert(0, row)
+                self.downloads.insert(at, row);
             }
         }
-        self.downloads_moved(&before, cx);
+        self.downloads_moved(ended, cx);
     }
-    fn handle_download(&mut self, i: &downloads::DownloadIntent, cx: &mut Context<Self>) {
+    fn handle_download(
+        &mut self,
+        i: &downloads::DownloadIntent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use downloads::DownloadIntent::*;
         let (id, call) = match i {
+            Restart(id) => {
+                if self.connected.replies.contains_key(id.as_ref()) {
+                    return;
+                }
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                self.downloads(
+                    DownloadCall::Restart { id: id.to_string() },
+                    DownloadCompletion::new(move |r| {
+                        let _ = tx.send(r);
+                    }),
+                );
+                let key = id.to_string();
+                let scope = self.store.scope().0;
+                self.connected.replies.insert(
+                    key.clone(),
+                    cx.spawn_in(w, async move |weak, cx| {
+                        let reply = rx.await;
+                        let _ = weak.update_in(cx, |s, w, cx| {
+                            s.connected.replies.remove(&key);
+                            if s.store.scope().0 != scope
+                                || !s.downloads.iter().any(|r| r.id.as_ref() == key)
+                            {
+                                return;
+                            }
+                            if let Ok(DownloadResponse::Restart(url)) = reply {
+                                s.open_from_place(url.0, String::new(), w, cx)
+                            } else {
+                                s.show_panel(Some(places::Panel::Downloads), cx);
+                                s.prompt_address(true, w, cx)
+                            }
+                        });
+                    }),
+                );
+                return;
+            }
+            Pause(id) => (id, DownloadCall::Pause { id: id.to_string() }),
+            Open(id) => (id, DownloadCall::Open { id: id.to_string() }),
             Show(id) => (id, DownloadCall::Reveal { id: id.to_string() }),
             Keep(id) => (id, DownloadCall::Keep { id: id.to_string() }),
             Delete(id) => (id, DownloadCall::Discard { id: id.to_string() }),
@@ -218,7 +284,10 @@ impl Shell {
                 let _ = this.update(cx, |s, cx| {
                     s.connected.replies.remove(&id);
                     match result {
-                        Ok(DownloadResponse::Error { .. }) | Err(_) if !id.is_empty() => {
+                        Ok(DownloadResponse::Error { error }) => {
+                            s.notice(zephium_host::downloads::message(error), cx)
+                        }
+                        Err(_) if !id.is_empty() => {
                             s.notice("The download could not be changed", cx)
                         }
                         Ok(value) => s.receive_downloads(&value, cx),

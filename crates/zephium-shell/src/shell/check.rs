@@ -2,6 +2,7 @@
 //! questions with system side effects are supplied by the harness.
 use super::*;
 mod a11y;
+mod everyday_places;
 mod front;
 mod home;
 mod look;
@@ -1109,10 +1110,11 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     // One part alone, for work on it.
-    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning")) =
+    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places")) =
         std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
+            "places" => check.everyday_places().await,
             "morning" => check.morning().await,
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,

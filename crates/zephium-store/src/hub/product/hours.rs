@@ -8,12 +8,16 @@ impl ProductStore {
         workspace: WorkspaceId,
         hours: &[HourTally],
         now: i64,
+        days: u16,
     ) -> std::result::Result<(), Error> {
-        if self._lock.is_none() || hours.len() > zephium_core::time::MAX_PENDING_TALLIES {
+        if self._lock.is_none()
+            || !matches!(days, 30 | 90 | 365)
+            || hours.len() > zephium_core::time::MAX_PENDING_TALLIES
+        {
             return Err(Error::Invalid);
         }
         let tx = self.db.transaction().map_err(error)?;
-        let keep = now.div_euclid(HOUR_MS) - 24 * 90;
+        let keep = now.div_euclid(HOUR_MS) - 24 * i64::from(days);
         super::super::time::add_hours(&tx, hours, keep).map_err(error)?;
         for h in hours {
             if h.hour >= keep && h.tally.spent_ms > 0 {
@@ -21,6 +25,15 @@ impl ProductStore {
             }
         }
         tx.execute("DELETE FROM workspace_hours WHERE hour<?1", [keep])
+            .map_err(error)?;
+        tx.commit().map_err(error)
+    }
+    pub fn clear_hours(&mut self) -> std::result::Result<(), Error> {
+        if self._lock.is_none() {
+            return Err(Error::Invalid);
+        }
+        let tx = self.db.transaction().map_err(error)?;
+        tx.execute_batch("DELETE FROM time_spent;DELETE FROM workspace_hours;")
             .map_err(error)?;
         tx.commit().map_err(error)
     }
@@ -80,8 +93,8 @@ impl ProductStore {
         let end = (from + q.span_hours()).min(now.div_euclid(HOUR_MS) + 1);
         let last_week = db
             .query_row(
-                "SELECT coalesce(sum(spent_ms),0) FROM time_spent WHERE hour>=?1 AND hour<?2",
-                params![from - 168, end - 168],
+                "SELECT coalesce(sum(spent_ms),0) FROM time_spent WHERE hour>=?1 AND hour<?2 AND (?3 IS NULL OR place=?3)",
+                params![from - 168, end - 168,q.site],
                 |r| r.get(0),
             )
             .map_err(error)?;
@@ -93,8 +106,18 @@ impl ProductStore {
                 .map_err(error)?
                 .sites;
         }
-        let workspaces=db.prepare_cached("SELECT CASE WHEN name='' THEN coalesce(day,'Workspace') ELSE name END,sum(spent) FROM workspace_hours JOIN live_workspaces ON workspace=id WHERE hour>=?1 AND hour<?2 GROUP BY workspace ORDER BY sum(spent) DESC LIMIT 50").map_err(error)?
-            .query_map(params![filter.from_hour,filter.from_hour+filter.span_hours()],|r|Ok((r.get(0)?,r.get(1)?))).map_err(error)?.collect::<Result<Vec<_>>>().map_err(error)?;
+        let workspaces = if filter.site.is_some() {
+            vec![]
+        } else {
+            db.prepare_cached("SELECT CASE WHEN name='' THEN coalesce(day,'Workspace') ELSE name END,sum(spent) FROM workspace_hours JOIN live_workspaces ON workspace=id WHERE hour>=?1 AND hour<?2 GROUP BY workspace ORDER BY sum(spent) DESC LIMIT 50").map_err(error)?
+            .query_map(params![filter.from_hour,filter.from_hour+filter.span_hours()],|r|Ok((r.get(0)?,r.get(1)?))).map_err(error)?.collect::<Result<Vec<_>>>().map_err(error)?
+        };
+        let rounds = if filter.site.is_some() {
+            vec![]
+        } else {
+            db.prepare_cached("SELECT ended_ms,focused_ms FROM focus_sessions WHERE completed=1 AND ended_ms>=?1 AND ended_ms<?2 ORDER BY ended_ms DESC LIMIT 100").map_err(error)?
+            .query_map(params![filter.from_hour*HOUR_MS,(filter.from_hour+filter.span_hours())*HOUR_MS],|r|Ok((r.get(0)?,r.get(1)?))).map_err(error)?.collect::<Result<Vec<_>>>().map_err(error)?
+        };
         let day = now.div_euclid(24 * HOUR_MS);
         let focused_today = db
             .query_row(
@@ -112,6 +135,7 @@ impl ProductStore {
             .filter(FocusOptions::valid)
             .unwrap_or_default();
         Ok(Overview {
+            rounds,
             report,
             last_week,
             workspaces,

@@ -73,6 +73,7 @@ pub(super) fn show(s: &mut Shell, n: u8, cx: &mut gpui::Context<Shell>) {
         };
         s.present_time(
             Overview {
+                rounds: vec![],
                 report: TimeReport {
                     buckets,
                     sites,

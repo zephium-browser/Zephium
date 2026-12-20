@@ -160,9 +160,15 @@ impl Shell {
         view.history.value.visits.get(at).cloned()
     }
 
-    pub(super) fn open_visit(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_visit(
+        &mut self,
+        row: usize,
+        new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(visit) = self.visit(row) {
-            self.open_from_place(visit.url, visit.title, window, cx);
+            self.visit_address(visit.url, visit.title, new, window, cx);
         }
     }
 
@@ -441,8 +447,13 @@ impl Shell {
             .end(time, Tone::Plain)
             .cursor(here, here && window.last_input_was_keyboard())
             .on_press(act(cx, move |this, window, cx| {
-                this.open_visit(n, window, cx)
-            }));
+                this.open_visit(n, false, window, cx)
+            }))
+            .action(
+                Button::icon(("new-visit", n), Sign::Open, "Open as new page")
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, move |s, w, cx| s.open_visit(n, true, w, cx))),
+            );
         if times > 1 {
             let id = visit.id;
             row = row.before_end(

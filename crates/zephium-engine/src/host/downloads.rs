@@ -161,7 +161,17 @@ impl Drop for InitialDownload {
     }
 }
 
+fn retry_address(url: &str) -> Option<RetryAddress> {
+    let parsed = zephium_core::navigation::web_address(url)?;
+    (parsed.scheme() == "https"
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && url.len() <= zephium_core::navigation::MAX_URL_BYTES
+        && zephium_core::navigation::is_allowed_str(url))
+    .then(|| RetryAddress(parsed.to_string()))
+}
 struct Transfer {
+    retry: Option<RetryAddress>,
     partition: Partition,
     record: DownloadRecord,
     native: Native,
@@ -236,6 +246,7 @@ pub(crate) struct Downloads {
     store: SharedStore,
     notify: Notify,
     active: RefCell<HashMap<DownloadId, Transfer>>,
+    retries: RefCell<VecDeque<(Partition, DownloadId, RetryAddress)>>,
     recent: RefCell<VecDeque<(Partition, DownloadRecord)>>,
     forgotten: RefCell<VecDeque<(ProfileId, DownloadId)>>,
     preferences: RefCell<HashMap<ProfileId, DownloadPreferences>>,
@@ -326,6 +337,7 @@ impl Downloads {
             store,
             notify,
             active: RefCell::new(HashMap::new()),
+            retries: Default::default(),
             recent: RefCell::new(VecDeque::new()),
             forgotten: RefCell::new(VecDeque::new()),
             preferences: RefCell::new(HashMap::new()),
@@ -982,6 +994,16 @@ impl Downloads {
                             transfer.record.error = Some(DownloadError::Storage);
                         }
                         let profile = transfer.partition.profile();
+                        if matches!(
+                            transfer.record.state,
+                            DownloadState::Failed | DownloadState::Interrupted
+                        ) && !self.retired.borrow().contains(&profile)
+                            && let Some(url) = transfer.retry.take()
+                        {
+                            let mut retries = self.retries.borrow_mut();
+                            retries.push_front((transfer.partition, id, url));
+                            retries.truncate(RECENT_LIMIT);
+                        }
                         let mut recent = self.recent.borrow_mut();
                         recent.push_front((transfer.partition, transfer.record));
                         while recent.len() > RECENT_LIMIT {
@@ -1470,6 +1492,22 @@ mod state_tests {
         }
         let deadline = DecisionDeadline::new(DecisionPhase::UserPaused, now);
         assert!(!deadline.pause_expired(now + Duration::from_secs(365 * 24 * 60 * 60), true));
+    }
+
+    #[test]
+    fn retries_never_keep_credentials_query_or_fragment() {
+        for url in [
+            "https://a:b@files.example/report",
+            "http://files.example/report",
+            "https://files.example/report?key=abc",
+            "https://files.example/report#token",
+        ] {
+            assert!(retry_address(url).is_none());
+        }
+        let url = "https://files.example/report";
+        let retry = retry_address(url).unwrap();
+        assert_eq!(retry.0, url);
+        assert!(!format!("{retry:?}").contains(url));
     }
 
     #[test]

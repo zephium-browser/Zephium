@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, Bounds, Context, EventEmitter, InteractiveElement, IntoElement,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
@@ -20,6 +21,8 @@ use super::Shell;
 pub enum Got {
     Starting,
     Coming,
+    Stopping,
+    Finishing,
     Paused,
     /// Fully received but of a kind that can harm the computer; it waits.
     Held,
@@ -46,6 +49,9 @@ pub struct Downloading {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DownloadIntent {
     Show(SharedString),
+    Open(SharedString),
+    Pause(SharedString),
+    Restart(SharedString),
     Keep(SharedString),
     Delete(SharedString),
     Resume(SharedString),
@@ -72,6 +78,8 @@ fn size(bytes: u64) -> String {
 /// The line under a download's name.
 pub fn status(d: &Downloading) -> String {
     match &d.got {
+        Got::Stopping => "Stopping…".into(),
+        Got::Finishing => "Finishing…".into(),
         Got::Starting => format!("Starting · {}", d.site),
         Got::Coming => match d.total {
             Some(t) if t > 0 => format!("{} of {}", size(d.received), size(t)),
@@ -110,9 +118,17 @@ impl DownloadsPlace {
     }
 }
 
+impl Downloading {
+    pub(super) fn just_ended(&self, before: &Self) -> bool {
+        !self.got.comes() && self.got != Got::Paused && before.got.comes()
+    }
+}
 impl Got {
     fn comes(&self) -> bool {
-        matches!(self, Self::Starting | Self::Coming)
+        matches!(
+            self,
+            Self::Starting | Self::Coming | Self::Stopping | Self::Finishing
+        )
     }
 }
 
@@ -127,10 +143,14 @@ impl Shell {
     /// The downloads, newest first.
     pub fn set_downloads(&mut self, list: Vec<Downloading>, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.downloads, list);
-        self.downloads_moved(&before, cx);
+        let ended = before.iter().filter(|r| r.got.comes()).find_map(|r| {
+            self.downloads
+                .iter()
+                .find(|d| d.id == r.id && d.just_ended(r))
+                .map(|d| d.id.clone())
+        });
+        self.downloads_moved(ended, cx);
     }
-
-    /// Opens or closes the list of downloads.
     pub fn show_downloads(&mut self, open: bool, cx: &mut Context<Self>) {
         self.downloads_place.open = open;
         self.downloads_place.ended = None;
@@ -143,13 +163,8 @@ impl Shell {
 
     /// One that came in and has ended says so for a moment. What ended before
     /// the window was open says nothing.
-    pub(super) fn downloads_moved(&mut self, before: &[Downloading], cx: &mut Context<Self>) {
-        let ended = self.downloads.iter().find(|d| {
-            !d.got.comes()
-                && d.got != Got::Paused
-                && before.iter().any(|old| old.id == d.id && old.got.comes())
-        });
-        if let Some(id) = ended.map(|d| d.id.clone()) {
+    pub(super) fn downloads_moved(&mut self, ended: Option<SharedString>, cx: &mut Context<Self>) {
+        if let Some(id) = ended {
             let leave = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(LINGERS).await;
                 let _ = this.update(cx, |this, cx| {
@@ -254,8 +269,8 @@ impl Shell {
             })
             .on_press(open);
         if let Some((name, intent)) = match d.got {
-            Got::Done => Some(("Show", DownloadIntent::Show(d.id.clone()))),
-            Got::Failed(_) => Some(("Try again", DownloadIntent::Resume(d.id.clone()))),
+            Got::Done => Some(("Open", DownloadIntent::Open(d.id.clone()))),
+            Got::Failed(_) => Some(("Try again", DownloadIntent::Restart(d.id.clone()))),
             _ => None,
         } {
             line = line.action(
@@ -280,79 +295,105 @@ impl Shell {
 
     fn downloads_list(&self, ch: f32, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look();
-        let rows = self.downloads.iter().enumerate().map(|(n, d)| {
-            let (sign, tone) = look_of(&d.got);
-            let mut row = DownloadRow::new(("download", n), sign, tone, d.name.clone())
-                .detail(status(d), matches!(d.got, Got::Held | Got::Failed(_)));
-            if let Some(part) = part(d) {
-                row = row.part(part);
-            }
-            let id = &d.id;
-            let tool = |key: &'static str, sign, name: &'static str, intent| {
-                Button::icon((key, n), sign, name)
-                    .size(ButtonSize::Small)
-                    .on_press(self.download_press(intent, cx))
-            };
-            let clear = || {
-                tool(
-                    "dl-clear",
-                    Sign::Close,
-                    "Clear",
-                    DownloadIntent::Dismiss(id.clone()),
-                )
-            };
-            match d.got {
-                Got::Starting | Got::Coming => row.action(tool(
-                    "dl-cancel",
-                    Sign::Close,
-                    "Stop downloading",
-                    DownloadIntent::Cancel(id.clone()),
-                )),
-                Got::Paused => row
-                    .action(tool(
-                        "dl-resume",
-                        Sign::Play,
-                        "Go on",
-                        DownloadIntent::Resume(id.clone()),
-                    ))
-                    .action(tool(
-                        "dl-cancel",
+        let rows = self
+            .downloads
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| *i < 12 || d.got.comes() || matches!(d.got, Got::Paused | Got::Held))
+            .map(|(n, d)| {
+                let (sign, tone) = look_of(&d.got);
+                let mut row = DownloadRow::new(("download", n), sign, tone, d.name.clone())
+                    .detail(status(d), matches!(d.got, Got::Held | Got::Failed(_)));
+                if let Some(part) = part(d) {
+                    row = row.part(part);
+                }
+                let id = &d.id;
+                let tool = |key: &'static str, sign, name: &'static str, intent| {
+                    Button::icon((key, n), sign, name)
+                        .size(ButtonSize::Small)
+                        .on_press(self.download_press(intent, cx))
+                };
+                let clear = || {
+                    tool(
+                        "dl-clear",
                         Sign::Close,
-                        "Stop downloading",
-                        DownloadIntent::Cancel(id.clone()),
-                    )),
-                Got::Held => row
-                    .answer(
-                        Button::new(("dl-keep", n), "Keep")
-                            .size(ButtonSize::Small)
-                            .kind(zephium_ui::parts::ButtonKind::Bare)
-                            .on_press(self.download_press(DownloadIntent::Keep(id.clone()), cx)),
+                        "Clear",
+                        DownloadIntent::Dismiss(id.clone()),
                     )
-                    .answer(
-                        Button::new(("dl-delete", n), "Delete")
-                            .size(ButtonSize::Small)
-                            .on_press(self.download_press(DownloadIntent::Delete(id.clone()), cx)),
-                    ),
-                Got::Done => row
-                    .action(tool(
-                        "dl-show",
-                        Sign::Folder,
-                        "Show in folder",
-                        DownloadIntent::Show(id.clone()),
-                    ))
-                    .action(clear()),
-                Got::Failed(_) => row
-                    .action(tool(
-                        "dl-again",
-                        Sign::Reload,
-                        "Try again",
-                        DownloadIntent::Resume(id.clone()),
-                    ))
-                    .action(clear()),
-                Got::Stopped => row.action(clear()),
-            }
-        });
+                };
+                match d.got {
+                    Got::Stopping | Got::Finishing => row,
+                    Got::Starting | Got::Coming => row
+                        .when(d.got == Got::Coming, |row| {
+                            row.action(tool(
+                                "dl-pause",
+                                Sign::Pause,
+                                "Pause",
+                                DownloadIntent::Pause(id.clone()),
+                            ))
+                        })
+                        .action(tool(
+                            "dl-cancel",
+                            Sign::Close,
+                            "Stop downloading",
+                            DownloadIntent::Cancel(id.clone()),
+                        )),
+                    Got::Paused => row
+                        .action(tool(
+                            "dl-resume",
+                            Sign::Play,
+                            "Go on",
+                            DownloadIntent::Resume(id.clone()),
+                        ))
+                        .action(tool(
+                            "dl-cancel",
+                            Sign::Close,
+                            "Stop downloading",
+                            DownloadIntent::Cancel(id.clone()),
+                        )),
+                    Got::Held => row
+                        .answer(
+                            Button::new(("dl-keep", n), "Keep")
+                                .size(ButtonSize::Small)
+                                .kind(zephium_ui::parts::ButtonKind::Bare)
+                                .on_press(
+                                    self.download_press(DownloadIntent::Keep(id.clone()), cx),
+                                ),
+                        )
+                        .answer(
+                            Button::new(("dl-delete", n), "Delete")
+                                .size(ButtonSize::Small)
+                                .on_press(
+                                    self.download_press(DownloadIntent::Delete(id.clone()), cx),
+                                ),
+                        ),
+                    Got::Done => row
+                        .action(tool(
+                            "dl-open",
+                            Sign::Open,
+                            "Open file",
+                            DownloadIntent::Open(id.clone()),
+                        ))
+                        .action(tool(
+                            "dl-show",
+                            Sign::Folder,
+                            "Show in folder",
+                            DownloadIntent::Show(id.clone()),
+                        ))
+                        .action(clear()),
+                    Got::Failed(_) => row
+                        .action(tool(
+                            "dl-again",
+                            Sign::Reload,
+                            "Try again",
+                            DownloadIntent::Restart(id.clone()),
+                        ))
+                        .action(clear()),
+                    Got::Stopped => row.action(clear()),
+                }
+            });
         let shell = cx.entity().downgrade();
+        let all = shell.clone();
         let empty = self.downloads.is_empty().then(|| {
             div()
                 .px(space::s12())
@@ -387,6 +428,16 @@ impl Shell {
                             .child("Downloads"),
                     )
                     .child(
+                        Button::new("all-downloads", "Show all")
+                            .size(ButtonSize::Small)
+                            .on_press(move |_, cx| {
+                                let _ = all.update(cx, |s, cx| {
+                                    s.show_downloads(false, cx);
+                                    s.show_panel(Some(super::places::Panel::Downloads), cx)
+                                });
+                            }),
+                    )
+                    .child(
                         Button::icon("downloads-close", Sign::Close, "Close downloads")
                             .size(ButtonSize::Small)
                             .on_press(move |_, cx| {
@@ -415,7 +466,12 @@ fn look_of(got: &Got) -> (Sign, Tone) {
         Got::Done => (Sign::File, Tone::Plain),
         Got::Held => (Sign::Warning, Tone::Wait),
         Got::Failed(_) => (Sign::Wrong, Tone::Bad),
-        Got::Starting | Got::Coming | Got::Paused | Got::Stopped => (Sign::Download, Tone::Plain),
+        Got::Starting
+        | Got::Coming
+        | Got::Paused
+        | Got::Stopped
+        | Got::Stopping
+        | Got::Finishing => (Sign::Download, Tone::Plain),
     }
 }
 

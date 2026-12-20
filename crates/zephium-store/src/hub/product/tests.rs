@@ -2034,6 +2034,35 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
     change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
+    let id = order[0];
+    assert!(list(&store, TaskList::Board).contains(&id));
+    change(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Running)),
+    )
+    .unwrap();
+    assert_eq!(
+        planner::detail(&store.db, s.space, id).unwrap().state,
+        TaskState::Running
+    );
+    change(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::Remove),
+    )
+    .unwrap();
+    drop(store);
+    let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    let trash = list(&store, TaskList::Trash);
+    assert_eq!(trash.len(), 2);
+    assert!(trash.contains(&id) && trash.contains(&inserted.id));
+    assert!(!list(&store, TaskList::Board).contains(&id));
+    change(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::Restore),
+    )
+    .unwrap();
+    assert_eq!(list(&store, TaskList::Trash), vec![inserted.id]);
+    assert_eq!(list(&store, TaskList::Someday), order);
 }
 
 #[test]
@@ -2177,7 +2206,7 @@ fn from_66_notes_keep_their_identity_and_hours_follow_the_workspace() {
     };
     let w = s.workspace.unwrap();
     store
-        .spend(w, std::slice::from_ref(&hour), 4 * HOUR_MS)
+        .spend(w, std::slice::from_ref(&hour), 4 * HOUR_MS, 90)
         .unwrap();
     let task = ResourceId::generate();
     let round = Round {
@@ -2203,12 +2232,23 @@ fn from_66_notes_keep_their_identity_and_hours_follow_the_workspace() {
     );
     assert_eq!(report.workspaces[0].1, report.report.sites[0].spent_ms);
     assert!(store
-        .overview(q, Some(4), 4 * HOUR_MS)
+        .overview(q.clone(), Some(4), 4 * HOUR_MS)
         .unwrap()
         .workspaces
         .is_empty());
     let mut private = ProductStore::private(dir.path(), s.profile).unwrap();
-    assert!(private.spend(w, &[hour], 4 * HOUR_MS).is_err());
+    assert!(private.clear_hours().is_err());
+    store.spend(w, &[], 31 * 24 * HOUR_MS, 30).unwrap();
+    let expired = store.overview(q.clone(), None, 4 * HOUR_MS).unwrap();
+    assert!(expired.workspaces.is_empty() && expired.report.sites.is_empty());
+    store
+        .spend(w, std::slice::from_ref(&hour), 4 * HOUR_MS, 90)
+        .unwrap();
+    store.clear_hours().unwrap();
+    let cleared = store.overview(q, None, 4 * HOUR_MS).unwrap();
+    assert!(cleared.workspaces.is_empty() && cleared.report.sites.is_empty());
+    assert_eq!(cleared.focused_today, 1500000);
+    assert!(private.spend(w, &[hour], 4 * HOUR_MS, 90).is_err());
 }
 
 #[test]

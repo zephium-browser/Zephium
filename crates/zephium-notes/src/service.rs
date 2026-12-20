@@ -17,7 +17,7 @@ use crate::library::{Changes, Library};
 const QUEUE: usize = 64;
 /// Editors save in bursts (temporary file, rename, attribute update); one
 /// scan after the burst settles is enough.
-const SETTLE: Duration = Duration::from_millis(250);
+pub const SETTLE: Duration = Duration::from_millis(250);
 const MAX_PENDING_PATHS: usize = 256;
 const LEGACY_IMPORTED: &str = "legacy-imported";
 
