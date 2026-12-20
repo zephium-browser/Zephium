@@ -250,7 +250,7 @@ impl<H: Capture> Check<'_, H> {
             })
             .await?
         );
-        self.click(point(px(40.), px(119.)))?;
+        self.click(point(px(40.), px(119.))).await?;
         self.picture("24-spaces", None).await?;
         self.update(|s, w, cx| {
             s.select_space(first, w, cx);

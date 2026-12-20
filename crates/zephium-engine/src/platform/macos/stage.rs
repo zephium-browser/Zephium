@@ -261,8 +261,8 @@ struct HostView {
 struct PaintCover {
     token: u64,
     view: Retained<NSView>,
-    // A restored page's last frame fades into the live page; a plain colour
-    // cover can hold until first paint, and fades too rather than popping.
+    // Only a plain ground may fade over interactive content. Remove a
+    // restored picture and its input shield together.
     fades: bool,
 }
 
@@ -273,6 +273,18 @@ define_class!(
     struct PaintCoverView;
 
     impl PaintCoverView {
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            // At handoff the model opacity is zero, even while the layer
+            // finishes fading. The live page now owns the very first press.
+            if self.layer().is_some_and(|layer| layer.opacity() == 0.) {
+                None
+            } else {
+                // SAFETY: ordinary NSView hit testing in the parent's coordinates.
+                unsafe { msg_send![super(self), hitTest: point] }
+            }
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {}
         #[unsafe(method(mouseUp:))]
@@ -938,7 +950,7 @@ impl ContentStage {
             PaintCover {
                 token,
                 view: view.clone(),
-                fades: true,
+                fades: frame.is_none() && restore.is_none(),
             },
         );
         drop(covers);

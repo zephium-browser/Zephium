@@ -59,6 +59,22 @@ print("shutdown reason", file=sys.stderr)
 
 
 class SceneMemory(unittest.TestCase):
+    def test_two_front_cards_in_different_windows_do_not_mask_the_peak(self):
+        module = runpy.run_path(str(Path(__file__).with_name("perf-report.py")))
+        shell = module["Journey"]()
+        with patch.dict(shell.__call__.__globals__, usage=lambda mib: (mib, 0)):
+            shell(100, "MEASURE scene profiles")
+            shell(120, "MEASURE memory named_window 2 4194304")
+            shell(133, "PASS front card")
+            shell(160, "MEASURE memory private_window 3 8388608 33554432 67108864 12582912 0")
+            shell(175, "PASS front card")
+            shell(110, "MEASURE memory windows_closed 1 2097152")
+            shell(108, "MEASURE end profiles 0 0 0 0 0 0")
+        report = module["scene_report"](shell, module["Journey"]())
+        self.assertIn("profiles · private_window · PASS front card", report)
+        self.assertIn("| private_window | 3 | 160.00 | 8.00 | 32.00 | 64.00 | 12.00 |", report)
+        self.assertIn("| windows_closed | 1 | 110.00 | 2.00 |", report)
+
     def test_retained_memory_is_measured_independently_of_the_camera(self):
         module = runpy.run_path(str(Path(__file__).with_name("perf-report.py")))
         shell, check = module["Journey"](), module["Journey"]()

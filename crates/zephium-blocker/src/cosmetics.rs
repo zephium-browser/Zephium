@@ -1,6 +1,7 @@
 //! Bounded static CSS policy, plus the scriptlet rules the scriptlet program is
 //! built from (see `scriptlets`). No replacement code or DOM scanning.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -97,7 +98,7 @@ pub struct CosmeticPolicy {
     report: CosmeticReport,
     /// The canonical encoding, held until the compiled-artifact cache has
     /// written it: see [`Self::release_encoding`].
-    encoded: Mutex<Option<Arc<[u8]>>>,
+    encoded: Mutex<Option<Vec<u8>>>,
     /// SHA-256 of the canonical encoding.
     fingerprint: [u8; 32],
     /// Built from validated rules once, when a page first asks or, for a
@@ -337,14 +338,19 @@ impl CosmeticPolicy {
 
     /// Revalidates persisted data, including selectors and domain boundaries.
     pub fn decode(bytes: &[u8]) -> Result<Arc<Self>, CosmeticError> {
+        Self::decode_bytes(Cow::Borrowed(bytes))
+    }
+
+    pub(crate) fn decode_bytes(bytes: Cow<'_, [u8]>) -> Result<Arc<Self>, CosmeticError> {
         if bytes.len() > MAX_POLICY_BYTES {
             return Err(CosmeticError::ResourceLimit);
         }
-        if let Some(policy) = reuse_live_policy(bytes) {
+        if let Some(policy) = reuse_live_policy(&bytes) {
             return Ok(policy);
         }
-        let data: Data = serde_json::from_slice(bytes).map_err(|_| CosmeticError::InvalidPolicy)?;
-        if serde_json::to_vec(&data).map_err(|_| CosmeticError::InvalidPolicy)? != bytes {
+        let data: Data =
+            serde_json::from_slice(&bytes).map_err(|_| CosmeticError::InvalidPolicy)?;
+        if !crate::cache::canonical_json(&bytes, &data) {
             return Err(CosmeticError::InvalidPolicy);
         }
         Self::from_data(data, Some(bytes))
@@ -373,7 +379,7 @@ impl CosmeticPolicy {
     /// `data` validated and ready for scriptlets at once. `verified` is the
     /// exact encoding a cache load already checked; such a policy defers
     /// building its [`Styles`], a compiled one builds them here.
-    fn from_data(data: Data, verified: Option<&[u8]>) -> Result<Arc<Self>, CosmeticError> {
+    fn from_data(data: Data, verified: Option<Cow<'_, [u8]>>) -> Result<Arc<Self>, CosmeticError> {
         if data.version != DATA_VERSION
             || data.scriptlets.len() > data.report.scriptlet_rules
             || data.report.unknown_scriptlet_rules > data.report.scriptlet_rules
@@ -442,11 +448,10 @@ impl CosmeticPolicy {
         // Rebuilt from the rules on every decode: the program is executable, so
         // a persisted copy is never trusted.
         let scriptlets = crate::scriptlets::build(&data.scriptlets)?;
-        let encoded: Arc<[u8]> = match verified {
-            Some(bytes) => bytes.into(),
-            None => serde_json::to_vec(&data)
-                .map_err(|_| CosmeticError::InvalidPolicy)?
-                .into(),
+        let compiled = verified.is_none();
+        let encoded = match verified {
+            Some(bytes) => bytes.into_owned(),
+            None => serde_json::to_vec(&data).map_err(|_| CosmeticError::InvalidPolicy)?,
         };
         if encoded.len() > MAX_POLICY_BYTES {
             return Err(CosmeticError::ResourceLimit);
@@ -463,7 +468,7 @@ impl CosmeticPolicy {
             })),
             scriptlets,
         });
-        if verified.is_none() {
+        if compiled {
             policy.styles()?;
         }
         set_live_policy(&policy);

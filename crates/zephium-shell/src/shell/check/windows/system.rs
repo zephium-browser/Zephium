@@ -84,7 +84,10 @@ pub(super) fn place(handle: AnyWindowHandle, at: [f64; 4], cx: &mut AsyncApp) ->
 }
 
 #[cfg(windows)]
-pub(super) fn foreground(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<bool> {
+pub(in crate::shell::check) fn foreground(
+    handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<bool> {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetForegroundWindow() -> isize;
@@ -92,6 +95,22 @@ pub(super) fn foreground(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<b
     let (hwnd, _) = native(handle, cx)?;
     // SAFETY: this reads the desktop foreground window without changing it.
     Ok(unsafe { GetForegroundWindow() } == hwnd)
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::shell::check) fn foreground(
+    handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<bool> {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    let window = native(handle, cx)?;
+    // SAFETY: the retained check window and its application are on the main thread.
+    unsafe {
+        let app: &AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let active: bool = msg_send![app, isActive];
+        let key: bool = msg_send![&*window, isKeyWindow];
+        Ok(active && key)
+    }
 }
 
 #[cfg(windows)]

@@ -667,11 +667,11 @@ impl<H: Capture> Check<'_, H> {
             start.elapsed().as_millis()
         );
         #[cfg(windows)]
-        send()?;
+        self.send_press(send).await?;
         #[cfg(target_os = "macos")]
         {
             drop(send);
-            self.host()?.borrow().click(page, &url, 280.)?;
+            self.click_page(page, &url, 280.).await?;
         }
         ensure!(
             self.wait("download permission", |s| s.asking.iter().any(|a| a.card
@@ -722,7 +722,7 @@ impl<H: Capture> Check<'_, H> {
             self.wait("picker ready", |s| s.connected.workflow.pointing)
                 .await?
         );
-        self.host()?.borrow().click(page, &url, 100.)?;
+        self.click_page(page, &url, 100.).await?;
         ensure!(
             self.wait("grab preview", |s| s
                 .flow

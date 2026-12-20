@@ -523,6 +523,10 @@ impl NetworkPolicyDiagnostics {
 /// Implementations must be immutable, bounded, nonblocking and free of
 /// filesystem, actor, UI, and network dependencies.
 pub trait NetworkRequestPolicy: Send + Sync {
+    /// Share only compiled public rules. Request caches and diagnostics
+    /// start empty for every native profile.
+    fn for_profile(&self) -> Arc<dyn NetworkRequestPolicy>;
+
     fn decide(&self, request: &NetworkRequest<'_>) -> NetworkDecision;
 
     /// Returns a lock-free snapshot of volatile aggregate matcher health.
@@ -592,6 +596,18 @@ impl fmt::Debug for NavigationPolicy {
 }
 
 impl ContentRules {
+    /// Bind the compiled rules to a fresh native profile or generation.
+    pub fn for_profile(&self) -> Arc<Self> {
+        let mut rules = self.clone();
+        if let ContentRulesPayload::Runtime(policy) = &mut rules.payload {
+            *policy = policy.for_profile();
+        }
+        if let Some(navigation) = &mut rules.navigation {
+            navigation.0 = navigation.0.for_profile();
+        }
+        Arc::new(rules)
+    }
+
     pub fn allow_all(digest: ContentRuleDigest) -> Arc<Self> {
         Arc::new(Self {
             digest,

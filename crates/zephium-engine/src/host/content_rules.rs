@@ -215,6 +215,7 @@ impl EngineHost {
             );
             return;
         }
+        let rules = rules.for_profile();
         let state = self.content_policies.entry(profile).or_default();
         let superseded_queued = state
             .queued

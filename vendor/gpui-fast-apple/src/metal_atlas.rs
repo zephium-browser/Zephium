@@ -24,11 +24,18 @@ pub(crate) const MAX_TEXTURE_SIZE: Size<DevicePixels> = Size {
     height: DevicePixels(16384),
 };
 
-const DEDICATED_TEXTURE_THRESHOLD: i32 = 512;
+const IMAGE_ATLAS_SIDE: i32 = 512;
 const MAX_PACKED_TILES_PER_TEXTURE: u32 = 16_384;
 
-fn is_dedicated_size(size: Size<DevicePixels>) -> bool {
-    size.width.0 > DEDICATED_TEXTURE_THRESHOLD || size.height.0 > DEDICATED_TEXTURE_THRESHOLD
+fn is_dedicated_size(size: Size<DevicePixels>, is_image: bool) -> bool {
+    // A tile over half a sheet can strand small icons on a nearly empty
+    // sheet after a large transient picture goes away.
+    let side = if is_image {
+        IMAGE_ATLAS_SIDE
+    } else {
+        DEFAULT_ATLAS_SIZE.width.0
+    };
+    size.width.0 > side / 2 || size.height.0 > side / 2
 }
 
 pub(crate) struct MetalAtlasFrameGuard {
@@ -269,7 +276,7 @@ impl MetalAtlasTextures {
                 && size.height <= MAX_TEXTURE_SIZE.height,
             "atlas tile dimensions {size:?} exceed maximum texture size {MAX_TEXTURE_SIZE:?}"
         );
-        let dedicated = is_dedicated_size(size);
+        let dedicated = is_dedicated_size(size, is_image);
         if !dedicated {
             let textures = match texture_kind {
                 AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
@@ -300,11 +307,17 @@ impl MetalAtlasTextures {
     ) -> Result<&mut MetalAtlasTexture> {
         let size = if dedicated {
             min_size.min(&MAX_TEXTURE_SIZE)
+        } else if is_image {
+            // A window with just a few icons should not need a 4 MiB sheet.
+            Size {
+                width: DevicePixels(IMAGE_ATLAS_SIDE),
+                height: DevicePixels(IMAGE_ATLAS_SIDE),
+            }
         } else {
             DEFAULT_ATLAS_SIZE
         };
         let texture_descriptor = MTLTextureDescriptor::new();
-        // SAFETY: Both dimensions are clamped to the existing 1024..=16384 atlas size limits.
+        // SAFETY: Both dimensions are nonzero and within the device texture limit.
         unsafe {
             texture_descriptor.setWidth(size.width.0 as usize);
             texture_descriptor.setHeight(size.height.0 as usize);
@@ -709,6 +722,8 @@ mod tests {
         let small_tile = insert_tile(&atlas, small_key, small);
 
         assert_ne!(wide_tile.texture_id, small_tile.texture_id);
+        let packed = atlas.metal_texture(small_tile.texture_id).unwrap();
+        assert_eq!((packed.width(), packed.height()), (512, 512));
         let wide_texture = atlas
             .metal_texture(wide_tile.texture_id)
             .expect("wide texture should exist");
@@ -729,7 +744,9 @@ mod tests {
         let atlas = create_shared_atlas();
 
         let small = size(DevicePixels(64), DevicePixels(64));
-        let medium = size(DevicePixels(500), DevicePixels(500));
+        // Two fit beside the keeper on this sheet, a third needs a new one.
+        let half = DevicePixels(IMAGE_ATLAS_SIDE / 2);
+        let medium = size(half, half);
 
         let keeper_tile = insert_tile(&atlas, make_image_key(1, 0), small);
         let key_a = make_image_key(2, 0);
@@ -757,7 +774,9 @@ mod tests {
         let atlas = create_shared_atlas();
 
         let small = size(DevicePixels(64), DevicePixels(64));
-        let medium = size(DevicePixels(500), DevicePixels(500));
+        // Two fit beside the keeper on this sheet, a third needs a new one.
+        let half = DevicePixels(IMAGE_ATLAS_SIDE / 2);
+        let medium = size(half, half);
 
         let keeper_tile = insert_tile(&atlas, make_image_key(1, 0), small);
         let key_a = make_image_key(2, 0);
@@ -786,7 +805,8 @@ mod tests {
     fn test_transient_and_small_keeper_cycles_do_not_fragment_pages() {
         let atlas = create_atlas();
 
-        for (base_id, transient_side) in [(0usize, 1000i32), (100usize, 500i32)] {
+        for (base_id, transient_side) in [(0usize, 1000i32), (100usize, 500i32), (200usize, 250i32)]
+        {
             let transient_size = size(DevicePixels(transient_side), DevicePixels(transient_side));
             let keeper_size = size(DevicePixels(8), DevicePixels(8));
             for step in 0..17 {

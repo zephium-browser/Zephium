@@ -56,8 +56,11 @@ paint order decides what covers a page on both platforms.
 - Background tag 4 draws a phased dot lattice with antialiasing and fading
   intermediate dots. Metal and D3D11 share the existing background layout.
 - Retained subtrees distinguish offset reads during layout from later reads.
-  Splicing revalidates the former before and after laying out gaps. Later reads
-  still force a rebuild, as an earlier gap can change an offset in prepaint.
+  Layout splicing checks the former before layout and after each gap, so a
+  later write cannot mask the offset a view between two gaps should see.
+  Cached views can splice when only the gaps being rebuilt read offsets, as
+  with the editor of a focused note. Reads in the surrounding view or a kept
+  sibling still force a rebuild, since a gap can move an offset in prepaint.
 - Short clamped labels that fit as shaped skip per-character truncation.
 - The profiler counts entity renders per thread. Test support exposes the
   existing window shaping counters for the headless measurement tool.

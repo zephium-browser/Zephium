@@ -412,6 +412,14 @@ impl PageSurface for Surface {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Surface {
+    pub fn ready_for_input(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        let ready = self.native.ready_for_input();
+        #[cfg(windows)]
+        let ready = self.showing();
+        self.shown && self.placement.is_some_and(|p| p.scale == 1.) && ready
+    }
+
     pub fn replay_click(&self, x: f64, y: f64) -> Result<()> {
         let p = self
             .placement
