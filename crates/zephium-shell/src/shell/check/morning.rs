@@ -42,7 +42,7 @@ impl<H: Capture> Check<'_, H> {
         self.key("tab")?;
         self.key("down")?;
         ensure!(
-            self.wait("placed on the nine o’clock row", |s| task(s)
+            self.wait("placed on the nine row", |s| task(s)
                 .is_some_and(|t| t.due_time.as_deref() == Some("09:00")))
                 .await?
         );
