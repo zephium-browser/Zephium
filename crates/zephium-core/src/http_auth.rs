@@ -234,13 +234,13 @@ impl<R> HttpAuthSession<R> {
         main_frame: &MainFrame,
         native: R,
     ) -> (Admission<R>, Option<R>) {
+        if !main_frame.admits(challenge) {
+            return (Admission::Cancel { replaced: None }, Some(native));
+        }
         let replaced = self
             .pending
             .take()
             .map(|pending| (pending.request, pending.native));
-        if !main_frame.admits(challenge) {
-            return (Admission::Cancel { replaced }, Some(native));
-        }
         let failures = challenge.previous_failures.unwrap_or_else(|| {
             self.answered
                 .as_ref()
@@ -404,6 +404,33 @@ mod tests {
         drop(rejected);
         assert_eq!(dropped.get(), 1);
         assert_eq!(session.pending_request(), None);
+    }
+
+    #[test]
+    fn a_refused_subresource_challenge_leaves_the_shown_prompt_alone() {
+        let dropped = Rc::new(Cell::new(0));
+        let mut session = HttpAuthSession::default();
+        let frame = loading("http://router.lan/");
+        let (first, _) = session.admit(
+            &challenge("http://router.lan/"),
+            &frame,
+            Native(dropped.clone()),
+        );
+        let request = prompt(first).request;
+
+        let (admission, rejected) = session.admit(
+            &challenge("https://tracker.example/"),
+            &frame,
+            Native(dropped.clone()),
+        );
+        drop(rejected);
+        let Admission::Cancel { replaced } = admission else {
+            panic!("a subresource challenge must not prompt");
+        };
+        assert!(replaced.is_none(), "the shown prompt was cancelled");
+        assert_eq!(session.pending_request(), Some(request));
+        drop(replaced);
+        assert_eq!(dropped.get(), 1);
     }
 
     #[test]
