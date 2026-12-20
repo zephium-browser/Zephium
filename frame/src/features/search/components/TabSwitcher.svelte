@@ -157,7 +157,7 @@
     let intent: TabSwitcherAction | undefined;
     if (event.key === "Tab") intent = { type: "step", reverse: event.shiftKey };
     else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      const rtl = getComputedStyle(document.documentElement).direction === "rtl";
+      const rtl = getComputedStyle(row ?? document.documentElement).direction === "rtl";
       intent = { type: "step", reverse: event.key === (rtl ? "ArrowRight" : "ArrowLeft") };
     } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
       const index = snapshot.selected + (event.key === "ArrowUp" ? -across : across);

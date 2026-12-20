@@ -47,20 +47,21 @@ test("keyboard selection sends typed intents and waits for native selection", as
   expect(screen.container.querySelectorAll('[role="option"]')).toHaveLength(12);
 });
 
-test("sideways arrows follow a right-to-left grid", async () => {
-  document.documentElement.dir = "rtl";
-  try {
-    await render(TabSwitcher, { snapshot: state });
-    await userEvent.keyboard("{ArrowLeft}{ArrowRight}");
-    await vi.waitFor(() =>
-      expect(native.action.mock.calls).toEqual([
-        ["7", { type: "step", reverse: false }],
-        ["7", { type: "step", reverse: true }],
-      ]),
-    );
-  } finally {
-    document.documentElement.dir = "";
-  }
+test("sideways arrows follow changes to the grid direction", async () => {
+  const screen = await render(TabSwitcher, { snapshot: state });
+  const grid = screen.getByRole("listbox").element();
+  grid.setAttribute("dir", "rtl");
+  await userEvent.keyboard("{ArrowLeft}{ArrowRight}");
+  grid.setAttribute("dir", "ltr");
+  await userEvent.keyboard("{ArrowLeft}{ArrowRight}");
+  await vi.waitFor(() =>
+    expect(native.action.mock.calls).toEqual([
+      ["7", { type: "step", reverse: false }],
+      ["7", { type: "step", reverse: true }],
+      ["7", { type: "step", reverse: true }],
+      ["7", { type: "step", reverse: false }],
+    ]),
+  );
 });
 
 test("Enter commits, Escape cancels, Ctrl W closes and a click activates its own tab", async () => {
