@@ -171,6 +171,36 @@ impl Shell {
                         .on_press(act(cx, move |s, w, cx| s.task_card(workspace, card, w, cx))),
                 );
             }
+            if e.task.context.owner == p::Owner::Person
+                && !e.task.run
+                && !e.task.review
+                && e.task.repeat.is_none()
+                && !e.task.state.closed()
+                && e.task.context.watch.is_none()
+                && let Some(card) = e
+                    .task
+                    .context
+                    .cards
+                    .iter()
+                    .copied()
+                    .chain(
+                        self.open_page_id()
+                            .into_iter()
+                            .chain(self.canvas_selection(cx))
+                            .filter(|_| e.task.context.cards.is_empty()),
+                    )
+                    .find(|c| self.watchable(*c).is_some())
+            {
+                actions = actions.child(
+                    Button::new("finish-when", "Finish when…")
+                        .kind(ButtonKind::Bare)
+                        .size(ButtonSize::Small)
+                        .sign(Sign::Show)
+                        .on_press(act(cx, move |s, w, cx| {
+                            s.watch_card(card, "this is merged", Some(id), w, cx)
+                        })),
+                );
+            }
             if !e.task.plan.labels.is_empty() {
                 actions = actions.child(
                     div()

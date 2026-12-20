@@ -87,7 +87,7 @@ fn amount(text: &str) -> Option<Amount<'_>> {
 }
 
 /// The literal amount and its currency, for cited prices and spending limits.
-pub(super) fn prices(text: &str) -> impl Iterator<Item = (&str, &'static str, i128)> {
+pub(crate) fn prices(text: &str) -> impl Iterator<Item = (&str, &'static str, i128)> {
     text.char_indices().filter_map(|(at, c)| {
         if !(c.is_ascii_digit() || matches!(c, '$' | '€' | '£' | 'U' | 'E' | 'G'))
             || text[..at].ends_with(char::is_alphanumeric)

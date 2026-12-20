@@ -31,7 +31,7 @@ const LATE: f32 = 9.;
 pub(super) struct Front {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub check_menu: usize,
-    card: Option<CardId>,
+    pub(super) card: Option<CardId>,
     follows: Option<Task<()>>,
     pub tools: Arc<Tools>,
     coming: Coming,
@@ -111,6 +111,7 @@ impl Shell {
             return;
         };
         self.front.tools = feed.borrow_and_update().clone();
+        self.find_watch(cx);
         if self.front.talk.is_some() {
             self.refresh_talk(cx);
         }
@@ -132,6 +133,7 @@ impl Shell {
 
     fn take_tools(&mut self, tools: Arc<Tools>, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.front.tools, tools);
+        self.find_watch(cx);
         if self.front.talk.is_some()
             && (old.epoch != self.front.tools.epoch || self.front.tools.needs_about())
         {
@@ -304,6 +306,17 @@ impl Shell {
                     "Ctrl+Alt+P"
                 })
                 .on_press(self.on_shell(cx, |s, w, cx| s.open_talk(w, cx))),
+            item("page-watch", "Watch this", Sign::Show, "")
+                .disabled(
+                    self.open_page_id()
+                        .and_then(|id| self.watchable(id))
+                        .is_none(),
+                )
+                .on_press(self.on_shell(cx, |s, w, cx| {
+                    if let Some(id) = s.open_page_id() {
+                        s.watch_card(id, "this changes", None, w, cx)
+                    }
+                })),
             item("page-find", "Find in page…", Sign::Search, "find.show")
                 .on_press(self.on_shell(cx, |this, window, cx| this.find_words(window, cx))),
             item("page-read", "Reader", Sign::Answer, "page.reader")

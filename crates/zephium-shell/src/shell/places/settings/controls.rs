@@ -54,16 +54,19 @@ impl Shell {
     }
 
     pub(super) fn memory_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Row {
-        const PAGE: usize = 6;
+        const PAGE: usize = 8;
         let words = "memory search clear all forget facts remembered".into();
-        let mut row = SettingRow::new("memory", self.tr("Memory"));
-        if self.store.state.attention.facts.is_empty() {
-            return (
-                words,
-                row.about("Nothing remembered here yet.").into_any_element(),
-            );
-        }
-        if self.everyday.settings.controls.memory.is_none() {
+        let mut row = SettingRow::new("memory", "Saved memories");
+        if self.store.state.attention.facts.len() < PAGE {
+            self.everyday.settings.controls.memory = None;
+            self.everyday.settings.controls.offset = 0;
+            if self.store.state.attention.facts.is_empty() {
+                return (
+                    words,
+                    row.about("Nothing remembered here yet.").into_any_element(),
+                );
+            }
+        } else if self.everyday.settings.controls.memory.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a memory"));
             let sub = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -74,17 +77,20 @@ impl Shell {
             self.everyday.settings.controls.memory = Some((input, sub));
         }
         let controls = &self.everyday.settings.controls;
-        let Some((input, _)) = &controls.memory else {
-            return (words, row.into_any_element());
-        };
-        let query = input
-            .read(cx)
-            .value()
-            .trim()
-            .chars()
-            .take(256)
-            .collect::<String>()
-            .to_lowercase();
+        let query = controls
+            .memory
+            .as_ref()
+            .map(|(input, _)| {
+                input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .chars()
+                    .take(256)
+                    .collect::<String>()
+                    .to_lowercase()
+            })
+            .unwrap_or_default();
         let facts = &self.store.state.attention.facts;
         let matches = facts.values().filter(|(fact, _)| {
             if query.is_empty() {
@@ -98,16 +104,14 @@ impl Shell {
         });
         let count = matches.clone().count();
         let start = controls.offset.min(count.saturating_sub(1) / PAGE * PAGE);
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .gap(space::s12())
-            .child(SearchField::field(
-                input,
-                "Find a memory",
-                "",
-                size::kept() * 1.9,
-            ));
+        let mut list =
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::s12())
+                .children(controls.memory.as_ref().map(|(input, _)| {
+                    SearchField::field(input, "Find a memory", "", size::kept() * 1.9)
+                }));
         if count == 0 {
             list = list.child(
                 div()
@@ -123,8 +127,15 @@ impl Shell {
                 AppliesTo::Space(_) => "In this space",
                 AppliesTo::Workspace(_) => "In this workspace",
             };
+            let handle = window
+                .use_keyed_state(("memory-actions", index), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone();
+            let focused = handle.contains_focused(window, cx);
             list = list.child(
                 div()
+                    .track_focus(&handle)
+                    .group("memory-row")
                     .flex()
                     .flex_col()
                     .gap(space::s2())
@@ -142,26 +153,36 @@ impl Shell {
                                     .child(f.text.clone()),
                             )
                             .child(
-                                Button::new(("correct-memory", index), self.tr("Edit"))
-                                    .size(ButtonSize::Small)
-                                    .on_press(act(cx, move |this, w, cx| {
-                                        this.show_panel(Some(Panel::Knows), cx);
-                                        this.correct_fact(id, w, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new(("forget-memory", index), self.tr("Forget"))
-                                    .size(ButtonSize::Small)
-                                    .on_press(act(cx, move |this, w, cx| {
-                                        this.confirm_setting(
-                                            w,
-                                            "Forget this memory?".into(),
-                                            move |this, cx| {
-                                                this.browse(Ask::Edit(Intent::Forget(id)), cx);
-                                            },
-                                            cx,
-                                        )
-                                    })),
+                                div()
+                                    .flex()
+                                    .gap(space::s8())
+                                    .opacity(if focused { 1. } else { 0. })
+                                    .group_hover("memory-row", |el| el.opacity(1.))
+                                    .child(
+                                        Button::new(("correct-memory", index), self.tr("Edit"))
+                                            .size(ButtonSize::Small)
+                                            .on_press(act(cx, move |this, w, cx| {
+                                                this.show_panel(Some(Panel::Knows), cx);
+                                                this.correct_fact(id, w, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(("forget-memory", index), self.tr("Forget"))
+                                            .size(ButtonSize::Small)
+                                            .on_press(act(cx, move |this, w, cx| {
+                                                this.confirm_setting(
+                                                    w,
+                                                    "Forget this memory?".into(),
+                                                    move |this, cx| {
+                                                        this.browse(
+                                                            Ask::Edit(Intent::Forget(id)),
+                                                            cx,
+                                                        );
+                                                    },
+                                                    cx,
+                                                )
+                                            })),
+                                    ),
                             ),
                     )
                     .child(

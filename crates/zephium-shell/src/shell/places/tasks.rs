@@ -487,6 +487,27 @@ impl Shell {
                 )
                 .into_any_element();
         }
+        if !closed
+            && let Some((t, _)) = self.store.state.attention.tasks.get(&id)
+            && !t.run
+            && !t.review
+            && t.repeat.is_none()
+            && t.context.owner == zephium_host::product::Owner::Person
+            && let Some(card) = t
+                .context
+                .cards
+                .iter()
+                .copied()
+                .find(|c| self.watchable(*c).is_some())
+        {
+            row = row.answer(
+                Button::new(key("watch"), "Finish when…")
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, move |s, w, cx| {
+                        s.watch_card(card, "this is merged", Some(id), w, cx)
+                    })),
+            );
+        }
         row.into_any_element()
     }
 

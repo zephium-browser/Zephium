@@ -92,11 +92,11 @@ impl Records {
         for (&id, t) in &self.tasks {
             rows.insert(
                 (TaskDetails, id, 0),
-                match &t.watching {
-                    Some(w) => encode((t.order, &t.check, t.accepted_ms, w))?,
-                    None => encode((t.order, &t.check, t.accepted_ms))?,
-                },
+                encode((t.order, &t.check, t.accepted_ms))?,
             );
+            if let Some(w) = &t.watching {
+                rows.insert((Watches, id, 0), encode(w)?);
+            }
             for (i, e) in t.evidence.iter().enumerate() {
                 rows.insert((TaskEvidence, id, i as u64), encode(e)?);
             }
@@ -195,6 +195,13 @@ impl Records {
                             evidence: vec![],
                         },
                     );
+                }
+                Watches => {
+                    let row: watching::Watching = decode(body)?;
+                    let task = records.tasks.get_mut(&id).ok_or(Error::Invalid)?;
+                    if n != 0 || !row.valid(profile, id) || task.watching.replace(row).is_some() {
+                        return Err(Error::Invalid);
+                    }
                 }
                 TaskEvidence => {
                     let e: Evidence = decode(body)?;

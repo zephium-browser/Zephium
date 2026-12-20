@@ -110,7 +110,12 @@ class Site(http.server.BaseHTTPRequestHandler):
         # Signing out leads to the form at the one address that readers and
         # recorders may look at here.
         left = self.path == "/workflow" and self.headers.get("Referer", "").endswith("/try")
-        if self.path == "/signin" or left:
+        if self.path == "/watch":
+            cost = 849 if getattr(self.server, "camera_seen", False) else 949
+            self.server.camera_seen = True
+            data = (f'<title>Camera · ${cost}</title><main style="background:#174c42;color:white;padding:48px;min-height:100vh;font:20px system-ui">'
+                    f'<h1>Camera</h1><p>${cost}</p></main>').encode()
+        elif self.path == "/signin" or left:
             data = sign_in("Sign in", user="")
         elif self.path == "/change":
             data = sign_in("New password", secret="fixture-two")
@@ -271,6 +276,9 @@ def report(out, log, status, samples, windows):
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
                      "page place restored")
+    watch = os.getenv("ZEPHIUM_CHECK_ONLY") == "watch"
+    if watch:
+        required_steps = ("clean quit", "journey complete", "watch saved", "watch baseline", "watch changed", "watch seen")
     voice = os.getenv("ZEPHIUM_CHECK_ONLY") == "voice"
     if voice:
         required_steps = ("clean quit", "journey complete", "voice listening", "voice released",
@@ -287,7 +295,7 @@ def report(out, log, status, samples, windows):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    if not talk and not voice and (not {5, 60} <= set(samples) or elapsed == "missing"):
+    if not (talk or voice or watch) and (not {5, 60} <= set(samples) or elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")

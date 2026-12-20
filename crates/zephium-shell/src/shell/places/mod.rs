@@ -339,7 +339,7 @@ impl Shell {
 
     /// How many things wait for the person, for the sidebar.
     pub(super) fn waiting(&self) -> usize {
-        self.needs().len()
+        self.needs().len() + self.findings().len()
     }
 
     /// Work that ended and has not been looked at, the newest first.

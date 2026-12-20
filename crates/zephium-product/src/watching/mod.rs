@@ -5,9 +5,13 @@ use records::safe;
 use serde::{Deserialize, Serialize};
 use zephium_search::{Money, PriceReading, Request, Subject};
 
+mod findings;
+mod passages;
+mod plan;
 #[cfg(test)]
 mod tests;
 mod worker;
+pub use plan::*;
 
 pub const HOURLY: u32 = 60;
 const HISTORY: usize = 32;
@@ -56,7 +60,7 @@ impl Target {
                 below,
             } => {
                 valid_url(url)
-                    && url.starts_with("https://")
+                    && watch_address(url)
                     && safe(url, 8192)
                     && *below > 0
                     && currency.len() == 3
@@ -97,6 +101,10 @@ impl Start {
 #[derive(Clone)]
 pub enum WatchAsk {
     Start(Start),
+    Pin(Revision, Box<Options>),
+    Edit(Key, Box<Options>),
+    Seen(Key, String, bool),
+    MakeTask(Key, String),
     Interval(Key, u32),
     Limit(Key, i64),
     Pause(Key, bool),
@@ -142,6 +150,8 @@ pub struct Sample {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Watching {
+    #[serde(default)]
+    pub plan: Option<Plan>,
     pub key: Key,
     pub scope: Scope,
     pub target: Target,
@@ -159,6 +169,8 @@ pub struct Watching {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Waiting {
+    Battery,
+    Ended,
     Paused,
     Offline,
     Disabled,
@@ -178,6 +190,7 @@ impl Watching {
     ) -> Self {
         let spread = u128::from_be_bytes(task.bytes()) % 60_000;
         Self {
+            plan: None,
             key: Key {
                 task,
                 generation: ResourceId::generate(),
@@ -202,7 +215,9 @@ impl Watching {
     }
 
     pub fn waiting(&self, now: i64, online: bool) -> Waiting {
-        if self.paused {
+        if self.ended(now) {
+            Waiting::Ended
+        } else if self.paused {
             Waiting::Paused
         } else if self.next_ms <= now && !online {
             Waiting::Offline
@@ -246,6 +261,7 @@ impl Watching {
 
     pub(super) fn valid(&self, profile: ProfileId, id: ResourceId) -> bool {
         self.key.task == id
+            && self.plan.as_ref().is_none_or(|p| p.valid(self))
             && self.target.valid()
             && match &self.target {
                 Target::Place(_) => self.request.is_none(),
@@ -279,6 +295,8 @@ impl Watching {
 }
 
 pub enum Reading {
+    Passages(Vec<String>),
+    Sync(Box<Sync>),
     Place(Observation, String),
     Absent,
     Price(Money, PriceReading),
@@ -287,6 +305,11 @@ pub enum Reading {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Problem {
+    Account,
+    Cloud,
+    Allowance,
+    Conflict,
+    Gone,
     Person,
     SignIn,
     Blocked,
@@ -301,6 +324,11 @@ pub enum Problem {
 impl Problem {
     pub fn words(self) -> &'static str {
         match self {
+            Self::Account => "Sign back into the same account to sync. Local watches still work.",
+            Self::Cloud => "Cloud watching is unavailable. You can still watch locally.",
+            Self::Allowance => "Monthly checks used up. Local watches still work.",
+            Self::Conflict => "This watch changed on another device. Check your account.",
+            Self::Gone => "This page is gone. I kept the last value.",
             Self::Person => "This page needs you to confirm you’re a person.",
             Self::SignIn => "This page asks you to sign in.",
             Self::Blocked => "This site won’t let Zephium read the page.",
@@ -342,9 +370,17 @@ impl Watching {
                 };
                 (
                     method,
-                    text,
+                    text.clone(),
                     Some(w.at.url.clone()),
-                    w.satisfied(&w.at, &value),
+                    match self
+                        .plan
+                        .as_ref()
+                        .and_then(|p| Rule::parse(&p.options.words))
+                    {
+                        Some(Rule::Change) => self.last_value().is_some_and(|s| s.value != text),
+                        Some(Rule::Price(..)) | None => w.satisfied(&w.at, &value),
+                        Some(rule) => rule.matches(&text),
+                    },
                 )
             }
             (Target::Place(w), Reading::Absent) if w.condition == Condition::Appeared => {
@@ -422,5 +458,58 @@ impl Watching {
             url,
             matched,
         })
+    }
+}
+
+pub fn watch_address(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return true;
+    }
+    #[cfg(all(debug_assertions, feature = "watch-check"))]
+    if fixture_url(url) {
+        return true;
+    }
+    false
+}
+
+#[cfg(all(debug_assertions, feature = "watch-check"))]
+pub fn fixture_url(url: &str) -> bool {
+    std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("watch")
+        && std::env::var("ZEPHIUM_CHECK_PORT")
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some_and(|port| port > 0 && url == format!("http://127.0.0.1:{port}/watch"))
+}
+
+#[cfg(all(debug_assertions, feature = "watch-check"))]
+impl ProductService {
+    pub async fn check_price(&self, scope: Scope, title: String) -> Result<(), Error> {
+        self.on_worker(move |w| {
+            let row = w
+                .watches(Some(scope.space))?
+                .into_iter()
+                .next()
+                .ok_or(Error::Missing)?;
+            if !matches!(&row.target,Target::Price{url,..} if fixture_url(url)) {
+                return Err(Error::Invalid);
+            }
+            let amount = title
+                .strip_prefix("Camera · $")
+                .ok_or(Error::Invalid)?
+                .to_string();
+            w.now = row.next_ms;
+            w.finish_look(
+                row.key,
+                row.next_ms,
+                Ok(Reading::Price(
+                    Money {
+                        currency: "USD".into(),
+                        amount,
+                    },
+                    PriceReading::ProductPage,
+                )),
+            )
+        })
+        .await
     }
 }

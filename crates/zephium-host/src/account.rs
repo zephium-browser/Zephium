@@ -42,6 +42,9 @@ fn device_label(version: &str) -> String {
 pub(super) struct Hosted(pub(crate) Arc<Service>);
 
 impl Hosted {
+    pub(crate) fn session(&self) -> &Service {
+        &self.0
+    }
     pub fn base(&self) -> String {
         self.0.origin()
     }
@@ -96,6 +99,10 @@ impl LeadCredential for Bearer {
 }
 /// Lazily bind the account to the card profile. Do not start account UI or polling.
 pub(crate) fn card_session(store: &Arc<SqliteStore>) -> Option<Hosted> {
+    let session = session(store)?;
+    session.0.signed_in().then_some(session)
+}
+pub(crate) fn session(store: &Arc<SqliteStore>) -> Option<Hosted> {
     let version = crate::launch::version()?;
     let session = Service::new(
         Arc::new(AppSettings(Arc::downgrade(store))),
@@ -104,5 +111,5 @@ pub(crate) fn card_session(store: &Arc<SqliteStore>) -> Option<Hosted> {
         version,
     )
     .ok()?;
-    session.signed_in().then(|| Hosted(Arc::new(session)))
+    Some(Hosted(Arc::new(session)))
 }

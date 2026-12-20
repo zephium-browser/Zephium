@@ -359,6 +359,7 @@ impl Book {
             _ => return Err(Refusal::Invalid),
         };
         let session = session.map_err(|e| match e {
+            StartError::SignIn => Refusal::SignIn,
             StartError::NotSetUp => Refusal::NotSetUp,
             StartError::Off => Refusal::Off,
             StartError::Run(e) => refusal(e),

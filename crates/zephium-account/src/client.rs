@@ -1,7 +1,10 @@
 //! HTTP calls to the account service. Bodies are bounded, redirects refused,
 //! and nothing a server says is logged or passed on as text.
 
+#[path = "client_watch.rs"]
+mod watching;
 use std::time::Duration;
+pub use watching::WatchCall;
 
 use reqwest::header::{
     HeaderMap, HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
@@ -817,6 +820,11 @@ fn classify(status: StatusCode, headers: &HeaderMap, body: &[u8]) -> AccountErro
             retry_after: retry_after(headers),
         },
         (401, _) => AccountError::SignedOut,
+        (503, "email_unavailable") if headers.contains_key(RETRY_AFTER) => {
+            AccountError::RateLimited {
+                retry_after: retry_after(headers),
+            }
+        }
         (429, _) => AccountError::RateLimited {
             retry_after: retry_after(headers),
         },
@@ -906,6 +914,10 @@ mod tests {
         assert_eq!(
             classify(StatusCode::SERVICE_UNAVAILABLE, &HeaderMap::new(), taken),
             AccountError::Unavailable
+        );
+        assert_eq!(
+            classify(StatusCode::SERVICE_UNAVAILABLE, &headers, taken),
+            AccountError::RateLimited { retry_after: 42 }
         );
     }
 

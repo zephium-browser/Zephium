@@ -173,7 +173,7 @@ impl ProductStore {
         let version = db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .map_err(error)?;
-        if version < 67 {
+        if version < 68 {
             let backup = existing
                 .then(|| migrate::verified_copy(&db, root, profile))
                 .transpose()

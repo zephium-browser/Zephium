@@ -118,6 +118,7 @@ pub struct Face {
 
 pub struct Board {
     pub faces: HashMap<CardId, Face>,
+    pub watches: HashMap<CardId, gpui::SharedString>,
     pub media: Media,
     pub look: Look,
     /// Width a page is laid out at: the open card's width.
@@ -201,6 +202,7 @@ impl Board {
             reduce_motion: false,
             icons: Default::default(),
             runs: HashMap::new(),
+            watches: HashMap::new(),
             needed: None,
             in_use: None,
             shell,

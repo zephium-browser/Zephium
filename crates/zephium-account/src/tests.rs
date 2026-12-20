@@ -1057,3 +1057,97 @@ async fn removing_cancels_an_upload_under_way_before_it_is_sent() {
     assert!(order[0].starts_with("PUT ") && order[1].starts_with("DELETE "));
     assert_eq!(held.account.view().avatar, None);
 }
+
+#[tokio::test]
+async fn watches_bind_the_session_and_reject_bad_cursors_and_routes() {
+    use crate::{Client, Origin, WatchCall};
+    let (origin, seen) = server(Box::new(|r| {
+        if !r.headers.contains("authorization: bearer token-1") {
+            return refusal(401, "unauthorized");
+        }
+        if r.is("GET /v1/watches/findings?cursor=19") {
+            return ok(r#"{"schema_version":1,"items":[],"cursor":"19","more":false}"#);
+        }
+        if r.is("POST /v1/watches/findings/7/ignore") {
+            return (204, String::new(), String::new());
+        }
+        if r.is("POST /v1/watches")
+            && r.headers
+                .contains("idempotency-key: 2e297857-c49d-4c06-b940-fc552b939989")
+        {
+            return ok(r#"{"schema_version":1,"generation":1}"#);
+        }
+        ok(r#"{"schema_version":2}"#)
+    }))
+    .await;
+    let client = Client::new(Origin::parse(&origin).unwrap()).unwrap();
+    let token = AccountToken::new("token-1".into()).unwrap();
+    assert!(client.watches(&token, WatchCall::List).await.is_err());
+    let created = client
+        .watches(
+            &token,
+            WatchCall::Create(
+                "2e297857-c49d-4c06-b940-fc552b939989".into(),
+                serde_json::json!({"minutes":60}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["generation"], 1);
+    let list = client
+        .watches(&token, WatchCall::Findings(19))
+        .await
+        .unwrap();
+    assert_eq!(list["cursor"], "19");
+    client
+        .watches(&token, WatchCall::Seen(7, true))
+        .await
+        .unwrap();
+    assert!(client
+        .watches(&token, WatchCall::Delete("../account".into()))
+        .await
+        .is_err());
+    assert_eq!(seen.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn deletion_requires_its_own_code_and_the_same_session() {
+    let (origin, seen) = server(Box::new(|r| {
+        if r.headers.contains("authorization: bearer token-1") {
+            if r.is("POST /v1/account/deletion/code") {
+                return (202, String::new(), r#"{"accepted":true}"#.into());
+            }
+            if r.is("POST /v1/account/deletion") {
+                return if r.body == r#"{"otp":"024681"}"# {
+                    (202, String::new(), r#"{"status":"deleting"}"#.into())
+                } else {
+                    refusal(401, "invalid_code")
+                };
+            }
+        }
+        account_routes(r)
+    }))
+    .await;
+    let vault = MemoryVault::with(&origin, "token-1");
+    let settings = Arc::new(MemorySettings::default());
+    let account = service(&origin, vault.clone(), settings.clone());
+    account.send_deletion_code().await.unwrap();
+    assert_eq!(
+        account.delete_account("123456").await,
+        Err(AccountError::InvalidCode)
+    );
+    assert!(account.signed_in());
+    let replacement = service(
+        &origin,
+        MemoryVault::with(&origin, "token-2"),
+        settings.clone(),
+    );
+    assert!(!account.same_session(&replacement).unwrap());
+    assert!(account
+        .same_session(&service(&origin, vault.clone(), settings))
+        .unwrap());
+    account.delete_account("024681").await.unwrap();
+    assert!(!account.signed_in());
+    assert!(!vault.present(&origin).unwrap());
+    assert_eq!(requests(&seen, "POST /v1/account/deletion").len(), 2);
+}

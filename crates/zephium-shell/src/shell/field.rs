@@ -104,7 +104,7 @@ pub struct FieldState {
     /// Words typed elsewhere and not sent, by where they were typed.
     drafts: VecDeque<(FieldPlace, Draft)>,
     /// Words sent to the agent, cleared once the run is accepted.
-    pending: Option<(FieldPlace, String)>,
+    pub(super) pending: Option<(FieldPlace, String)>,
     /// The open page's address as the field was given it: not a draft.
     address: Option<String>,
 }
@@ -639,6 +639,17 @@ impl Shell {
         };
         let Some(at) = self.field_place() else { return };
         self.show_panel(None, cx);
+        if let Pick::Agent(words) | Pick::Search { words, .. } = &pick
+            && let Some(condition) = super::watch::request(words)
+        {
+            if let Some(id) = self
+                .open_page_id()
+                .or_else(|| self.canvas_selection(cx).first().copied())
+            {
+                return self.watch_card(id, condition, None, window, cx);
+            }
+            return self.notice("Choose a page or a piece to watch first.", cx);
+        }
         if let Pick::Copy(answer) = &pick {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(answer.copy.clone()));
             self.notice("Result copied", cx);

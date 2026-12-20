@@ -34,6 +34,7 @@ mod switcher;
 #[cfg(test)]
 mod tests;
 mod view;
+mod watch;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1727,6 +1728,9 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_account(window, cx) || self.close_watch(window, cx) {
+            return;
+        }
         if self.cancel_side_drag(cx) || cx.stop_active_drag(window) {
             cx.notify();
             return;

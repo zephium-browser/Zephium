@@ -14,6 +14,7 @@ mod workflows;
 
 #[derive(Default)]
 pub(super) struct Connected {
+    pub(super) watch: super::watch::Watches,
     pub(super) agent: agent::Agent,
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
@@ -69,6 +70,7 @@ impl Shell {
             cx,
         );
         self.project_work(window, cx);
+        self.follow_watches(cx);
         self.read_clock(cx);
     }
     pub(super) fn disconnect_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -77,6 +79,9 @@ impl Shell {
         self.connected.agent = Default::default();
         self.connected.workflow = Default::default();
         self.connected.map = Default::default();
+        self.connected.watch = Default::default();
+        self.board.borrow_mut().watches.clear();
+        self.follow_watches(cx);
         self.flow = Default::default();
         self.board.borrow_mut().runs.clear();
         self.show_answer(None, cx);
@@ -99,6 +104,7 @@ impl Shell {
         self.project_workflow(window, cx);
     }
     pub(super) fn project_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_watches(cx);
         self.project_places(cx);
         self.project_pieces(cx);
         self.restore_agent(window, cx);

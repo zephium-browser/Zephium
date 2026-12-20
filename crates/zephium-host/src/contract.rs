@@ -303,6 +303,7 @@ pub struct Done {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     NotSetUp,
+    SignIn,
     /// The person turned the agent off.
     Off,
     Run(runs::Error),
@@ -381,7 +382,6 @@ impl Drop for Slot {
     }
 }
 pub struct Window {
-    temporary: bool,
     export_store: std::sync::Weak<zephium_store::SqliteStore>,
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
@@ -398,6 +398,7 @@ pub struct Window {
     pub drafts: Vec<(FieldPlace, String)>,
     /// Nothing of this window outlives it.
     pub private: bool,
+    pub temporary: bool,
 }
 pub struct Writer {
     _slot: Slot,
@@ -422,6 +423,51 @@ impl Writer {
 impl Window {
     pub fn slot(&self) -> u8 {
         self.slot
+    }
+    #[cfg(all(debug_assertions, feature = "watch-check"))]
+    pub fn check_price(
+        &self,
+        title: String,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let service = self.service.clone();
+        let scope = self.issued.canvas.scope;
+        let allowed = self.temporary && !self.private;
+        async move {
+            if !allowed {
+                return Err(Error::Invalid);
+            }
+            service.check_price(scope, title).await
+        }
+    }
+    pub fn watch_allowance(
+        &self,
+    ) -> impl Future<Output = Option<crate::watching::Allowance>> + Send + 'static {
+        let store = (!self.temporary
+            && !self.private
+            && crate::door::window_scope(self.queue.id, self.issued.window, true))
+        .then(|| self.export_store.upgrade())
+        .flatten();
+        async move {
+            let store = store?;
+            tokio::spawn(async move {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(12),
+                    crate::watching::allowance(store),
+                )
+                .await
+                .ok()
+                .flatten()
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+    }
+    pub fn watch_status(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<(crate::watching::Key, crate::watching::Waiting)>>
+    {
+        self.service.watching.subscribe()
     }
     pub fn watches(
         &self,

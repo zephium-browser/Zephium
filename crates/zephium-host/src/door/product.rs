@@ -70,6 +70,10 @@ impl Product {
             .map(|()| self.writer.book(scope, call));
         async move { reply?.await }
     }
+    #[cfg(all(debug_assertions, feature = "watch-check"))]
+    pub(crate) async fn check_price(&self, scope: Scope, title: String) -> Result<(), Error> {
+        self.writer.check_price(scope, title).await
+    }
     pub(crate) async fn watches(&self, scope: Scope) -> Result<Vec<watching::Watching>, Error> {
         self.check(scope.profile)?;
         self.writer.watches(scope).await

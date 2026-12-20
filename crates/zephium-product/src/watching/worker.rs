@@ -53,6 +53,18 @@ impl Worker<'_> {
                 };
                 url
             }
+            CardKind::Piece(id) => {
+                let View::Workflows(flows) = self.read(scope, Query::Workflows)? else {
+                    return Err(Error::Missing);
+                };
+                flows
+                    .into_iter()
+                    .flat_map(|f| f.collects)
+                    .find(|c| c.id == id)
+                    .ok_or(Error::Missing)?
+                    .at
+                    .url
+            }
             CardKind::Search(id) => {
                 let View::Search {
                     query,
@@ -103,6 +115,16 @@ impl Worker<'_> {
         base: Revision,
     ) -> Result<Operation, Error> {
         let (row, title) = self.prepare_watch(scope, &start)?;
+        self.save_watch(row, title, base)
+    }
+
+    fn save_watch(
+        &mut self,
+        row: Watching,
+        title: String,
+        base: Revision,
+    ) -> Result<Operation, Error> {
+        let scope = row.scope;
         let id = row.key.task;
         let task = Task {
             id,
@@ -140,7 +162,50 @@ impl Worker<'_> {
             .revision;
         let key = match ask {
             WatchAsk::Start(start) => return self.start_watch(scope, start, revision),
-            WatchAsk::Pause(k, _)
+            WatchAsk::Pin(changed, options) => {
+                let target = options.target().ok_or(Error::Invalid)?;
+                if options.until.is_some_and(|t| t <= self.now) {
+                    return Err(Error::Invalid);
+                }
+                if options.account.is_none()
+                    && self
+                        .records
+                        .tasks
+                        .values()
+                        .filter_map(|t| t.watching.as_ref())
+                        .filter(|w| w.remote().is_none())
+                        .count()
+                        >= LOCAL_LIMIT
+                {
+                    return Err(Error::Capacity);
+                }
+                let task_revision = options
+                    .complete
+                    .map(|id| {
+                        self.completion(scope, id, options.card)
+                            .map(|(_, version)| version)
+                    })
+                    .transpose()?;
+                let (mut row, title) = self.prepare_watch(
+                    scope,
+                    &Start {
+                        card: options.card,
+                        changed,
+                        target,
+                        minutes: Some(options.minutes),
+                    },
+                )?;
+                row.next_ms = self.now;
+                row.signed_in = options.signed;
+                let mut plan = Plan::new(*options);
+                plan.task_revision = task_revision;
+                row.plan = Some(plan);
+                return self.save_watch(row, title, revision);
+            }
+            WatchAsk::Seen(k, ..)
+            | WatchAsk::Edit(k, _)
+            | WatchAsk::MakeTask(k, ..)
+            | WatchAsk::Pause(k, _)
             | WatchAsk::Limit(k, _)
             | WatchAsk::Interval(k, _)
             | WatchAsk::UseSignIn(k, _)
@@ -149,6 +214,9 @@ impl Worker<'_> {
         let (mut row, mut task) = self.current_watch(key)?;
         if scope.space != row.scope.space {
             return Err(Error::Missing);
+        }
+        if row.plan.is_some() {
+            return self.update_plan(row, task, ask, revision);
         }
         let details = self
             .records
@@ -268,7 +336,7 @@ impl Worker<'_> {
         Ok(())
     }
 
-    fn watches(&mut self, space: Option<SpaceId>) -> Result<Vec<Watching>, Error> {
+    pub(super) fn watches(&mut self, space: Option<SpaceId>) -> Result<Vec<Watching>, Error> {
         if !self.watches_allowed {
             return Ok(vec![]);
         }
@@ -280,7 +348,7 @@ impl Worker<'_> {
             .values()
             .filter_map(|d| d.watching.as_ref())
         {
-            if space.is_some_and(|s| s != row.scope.space) || space.is_none() && row.paused {
+            if space.is_some_and(|s| s != row.scope.space) || space.is_none() && !row.scheduled() {
                 continue;
             }
             rows.push(row);
@@ -309,8 +377,11 @@ impl Worker<'_> {
         reading: Result<Reading, Problem>,
     ) -> Result<(), Error> {
         let (mut row, task) = self.current_watch(key)?;
-        if row.paused || row.next_ms != deadline || self.now < deadline {
+        if !row.scheduled() || row.next_ms != deadline || self.now < deadline {
             return Err(Error::Conflict);
+        }
+        if row.plan.is_some() {
+            return self.finish_plan(row, task, reading);
         }
         let check = self.records.tasks[&key.task].check.clone();
         let observation = match &reading {
@@ -423,7 +494,7 @@ impl Worker<'_> {
     }
 }
 
-fn short(text: &str) -> String {
+pub(super) fn short(text: &str) -> String {
     text[..text.floor_char_boundary(180.min(text.len()))].to_owned()
 }
 

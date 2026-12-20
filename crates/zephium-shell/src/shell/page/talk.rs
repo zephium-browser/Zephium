@@ -251,6 +251,9 @@ impl Shell {
         let Some(talk) = &self.front.talk else { return };
         let typed = spoken.is_none();
         let mut words = spoken.unwrap_or_else(|| talk.input.read(cx).value().trim().to_owned());
+        if let Some(condition) = crate::shell::watch::request(&words) {
+            return self.watch_card(id, condition, None, w, cx);
+        }
         if words.is_empty() {
             return;
         }
@@ -852,14 +855,22 @@ impl Shell {
         }
         if can_ask && let Some(about) = &tools.about {
             if let Some(marked) = &about.marked {
-                body = body.child(
-                    div()
-                        .p(space::s12())
-                        .rounded(radius::row())
-                        .bg(look.fill.quiet)
-                        .step(text::reading())
-                        .child(answer::short(marked, 320)),
-                );
+                body =
+                    body.child(
+                        div()
+                            .p(space::s12())
+                            .rounded(radius::row())
+                            .bg(look.fill.quiet)
+                            .step(text::reading())
+                            .child(answer::short(marked, 320))
+                            .child(Button::new("watch-marked", "Watch this").on_press(
+                                self.on_shell(cx, |s, w, cx| {
+                                    if let Some(id) = s.open_page_id() {
+                                        s.watch_card(id, "this changes", None, w, cx)
+                                    }
+                                }),
+                            )),
+                    );
             }
             if empty && !self.talking_here() && t.input.read(cx).value().is_empty() {
                 let mut questions = div().flex_none().flex().flex_col();
