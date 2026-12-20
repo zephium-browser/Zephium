@@ -4952,7 +4952,6 @@ fn window_menu_popup_anchor(
     scaled_menu_anchor(x, y, size, frame_scale, window_scale)
 }
 
-// The frame supplies CSS pixels. The native menu consumes window DIPs.
 fn scaled_menu_anchor(
     x: f64,
     y: f64,

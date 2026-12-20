@@ -1142,8 +1142,6 @@ impl Stage {
     }
 }
 
-// A frame lays out its pages and sidebar in the CSS pixels of its own
-// WebView2. Other hosts, including mini windows, still use monitor DIPs.
 static CHROME_SCALES: Mutex<BTreeMap<isize, f64>> = Mutex::new(BTreeMap::new());
 
 pub fn set_window_chrome_scale(parent: isize, scale: Option<f64>) -> bool {

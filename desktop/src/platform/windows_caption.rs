@@ -139,7 +139,6 @@ impl Geometry {
             left,
             displacement,
             dpi,
-            // This strip spans the whole window even when there is no page.
             reveal_height: (8.0 * scale).round() as i32,
         }
     }

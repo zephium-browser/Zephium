@@ -66,7 +66,6 @@ pub fn watch(window: &WebviewWindow, on: bool) {
     }
 }
 
-/// A change of frame scale can move the card edge past a stationary pointer.
 pub(super) fn refresh(owner: HWND) {
     let mut cursor = POINT::default();
     // SAFETY: a plain read of the pointer's screen position.
@@ -123,14 +122,11 @@ fn is_front(window: HWND, front: HWND) -> bool {
 }
 
 fn edge_hit(px: i32, last_px: Option<i32>, scale: f64, near: bool, card: f64) -> (bool, bool) {
-    // Both positions must use the same grid, even across a zoom or DPI change.
     let x = f64::from(px) / scale;
     let step = last_px.map_or(0.0, |last| f64::from(px - last) / scale);
     (at_edge(x, step, near), x <= card)
 }
 
-/// The physical distance from the window's left edge and the current frame scale,
-/// when it is over the window itself and not another one laid over it.
 fn local_x(window: HWND, cursor: POINT) -> Option<(i32, f64)> {
     let mut at = cursor;
     let mut client = RECT::default();

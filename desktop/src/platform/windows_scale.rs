@@ -1,6 +1,3 @@
-//! The main frame lays out the sidebar in WebView2 CSS pixels. Its
-//! rasterization scale can include text scaling as well as monitor DPI.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -87,8 +84,6 @@ pub fn watch_window_scale(window: &WebviewWindow, shell: CallbackHandle) {
     });
 }
 
-// Keep the monitor DPI fallback unless both changes can be observed.
-// The controller owns its listeners. They hold no controller or window.
 fn observe(
     controller: &ICoreWebView2Controller,
     refresh: impl Fn(&ICoreWebView2Controller) + Clone + 'static,

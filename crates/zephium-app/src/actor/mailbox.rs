@@ -1299,8 +1299,6 @@ fn enqueue(
         // back. This preserves its ordering relative to intervening commands
         // while preventing a page from crowding out a renderer-death or final
         // source update with repeated callbacks for one tab.
-        // A queued divider release still needs the size that preceded it.
-        // Only the trailing burst can replace a live window measurement.
         if critical && !matches!(command, Command::SetWindowSize(_)) {
             if let Some(key) = recovery_key(&command) {
                 if let Some(index) = commands
@@ -1328,9 +1326,6 @@ fn enqueue(
     Ok(())
 }
 
-/// Native state transitions whose loss can leave the shell out of sync with
-/// the host. They receive reserved admission and may displace older
-/// presentation facts at the absolute lifecycle ceiling.
 fn command_is_critical(command: &Command) -> bool {
     #[cfg(feature = "work-execution")]
     if matches!(command, Command::WorkWake) {
