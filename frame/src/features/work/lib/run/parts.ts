@@ -215,8 +215,6 @@ function factParts(
   const parts: RunPart[] = [];
   for (const run of runs) {
     const going = live(run);
-    // Every part of a run draws on the same page groups and unread pages:
-    // build them once per run rather than once per part.
     const groups = pageGroups(run, recorded);
     const unreads = unreadPages(run);
     for (const fact of run.parts ?? []) {

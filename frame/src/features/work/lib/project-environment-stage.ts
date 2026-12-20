@@ -151,8 +151,6 @@ export function unreadPages(execution: WorkExecutionFact): UnreadPage[] {
 }
 function openedGroups(execution: WorkExecutionFact, recorded: readonly WorkPageV1[]): PageGroup[] {
   const opened = recorded.filter((page) => page.execution === execution.id);
-  // A step's page, indexed once: the same records were scanned for every
-  // step. The first record for a step is the one the scan found.
   const byStep = new Map<string, WorkPageV1>();
   for (const page of opened) if (!byStep.has(page.step)) byStep.set(page.step, page);
   const byUrl = new Map<string, PageGroup>();
