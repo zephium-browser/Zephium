@@ -31,8 +31,6 @@
   let retryButton: HTMLButtonElement | undefined = $state();
   let list: HTMLUListElement | undefined = $state();
 
-  // A tab change may arrive before the reopen reply. Read once after the
-  // pending opens settle, even if the active tab and count didn't change.
   $effect(() => {
     if (opening.size) return;
     const owner = profile;

@@ -210,7 +210,6 @@ test("a failed reopen refreshes closed tabs without replaying the action", async
   await mail.click();
   expect(reopen).toHaveBeenCalledTimes(2);
   expect(screen.getByRole("alert").query()).toBeNull();
-  // Reopened can mean deferred. Keep the row while the host still returns it.
   expect(mail.query()).not.toBeNull();
 });
 
