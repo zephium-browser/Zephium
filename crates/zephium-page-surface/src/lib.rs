@@ -430,6 +430,11 @@ impl Surface {
     }
 
     #[cfg(windows)]
+    pub fn native_keyboard(&self) -> bool {
+        self.native.native_keyboard()
+    }
+
+    #[cfg(windows)]
     pub fn replay_letter(&self, letter: char) -> Result<()> {
         self.native.letter(letter)
     }

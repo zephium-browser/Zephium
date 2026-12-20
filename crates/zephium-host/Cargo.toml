@@ -51,7 +51,7 @@ zephium-blocker = { workspace = true, features = ["runtime", "runtime-exact"] }
 windows = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
     "Win32_System_DataExchange", "Win32_System_Ole", "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_System_Console", "Win32_System_Memory", "Win32_System_Pipes",
+    "Win32_System_Console", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_RemoteDesktop",
     "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 

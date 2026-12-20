@@ -42,6 +42,10 @@ pub enum Fault {
     RecognitionDenied,
     /// No input device, or it would not start.
     NoMicrophone,
+    #[cfg(windows)]
+    MicrophoneBusy,
+    #[cfg(windows)]
+    WorkerBusy,
     /// The on-device recognizer cannot serve this language here.
     LanguageUnavailable,
     /// Siri and Dictation are off in System Settings, so the on-device

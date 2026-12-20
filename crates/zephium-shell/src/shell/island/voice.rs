@@ -60,6 +60,15 @@ impl Shell {
                                 s.listen_voice(issue == Fault::NeedsConsent, w, cx)
                             } else {
                                 s.cancel_voice(cx);
+                                #[cfg(all(debug_assertions, feature = "check-app"))]
+                                {
+                                    s.voice.settings_requested = true;
+                                    println!("FAIL voice system settings requested");
+                                }
+                                #[cfg(not(any(
+                                    test,
+                                    all(debug_assertions, feature = "check-app")
+                                )))]
                                 cx.open_url(setting)
                             }
                         })),
@@ -85,7 +94,7 @@ impl Shell {
     }
 }
 
-fn help(issue: Fault) -> (&'static str, &'static str) {
+pub(in crate::shell) fn help(issue: Fault) -> (&'static str, &'static str) {
     let (mic, speech, input, language, output) = if cfg!(windows) {
         (
             "ms-settings:privacy-microphone",
@@ -108,17 +117,30 @@ fn help(issue: Fault) -> (&'static str, &'static str) {
             "This language needs online recognition. Let the system send audio for this request?",
             "",
         ),
+        #[cfg(windows)]
+        Fault::MicrophoneDenied => ("Allow microphone access in Windows Settings.", mic),
+        #[cfg(not(windows))]
         Fault::MicrophoneDenied => ("Allow microphone access for Zephium.", mic),
         Fault::RecognitionDenied => ("Allow speech recognition for Zephium.", speech),
         Fault::DeviceLost => (
             "The microphone disconnected. Choose an input and try again.",
             input,
         ),
+        #[cfg(windows)]
+        Fault::NoMicrophone => ("Connect a microphone or choose one in Sound.", input),
+        #[cfg(not(windows))]
         Fault::NoMicrophone => ("Choose an available microphone in Sound.", input),
+        #[cfg(windows)]
+        Fault::MicrophoneBusy => ("Close the other app using the microphone.", ""),
+        #[cfg(windows)]
+        Fault::WorkerBusy => ("Please wait a moment and try again.", ""),
         Fault::LanguageUnavailable | Fault::Unsupported => {
             ("Install speech recognition for this language.", language)
         }
         Fault::DictationOff => ("Turn on Dictation in Keyboard settings.", language),
+        #[cfg(windows)]
+        Fault::Recognizer => ("Speech recognition couldn’t continue.", ""),
+        #[cfg(not(windows))]
         Fault::Recognizer => (
             "Speech recognition stopped. Check your speech language.",
             language,

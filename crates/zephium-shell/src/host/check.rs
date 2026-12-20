@@ -6,6 +6,16 @@ use zephium_core::{ports::engine::NativeDispatch, product::PagePosition};
 
 #[cfg(windows)]
 impl Surfaces {
+    pub(crate) fn voice_item(&self, id: CardId) -> Option<zephium_core::ids::ItemId> {
+        self.main.as_ref()?.borrow().resident(id).map(|p| p.item)
+    }
+
+    pub(crate) fn native_keyboard(&self, id: CardId) -> bool {
+        self.surfaces
+            .get(&id)
+            .is_some_and(|(_, surface)| surface.native_keyboard())
+    }
+
     pub(crate) fn presentation_status(&self, id: CardId) -> String {
         let Some(main) = &self.main else {
             return "no host".into();

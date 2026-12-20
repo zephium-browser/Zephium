@@ -7,8 +7,14 @@ use std::{
     time::{Duration, Instant},
 };
 pub use zephium_voice::{
-    Control, Conversation, Ending, Fault, Listener, Stop, SystemVoice, Utterance, HOLD,
+    Control, Conversation, Ending, Fault, Listener, Stop, SystemVoice, Utterance, HOLD, MAX_MS,
 };
+#[cfg(windows)]
+mod window;
+#[cfg(windows)]
+pub use window::VoiceWindow;
+#[cfg(windows)]
+pub use zephium_engine::VoiceChord;
 struct Latest {
     level: [f32; 5],
     words: Option<String>,
@@ -95,6 +101,9 @@ impl Input {
 pub fn listen(voice: Arc<dyn Conversation>, control: Arc<Control>) -> Result<Input, Fault> {
     static BUSY: AtomicBool = AtomicBool::new(false);
     if BUSY.swap(true, Ordering::AcqRel) {
+        #[cfg(windows)]
+        return Err(Fault::WorkerBusy);
+        #[cfg(not(windows))]
         return Err(Fault::NoMicrophone);
     }
     let (wake, rx) = async_channel::bounded(1);
@@ -140,7 +149,7 @@ pub fn speak(
 }
 
 /// A page can deliver a shortcut before focus moves to the shell, so its
-/// release may still go to the page. Only sample that one key while held.
+/// release may still go to the page. Only sample the shortcut while held.
 #[cfg(windows)]
 pub fn pressed(key: u32) -> bool {
     // SAFETY: this reads the current state of a single virtual key.

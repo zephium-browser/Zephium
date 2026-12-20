@@ -251,7 +251,24 @@ impl Shell {
     }
 
     /// A page in front kept the keys and says which command they were for.
-    pub fn page_keys(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub fn page_keys(
+        &mut self,
+        item: zephium_core::ids::ItemId,
+        id: &str,
+        at: std::time::Instant,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cfg!(windows) && id == "work.dictate" {
+            if self
+                .front_card()
+                .is_some_and(|card| self.pages.borrow().owns_item(card, item))
+                && matches!(self.place, crate::shell::Place::Open(_))
+            {
+                self.voice_press(at, window, cx);
+            }
+            return;
+        }
         if let Some(known) = known(id) {
             let (focus, action) = (self.focus.clone(), (known.action)());
             window.defer(cx, move |window, cx| {
