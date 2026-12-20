@@ -78,11 +78,12 @@ test("a file's size reads as the system writes it", () => {
 });
 
 test("a path's folder and name split at either separator", () => {
-  expect(splitPath("/home/me/notes/trip.md")).toEqual({
+  expect(splitPath("notes/a\\b.md", false)).toEqual({ folder: "notes/", name: "a\\b.md" });
+  expect(splitPath("/home/me/notes/trip.md", false)).toEqual({
     folder: "/home/me/notes/",
     name: "trip.md",
   });
-  expect(splitPath("C:\\Users\\me\\notes\\trip.md")).toEqual({
+  expect(splitPath("C:\\Users\\me\\notes\\trip.md", true)).toEqual({
     folder: "C:\\Users\\me\\notes\\",
     name: "trip.md",
   });
