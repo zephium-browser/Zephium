@@ -442,31 +442,23 @@ impl Window {
         // computed. A gap at another node changes the view's own tree.
         let mut built = Vec::with_capacity(gaps.len());
         let mut unchanged = true;
-        let mut same_roots = true;
         for gap in gaps {
             let (gap, gap_layout) = self.lay_out_gap(gap, cx)?;
             built.push(gap);
-            match gap_layout {
-                GapLayout::Unchanged => {}
-                GapLayout::Changed => unchanged = false,
-                GapLayout::NewRoot => {
-                    same_roots = false;
-                    break;
-                }
+            // Stop at the first offset change. A later gap could overwrite
+            // the value a reader between them must see during fallback.
+            if matches!(gap_layout, GapLayout::NewRoot)
+                || self.fonts_stale()
+                || crate::fast::layers::invalidate::offset_read_changed(
+                    self,
+                    &self.rendered_frame.retained.records[previous].dependencies,
+                )
+            {
+                self.layout_engine.as_mut().unwrap().release_kept(&kept);
+                self.stash_gaps(built);
+                return None;
             }
-        }
-        if !same_roots
-            || self.fonts_stale()
-            || crate::fast::layers::invalidate::offset_read_changed(
-                self,
-                &self.rendered_frame.retained.records[previous].dependencies,
-            )
-        {
-            // The view around them is built after all; the views built so
-            // far are taken over by their elements there, not built twice.
-            self.layout_engine.as_mut().unwrap().release_kept(&kept);
-            self.stash_gaps(built);
-            return None;
+            unchanged &= matches!(gap_layout, GapLayout::Unchanged);
         }
 
         self.next_frame
@@ -545,7 +537,7 @@ impl Window {
         }
         let records = &self.rendered_frame.retained.records;
         let record = &records[previous];
-        if read_an_offset(&record.dependencies)
+        if read_an_offset(&record.own_dependencies)
             || cx.notified_dependencies_changed(&record.own_dependencies)
             || !self.hovers_unchanged(&record.own_hovers)
         {
@@ -566,6 +558,10 @@ impl Window {
                     return None;
                 }
                 gaps.push(index);
+            } else if read_an_offset(&nested.dependencies) {
+                // A gap can change an offset during prepaint. Only reads
+                // inside rebuilt gaps are guaranteed to run again.
+                return None;
             }
             index += nested.nested + 1;
         }
@@ -1183,7 +1179,19 @@ impl Window {
         hovers.extend_from_slice(&own_hovers);
         hovers.extend_from_slice(&copied_hovers);
         hovers.extend_from_slice(gap_hovers);
-        let record = &mut self.next_frame.retained.records[*index];
+        let target = &mut self.next_frame.retained;
+        if target.records[*index].is_cached() {
+            // Only the gaps read offsets. Keep their current reads, including
+            // paint, without retaining old scroll handles or versions.
+            let mut offsets = crate::fast::layers::invalidate::OffsetReads::default();
+            for gap in gaps {
+                if let Some(&child) = target.by_id.get(&gap.global_id) {
+                    offsets = offsets.union(&target.records[child].dependencies.offset_reads);
+                }
+            }
+            target.records[*index].dependencies.offset_reads = offsets;
+        }
+        let record = &mut target.records[*index];
         record.paint_range = start..end;
         record.paint = PaintStatus::Painted { source: None };
         record.hover_dependencies = hovers.into();

@@ -1404,23 +1404,37 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
 fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
     run(|b| {
         let ids = notes(b, 2)?;
-        b.update(|s, w, cx| {
-            s.focus_canvas(w, cx);
-            s.select(ids[0].0, cx);
-        })?;
-        for _ in 0..12 {
-            b.cx.advance_clock(zephium_ui::motion::FADE);
-            draw(b)?;
-        }
-        let start = b.update(|s, _, cx| s.canvas.read(cx).camera())?;
+        // A late note read can move focus into the editor. Exercise both
+        // focus states deliberately, once the new notes have arrived.
+        b.settle(|_| true, |s| s.notes.len() == 2 && s.focus_note.is_none())?;
         let counts = || (bench::SIDE.get(), bench::FIELD.get());
-        let before = counts();
-        for n in 1..=4 {
-            let camera = Camera::new(start.center + Point::new(n as f32, 0.), start.zoom());
-            b.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.set_camera(camera, cx)))?;
-            draw(b)?;
+        for editing in [false, true] {
+            b.update(|s, w, cx| {
+                if editing {
+                    s.notes[&ids[0].0].0.update(cx, |v, cx| v.focus(w, cx));
+                } else {
+                    s.focus_canvas(w, cx);
+                    s.select(ids[0].0, cx);
+                }
+            })?;
+            for _ in 0..12 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+            let start = b.update(|s, w, cx| {
+                let state = &s.notes[&ids[0].0].0.read(cx).state;
+                assert_eq!(state.read(cx).focus_handle(cx).is_focused(w), editing);
+                s.canvas.read(cx).camera()
+            })?;
+            let before = counts();
+            for n in 1..=4 {
+                let camera = Camera::new(start.center + Point::new(n as f32, 0.), start.zoom());
+                b.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.set_camera(camera, cx)))?;
+                draw(b)?;
+            }
+            assert_eq!(counts(), before, "editing = {editing}");
         }
-        assert_eq!(counts(), before);
+        let before = counts();
         b.update(|s, _, cx| s.select(ids[1].0, cx))?;
         draw(b)?;
         assert!(bench::SIDE.get() > before.0);
