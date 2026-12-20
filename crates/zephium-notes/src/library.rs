@@ -806,6 +806,51 @@ impl Library {
         })
     }
 
+    pub fn indexed_revision(&self, id: &str) -> Option<(String, i64)> {
+        self.index
+            .get(id)
+            .ok()
+            .flatten()
+            .filter(|r| r.editable && !r.trashed())
+            .map(|r| (r.revision, r.size))
+    }
+
+    /// Move only within the owned tree, preserving file identity and never replacing a sibling.
+    pub fn file_in(&mut self, id: &str, folder: &str) -> Result<NoteResponse> {
+        if !folder.is_empty() && (folder.len() > 120 || stem_for(folder) != folder) {
+            return Ok(error(NoteError::Invalid));
+        }
+        let Some(row) = self.index.get(id)? else {
+            return Ok(error(NoteError::NotFound));
+        };
+        if row.trashed() {
+            return Ok(error(NoteError::NotFound));
+        }
+        if directory_of(&row.path) != folder {
+            let Some(path) = unique_path(folder, stem_of(&row.path), |candidate| {
+                self.taken(candidate, None)
+            }) else {
+                return Ok(error(NoteError::Capacity));
+            };
+            let meta = self.folder.rename(&row.path, &path)?;
+            let row = Row {
+                path,
+                modified: meta.modified,
+                identity: meta.identity,
+                ..row
+            };
+            self.index.relocate(&row)?;
+            return Ok(NoteResponse::Applied {
+                request_id: String::new(),
+                summary: row.summary(),
+            });
+        }
+        Ok(NoteResponse::Applied {
+            request_id: String::new(),
+            summary: row.summary(),
+        })
+    }
+
     /// Writes an imported note under a known identity, keeping its dates.
     pub fn import(
         &mut self,

@@ -491,6 +491,12 @@ pub const REGISTRY: &[CommandSpec] = &[
     // Never Alt on Windows: Ctrl+Alt is AltGr on many layouts. History takes
     // the browser's own key; its full page moves to Shift.
     command(
+        "note.picture",
+        "Save page picture to Notes",
+        split("CmdOrCtrl+Alt+Shift+E", "Ctrl+Shift+J"),
+        Group::Window,
+    ),
+    command(
         "tool.notes",
         "Notes",
         split("CmdOrCtrl+Shift+E", "Ctrl+Shift+E"),

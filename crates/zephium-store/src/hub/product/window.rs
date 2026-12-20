@@ -4,6 +4,7 @@ use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, Resou
 
 /// Window edits share the product transaction, revision and change feed.
 pub enum CanvasEdit {
+    FileNote(ResourceId, String, bool),
     Planner(PlannerEdit),
     Intent(Intent),
     App(AppAction),
@@ -79,7 +80,9 @@ impl CanvasEdit {
     pub(super) fn metadata(&self, scope: Scope) -> Option<String> {
         match self {
             Self::Intent(intent) => edits::metadata(scope, intent),
-            Self::Note { note: Some(id), .. } => Some(format!("note:{id}")),
+            Self::FileNote(id, ..) | Self::Note { note: Some(id), .. } => {
+                Some(format!("note:{id}"))
+            }
             Self::Reorder { .. } => Some(format!("order:{}", scope.space)),
             _ => None,
         }
@@ -260,6 +263,7 @@ impl Edit<'_> {
             CanvasEdit::OpenAddress { .. }
                 | CanvasEdit::BrowseChild { .. }
                 | CanvasEdit::Intent(Intent::Open { .. })
+                | CanvasEdit::FileNote(_, _, true)
                 | CanvasEdit::Note { note: None, .. }
                 | CanvasEdit::DropText(..)
                 | CanvasEdit::Media { .. }
@@ -521,6 +525,65 @@ impl Edit<'_> {
                     "UPDATE product SET last_workspace=?1,last_space=?2",
                     params![w.to_string(), sidebar.to_string()],
                 )?;
+                Ok(())
+            }
+            CanvasEdit::FileNote(id, title, pin) => {
+                require(bounded(&title, 1024))?;
+                if !contains(db, "SELECT 1 FROM user_resources WHERE id=?1", id)? {
+                    if !pin {
+                        return Ok(());
+                    }
+                    let document = DocumentNode {
+                        kind: "doc".into(),
+                        content: vec![DocumentNode {
+                            kind: "paragraph".into(),
+                            content: vec![],
+                            text: None,
+                            attrs: None,
+                            marks: vec![],
+                        }],
+                        text: None,
+                        attrs: None,
+                        marks: vec![],
+                    };
+                    self.resource_with_id(
+                        id,
+                        ResourceDraft {
+                            title: title.clone(),
+                            content: ResourceContent::Note {
+                                document: NoteDocument {
+                                    version: 1,
+                                    document,
+                                },
+                            },
+                            related: vec![],
+                            pinned: false,
+                        },
+                    )?;
+                }
+                found(contains(
+                    db,
+                    "SELECT 1 FROM user_resources WHERE id=?1 AND kind='note' AND trashed=0",
+                    id,
+                )?)?;
+                let cards = db
+                    .prepare_cached(
+                        "UPDATE cards SET title=?2 WHERE kind ->> '$.Note'=?1 RETURNING id",
+                    )?
+                    .query_map(params![id.to_string(), title], |r| parse(r.get(0)?))?
+                    .collect::<Result<Vec<CardId>>>()?;
+                for card in cards {
+                    self.refresh(card)?;
+                }
+                if pin {
+                    self.open(
+                        Open::Reference {
+                            kind: CardKind::Note(id),
+                            title,
+                        },
+                        Origin::Field,
+                    )?;
+                }
                 Ok(())
             }
             CanvasEdit::Note { note, text } => self.note(w, note, text, None),

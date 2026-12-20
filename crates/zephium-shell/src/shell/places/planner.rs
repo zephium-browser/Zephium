@@ -886,6 +886,10 @@ impl Shell {
                     "Add notes"
                 })
                 .default_value(initial);
+            let mut input = input;
+            if !steps {
+                zephium_ui::parts::inline::links(&mut input, p::valid_url, cx);
+            }
             input.focus(w, cx);
             input
         });
@@ -900,6 +904,11 @@ impl Shell {
                 return;
             }
             if matches!(event, InputEvent::Change) {
+                if !steps {
+                    text.update(cx, |input, cx| {
+                        zephium_ui::parts::inline::links(input, p::valid_url, cx)
+                    });
+                }
                 cx.notify();
             }
             if matches!(
@@ -1137,6 +1146,7 @@ impl Shell {
         };
         let change = match key {
             "enter" | "i" => return self.unfold(id, key == "i", window, cx),
+            "g" => return self.start_focus(25, Some(id), cx),
             "e" => {
                 let done = plan.list == List::Done;
                 return self.tick_task(id, done, cx);
@@ -1189,6 +1199,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("i", "Edit steps"),
     ("a", "Give to agent"),
     ("e", "Done or reopen"),
+    ("g", "Focus for 25 minutes"),
     ("t", "Today"),
     ("s", "Schedule"),
     ("d", "Deadline"),

@@ -99,32 +99,14 @@ impl Shell {
                 &e.text,
                 if e.steps { "Steps" } else { "Notes" },
                 rows,
+                {
+                    let weak = cx.weak_entity();
+                    move |url, _, cx| {
+                        let _ = weak.update(cx, |s, _| s.open_page(url, p::Origin::Field));
+                    }
+                },
             ));
         if !e.steps {
-            for (i, url) in value
-                .split_whitespace()
-                .map(|s| s.trim_matches(['(', ')', '.', ',', '<', '>']))
-                .filter(|s| {
-                    (s.starts_with("https://") || s.starts_with("http://")) && p::valid_url(s)
-                })
-                .take(8)
-                .enumerate()
-            {
-                let url = url.to_owned();
-                body = body.child(
-                    div()
-                        .id(("note-link", i))
-                        .cursor_pointer()
-                        .one_line()
-                        .step(text::small())
-                        .text_color(look.ink.secondary)
-                        .underline()
-                        .child(format!("Open {}", url.split('/').nth(2).unwrap_or(&url)))
-                        .on_click(cx.listener(move |s, _, _, _| {
-                            s.open_page(url.clone(), p::Origin::Field)
-                        })),
-                );
-            }
             for (i, line) in value
                 .split_inclusive('\n')
                 .enumerate()
@@ -163,18 +145,17 @@ impl Shell {
                 );
             }
             let mut actions = div().flex().gap(space::s8()).items_center().mt(space::s8());
-            let edit = Button::new(
-                "edit-steps",
-                if e.task.plan.steps.is_empty() {
-                    "Add steps"
+            let edit = div()
+                .id("edit-steps")
+                .cursor_pointer()
+                .step(text::label())
+                .text_color(look.ink.secondary)
+                .child(if e.task.plan.steps.is_empty() {
+                    "Add a step"
                 } else {
                     "Steps"
-                },
-            )
-            .kind(ButtonKind::Bare)
-            .size(ButtonSize::Small)
-            .sign(Sign::Rename)
-            .on_press(act(cx, |s, w, cx| s.switch_editor(w, cx)));
+                })
+                .on_click(cx.listener(|s, _, w, cx| s.switch_editor(w, cx)));
             actions = actions.child(edit);
             if let Some((workspace, card)) = e
                 .task

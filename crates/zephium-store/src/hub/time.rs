@@ -61,6 +61,156 @@ fn place_key(place: &Place) -> &str {
     }
 }
 
+pub(super) fn add_hours(
+    tx: &Connection,
+    tallies: &[HourTally],
+    keep_from_hour: i64,
+) -> rusqlite::Result<()> {
+    {
+        let mut add = tx.prepare_cached(
+            "INSERT INTO time_spent(hour, place, spent_ms, opens) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(hour, place) DO UPDATE SET
+                     spent_ms = min(spent_ms + excluded.spent_ms, 3600000),
+                     opens = opens + excluded.opens",
+        )?;
+        for tally in tallies {
+            let place = place_key(&tally.place);
+            if place.len() > MAX_SITE_BYTES || tally.hour < keep_from_hour {
+                continue;
+            }
+            add.execute(params![
+                tally.hour,
+                place,
+                tally.tally.spent_ms.clamp(0, 3_600_000),
+                tally.tally.opens
+            ])?;
+        }
+    }
+    tx.execute("DELETE FROM time_spent WHERE hour < ?1", [keep_from_hour])?;
+    Ok(())
+}
+pub(super) fn add_focus(tx: &Connection, record: &FocusRecord, day: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO focus_sessions(started_ms, ended_ms, day, focused_ms, rounds, completed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(started_ms) DO UPDATE SET
+                 ended_ms = excluded.ended_ms, focused_ms = excluded.focused_ms,
+                 rounds = excluded.rounds, completed = excluded.completed",
+        params![
+            record.started_ms,
+            record.ended_ms.max(record.started_ms),
+            day,
+            record.focused_ms.max(0),
+            record.rounds,
+            record.completed
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM focus_sessions WHERE started_ms IN (
+                 SELECT started_ms FROM focus_sessions
+                 ORDER BY started_ms DESC LIMIT -1 OFFSET ?1
+             )",
+        [MAX_FOCUS_SESSIONS],
+    )?;
+    Ok(())
+}
+
+pub(super) fn summarize(conn: &Connection, query: &TimeQuery) -> rusqlite::Result<TimeReport> {
+    if !query.valid() {
+        return Err(invalid_data("invalid time query"));
+    }
+    let from = query.from_hour;
+    let to = from + query.span_hours();
+    let width = i64::from(query.bucket_hours);
+    let count = query.buckets.min(MAX_REPORT_BUCKETS) as usize;
+    let site = query.site.as_deref();
+    let mut report = TimeReport {
+        buckets: vec![BucketTime::default(); count],
+        ..TimeReport::default()
+    };
+
+    // With a site, every total is that site's own; Work never matches it.
+    let mut totals = conn.prepare_cached(
+        "SELECT (hour - ?1) / ?3, place = '', sum(spent_ms) FROM time_spent
+             WHERE hour >= ?1 AND hour < ?2 AND (?4 IS NULL OR place = ?4)
+             GROUP BY 1, 2",
+    )?;
+    let rows = totals.query_map(params![from, to, width, site], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, bool>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (index, work, spent) = row?;
+        if let Some(bucket) = usize::try_from(index)
+            .ok()
+            .and_then(|index| report.buckets.get_mut(index))
+        {
+            if work {
+                bucket.work_ms += spent;
+            } else {
+                bucket.browse_ms += spent;
+            }
+        }
+    }
+
+    let mut previous = conn.prepare_cached(
+        "SELECT place = '', sum(spent_ms) FROM time_spent
+             WHERE hour >= ?1 AND hour < ?2 AND (?3 IS NULL OR place = ?3)
+             GROUP BY 1",
+    )?;
+    let rows = previous.query_map(params![from - query.span_hours(), from, site], |row| {
+        Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    for row in rows {
+        match row? {
+            (true, spent) => report.previous.work_ms += spent,
+            (false, spent) => report.previous.browse_ms += spent,
+        }
+    }
+
+    let mut ranked = conn.prepare_cached(
+        "SELECT place, sum(spent_ms) AS spent, sum(opens) FROM time_spent
+             WHERE hour >= ?1 AND hour < ?2 AND place <> '' AND (?3 IS NULL OR place = ?3)
+             GROUP BY place HAVING spent > 0 OR sum(opens) > 0
+             ORDER BY spent DESC, place LIMIT ?4",
+    )?;
+    let rows = ranked.query_map(params![from, to, site, MAX_REPORT_SITES as i64], |row| {
+        Ok(SiteTime {
+            site: row.get(0)?,
+            spent_ms: row.get(1)?,
+            opens: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(u32::MAX),
+            series: Vec::new(),
+        })
+    })?;
+    for row in rows {
+        report.sites.push(row?);
+    }
+
+    let mut series = conn.prepare_cached(
+        "SELECT (hour - ?1) / ?3, spent_ms FROM time_spent
+             WHERE hour >= ?1 AND hour < ?2 AND place = ?4",
+    )?;
+    for entry in report.sites.iter_mut().take(HIGHLIGHTED_SITES) {
+        entry.series = vec![0; count];
+        let rows = series.query_map(params![from, to, width, entry.site], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (index, spent) = row?;
+            if let Some(slot) = usize::try_from(index)
+                .ok()
+                .and_then(|index| entry.series.get_mut(index))
+            {
+                *slot += spent;
+            }
+        }
+    }
+    Ok(report)
+}
+
 impl Hub {
     fn time_profile(&mut self, profile: ProfileId) -> rusqlite::Result<&mut Connection> {
         if !self.registry.contains(&profile)
@@ -108,27 +258,7 @@ impl Hub {
                 ))
             };
         }
-        {
-            let mut add = tx.prepare_cached(
-                "INSERT INTO time_spent(hour, place, spent_ms, opens) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(hour, place) DO UPDATE SET
-                     spent_ms = min(spent_ms + excluded.spent_ms, 3600000),
-                     opens = opens + excluded.opens",
-            )?;
-            for tally in tallies {
-                let place = place_key(&tally.place);
-                if place.len() > MAX_SITE_BYTES || tally.hour < keep_from_hour {
-                    continue;
-                }
-                add.execute(params![
-                    tally.hour,
-                    place,
-                    tally.tally.spent_ms.clamp(0, 3_600_000),
-                    tally.tally.opens
-                ])?;
-            }
-        }
-        tx.execute("DELETE FROM time_spent WHERE hour < ?1", [keep_from_hour])?;
+        add_hours(&tx, tallies, keep_from_hour)?;
         // The receipt and additive updates share the exact commit boundary.
         // Its insertion trigger retains the newest bounded receipt cohort.
         // The actor's per-profile FIFO cannot commit a later activity batch past
@@ -171,98 +301,8 @@ impl Hub {
             return Err(invalid_data("invalid time query"));
         }
         let conn = self.time_profile(profile)?;
-        let from = query.from_hour;
-        let to = from + query.span_hours();
-        let width = i64::from(query.bucket_hours);
-        let count = query.buckets.min(MAX_REPORT_BUCKETS) as usize;
-        let site = query.site.as_deref();
-        let mut report = TimeReport {
-            buckets: vec![BucketTime::default(); count],
-            ..TimeReport::default()
-        };
-
-        // With a site, every total is that site's own; Work never matches it.
-        let mut totals = conn.prepare_cached(
-            "SELECT (hour - ?1) / ?3, place = '', sum(spent_ms) FROM time_spent
-             WHERE hour >= ?1 AND hour < ?2 AND (?4 IS NULL OR place = ?4)
-             GROUP BY 1, 2",
-        )?;
-        let rows = totals.query_map(params![from, to, width, site], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, bool>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (index, work, spent) = row?;
-            if let Some(bucket) = usize::try_from(index)
-                .ok()
-                .and_then(|index| report.buckets.get_mut(index))
-            {
-                if work {
-                    bucket.work_ms += spent;
-                } else {
-                    bucket.browse_ms += spent;
-                }
-            }
-        }
-
-        let mut previous = conn.prepare_cached(
-            "SELECT place = '', sum(spent_ms) FROM time_spent
-             WHERE hour >= ?1 AND hour < ?2 AND (?3 IS NULL OR place = ?3)
-             GROUP BY 1",
-        )?;
-        let rows = previous.query_map(params![from - query.span_hours(), from, site], |row| {
-            Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?))
-        })?;
-        for row in rows {
-            match row? {
-                (true, spent) => report.previous.work_ms += spent,
-                (false, spent) => report.previous.browse_ms += spent,
-            }
-        }
-
-        let mut ranked = conn.prepare_cached(
-            "SELECT place, sum(spent_ms) AS spent, sum(opens) FROM time_spent
-             WHERE hour >= ?1 AND hour < ?2 AND place <> '' AND (?3 IS NULL OR place = ?3)
-             GROUP BY place HAVING spent > 0 OR sum(opens) > 0
-             ORDER BY spent DESC, place LIMIT ?4",
-        )?;
-        let rows = ranked.query_map(params![from, to, site, MAX_REPORT_SITES as i64], |row| {
-            Ok(SiteTime {
-                site: row.get(0)?,
-                spent_ms: row.get(1)?,
-                opens: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(u32::MAX),
-                series: Vec::new(),
-            })
-        })?;
-        for row in rows {
-            report.sites.push(row?);
-        }
-
-        let mut series = conn.prepare_cached(
-            "SELECT (hour - ?1) / ?3, spent_ms FROM time_spent
-             WHERE hour >= ?1 AND hour < ?2 AND place = ?4",
-        )?;
-        for entry in report.sites.iter_mut().take(HIGHLIGHTED_SITES) {
-            entry.series = vec![0; count];
-            let rows = series.query_map(params![from, to, width, entry.site], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-            })?;
-            for row in rows {
-                let (index, spent) = row?;
-                if let Some(slot) = usize::try_from(index)
-                    .ok()
-                    .and_then(|index| entry.series.get_mut(index))
-                {
-                    *slot += spent;
-                }
-            }
-        }
-        Ok(report)
+        summarize(conn, query)
     }
-
     pub(crate) fn clear_time(
         &mut self,
         profile: ProfileId,
@@ -281,28 +321,7 @@ impl Hub {
             return Err(invalid_data("focus storage unavailable"));
         }
         let tx = self.meta.transaction()?;
-        tx.execute(
-            "INSERT INTO focus_sessions(started_ms, ended_ms, day, focused_ms, rounds, completed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(started_ms) DO UPDATE SET
-                 ended_ms = excluded.ended_ms, focused_ms = excluded.focused_ms,
-                 rounds = excluded.rounds, completed = excluded.completed",
-            params![
-                record.started_ms,
-                record.ended_ms.max(record.started_ms),
-                day,
-                record.focused_ms.max(0),
-                record.rounds,
-                record.completed
-            ],
-        )?;
-        tx.execute(
-            "DELETE FROM focus_sessions WHERE started_ms IN (
-                 SELECT started_ms FROM focus_sessions
-                 ORDER BY started_ms DESC LIMIT -1 OFFSET ?1
-             )",
-            [MAX_FOCUS_SESSIONS],
-        )?;
+        add_focus(&tx, record, day)?;
         tx.commit()
     }
 

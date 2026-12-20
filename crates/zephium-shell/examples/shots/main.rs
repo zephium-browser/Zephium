@@ -26,6 +26,7 @@ use zephium_shell::{Chrome, Command, Shell};
 use zephium_ui::Appearance;
 
 mod facts;
+mod notebook;
 mod planner;
 mod runs;
 mod searches;
@@ -86,6 +87,7 @@ enum Shot {
     /// A recorded run, at one of its moments.
     Replay(Moment),
     /// Full, writing one, two hundred, none.
+    Notebook(u8),
     Tasks(u8),
     Needs(u8),
     Knows(u8),
@@ -191,6 +193,14 @@ impl Shot {
             Shot::Island(k) => format!("island-{}", ISLANDS[k as usize]),
             Shot::RunFailed => "run-failed".into(),
             Shot::Replay(m) => format!("replay-{m:?}").to_lowercase(),
+            Shot::Notebook(n) => [
+                "notes-full",
+                "notes-beside",
+                "time-full",
+                "time-beside",
+                "focus-paused",
+            ][n as usize]
+                .into(),
             Shot::Tasks(n) => [
                 "tasks-today",
                 "tasks-writing",
@@ -287,6 +297,11 @@ const ALL: &[Shot] = &[
     Shot::Answer(3),
     Shot::RunFailed,
     Shot::RunSetUp,
+    Shot::Notebook(0),
+    Shot::Notebook(1),
+    Shot::Notebook(2),
+    Shot::Notebook(3),
+    Shot::Notebook(4),
     Shot::Tasks(0),
     Shot::Tasks(1),
     Shot::Tasks(2),
@@ -522,6 +537,9 @@ async fn prepare(
     };
     seed.populate(shot).await?;
     let (product, writer) = connect().await?;
+    if matches!(shot, Shot::Notebook(0 | 1)) {
+        notebook::seed(&product).await?;
+    }
     Ok((product, writer, seed.sample))
 }
 
@@ -661,7 +679,7 @@ impl Seed {
         if shot == Shot::Tasks(8) {
             return planner::pins(self).await;
         }
-        if matches!(shot, Shot::Tasks(_)) {
+        if matches!(shot, Shot::Tasks(_) | Shot::Notebook(_)) {
             let topic = if shot == Shot::Tasks(7) {
                 "Lisbon"
             } else {
@@ -1658,6 +1676,17 @@ fn render(
             }
             act(&mut cx, &|s, w, cx| s.command(Command::Sidebar, w, cx))?;
             for _ in 0..12 {
+                wait(&cx, Duration::from_millis(80));
+                draw(&mut cx)?;
+            }
+        }
+        Shot::Notebook(n) => {
+            if let Some(id) = first.filter(|_| matches!(n, 1 | 3 | 4)) {
+                act(&mut cx, &|s, w, cx| s.show_page(id, w, cx))?;
+                draw(&mut cx)?;
+            }
+            act(&mut cx, &|s, _, cx| notebook::show(s, n, cx))?;
+            for _ in 0..8 {
                 wait(&cx, Duration::from_millis(80));
                 draw(&mut cx)?;
             }

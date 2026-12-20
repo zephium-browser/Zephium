@@ -524,6 +524,15 @@ impl FocusSession {
         true
     }
 
+    /// The countdown displays whole remaining minutes. An allowance can end sooner.
+    pub fn next_wake(&self, now: i64) -> std::time::Duration {
+        let remaining = self.phase_ends_ms.saturating_sub(now).max(1);
+        let delay = self
+            .next_change_ms()
+            .saturating_sub(now)
+            .clamp(0, 1 + (remaining - 1) % MINUTE_MS);
+        std::time::Duration::from_millis(delay as u64)
+    }
     /// The next moment the session changes on its own.
     pub fn next_change_ms(&self) -> i64 {
         self.allowances
@@ -541,6 +550,38 @@ impl FocusSession {
             completed,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusOptions {
+    pub shut: Vec<String>,
+    pub breaks: bool,
+    pub goal: Option<u16>,
+}
+impl FocusOptions {
+    pub fn valid(&self) -> bool {
+        self.shut.len() <= MAX_BLOCKED_SITES
+            && self
+                .shut
+                .iter()
+                .all(|v| normalize_site(v).as_ref() == Some(v))
+            && self.goal.is_none_or(|n| (1..=1440).contains(&n))
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct Overview {
+    pub report: TimeReport,
+    pub last_week: i64,
+    pub workspaces: Vec<(String, i64)>,
+    pub focused_today: i64,
+    pub options: FocusOptions,
+}
+#[derive(Clone, Debug)]
+pub struct Round {
+    pub started: i64,
+    pub ended: i64,
+    pub workspace: Option<crate::product::WorkspaceId>,
+    pub task: Option<crate::ids::ResourceId>,
 }
 
 #[cfg(test)]
