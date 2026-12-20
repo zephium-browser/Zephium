@@ -208,7 +208,6 @@
 
   onDestroy(clearAction);
 
-  // A late reply must not clear a newer menu or announce a previous action.
   function beginAction() {
     clearAction();
     action = new AbortController();
