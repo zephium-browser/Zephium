@@ -1068,7 +1068,6 @@ fn run_with(
                         u32::from(limit),
                     ) {
                         Ok(visits) => {
-                            // A full page implies there may be more; a short one is the end.
                             let next = (visits.len() == usize::from(limit))
                                 .then(|| visits.last().map(|visit| visit.id))
                                 .flatten();
@@ -1080,7 +1079,6 @@ fn run_with(
                                 removed: None,
                             }
                         }
-                        // An unreadable page is not the end of the list.
                         Err(_) => StoreReadResult::HistorySurfaceFailed { token, profile },
                     }
                 }
