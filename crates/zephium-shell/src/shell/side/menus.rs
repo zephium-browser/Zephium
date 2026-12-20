@@ -200,6 +200,24 @@ impl Shell {
             .card(id)
             .is_some_and(|card| matches!(card.kind, m::CardKind::Page(_)))
         {
+            first.push(
+                self.item("duplicate-page", "Duplicate page", cx, move |s, _, _| {
+                    if let Some(url) = s.store.address(id).map(str::to_owned) {
+                        s.open_page(url, m::Origin::Card(id));
+                    }
+                }),
+            );
+            for (below, key, label) in [
+                (false, "others", "Close other pages"),
+                (true, "below", "Close pages below"),
+            ] {
+                if !self.page_neighbours(id, below).is_empty() {
+                    first.push(self.item(key, label, cx, move |s, w, cx| {
+                        let ids = s.page_neighbours(id, below);
+                        s.remove(ids, w, cx);
+                    }));
+                }
+            }
             first.push(self.item("make-app", "Add to apps", cx, move |s, _, _| {
                 s.enqueue(m::Ask::App(zephium_core::product::AppAction::Make(id)));
             }));
@@ -263,8 +281,65 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn space_mark(&self) -> Option<(Sign, u8)> {
+        use zephium_core::spaces::SpaceIcon;
+        let p = &self.store.state.places;
+        let look = &p.spaces.iter().find(|s| s.id == p.space)?.look;
+        if look.icon.is_none() && look.color == 0 {
+            return None;
+        }
+        let sign = match look.icon {
+            Some(SpaceIcon::Symbol(i)) => super::outline::SYMBOLS
+                .get(i as usize)
+                .map(|s| s.1)
+                .unwrap_or(Sign::Canvas),
+            _ => Sign::Canvas,
+        };
+        Some((sign, look.color))
+    }
+
+    pub(in crate::shell) fn restore_space(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some((id, rev, _)) = self.store.state.places.removed_space else {
+            return;
+        };
+        self.quiet(cx);
+        self.then(m::Ask::RestoreSpace(id, rev), move |s, d, w, cx| {
+            if d.is_some() {
+                s.select_space(id, w, cx)
+            }
+        });
+        self.focus.focus(w, cx);
+    }
+    fn remove_space(&mut self, id: m::SpaceId, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let p = &self.store.state.places;
+        let Some(next) = p.spaces.iter().find(|s| s.id != id).map(|s| s.id) else {
+            return;
+        };
+        if p.space != id {
+            return;
+        }
+        self.leave_space(w, cx);
+        self.then(m::Ask::Today(next), move |s, d, w, cx| {
+            let moved = d.is_some() && s.store.state.places.space == next;
+            s.switched(d, w, cx);
+            if moved {
+                s.then(m::Ask::RemoveSpace(id), move |s, d, _, cx| {
+                    if d.is_some() {
+                        s.say_once("Space removed".into(), Sign::Folder, cx);
+                        s.notices.undo_space = Some(id);
+                    } else {
+                        s.notice(
+                            "Couldn’t remove the space. Check whether another window is using it.",
+                            cx,
+                        );
+                    }
+                });
+            }
+        });
+    }
+
     /// Every space, to switch to in one choice, and making or naming one.
-    pub(super) fn space_menu(&self, cx: &mut Context<Self>) -> Menu {
+    pub(in crate::shell) fn space_menu(&self, cx: &Context<Self>) -> Menu {
         let current = self.store.state.places.space;
         let spaces = self.store.state.places.spaces.iter().enumerate();
         let spaces = spaces.map(|(i, space)| {
@@ -287,9 +362,81 @@ impl Shell {
         });
         let new = self.item("new-space", "New space", cx, Shell::create_space);
         let rename = self.item("rename-space", "Rename this space", cx, Shell::rename_space);
-        Menu::new("space-menu", size::menu_wide())
-            .group(spaces.collect())
-            .group(vec![new.sign(Sign::Add), rename.sign(Sign::Rename)])
+        let mut menu = Menu::new("space-menu", size::menu_wide()).group(spaces.collect());
+        let mut actions = vec![new.sign(Sign::Add), rename.sign(Sign::Rename)];
+        let p = &self.store.state.places;
+        if let Some((index, space)) = p.spaces.iter().enumerate().find(|(_, s)| s.id == current) {
+            use zephium_core::spaces::SpaceIcon;
+            for (key, name, to) in neighbours(index, p.spaces.len()) {
+                actions.push(self.item(key, name, cx, move |s, _, _| {
+                    s.enqueue(m::Ask::OrderSpace(current, to));
+                }));
+            }
+            let icons = super::outline::SYMBOLS
+                .iter()
+                .copied()
+                .map(Some)
+                .chain([None])
+                .enumerate()
+                .map(|(i, choice)| {
+                    let mut next = space.clone();
+                    next.look.icon = choice.map(|_| SpaceIcon::Symbol(i as u8));
+                    let same = next.look.icon == space.look.icon;
+                    let (name, sign) = choice.unwrap_or(("Default", Sign::Canvas));
+                    let item = self
+                        .item(("space-icon", i), name, cx, move |s, _, _| {
+                            s.enqueue(m::Ask::Edit(Intent::SaveSpace(next.clone())));
+                        })
+                        .sign(sign);
+                    if same {
+                        item.ticked()
+                    } else {
+                        item
+                    }
+                })
+                .collect();
+            let colors = ["Default", "Accent", "Green", "Amber", "Red"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, label)| {
+                    let mut next = space.clone();
+                    next.look.color = i as u8;
+                    let item = self.item(("space-color", i), label, cx, move |s, _, _| {
+                        s.enqueue(m::Ask::Edit(Intent::SaveSpace(next.clone())));
+                    });
+                    if space.look.color == i as u8 {
+                        item.ticked()
+                    } else {
+                        item
+                    }
+                })
+                .collect();
+            actions.push(
+                MenuItem::new("space-icon-menu", "Icon")
+                    .opens(Menu::new("space-icons", size::menu_wide()).group(icons)),
+            );
+            actions.push(
+                MenuItem::new("space-color-menu", "Colour")
+                    .opens(Menu::new("space-colors", size::menu_wide()).group(colors)),
+            );
+        }
+        if let Some((_, _, name)) = &p.removed_space {
+            actions.push(self.item(
+                "space-restore",
+                format!("Restore {name}"),
+                cx,
+                Shell::restore_space,
+            ));
+        }
+        menu = menu.group(actions);
+        if p.spaces.len() > 1 {
+            menu = menu.group(vec![self
+                .item("remove-space", "Remove this space", cx, move |s, w, cx| {
+                    s.remove_space(current, w, cx)
+                })
+                .danger()]);
+        }
+        menu
     }
 }
 

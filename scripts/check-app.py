@@ -282,6 +282,14 @@ def report(out, log, status, samples, windows, *, camera=True):
                      "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
                      "page place restored")
+    if only == "pages":
+        required_steps = ("clean quit", "journey complete", "previous page", "next page",
+                          "return after close", "recently closed in field", "reopened in place",
+                          "edit address", "second document", "reopened scroll and zoom",
+                          "reopened back", "reopened forward", "background field", "background open",
+                          "switcher opened", "switcher arrow", "switcher return", "switcher close",
+                          "second reopen", "notes key", "tasks key", "time key", "ask key",
+                          "blank note key")
     if only == "browse":
         required_steps = ("clean quit", "journey complete", "loopback address", "address card",
                           "typed address went straight to the page", "document ready", "page kept the canvas",
@@ -326,7 +334,7 @@ def report(out, log, status, samples, windows, *, camera=True):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    full = not (talk or voice or watch or morning or press or only in ("browse", "workflow", "agent"))
+    full = not (talk or voice or watch or morning or press or only in ("browse", "workflow", "agent", "pages"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:

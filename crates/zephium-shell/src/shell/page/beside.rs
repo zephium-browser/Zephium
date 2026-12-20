@@ -22,13 +22,14 @@ const STEP: f32 = 0.05;
 pub(in crate::shell) struct Beside {
     pub card: CardId,
     /// How much of the width the first page has.
-    part: f32,
+    pub(super) part: f32,
+    pub(super) layout: Option<zephium_core::split::Pane>,
     /// The person is in the second one.
     pub there: bool,
-    held: bool,
+    held: Option<usize>,
 }
 
-fn gap() -> Pixels {
+pub(super) fn gap() -> Pixels {
     space::s8()
 }
 
@@ -77,6 +78,10 @@ impl Sides {
 impl Shell {
     /// Moves the two sides on. Says whether they are still on their way.
     pub(in crate::shell) fn move_sides(&mut self, now: std::time::Instant) -> bool {
+        if self.tiled() {
+            self.front.sides = Sides::default();
+            return false;
+        }
         let reduce = self.reduce();
         let sides = &mut self.front.sides;
         if let Some(beside) = &self.front.beside {
@@ -135,6 +140,17 @@ impl Shell {
         free: Pixels,
         now: std::time::Instant,
     ) -> (Option<(Pixels, Pixels)>, bool) {
+        if self.tiled() {
+            let room = self.front_room(wide.into(), self.well().size.height.into());
+            let width = field::closed(wide, free)
+                .min(room.size.width)
+                .max(field::closed(wide, free) / 2.)
+                .min(free);
+            let ends = self.tools_room();
+            let left =
+                (room.center().x - width / 2.).clamp(ends.0, (wide - ends.1 - width).max(ends.0));
+            return (Some((left, left + width)), false);
+        }
         let aim = self.field_side() * SIDE;
         let reduce = self.reduce();
         let spring = &mut self.front.field.0;
@@ -212,6 +228,14 @@ impl Shell {
         let Some(id) = self.place.card() else {
             return Vec::new();
         };
+        if let Some(rooms) = self
+            .front
+            .beside
+            .as_ref()
+            .and_then(|b| b.rooms(px(cw), px(ch)))
+        {
+            return rooms;
+        }
         let (wide, top) = (px(cw), head::bar());
         let high = (px(ch) - top).max(px(0.));
         let first = self.first_width(wide);
@@ -242,6 +266,14 @@ impl Shell {
 
     /// Follows where the keyboard is, and lets go of a page that is gone.
     pub(in crate::shell) fn follow_sides(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tiled()
+            && let Some(id) = self
+                .beside_cards()
+                .into_iter()
+                .find(|id| self.card(*id).is_none())
+        {
+            self.remove_pane(id, window, cx);
+        }
         let waiting = self.pages.borrow().waiting_beside();
         if let Some(beside) = &self.front.beside
             && (self.place.card() == Some(beside.card)
@@ -257,7 +289,15 @@ impl Shell {
             return;
         };
         let pages = self.pages.borrow();
-        if pages.has_keyboard(beside.card, window, cx) {
+        if beside.layout.is_some() {
+            if let Some(id) = beside
+                .cards()
+                .into_iter()
+                .find(|id| pages.has_keyboard(*id, window, cx))
+            {
+                beside.focus(first, id)
+            }
+        } else if pages.has_keyboard(beside.card, window, cx) {
             beside.there = true;
         } else if pages.has_keyboard(first, window, cx) {
             beside.there = false;
@@ -287,7 +327,8 @@ impl Shell {
             card,
             part: self.front.beside.as_ref().map_or(0.5, |b| b.part),
             there: true,
-            held: false,
+            held: None,
+            layout: None,
         });
         cx.notify();
     }
@@ -356,7 +397,13 @@ impl Shell {
             return false;
         }
         let was = if beside.there { beside.card } else { first };
-        if id == first {
+        if beside.layout.is_some() {
+            if !beside.cards().contains(&id) {
+                self.drop_sides();
+                return false;
+            }
+            beside.focus(first, id);
+        } else if id == first {
             beside.there = false;
         } else if id == beside.card {
             beside.there = true;
@@ -380,6 +427,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.tiled()
+            && let Some(id) = self.front_card()
+        {
+            self.remove_pane(id, window, cx);
+            self.remove(vec![id], window, cx);
+            return true;
+        }
         let (Place::Open(first), Some(beside)) = (self.place, self.front.beside.take()) else {
             return false;
         };
@@ -417,105 +471,112 @@ impl Shell {
         item.opens(Menu::new("beside-menu", size::peek()).group(rows.collect()))
     }
 
-    fn move_divider(&mut self, part: f32, cx: &mut Context<Self>) {
-        let wide = self.well().size.width;
-        if let Some(beside) = &mut self.front.beside {
-            beside.part = within(part, wide);
-            cx.notify();
-        }
-    }
-
-    /// The divider, what shows which page the keys belong to, and while it is
-    /// held, the cover that keeps the pages from taking the pointer.
     pub(in crate::shell) fn render_divider(
         &self,
         cw: f32,
         ch: f32,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Vec<Bounds<Pixels>>)> {
+        use super::tiles::{area, bounds};
+        use zephium_core::split::{self, Axis};
         let beside = self.front.beside.as_ref()?;
         if self.front.sides.way.moving() {
             return None;
         }
-        let sides = self.sides(cw, ch);
-        let [(_, first), (_, second)] = sides.as_slice() else {
-            return None;
-        };
+        let tree = beside.tree(self.place.card()?);
+        let mut dividers = split::dividers(&tree, area(px(cw), px(ch)), gap().into());
+        if !self.tiled()
+            && let Some(d) = dividers.first_mut()
+        {
+            d.strip.x = self.first_width(px(cw)).into();
+        }
+        let front = self.front_room(cw, ch);
         let look = cx.look();
-        let part = within(beside.part, px(cw));
-        let front = if beside.there { second } else { first };
-        let grip = Bounds::new(
-            point(first.right(), first.top()),
-            gpui::size(gap(), first.size.height),
+        let mut el = div().absolute().top_0().left_0().child(
+            div()
+                .absolute()
+                .left(front.left())
+                .top(front.top() - line::coming())
+                .w(front.size.width)
+                .h(line::coming())
+                .rounded_full()
+                .bg(look.ink.tertiary),
         );
-        let divider = div()
-            .id("divider")
-            .role(Role::Splitter)
-            .aria_label("Width of the two pages")
-            .tab_index(0)
-            .absolute()
-            .left(grip.left())
-            .top(grip.top())
-            .w(grip.size.width)
-            .h(grip.size.height)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .group("divider")
-            .child(
-                div()
-                    .w(line::coming())
-                    .h(size::control_l())
-                    .rounded_full()
-                    .bg(if beside.held {
-                        look.ink.secondary
-                    } else {
-                        look.ink.faint
-                    })
-                    .group_hover("divider", |el| el.bg(look.ink.secondary)),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+        let mut covers = Vec::new();
+        for (i, d) in dividers.iter().enumerate() {
+            let grip = bounds(d.strip);
+            covers.push(grip);
+            let row = d.axis == Axis::Row;
+            let cursor = if row {
+                CursorStyle::ResizeLeftRight
+            } else {
+                CursorStyle::ResizeUpDown
+            };
+            let bar = if row {
+                gpui::size(line::coming(), size::control_l())
+            } else {
+                gpui::size(size::control_l(), line::coming())
+            };
+            let part = split::ratio_for(d.axis, d.rect, gap().into(), d.strip.x, d.strip.y);
+            let drag = d.clone();
+            let key = d.clone();
+            let divider = div()
+                .id(("divider", i))
+                .role(Role::Splitter)
+                .aria_label(if row { "Page width" } else { "Page height" })
+                .tab_index(0)
+                .absolute()
+                .left(grip.left())
+                .top(grip.top())
+                .w(grip.size.width)
+                .h(grip.size.height)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(cursor)
+                .group("divider")
+                .child(
+                    div()
+                        .w(bar.width)
+                        .h(bar.height)
+                        .rounded_full()
+                        .bg(if beside.held == Some(i) {
+                            look.ink.secondary
+                        } else {
+                            look.ink.faint
+                        })
+                        .group_hover("divider", |el| el.bg(look.ink.secondary)),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if e.click_count > 1 {
+                            return s.size_pane(&drag, 0.5, cx);
+                        }
+                        if let Some(b) = &mut s.front.beside {
+                            b.held = Some(i);
+                            cx.notify()
+                        }
+                    }),
+                )
+                .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
+                    let by = match (row, e.keystroke.key.as_str()) {
+                        (true, "left") | (false, "up") => -STEP,
+                        (true, "right") | (false, "down") => STEP,
+                        _ => return,
+                    };
                     cx.stop_propagation();
-                    if e.click_count > 1 {
-                        return this.move_divider(0.5, cx);
-                    }
-                    if let Some(beside) = &mut this.front.beside {
-                        beside.held = true;
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                let by = match e.keystroke.key.as_str() {
-                    "left" => -STEP,
-                    "right" => STEP,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.move_divider(part + by, cx);
-            }));
-        let light = div()
-            .absolute()
-            .left(front.left())
-            .top(front.top() - line::coming())
-            .w(front.size.width)
-            .h(line::coming())
-            .rounded_full()
-            .bg(look.ink.tertiary);
-        let mut covers = vec![grip];
-        let mut el = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .child(light)
-            .child(divider);
-        if beside.held {
+                    s.size_pane(&key, part + f64::from(by), cx);
+                }));
+            el = el.child(divider);
+        }
+        if let Some(i) = beside.held
+            && let Some(d) = dividers.get(i).cloned()
+        {
             let whole = Bounds::new(point(px(0.), px(0.)), gpui::size(px(cw), px(ch)));
             covers.push(whole);
-            let left = self.well().left();
+            let origin = self.well().origin;
             el = el.child(
                 div()
                     .id("divider-held")
@@ -525,17 +586,28 @@ impl Shell {
                     .w(whole.size.width)
                     .h(whole.size.height)
                     .occlude()
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                    .cursor(if d.axis == Axis::Row {
+                        CursorStyle::ResizeLeftRight
+                    } else {
+                        CursorStyle::ResizeUpDown
+                    })
+                    .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
                         if e.pressed_button != Some(MouseButton::Left) {
-                            return this.let_go_divider(cx);
+                            return s.let_go_divider(cx);
                         }
-                        let part = (e.position.x - left - gap() / 2.) / (px(cw) - gap());
-                        this.move_divider(part, cx);
+                        let at = e.position - origin;
+                        let ratio = split::ratio_for(
+                            d.axis,
+                            d.rect,
+                            gap().into(),
+                            (at.x - gap() / 2.).into(),
+                            (at.y - gap() / 2.).into(),
+                        );
+                        s.size_pane(&d, ratio, cx);
                     }))
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.let_go_divider(cx)),
+                        cx.listener(|s, _, _, cx| s.let_go_divider(cx)),
                     ),
             );
         }
@@ -544,14 +616,16 @@ impl Shell {
 
     fn let_go_divider(&mut self, cx: &mut Context<Self>) {
         if let Some(beside) = &mut self.front.beside {
-            beside.held = false;
+            beside.held = None;
             cx.notify();
         }
     }
 
     /// The ground both pages lie on.
     pub(in crate::shell) fn beside_ground(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        self.front.sides.card?;
+        if !self.tiled() {
+            self.front.sides.card?;
+        }
         let ground = div().absolute().top_0().left_0().size_full();
         Some(
             ground

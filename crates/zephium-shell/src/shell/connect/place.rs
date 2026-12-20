@@ -411,6 +411,44 @@ impl Shell {
         })
     }
 
+    pub(in crate::shell) fn written_task(&self, w: &places::Written, agent: bool) -> p::Task {
+        p::Task {
+            id: p::ResourceId::generate(),
+            title: w.title.clone(),
+            notes: String::new(),
+            due: if w.later {
+                None
+            } else {
+                w.due.or(Some(self.today()))
+            },
+            due_time: w.time.clone(),
+            deadline: w.deadline,
+            repeat: w.repeat,
+            project: None,
+            plan: Box::new(p::TaskPlan {
+                priority: w.priority,
+                duration: w.duration,
+                labels: w.labels.clone(),
+                someday: w.later,
+                ..Default::default()
+            }),
+            state: p::TaskState::Ready,
+            run: false,
+            review: false,
+            context: p::TaskContext {
+                owner: if agent {
+                    p::Owner::Agent
+                } else {
+                    p::Owner::Person
+                },
+                workspace: None,
+                cards: vec![],
+                source: None,
+                watch: None,
+            },
+        }
+    }
+
     fn save_task(&self, task: p::Task) {
         self.enqueue(m::Ask::Edit(p::Intent::SaveTask(Box::new(task))));
     }
@@ -462,41 +500,7 @@ impl Shell {
                     self.stay_in_place(cx);
                     return;
                 }
-                self.save_task(p::Task {
-                    id: p::ResourceId::generate(),
-                    title: w.title.clone(),
-                    notes: String::new(),
-                    due: if w.later {
-                        None
-                    } else {
-                        w.due.or(Some(self.today()))
-                    },
-                    due_time: w.time.clone(),
-                    deadline: w.deadline,
-                    repeat: w.repeat,
-                    project: None,
-                    plan: Box::new(p::TaskPlan {
-                        priority: w.priority,
-                        duration: w.duration,
-                        labels: w.labels.clone(),
-                        someday: w.later,
-                        ..Default::default()
-                    }),
-                    state: p::TaskState::Ready,
-                    run: false,
-                    review: false,
-                    context: p::TaskContext {
-                        owner: if *agent {
-                            p::Owner::Agent
-                        } else {
-                            p::Owner::Person
-                        },
-                        workspace: None,
-                        cards: vec![],
-                        source: None,
-                        watch: None,
-                    },
-                });
+                self.save_task(self.written_task(w, *agent));
             }
             Complete(id) => {
                 self.enqueue(m::Ask::Edit(p::Intent::Complete(*id)));

@@ -534,6 +534,7 @@ impl Shell {
             .over_foot(download)
             .editor(editor)
             .space_editor(space_editor)
+            .space_mark(self.space_mark())
             .space_menu((!self.store.link.private).then(|| self.space_menu(cx)))
             .person_menu(self.person_menu(cx))
             .person_asked(self.side.person_asked)

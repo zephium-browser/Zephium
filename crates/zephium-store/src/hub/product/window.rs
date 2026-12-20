@@ -56,7 +56,11 @@ pub enum CanvasEdit {
         previous: u64,
         bytes: Vec<u8>,
     },
+    RestoreSpace(Revision),
+    OrderSpace(SpaceId, usize),
+    Reopen(CardId, Revision),
     Remove(Vec<CardId>),
+    RemovePrivate(Vec<CardId>),
     Place(Vec<(CardId, Bounds)>),
     Undo,
     Leave,
@@ -111,7 +115,9 @@ impl CanvasEdit {
         }
         if matches!(
             self,
-            Self::Undo
+            Self::OrderSpace(..)
+                | Self::RestoreSpace(_)
+                | Self::Undo
                 | Self::App(_)
                 | Self::ReorderRows(..)
                 | Self::RenameRow(..)
@@ -139,7 +145,7 @@ impl CanvasEdit {
                 }
             }
         }
-        if let Self::Remove(ids) = self {
+        if let Self::Remove(ids) | Self::RemovePrivate(ids) = self {
             limit(ids.len() <= MAX_SELECTION)?;
             for id in ids {
                 if edits::conflicts(db, scope, base, &Intent::Remove(*id))? {
@@ -157,6 +163,23 @@ impl CanvasEdit {
             None => Ok(false),
         }
     }
+}
+
+/// A close belongs to the exact placement revision in the bounded undo log.
+/// Start with the log so a bulk close is decoded once, not once per placement.
+pub(super) fn closed(db: &Connection, w: WorkspaceId) -> Result<Vec<(CardId, Revision, String)>> {
+    db.prepare_cached(
+        "SELECT c.id,u.revision,substr(coalesce(nullif(c.title,''),nullif(p.title,''),p.url),1,256)
+         FROM canvas_undo u CROSS JOIN json_each(u.step,'$.Removed') j
+         CROSS JOIN placements a ON a.workspace=u.workspace AND a.card=j.value AND a.changed=u.revision
+         JOIN cards c ON c.id=a.card JOIN pages p ON p.id=(c.kind ->> '$.Page')
+         WHERE u.workspace=?1 AND a.removed=1 AND p.anonymous=0
+         ORDER BY u.revision DESC,j.key DESC LIMIT 32",
+    )?
+    .query_map([w.to_string()], |r| {
+        Ok((parse(r.get(0)?)?, r.get(1)?, r.get(2)?))
+    })?
+    .collect()
 }
 
 impl ProductStore {
@@ -357,6 +380,15 @@ impl Edit<'_> {
         }
         let db = self.db;
         let space = self.scope.space;
+        if let CanvasEdit::RestoreSpace(rev) = edit {
+            found(
+                rev > 0
+                    && db
+                        .prepare_cached("SELECT 1 FROM spaces WHERE id=?1 AND removed=?2")?
+                        .exists(params![space.to_string(), rev])?,
+            )?;
+            return self.apply(Intent::UndoRemoveSpace);
+        }
         found(contains(
             db,
             "SELECT 1 FROM spaces WHERE id=?1 AND removed=0",
@@ -392,7 +424,29 @@ impl Edit<'_> {
         }
         let w = self.current()?;
         let current = canvas::workspace(db, w, Some(space))?;
+        let private = matches!(edit, CanvasEdit::RemovePrivate(_));
         match edit {
+            CanvasEdit::RestoreSpace(_) => Err(DbError::InvalidQuery),
+            CanvasEdit::OrderSpace(id, to) => {
+                require(space == id)?;
+                let mut ids = db
+                    .prepare_cached("SELECT id FROM spaces WHERE removed=0 ORDER BY position,id")?
+                    .query_map([], |r| parse(r.get(0)?))?
+                    .collect::<Result<Vec<SpaceId>>>()?;
+                require(to < ids.len())?;
+                ids.retain(|v| *v != id);
+                ids.insert(to, id);
+                for (n, item) in ids.into_iter().enumerate() {
+                    if db.execute(
+                        "UPDATE spaces SET position=?1 WHERE id=?2 AND position<>?1",
+                        params![n, item.to_string()],
+                    )? > 0
+                    {
+                        self.changes.push(Change::Space(item));
+                    }
+                }
+                Ok(())
+            }
             CanvasEdit::OpenAddress { url, title } => {
                 self.open(Open::Page { url, title }, Origin::Field)?;
                 let Some(Change::Card(_, id)) = self.changes.first().copied() else {
@@ -535,10 +589,54 @@ impl Edit<'_> {
                 )?;
                 home::name(db, w)
             }
-            CanvasEdit::Remove(ids) => {
+            CanvasEdit::Reopen(id, revision) => {
+                found(
+                    closed(db, w)?
+                        .iter()
+                        .any(|(card, rev, _)| (*card, *rev) == (id, revision)),
+                )?;
+                let key = w.to_string();
+                let step: Step = db.query_row(
+                    "SELECT step FROM canvas_undo WHERE workspace=?1 AND revision=?2",
+                    params![key, revision],
+                    |r| decode(r.get_ref(0)?.as_str()?),
+                )?;
+                let Step::Removed(mut ids) = step else {
+                    return Err(DbError::InvalidQuery);
+                };
+                ids.retain(|card| *card != id);
+                if ids.is_empty() {
+                    db.execute(
+                        "DELETE FROM canvas_undo WHERE workspace=?1 AND revision=?2",
+                        params![key, revision],
+                    )?;
+                } else {
+                    db.execute(
+                        "UPDATE canvas_undo SET step=?3 WHERE workspace=?1 AND revision=?2",
+                        params![key, revision, json(&Step::Removed(ids))?],
+                    )?;
+                }
+                db.execute(
+                    "UPDATE placements SET opened=0 WHERE workspace=?1 AND card=?2",
+                    params![key, id.to_string()],
+                )?;
+                self.apply(Intent::UndoRemove(id))
+            }
+            CanvasEdit::Remove(ids) | CanvasEdit::RemovePrivate(ids) => {
                 require(!ids.is_empty())?;
                 limit(ids.len() <= MAX_SELECTION)?;
-                self.remember(w, Step::Removed(ids.clone()))?;
+                let mut undo = Vec::new();
+                for &id in &ids {
+                    if !private
+                        || !canvas::card(db, w, id)?
+                            .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
+                    {
+                        undo.push(id);
+                    }
+                }
+                if !undo.is_empty() {
+                    self.remember(w, Step::Removed(undo))?;
+                }
                 for id in ids {
                     self.apply(Intent::Remove(id))?;
                 }

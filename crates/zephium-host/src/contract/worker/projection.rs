@@ -1,5 +1,14 @@
 use super::*;
 impl Worker {
+    async fn closed_pages(&self, scope: Scope) -> Result<Arc<[(CardId, Revision, String)]>> {
+        if self.private {
+            return Ok(Arc::default());
+        }
+        let View::ClosedPages(rows) = self.service.read(scope, Query::ClosedPages).await? else {
+            return Err(Error::Unavailable);
+        };
+        Ok(rows.into())
+    }
     pub(super) async fn enter(
         &mut self,
         mut scope: p::Scope,
@@ -83,9 +92,11 @@ impl Worker {
             apps: snap.apps,
             sidebar_scroll: snap.home.sidebar_scroll,
             active: rows(&snap.active, scope.workspace),
+            removed_space: snap.removed_space,
             removed_workspace: snap.removed_workspace,
         };
         let mut canvas = CanvasView {
+            closed: self.closed_pages(scope).await?,
             scope,
             revision,
             workspace: raw.workspace,
@@ -553,6 +564,7 @@ impl Worker {
             }
         }
         if outline {
+            Arc::make_mut(&mut state.canvas).closed = self.closed_pages(scope).await?;
             let View::Outline(rows) = self.service.read(scope, Query::Outline).await? else {
                 return Err(Error::Unavailable);
             };
@@ -589,6 +601,7 @@ impl Worker {
             space: self.sidebar,
             spaces: snap.spaces,
             active: rows(&snap.active, state.canvas.scope.workspace),
+            removed_space: snap.removed_space,
             removed_workspace: snap.removed_workspace,
             apps: snap.apps,
             sidebar_scroll: snap.home.sidebar_scroll,

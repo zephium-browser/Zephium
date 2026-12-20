@@ -502,7 +502,21 @@ impl Shell {
                 .on_press(self.on_shell(cx, move |this, window, cx| {
                     this.pick(pick.clone(), window, cx)
                 }))
-                .when(i == chosen, |row| row.end(KeyHint("↩".into())))
+                .when(i == chosen, |line| {
+                    let hint =
+                        if matches!(row.pick, Pick::Go(_) | Pick::Site(_) | Pick::Search { .. }) {
+                            if cfg!(windows) {
+                                "Alt Enter · Background"
+                            } else {
+                                "⌥↩ · Background"
+                            }
+                        } else if cfg!(windows) {
+                            "Enter"
+                        } else {
+                            "↩"
+                        };
+                    line.end(KeyHint(hint.into()))
+                })
         });
         let shell = cx.weak_entity();
         Found::new("found", rows.collect(), chosen, self.field.by_keys).on_over(

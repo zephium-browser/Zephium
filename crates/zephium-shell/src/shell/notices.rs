@@ -20,6 +20,7 @@ const STAYS: Duration = Duration::from_secs(8);
 #[derive(Default)]
 pub(super) struct Notices {
     message: Option<(gpui::SharedString, Sign, gpui::Task<()>)>,
+    pub(super) undo_space: Option<crate::model::SpaceId>,
     pub(super) undo_seen: Option<(zephium_host::product::ResourceId, String)>,
     height: std::rc::Rc<std::cell::Cell<f32>>,
 }
@@ -47,12 +48,14 @@ impl Shell {
             cx.background_executor().timer(STAYS).await;
             let _ = this.update(cx, |this, cx| this.quiet(cx));
         });
+        self.notices.undo_space = None;
         self.notices.undo_seen = None;
         self.notices.message = Some((message, sign, leaves));
         cx.notify();
     }
 
     pub(super) fn quiet(&mut self, cx: &mut Context<Self>) {
+        self.notices.undo_space = None;
         self.notices.undo_seen = None;
         self.notices.message = None;
         cx.notify();
@@ -100,6 +103,23 @@ impl Shell {
             }))
             .children(said.map(|(words, sign)| {
                 let notice = Notice::new("said", sign, words).width(width);
+                if let Some(id) = self.notices.undo_space {
+                    return notice.action(
+                        Button::new("space-undo", "Undo")
+                            .size(ButtonSize::Small)
+                            .on_press(self.on_shell(cx, move |s, w, cx| {
+                                if s.store
+                                    .state
+                                    .places
+                                    .removed_space
+                                    .as_ref()
+                                    .is_some_and(|v| v.0 == id)
+                                {
+                                    s.restore_space(w, cx)
+                                }
+                            })),
+                    );
+                }
                 if let Some((task, id)) = &self.notices.undo_seen {
                     let (task, id) = (*task, id.clone());
                     return notice.action(

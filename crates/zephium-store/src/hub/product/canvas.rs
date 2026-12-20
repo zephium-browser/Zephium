@@ -190,6 +190,12 @@ pub(super) fn snapshot(db: &Connection, scope: Scope, today: Date) -> Result<Sna
         revision: revision(db, scope.profile)?,
         spaces,
         active,
+        removed_space: db
+            .prepare_cached(
+                "SELECT id,removed,name FROM spaces WHERE removed>0 ORDER BY removed DESC LIMIT 1",
+            )?
+            .query_row([], |r| Ok((parse(r.get(0)?)?, r.get(1)?, r.get(2)?)))
+            .optional()?,
         removed_workspace: db
             .prepare_cached(
                 "SELECT id FROM workspaces

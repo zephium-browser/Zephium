@@ -20,6 +20,7 @@ mod head;
 mod icons;
 pub mod island;
 mod menu;
+mod navigation;
 mod note;
 mod notices;
 mod page;
@@ -81,6 +82,17 @@ pub mod actions {
             CloseCard,
             ToggleSidebar,
             Downloads,
+            ReopenPage,
+            NextPage,
+            PreviousPage,
+            HardReload,
+            StopPage,
+            Inspector,
+            OpenNotes,
+            BlankNote,
+            OpenTasks,
+            OpenTime,
+            AskField,
             NextRecent,
             PreviousRecent,
             NextSlot,
@@ -273,6 +285,11 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Sidebar", ToggleSidebar),
             MenuItem::action("Downloads", Downloads),
             MenuItem::separator(),
+            MenuItem::action("Notes", OpenNotes),
+            MenuItem::action("New Note", BlankNote),
+            MenuItem::action("Tasks", OpenTasks),
+            MenuItem::action("Time", OpenTime),
+            MenuItem::action("Ask", AskField),
             MenuItem::action("Ask About This Page", TalkPage),
             MenuItem::action("Reader", ReadPage),
             MenuItem::action("Capture Task", CatchTask),
@@ -289,7 +306,13 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Back", GoBack),
             MenuItem::action("Forward", GoForward),
             MenuItem::action("Reload Page", Reload),
+            MenuItem::action("Reload Without Cache", HardReload),
+            MenuItem::action("Stop Loading", StopPage),
+            MenuItem::action("Inspector", Inspector),
             MenuItem::separator(),
+            MenuItem::action("Reopen Closed Page", ReopenPage),
+            MenuItem::action("Next Page", NextPage),
+            MenuItem::action("Previous Page", PreviousPage),
             MenuItem::action("History", OpenHistory),
             MenuItem::action("Bookmarks", OpenBookmarks),
             MenuItem::action("All Downloads", OpenDownloads),
@@ -410,6 +433,7 @@ pub struct Shell {
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
     /// The title the system has for this window.
     titled: String,
+    navigation: navigation::Navigation,
     recent: Vec<CardId>,
     switcher: Option<usize>,
     look: Look,
@@ -693,6 +717,7 @@ impl Shell {
 
             notes: HashMap::new(),
             titled: String::new(),
+            navigation: Default::default(),
             recent: Vec::new(),
             switcher: None,
             look,
@@ -1405,18 +1430,29 @@ impl Shell {
         cx.notify();
     }
 
-    fn remove(&mut self, ids: Vec<CardId>, _window: &mut Window, cx: &mut Context<Self>) {
+    fn remove(&mut self, ids: Vec<CardId>, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
         if self.front_card().is_some_and(|id| ids.contains(&id)) {
             self.leave_voice_page(cx);
         }
         if !ids.is_empty() {
-            self.enqueue(m::Ask::Remove(ids));
+            self.closing_pages(&ids, window, cx);
+            let closing = ids.clone();
+            self.then(m::Ask::Remove(ids), move |s, _, _, cx| {
+                for id in closing {
+                    s.navigation.closing.remove(&id);
+                }
+                cx.notify();
+            });
             cx.notify();
         }
     }
 
     fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switcher.is_some() {
+            self.close_highlight(window, cx);
+            return;
+        }
         #[cfg(windows)]
         if self.front_card().is_some() {
             self.leave_voice_page(cx);
@@ -1426,6 +1462,10 @@ impl Shell {
         }
         match self.place {
             Place::Open(id) | Place::Opening(id) => {
+                if self.successor(&[id]).is_some() {
+                    self.remove(vec![id], window, cx);
+                    return;
+                }
                 self.remove_after = Some(id);
                 self.go_back(window, cx);
             }
@@ -1446,6 +1486,16 @@ impl Shell {
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notices.undo_space.is_some_and(|id| {
+            self.store
+                .state
+                .places
+                .removed_space
+                .as_ref()
+                .is_some_and(|v| v.0 == id)
+        }) {
+            return self.restore_space(window, cx);
+        }
         if self.undo_in_sidebar(window, cx) {
             return;
         }
@@ -1650,7 +1700,7 @@ impl Shell {
         }
         let mut ids: Vec<CardId> = self.board.borrow().reveals.keys().copied().collect();
         ids.extend(self.place.card());
-        ids.extend(self.front.beside.as_ref().map(|b| b.card));
+        ids.extend(self.beside_cards());
         let pages = self.pages.borrow();
         for id in ids {
             if pages.presented(id) {
@@ -1717,12 +1767,12 @@ impl Shell {
             Command::SideBySide => self.side_by_side(window, cx),
             Command::Back => {
                 if let Some(id) = self.open_page_id() {
-                    self.pages.borrow_mut().back(id);
+                    self.travel(id, false);
                 }
             }
             Command::Forward => {
                 if let Some(id) = self.open_page_id() {
-                    self.pages.borrow_mut().forward(id);
+                    self.travel(id, true);
                 }
             }
             Command::Escape => self.escape(window, cx),
@@ -1913,16 +1963,17 @@ impl Shell {
             .filter(|id| self.card(*id).is_some())
             .collect();
         {
+            let recent = list.len();
             let c = &self.store.state.canvas;
             for (_, cards) in c.canvas_groups() {
                 for card in cards {
-                    if !list.contains(&card.id) {
+                    if !list[..recent].contains(&card.id) {
                         list.push(card.id);
                     }
                 }
             }
         }
-        list.truncate(8);
+        list.retain(|id| !self.navigation.closing.contains(id));
         list
     }
 

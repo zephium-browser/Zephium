@@ -64,6 +64,13 @@ impl Shell {
         false
     }
 
+    pub(in crate::shell) fn carrying_page(&self) -> bool {
+        self.side
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.lifted && matches!(d.from, Carry::Row { page: true, .. }))
+    }
+
     fn move_drag(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let at = e.position;
         if e.pressed_button != Some(MouseButton::Left) {
@@ -102,6 +109,9 @@ impl Shell {
                 drag.cards = ids;
             }
             drag.lifted = true;
+            if matches!(drag.from, Carry::Row { page: true, .. }) {
+                cx.notify();
+            }
         }
         let target = self
             .side
@@ -166,6 +176,12 @@ impl Shell {
             return;
         }
         let outside = at.x > self.side_width();
+        if outside
+            && let [id] = drag.cards.as_slice()
+            && self.drop_pane(*id, at, w, cx)
+        {
+            return;
+        }
         let on_canvas = outside
             && self.well().contains(&at)
             && self.place == Place::Canvas
@@ -468,6 +484,21 @@ impl Shell {
                 .shadow(look.shadow(Depth::Overlay)),
         );
         let mut overlay = div().absolute().inset_0();
+        if outside
+            && let [id] = drag.cards.as_slice()
+            && let Some(r) = self.split_hint(*id, drag.at)
+        {
+            overlay = overlay.child(
+                div()
+                    .absolute()
+                    .left(r.left())
+                    .top(r.top())
+                    .w(r.size.width)
+                    .h(r.size.height)
+                    .rounded(radius::well())
+                    .bg(look.fill.quiet_on),
+            );
+        }
         if drag.ready {
             match drag.over {
                 Some(Target::Workspace(id, _))

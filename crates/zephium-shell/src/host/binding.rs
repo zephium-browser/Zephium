@@ -195,6 +195,21 @@ impl Shell {
         let answer = match answer {
             ask::Answer::Proceed if matches!(question, ask::Question::Stuck) => To::EndProcess,
             ask::Answer::Deny if matches!(question, ask::Question::Keep { .. }) => To::Never,
+            ask::Answer::Always => {
+                let Some(asked) = self.pages.borrow_mut().always(&self.store.link, ticket) else {
+                    return Some(false);
+                };
+                self.track(
+                    asked,
+                    false,
+                    Some(Box::new(|s, done, _, cx| {
+                        if done.is_none() {
+                            s.notice("Allowed this time. Couldn’t save the permission.", cx)
+                        }
+                    })),
+                );
+                return Some(true);
+            }
             ask::Answer::Allow
             | ask::Answer::Proceed
             | ask::Answer::Save
@@ -495,6 +510,7 @@ impl Shell {
                 .retain(|id, _| frame.pages.cards.contains_key(id));
             self.decoding
                 .retain(|id, _| frame.pages.cards.contains_key(id));
+            self.follow_history(&old);
             let mut board = self.board.borrow_mut();
             board.loading.clear();
             board.crashed.clear();

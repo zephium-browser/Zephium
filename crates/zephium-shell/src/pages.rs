@@ -186,6 +186,14 @@ impl Surfaces {
             }
         }
     }
+    pub fn save_closing(&mut self, ids: &[CardId]) {
+        if let Some(main) = &self.main {
+            let mut main = main.borrow_mut();
+            for id in ids {
+                main.sample(*id);
+            }
+        }
+    }
     pub fn save_positions(&mut self) {
         if let Some(m) = &self.main {
             m.borrow_mut().save_positions()
@@ -227,6 +235,14 @@ impl Surfaces {
         self.main
             .as_ref()
             .is_some_and(|m| m.borrow().downloads(call, done))
+    }
+    pub fn always(&mut self, link: &Link, ticket: Ticket) -> Option<zephium_host::contract::Asked> {
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if std::env::args_os().any(|a| a == "--check-app") {
+            self.answer(link, ticket, Answer::Deny);
+            return None;
+        }
+        link.always(&mut self.main.as_ref()?.borrow_mut(), ticket)
     }
     pub fn answer(&mut self, link: &Link, ticket: Ticket, answer: Answer) -> bool {
         let Some(main) = &self.main else { return false };
@@ -274,6 +290,16 @@ impl Surfaces {
         }
         if let Some(m) = &self.main {
             m.borrow_mut().fetch_icon(url)
+        }
+    }
+    pub fn inspect(&self, id: CardId) {
+        if let Some(m) = &self.main {
+            m.borrow().inspect(id)
+        }
+    }
+    pub fn hard_reload(&mut self, id: CardId) {
+        if let Some(m) = &self.main {
+            m.borrow_mut().hard_reload(id)
         }
     }
     pub fn reload(&mut self, id: CardId) {
@@ -457,7 +483,7 @@ impl Surfaces {
             window.refresh();
             return;
         }
-        for &id in wanted.iter().take(3) {
+        for &id in wanted.iter().take(4) {
             if !self.requested.contains(&id) {
                 continue;
             }
@@ -551,6 +577,21 @@ impl Surfaces {
             surface.reserve::<CloseWindow>();
             surface.reserve::<CloseCard>();
             surface.reserve::<ToggleSidebar>();
+            surface.reserve::<ReopenPage>();
+            surface.reserve::<NextPage>();
+            surface.reserve::<PreviousPage>();
+            surface.reserve::<HardReload>();
+            surface.reserve::<StopPage>();
+            surface.reserve::<Inspector>();
+            surface.reserve::<OpenNotes>();
+            surface.reserve::<BlankNote>();
+            surface.reserve::<OpenTasks>();
+            surface.reserve::<OpenTime>();
+            surface.reserve::<AskField>();
+            surface.reserve::<FullScreen>();
+            surface.reserve::<CatchTask>();
+            surface.reserve::<ClipNote>();
+            surface.reserve::<ClipPicture>();
             surface.reserve::<NextRecent>();
             surface.reserve::<PreviousRecent>();
             surface.reserve::<Reload>();
@@ -612,7 +653,7 @@ impl Surfaces {
         if self.starting.contains_key(&id) {
             return true;
         }
-        if self.starting.len() >= 3 {
+        if self.starting.len() >= 4 {
             return false;
         }
         // Leave adoption and a move between windows to the actual hand-off.

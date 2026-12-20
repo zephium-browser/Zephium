@@ -68,6 +68,7 @@ pub struct Places {
     pub spaces: Vec<Space>,
     pub active: Vec<WorkspaceRow>,
     pub visits: Arc<BTreeMap<WorkspaceId, i64>>,
+    pub removed_space: Option<(SpaceId, Revision, String)>,
     pub removed_workspace: Option<WorkspaceId>,
     pub apps: Vec<App>,
     pub sidebar_scroll: u32,
@@ -144,6 +145,7 @@ pub struct Attention {
 
 #[derive(Clone)]
 pub struct CanvasView {
+    pub closed: Arc<[(CardId, Revision, String)]>,
     pub revision: Revision,
     pub scope: Scope,
     pub workspace: Workspace,
@@ -263,6 +265,8 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
+    Background(String),
+    Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     Undo,
     Visit(CardId, Revision),
@@ -274,6 +278,9 @@ pub enum Ask {
     RestoreWorkspace(WorkspaceId),
     Enter(WorkspaceId),
     Today(SpaceId),
+    OrderSpace(SpaceId, usize),
+    RemoveSpace(SpaceId),
+    RestoreSpace(SpaceId, Revision),
     NewSpace(String),
     Media(String, Vec<u8>, (i32, i32)),
     External(crate::launch::Target),
@@ -537,7 +544,8 @@ impl Window {
                         | Intent::PageChanged { .. }
                         | Intent::CreateWorkspace(_)
                         | Intent::RenameWorkspace(_)
-                ) | Ask::Visible(_)
+                ) | Ask::Background(_)
+                    | Ask::Visible(_)
                     | Ask::SidebarScroll(_)
                     | Ask::Position(..)
                     | Ask::Draft(..)
@@ -554,6 +562,7 @@ impl Window {
                     | Ask::Today(_)
                     | Ask::Peek(_)
             ))
+            && !matches!(&ask,Ask::RemoveSpace(id) if self.queue.windows.borrow().iter().any(|(_,s)|s.space==*id))
             && crate::door::window(self.queue.id, frame, &ask, clear);
         let mut scope = frame.canvas.scope;
         if matches!(
@@ -652,7 +661,8 @@ impl Window {
     pub fn book(
         &self,
         call: zephium_product::Book,
-    ) -> impl Future<Output = Result<zephium_core::notes::NoteResponse>> + Send + 'static {
+    ) -> impl Future<Output = Result<zephium_core::notes::NoteResponse>> + Send + 'static + use<>
+    {
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
         let reply = allowed.then(|| self.service.book(self.issued.canvas.scope, call));
         async move { reply.ok_or(Error::Missing)?.await }

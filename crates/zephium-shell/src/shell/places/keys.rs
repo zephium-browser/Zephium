@@ -13,16 +13,16 @@ use zephium_core::commands;
 use super::Panel;
 use crate::shell::{actions::*, page::PageAsk, Shell};
 
-pub(super) struct Known {
+pub(in crate::shell) struct Known {
     pub id: &'static str,
     pub name: &'static str,
     pub group: &'static str,
-    action: fn() -> Box<dyn Action>,
+    pub(in crate::shell) action: fn() -> Box<dyn Action>,
 }
 
 macro_rules! known {
     ($($group:literal { $($id:literal $action:ident $(($args:expr))? $name:literal)* })*) => {
-        pub(super) const KNOWN: &[Known] = &[$($(Known {
+        pub(in crate::shell) const KNOWN: &[Known] = &[$($(Known {
             id: $id,
             name: $name,
             group: $group,
@@ -45,8 +45,8 @@ known! {
         "find.next" FindNext "Find the next one"
         "find.previous" FindPrevious "Find the one before"
         "page.reader" ReadPage "Reader"
-        "tool.tasks" CatchTask "Capture a task"
-        "tool.notes" ClipNote "Save a passage to Notes"
+        "page.captureTask" CatchTask "Capture a task"
+        "page.clipNote" ClipNote "Save a passage to Notes"
         "note.picture" ClipPicture "Save page picture to Notes"
         "split.choose" SideBySide "Open side by side"
         "page.copyLink" CopyLink "Copy link"
@@ -56,6 +56,19 @@ known! {
         "bookmark.add" KeepPage "Bookmark this page"
     }
     "Places" {
+        "tab.reopen" ReopenPage "Reopen closed page"
+        "tab.next" NextPage "Next page"
+        "tab.previous" PreviousPage "Previous page"
+        "nav.hardReload" HardReload "Reload without cache"
+        "nav.stop" StopPage "Stop loading"
+        "page.devtools" Inspector "Inspector"
+        "window.fullscreen" FullScreen "Full screen"
+        "tool.notes" OpenNotes "Notes"
+        "note.new" BlankNote "New note"
+        "tool.tasks" OpenTasks "Tasks"
+        "tool.time" OpenTime "Time"
+        "tool.ai" AskField "Ask"
+        "launcher.toggle" NewPage "Open the field from anywhere"
         "tool.history" OpenHistory "History"
         "tool.bookmarks" OpenBookmarks "Bookmarks"
         "tool.downloads" Downloads "Downloads"
@@ -199,6 +212,9 @@ fn rebind(want: impl Iterator<Item = (&'static str, Option<String>)>, cx: &mut A
     let mut bound = std::mem::take(&mut cx.default_global::<Bound>().0);
     let (mut off, mut on) = (Vec::new(), Vec::new());
     for (id, accelerator) in want {
+        if id == "launcher.toggle" {
+            continue;
+        }
         let Some(known) = known(id) else {
             continue;
         };
@@ -242,6 +258,15 @@ impl Shell {
         let keymap = view.settings.value.keymap.clone();
         if keymap.is_empty() {
             return;
+        }
+        if !self.store.link.private
+            && let Some(entry) = keymap.iter().find(|e| e.id == "launcher.toggle")
+            && !crate::launcher::bind(entry.accelerator.as_deref(), cx)
+        {
+            self.notice(
+                "The system couldn’t use this shortcut. Choose another in Settings.",
+                cx,
+            );
         }
         let changed = rebind(
             keymap.iter().filter_map(|e| {
@@ -338,6 +363,38 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
         HomeKey::Space(i) => this.space_at(i, window, cx),
         HomeKey::Step(step) => this.step_space(step, window, cx),
     }))
+    .on_action(cx.listener(|s, _: &ReopenPage, w, cx| s.reopen(None, w, cx)))
+    .on_action(cx.listener(|s, _: &NextPage, w, cx| s.step_page(true, w, cx)))
+    .on_action(cx.listener(|s, _: &PreviousPage, w, cx| s.step_page(false, w, cx)))
+    .on_action(cx.listener(|s, _: &OpenNotes, _, cx| s.turn_to(Panel::Notes, cx)))
+    .on_action(cx.listener(|s, _: &OpenTasks, _, cx| s.turn_to(Panel::Tasks, cx)))
+    .on_action(cx.listener(|s, _: &OpenTime, _, cx| s.turn_to(Panel::Time, cx)))
+    .on_action(cx.listener(|s, _: &BlankNote, _, cx| {
+        s.show_panel(None, cx);
+        s.new_note(String::new());
+    }))
+    .on_action(cx.listener(|s, _: &AskField, w, cx| {
+        if !s.store.link.private {
+            s.show_panel(None, cx);
+            s.new_field(w, cx);
+            s.field.agent = Some(true);
+            s.suggest(cx);
+            cx.notify();
+        }
+    }))
+    .on_action(cx.listener(|s, _: &HardReload, _, _| {
+        if let Some(id) = s.open_page_id() {
+            s.pages.borrow_mut().hard_reload(id);
+        }
+    }))
+    .on_action(cx.listener(|s, _: &Inspector, _, _| {
+        if let Some(id) = s.open_page_id() {
+            s.pages.borrow_mut().inspect(id);
+        }
+    }))
+    .on_action(
+        cx.listener(|s, _: &StopPage, w, cx| s.command(crate::shell::Command::StopLoading, w, cx)),
+    )
     .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.turn_to(Panel::Settings, cx)))
     .on_action(cx.listener(|this, _: &OpenHistory, _, cx| this.turn_to(Panel::History, cx)))
     .on_action(cx.listener(|this, _: &OpenBookmarks, _, cx| this.turn_to(Panel::Bookmarks, cx)))

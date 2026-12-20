@@ -8,6 +8,7 @@ mod look;
 #[cfg(feature = "measure")]
 mod memory;
 mod morning;
+mod pages;
 mod passwords;
 mod profiles;
 mod resize;
@@ -1076,6 +1077,11 @@ pub async fn run<H: Capture>(
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("press") {
         check.browse(true).await?;
         check.walk_front(true).await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("pages") {
+        check.page_keys().await?;
         println!("PASS journey complete");
         return Ok(());
     }

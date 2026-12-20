@@ -148,6 +148,7 @@ pub struct Board {
     pub in_use: Option<CardId>,
     /// Who answers to a press on a card.
     pub shell: gpui::WeakEntity<super::Shell>,
+    pub tiles: Vec<Beside>,
     pub beside: Option<Beside>,
     /// How the first of them is laid out while they are on their way.
     pub first_laid: Option<FirstLaid>,
@@ -207,6 +208,7 @@ impl Board {
             needed: None,
             in_use: None,
             shell,
+            tiles: Vec::new(),
             beside: None,
             first_laid: None,
             beyond: Vec::new(),
@@ -367,6 +369,22 @@ impl Cards for Painter {
             let c = p.bounds.center();
             (c.x - f32::from(center.x)).hypot(c.y - f32::from(center.y))
         };
+        let tiles: Vec<_> = board
+            .tiles
+            .iter()
+            .filter(|_| entered.is_some())
+            .enumerate()
+            .map(|(i, t)| PagePlacement {
+                id: crate::shell::canvas_id(t.id),
+                bounds: rect(t.at),
+                clip: rect(t.seen),
+                scale: 1.,
+                display_scale: window.scale_factor(),
+                order: placements.len() + i,
+                moving: false,
+                destination: None,
+            })
+            .collect();
         let beside = board.beside.filter(|_| entered.is_some());
         let beside = beside.map(|beside| PagePlacement {
             id: crate::shell::canvas_id(beside.id),
@@ -395,7 +413,9 @@ impl Cards for Painter {
             spare(a).cmp(&spare(b)).then(order)
         });
         // A page nobody sees takes one of the places.
-        let unseen = needed.filter(|_| placements.iter().chain(&beside).all(spare));
+        let unseen = needed.filter(|_| {
+            tiles.len() < 4 && placements.iter().chain(&beside).chain(&tiles).all(spare)
+        });
         // Two open pages cover all the others.
         chosen.truncate(match (beside.is_some(), unseen.is_some()) {
             (true, _) => 0,
@@ -408,6 +428,10 @@ impl Cards for Painter {
                 .iter()
                 .filter(|p| entered.is_some_and(|e| e.id == p.id.into())),
         );
+        if !tiles.is_empty() {
+            chosen.clear();
+            chosen.extend(&tiles);
+        }
         // A new page loads behind its picture. Only a page already at hand
         // travels with its card, even after the hidden controller attaches.
         let comes = board.first_laid.and(beside).map(|b| b.id);
@@ -473,7 +497,7 @@ impl Cards for Painter {
             let Some(face) = board.faces.get(&id).cloned() else {
                 continue;
             };
-            let second = beside.is_some_and(|b| b.id == p.id);
+            let second = !tiles.is_empty() || beside.is_some_and(|b| b.id == p.id);
             // The second of two lies as the first does, and never travels.
             let entered = entered
                 .filter(|e| second || e.id == id)

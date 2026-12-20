@@ -145,18 +145,33 @@ impl Shell {
         {
             let mut board = self.board.borrow_mut();
             let was = (board.beside, board.first_laid);
-            board.beside = sides.get(1).map(|(id, at)| super::board::Beside {
-                id: *id,
-                at: *at + well.origin,
-                seen: (*at + well.origin).intersect(&well),
-            });
+            let tiles: Vec<_> = sides
+                .iter()
+                .filter(|_| self.tiled())
+                .map(|(id, at)| super::board::Beside {
+                    id: *id,
+                    at: *at + well.origin,
+                    seen: (*at + well.origin).intersect(&well),
+                })
+                .collect();
+            let changed = tiles != board.tiles;
+            board.tiles = tiles;
+            board.beside =
+                sides
+                    .get(1)
+                    .filter(|_| !self.tiled())
+                    .map(|(id, at)| super::board::Beside {
+                        id: *id,
+                        at: *at + well.origin,
+                        seen: (*at + well.origin).intersect(&well),
+                    });
             board.first_laid = self.first_laid(well.size.width);
             board.opening = match self.place {
                 Place::Opening(_) => self.opening_page(window),
                 Place::Open(_) if board.first_laid.is_some() => self.opening_page(window),
                 _ => None,
             };
-            if board.first_laid.is_none() && was != (board.beside, None) {
+            if board.first_laid.is_none() && (changed || was != (board.beside, None)) {
                 // The canvas paints both pages, and at rest is drawn again
                 // only when it is told. On the way its size changes.
                 let canvas = self.canvas.clone();
@@ -198,7 +213,7 @@ impl Shell {
             el
         });
         let account = self.account_sheet(cx);
-        if account.is_some() {
+        if account.is_some() || self.carrying_page() {
             overlays.push(gpui::Bounds::new(Default::default(), well.size))
         }
         let downloads = self.render_downloads(cw, ch, cx).map(|(el, b)| {
@@ -529,7 +544,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_keys(Some(false), cx)))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
-                if !this.outside.is_empty()
+                if this.switcher.is_some() && this.switch_key(e, window, cx)
+                    || !this.outside.is_empty()
                     || this.places.open.is_none()
                         && !this.starting()
                         && (!this.field.focused(window, cx)

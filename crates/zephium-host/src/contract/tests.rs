@@ -1067,6 +1067,14 @@ async fn private_pages_and_typing_never_reach_disk_or_the_regular_window() {
         .provider(crate::settings::provider::Edit::Read)
         .await
         .is_err());
+    let rev = done(&mut link, Ask::Remove(vec![card])).await.revision;
+    assert!(link.current().canvas.closed.is_empty());
+    assert!(matches!(
+        link.ask(Ask::Reopen(card, rev)).settled.await.unwrap(),
+        Outcome::Refused(_)
+    ));
+    let _ = link.ask(Ask::Undo).settled.await.unwrap();
+    assert!(link.advance().canvas.card(card).is_none());
     assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
     assert!(writer.finish().await && profile.close().await);
     assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
@@ -1820,4 +1828,50 @@ async fn closing_the_library_after_typing_keeps_the_queued_draft_and_its_placeme
     assert_eq!(text(&link, card).await.as_ref(), revised);
     assert!(writer.finish().await);
     assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn individual_reopen_preserves_the_rest_of_a_bulk_close_and_rejects_replay() {
+    let (_temp, _profile, mut link, writer) = open().await;
+    let a = done(&mut link, page()).await.card.unwrap();
+    let b = done(&mut link, Ask::Background("https://example.org/b".into()))
+        .await
+        .card
+        .unwrap();
+    let before = link.current().canvas.card(a).unwrap().bounds;
+    let rev = done(&mut link, Ask::Remove(vec![a, b])).await.revision;
+    assert_eq!(link.current().canvas.closed.len(), 2);
+    done(&mut link, Ask::Reopen(a, rev)).await;
+    assert_eq!(link.current().canvas.card(a).unwrap().bounds, before);
+    assert!(matches!(
+        link.ask(Ask::Reopen(a, rev)).settled.await.unwrap(),
+        Outcome::Refused(_)
+    ));
+    done(&mut link, Ask::Undo).await;
+    assert!(link.current().canvas.card(b).is_some());
+    assert!(link.current().canvas.closed.is_empty());
+    assert!(writer.finish().await);
+}
+
+#[tokio::test]
+async fn a_removed_space_restores_its_order_and_workspaces_once() {
+    let (_temp, _profile, mut link, writer) = open().await;
+    let original = link.current().places.space;
+    done(&mut link, Ask::NewSpace("Travel".into())).await;
+    let id = link.current().places.space;
+    done(&mut link, Ask::OrderSpace(id, 0)).await;
+    assert_eq!(link.current().places.spaces[0].id, id);
+    let card = done(&mut link, page()).await.card.unwrap();
+    done(&mut link, Ask::Today(original)).await;
+    let rev = done(&mut link, Ask::RemoveSpace(id)).await.revision;
+    assert!(link.current().places.spaces.iter().all(|s| s.id != id));
+    done(&mut link, Ask::RestoreSpace(id, rev)).await;
+    assert!(matches!(
+        link.ask(Ask::RestoreSpace(id, rev)).settled.await.unwrap(),
+        Outcome::Refused(_)
+    ));
+    done(&mut link, Ask::Today(id)).await;
+    assert_eq!(link.current().places.spaces[0].id, id);
+    assert!(link.current().canvas.card(card).is_some());
+    assert!(writer.finish().await);
 }

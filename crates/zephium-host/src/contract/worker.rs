@@ -9,6 +9,7 @@ fn valid_camera(camera: &Camera) -> bool {
 }
 
 pub(super) struct Worker {
+    private: bool,
     service: Product,
     sidebar: SpaceId,
     slot: u8,
@@ -209,6 +210,7 @@ impl Window {
         let drafts = service.field_drafts(slot.0, scope.profile).await?;
 
         let mut worker = Worker {
+            private: profile.private,
             slot: slot.0,
             fronts: Default::default(),
             cameras: scope
@@ -570,6 +572,28 @@ impl Worker {
                         origin: Origin::Field,
                         content: Open::Page { url, title },
                     }) if self.slot == 0 => CanvasEdit::OpenAddress { url, title },
+                    Ask::OrderSpace(id, to) => CanvasEdit::OrderSpace(id, to),
+                    Ask::RemoveSpace(id) => {
+                        if id == self.sidebar {
+                            return Err(Error::Conflict);
+                        }
+                        scope.space = id;
+                        scope.workspace = None;
+                        CanvasEdit::Intent(Intent::RemoveSpace)
+                    }
+                    Ask::RestoreSpace(id, rev) => {
+                        if state
+                            .places
+                            .removed_space
+                            .as_ref()
+                            .is_none_or(|(s, r, _)| (*s, *r) != (id, rev))
+                        {
+                            return Err(Error::Conflict);
+                        }
+                        scope.space = id;
+                        scope.workspace = None;
+                        CanvasEdit::RestoreSpace(rev)
+                    }
                     Ask::App(action) => CanvasEdit::App(action),
                     Ask::KeepAnswer(id, value) => CanvasEdit::KeepAnswer(id, value),
                     Ask::DropInto(cards, target) => CanvasEdit::Intent(Intent::Move {
@@ -621,6 +645,7 @@ impl Worker {
                             .cloned()
                             .ok_or(Error::Missing)?;
                         space.name = s.name;
+                        space.look = s.look;
                         scope.space = s.id;
                         scope.workspace = None;
                         CanvasEdit::Intent(Intent::SaveSpace(space))
@@ -656,6 +681,15 @@ impl Worker {
                         note,
                         text: text.to_string(),
                     },
+                    Ask::Background(url) => CanvasEdit::Intent(Intent::Open {
+                        origin: Origin::Field,
+                        content: Open::Page {
+                            url,
+                            title: String::new(),
+                        },
+                    }),
+                    Ask::Reopen(id, revision) => CanvasEdit::Reopen(id, revision),
+                    Ask::Remove(ids) if self.private => CanvasEdit::RemovePrivate(ids),
                     Ask::Remove(ids) => CanvasEdit::Remove(ids),
                     Ask::Undo => CanvasEdit::Undo,
                     Ask::Place(moves) => CanvasEdit::Place(moves),
@@ -1098,6 +1132,7 @@ async fn one_move_cost() {
         let scope = link.advance().canvas.scope;
         assert!(writer.finish().await);
         let mut worker = Worker {
+            private: profile.private,
             slot: 0,
             fronts: Default::default(),
             cameras: Default::default(),
@@ -1151,6 +1186,7 @@ async fn workspace_open_cost() {
     let scope = link.current().canvas.scope;
     assert!(writer.finish().await);
     let mut worker = Worker {
+        private: profile.private,
         slot: 0,
         fronts: Default::default(),
         cameras: Default::default(),
