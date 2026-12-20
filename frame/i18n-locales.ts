@@ -3,9 +3,6 @@ import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 
-// Paraglide 2 calls an English helper. Version 3 inlines the same fallback
-// and renames the first parameter for messages with placeholders. Keep the
-// locale read before the return so a language change still redraws the UI.
 export function localizeMessage(code: string, key: string, at: number): string {
   const start = code.indexOf(`export const ${key} = `);
   const message = start < 0 ? "" : code.slice(start);
@@ -44,7 +41,6 @@ export function i18nLocales() {
     name: "zephium-i18n-locales",
     enforce: "pre",
     configureVitest(context) {
-      // The generated JS can stay byte-identical while a different catalog order moves its index.
       const cacheKey = ({ id }: { id: string }) => {
         const key = messageKey(id);
         if (key !== undefined) return `zephium-message:${positions().get(key)}`;

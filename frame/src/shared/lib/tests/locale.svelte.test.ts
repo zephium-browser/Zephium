@@ -50,7 +50,6 @@ describe("interface language", () => {
     { timeout: 30_000 },
     async () => {
       const { locale, runtime, root } = await load(["fr-CA", "en"]);
-      // Exercise both generated signatures without loading the entire catalog.
       const { new_tab } = await import("$shared/i18n/messages/new_tab.js");
       const { close_named_tab } = await import("$shared/i18n/messages/close_named_tab.js");
       expect(locale.interfaceLanguages()).toContain("fr");
