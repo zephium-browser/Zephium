@@ -39,7 +39,6 @@ style.textContent = primitives + tokens.replace("@theme static", ":root") + brow
 document.head.append(style);
 
 beforeEach(() => {
-  // Restoring the profile while the previous page is still mounted starts another read.
   native.setProfile("profile");
   vi.clearAllMocks();
 });

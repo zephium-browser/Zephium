@@ -37,7 +37,6 @@
   let visible = $derived(rows.slice(slice.first, slice.last));
   const active = $derived(visible.find((row) => row.id === selected));
 
-  // Visit IDs belong to one profile. Changing the filter starts a new list, too.
   $effect(() => {
     void session.profile;
     void session.query;
@@ -75,7 +74,6 @@
     selected = id;
   }
 
-  // The virtual window includes rows beyond both edges of the viewport.
   function onScreen(row: HTMLElement | null | undefined) {
     if (!row || !scroller) return false;
     const rect = row.getBoundingClientRect();
@@ -136,7 +134,6 @@
       return;
     }
     if (event.key !== "Enter" && event.key !== "Backspace" && event.key !== "Delete") return;
-    // WebKit can navigate back on Backspace even when the selection has gone.
     event.preventDefault();
     if (active?.kind !== "visit") return;
     const target = scroller?.querySelector<HTMLElement>(".visit.selected");
