@@ -367,7 +367,11 @@ impl AnswerLayer {
             self.tasked = false;
             self.extent.set(None);
             self.wide = None;
-            self.looks.clear(cx);
+        }
+        let old = self.doc.as_ref().map(|(v, _)| v.card);
+        let next = doc.as_ref().map(|(v, _)| v.card);
+        if old != next {
+            self.looks.change(old, next, cx);
         }
         match &doc {
             Some((view, _)) => {

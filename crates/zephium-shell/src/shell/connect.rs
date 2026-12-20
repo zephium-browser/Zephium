@@ -88,7 +88,7 @@ impl Shell {
         self.answer_layer
             .update(cx, |l, cx| l.set_question(None, cx));
         self.set_run(None, window, cx);
-        self.search.update(cx, |l, cx| l.clear(cx));
+        self.search.update(cx, |l, cx| l.leave(cx));
         self.show_panel(None, cx);
         self.connected.permission_reply = None;
         self.expire_outside(cx);

@@ -1443,3 +1443,48 @@ fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn forty_page_previews_survive_a_round_trip_without_holding_every_full_frame() -> anyhow::Result<()>
+{
+    run(|b| {
+        let home = b.read(|s| s.workspace().unwrap());
+        let ids = distant_pages(b, 40)?;
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            let center = s.cards()[0].bounds.rect().center();
+            s.canvas
+                .update(cx, |c, cx| c.set_camera(Camera::new(center, 1.), cx));
+        })?;
+        b.settle(
+            |_| true,
+            |s| s.visible.contains(&ids[0]) && !s.visible.contains(&ids[39]),
+        )?;
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&image::RgbImage::new(478, 300))?;
+        let (shown, hidden) = b.update(|s, _, cx| {
+            let mut board = s.board.borrow_mut();
+            for &id in &ids {
+                let snapshot = media::snapshot(&jpeg).unwrap();
+                board.media.set_snapshot(id, snapshot, &s.visible, cx);
+            }
+            (
+                board.media.picture(ids[0]).unwrap().id,
+                Arc::downgrade(&board.media.picture(ids[39]).unwrap()),
+            )
+        })?;
+        let ready = |s: &Shell| {
+            let board = s.board.borrow();
+            ids.iter().all(|id| board.media.picture(*id).is_some())
+                && board.media.picture(ids[0]).unwrap().id == shown
+        };
+        b.update(|s, w, cx| s.create_workspace(w, cx))?;
+        b.settle(ready, |s| s.workspace() != Some(home))?;
+        assert!(hidden.upgrade().is_none());
+        b.update(|s, w, cx| s.switch_workspace(home, w, cx))?;
+        b.settle(ready, |s| {
+            s.workspace() == Some(home) && s.cards().len() == 40
+        })
+    })
+}

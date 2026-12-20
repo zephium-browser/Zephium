@@ -640,6 +640,10 @@ impl Shell {
                 })
                 .flatten();
         if switched {
+            self.board.borrow_mut().media.leave(
+                |id| self.visible.contains(id) || state.bindings.cards.contains_key(id),
+                cx,
+            );
             self.place = Place::Canvas;
             self.remove_after = None;
             self.drop_sides();

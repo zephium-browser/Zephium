@@ -6264,6 +6264,18 @@ impl Window {
         );
     }
 
+    /// Texture bytes referenced by resident images and by cached glyphs.
+    /// Counts a shared texture once per class. Excludes render targets.
+    #[cfg(feature = "profiler")]
+    pub fn atlas_texture_bytes(&self) -> (usize, usize) {
+        let bytes = |ids: FxHashSet<AtlasTextureId>| {
+            ids.into_iter().map(|id| self.sprite_atlas.texture_bytes(id)).sum()
+        };
+        let images = self.image_atlas_cache.resident_tiles.values().map(|t| t.texture_id);
+        let glyphs = self.glyph_cache.entries.values().filter_map(|g| g.tile.map(|t| t.texture_id));
+        (bytes(images.collect()), bytes(glyphs.collect()))
+    }
+
     #[cfg(test)]
     pub(crate) fn set_max_inactive_image_atlas_bytes(&mut self, max_bytes: usize) {
         self.image_atlas_cache.max_inactive_bytes = max_bytes;

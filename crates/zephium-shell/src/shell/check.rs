@@ -8,6 +8,7 @@ mod look;
 mod morning;
 mod passwords;
 mod profiles;
+mod resize;
 mod searches;
 mod talk;
 mod voice;
@@ -104,6 +105,10 @@ struct Check<'a, H> {
     host: Weak<RefCell<H>>,
     out: PathBuf,
     url: String,
+}
+
+fn without_camera() -> bool {
+    cfg!(feature = "measure") && std::env::var("ZEPHIUM_CHECK_NO_CAMERA").as_deref() == Ok("1")
 }
 
 fn record(label: &str, passed: bool) -> bool {
@@ -224,9 +229,19 @@ impl<H: Capture> Check<'_, H> {
         self.pause(400).await;
         for (theme, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
             let file = format!("{name}-{theme}");
+            #[cfg(feature = "measure")]
+            if without_camera() {
+                println!("MEASURE view {file}");
+            } else {
+                println!("MEASURE photo {file}");
+            }
             if let Err(why) = self.capture(&file, appearance, live, held.clone()).await {
                 println!("SEEN picture {file} unavailable ({why})");
                 record(&format!("picture {file}"), false);
+            }
+            #[cfg(feature = "measure")]
+            if !without_camera() {
+                println!("MEASURE resumed");
             }
         }
         Ok(())
@@ -279,6 +294,9 @@ impl<H: Capture> Check<'_, H> {
             w.refresh();
         })?;
         self.pause(100).await;
+        if without_camera() {
+            return Ok(());
+        }
         let mut pages = self.held(held.as_ref().map(|h| h.id)).await?;
         pages.extend(held);
         ensure!(
@@ -302,6 +320,10 @@ impl<H: Capture> Check<'_, H> {
             w.refresh();
             w.draw(cx).clear(cx);
             let image = w.render_to_image();
+            #[cfg(feature = "measure")]
+            if let Ok(frame) = &image {
+                println!("MEASURE readback {}", frame.as_raw().len());
+            }
             let complete = host.borrow_mut().thaw(cx);
             w.refresh();
             ensure!(complete);
@@ -316,6 +338,7 @@ impl<H: Capture> Check<'_, H> {
             .into();
         tokio::task::spawn_blocking(move || -> Result<()> {
             a11y::record(&path, tree.as_deref());
+            drop(tree);
             let mut image = image;
             let (width, height) = image.dimensions();
             ensure!(width > 0 && height > 0);
@@ -329,12 +352,7 @@ impl<H: Capture> Check<'_, H> {
                     px[3] = 255;
                 }
             }
-            let frame = image::imageops::resize(
-                &image,
-                1500,
-                height * 1500 / width,
-                image::imageops::FilterType::Triangle,
-            );
+            let frame = resize::resize(image, 1500, height * 1500 / width);
             // Kept even when a condition below fails, so it can be looked at.
             frame.save(path)?;
             ensure!(frame.pixels().any(|p| p != frame.get_pixel(0, 0)));
@@ -580,7 +598,11 @@ impl<H: Capture> Check<'_, H> {
                 // WebKit cannot picture a page while its script waits for a
                 // dialog. The page stands still until then, so its picture
                 // from just before the click is what is on screen.
-                let before = self.held(None).await?.into_iter().find(|p| p.id == page);
+                let before = if refuse && !without_camera() {
+                    self.held(None).await?.into_iter().find(|p| p.id == page)
+                } else {
+                    None
+                };
                 self.host()?.borrow().click(page, &self.url, y)?;
                 let matches = |a: &ask::Asking| {
                     a.card == page
@@ -960,7 +982,26 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
-    check.picture("01-start", None).await?;
+    macro_rules! scene {
+        ($name:ident, $work:expr) => {{
+            #[cfg(feature = "measure")]
+            println!("MEASURE scene {}", stringify!($name));
+            let result = $work.await;
+            #[cfg(feature = "measure")]
+            check.update(|s, w, cx| {
+                let (images, glyphs) = w.atlas_texture_bytes();
+                let (cards, snapshots) = s.board.borrow().media.picture_bytes();
+                let answers = s.answer_layer.read(cx).picture_bytes();
+                let map = s.search.read(cx).picture_bytes();
+                println!(
+                    "MEASURE end {} {images} {glyphs} {cards} {snapshots} {answers} {map}",
+                    stringify!($name)
+                );
+            })?;
+            result
+        }};
+    }
+    scene!(start, check.picture("01-start", None))?;
     // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
         check.searches(&asked).await?;
@@ -1027,54 +1068,55 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
-    if check.needs_you().await.is_err() {
+    if scene!(needs_you, check.needs_you()).is_err() {
         record("needs you interrupted", false);
     }
-    if check.browse().await.is_err() {
+    if scene!(browse, check.browse()).is_err() {
         record("browsing interrupted", false);
     }
-    if check.front().await.is_err() {
+    if scene!(front, check.front()).is_err() {
         record("front interrupted", false);
     }
-    if zephium_host::passwords::FORMS && check.password_journey().await.is_err() {
+    if zephium_host::passwords::FORMS && scene!(password_journey, check.password_journey()).is_err()
+    {
         check.sign_in_seen()?;
         record("saved passwords", false);
     }
-    if check.profiles().await.is_err() {
+    if scene!(profiles, check.profiles()).is_err() {
         record("profiles interrupted", false);
     }
-    if check.notes().await.is_err() {
+    if scene!(notes, check.notes()).is_err() {
         record("notes interrupted", false);
     }
-    check.workspaces(today).await?;
+    scene!(workspaces, check.workspaces(today))?;
     let search = std::env::var("ZEPHIUM_SEARCH_ORIGIN")?;
     ensure!(
         search == check.url.trim_end_matches('/')
             || (std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
                 && search == "http://127.0.0.1:8787")
     );
-    if check.agent(port, today).await.is_err() {
+    if scene!(agent, check.agent(port, today)).is_err() {
         record("agent interrupted", false);
     }
-    if check.workflow().await.is_err() {
+    if scene!(workflow, check.workflow()).is_err() {
         record("workflow interrupted", false);
     }
-    if check.pages().await.is_err() {
+    if scene!(pages, check.pages()).is_err() {
         record("pages interrupted", false);
     }
-    if check.places().await.is_err() {
+    if scene!(places, check.places()).is_err() {
         record("places interrupted", false);
     }
-    if check.home().await.is_err() {
+    if scene!(home, check.home()).is_err() {
         record("home interrupted", false);
     }
-    if check.map().await.is_err() {
+    if scene!(map, check.map()).is_err() {
         record("map interrupted", false);
     }
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some() {
         live(&mut check).await;
     }
-    if check.look().await.is_err() {
+    if scene!(look, check.look()).is_err() {
         record("look interrupted", false);
     }
     if let Some(remaining) = Duration::from_secs(61).checked_sub(start.elapsed()) {

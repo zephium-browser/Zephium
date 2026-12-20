@@ -471,6 +471,7 @@ impl SearchLayer {
                 })
             })
             .or_else(|| self.subject_picture());
+        self.reads.leave(self.card(), cx);
         self.reads.clear(face.as_ref(), cx);
         let Some(now) = self.now.take() else { return };
         let Some(subject) = now
@@ -736,6 +737,9 @@ impl SearchLayer {
     fn tell(&mut self, cx: &mut Context<Self>) {
         let Some(now) = &mut self.now else { return };
         if let Some(subject) = &now.subject {
+            if let Some(card) = now.card {
+                self.reads.restore(card);
+            }
             self.reads.page_pictures(subject);
             let mut story = Story::with_pending(subject, &now.details, self.reads.pages.keys());
             if subject.engine().is_none() {
@@ -776,6 +780,11 @@ impl SearchLayer {
         }
         self.reads.assign(&now.story);
         self.lay(cx);
+    }
+
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.reads.leave(self.card(), cx);
+        self.clear(cx);
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {

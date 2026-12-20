@@ -142,6 +142,97 @@ def launch(parent, mode, idle, binary, log):
     return elapsed, (early, settled, end_cpu - cpu, end_frames - frames, end - start)
 
 
+class Journey:
+    """Poll during scenes and sample immediately at step and camera boundaries."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.scene = self.step = self.photo = ""
+        self.peak = 0
+        self.where = "unavailable"
+        self.levels = {}
+        self.complete = False
+        self.invalid = False
+        self.photos = 0
+        self.readback = 0
+        self.holdings = {}
+
+    def __call__(self, app, line=""):
+        with self.lock:
+            if self.complete:
+                return
+            end = re.fullmatch(r"MEASURE end ([a-z_]{1,32})((?: [0-9]{1,15}){6})", line)
+            if begin := re.fullmatch(r"MEASURE scene ([a-z_]{1,32})", line):
+                self.invalid |= bool(self.scene) or begin[1] in self.levels
+                self.scene, self.step = begin[1], ""
+            elif view := re.fullmatch(r"MEASURE view ([a-zA-Z0-9_-]{1,80})", line):
+                self.step = view[1]
+            elif photo := re.fullmatch(r"MEASURE photo ([a-zA-Z0-9_-]{1,80})", line):
+                self.invalid |= bool(self.photo)
+                self.photo = photo[1]
+                self.photos += 1
+            elif raster := re.fullmatch(r"MEASURE readback ([0-9]{1,15})", line):
+                self.invalid |= not self.photo
+                self.readback = max(self.readback, int(raster[1]))
+            elif re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}", line):
+                self.step = line
+            elif line and line != "MEASURE resumed" and not line.startswith("MEASURE end "):
+                return
+            try:
+                value = usage(app)[0]
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.invalid = True
+                return
+            if value > self.peak:
+                self.peak = value
+                self.where = " · ".join(filter(None, (self.scene or "between scenes",
+                                                       self.step, self.photo)))
+            if self.scene:
+                levels = self.levels.setdefault(self.scene, [0, None])
+                levels[0] = max(levels[0], value)
+            if line == "MEASURE resumed":
+                self.invalid |= not self.photo
+                self.photo = ""
+            if line.startswith("MEASURE end "):
+                if not end or end[1] != self.scene or self.photo:
+                    self.invalid = True
+                    return
+                levels[1] = value
+                self.holdings[self.scene] = [int(n) / 1048576 for n in end[2].split()]
+                self.scene = ""
+            if line == "PASS journey complete":
+                self.complete = not self.scene and not self.photo and "look" in self.levels
+
+    def valid(self, camera):
+        return (self.complete and not self.invalid and self.peak > 0
+                and bool(self.photos) == camera and bool(self.readback) == camera)
+
+
+def scene_report(shell, check):
+    rows = ["", "## Scene memory (MiB)", "",
+            "Two independent temporary profiles replay the local journey, including both themes. "
+            "Only the second captures previews, reads back frames and writes pictures. "
+            "The difference includes timing and allocator variation. "
+            "Peaks include samples at step boundaries. Steps name the latest check message.",
+            "", f"- Without camera **{shell.peak:.1f}** at {shell.where}",
+            f"- With camera **{check.peak:.1f}** at {check.where} ({check.photos} captures, "
+            f"largest RGBA readback {check.readback / 1048576:.1f} MiB)",
+            "", "| Scene | Without peak | After | With peak | After |",
+            "|---|---:|---:|---:|---:|"]
+    for name in dict.fromkeys([*shell.levels, *check.levels]):
+        cells = [f"{value:.1f}" if value is not None else "—"
+                 for run in (shell, check) for value in run.levels.get(name, (None, None))]
+        rows.append(f"| {name} | " + " | ".join(cells) + " |")
+    rows.extend(["", "### Without camera, after each scene (MiB)", "",
+                 "The first two columns count distinct textures referenced by images and cached "
+                 "glyphs respectively. Shared textures can overlap. The rest count decoded pixels. "
+                 "These are selected allocations, not a breakdown of the entire footprint.", "",
+                 "| Scene | Image atlas | Glyph atlas | Cards | Page snapshots | Answers | Map |",
+                 "|---|---:|---:|---:|---:|---:|---:|"])
+    for name, sizes in shell.holdings.items():
+        rows.append(f"| {name} | " + " | ".join(f"{size:.2f}" for size in sizes) + " |")
+    return "\n".join(rows) + "\n"
+
+
 def failed(idle, peak, status):
     return bool(status) or not peak or idle[3] != 0
 
@@ -195,7 +286,8 @@ def main():
     base = Path(os.getenv("ZEPHIUM_PERF_ROOT", base)).resolve()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     # Always use the local recording, independent of the developer's services.
-    for key in ("ZEPHIUM_MODEL_ORIGIN", "ZEPHIUM_SEARCH_ORIGIN", "GPUI_A11Y_ACTIVE"):
+    for key in ("ZEPHIUM_MODEL_ORIGIN", "ZEPHIUM_SEARCH_ORIGIN", "GPUI_A11Y_ACTIVE",
+                "ZEPHIUM_CHECK_ONLY", "ZEPHIUM_CHECK_SEARCHES", "ZEPHIUM_CHECK_SAVE_SEARCHES"):
         os.environ.pop(key, None)
     if sys.argv[1:] == ["--smoke"]:
         with tempfile.TemporaryDirectory() as parent:
@@ -211,18 +303,20 @@ def main():
                 print(f"{mode.title()} launch {i + 1}/5", flush=True)
                 elapsed, idle = measure(Path(parent), mode, i == 4 and mode == "warm")
                 launches[mode].append(elapsed)
-    peak = 0
-
-    def sample(app):
-        nonlocal peak
-        peak = max(peak, usage(app)[0])
-
+    shell, check = Journey(), Journey()
     out = base / "checks" / stamp
     out.mkdir(mode=0o700, parents=True)
-    status = CHECK["run"](BINARY, out, sample)
+    without = out / "without-camera"
+    without.mkdir(mode=0o700)
+    status = CHECK["run"](BINARY, without, shell, camera=False)
+    status |= CHECK["run"](BINARY, out, check)
+    if not shell.valid(False) or not check.valid(True) or shell.levels.keys() != check.levels.keys():
+        print("Incomplete scene measurements", file=sys.stderr)
+        status = 1
+    peak = check.peak
     report = base / "perf" / f"{stamp}.md"
     report.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    report.write_text(markdown(launches, idle, peak, status), encoding="utf-8")
+    report.write_text(markdown(launches, idle, peak, status) + scene_report(shell, check), encoding="utf-8")
     print(report)
     if idle[3]:
         print(f"Idle GPUI draws: {idle[3]} (limit 0)", file=sys.stderr)

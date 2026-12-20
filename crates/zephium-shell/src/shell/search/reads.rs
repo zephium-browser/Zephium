@@ -20,7 +20,7 @@ const PICTURE_TIME: Duration = Duration::from_secs(8);
 pub(in crate::shell) const ICON: u32 = 64;
 const SMALLEST: i32 = 110;
 /// Bytes of pictures kept ready to draw, and of the faces of earlier searches.
-const KEPT: usize = 24 << 20;
+const KEPT: usize = crate::media::PICTURE_BYTES;
 const FACES: usize = 10 << 20;
 
 #[derive(Clone)]
@@ -40,6 +40,7 @@ pub(super) struct Reads {
     /// Pictures on their way; dropping one stops the read.
     coming: HashMap<Url, Task<()>>,
     ready: Cache<Url, Ready, KEPT>,
+    previous: crate::media::Previous<Url, Ready>,
     failed: HashSet<Url>,
     captured: HashSet<Url>,
     faces: Cache<u64, Arc<RenderImage>, FACES>,
@@ -148,6 +149,17 @@ impl Reads {
     #[cfg(feature = "check-app")]
     pub(super) fn drawn(&self, url: &Url) -> bool {
         self.used.contains(url)
+    }
+
+    pub(super) fn leave(&mut self, card: Option<CardId>, cx: &mut Context<SearchLayer>) {
+        if let Some(id) = card {
+            self.previous
+                .leave(id, &mut self.ready, &self.used, |v| v.image.clone(), cx);
+        }
+    }
+
+    pub(super) fn restore(&mut self, id: CardId) {
+        self.previous.restore(id, &mut self.ready);
     }
 
     pub fn clear(&mut self, except: Option<&Arc<RenderImage>>, cx: &mut Context<SearchLayer>) {
@@ -317,6 +329,7 @@ impl Reads {
             |url| self.used.contains(url) || self.captured.contains(url),
             |old| cx.drop_image(old.image, None),
         );
+        self.previous.share_budget(&self.ready);
     }
 
     pub fn show(&mut self, url: &Url) {
@@ -382,6 +395,17 @@ pub(in crate::shell) fn ground(image: &RenderImage) -> Option<Hsla> {
 }
 
 impl SearchLayer {
+    #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+    pub(in crate::shell) fn picture_bytes(&self) -> usize {
+        self.reads
+            .ready
+            .values()
+            .chain(self.reads.previous.values().flat_map(|card| card.values()))
+            .map(|r| bytes(&r.image))
+            .sum::<usize>()
+            + self.reads.faces.values().map(|r| bytes(r)).sum::<usize>()
+    }
+
     fn read_time(&self, fallback: Duration) -> Duration {
         if let Some(until) = self.reads.until
             && self.subject().is_some_and(|s| s.engine().is_some())

@@ -56,3 +56,28 @@ print("shutdown reason", file=sys.stderr)
         self.exercise("", out, err)
         self.assertEqual(err.getvalue(), "")
         self.assertRegex(out.getvalue(), r"Quit wait \d+ ms")
+
+
+class SceneMemory(unittest.TestCase):
+    def test_retained_memory_is_measured_independently_of_the_camera(self):
+        module = runpy.run_path(str(Path(__file__).with_name("perf-report.py")))
+        shell, check = module["Journey"](), module["Journey"]()
+        with patch.dict(shell.__call__.__globals__, usage=lambda mib: (mib, 0)):
+            for journey in (shell, check):
+                journey(100, "MEASURE scene look")
+                journey(104, "PASS forty cards")
+                if journey is check:
+                    journey(120, "MEASURE photo 26-forty-light")
+                    journey(147, "MEASURE readback 16777216")
+                    journey(135, "MEASURE resumed")
+                journey(999, "PASS https://private.invalid/")
+                journey(110, "MEASURE end look 4194304 1048576 0 0 0 0")
+                self.assertFalse(journey.valid(journey is check))
+                journey(105, "PASS journey complete")
+                journey(900)
+                self.assertTrue(journey.valid(journey is check))
+        report = module["scene_report"](shell, check)
+        self.assertIn("look · PASS forty cards · 26-forty-light", report)
+        self.assertIn("| look | 110.0 | 110.0 | 147.0 | 110.0 |", report)
+        self.assertIn("| look | 4.00 | 1.00 |", report)
+        self.assertNotIn("private", report)

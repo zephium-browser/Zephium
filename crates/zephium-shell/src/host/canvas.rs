@@ -220,6 +220,10 @@ impl Shell {
             shown.0.iter().copied().map(CardId::from).collect(),
         );
         if self.visible != previous {
+            self.board
+                .borrow_mut()
+                .media
+                .trim_snapshots(&self.visible, cx);
             self.details_when_still(cx);
         }
         let previous: std::collections::HashSet<_> = previous.into_iter().collect();

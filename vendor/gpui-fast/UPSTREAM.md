@@ -21,6 +21,8 @@ paint order decides what covers a page on both platforms.
 
 `gpui-fast`:
 
+- With `profiler`, `Window::atlas_texture_bytes` reports the distinct backend
+  texture bytes referenced by resident images and cached glyphs for memory checks.
 - `Window::paint_composition_cutout(surface, hitbox)` (`src/fast/composition.rs`)
   inserts the existing `PaintNativeView` primitive for a composition surface
   placed below the base surface, and registers `hitbox` as its input anchor.

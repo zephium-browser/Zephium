@@ -1,4 +1,4 @@
-//! Pictures and icons, decoded once and kept while their card lives.
+//! Pictures and icons, decoded once and kept within byte budgets.
 
 use indexmap::IndexMap;
 use std::io::Cursor;
@@ -70,6 +70,13 @@ impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
             release(old);
         }
     }
+    fn retain(&mut self, keep: impl Fn(&K) -> bool, mut release: impl FnMut(V)) {
+        for (_, (value, size)) in self.entries.extract_if(.., |key, _| !keep(key)) {
+            self.bytes -= size;
+            release(value);
+        }
+    }
+
     pub fn values(&self) -> impl ExactSizeIterator<Item = &V> {
         self.entries.values().map(|v| &v.0)
     }
@@ -78,18 +85,154 @@ impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
         self.entries.drain(..).map(|(_, (value, _))| value)
     }
 }
+pub(crate) const PICTURE_BYTES: usize = 24 << 20;
+type Pictures<K, V> = Cache<K, V, PICTURE_BYTES>;
+
+/// One step back, keyed by card so two answers cannot share private pixels.
+/// Only the pictures drawn in the last viewport travel with the card.
+pub(crate) type Previous<K, V> = Pictures<CardId, Pictures<K, V>>;
+
+impl<K: Eq + std::hash::Hash, V> Previous<K, V> {
+    pub fn leave(
+        &mut self,
+        card: CardId,
+        ready: &mut Pictures<K, V>,
+        shown: &std::collections::HashSet<K>,
+        image: impl Fn(&V) -> Arc<RenderImage>,
+        cx: &mut App,
+    ) {
+        let mut kept = Cache::default();
+        for key in shown {
+            if let Some((key, (value, size))) = ready.entries.swap_remove_entry(key) {
+                ready.bytes -= size;
+                cx.drop_image(image(&value), None);
+                kept.entries.insert(key, (value, size));
+                kept.bytes += size;
+            }
+        }
+        let bytes = kept.bytes;
+        if bytes != 0 {
+            self.insert(card, kept, bytes, drop);
+        }
+    }
+
+    pub fn restore(&mut self, id: CardId, ready: &mut Pictures<K, V>) {
+        if let Some(kept) = self.remove(&id) {
+            for (key, (value, size)) in kept.entries {
+                if let indexmap::map::Entry::Vacant(entry) = ready.entries.entry(key) {
+                    ready.bytes += size;
+                    entry.insert((value, size));
+                }
+            }
+        }
+    }
+
+    pub fn share_budget(&mut self, active: &Pictures<K, V>) {
+        self.make_room(active.bytes.min(PICTURE_BYTES), |_| false, drop);
+    }
+}
+
 pub(crate) fn bytes(image: &RenderImage) -> usize {
     image.as_bytes(0).map_or(0, <[u8]>::len)
 }
+/// Page captures have no file to read back. Keep a small, immediately
+/// paintable copy for the switcher and distant cards after detail is evicted.
+pub struct Snapshot {
+    detail: Option<Arc<RenderImage>>,
+    small: Arc<RenderImage>,
+}
+
+pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
+    let image = pixels(bytes, 960)?;
+    let side = image.width().max(image.height());
+    const SMALL: u32 = 192;
+    if side <= SMALL {
+        return Some(Snapshot {
+            detail: None,
+            small: Arc::new(render(image)),
+        });
+    }
+    let scale = |n: u32| ((n * SMALL + side / 2) / side).max(1);
+    let small = image::imageops::thumbnail(&image, scale(image.width()), scale(image.height()));
+    Some(Snapshot {
+        detail: Some(Arc::new(render(image))),
+        small: Arc::new(render(small)),
+    })
+}
+
 #[derive(Default)]
 pub struct Media {
-    pictures: Cache<CardId, Arc<RenderImage>, { 64 << 20 }>,
+    pictures: Cache<CardId, Arc<RenderImage>, { 32 << 20 }>,
+    snapshots: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
+    small: Cache<CardId, Arc<RenderImage>, { 6 << 20 }>,
     icons: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
     sites: Cache<String, Arc<RenderImage>, { 1 << 20 }>,
 }
 impl Media {
     pub fn picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
-        self.pictures.get(&id).cloned()
+        self.pictures
+            .get(&id)
+            .or_else(|| self.snapshots.get(&id))
+            .or_else(|| self.small.get(&id))
+            .cloned()
+    }
+
+    #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+    pub fn picture_bytes(&self) -> (usize, usize) {
+        (
+            self.pictures.values().map(|p| bytes(p)).sum(),
+            self.snapshots
+                .values()
+                .chain(self.small.values())
+                .map(|p| bytes(p))
+                .sum(),
+        )
+    }
+
+    pub fn set_snapshot(&mut self, id: CardId, image: Snapshot, visible: &[CardId], cx: &mut App) {
+        let size = bytes(&image.small);
+        self.small.insert_beside(
+            id,
+            image.small,
+            size,
+            |key| visible.contains(key),
+            |old| cx.drop_image(old, None),
+        );
+        if let Some(detail) = image.detail {
+            let size = bytes(&detail);
+            self.snapshots.insert_beside(
+                id,
+                detail,
+                size,
+                |key| visible.contains(key),
+                |old| cx.drop_image(old, None),
+            );
+        } else if let Some(old) = self.snapshots.remove(&id) {
+            cx.drop_image(old, None);
+        }
+    }
+
+    pub fn trim_snapshots(&mut self, visible: &[CardId], cx: &mut App) {
+        self.small
+            .trim(|key| visible.contains(key), |old| cx.drop_image(old, None));
+        self.snapshots
+            .trim(|key| visible.contains(key), |old| cx.drop_image(old, None));
+    }
+
+    /// Keep the last viewport and the incoming workspace. The renderer
+    /// can upload from those pixels on first paint without another read.
+    pub fn leave(&mut self, keep: impl Fn(&CardId) -> bool, cx: &mut App) {
+        self.pictures.retain(&keep, |old| cx.drop_image(old, None));
+        self.snapshots.retain(keep, |old| cx.drop_image(old, None));
+        self.trim_snapshots(&[], cx);
+        for image in self
+            .pictures
+            .values()
+            .chain(self.snapshots.values())
+            .chain(self.small.values())
+        {
+            cx.drop_image(image.clone(), None);
+        }
     }
     pub fn icon(&self, id: CardId, site: Option<&str>) -> Option<Arc<RenderImage>> {
         self.icons
@@ -126,6 +269,12 @@ impl Media {
     }
     pub fn forget(&mut self, id: CardId, cx: &mut App) {
         if let Some(old) = self.pictures.remove(&id) {
+            cx.drop_image(old, None);
+        }
+        if let Some(old) = self.snapshots.remove(&id) {
+            cx.drop_image(old, None);
+        }
+        if let Some(old) = self.small.remove(&id) {
             cx.drop_image(old, None);
         }
         if let Some(old) = self.icons.remove(&id) {
@@ -192,6 +341,10 @@ pub fn site_name(url: &str) -> Option<String> {
 
 /// Decodes a picture, at most `side` pixels on its longer edge.
 pub fn decode(bytes: &[u8], side: u32) -> Option<RenderImage> {
+    pixels(bytes, side).map(render)
+}
+
+fn pixels(bytes: &[u8], side: u32) -> Option<RgbaImage> {
     let side = side.min(1600);
     if bytes.len() > 48 * 1024 * 1024 {
         return None;
@@ -210,7 +363,7 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<RenderImage> {
     } else {
         decoded.into_rgba8()
     };
-    Some(render(rgba))
+    Some(rgba)
 }
 
 /// Wraps straight RGBA pixels for painting.

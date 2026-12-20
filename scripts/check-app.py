@@ -238,7 +238,7 @@ def search_time(line):
         return f"Search {run} {kind} {ready}, {found} found, {drawn} drawn"
 
 
-def report(out, log, status, samples, windows):
+def report(out, log, status, samples, windows, *, camera=True):
     searches = []
     failures, passes, errors, steps = [], [], [], {}
     elapsed = "missing"
@@ -309,7 +309,7 @@ def report(out, log, status, samples, windows):
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")
     pictures = sorted(out.glob("*.png"))
-    if not pictures:
+    if camera and not pictures:
         failures.append("no pictures")
     pairs = {}
     for picture in pictures:
@@ -327,18 +327,19 @@ def report(out, log, status, samples, windows):
     missing = sum(issues is None for issues in audits.values())
     total = sum(len(issues) for issues in audits.values() if issues is not None)
     unavailable = f"{missing} unavailable tree" + ("" if missing == 1 else "s")
-    lines = ["# " + ("Failed" if failures else "Passed")]
+    lines = ["# " + ("Failed" if failures else "Passed") + ("" if camera else " (memory run without camera)")]
     lines.extend("- " + name for name in failures[:10])
     if len(failures) > 10:
         lines.append(f"- Plus {len(failures) - 10} more failures")
     lines.extend([f"{len(passes)} passed, {len(failures)} failures, {len(pictures)} pictures",
-                  f"Accessibility (report only) — {total} findings, {unavailable}",
+                  (f"Accessibility (report only) — {total} findings, {unavailable}"
+                   if camera else "Accessibility trees skipped in the run without camera"),
                   "Shell RSS " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60))
                   + (f", at rest after the agent {samples['rest']:.1f} MiB" if "rest" in samples else ""),
                   f"Address to presented page {elapsed}",
                   *searches,
                   *(f"Agent {run}: " + ", ".join(times) for run, times in steps.items()),
-                  "## Review"])
+                  "## Review" if camera else ""])
     for name, pair in sorted(pairs.items()):
         links = " · ".join(f"[{theme}]({pair[theme]})" for theme in ("light", "dark") if theme in pair)
         lines.append(f"- {name}  {links}")
@@ -393,7 +394,7 @@ def wait(app, deadline, sample, scenes):
     return app.poll() is not None
 
 
-def run(binary, out, sample=None, windows=False):
+def run(binary, out, sample=None, windows=False, *, camera=True):
     samples = {}
     scenes = threading.Event()
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, \
@@ -402,6 +403,9 @@ def run(binary, out, sample=None, windows=False):
         threading.Thread(target=other.serve_forever, daemon=True).start()
         threading.Thread(target=site.serve_forever, daemon=True).start()
         env = dict(os.environ, GPUI_A11Y_ACTIVE="1", ZEPHIUM_CHECK_OTHER_PORT=str(other.server_port), ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
+        env.pop("ZEPHIUM_CHECK_NO_CAMERA", None)
+        if not camera:
+            env["ZEPHIUM_CHECK_NO_CAMERA"] = "1"
         local = ("http://127.0.0.1:8787", "http://127.0.0.1:8787/")
         if "ZEPHIUM_MODEL_ORIGIN" in env and env["ZEPHIUM_MODEL_ORIGIN"] not in local:
             raise SystemExit("The agent check requires the local development service")
@@ -430,6 +434,8 @@ def run(binary, out, sample=None, windows=False):
                             print(timing, flush=True)
                         if line.startswith("SEEN "):
                             print(line.rstrip()[:600], flush=True)
+                        if sample and scenes.is_set() and line.startswith(("MEASURE ", "PASS ", "FAIL ")):
+                            sample(app, line.rstrip())
                         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}\n", line):
                             if line == "PASS journey complete\n":
                                 scenes.clear()
@@ -471,7 +477,7 @@ def run(binary, out, sample=None, windows=False):
         print(out, "missing pages", missing, *failed)
         return int(bool(missing or failed or app.returncode or "PASS journey complete\n" not in log))
     walked = check_windows.run(binary, out, Site) if windows else None
-    return report(out, "".join(log), app.returncode, samples, walked)
+    return report(out, "".join(log), app.returncode, samples, walked, camera=camera)
 
 
 if __name__ == "__main__":
