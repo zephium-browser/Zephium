@@ -252,7 +252,9 @@ fn looks_like_local_path(s: &str) -> bool {
         .into_iter()
         .find_map(|quote| s.strip_prefix(quote)?.strip_suffix(quote))
         .unwrap_or(s);
-    s.starts_with('/')
+    s.get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+        || s.starts_with('/')
         || s.starts_with("~/")
         || s.starts_with("./")
         || s.starts_with("../")
@@ -928,6 +930,8 @@ mod tests {
             r#"'C:\Users\alice\private.txt'"#,
             r#""\\server\share\private.txt""#,
             r#""file:///C:/Users/alice/notes.md""#,
+            r#""file:/Users/alice/notes.md""#,
+            r#"'FILE:C:/Users/alice/notes.md'"#,
             r#""/home/alice/private.txt""#,
         ] {
             assert!(classify(input).is_none(), "accepted {input}");
