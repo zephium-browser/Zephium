@@ -1173,6 +1173,65 @@ fn an_http_page_is_tried_over_https_first_and_falls_back_once() {
 }
 
 #[test]
+fn a_failure_of_a_replaced_load_does_not_end_a_newer_https_try() {
+    use zephium_core::ports::engine::NavigationFailureReason;
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let id = active_id(&screen);
+    let loads = |engine: &FakeEngine| -> Vec<String> {
+        engine
+            .calls()
+            .into_iter()
+            .filter_map(|call| {
+                call.strip_prefix(&format!("navigate {id} "))
+                    .or_else(|| call.strip_prefix(&format!("create {id} ")))
+                    .and_then(|rest| rest.split(' ').next())
+                    .map(str::to_owned)
+            })
+            .collect()
+    };
+    shell.handle(Command::Navigate {
+        id,
+        input: "http://first.example/news".into(),
+    });
+    assert_eq!(
+        loads(&engine).last().map(String::as_str),
+        Some("https://first.example/news")
+    );
+    // The person goes elsewhere before the first try answers.
+    shell.handle(Command::Navigate {
+        id,
+        input: "http://second.example/page".into(),
+    });
+    assert_eq!(
+        loads(&engine).last().map(String::as_str),
+        Some("https://second.example/page")
+    );
+
+    shell.handle(Command::Engine(EngineEvent::NavigationFailureReported {
+        id,
+        reason: NavigationFailureReason::Unreachable,
+        url: Some("https://first.example/news".into()),
+        replaced_page: false,
+    }));
+    assert_eq!(
+        loads(&engine).last().map(String::as_str),
+        Some("https://second.example/page"),
+        "a replaced load's failure is not answered with an http load"
+    );
+
+    // Nor did it teach the browser that second.example cannot do https.
+    shell.handle(Command::Navigate {
+        id,
+        input: "http://second.example/again".into(),
+    });
+    assert_eq!(
+        loads(&engine).last().map(String::as_str),
+        Some("https://second.example/again")
+    );
+}
+
+#[test]
 fn an_https_try_that_redirected_to_another_host_is_over_when_it_commits() {
     use zephium_core::ports::engine::NavigationFailureReason;
     let (mut shell, engine, screen) = setup();
