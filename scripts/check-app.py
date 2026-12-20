@@ -292,6 +292,12 @@ def report(out, log, status, samples, windows, *, camera=True):
     if only == "agent":
         required_steps = ("clean quit", "journey complete", "host permission", "model waiting",
                           "answer complete", "adjustment settled", *agent)
+    press = only == "press"
+    if press:
+        required_steps = ("clean quit", "journey complete", "confirm", "Discarded", "Kept",
+                          "prompt", "Skipped", "Cliffs", "link", "window", "grouped children",
+                          "two pages", "second page in use", "press in the second page",
+                          "a press moves the field")
     watch = only == "watch"
     if watch:
         required_steps = ("clean quit", "journey complete", "watch saved", "watch baseline", "watch changed", "watch seen")
@@ -320,7 +326,7 @@ def report(out, log, status, samples, windows, *, camera=True):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    full = not (talk or voice or watch or morning or only in ("browse", "workflow", "agent"))
+    full = not (talk or voice or watch or morning or press or only in ("browse", "workflow", "agent"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:

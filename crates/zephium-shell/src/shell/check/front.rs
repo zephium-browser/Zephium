@@ -53,7 +53,7 @@ impl<H: Capture> Check<'_, H> {
 
     pub(super) async fn front(&mut self) -> Result<()> {
         let before = self.update(|s, _, _| s.cards().iter().map(|c| c.id).collect::<Vec<_>>())?;
-        let walked = self.walk_front().await;
+        let walked = self.walk_front(false).await;
         self.back().await?;
         // Their addresses are open now, so the field would go to them instead
         // of opening them again. What comes next opens them anew.
@@ -79,7 +79,7 @@ impl<H: Capture> Check<'_, H> {
         walked
     }
 
-    async fn walk_front(&mut self) -> Result<()> {
+    pub(super) async fn walk_front(&mut self, press_only: bool) -> Result<()> {
         let (home, long) = (self.url.clone(), format!("{}long", self.url));
         let first = self.enter(&home).await?;
         #[cfg(windows)]
@@ -111,7 +111,10 @@ impl<H: Capture> Check<'_, H> {
         self.picture("23-source", None).await?;
         self.put_away(second, "source closed alone").await?;
 
-        self.beside(first, second).await?;
+        self.beside(first, second, press_only).await?;
+        if press_only {
+            return Ok(());
+        }
 
         // The check's throwaway profile keeps the reader to the page made for it.
         let walks = self.enter(&format!("{}workflow", self.url)).await?;
@@ -158,7 +161,7 @@ impl<H: Capture> Check<'_, H> {
                         start.elapsed().as_millis()
                     );
                 }
-                send()?;
+                self.send_press(send).await?;
                 break;
             }
             if !waiting {
@@ -183,7 +186,7 @@ impl<H: Capture> Check<'_, H> {
         loop {
             let pressed = self.host()?.borrow().press(id, Some(&self.url), 464.);
             if let Ok(Some(send)) = pressed {
-                send()?;
+                self.send_press(send).await?;
                 break;
             }
             if since.elapsed() > Duration::from_secs(2) {
@@ -219,7 +222,7 @@ impl<H: Capture> Check<'_, H> {
     }
 
     #[cfg(windows)]
-    fn press_side(&mut self, id: CardId) -> Result<()> {
+    async fn press_side(&mut self, id: CardId) -> Result<()> {
         let position = self.shell.read_with(self.cx, |s, _| {
             let well = s.well();
             let sides = s.sides(well.size.width.into(), well.size.height.into());
@@ -227,10 +230,10 @@ impl<H: Capture> Check<'_, H> {
             // Stay above the links and buttons on the local page.
             Some(well.origin + gpui::point(room.center().x, room.top() + head::bar()))
         })?;
-        self.click(position.context("missing page beside")?)
+        self.click(position.context("missing page beside")?).await
     }
 
-    async fn beside(&mut self, first: CardId, second: CardId) -> Result<()> {
+    async fn beside(&mut self, first: CardId, second: CardId, press_only: bool) -> Result<()> {
         self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
         let both = |s: &Shell| {
             let pages = s.pages.borrow();
@@ -245,21 +248,21 @@ impl<H: Capture> Check<'_, H> {
         self.picture("24-beside", Some(first)).await?;
         // The last page opened is on the left. The first is now on the right.
         #[cfg(windows)]
-        let pressed = self.press_side(second);
+        self.press_side(second).await?;
         #[cfg(target_os = "macos")]
-        let pressed = self.press_page(second, 420.).await;
-        if let Err(why) = &pressed {
-            eprintln!("press in the second page: {why}");
-        }
-        record("press in the second page", pressed.is_ok());
+        self.press_page(second, 420.).await?;
+        record("press in the second page", true);
         self.wait("a press moves the field", |s| {
             s.front_card() == Some(second) && s.field_side() == -1.
         })
         .await?;
+        if press_only {
+            return Ok(());
+        }
         self.pause(600).await;
         self.picture("24-beside-pressed", Some(second)).await?;
         #[cfg(windows)]
-        self.press_side(first)?;
+        self.press_side(first).await?;
         #[cfg(target_os = "macos")]
         self.press_page(first, 80.).await?;
         self.wait("the field comes back", |s| s.field_side() == 1.)

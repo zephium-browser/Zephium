@@ -476,14 +476,11 @@ impl Watching {
 }
 
 pub fn watch_address(url: &str) -> bool {
-    if url.starts_with("https://") {
-        return true;
-    }
     #[cfg(all(debug_assertions, feature = "watch-check"))]
-    if fixture_url(url) {
+    if url.starts_with("http://") && fixture_url(url) {
         return true;
     }
-    false
+    url.starts_with("https://")
 }
 
 #[cfg(all(debug_assertions, feature = "watch-check"))]
