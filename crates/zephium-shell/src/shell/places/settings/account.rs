@@ -9,6 +9,7 @@ use zephium_host::settings::{
 pub(super) struct State {
     signed: Option<Summary>,
     checked: bool,
+    needs_login: bool,
     message: Option<&'static str>,
     working: Option<gpui::Task<()>>,
     models: Vec<Model>,
@@ -22,6 +23,7 @@ impl State {
         self.working = None;
         self.signed = None;
         self.checked = false;
+        self.needs_login = false;
         self.message = None;
     }
 }
@@ -41,6 +43,7 @@ impl Shell {
         let read = self.store.link.account(request);
         let state = &mut self.everyday.settings.account;
         state.message = None;
+        state.needs_login = false;
         state.working = Some(cx.spawn(async move |this, cx| {
             let reply = tokio::spawn(read)
                 .await
@@ -66,6 +69,7 @@ impl Shell {
                         state.models.clear();
                         state.checked = true;
                         if models {
+                            state.needs_login = true;
                             state.message = Some("Sign in to see the available models.")
                         }
                     }
@@ -76,6 +80,10 @@ impl Shell {
                         }
                     }
                     Ok(Reply::Payment(link)) => cx.open_url(link.as_str()),
+                    Ok(Reply::Wait(_)) => {
+                        state.message = Some("Too many requests. Please try again later.")
+                    }
+                    Ok(Reply::Code(..) | Reply::Deleted | Reply::Verified) => (),
                     Err(message) => state.message = Some(message),
                 }
             });
@@ -124,27 +132,17 @@ impl Shell {
                 .about(about)
                 .error(state.message);
             if self.store.link.persistent() {
-                first = first.control(refresh)
+                first = first.control(
+                    Button::new("sign-in-account", "Sign in")
+                        .kind(ButtonKind::Main)
+                        .on_press(act(cx, Self::show_sign_in)),
+                );
+            } else {
+                first = first.about(
+                    "Browse, save pages and take notes here. Temporary windows keep no sign-in.",
+                )
             }
-            return vec![
-                row(ACCOUNT, first),
-                row(
-                    ACCOUNT,
-                    SettingRow::new("account-help", "Sign-in and account deletion")
-                        .about("Contact Zephium for help with account access.")
-                        .control(Button::new("account-support", "Get help").on_press(act(
-                            cx,
-                            |this, w, cx| {
-                                this.open_from_place(
-                                    "https://zephium.app/support".into(),
-                                    "Zephium support".into(),
-                                    w,
-                                    cx,
-                                )
-                            },
-                        ))),
-                ),
-            ];
+            return vec![row(ACCOUNT, first)];
         };
         let mut rows = vec![row(
             ACCOUNT,
@@ -252,21 +250,18 @@ impl Shell {
                         })),
                 ),
         ));
+        let deletion = (s.id.clone(), s.email.clone());
         rows.push(row(
             "delete account remove",
             SettingRow::new("account-removal", self.tr("Delete account"))
-                .about("Contact Zephium to request account deletion.")
-                .control(Button::new("delete-help", "Get help").on_press(act(
-                    cx,
-                    |this, w, cx| {
-                        this.open_from_place(
-                            "https://zephium.app/support".into(),
-                            "Zephium support".into(),
-                            w,
-                            cx,
-                        )
-                    },
-                ))),
+                .about("Permanently remove your account and its data from Zephium.")
+                .control(
+                    Button::new("delete-account", "Delete account…")
+                        .disabled(busy)
+                        .on_press(act(cx, move |this, w, cx| {
+                            this.account_form(Some(deletion.clone()), None, w, cx)
+                        })),
+                ),
         ));
         rows
     }
@@ -313,11 +308,24 @@ impl Shell {
             let mut controls = div().flex().flex_wrap().gap(space::s8());
             controls = controls
                 .child(
-                    Button::new("read-models", "Available models")
-                        .disabled(state.working.is_some())
-                        .on_press(act(cx, |this, _, cx| {
+                    Button::new(
+                        "read-models",
+                        if state.needs_login {
+                            "Sign in"
+                        } else {
+                            "Available models"
+                        },
+                    )
+                    .disabled(state.working.is_some())
+                    .on_press(act(cx, |this, w, cx| {
+                        if this.everyday.settings.account.needs_login {
+                            this.sign_in(w, cx, |this, _, cx| {
+                                this.read_account(Request::Models, cx)
+                            });
+                        } else {
                             this.read_account(Request::Models, cx)
-                        })),
+                        }
+                    })),
                 )
                 .child(
                     Button::new("own-provider", "Connect my provider")
@@ -493,11 +501,11 @@ impl Shell {
             } else if on {
                 "Listening. Each agent needs your permission."
             } else {
-                "Off. Local agents can’t request access."
+                "Let agents on this computer ask to work in a space."
             };
             rows.push(row(
                 "outside local agents connection access reconnect",
-                SettingRow::new("outside", "Outside agents")
+                SettingRow::new("outside", "Local agents")
                     .about(about)
                     .control(
                         Button::new(
@@ -553,12 +561,30 @@ impl Shell {
                     ),
             ));
         }
-        if rows.is_empty() {
+        if !self.store.link.persistent() {
             rows.push(row(
-                "connections outside agents",
-                SettingRow::new("no-connections", "No connections")
-                    .about("Use a regular profile to connect a model or a local agent."),
-            ))
+                PROVIDER,
+                SettingRow::new("temporary-provider", "Your model provider")
+                    .about(
+                        "Temporary windows don’t save keys. Choose the model for answers in Agent.",
+                    )
+                    .control(
+                        Button::new("go-model", "Model options")
+                            .on_press(act(cx, |this, w, cx| this.turn_group(Group::Agent, w, cx))),
+                    ),
+            ));
+        }
+        if self.connected.outside.is_none() {
+            rows.push(row(
+                "local outside agent connections access",
+                SettingRow::new("local-agents", "Local agents")
+                    .about("Local agents can request access from the main profile. Review who can work here.")
+                    .control(
+                        Button::new("go-agents", "Review access").on_press(act(cx, |this, _, cx| {
+                            this.show_panel(Some(Panel::Knows), cx)
+                        })),
+                    ),
+            ));
         }
         rows
     }

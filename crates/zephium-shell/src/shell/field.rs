@@ -104,7 +104,7 @@ pub struct FieldState {
     /// Words typed elsewhere and not sent, by where they were typed.
     drafts: VecDeque<(FieldPlace, Draft)>,
     /// Words sent to the agent, cleared once the run is accepted.
-    pending: Option<(FieldPlace, String)>,
+    pub(super) pending: Option<(FieldPlace, String)>,
     /// The open page's address as the field was given it: not a draft.
     address: Option<String>,
 }

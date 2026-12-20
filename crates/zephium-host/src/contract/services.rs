@@ -169,6 +169,7 @@ impl Window {
             .then(|| self.export_store.upgrade())
             .flatten();
         let private = self.private;
+        let window = self.issued.window;
         async move {
             if private {
                 return Err(owner::STALE);
@@ -181,7 +182,7 @@ impl Window {
             let result = tokio::task::spawn_blocking(move || {
                 runtime.block_on(tokio::time::timeout(
                     std::time::Duration::from_secs(40),
-                    account::request(store, request),
+                    account::request(store, window, request),
                 ))
             })
             .await
@@ -190,6 +191,21 @@ impl Window {
             match result {
                 Ok(reply) => Ok(reply),
                 Err(zephium_account::AccountError::SignedOut) => Ok(Reply::Out),
+                Err(zephium_account::AccountError::RateLimited { retry_after }) => {
+                    Ok(Reply::Wait(retry_after))
+                }
+                Err(zephium_account::AccountError::Offline) => {
+                    Err("You’re offline. Reconnect and try again.")
+                }
+                Err(zephium_account::AccountError::InvalidCode) => {
+                    Err("That code is wrong or expired. Try again.")
+                }
+                Err(zephium_account::AccountError::SignupClosed) => {
+                    Err("New accounts aren’t available right now.")
+                }
+                Err(zephium_account::AccountError::Invalid) => {
+                    Err("Check the email address and try again.")
+                }
                 Err(zephium_account::AccountError::Vault) => {
                     Err("Couldn’t access your saved sign-in.")
                 }

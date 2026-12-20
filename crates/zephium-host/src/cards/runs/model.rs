@@ -63,7 +63,7 @@ impl Runs {
             let session = tokio::task::spawn_blocking(move || crate::account::card_session(&store))
                 .await
                 .map_err(|_| Error::Unavailable)?
-                .ok_or(StartError::NotSetUp)?;
+                .ok_or(StartError::SignIn)?;
             let target = (session.base(), session.credential());
             account = Some(session);
             target
@@ -74,7 +74,19 @@ impl Runs {
             lead::fetch_cloud_catalog(&origin, &secret),
         )
         .await
-        .map_err(|_| WorkModelError::Network)??;
+        .map_err(|_| WorkModelError::Network)?;
+        // The catalog uses the same refusal for an expired session and an
+        // account that lacks access. Only the former needs a new sign-in.
+        if matches!(catalog, Err(WorkModelError::Unauthorized))
+            && let Some(hosted) = &account
+            && matches!(
+                hosted.0.refresh(true).await,
+                Err(zephium_account::AccountError::SignedOut)
+            )
+        {
+            return Err(StartError::SignIn);
+        }
+        let catalog = catalog?;
         let defaults = catalog.defaults.unwrap_or_default();
         let account = account.map(Arc::new);
         let resolve = |role,

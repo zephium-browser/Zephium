@@ -1,11 +1,21 @@
 //! Only display data leaves the account client. The OS vault is never queried
 //! on a temporary profile or from the foreground thread.
-use crate::account::card_session;
+use crate::account::session;
 use std::sync::Arc;
 use zephium_account::AccountError;
 use zephium_store::SqliteStore;
 
+/// Only the issuing window can finish a challenge. The token stays inside Service.
+#[derive(Clone)]
+pub struct Challenge {
+    service: Arc<zephium_account::Service>,
+    owner: zephium_core::ids::WindowId,
+    deletion: bool,
+}
 pub enum Request {
+    Send(String),
+    DeleteCode(String),
+    Submit(Challenge, zeroize::Zeroizing<String>),
     Read,
     SignOut,
     Revoke(String),
@@ -18,6 +28,7 @@ pub struct Device {
     pub current: bool,
 }
 pub struct Summary {
+    pub id: String,
     pub person: String,
     pub email: String,
     pub plan: Option<String>,
@@ -27,6 +38,10 @@ pub struct Summary {
     pub paid: bool,
 }
 pub enum Reply {
+    Code(Challenge, u32),
+    Wait(u32),
+    Verified,
+    Deleted,
     Out,
     In(Summary),
     Payment(url::Url),
@@ -73,13 +88,79 @@ fn usage(u: &zephium_account::wire::Usage) -> Option<String> {
 }
 pub(crate) async fn request(
     store: Arc<SqliteStore>,
+    window: zephium_core::ids::WindowId,
     request: Request,
 ) -> Result<Reply, AccountError> {
-    let Some(hosted) = card_session(&store) else {
-        return Ok(Reply::Out);
+    // The vault has one session per origin. Two windows cannot replace it
+    // concurrently or finish a deletion against a newly signed-in account.
+    static CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _change = match request {
+        Request::Read | Request::Models => None,
+        _ => Some(CHANGE.try_lock().map_err(|_| AccountError::Unavailable)?),
     };
+    let hosted = session(&store).ok_or(AccountError::Unavailable)?;
     let account = &hosted.0;
     match request {
+        Request::Send(email) => {
+            if account.signed_in() {
+                return Err(AccountError::Invalid);
+            }
+            account.send_code(&email).await?;
+            let wait = account
+                .view()
+                .resend_in
+                .unwrap_or_default()
+                .saturating_add(1);
+            return Ok(Reply::Code(
+                Challenge {
+                    service: account.clone(),
+                    owner: window,
+                    deletion: false,
+                },
+                wait,
+            ));
+        }
+        Request::Submit(challenge, code) => {
+            if challenge.owner != window
+                || account.origin() != challenge.service.origin()
+                || account.signed_in() != challenge.deletion
+            {
+                return Err(AccountError::InvalidCode);
+            }
+            if challenge.deletion {
+                if !challenge.service.same_session(account)? {
+                    return Err(AccountError::InvalidCode);
+                }
+                challenge.service.delete_account(&code).await?;
+                return Ok(Reply::Deleted);
+            }
+            challenge.service.verify_session(&code).await?;
+            return if challenge.service.signed_in() {
+                Ok(Reply::Verified)
+            } else {
+                Ok(Reply::Out)
+            };
+        }
+        _ if !account.signed_in() => return Ok(Reply::Out),
+        Request::DeleteCode(id) => {
+            account.refresh(true).await?;
+            if !account
+                .view()
+                .profile
+                .is_some_and(|p| !id.is_empty() && p.id == id)
+            {
+                return Err(AccountError::SignedOut);
+            }
+            account.send_deletion_code().await?;
+            return Ok(Reply::Code(
+                Challenge {
+                    service: account.clone(),
+                    owner: window,
+                    deletion: true,
+                },
+                60,
+            ));
+        }
         Request::SignOut => {
             account.sign_out().await?;
             return Ok(Reply::Out);
@@ -103,9 +184,15 @@ pub(crate) async fn request(
                 .secret()
                 .await
                 .map_err(|_| AccountError::Vault)?;
-            let catalog = zephium_agentic::lead::fetch_cloud_catalog(&hosted.base(), &key)
-                .await
-                .map_err(|_| AccountError::Unavailable)?;
+            let catalog =
+                match zephium_agentic::lead::fetch_cloud_catalog(&hosted.base(), &key).await {
+                    Ok(list) => list,
+                    Err(zephium_core::work::model::WorkModelError::Unauthorized) => {
+                        account.refresh(true).await?;
+                        return Err(AccountError::Unavailable);
+                    }
+                    Err(_) => return Err(AccountError::Unavailable),
+                };
             return Ok(Reply::Models(
                 catalog
                     .models
@@ -155,6 +242,7 @@ pub(crate) async fn request(
         .or_else(|| v.billing.as_ref()?.subscription.plan.clone())
         .map(|s| clean(&s));
     Ok(Reply::In(Summary {
+        id: profile.id,
         person: profile.name.as_deref().map(clean).unwrap_or_default(),
         email: clean(&profile.email),
         plan,

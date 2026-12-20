@@ -362,6 +362,13 @@ impl Service {
         self.lock().signed_in
     }
 
+    /// Compare a pending destructive action with the current vault session
+    /// without passing either bearer to the caller.
+    pub fn same_session(&self, current: &Service) -> Result<bool, AccountError> {
+        Ok(self.origin() == current.origin()
+            && self.bearer()?.expose() == current.bearer()?.expose())
+    }
+
     pub fn origin(&self) -> String {
         self.lock().origin()
     }
@@ -490,6 +497,14 @@ impl Service {
     /// Signs in with the code sent to the pending address. A session this
     /// install already had on the server is replaced and revoked.
     pub async fn verify(&self, code: &str) -> Result<(), AccountError> {
+        self.verify_session(code).await?;
+        let _ = self.refresh(true).await;
+        Ok(())
+    }
+
+    /// Finish sign-in without waiting for profile, billing and usage. A caller
+    /// that reads them separately can resume work once the session is saved.
+    pub async fn verify_session(&self, code: &str) -> Result<(), AccountError> {
         let code = code.trim();
         if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
             return Err(AccountError::InvalidCode);
@@ -529,7 +544,6 @@ impl Service {
         if let Some(previous) = previous {
             let _ = client.sign_out(&previous).await;
         }
-        let _ = self.refresh(true).await;
         Ok(())
     }
 

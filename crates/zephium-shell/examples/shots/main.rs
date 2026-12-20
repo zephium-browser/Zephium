@@ -405,7 +405,7 @@ fn main() -> anyhow::Result<()> {
         .build()?;
     let _guard = runtime.enter();
     let timing = std::env::var_os("SHOTS_TIMING").is_some();
-    if only.as_deref() == Some("settings-rest") {
+    if matches!(only.as_deref(), Some("settings-rest" | "account")) {
         return settings(&runtime, &dir);
     }
     let drawn = if timing {
@@ -1979,11 +1979,18 @@ fn render(
                 s.edit_theme(false, w, cx);
             }
         })?;
-        if adjust && group != places::SettingsGroup::Look {
+        if adjust && group == places::SettingsGroup::Account {
+            draw(&mut cx)?;
+            act(&mut cx, &|s, w, cx| s.show_sign_in(w, cx))?;
+        } else if adjust && group != places::SettingsGroup::Look {
             draw(&mut cx)?;
             act(&mut cx, &|s, w, cx| {
                 s.find_setting(
-                    if group == places::SettingsGroup::Agent {
+                    if group == places::SettingsGroup::Agent
+                        && std::env::args().nth(2).as_deref() == Some("account")
+                    {
+                        "memory"
+                    } else if group == places::SettingsGroup::Agent {
                         "agent permissions"
                     } else {
                         "subscription"
@@ -2031,7 +2038,7 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
             .map_err(anyhow::Error::msg)?;
         runtime.block_on(reply)?.map_err(anyhow::Error::msg)?;
         let (mut product, writer, sample) = runtime.block_on(prepare(&profile, shot))?;
-        if matches!(group, Some((G::Agent, false))) {
+        if matches!(group, Some((G::Agent, _))) {
             use zephium_host::contract::{Ask, Outcome};
             for fact in [
                 "I prefer trains for short trips.",
@@ -2048,6 +2055,28 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
         temp.close()?;
         result?.ok_or_else(|| anyhow::anyhow!("no picture"))
     };
+    if std::env::args().nth(2).as_deref() == Some("account") {
+        for (mode, label, mut recipe) in [
+            (Appearance::Light, "light", THEMES[0].1),
+            (Appearance::Dark, "carbon", THEMES[4].1),
+        ] {
+            if label == "carbon" {
+                recipe.text = Type::Large;
+                recipe.density = Density::Spacious;
+                WIDTH.with(|w| w.set(900.));
+            }
+            for (name, group, adjust) in [
+                ("agent", G::Agent, false),
+                ("memory", G::Agent, true),
+                ("connections", G::Connections, false),
+                ("sign-in", G::Account, true),
+            ] {
+                draw(Shot::Start, Some((group, adjust)), mode, recipe)?
+                    .save(dir.join(format!("{name}-{label}.png")))?;
+            }
+        }
+        return Ok(());
+    }
     if std::env::args().nth(2).as_deref() == Some("settings-rest") {
         for (mode, label, mut recipe) in [
             (Appearance::Light, "light", THEMES[0].1),

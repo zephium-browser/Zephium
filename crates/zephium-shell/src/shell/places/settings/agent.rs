@@ -441,23 +441,29 @@ impl Shell {
         .anchor(gpui::Anchor::TopRight)
         .into_any_element()
     }
-    pub(super) fn access_rows(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
+    pub(super) fn access_rows(
+        &mut self,
+        headings: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Row> {
         let rules = self.store.state.settings.value.rules();
-        let mut rows = self.model_rows(cx);
+        let mut general = self.agent_rows(cx).into_iter();
+        let mut rows: Vec<Row> = general.next().into_iter().collect();
+        let section = |rows: &mut Vec<Row>, id: &'static str, title: &'static str| {
+            if headings {
+                rows.push((
+                    String::new(),
+                    GroupHead::new(id, title, 0).into_any_element(),
+                ))
+            }
+        };
+        section(&mut rows, "agent-answers", "Answers");
+        rows.extend(self.model_rows(cx));
         rows.extend(self.skill_rows(&rules, cx));
-        rows.push(row(
-            "memory off remember forget facts",
-            SettingRow::new("use-memory", "Use memories")
-                .about("Use saved facts in new answers. Turning this off keeps your memories.")
-                .control(self.rule_switch(
-                    "use-memories",
-                    "Use memories",
-                    Rule::Memory,
-                    rules.memory(),
-                    cx,
-                )),
-        ));
-        rows.push(self.memory_row(w, cx));
+        section(&mut rows, "agent-voice", "Voice");
+        rows.extend(self.voice_rows(cx));
+        section(&mut rows, "agent-actions", "What it may do");
         for (i, (a, label, _)) in ACTIONS.iter().copied().enumerate() {
             rows.push(row(
                 &format!("agent permissions actions ask never without asking rules {label}"),
@@ -568,6 +574,21 @@ impl Shell {
             history = history.under(list)
         }
         rows.push(row("history permissions rules sites changes", history));
+        section(&mut rows, "agent-memory", self.tr("Memory"));
+        rows.push(row(
+            "memory off remember forget facts",
+            SettingRow::new("use-memory", "Use memories")
+                .about("Use saved facts in new answers. Turning this off keeps your memories.")
+                .control(self.rule_switch(
+                    "use-memories",
+                    "Use memories",
+                    Rule::Memory,
+                    rules.memory(),
+                    cx,
+                )),
+        ));
+        rows.push(self.memory_row(w, cx));
+        rows.extend(general);
         rows
     }
 }
