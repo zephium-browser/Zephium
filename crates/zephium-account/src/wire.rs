@@ -258,7 +258,13 @@ impl Usage {
         let part = spent.min(total);
         Some(match part.checked_mul(100) {
             Some(scaled) => (scaled / total) as u8,
-            None => (part as f64 / total as f64 * 100.0) as u8,
+            None => (1..=100)
+                .rev()
+                .find(|&percent| {
+                    let p = u128::from(percent);
+                    part >= total / 100 * p + (total % 100 * p).div_ceil(100)
+                })
+                .unwrap_or(0),
         })
     }
 
@@ -472,14 +478,13 @@ mod tests {
             },
             ..Usage::default()
         };
-        assert_eq!(
-            usage(
-                "40000000000000000000000000000000000000",
-                "10000000000000000000000000000000000000"
-            )
-            .used_percent(),
-            Some(25)
-        );
+        let total = 4 * 10u128.pow(37);
+        for (spent, expected) in [(total / 4 - 1, 24), (total / 4, 25), (total - 1, 99)] {
+            assert_eq!(
+                usage(&total.to_string(), &spent.to_string()).used_percent(),
+                Some(expected)
+            );
+        }
         assert_eq!(
             usage(
                 "99999999999999999999999999999999999999",
