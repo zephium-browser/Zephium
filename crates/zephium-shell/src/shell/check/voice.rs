@@ -1,14 +1,17 @@
-//! Exercise the real key, island, input handler and run admission. Only
-//! the recognizer and agent are scripted. No device or speech permissions.
+//! Exercise shortcut dispatch, the island, input handler and run admission.
+//! Speech and agent replies are scripted. No device or speech permissions.
 use super::*;
 use island::Voice;
 use std::sync::Mutex;
 use zephium_host::voice::{Control, Conversation, Fault, Listener, Stop, Utterance};
+#[cfg(windows)]
+mod windows;
 
 struct Script {
     input: Mutex<Option<Arc<dyn Listener>>>,
     words: &'static str,
     stopped: Mutex<Option<Stop>>,
+    fault: Option<Fault>,
 }
 
 impl Script {
@@ -29,8 +32,8 @@ impl Conversation for Script {
         events: Arc<dyn Listener>,
         control: &Control,
     ) -> std::result::Result<Utterance, Fault> {
-        if self.words.is_empty() {
-            return Err(Fault::DeviceLost);
+        if let Some(fault) = self.fault {
+            return Err(fault);
         }
         events.ready();
         events.levels(&[0.18, 0.42, 0.81, 0.54, 0.22]);
@@ -93,13 +96,24 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
-    fn voice_down(&mut self, words: &'static str) -> Result<Arc<Script>> {
+    fn script_voice(&mut self, words: &'static str, fault: Option<Fault>) -> Result<Arc<Script>> {
         let script = Arc::new(Script {
             input: Mutex::default(),
             stopped: Mutex::default(),
             words,
+            fault,
         });
-        self.update(|s, _, _| s.voice.script = Some(script.clone()))?;
+        let expected: Arc<dyn Conversation> = script.clone();
+        ensure!(self.update(|s, _, _| {
+            s.voice.script = Some(expected.clone());
+            s.system_voice(false)
+                .is_some_and(|v| Arc::ptr_eq(&v, &expected))
+        })?);
+        Ok(script)
+    }
+
+    fn voice_down(&mut self, words: &'static str) -> Result<Arc<Script>> {
+        let script = self.script_voice(words, words.is_empty().then_some(Fault::DeviceLost))?;
         self.key(key!("shift-space"))?;
         Ok(script)
     }
@@ -123,6 +137,14 @@ impl<H: Capture> Check<'_, H> {
     }
 
     pub(super) async fn voice(&mut self, port: u16) -> Result<()> {
+        #[cfg(windows)]
+        self.voice_restored().await?;
+        ensure!(record(
+            "voice scripted only",
+            self.update(|s, _, _| {
+                s.system_voice(false).is_none() && s.system_voice(true).is_none()
+            })?
+        ));
         self.host()?.borrow_mut().hold_active();
         self.fresh().await?;
         self.voice_step("voice workspace", |s| s.runs().is_some())
@@ -187,6 +209,8 @@ impl<H: Capture> Check<'_, H> {
         self.key("escape")?;
         self.voice_step("voice dismissed", |s| s.island.voice.is_none())
             .await?;
+        #[cfg(windows)]
+        self.windows_voice().await?;
         self.update(|s, _, cx| s.show_settings(places::SettingsGroup::Agent, cx))?;
         self.voice_step("voice settings", |s| {
             s.places.open == Some(places::Panel::Settings)
@@ -249,6 +273,11 @@ impl<H: Capture> Check<'_, H> {
                 t.input.read(cx).value() == draft && t.input.focus_handle(cx).is_focused(w)
             }))?
         ));
-        self.picture("voice-asked", Some(page)).await
+        self.picture("voice-asked", Some(page)).await?;
+        ensure!(record(
+            "voice no system prompts",
+            self.update(|s, _, _| { !s.voice.settings_requested && s.asking.is_empty() })?
+        ));
+        Ok(())
     }
 }

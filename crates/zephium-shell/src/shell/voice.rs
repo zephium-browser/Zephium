@@ -4,21 +4,25 @@ use super::*;
 
 use island::Voice;
 use std::{sync::Arc, time::Instant};
-use zephium_host::voice::{Control, Conversation, Fault, Stop, SystemVoice};
+use zephium_host::voice::{Control, Conversation, Fault, Stop};
 use zephium_ui::parts::island::Spoken;
 mod route;
+#[cfg(windows)]
+mod windows;
 pub(super) use route::Editor;
 
 #[derive(Default)]
 pub(super) struct VoiceState {
     pub(super) held: Option<(gpui::Keystroke, Instant)>,
     #[cfg(windows)]
-    release: Option<Task<()>>,
+    pub(super) windows: windows::Keys,
     job: Option<Job>,
     reply: Option<(u64, Arc<dyn Conversation>)>,
     keys: Option<Subscription>,
     #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
     pub(super) script: Option<Arc<dyn Conversation>>,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) settings_requested: bool,
 }
 
 struct Job {
@@ -35,13 +39,23 @@ impl Shell {
     fn release_voice_key(&mut self) {
         self.voice.held = None;
         #[cfg(windows)]
-        {
-            self.voice.release = None;
-        }
+        self.voice.windows.stop_watch();
     }
 
     pub(super) fn voice_down(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if w.is_key_repeat() {
+            return;
+        }
+        self.voice_press(Instant::now(), w, cx)
+    }
+
+    pub(super) fn voice_press(&mut self, at: Instant, w: &mut Window, cx: &mut Context<Self>) {
         if self.voice.held.is_some() {
+            return;
+        }
+        #[cfg(windows)]
+        if !self.voice_window_ready(w, cx) || !self.voice.windows.accepts(at, w) {
             return;
         }
         // Resolve in the shell's actual dispatch path. The default lookup
@@ -49,61 +63,50 @@ impl Shell {
         let key = w
             .highest_precedence_binding_for_action_in(&actions::Talk, &self.focus)
             .and_then(|b| b.keystrokes().first().map(|k| k.inner().clone()));
-        self.voice.held = key.map(|k| (k, Instant::now()));
+        #[cfg(windows)]
+        if key.is_none() {
+            return;
+        }
+        self.voice.held = key.map(|k| (k, at));
         self.toggle_voice(w, cx);
         #[cfg(windows)]
-        if !cfg!(any(test, all(debug_assertions, feature = "check-app")))
-            && self.front_card().is_some()
-        {
-            self.watch_release(cx);
+        if matches!(self.island.voice, Some(Voice::Listening(_))) {
+            self.watch_release(at, cx);
+        } else {
+            self.release_voice_key();
         }
     }
-    #[cfg(windows)]
-    fn watch_release(&mut self, cx: &mut Context<Self>) {
-        use zephium_core::accelerator::{Accelerator, Platform};
-        let Some((name, _)) = self.voice.held.clone() else {
-            return;
-        };
-        let settings = self
-            .everyday
-            .view
+
+    pub fn page_key_up(&mut self, pressed: Instant, at: Instant, cx: &mut Context<Self>) {
+        if self
+            .voice
+            .held
             .as_ref()
-            .map_or(&self.store.state.settings, |v| &v.settings);
-        let Some(key) = settings
-            .value
-            .keymap
-            .iter()
-            .find(|k| k.id == "work.dictate")
-            .and_then(|k| k.accelerator.as_deref())
-            .or_else(|| zephium_core::commands::get("work.dictate")?.default_accelerator())
-            .and_then(|k| Accelerator::parse(k, Platform::CURRENT))
-        else {
-            return;
-        };
-        self.voice.release = Some(cx.spawn(async move |weak, cx| {
-            let start = Instant::now();
-            while zephium_host::voice::pressed(key.key.virtual_key())
-                && start.elapsed() < Duration::from_secs(240)
-            {
-                cx.background_executor()
-                    .timer(zephium_host::voice::HOLD / 16)
-                    .await;
-            }
-            let _ = weak.update(cx, |s, cx| s.voice_up(&name.key, cx));
-        }));
+            .is_some_and(|(_, start)| *start == pressed)
+        {
+            self.end_voice_press(at, cx);
+        }
     }
     pub(super) fn voice_up(&mut self, key: &str, cx: &mut Context<Self>) {
         if let Some((held, _)) = &self.voice.held
             && held.key == key
         {
-            self.end_voice_press(cx);
+            self.end_voice_press(Instant::now(), cx);
         }
     }
-    fn end_voice_press(&mut self, cx: &mut Context<Self>) {
+    fn end_voice_press(&mut self, at: Instant, cx: &mut Context<Self>) {
         if let Some((_, when)) = &self.voice.held {
-            let finish = when.elapsed() >= zephium_host::voice::HOLD;
+            #[cfg(windows)]
+            let at = self.voice.windows.first_release(at);
+            let Some(elapsed) = at.checked_duration_since(*when) else {
+                return;
+            };
+            #[cfg(windows)]
+            if !self.voice.windows.active_since(*when) || elapsed >= windows::LIMIT {
+                return self.voice_blur(cx);
+            }
             self.release_voice_key();
-            if finish {
+            if elapsed >= zephium_host::voice::HOLD {
                 self.finish_voice(cx)
             }
         }
@@ -112,11 +115,13 @@ impl Shell {
         if let Some((held, _)) = &self.voice.held
             && !held.modifiers.is_subset_of(&modifiers)
         {
-            self.end_voice_press(cx);
+            self.end_voice_press(Instant::now(), cx);
         }
     }
 
     pub(super) fn voice_blur(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        self.voice.windows.reset();
         self.release_voice_key();
         self.cancel_voice(cx);
     }
@@ -131,11 +136,19 @@ impl Shell {
         if matches!(self.island.voice, Some(Voice::Listening(_)))
             && let Some(job) = &self.voice.job
         {
+            #[cfg(all(windows, debug_assertions, feature = "check-app"))]
+            {
+                self.voice.windows.finishes += 1;
+            }
             job.control.signal(Stop::Finish);
+            #[cfg(windows)]
+            self.release_voice_key();
             self.show_voice(Some(Voice::Finishing), cx);
         }
     }
     pub(super) fn cancel_voice(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        self.clear_voice_input();
         self.voice.job = None;
         self.voice.keys = None;
         self.voice.reply = None;
@@ -162,14 +175,13 @@ impl Shell {
         }));
     }
 
+    #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
+    pub(super) fn system_voice(&self, _: bool) -> Option<Arc<dyn Conversation>> {
+        self.voice.script.clone()
+    }
+
+    #[cfg(not(any(test, all(debug_assertions, feature = "check-app"))))]
     fn system_voice(&self, online: bool) -> Option<Arc<dyn Conversation>> {
-        #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
-        if let Some(script) = self.voice.script.clone() {
-            return Some(script);
-        }
-        if cfg!(test) || cfg!(all(debug_assertions, feature = "check-app")) {
-            return None;
-        }
         let language = match self
             .store
             .state
@@ -180,7 +192,7 @@ impl Shell {
             PreferenceValue::Text(tag) if tag != "system" => Some(tag),
             _ => None,
         };
-        Some(Arc::new(SystemVoice {
+        Some(Arc::new(zephium_host::voice::SystemVoice {
             language,
             allow_online: online,
         }))
@@ -191,10 +203,18 @@ impl Shell {
             return;
         }
         self.cancel_voice(cx);
+        #[cfg(windows)]
+        let started = Instant::now();
+        #[cfg(windows)]
+        if !self.voice_window_ready(w, cx) || !self.voice.windows.active_since(started) {
+            return;
+        }
         let Some(destination) = self.destination(w, cx) else {
             return self.notice("Choose a note, task or the field to dictate.", cx);
         };
         let Some(voice) = self.system_voice(online) else {
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            println!("FAIL voice unscripted recording requested");
             return self.notice("Voice is unavailable during checks.", cx);
         };
         if let Some(id) = destination.page_to_blur() {
@@ -215,6 +235,13 @@ impl Shell {
         self.show_voice(Some(Voice::Listening(line.clone())), cx);
         self.listen_keys(cx);
         let control = Arc::new(Control::default());
+        #[cfg(windows)]
+        {
+            if !self.voice.windows.active_since(started) {
+                return self.voice_blur(cx);
+            }
+            self.voice.windows.recording(&control);
+        }
         let input = match zephium_host::voice::listen(voice.clone(), control.clone()) {
             Ok(input) => input,
             Err(fault) => return self.show_voice(Some(Voice::Issue(fault)), cx),
@@ -232,6 +259,13 @@ impl Shell {
                     let _ = weak.update_in(cx, |s, w, cx| {
                         if !s.current_voice(&current) {
                             return;
+                        }
+                        #[cfg(windows)]
+                        {
+                            if !s.voice.windows.active_since(started) {
+                                return s.voice_blur(cx);
+                            }
+                            s.clear_voice_input();
                         }
                         s.voice.job = None;
                         match result {
@@ -257,6 +291,10 @@ impl Shell {
                 });
             }
         });
+        #[cfg(windows)]
+        {
+            self.voice.windows.started = Some(started);
+        }
         self.voice.job = Some(Job {
             control,
             _task: task,
@@ -478,6 +516,56 @@ mod tests {
                 assert_eq!(input.read(cx).value(), "Unsent draft");
                 assert!(input.focus_handle(cx).is_focused(w));
             })
+        })
+    }
+
+    #[test]
+    fn stale_releases_cannot_finish_a_tap() -> anyhow::Result<()> {
+        with_field(|b| {
+            b.update(|s, _, cx| {
+                let at = s.voice.held.as_ref().unwrap().1;
+                let hold = zephium_host::voice::HOLD;
+                // Windows can round a nanosecond back to the same Instant.
+                let tick = Duration::from_micros(1);
+                s.page_key_up(at - tick, at + hold, cx);
+                s.page_key_up(at, at - tick, cx);
+                assert!(s.voice.held.is_some());
+                s.page_key_up(at, at + hold - tick, cx);
+                s.page_key_up(at, at + hold, cx);
+                assert!(s.voice.held.is_none());
+                assert!(matches!(s.island.voice, Some(Voice::Listening(_))));
+                s.finish_voice(cx);
+            })?;
+            check_once(b)
+        })
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_lost_release_interrupts_instead_of_delivering() -> anyhow::Result<()> {
+        with_field(|b| {
+            b.update(|s, _, cx| {
+                let at = s.voice.held.as_ref().unwrap().1;
+                let control = s.voice.job.as_ref().unwrap().control.clone();
+                s.page_key_up(at, at + windows::LIMIT, cx);
+                assert!(control.wait(Duration::ZERO) == Some(Stop::Interrupt));
+                assert!(s.voice.held.is_none() && s.island.voice.is_none());
+            })?;
+            b.cx.run_until_parked();
+            assert!(b.update(|s, _, cx| s.field.text(cx).is_empty())?);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn release_at_the_hold_boundary_finishes() -> anyhow::Result<()> {
+        with_field(|b| {
+            b.update(|s, _, cx| {
+                let at = s.voice.held.as_ref().unwrap().1;
+                s.page_key_up(at, at + zephium_host::voice::HOLD, cx);
+                assert!(matches!(s.island.voice, Some(Voice::Finishing)));
+            })?;
+            check_once(b)
         })
     }
 

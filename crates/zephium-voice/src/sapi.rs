@@ -103,6 +103,19 @@ impl Transcript {
     }
 }
 
+// Interrupts, device failures and timeouts must stop capture before releasing
+// the grammar and context. Only an explicit finish may drain pending speech.
+struct Recording<'a>(Option<&'a ISpRecognizer>);
+
+impl Drop for Recording<'_> {
+    fn drop(&mut self) {
+        if let Some(recognizer) = self.0 {
+            // SAFETY: the recognizer and apartment outlive this guard.
+            let _ = unsafe { recognizer.SetRecoState(SPRST_INACTIVE_WITH_PURGE) };
+        }
+    }
+}
+
 pub(super) fn listen(
     language: Option<&str>,
     events: Arc<dyn Listener>,
@@ -116,9 +129,7 @@ pub(super) fn listen(
         let recognizer: ISpRecognizer =
             CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)
                 .map_err(|_| Fault::Recognizer)?;
-        recognizer
-            .SetRecognizer(&engine)
-            .map_err(|_| Fault::LanguageUnavailable)?;
+        recognizer.SetRecognizer(&engine).map_err(fault)?;
         recognizer.SetRecoState(SPRST_INACTIVE).map_err(fault)?;
         if control.stopped() {
             return Ok(Utterance::default());
@@ -138,11 +149,12 @@ pub(super) fn listen(
         let grammar = context.CreateGrammar(1).map_err(fault)?;
         grammar
             .LoadDictation(PCWSTR::null(), SPLO_STATIC)
-            .map_err(|_| Fault::LanguageUnavailable)?;
+            .map_err(fault)?;
         grammar.SetDictationState(SPRS_ACTIVE).map_err(fault)?;
         if control.stopped() {
             return Ok(Utterance::default());
         }
+        let mut recording = Recording(Some(&recognizer));
         recognizer.SetRecoState(SPRST_ACTIVE).map_err(fault)?;
         events.ready();
         let start = Instant::now();
@@ -180,6 +192,7 @@ pub(super) fn listen(
             }
         }
         recognizer.SetRecoState(SPRST_INACTIVE).map_err(fault)?;
+        recording.0 = None;
         let end = Instant::now();
         while !transcript.drain(&context, events.as_ref())?
             && end.elapsed() < Duration::from_secs(2)

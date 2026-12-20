@@ -378,7 +378,7 @@ impl MainThread {
             | FaviconCandidates { id, .. }
             | FaviconImage { id, .. }
             | FaviconPixels { id, .. } => Some(*id),
-            ShortcutPressed { item, .. } => Some(*item),
+            ShortcutPressed { item, .. } | ShortcutReleased { item, .. } => Some(*item),
             _ => None,
         }
     }

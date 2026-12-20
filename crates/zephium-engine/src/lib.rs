@@ -67,7 +67,7 @@ pub use platform::macos::still::Still;
 #[cfg(target_os = "windows")]
 pub use platform::windows::{
     bridge_caption_keys, forget_window_caption_offset, record_middle_click,
-    set_window_caption_offset, watch_middle_clicks,
+    set_window_caption_offset, watch_middle_clicks, VoiceChord,
 };
 #[cfg(all(feature = "agentic-browser", any(target_os = "windows", test)))]
 mod work_site_session;
@@ -1242,7 +1242,8 @@ impl RetirementGate {
             | event @ EngineEvent::FindResult { id, .. }
             | event @ EngineEvent::StoreButtonClicked { id, .. }
             | event @ EngineEvent::CaptureSelection { id, .. }
-            | event @ EngineEvent::ShortcutPressed { item: id, .. } => item_token
+            | event @ EngineEvent::ShortcutPressed { item: id, .. }
+            | event @ EngineEvent::ShortcutReleased { item: id, .. } => item_token
                 .as_ref()
                 .is_some_and(|active| self.allows_item_token(id, active))
                 .then_some(event),
@@ -5381,6 +5382,7 @@ mod tests {
         sink(EngineEventIngress::for_item(
             EngineEvent::ShortcutPressed {
                 item: failed,
+                at: std::time::Instant::now(),
                 command: "reload".into(),
             },
             failed_token.clone(),
@@ -5727,6 +5729,7 @@ mod tests {
             },
             EngineEvent::ShortcutPressed {
                 item: id,
+                at: std::time::Instant::now(),
                 command: "reload".into(),
             },
             EngineEvent::ProfileProcessExited {

@@ -594,9 +594,13 @@ impl App {
         match event {
             EngineEvent::ContentRulesSettled { .. } => self.ready(window, cx),
             EngineEvent::ProfileRestartRequired { .. } => (),
-            EngineEvent::ShortcutPressed { command, .. } => {
+            EngineEvent::ShortcutPressed { item, command, at } => {
                 self.shell
-                    .update(cx, |s, cx| s.page_keys(&command, window, cx));
+                    .update(cx, |s, cx| s.page_keys(item, &command, at, window, cx));
+            }
+            EngineEvent::ShortcutReleased { pressed, at, .. } => {
+                self.shell
+                    .update(cx, |s, cx| s.page_key_up(pressed, at, cx));
             }
             event => {
                 let out = self.host.borrow_mut().event(event);

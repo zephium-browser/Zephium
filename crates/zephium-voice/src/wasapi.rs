@@ -8,10 +8,12 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use windows::core::HRESULT;
+use windows::Win32::Foundation::{ERROR_DEVICE_IN_USE, ERROR_NOT_FOUND, E_ACCESSDENIED};
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_DEVICE_IN_USE,
+    AUDCLNT_E_EXCLUSIVE_MODE_ONLY, AUDCLNT_E_RESOURCES_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -20,7 +22,6 @@ use windows::Win32::System::Com::{
 use crate::{Core, Fault, Listener, Outcome, Recognition, SPEECH_RATE};
 
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
-const E_ACCESSDENIED: HRESULT = HRESULT(0x8007_0005_u32 as i32);
 /// One second of engine buffer, in 100 ns units.
 const BUFFER: i64 = 10_000_000;
 const POLL: Duration = Duration::from_millis(20);
@@ -32,10 +33,23 @@ pub(crate) struct Capture {
 }
 
 pub(crate) fn fault(error: windows::core::Error) -> Fault {
-    if error.code() == E_ACCESSDENIED {
-        Fault::MicrophoneDenied
-    } else {
-        Fault::NoMicrophone
+    // The in-process recognizer can return wave-device errors (sperror.h)
+    // instead of the corresponding endpoint HRESULTs.
+    const NOT_FOUND: HRESULT = HRESULT::from_win32(ERROR_NOT_FOUND.0);
+    const IN_USE: HRESULT = HRESULT::from_win32(ERROR_DEVICE_IN_USE.0);
+    const SPERR_DEVICE_BUSY: HRESULT = HRESULT(0x8004_5006_u32 as i32);
+    const SPERR_NO_DRIVER: HRESULT = HRESULT(0x8004_5009_u32 as i32);
+    const SPERR_RECOGNIZER_NOT_FOUND: HRESULT = HRESULT(0x8004_5077_u32 as i32);
+    const SPERR_AUDIO_NOT_FOUND: HRESULT = HRESULT(0x8004_5078_u32 as i32);
+    match error.code() {
+        E_ACCESSDENIED => Fault::MicrophoneDenied,
+        NOT_FOUND | SPERR_AUDIO_NOT_FOUND | SPERR_NO_DRIVER => Fault::NoMicrophone,
+        IN_USE | AUDCLNT_E_DEVICE_IN_USE | AUDCLNT_E_EXCLUSIVE_MODE_ONLY | SPERR_DEVICE_BUSY => {
+            Fault::MicrophoneBusy
+        }
+        AUDCLNT_E_DEVICE_INVALIDATED | AUDCLNT_E_RESOURCES_INVALIDATED => Fault::DeviceLost,
+        SPERR_RECOGNIZER_NOT_FOUND => Fault::LanguageUnavailable,
+        _ => Fault::Recognizer,
     }
 }
 
@@ -45,7 +59,7 @@ impl Com {
         // SAFETY: balanced by `Drop` on this same thread.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
-            .map_err(|_| Fault::NoMicrophone)?;
+            .map_err(|_| Fault::Recognizer)?;
         Ok(Self)
     }
 }
@@ -173,7 +187,7 @@ impl Capture {
                 drop((capture, client));
                 drop(com);
             })
-            .map_err(|_| Fault::NoMicrophone)?;
+            .map_err(|_| Fault::Recognizer)?;
         match opened.recv() {
             Ok(Ok(())) => Ok(Self {
                 core,
@@ -186,7 +200,7 @@ impl Capture {
             }
             Err(_) => {
                 let _ = worker.join();
-                Err(Fault::NoMicrophone)
+                Err(Fault::Recognizer)
             }
         }
     }
@@ -213,5 +227,28 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn microphone_diagnoses_require_a_known_hresult() {
+        for (code, expected) in [
+            (0x8007_0005_u32, Fault::MicrophoneDenied),
+            (0x8007_0490, Fault::NoMicrophone),
+            (0x8004_5078, Fault::NoMicrophone),
+            (0x8004_5006, Fault::MicrophoneBusy),
+            (0x8007_0964, Fault::MicrophoneBusy),
+            (0x8889_000a, Fault::MicrophoneBusy),
+            (0x8889_0012, Fault::MicrophoneBusy),
+            (0x8889_0004, Fault::DeviceLost),
+            (0x8004_5077, Fault::LanguageUnavailable),
+            (0x8000_4005, Fault::Recognizer),
+        ] {
+            assert_eq!(fault(HRESULT(code as i32).into()), expected, "{code:#x}");
+        }
     }
 }
