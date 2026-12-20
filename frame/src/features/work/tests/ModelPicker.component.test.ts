@@ -53,7 +53,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // Close the popover while its trigger is still mounted so Bits UI can remove its listeners.
   const trigger = document.querySelector<HTMLElement>('.model-trigger[aria-expanded="true"]');
   if (trigger) await page.elementLocator(trigger).click();
 });
