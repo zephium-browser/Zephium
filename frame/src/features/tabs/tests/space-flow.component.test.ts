@@ -56,7 +56,6 @@ test("a later request does not drop the column release the first took", () => {
   const release = vi.fn();
   requests.ask("new", release);
   flushSync();
-  // The expanded column asks again, with no release of its own.
   requests.ask("new");
   flushSync();
   flow.dismiss();

@@ -714,7 +714,6 @@ async function mountPrivate() {
   await page.viewport(420, 760);
   await tabs.init();
   await uiCommands.init();
-  // The projection reuses a tab while its ID and revision stay the same.
   const open = ["private-a", "private-b", "private-c"].map((id) =>
     tabFixture({ id, title: `Tab ${id}` }),
   );

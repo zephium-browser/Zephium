@@ -39,7 +39,6 @@ export class SpaceFlow {
         untrack(() => this.dismiss());
         return;
       }
-      // Create switches to the new space. Another window may have added a row too.
       const made = this.active;
       if (!request.accepted || !made || request.before.includes(made.id)) return;
       untrack(() => {
@@ -50,8 +49,6 @@ export class SpaceFlow {
       });
     });
 
-    // The operation can settle before the list arrives. Don't leave New Space
-    // disabled if that update never comes, or repeat the write on a timeout.
     $effect(() => {
       const request = this.making;
       if (!request?.accepted) return;

@@ -11,7 +11,6 @@
     retryLabel: m.panel_retry(),
   });
 
-  // Listen from the moment the panel opens, including while its list loads.
   let ctrl = $state(false);
   $effect(() => {
     if (!flow.open) return;
