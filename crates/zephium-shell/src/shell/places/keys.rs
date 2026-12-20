@@ -44,6 +44,8 @@ known! {
         "find.previous" FindPrevious "Find the one before"
         "page.reader" ReadPage "Reader"
         "tool.tasks" CatchTask "Capture a task"
+        "tool.notes" ClipNote "Save a passage to Notes"
+        "note.picture" ClipPicture "Save page picture to Notes"
         "split.choose" SideBySide "Two pages side by side"
         "page.copyLink" CopyLink "Copy the link"
         "page.save" SavePage "Save the page"
@@ -296,6 +298,8 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
     .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
     .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_next(false, cx)))
     .on_action(cx.listener(|this, _: &CatchTask, _, cx| this.catch_task(cx)))
+    .on_action(cx.listener(|this, _: &ClipNote, w, cx| this.clip_note(false, w, cx)))
+    .on_action(cx.listener(|this, _: &ClipPicture, w, cx| this.clip_note(true, w, cx)))
     .on_action(cx.listener(|this, _: &ReadPage, _, cx| this.read_page(cx)))
     .on_action(cx.listener(|this, _: &PageSource, _, cx| this.read_source(cx)))
     .on_action(cx.listener(|this, _: &SideBySide, window, cx| this.side_by_side(window, cx)))

@@ -10,6 +10,7 @@ zephium-control.workspace = true
 zephium-agentic.workspace = true
 zephium-agents.workspace = true
 zephium-store.workspace = true
+zephium-notes.workspace = true
 zephium-search.workspace = true
 serde.workspace = true
 serde_json.workspace = true

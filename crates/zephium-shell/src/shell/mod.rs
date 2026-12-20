@@ -107,6 +107,8 @@ pub mod actions {
             FindPrevious,
             ReadPage,
             CatchTask,
+            ClipNote,
+            ClipPicture,
             SideBySide,
             CopyLink,
             SavePage,
@@ -262,6 +264,8 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::separator(),
             MenuItem::action("Reader", ReadPage),
             MenuItem::action("Capture Task", CatchTask),
+            MenuItem::action("Save Passage to Notes", ClipNote),
+            MenuItem::action("Save Page Picture to Notes", ClipPicture),
             MenuItem::action("Side by Side", SideBySide),
             MenuItem::action("View Source", PageSource),
             MenuItem::separator(),
@@ -472,6 +476,7 @@ impl Shell {
         subs.push(
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 let active = window.is_window_active();
+                this.account_time(window);
                 zephium_ui::theme::set_caret_live(active, cx);
                 if !active {
                     this.leave_map(cx);
@@ -483,6 +488,13 @@ impl Shell {
                 cx.notify();
             }),
         );
+        cx.on_release(|s, _| {
+            if !s.store.link.private {
+                s.keep_unsent_note();
+                let _ = s.store.link.attend(false, None);
+            }
+        })
+        .detach();
         zephium_ui::theme::set_caret_live(window.is_window_active(), cx);
         let search = {
             let canvas = canvas.clone();
@@ -1959,7 +1971,16 @@ fn group_name(cards: &[&m::Card], board: &Board) -> String {
 }
 
 fn note_title(text: &str) -> String {
-    text.lines()
+    if text.starts_with("![")
+        && text
+            .lines()
+            .next()
+            .is_some_and(|s| s.contains("](data:image/"))
+    {
+        return "Picture".into();
+    }
+    text.trim_start_matches("# ")
+        .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("")

@@ -1,6 +1,10 @@
 //! One service per ordinary profile. The host checks window authority before
 //! constructing Scope. Page messages must never reach this interface directly.
 mod admission;
+mod books;
+mod hours;
+pub use books::Book;
+pub use hours::Clock;
 pub mod authority;
 pub mod connected;
 pub mod outside;
@@ -18,12 +22,16 @@ use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 pub use zephium_core::product::*;
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile};
+pub use zephium_notes::paragraph;
 pub use zephium_store::CanvasEdit;
 use zephium_store::ProductStore;
 
 type Job = Box<dyn FnOnce(&mut State) + Send>;
 
 struct State {
+    meter: hours::Meter,
+    library: Option<zephium_notes::Library>,
+    root: Option<(PathBuf, ProfileId)>,
     store: ProductStore,
     records: Cache,
     changes: broadcast::Sender<Operation>,
@@ -203,11 +211,12 @@ impl ProductService {
         profile: PersistedProfile,
         source: Option<PathBuf>,
     ) -> Result<Self, Error> {
-        Self::open_profile(directory, profile, source, true).await
+        Self::open_profile(directory.clone(), directory, profile, source, true).await
     }
 
     pub async fn open_profile(
         directory: PathBuf,
+        data_root: PathBuf,
         profile: PersistedProfile,
         source: Option<PathBuf>,
         watches_allowed: bool,
@@ -216,6 +225,7 @@ impl ProductService {
             return Err(Error::Invalid);
         }
         Self::start(
+            Some(data_root),
             move || ProductStore::open(&directory, profile.id, source.as_deref()),
             profile.id,
             watches_allowed,
@@ -223,9 +233,16 @@ impl ProductService {
         .await
     }
     pub async fn private(directory: PathBuf, id: ProfileId) -> Result<Self, Error> {
-        Self::start(move || ProductStore::private(&directory, id), id, false).await
+        Self::start(
+            None,
+            move || ProductStore::private(&directory, id),
+            id,
+            false,
+        )
+        .await
     }
     async fn start(
+        root: Option<PathBuf>,
         open: impl FnOnce() -> Result<ProductStore, Error> + Send + 'static,
         id: ProfileId,
         watches_allowed: bool,
@@ -261,6 +278,9 @@ impl ProductService {
                     }
                 };
                 let mut worker = State {
+                    meter: Default::default(),
+                    root: root.map(|p| (p, id)),
+                    library: None,
                     store,
                     records,
                     day,
@@ -285,15 +305,14 @@ impl ProductService {
                             let _ = reply.send(worker.transact(false, |w| w.read(scope, query)));
                         }
                         Request::Apply(scope, expected, intent, reply) => {
-                            let _ = reply.send(
-                                worker.transact(true, |w| w.submit(scope, expected, *intent)),
-                            );
+                            let _ = reply.send(worker.submit_window(scope, expected, *intent));
                         }
                         Request::Resume(reply) => {
                             let _ = reply.send(worker.store.resume());
                         }
                         Request::Close(reply) => {
                             queue.close();
+                            worker.finish_attention();
                             drop(worker);
                             let _ = reply.send(());
                             return;

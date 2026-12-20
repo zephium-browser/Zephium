@@ -441,7 +441,12 @@ impl Profile {
         let product = if private {
             Product::private(path, profile.id).await
         } else {
-            Product::open(path, profile, matches!(partition, Partition::Persistent(_))).await
+            Product::open(
+                dir.path.clone(),
+                profile,
+                matches!(partition, Partition::Persistent(_)),
+            )
+            .await
         }
         .map_err(|_| anyhow::anyhow!("product database"))?;
         let validator = Arc::new(OnceLock::new());

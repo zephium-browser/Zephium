@@ -26,7 +26,14 @@ impl Product {
     ) -> Result<Self, Error> {
         Ok(Self {
             id: profile.id,
-            writer: ProductService::open_profile(path, profile, None, persistent).await?,
+            writer: ProductService::open_profile(
+                path.join("product"),
+                path,
+                profile,
+                None,
+                persistent,
+            )
+            .await?,
             watching: Default::default(),
         })
     }
@@ -36,6 +43,32 @@ impl Product {
             writer: ProductService::private(path, id).await?,
             watching: Default::default(),
         })
+    }
+    pub(crate) fn attend(
+        &self,
+        window: u64,
+        workspace: WorkspaceId,
+        place: Option<zephium_core::time::Place>,
+    ) -> Result<(), Error> {
+        self.writer.attention(window, workspace, place)
+    }
+    pub(crate) async fn clock(
+        &self,
+        scope: Scope,
+        call: Clock,
+    ) -> Result<zephium_core::time::Overview, Error> {
+        self.check(scope.profile)?;
+        self.writer.clock(scope, call).await
+    }
+    pub(crate) fn book(
+        &self,
+        scope: Scope,
+        call: Book,
+    ) -> impl Future<Output = Result<zephium_core::notes::NoteResponse, Error>> + Send + use<> {
+        let reply = self
+            .check(scope.profile)
+            .map(|()| self.writer.book(scope, call));
+        async move { reply?.await }
     }
     pub(crate) async fn watches(&self, scope: Scope) -> Result<Vec<watching::Watching>, Error> {
         self.check(scope.profile)?;

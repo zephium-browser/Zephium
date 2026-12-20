@@ -194,7 +194,7 @@ impl Shell {
         room: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        if self.places.open.is_some() || self.top.value() < 0.99 {
+        if self.places.open.is_some() && !self.panel_beside() || self.top.value() < 0.99 {
             return None;
         }
         let page = self.store.state.pages.cards.get(&id).cloned();
@@ -202,11 +202,44 @@ impl Shell {
         let crashed = self.board.borrow().crashed.contains(&id);
         let asked = self.asking.iter().find(|a| a.card == id);
         let certificate = asked.and_then(|a| certificate(a, cx));
-        let address = page.refused.clone().unwrap_or_else(|| page.url.clone());
+        let address = page.refused.clone().unwrap_or_else(|| {
+            if page.url.is_empty() {
+                self.store.address(id).unwrap_or_default().to_owned()
+            } else {
+                page.url.clone()
+            }
+        });
         let host = crate::media::site(&address).unwrap_or_default();
         #[cfg(all(debug_assertions, feature = "check-app"))]
         let mut probe = None;
         let halt = if let Some(halt) = certificate {
+            halt
+        } else if let Some(site) = self.paused_site(&address) {
+            let mut halt = Halt::new(
+                "halt",
+                Sign::Clock,
+                format!("{site} is paused"),
+                "You can open it when focus ends.",
+            );
+            for (key, name, end) in [
+                ("five", "Five minutes", false),
+                ("end-focus", "End focus", true),
+            ] {
+                let target = address.clone();
+                let site = site.clone();
+                let retry = page.failed;
+                let button = Button::new(key, name).on_press(act(cx, move |s, _, cx| {
+                    s.resume_site(site.clone(), end, cx);
+                    if retry {
+                        s.pages.borrow_mut().navigate(id, &target);
+                    }
+                }));
+                halt = if end {
+                    halt.aside(button.kind(ButtonKind::Bare))
+                } else {
+                    halt.action(button)
+                };
+            }
             halt
         } else if crashed {
             Halt::new(

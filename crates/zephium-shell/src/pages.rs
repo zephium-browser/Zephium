@@ -104,6 +104,19 @@ fn rect(b: Bounds<Pixels>) -> Rect {
 }
 
 impl Surfaces {
+    pub fn clear_focus_on_close(&self) -> Option<Box<dyn FnOnce()>> {
+        let main = self.main.as_ref()?.borrow();
+        let engine = main.engine.clone();
+        let profile = main.scope().profile;
+        Some(Box::new(move || engine.set_profile_focus(profile, None)))
+    }
+    pub fn focus_gate(&self, gate: Option<zephium_core::time::FocusGate>) {
+        if let Some(main) = &self.main {
+            let main = main.borrow();
+            main.engine.set_profile_focus(main.scope().profile, gate);
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -267,6 +280,13 @@ impl Surfaces {
             Some(m) => m.borrow_mut().ask_page(id, ask),
             None => Ok(()),
         }
+    }
+    pub fn note_picture(
+        &self,
+        link: &Link,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
+        link.note_picture(&self.main.as_ref()?.borrow(), id)
     }
     pub fn task_selection(
         &self,

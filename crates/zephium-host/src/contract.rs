@@ -517,6 +517,50 @@ impl Window {
         }
     }
 
+    pub fn attend(&self, active: bool, card: Option<CardId>) -> Result<()> {
+        use zephium_core::time::{normalize_site, Place};
+        let f = &self.issued;
+        if !crate::door::window_scope(self.queue.id, f.window, !self.private) {
+            return Err(Error::Missing);
+        }
+        let place = if !active {
+            None
+        } else if let Some(id) = card {
+            f.pages
+                .cards
+                .get(&id)
+                .filter(|p| !p.failed && !f.canvas.bindings.anonymous.contains(&id))
+                .and_then(|p| normalize_site(&p.url))
+                .map(Place::Site)
+        } else {
+            Some(Place::Work)
+        };
+        self.service.attend(f.window, f.canvas.workspace.id, place)
+    }
+    pub fn clock(
+        &self,
+        call: zephium_product::Clock,
+    ) -> impl Future<Output = Result<zephium_core::time::Overview>> + Send + 'static {
+        let service = self.service.clone();
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
+        let scope = self.issued.canvas.scope;
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            service.clock(scope, call).await
+        }
+    }
+
+    pub fn book(
+        &self,
+        call: zephium_product::Book,
+    ) -> impl Future<Output = Result<zephium_core::notes::NoteResponse>> + Send + 'static {
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
+        let reply = allowed.then(|| self.service.book(self.issued.canvas.scope, call));
+        async move { reply.ok_or(Error::Missing)?.await }
+    }
+
     pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static {
         let service = self.service.clone();
         let c = &self.issued.canvas;
@@ -601,6 +645,10 @@ impl Window {
         let allowed =
             crate::door::window_scope(self.queue.id, self.issued.window, resource.is_some());
         let text = resource.and_then(|id| self.unsaved_text(id));
+        let file = !self.private
+            && canvas
+                .card(id)
+                .is_some_and(|c| matches!(c.kind, CardKind::Note(_)));
         let service = self.service.clone();
         let scope = canvas.scope;
         let media = self.media.clone();
@@ -611,6 +659,17 @@ impl Window {
             }
             if let Some(text) = text {
                 return Ok(Content::Note(text.to_string().into()));
+            }
+            if file {
+                use zephium_core::notes::{NoteCall, NoteResponse};
+                let id = resource.ok_or(Error::Missing)?.to_string();
+                return match service
+                    .book(scope, zephium_product::Book::Call(NoteCall::Get { id }))
+                    .await?
+                {
+                    NoteResponse::Record { record } => Ok(Content::Note(record.markdown.into())),
+                    _ => Err(Error::Missing),
+                };
             }
             let View::Resource(record) = service
                 .read(scope, Query::Resource(resource.ok_or(Error::Missing)?))

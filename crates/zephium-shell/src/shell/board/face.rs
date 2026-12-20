@@ -634,20 +634,23 @@ fn task_face(
         return div().into_any_element();
     };
     let done = pin.state.closed();
-    let mut detail = vec![match pin.state {
-        TaskState::Inbox | TaskState::Ready => "To do",
+    let state = match pin.state {
+        TaskState::Inbox | TaskState::Ready => "",
         TaskState::Done => "Done",
         TaskState::Cancelled => "Removed",
         TaskState::Running => "Working",
         TaskState::NeedsYou => "Needs you",
         TaskState::Waiting => "Waiting",
-    }
-    .to_owned()];
-    if let Some(date) = pin.date {
-        detail.push(crate::shell::places::words::say_day(
-            date,
-            shell.read_with(cx, |s, _| s.today()).unwrap_or(date),
-        ));
+    };
+    let mut detail: Vec<String> = (!state.is_empty())
+        .then(|| state.to_owned())
+        .into_iter()
+        .collect();
+    if let Some(date) = pin.date
+        && let Ok(today) = shell.read_with(cx, |s, _| s.today())
+        && today != date
+    {
+        detail.push(crate::shell::places::words::say_day(date, today));
     }
     if let Some((_, name)) = &pin.project {
         detail.push(name.clone());
@@ -696,7 +699,7 @@ fn task_face(
                 .one_line()
                 .child(title),
         );
-    if plan.card.size.height >= text::reading().line * 2. {
+    if !detail.is_empty() && plan.card.size.height >= text::reading().line * 2. {
         words = words.child(
             div()
                 .mt(space::s4())

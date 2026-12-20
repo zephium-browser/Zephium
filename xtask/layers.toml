@@ -32,7 +32,7 @@ zephium-blocker-service = [3, "blocker blocker-update core"]
 zephium-page-assist = [3, "agentic core"]
 zephium-search = [3, "account canvas-model core map map-driver public-fetch"]
 
-zephium-product = [4, "agentic agents control core search store"]
+zephium-product = [4, "agentic agents control core notes search store"]
 zephium-workflows = [5, "agentic core engine product"]
 
 zephium-host = [7, "account agentic agents blocker blocker-service control credentials core engine import page-assist product public-fetch search store update-transport updater webext webext-macos workflows"]

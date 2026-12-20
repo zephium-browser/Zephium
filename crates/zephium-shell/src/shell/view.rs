@@ -96,7 +96,7 @@ impl Shell {
         let zoom = self.render_zoom(cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
-        let placed = self.places.open.is_some() && !self.tasks_beside();
+        let placed = self.places.open.is_some() && !self.panel_beside();
         if placed {
             self.leave_map(cx);
         }
@@ -400,6 +400,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "measure")]
         crate::shell::measure::SHELL.with(|n| n.set(n.get() + 1));
+        self.account_time(window);
         let parts = match self.follow_screen(window, cx) {
             Some(id) => self.render_screen(id, window, cx),
             None => self.parts(window, cx),

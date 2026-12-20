@@ -44,6 +44,7 @@ zephium-private-fs = { path = "crates/zephium-private-fs", version = "=0.1.0" }
 zephium-store = { path = "crates/zephium-store", version = "=0.1.0" }
 zephium-update-transport = { path = "crates/zephium-update-transport", version = "=0.1.0", default-features = false }
 zephium-session-records = { path = "crates/zephium-session-records", version = "=0.1.0" }
+zephium-notes = { path = "crates/zephium-notes", version = "=0.1.0" }
 zephium-product = { path = "crates/zephium-product", version = "=0.1.0" }
 zephium-page-assist = { path = "crates/zephium-page-assist", version = "=0.1.0" }
 

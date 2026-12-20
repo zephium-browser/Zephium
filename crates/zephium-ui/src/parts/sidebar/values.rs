@@ -152,16 +152,26 @@ impl SidebarRow {
 pub enum FootPlace {
     NeedsYou,
     Tasks,
+    Notes,
+    Time,
     System,
 }
 
 impl FootPlace {
-    pub(super) const ALL: [Self; 3] = [Self::NeedsYou, Self::Tasks, Self::System];
+    pub(super) const ALL: [Self; 5] = [
+        Self::NeedsYou,
+        Self::Tasks,
+        Self::Notes,
+        Self::Time,
+        Self::System,
+    ];
 
     pub(super) fn about(self) -> (&'static str, Sign) {
         match self {
             Self::NeedsYou => ("Needs you", Sign::NeedsYou),
             Self::Tasks => ("Tasks", Sign::Task),
+            Self::Notes => ("Notes", Sign::Note),
+            Self::Time => ("Time", Sign::Clock),
             Self::System => ("System", Sign::Settings),
         }
     }

@@ -78,8 +78,22 @@ impl Render for NoteView {
                 );
         }
         let words = self.state.read(cx).value();
-        let mut lines = words.lines();
-        let title = lines.next().unwrap_or("").trim().to_owned();
+        let mut lines = words.lines().map(|line| {
+            if line.starts_with("![") && line.contains("](data:image/") {
+                "Picture"
+            } else {
+                line.strip_prefix("# ")
+                    .or_else(|| line.strip_prefix("## "))
+                    .unwrap_or(line)
+            }
+        });
+        let title = lines
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(120)
+            .collect::<String>();
         let (title, ink) = if title.is_empty() && words.trim().is_empty() {
             ("Empty note".to_owned(), look.ink.tertiary)
         } else {
@@ -98,12 +112,17 @@ impl Render for NoteView {
                     .text_color(ink)
                     .child(title),
             )
-            .children(lines.filter(|line| !line.trim().is_empty()).map(|line| {
-                div()
-                    .flex_none()
-                    .text_color(look.ink.secondary)
-                    .child(line.to_owned())
-            }))
+            .children(
+                lines
+                    .take(32)
+                    .filter(|line| !line.trim().is_empty())
+                    .map(|line| {
+                        div()
+                            .flex_none()
+                            .text_color(look.ink.secondary)
+                            .child(line.chars().take(512).collect::<String>())
+                    }),
+            )
     }
 }
 

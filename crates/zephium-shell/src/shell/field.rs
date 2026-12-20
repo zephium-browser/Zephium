@@ -36,6 +36,7 @@ pub enum Target {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
+    Focus(u16),
     Go(String),
     Search {
         url: String,
@@ -662,6 +663,10 @@ impl Shell {
         // the agent's only once its run is accepted.
         let mut sent = true;
         match (pick, target) {
+            (Pick::Focus(n), _) => {
+                self.start_focus(n, None, cx);
+                self.return_focus(window, cx);
+            }
             (Pick::Go(url) | Pick::Search { url, .. }, Target::Page(id)) => {
                 sent = self.pages.borrow_mut().navigate(id, &url);
                 self.return_focus(window, cx);

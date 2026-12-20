@@ -329,6 +329,8 @@ impl Shell {
                 open: self.places.open.and_then(|panel| match panel {
                     Panel::Needs => Some(FootPlace::NeedsYou),
                     Panel::Tasks => Some(FootPlace::Tasks),
+                    Panel::Notes => Some(FootPlace::Notes),
+                    Panel::Time => Some(FootPlace::Time),
                     Panel::Knows => Some(FootPlace::System),
                     // From the person's menu, and nowhere else in the sidebar.
                     Panel::Settings | Panel::History | Panel::Bookmarks | Panel::Downloads => None,
@@ -500,6 +502,8 @@ impl Shell {
                 let panel = match place {
                     FootPlace::NeedsYou => Panel::Needs,
                     FootPlace::Tasks => Panel::Tasks,
+                    FootPlace::Notes => Panel::Notes,
+                    FootPlace::Time => Panel::Time,
                     FootPlace::System => Panel::Knows,
                 };
                 this.show_panel(Some(panel), cx);
