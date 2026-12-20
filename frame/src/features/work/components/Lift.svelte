@@ -102,8 +102,6 @@
     return best;
   }
 
-  // Capturing the whole Work canvas can terminate Chromium on Windows.
-  // Keep the motion local to the card and the lift there, in both directions.
   const morphs = () => !IS_WINDOWS && typeof document.startViewTransition === "function";
   /** A frame a lift's box takes to sit exactly on a rect. */
   const onto = (rect: DOMRect) =>
@@ -145,7 +143,6 @@
 
   function morph(update: () => Promise<void>, finish: () => void) {
     const transition = document.startViewTransition(update);
-    // A resize can skip the animation while the DOM update still goes ahead.
     void transition.ready.catch(() => undefined);
     void transition.finished.then(finish, finish);
   }

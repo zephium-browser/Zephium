@@ -45,7 +45,6 @@ export function reducedMotion(): boolean {
   );
 }
 
-/** cloneNode copies a canvas element but leaves its bitmap blank. */
 export function cloneForMotion(element: HTMLElement): HTMLElement {
   const copy = element.cloneNode(true) as HTMLElement;
   const sources = element.querySelectorAll("canvas");

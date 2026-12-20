@@ -22,7 +22,6 @@ test("the Windows lift carries painted thumbnails out of the card and back", asy
   }
   document.body.append(card);
 
-  // Capture both short-lived copies at insertion, independent of animation timing.
   const frames: number[][] = [];
   const observer = new MutationObserver((changes) => {
     for (const change of changes) {
