@@ -208,6 +208,9 @@ impl PlatformPopupHost for WindowsWindow {
             panel.owner = window;
         }
         let hidden = panel.input;
+        // Pool only the HWNDs. The next popup draws and presents a new
+        // surface before showing them, potentially on a different device.
+        panel.surface = None;
         let opened: Vec<_> = HOSTS.with_borrow(|hosts| {
             hosts
                 .get(&key)

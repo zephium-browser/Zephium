@@ -15,20 +15,21 @@
 //!
 //! Recovering from a lost device recreates upstream's `DirectComposition`;
 //! [`recreate`] then rebuilds the tree on it: new swap chains for the GPUI
-//! surfaces, new visuals for the native surfaces (whose owners are told
+//! surfaces on first draw, new visuals for the native surfaces (whose owners are told
 //! through their `compositor_recreated` callbacks), and the surfaces' order.
 
 use std::{
     any::Any,
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    Bounds, ComposedScene, CompositionSurfaceId, DevicePixels, PlatformCompositionSurface,
-    PlatformCompositionSurfaceContent, PlatformSurfaceAttachment, Point,
-    WindowBackgroundAppearance,
+    Bounds, ComposedScene, ComposedSceneLayer, CompositionSurfaceId, DevicePixels,
+    ForegroundExecutor, PlatformCompositionSurface, PlatformCompositionSurfaceContent,
+    PlatformSurfaceAttachment, Point, WindowBackgroundAppearance,
 };
 use gpui_util::ResultExt;
 use gpui_util::collections::{FxHashMap, FxHashSet};
@@ -50,13 +51,21 @@ use crate::directx_renderer::{
     create_render_target_and_its_view, create_swap_chain_for_composition,
 };
 
-use super::composition_scene::whole_scene_layer;
+use super::composition_scene::{covers_in_order, whole_scene_layer};
+use super::layers::TileCache;
 
 /// The renderer's window composition state.
 #[derive(Default)]
 pub struct DirectXComposition {
     /// The swap chains of the GPUI surfaces above the base one.
     overlays: FxHashMap<CompositionSurfaceId, OverlayResources>,
+    /// Detached resources can be reused across a quick page replacement.
+    idle: Option<IdleResources>,
+    /// One forced presentation per uninterrupted run of allocation failures.
+    overlay_retry: OverlayRetry,
+    /// While menus live in the base, revealing a page would cover them.
+    /// The first split present reveals the page and its overlay together.
+    overlay_ready: Rc<Cell<bool>>,
     /// The GPUI surface drawn into the window's own swap chain, once GPUI has
     /// ordered the window's surfaces.
     base: Option<CompositionSurfaceId>,
@@ -68,10 +77,117 @@ pub struct DirectXComposition {
     tree: Option<VisualTree>,
 }
 
+#[derive(Default)]
+struct OverlayRetry {
+    requested: bool,
+}
+
+impl OverlayRetry {
+    fn request(&mut self, device_lost: bool) -> bool {
+        !device_lost && !std::mem::replace(&mut self.requested, true)
+    }
+}
+
 struct OverlayResources {
     swap_chain: IDXGISwapChain1,
+    attached: bool,
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
+}
+
+#[derive(Default)]
+struct Parked {
+    overlay: Option<OverlayResources>,
+    tiles: Option<TileCache>,
+}
+
+struct IdleResources {
+    slot: Rc<Cell<Option<Parked>>>,
+    _timer: gpui::Task<()>,
+}
+
+// Each retirement gets a distinct slot. Even an already queued expiry can
+// touch only that retirement, never a reused chain or a replacement device.
+fn retirement<T>(
+    value: T,
+    delay: impl Future<Output = ()>,
+) -> (Rc<Cell<Option<T>>>, impl Future<Output = ()>) {
+    let slot = Rc::new(Cell::new(Some(value)));
+    let weak = Rc::downgrade(&slot);
+    (slot, async move {
+        delay.await;
+        if let Some(slot) = weak.upgrade() {
+            slot.take();
+        }
+    })
+}
+
+impl IdleResources {
+    // Share one deadline. Parking another resource must not keep the first
+    // alive indefinitely, and taking one must not cancel the other's expiry.
+    fn park(idle: &mut Option<Self>, executor: &ForegroundExecutor, add: impl FnOnce(&mut Parked)) {
+        if let Some(active) = idle
+            && let Some(mut parked) = active.slot.take()
+        {
+            add(&mut parked);
+            active.slot.set(Some(parked));
+            return;
+        }
+        let mut parked = Parked::default();
+        add(&mut parked);
+        let delay = executor
+            .background_executor()
+            .timer(Duration::from_millis(750));
+        let (slot, expire) = retirement(parked, delay);
+        *idle = Some(Self {
+            slot,
+            _timer: executor.spawn(expire),
+        });
+    }
+
+    fn park_overlay(
+        idle: &mut Option<Self>,
+        executor: &ForegroundExecutor,
+        mut overlay: OverlayResources,
+    ) {
+        overlay.attached = false;
+        Self::park(idle, executor, |parked| parked.overlay = Some(overlay));
+    }
+
+    fn take<T>(idle: &mut Option<Self>, take: impl FnOnce(&mut Parked) -> Option<T>) -> Option<T> {
+        let active = idle.take()?;
+        let mut parked = active.slot.take()?;
+        let value = take(&mut parked);
+        if parked.overlay.is_some() || parked.tiles.is_some() {
+            active.slot.set(Some(parked));
+            *idle = Some(active);
+        }
+        value
+    }
+}
+
+/// Inspect the whole window once, since an empty overlay can follow a tiled base.
+pub fn prepare_window_tiles(
+    renderer: &mut DirectXRenderer,
+    scene: &gpui::Scene,
+    executor: &ForegroundExecutor,
+) {
+    let idle = &mut renderer.fast_composition.idle;
+    let layers = &mut renderer.fast_frame.layers;
+    if let Some(tiles) = layers.take_unused(&scene.layers) {
+        IdleResources::park(idle, executor, |parked| parked.tiles = Some(tiles));
+    } else if !scene.layers.frames.is_empty()
+        && layers.is_empty()
+        && let Some(tiles) = IdleResources::take(idle, |parked| parked.tiles.take())
+    {
+        *layers = tiles;
+    }
+}
+
+pub(crate) fn discard_idle_tiles(renderer: &mut DirectXRenderer) {
+    IdleResources::take(&mut renderer.fast_composition.idle, |parked| {
+        parked.tiles.take()
+    });
 }
 
 struct VisualTree {
@@ -82,6 +198,7 @@ struct VisualTree {
 
 struct Portal {
     state: Rc<RefCell<PortalState>>,
+    overlay_ready: Rc<Cell<bool>>,
 }
 
 struct PortalState {
@@ -96,13 +213,22 @@ struct PortalState {
     compositor_recreated_callback: RefCell<Option<Rc<dyn Fn(Box<dyn Any>) -> Result<()>>>>,
 }
 
-/// Forwarded to by `WindowsWindow::draw_composed` (`gpui_windows::fast`).
+/// Returns whether the next frame must present even if the scene is clean.
 pub fn draw_composed(
     renderer: &mut DirectXRenderer,
     scene: ComposedScene<'_>,
     background_appearance: WindowBackgroundAppearance,
-) {
-    draw(renderer, scene, background_appearance).log_err();
+    executor: &ForegroundExecutor,
+) -> bool {
+    prepare_window_tiles(renderer, scene.scene(), executor);
+    let mut retry = false;
+    if draw(renderer, scene, background_appearance, executor, &mut retry)
+        .log_err()
+        .is_some()
+    {
+        renderer.fast_composition.overlay_retry = OverlayRetry::default();
+    }
+    retry
 }
 
 /// Forwarded to by `WindowsWindow::enable_window_composition`.
@@ -120,25 +246,31 @@ pub fn create_native_surface(
         .as_ref()
         .context("DirectComposition is disabled")?;
     let state = Rc::new(RefCell::new(PortalState::new(&composition.comp_device)?));
-    renderer
-        .fast_composition
-        .native_surfaces
-        .push(Rc::downgrade(&state));
-    Ok(Rc::new(Portal { state }))
+    let portals = &mut renderer.fast_composition.native_surfaces;
+    portals.retain(|portal| portal.strong_count() > 0);
+    portals.push(Rc::downgrade(&state));
+    Ok(Rc::new(Portal {
+        state,
+        overlay_ready: renderer.fast_composition.overlay_ready.clone(),
+    }))
 }
 
 /// Forwarded to by `WindowsWindow::set_composition_order`.
 pub fn set_composition_order(
     renderer: &mut DirectXRenderer,
     surfaces: &[PlatformCompositionSurface],
+    executor: &ForegroundExecutor,
 ) -> Result<()> {
-    set_order(renderer, surfaces)
+    set_order(renderer, surfaces, executor)
 }
 
 /// Forwarded to by `DirectXRenderer::handle_device_lost_impl` before it
 /// releases the lost device: drops what was created on it.
 pub(crate) fn release(renderer: &mut DirectXRenderer) {
     let state = &mut renderer.fast_composition;
+    state.idle = None;
+    state.overlay_retry = OverlayRetry::default();
+    state.overlay_ready.set(false);
     state.overlays.clear();
     state.tree = None;
 }
@@ -148,11 +280,8 @@ pub(crate) fn release(renderer: &mut DirectXRenderer) {
 /// them.
 pub(crate) fn recreate(renderer: &mut DirectXRenderer) -> Result<()> {
     let DirectXRenderer {
-        devices,
         direct_composition,
         fast_composition: state,
-        width,
-        height,
         ..
     } = renderer;
     let overlay_ids = state
@@ -174,14 +303,9 @@ pub(crate) fn recreate(renderer: &mut DirectXRenderer) -> Result<()> {
         );
         return Ok(());
     };
-    let devices = devices.as_ref().context("devices missing")?;
-
     let mut tree = VisualTree::new(composition)?;
-    let mut overlays = FxHashMap::default();
     for surface in overlay_ids {
-        let resources = OverlayResources::new(devices, *width, *height)?;
-        tree.set_gpui_swap_chain(composition, surface, &resources.swap_chain)?;
-        overlays.insert(surface, resources);
+        tree.ensure_visual(composition, surface)?;
     }
     for surface in &state.native_surfaces {
         let Some(live_surface) = surface.upgrade() else {
@@ -190,7 +314,6 @@ pub(crate) fn recreate(renderer: &mut DirectXRenderer) -> Result<()> {
         PortalState::rebind(&mut live_surface.borrow_mut(), &composition.comp_device)
             .context("Recreating DirectComposition native surface")?;
     }
-    state.overlays = overlays;
     if let Some(base_surface) = state.base
         && !state.surfaces.is_empty()
     {
@@ -211,6 +334,13 @@ pub(crate) fn recreate(renderer: &mut DirectXRenderer) -> Result<()> {
     }
     state.tree = Some(tree);
     Ok(())
+}
+
+/// Free the old buffers before asking DXGI for the new window size, even
+/// when the resize fails and has to be retried.
+pub(crate) fn discard_idle(renderer: &mut DirectXRenderer) {
+    renderer.fast_composition.idle = None;
+    renderer.fast_composition.overlay_retry = OverlayRetry::default();
 }
 
 /// Forwarded to by `DirectXRenderer::resize` once the window's swap chain
@@ -238,12 +368,60 @@ fn draw(
     renderer: &mut DirectXRenderer,
     scene: ComposedScene<'_>,
     background_appearance: WindowBackgroundAppearance,
+    executor: &ForegroundExecutor,
+    retry: &mut bool,
 ) -> Result<()> {
     let Some(base_surface) = renderer.fast_composition.base else {
         return renderer.draw(scene.scene(), background_appearance);
     };
     if renderer.skip_draws || !crate::fast::device_recovery::can_draw(renderer) {
         return commit_geometry(renderer);
+    }
+
+    // This path bypasses partial redraw. Its previous canvases are stale.
+    renderer.fast_partial.reset();
+    if let [base, overlay] = scene.layers()
+        && base.surface == base_surface
+        && renderer.fast_composition.can_merge(overlay.surface)
+    {
+        // Replay in surface order if paint returned to the base or popup
+        // ranges were removed. The usual base-then-overlay scene is borrowed.
+        let replay;
+        let merged = if covers_in_order(scene.layers(), scene.scene().len()) {
+            scene.scene()
+        } else {
+            replay = scene.layer_scene(&ComposedSceneLayer {
+                surface: base_surface,
+                ranges: scene
+                    .layers()
+                    .iter()
+                    .flat_map(|layer| layer.ranges.iter().cloned())
+                    .collect(),
+            })?;
+            &replay
+        };
+        renderer.render(merged, clear_color(background_appearance))?;
+        renderer
+            .present()
+            .context("presenting merged composition")?;
+        let state = &mut renderer.fast_composition;
+        if state.overlays.contains_key(&overlay.surface) {
+            // The merged frame is ready. Remove the old pixels with this
+            // frame's geometry, even if a menu remains open across the hide.
+            unsafe { state.visual(overlay.surface)?.SetContent(None)? };
+            // A failed commit can leave this change pending. A split retry
+            // must explicitly put the freshly painted chain back.
+            if let Some(resources) = state.overlays.get_mut(&overlay.surface) {
+                resources.attached = false;
+            }
+        }
+        state.overlay_ready.set(false);
+        commit_geometry(renderer)?;
+        let state = &mut renderer.fast_composition;
+        if let Some(resources) = state.overlays.remove(&overlay.surface) {
+            IdleResources::park_overlay(&mut state.idle, executor, resources);
+        }
+        return Ok(());
     }
 
     let whole_scene = whole_scene_layer(scene.scene(), scene.layers());
@@ -260,6 +438,33 @@ fn draw(
             renderer.render(surface_scene, clear_color(background_appearance))?;
             continue;
         }
+        let state = &mut renderer.fast_composition;
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            state.overlays.entry(layer.surface)
+        {
+            let resources = match IdleResources::take(&mut state.idle, |parked| {
+                parked.overlay.take()
+            }) {
+                Some(resources) => resources,
+                None => {
+                    let devices = renderer.devices.as_ref().context("devices missing")?;
+                    match OverlayResources::new(devices, renderer.width, renderer.height) {
+                        Ok(resources) => resources,
+                        Err(error) => {
+                            let lost = unsafe { devices.device.GetDeviceRemovedReason() }.is_err();
+                            if lost {
+                                renderer
+                                    .invalidate_devices
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                            }
+                            *retry = state.overlay_retry.request(lost);
+                            return Err(error).context("creating GPUI composition swap chain");
+                        }
+                    }
+                }
+            };
+            entry.insert(resources);
+        }
         // `render` draws into the window's render target view, which paths
         // also bind again after their intermediate pass; lend it the
         // surface's view for the draw.
@@ -273,12 +478,58 @@ fn draw(
     }
 
     renderer.present().context("presenting base swap chain")?;
-    for resources in renderer.fast_composition.overlays.values() {
+    let state = &renderer.fast_composition;
+    for (id, resources) in &state.overlays {
         unsafe { resources.swap_chain.Present(0, DXGI_PRESENT(0)) }
             .ok()
             .context("presenting GPUI composition swap chain")?;
+        if !resources.attached {
+            // Never expose the previous page's pixels or an unpainted buffer.
+            unsafe { state.visual(*id)?.SetContent(&resources.swap_chain)? };
+        }
     }
-    commit_geometry(renderer)
+    if !state.overlay_ready.get() {
+        for portal in state.native_surfaces.iter().filter_map(Weak::upgrade) {
+            let portal = portal.try_borrow()?;
+            if portal.visible.get() {
+                portal.show(true)?;
+            }
+        }
+    }
+    commit_geometry(renderer)?;
+    state.overlay_ready.set(true);
+    for resources in renderer.fast_composition.overlays.values_mut() {
+        resources.attached = true;
+    }
+    Ok(())
+}
+
+impl DirectXComposition {
+    fn visual(&self, id: CompositionSurfaceId) -> Result<&IDCompositionVisual> {
+        self.tree
+            .as_ref()
+            .and_then(|tree| tree.gpui_visuals.get(&id))
+            .context("GPUI composition visual is missing")
+    }
+
+    // Hiding a portal leaves its surface in GPUI's tree. Only flatten the
+    // default pair of root layers, with no external or visible native content.
+    fn can_merge(&self, overlay: CompositionSurfaceId) -> bool {
+        self.surfaces.iter().all(|surface| {
+            surface.parent.is_none()
+                && match surface.content {
+                    PlatformCompositionSurfaceContent::Gpui => {
+                        Some(surface.id) == self.base || surface.id == overlay
+                    }
+                    PlatformCompositionSurfaceContent::Native(_) => true,
+                    PlatformCompositionSurfaceContent::ExternalGpu(_) => false,
+                }
+        }) && self
+            .native_surfaces
+            .iter()
+            .filter_map(Weak::upgrade)
+            .all(|portal| portal.try_borrow().is_ok_and(|state| !state.visible.get()))
+    }
 }
 
 /// Shows the native surfaces where this frame placed them, with the frame
@@ -309,6 +560,7 @@ fn swap_render_target(renderer: &mut DirectXRenderer, surface: CompositionSurfac
 fn set_order(
     renderer: &mut DirectXRenderer,
     surfaces: &[PlatformCompositionSurface],
+    executor: &ForegroundExecutor,
 ) -> Result<()> {
     let base = surfaces
         .iter()
@@ -319,19 +571,16 @@ fn set_order(
         })
         .context("composition has no GPUI base surface")?;
     let DirectXRenderer {
-        devices,
         direct_composition,
         fast_composition: state,
-        width,
-        height,
         ..
     } = renderer;
-    let devices = devices.as_ref().context("devices missing")?;
     let composition = direct_composition
         .as_ref()
         .context("DirectComposition is disabled")?;
     let DirectXComposition {
         overlays,
+        idle,
         base: previous_base,
         surfaces: previous_surfaces,
         tree,
@@ -346,12 +595,9 @@ fn set_order(
         if !matches!(surface.content, PlatformCompositionSurfaceContent::Gpui) {
             continue;
         }
-        if surface.id == base || overlays.contains_key(&surface.id) {
-            continue;
+        if surface.id != base {
+            tree.ensure_visual(composition, surface.id)?;
         }
-        let resources = OverlayResources::new(devices, *width, *height)?;
-        tree.set_gpui_swap_chain(composition, surface.id, &resources.swap_chain)?;
-        overlays.insert(surface.id, resources);
     }
     let active_gpui_surfaces = surfaces
         .iter()
@@ -372,9 +618,21 @@ fn set_order(
         }
         return Err(error);
     }
-    overlays.retain(|id, _| active_gpui_surfaces.contains(id));
+    if active_gpui_surfaces.is_empty() && overlays.len() == 1 {
+        if let Some((_, resources)) = overlays.drain().next() {
+            IdleResources::park_overlay(idle, executor, resources);
+        }
+    } else {
+        overlays.retain(|id, _| active_gpui_surfaces.contains(id));
+    }
+    if active_gpui_surfaces.is_empty() {
+        state.overlay_retry = OverlayRetry::default();
+    }
     tree.gpui_visuals
         .retain(|id, _| active_gpui_surfaces.contains(id));
+    if overlays.is_empty() {
+        state.overlay_ready.set(false);
+    }
     *previous_base = Some(base);
     *previous_surfaces = surfaces.to_vec();
     Ok(())
@@ -388,18 +646,14 @@ impl VisualTree {
         })
     }
 
-    fn set_gpui_swap_chain(
+    fn ensure_visual(
         &mut self,
         composition: &DirectComposition,
         surface: CompositionSurfaceId,
-        swap_chain: &IDXGISwapChain1,
     ) -> Result<()> {
-        let visual = unsafe { composition.comp_device.CreateVisual()? };
-        unsafe {
-            visual.SetContent(swap_chain)?;
-            composition.comp_device.Commit()?;
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.gpui_visuals.entry(surface) {
+            entry.insert(unsafe { composition.comp_device.CreateVisual()? });
         }
-        self.gpui_visuals.insert(surface, visual);
         Ok(())
     }
 
@@ -538,7 +792,8 @@ impl PortalState {
             replacement.clip.SetRight2(width)?;
             replacement.clip.SetBottom2(height)?;
         }
-        replacement.show(visible)?;
+        // The replacement device has not presented its first overlay yet.
+        replacement.show(false)?;
         replacement.bounds.set(bounds);
         replacement.parent_origin.set(parent_origin);
         replacement.visible.set(visible);
@@ -598,8 +853,12 @@ impl PlatformSurfaceAttachment for Portal {
     fn set_visible(&self, visible: bool) -> Result<()> {
         let state = self.state.borrow();
         if state.visible.get() != visible {
-            state.show(visible)?;
-            unsafe { state.comp_device.Commit()? };
+            // Hide immediately. A show while merged is a request for a
+            // split frame, cancellable by another hide before that frame.
+            if !visible || self.overlay_ready.get() {
+                state.show(visible)?;
+                unsafe { state.comp_device.Commit()? };
+            }
             state.visible.set(visible);
         }
         Ok(())
@@ -654,6 +913,7 @@ impl OverlayResources {
             create_render_target_and_its_view(Some(&swap_chain), &devices.device, width, height)?;
         Ok(Self {
             swap_chain,
+            attached: false,
             render_target: Some(render_target),
             render_target_view,
         })
@@ -685,7 +945,13 @@ impl OverlayResources {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        future::{poll_fn, ready},
+        pin::pin,
+        rc::Rc,
+        task::{Context, Poll, Waker},
+    };
 
     use gpui::PlatformSurfaceAttachment;
     use windows::{
@@ -704,6 +970,97 @@ mod tests {
     };
 
     use super::{Portal, PortalState};
+
+    #[test]
+    fn an_overlay_allocation_failure_requests_only_one_presentation() {
+        let mut retry = super::OverlayRetry::default();
+        assert!(!retry.request(true));
+        assert!(retry.request(false));
+        assert!(!retry.request(false));
+        assert!(!retry.request(false));
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn quiet_tiles_expire_without_a_draw_but_reused_tiles_survive(cx: &mut gpui::TestAppContext) {
+        use super::{IdleResources, TileCache};
+        use gpui::{LayerFrame, LayerKey, Scene, SceneLayers, TileCoord};
+        use std::time::Duration;
+
+        let key = LayerKey(1);
+        let tile = TileCoord { x: 0, y: 0 };
+        let shown = SceneLayers {
+            frames: vec![LayerFrame {
+                key,
+                generation: 1,
+                background: gpui::rgba(0xffffffff),
+                tile_size: 16,
+                content: Rc::new(Scene::default()).into(),
+                dirty_tiles: vec![tile],
+            }],
+        };
+        let mut cache = TileCache::default();
+        let mut idle = None;
+        let plan = |cache: &mut TileCache| cache.begin_frame(&shown, [(key, tile)].into_iter());
+        assert_eq!(plan(&mut cache).len(), 1);
+        assert!(cache.take_unused(&shown).is_none());
+        let park = |cache: &mut TileCache, idle: &mut Option<IdleResources>| {
+            let tiles = cache.take_unused(&SceneLayers::default()).unwrap();
+            IdleResources::park(idle, cx.foreground_executor(), |parked| {
+                parked.tiles = Some(tiles)
+            });
+            cx.run_until_parked();
+        };
+        park(&mut cache, &mut idle);
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cache = IdleResources::take(&mut idle, |parked| parked.tiles.take()).unwrap();
+        cx.executor().advance_clock(Duration::from_millis(500));
+        assert!(plan(&mut cache).is_empty());
+
+        park(&mut cache, &mut idle);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(IdleResources::take(&mut idle, |parked| parked.tiles.take()).is_none());
+        assert_eq!(plan(&mut cache).len(), 1);
+    }
+
+    #[test]
+    fn quiet_expiry_releases_only_the_parked_chain() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let elapsed = Cell::new(false);
+        let delay = poll_fn(|_| {
+            if elapsed.get() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        });
+        let chain = Rc::new(());
+        let (first, stale) = super::retirement(chain.clone(), ready(()));
+        let reused = first.take().unwrap();
+        let (second, expire) = super::retirement(reused, delay);
+        let mut expire = pin!(expire);
+        assert!(pin!(stale).poll(&mut cx).is_ready());
+        assert!(expire.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(Rc::strong_count(&chain), 2);
+        elapsed.set(true);
+        assert!(expire.poll(&mut cx).is_ready());
+        assert_eq!(Rc::strong_count(&chain), 1);
+        assert!(second.take().is_none());
+    }
+
+    #[test]
+    fn losing_the_window_or_device_does_not_wait_for_expiry() {
+        let device = Rc::new(());
+        let (slot, expire) = super::retirement(device.clone(), ready(()));
+        drop(slot);
+        assert_eq!(Rc::strong_count(&device), 1);
+        assert!(
+            pin!(expire)
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_ready()
+        );
+    }
 
     /// A DirectComposition device made as `DirectComposition::new` makes the
     /// window's, on a hardware device or on WARP, or `None` when neither can
@@ -742,6 +1099,7 @@ mod tests {
         };
         let portal = Portal {
             state: Rc::new(RefCell::new(PortalState::new(&comp_device).unwrap())),
+            overlay_ready: Rc::new(Cell::new(true)),
         };
         for _ in 0..10 {
             portal.set_visible(false).unwrap();
@@ -759,6 +1117,7 @@ mod tests {
         };
         let portal = Portal {
             state: Rc::new(RefCell::new(PortalState::new(&lost).unwrap())),
+            overlay_ready: Rc::default(),
         };
         portal.set_visible(false).unwrap();
         PortalState::rebind(&mut portal.state.borrow_mut(), &recreated).unwrap();
