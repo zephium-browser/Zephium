@@ -33,12 +33,11 @@ mod host;
 pub use host::panels;
 #[cfg(windows)]
 pub use host::release_main_thread_host;
-/// Run on the STA before hiding the windows and again before closing pages.
+/// Stop the preview worker on the STA before hiding the windows.
 #[cfg(windows)]
-pub fn prepare_for_quit() {
+pub fn stop_previews() {
     #[cfg(feature = "agentic-browser")]
     platform::windows::tab_preview::stop_previews();
-    host::best_effort_with(|host| host.prepare_for_quit());
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use host::{stage_screen_bounds, ResultsFrame, ResultsRegion};

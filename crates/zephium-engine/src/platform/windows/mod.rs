@@ -30,7 +30,6 @@ mod certificates;
 mod content_filter;
 mod find;
 mod leftover_processes;
-pub(crate) use leftover_processes::restore_priority;
 pub(crate) mod middle_click;
 pub use leftover_processes::{
     browser_process_record, generation_report_lines, WindowsLeftoverProcesses,

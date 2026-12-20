@@ -347,38 +347,12 @@ impl EngineHost {
     }
 
     #[cfg(target_os = "windows")]
-    pub(crate) fn prepare_for_quit(&mut self) {
-        use wry::WebViewExtWindows;
-        // Hint the runtime even when its sandbox denies process access.
-        for page in self
-            .views
-            .values()
-            .chain(self.spare.iter().map(|spare| &spare.view))
-        {
-            let _ = page
-                .view
-                .set_memory_usage_level(wry::MemoryUsageLevel::Normal);
-        }
-        for (profile, environment) in &self.environments {
-            if let Some(process) = self.browser_processes.get(profile)
-                && let Some(observer) = self.browser_process_exit_observers.get(profile)
-                && observer.expected_process_id() == process.id()
-                && observer.is_pending()
-                && !self.unverifiable_browser_processes.contains(profile)
-            {
-                crate::platform::imp::restore_priority(process, environment);
-            }
-        }
-    }
-
-    #[cfg(target_os = "windows")]
     pub(super) fn shutdown(
         &mut self,
     ) -> (
         Vec<crate::platform::imp::BrowserProcessShutdownObligation>,
         bool,
     ) {
-        self.prepare_for_quit();
         self.shutdown_common();
         self.retry_windows_cleanup_debts(3);
 

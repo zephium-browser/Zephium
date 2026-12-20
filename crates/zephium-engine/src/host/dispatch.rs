@@ -1793,7 +1793,7 @@ pub(crate) fn shutdown(
                 let (native_done, download_done) = super::lifecycle::join_download_shutdown(done);
                 let notice = downloads.runtime_exit_notifier();
                 downloads.quiesce(None, download_done);
-                (native_done, Some(notice))
+                (native_done, notice)
             } else {
                 (done, None)
             };

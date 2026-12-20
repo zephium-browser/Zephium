@@ -1518,4 +1518,4 @@ pub use zephium_engine::MainThreadDispatch;
 #[cfg(target_os = "macos")]
 pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};
 #[cfg(windows)]
-pub use zephium_engine::{prepare_for_quit, release_main_thread_host};
+pub use zephium_engine::{release_main_thread_host, stop_previews};

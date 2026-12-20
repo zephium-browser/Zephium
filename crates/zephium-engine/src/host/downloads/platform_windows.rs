@@ -428,7 +428,11 @@ impl Downloads {
             }
         });
         if timer.is_none() {
-            self.persistence_failed.set(true);
+            // No later tick may be available to report the failed drain.
+            if self.stopping.get() {
+                eprintln!("Browser shutdown downloads failed (timer)");
+            }
+            self.record_failure("timer");
         }
         *self.timer.borrow_mut() = timer;
     }
@@ -1164,11 +1168,17 @@ impl Downloads {
             self.native_failed_with_error(id, DownloadError::Runtime);
         }
     }
-    pub(in crate::host) fn runtime_exit_notifier(&self) -> Box<dyn FnOnce(bool) + Send> {
+    pub(in crate::host) fn runtime_exit_notifier(&self) -> Option<DrainCompletion> {
+        // Count the notice before Cancel can pump a terminal callback. An
+        // idle manager still settles immediately, without another timer tick.
+        if self.active.borrow().is_empty() && !self.recovery.borrow().has_receipts() {
+            return None;
+        }
+        self.work.set(self.work.get() + 1);
         let sender = self.sender.clone();
-        Box::new(move |clean| {
+        Some(Box::new(move |clean| {
             let _ = sender.send(Message::RuntimeExited(clean));
-        })
+        }))
     }
     pub(super) fn runtime_exit_result(&self, clean: bool) {
         let ids: Vec<_> = self.active.borrow().keys().copied().collect();
@@ -1178,7 +1188,6 @@ impl Downloads {
                 self.native_failed_with_error(id, DownloadError::Runtime);
                 continue;
             }
-            self.persistence_failed.set(true);
             let destination = {
                 let mut active = self.active.borrow_mut();
                 let Some(transfer) = active.get_mut(&id) else {
@@ -1189,6 +1198,7 @@ impl Downloads {
                 {
                     continue;
                 }
+                self.record_failure("writer exit unconfirmed");
                 transfer.record.state = DownloadState::Interrupted;
                 transfer.record.error = Some(DownloadError::Unavailable);
                 transfer.record.writer_released = false;

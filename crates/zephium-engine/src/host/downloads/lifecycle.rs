@@ -56,6 +56,7 @@ impl Downloads {
         if let Some(profile) = profile {
             self.begin_retirement_recovery(profile);
         } else {
+            #[cfg(target_os = "macos")]
             self.begin_shutdown_recovery();
             // The final join also waits for the runtime. An idle manager can
             // settle its half now, using the same recovery and persistence

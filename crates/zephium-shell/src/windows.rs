@@ -1055,7 +1055,7 @@ impl Desktop {
             p.core.begin_shutdown();
         }
         #[cfg(windows)]
-        zephium_host::cards::prepare_for_quit();
+        zephium_host::cards::stop_previews();
         let mut saved = Vec::new();
         #[cfg(windows)]
         let remaining = Rc::new(std::cell::Cell::new(session.windows.len()));
@@ -1083,10 +1083,6 @@ impl Desktop {
                 .retiring
                 .push(Closing::new(link.finish(writer, closed)));
         }
-        // Hiding the last window can demote renderers again, even while
-        // they still owe the final position reads.
-        #[cfg(windows)]
-        zephium_host::cards::prepare_for_quit();
         // A quit during startup must keep the windows still waiting their turn.
         for row in session.restoring.drain(..) {
             if saved.len() < 32
