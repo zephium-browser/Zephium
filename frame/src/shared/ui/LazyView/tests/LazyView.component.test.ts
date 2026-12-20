@@ -51,7 +51,6 @@ test.each(["direct", "nested", "preload"])("%s restores styles on retry", async 
     expect(loader).toHaveBeenCalledTimes(1);
     await first.unmount();
 
-    // A different section can load while the first one's stylesheet is missing.
     const other = await render(Harness, {
       loader: async () => ({ default: Loaded }),
       loaderKey: {},

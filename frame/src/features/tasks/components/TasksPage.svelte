@@ -88,7 +88,6 @@
   // The first task opened must not wait on its own code.
   $effect(() => {
     void loadDetail().catch(() => {
-      // LazyView retries the preload when a task opens and reports any lasting failure.
     });
   });
   let searching = $derived(query.trim().length > 0);

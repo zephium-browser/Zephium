@@ -1,7 +1,5 @@
 const retries = new WeakMap<HTMLLinkElement, Promise<void>>();
 
-/** Vite remembers a failed preload. Restore the link in its original cascade
- *  position before importing the view again, once for all of its callers. */
 export function retryStylesheet(failed: HTMLLinkElement): Promise<void> {
   const pending = retries.get(failed);
   if (pending) return pending;

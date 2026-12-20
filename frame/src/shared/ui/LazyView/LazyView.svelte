@@ -11,7 +11,6 @@
     retryLabel,
   }: {
     loader: () => Promise<{ default: Component<P> }>;
-    /** Stable page identity when each mount creates a new loader function. */
     loaderKey?: object;
     children: Snippet<[Component<P>]>;
     loadingLabel: string;
