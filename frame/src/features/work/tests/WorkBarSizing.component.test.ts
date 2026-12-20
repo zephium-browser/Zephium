@@ -47,7 +47,6 @@ test("Work keeps an over-limit message editable and accepts exactly 8192 UTF-8 b
   const { screen, field, input, bar, onsubmit } = await open();
   const send = screen.getByRole("button", { name: "Send", exact: true });
   const limit = "📄".repeat(2048);
-  // Work anchors the bar to the bottom of the canvas.
   const inset = () => bar.getBoundingClientRect().bottom - input.getBoundingClientRect().bottom;
   await field.fill(limit);
   await expect.element(send).toBeEnabled();

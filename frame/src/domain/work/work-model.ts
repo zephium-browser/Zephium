@@ -4,7 +4,6 @@ import type {
   WorkExecutionLimits,
 } from "$shared/ipc/bindings";
 
-// Match MAX_WORK_TEXT_BYTES in zephium-core. maxlength counts UTF-16 code units.
 export const WORK_TEXT_BYTES = 8192;
 const utf8 = new TextEncoder();
 export function workTextTooLong(value: string): boolean {
