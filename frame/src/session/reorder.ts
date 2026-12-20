@@ -88,10 +88,7 @@ export class Reorder {
 
     // Where the row would land if let go decides the slot; the row itself
     // waits there.
-    const travel = Math.max(
-      first.top - dragged.rect.top,
-      Math.min(last.top - dragged.rect.top, y - this.#startY),
-    );
+    const travel = y - this.#startY;
     const centre = dragged.rect.top + dragged.rect.height / 2 + travel;
     const down = travel > 0;
     let index = 0;
