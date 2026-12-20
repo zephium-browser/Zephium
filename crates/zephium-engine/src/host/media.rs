@@ -57,11 +57,12 @@ const CHOOSE_JS: &str = r#"
   }
   function standardPip(el) {
     var current = el.ownerDocument.pictureInPictureElement;
-    if (!current) return false;
+    if (!current || current === el) return current === el;
     var node = el;
     for (var depth = 0; node && depth < 32; depth++) {
       var root = node.getRootNode();
-      if (root === el.ownerDocument) return current === node;
+      var active = root.pictureInPictureElement;
+      if (active !== undefined) return active === node;
       node = root.host;
     }
     return false;

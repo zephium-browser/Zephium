@@ -267,6 +267,21 @@ test('a detached video without a PiP element is not in PiP', async () => {
   assert.equal(JSON.parse(await runInNewContext(watch, mediaContext(doc))).m.i, 0);
 });
 
+test('switching PiP to a sibling under the same shadow host ends automatic ownership', async () => {
+  const { doc, video, root, run } = insideShadow(2);
+  video.requestPictureInPicture = async () => {
+    root.pictureInPictureElement = video;
+    doc.pictureInPictureElement = doc.nodes[0];
+  };
+  assert.equal(await run('leave', 1), true);
+  assert.equal(JSON.parse(await runInNewContext(watch, mediaContext(doc))).m.i, 1);
+  const other = { ...video, paused: true };
+  root.nodes.push(other);
+  root.pictureInPictureElement = other;
+  await run('return', 2);
+  assert.equal(doc.pictureInPictureElement, doc.nodes[0]);
+});
+
 test('open shadow media is watched, controlled and returned from automatic PiP', async () => {
   const { doc, video, run } = insideShadow(2);
   // Standard PiP retargets the document's element to the shadow host.
