@@ -2612,6 +2612,17 @@ impl WebviewEngine {
         self.run_for_active_item(id, move |host| host.surface_scale(id, scale))
     }
 
+    /// Only the harness's first, throwaway profile may be nominated, before
+    /// any view is bound. Other ephemeral partitions remain private.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn check_extension_profile(&self, id: ProfileId) -> bool {
+        self.run(move || {
+            host::best_effort_with(move |host| {
+                host.nominate_check_profile(id);
+            });
+        })
+    }
+
     /// Add one document rule to the local check profile before its next load.
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub fn check_block_loopback(&self, tab: ItemId, address: &str) -> NativeDispatch {
@@ -2622,6 +2633,22 @@ impl WebviewEngine {
             return NativeDispatch::Rejected;
         }
         self.run_for_active_item(tab, move |host| host.check_block_loopback(tab, url.into()))
+    }
+
+    /// Send Escape to the owned popup, or query whether it is still shown.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn check_popup_escape(
+        &self,
+        runtime: zephium_core::extensions::ExtensionRuntimeInstance,
+        tab: ItemId,
+        press: bool,
+        done: impl FnOnce(Option<bool>) + Send + 'static,
+    ) {
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| done(host.check_popup_escape(runtime, tab, press)),
+        );
     }
 
     /// The check reads back the transient extension view separately from the page.

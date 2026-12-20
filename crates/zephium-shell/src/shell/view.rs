@@ -179,8 +179,20 @@ impl Shell {
             }
         }
         let mut stopped: Vec<_> = Vec::new();
+        let mut replaced = Vec::new();
         for (id, room) in sides.iter().copied().filter(|_| settled) {
-            stopped.extend(self.render_stopped(id, room, cx));
+            if let Some(screen) = self.render_stopped(id, room, cx) {
+                stopped.push(screen);
+                replaced.push(id);
+            }
+        }
+        {
+            let mut board = self.board.borrow_mut();
+            if board.stopped != replaced {
+                board.stopped = replaced;
+                let canvas = self.canvas.clone();
+                cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
+            }
         }
         if settled {
             let room = self.front_room(cw, ch);

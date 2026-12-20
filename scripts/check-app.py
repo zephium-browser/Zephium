@@ -304,9 +304,11 @@ def report(out, log, status, samples, windows, *, camera=True):
                      "page place restored")
     if only == "services":
         required_steps = ("clean quit", "journey complete", "review local extension", "extension installed",
-                          "pinned action", "native popup", "site ready", "selected item", "hidden item",
+                          "pinned action", "native popup", "popup dismissed", "site ready", "selected item", "hidden item",
                           "restored item", "playing recording", "playing in other workspace",
-                          "paused from other workspace", "resumed from other workspace", "returned to recording", "list stop", "continued on site")
+                          "capture indicator", "capture ended", "playback menu", "playback menu closed",
+                          "paused from other workspace", "resumed from other workspace", "recording paused",
+                          "returned to recording", "list stop", "stopped page hidden", "continued on site")
     if only == "pages":
         required_steps = ("clean quit", "journey complete", "previous page", "next page",
                           "return after close", "recently closed in field", "reopened in place",
@@ -374,7 +376,7 @@ def report(out, log, status, samples, windows, *, camera=True):
     if camera and not pictures:
         failures.append("no pictures")
     if only == "services" and camera:
-        for scene in ("extension", "hiding", "hidden", "restored", "playing", "stopped"):
+        for scene in ("extension", "hiding", "hidden", "restored", "playing", "pause", "play", "camera", "microphone", "stopped"):
             for theme in ("light", "dark"):
                 if not (out / f"services-{scene}-{theme}.png").is_file():
                     failures.append(f"missing services-{scene}-{theme}")

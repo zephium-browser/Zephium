@@ -76,6 +76,8 @@ pub struct Profile {
     pub(crate) updates: crate::updates::Control,
     pub migration: crate::migration::MigrationOwner,
     pub extensions: crate::extensions::ExtensionOwner,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    check_extensions: bool,
     pub credentials: Arc<crate::credentials::CredentialOwner>,
     pub passwords: crate::passwords::PasswordOwner,
     pub(crate) system: crate::passwords::System,
@@ -383,6 +385,14 @@ impl Profile {
     ) -> Result<Self> {
         let private = owner.is_some();
         let shared_store = sibling.is_some();
+        let allow_extensions = extensions_allowed(
+            dir.temporary,
+            private,
+            shared_store,
+            cfg!(all(debug_assertions, feature = "check-app"))
+                && std::env::args_os().any(|a| a == "--check-app")
+                && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("services"),
+        );
         let (store, profile, registration, permissions, sites, config, saved) =
             tokio::task::spawn_blocking({
                 let root = dir.path.clone();
@@ -573,8 +583,10 @@ impl Profile {
                 &dir.path,
                 partition.profile(),
                 validator.clone(),
-                dir.temporary,
+                !allow_extensions,
             ),
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            check_extensions: dir.temporary && allow_extensions,
             policy,
             controls,
             bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
@@ -797,6 +809,47 @@ impl Profile {
     }
     pub fn media(&self) -> MediaStore {
         MediaStore::new(self.dir.path.join("product").join("media"))
+    }
+}
+
+fn extensions_allowed(temporary: bool, private: bool, sibling: bool, services: bool) -> bool {
+    !private
+        && (!temporary
+            || (cfg!(all(debug_assertions, feature = "check-app")) && services && !sibling))
+}
+
+#[tokio::test]
+async fn private_windows_never_get_the_services_extension_runtime() {
+    use crate::extensions::ExtensionAsk::{List, ReviewFile};
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../zephium-webext-windows/fixtures/popup");
+    for (private, sibling, services) in [
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+        (false, false, true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let allow = extensions_allowed(true, private, sibling, services);
+        let owner =
+            crate::extensions::new(root.path(), ProfileId::generate(), Arc::default(), !allow);
+        owner.ask(List).unwrap().await.unwrap().unwrap();
+        assert!(owner.latest().value.installed.is_empty());
+        let review = owner
+            .ask(ReviewFile(fixture.clone()))
+            .unwrap()
+            .await
+            .unwrap();
+        if cfg!(all(debug_assertions, feature = "check-app")) && !private && !sibling && services {
+            review.unwrap();
+            assert!(owner.latest().value.review.is_some());
+        } else {
+            assert!(!allow);
+            assert!(review.is_err());
+            assert!(owner.latest().value.review.is_none());
+            assert!(root.path().read_dir().unwrap().next().is_none());
+        }
+        assert!(owner.drain().await);
     }
 }
 
@@ -1114,6 +1167,13 @@ impl CardHost {
             (visible.clone(), Arc::downgrade(&downloads), hidden.clone()),
         );
         drop(registry);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if primary && profile.check_extensions {
+            ensure!(
+                engine.check_extension_profile(id),
+                "check runtime unavailable"
+            );
+        }
         engine.prepare_profile(profile.partition);
         template.follow_passwords(&tx);
         let admission = tokio::sync::watch::channel(None).0;

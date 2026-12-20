@@ -424,6 +424,19 @@ impl super::EngineHost {
             .emit(EngineEvent::ExtensionActionsInvalidated { profile });
     }
 
+    fn extension_directory(&self, profile: ProfileId) -> Result<std::path::PathBuf, String> {
+        let root = match self.profile_persistence_classes.get(&profile) {
+            Some(super::ProfilePersistenceClass::Ephemeral) if self.is_extension_check(profile) => {
+                self.private_runtime.root()
+            }
+            Some(super::ProfilePersistenceClass::Ephemeral) => {
+                return Err("Extensions are unavailable in private profiles.".into())
+            }
+            _ => &self.profiles_root,
+        };
+        crate::erasure::prepare_profile_directory(root, profile).map_err(|e| e.to_string())
+    }
+
     fn load_windows_extension(
         &mut self,
         profile: ProfileId,
@@ -433,13 +446,6 @@ impl super::EngineHost {
             || self.erasure_tombstones.contains(&profile)
         {
             return Err("This profile is unavailable.".into());
-        }
-        if self
-            .profile_persistence_classes
-            .get(&profile)
-            .is_some_and(|class| *class == super::ProfilePersistenceClass::Ephemeral)
-        {
-            return Err("Extensions are unavailable in private profiles.".into());
         }
         // QA admission budget, not a WebView2 limit: five installed extensions
         // already measured ~406 MiB with one lab page. Keep observer resources
@@ -453,8 +459,7 @@ impl super::EngineHost {
         {
             return Err(zephium_core::extensions::WINDOWS_EXTENSION_CAPACITY_MESSAGE.into());
         }
-        let path = crate::erasure::prepare_profile_directory(&self.profiles_root, profile)
-            .map_err(|e| e.to_string())?;
+        let path = self.extension_directory(profile)?;
         let environment_bootstrap = self
             .ensure_windows_profile_environment_at_path(
                 profile,
@@ -633,8 +638,7 @@ impl super::EngineHost {
             }
             // Disabled installs have no observer. Use a temporary, accounted
             // controller to remove their native record without enabling them.
-            let path = crate::erasure::prepare_profile_directory(&self.profiles_root, profile)
-                .map_err(|error| error.to_string())?;
+            let path = self.extension_directory(profile)?;
             let environment_bootstrap = self
                 .ensure_windows_profile_environment_at_path(
                     profile,
@@ -1484,6 +1488,24 @@ fn valid_extension_url(
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl super::EngineHost {
+    pub(crate) fn check_popup_escape(
+        &self,
+        runtime: ExtensionRuntimeInstance,
+        tab: ItemId,
+        press: bool,
+    ) -> Option<bool> {
+        let Some(popup) = self.windows_extensions.popup.as_ref() else {
+            return Some(false);
+        };
+        if popup.runtime != runtime || popup.tab != tab || !popup.view.alive.get() {
+            return None;
+        }
+        if press {
+            popup.window.check_escape()?;
+        }
+        Some(true)
+    }
+
     pub(crate) fn check_popup(
         &self,
         runtime: ExtensionRuntimeInstance,

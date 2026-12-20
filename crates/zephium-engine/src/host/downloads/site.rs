@@ -76,7 +76,7 @@ impl Downloads {
         clicked: bool,
     ) -> SiteAdmission {
         // The temporary check may exercise refusal, never publish a file.
-        #[cfg(all(debug_assertions, feature = "check-app"))]
+        #[cfg(all(debug_assertions, feature = "check-app", feature = "agentic-browser"))]
         let clicked = if crate::host::workflow::CHECK_PAGE
             .get()
             .is_some_and(|(id, _)| *id == profile)

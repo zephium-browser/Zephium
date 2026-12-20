@@ -630,6 +630,8 @@ pub(crate) struct EngineHost {
     native_resource_accounting_failed: bool,
     navigation_snapshots: HashMap<ItemId, NavigationSnapshot>,
     partitions: HashMap<ItemId, Partition>,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(crate) check_extensions: Option<ProfileId>,
     // A ProfileId can never change between disk-backed and ephemeral native
     // storage in one process. Closing, crashing, or erasing a profile does not
     // relax this binding and therefore cannot resurrect a UDF in private mode.
@@ -885,3 +887,24 @@ pub(crate) mod anonymous_session_probe;
 mod tab_preview;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use tab_preview::{ResultsFrame, ResultsRegion};
+
+impl EngineHost {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(crate) fn nominate_check_profile(&mut self, profile: ProfileId) {
+        if !self.profile_persistence_classes.contains_key(&profile)
+            && !self.erasure_tombstones.contains(&profile)
+        {
+            self.check_extensions.get_or_insert(profile);
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    fn is_extension_check(&self, profile: ProfileId) -> bool {
+        self.check_extensions == Some(profile)
+    }
+
+    #[cfg(not(all(debug_assertions, feature = "check-app")))]
+    fn is_extension_check(&self, _: ProfileId) -> bool {
+        false
+    }
+}

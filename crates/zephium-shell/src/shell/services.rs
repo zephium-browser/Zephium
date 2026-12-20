@@ -53,6 +53,10 @@ pub(super) struct Services {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) pin: super::check::Target,
     #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) speaker: super::check::Target,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) player_open: std::rc::Rc<std::cell::Cell<bool>>,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) popup: Option<(ExtensionRuntimeInstance, zephium_core::ids::ItemId)>,
     icons: Vec<(ExtensionActionIcon, Arc<gpui::RenderImage>)>,
     access: Option<gpui::Task<()>>,
@@ -421,6 +425,30 @@ fn valid_access(r: &WebExtensionAccessRequest) -> bool {
             })
 }
 
+fn capture_button(camera: bool, microphone: bool) -> Button {
+    let (sign, name) = match (camera, microphone) {
+        (true, true) => (Sign::Camera, "Stop camera and microphone"),
+        (true, false) => (Sign::Camera, "Stop camera"),
+        _ => (Sign::Speak, "Stop microphone"),
+    };
+    Button::icon("stop-capture", sign, name)
+        .kind(zephium_ui::parts::ButtonKind::Danger)
+        .on(true)
+}
+
+fn playback_line(index: usize, name: &str, playing: bool) -> MenuItem {
+    let (sign, verb) = if playing {
+        (Sign::Pause, "Pause")
+    } else {
+        (Sign::Play, "Play")
+    };
+    MenuItem::new(("player-toggle", index), format!("{verb} · {name}")).sign(sign)
+}
+
+fn page_line(index: usize) -> MenuItem {
+    MenuItem::new(("player-jump", index), "Go to page").sign(Sign::Page)
+}
+
 impl Shell {
     pub(super) fn media_count(&self) -> usize {
         self.pages.borrow().main.as_ref().map_or(0, |main| {
@@ -468,11 +496,14 @@ impl Shell {
         use zephium_core::ports::engine::{CaptureDeviceState, NativeDispatch};
         let main = self.pages.borrow().main.clone()?;
         let main = main.borrow();
-        let mut rows = Vec::new();
+        let mut sounds = main.media_pages().collect::<Vec<_>>();
+        if sounds.is_empty() {
+            return None;
+        }
+        let mut menu = Menu::new("playing", size::menu_choices());
         let mut capture = Vec::new();
         let (mut camera, mut microphone) = (false, false);
         let mut title = None;
-        let mut sounds = main.media_pages().collect::<Vec<_>>();
         sounds.sort_by_key(|(_, p)| p.stage);
         for (i, (card, p)) in sounds.into_iter().enumerate() {
             let item = p.item;
@@ -488,59 +519,58 @@ impl Shell {
             };
             title.get_or_insert_with(|| name.to_owned());
             let nav = p.state_navigation();
-            let (sign, verb) = if playing {
-                (Sign::Pause, "Pause")
-            } else {
-                (Sign::Play, "Play")
-            };
-            rows.push(
-                MenuItem::new(("player-toggle", i), format!("{verb} · {name}"))
-                    .sign(sign)
-                    .on_press(self.on_shell(cx, move |this, _, cx| {
-                        if !this.set_playing(card, item, nav, !playing) {
-                            this.notice("Playback changed. Try again.", cx)
-                        }
-                    })),
-            );
+            let toggle =
+                playback_line(i, name, playing).on_press(self.on_shell(cx, move |this, _, cx| {
+                    if !this.set_playing(card, item, nav, !playing) {
+                        this.notice("Playback changed. Try again.", cx)
+                    }
+                }));
             let (scope, app) = p.location();
-            rows.push(
-                MenuItem::new(("player-jump", i), "Go to page")
-                    .sign(Sign::Sound)
-                    .on_press(self.on_shell(cx, move |this, w, cx| {
-                        if !this.pages.borrow().main.as_ref().is_some_and(|m| {
-                            m.borrow().media_pages().any(|(c, p)| {
-                                c == card && p.item == item && p.location() == (scope, app)
-                            })
-                        }) {
-                            return;
-                        }
-                        if scope.space != this.store.state.places.space {
-                            this.leave_space(w, cx);
-                            this.then(
-                                crate::model::Ask::Today(scope.space),
-                                move |this, done, w, cx| {
-                                    this.switched(done, w, cx);
-                                    if this.store.state.places.space == scope.space {
-                                        this.jump_to_media(card, scope, app, w, cx)
-                                    }
-                                },
-                            );
-                        } else {
-                            this.jump_to_media(card, scope, app, w, cx)
-                        }
-                    })),
-            );
+            let jump = page_line(i).on_press(self.on_shell(cx, move |this, w, cx| {
+                if !this.pages.borrow().main.as_ref().is_some_and(|m| {
+                    m.borrow()
+                        .media_pages()
+                        .any(|(c, p)| c == card && p.item == item && p.location() == (scope, app))
+                }) {
+                    return;
+                }
+                if scope.space != this.store.state.places.space {
+                    this.leave_space(w, cx);
+                    this.then(
+                        crate::model::Ask::Today(scope.space),
+                        move |this, done, w, cx| {
+                            this.switched(done, w, cx);
+                            if this.store.state.places.space == scope.space {
+                                this.jump_to_media(card, scope, app, w, cx)
+                            }
+                        },
+                    );
+                } else {
+                    this.jump_to_media(card, scope, app, w, cx)
+                }
+            }));
+            menu = menu.group(vec![toggle, jump]);
         }
         let mut controls = div().flex().flex_none().items_center();
         if let Some(title) = title {
-            let menu = Menu::new("playing", size::menu_choices()).group(rows);
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            let (speaker, opened) = (
+                self.services.speaker.clone(),
+                self.services.player_open.clone(),
+            );
             controls = controls.child(
                 Opens::new(
                     "player",
                     move |on, key| {
-                        Button::icon("now-playing", Sign::Sound, title.clone())
+                        let button = Button::icon("now-playing", Sign::Sound, title)
                             .on(on)
-                            .on_press(move |w, c| key(w, c))
+                            .on_press(move |w, c| key(w, c));
+                        #[cfg(all(debug_assertions, feature = "check-app"))]
+                        let button = {
+                            opened.set(on);
+                            super::check::locate(button, speaker)
+                        };
+                        button
                     },
                     Body::Menu(menu),
                 )
@@ -550,27 +580,20 @@ impl Shell {
             return None;
         }
         if !capture.is_empty() {
-            let name = match (camera, microphone) {
-                (true, true) => "Stop camera and microphone",
-                (true, false) => "Stop camera",
-                _ => "Stop microphone",
-            };
-            controls = controls.child(
-                Button::icon("stop-capture", Sign::Camera, name)
-                    .on(true)
-                    .on_press(self.on_shell(cx, move |this, _, cx| {
-                        let ok = this.pages.borrow().main.as_ref().is_some_and(|m| {
-                            let m = m.borrow();
-                            capture.iter().fold(true, |ok, &(id, nav)| {
-                                m.engine.stop_media_capture(id, nav) == NativeDispatch::Scheduled
-                                    && ok
-                            })
-                        });
-                        if !ok {
-                            this.notice("Couldn’t stop capture. Close the page.", cx)
-                        }
-                    })),
-            );
+            controls = controls.child(capture_button(camera, microphone).on_press(self.on_shell(
+                cx,
+                move |this, _, cx| {
+                    let ok = this.pages.borrow().main.as_ref().is_some_and(|m| {
+                        let m = m.borrow();
+                        capture.iter().fold(true, |ok, &(id, nav)| {
+                            m.engine.stop_media_capture(id, nav) == NativeDispatch::Scheduled && ok
+                        })
+                    });
+                    if !ok {
+                        this.notice("Couldn’t stop capture. Close the page.", cx)
+                    }
+                },
+            )));
         }
         Some(controls.into_any_element())
     }
