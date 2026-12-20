@@ -55,6 +55,7 @@ function inlinePicture(source: string, allowCaption: boolean): NotePicture | nul
     for (let i = 0; i < bytes.length; i++) bytes[i] = raw.charCodeAt(i);
     if (staticPng(bytes, LONG_EDGE)) return { alt: match[1]!, src: match[2]! };
   } catch {
+    return null;
   }
   return null;
 }
