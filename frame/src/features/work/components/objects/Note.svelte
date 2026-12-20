@@ -43,7 +43,11 @@
       oninput={grow}
       onblur={end}
       onkeydown={(event) => {
-        if (event.key !== "Escape" || isComposing(event)) return;
+        if (event.key !== "Escape") return;
+        if (isComposing(event)) {
+          event.stopPropagation();
+          return;
+        }
         event.preventDefault();
         field?.blur();
       }}></textarea>
