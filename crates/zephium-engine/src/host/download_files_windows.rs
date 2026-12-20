@@ -463,8 +463,6 @@ impl Destination {
             .and_then(|name| name.to_str())
             .ok_or(DownloadError::Destination)?
             .to_owned();
-        // A reader may briefly deny delete sharing after WebView2 finishes.
-        // Bound the wait on this file worker across all filename collisions.
         let mut delays = [50, 100, 200, 400].into_iter();
         let mut suffix = 0;
         while suffix < 10_000 {
@@ -505,8 +503,6 @@ impl Destination {
 
     fn recheck_publication(&self, expected: &FileIdentity) -> Result<(), DownloadError> {
         self.verify_namespace()?;
-        // Keep the original write handle open throughout the wait. Only this
-        // read-only observer shares writes so it can coexist with that handle.
         let observer = OpenOptions::new()
             .read(true)
             .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
