@@ -87,8 +87,7 @@
   });
   // The first task opened must not wait on its own code.
   $effect(() => {
-    void loadDetail().catch(() => {
-    });
+    void loadDetail().catch(() => {});
   });
   let searching = $derived(query.trim().length > 0);
   // A status board only means something where finished work is part of the
