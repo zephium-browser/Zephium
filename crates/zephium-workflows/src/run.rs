@@ -485,6 +485,12 @@ impl<'a> Journal<'a> {
             .ok_or(Error::Unavailable)?;
         self.revision = op.revision;
         let piece = Piece {
+            previous: self
+                .board
+                .pieces
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(Piece::baseline),
             id,
             picture,
             value: grab.display,

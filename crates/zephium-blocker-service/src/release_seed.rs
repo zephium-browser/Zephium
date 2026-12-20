@@ -10,7 +10,7 @@ use zephium_blocker::{PolicyCatalog, StaticPolicyCatalog};
 use zephium_blocker_update::{
     CatalogIdentity, CatalogManifest, LicensePolicy, ManifestError, UpdateLimits,
 };
-use zephium_core::ports::blocker::BlockerCompileFailure;
+use zephium_core::{blocker::ContentRules, ports::blocker::BlockerCompileFailure};
 
 const RELEASE_SEED_SCHEMA_VERSION: u32 = 2;
 const MAX_RELEASE_SEED_MANIFEST_BYTES: usize = 128 * 1024;
@@ -123,6 +123,11 @@ impl ReleaseCatalogSeed {
             identity,
             catalog: policy,
         })
+    }
+
+    /// Compiles the authenticated bundle for packaging on this platform.
+    pub fn compiled_record(&self) -> Result<(Vec<u8>, Arc<ContentRules>), BlockerCompileFailure> {
+        self.catalog.compiled_record()
     }
 
     /// Returns the immutable release package identity.

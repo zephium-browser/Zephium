@@ -68,7 +68,7 @@ fn io<T>(r: std::io::Result<T>) -> Result<T> {
     r.map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
-fn move_new(from: &Path, to: &Path) -> Result<()> {
+pub(super) fn move_new(from: &Path, to: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};

@@ -19,6 +19,7 @@ use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook, Near};
 #[derive(Clone)]
 pub struct Segment {
     name: SharedString,
+    icon_only: bool,
     sign: Option<Sign>,
 }
 
@@ -26,7 +27,15 @@ impl Segment {
     pub fn new(name: impl Into<SharedString>) -> Self {
         Self {
             name: name.into(),
+            icon_only: false,
             sign: None,
+        }
+    }
+    pub fn icon(name: impl Into<SharedString>, sign: Sign) -> Self {
+        Self {
+            name: name.into(),
+            icon_only: true,
+            sign: Some(sign),
         }
     }
     pub fn sign(mut self, sign: Sign) -> Self {
@@ -55,6 +64,21 @@ impl Segment {
         cx: &mut App,
     ) {
         if clip.intersect(&place).is_empty() {
+            return;
+        }
+        if self.icon_only
+            && let Some(sign) = self.sign
+        {
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                sign.paint(
+                    place.center().x - size::icon_m() / 2.,
+                    place.center().y,
+                    size::icon_m(),
+                    ink,
+                    window,
+                    cx,
+                );
+            });
             return;
         }
         let step = text::label();
@@ -258,7 +282,11 @@ impl RenderOnce for Segmented {
                 .gap(space::s6())
                 .h(size::control_m())
                 .pl(segment.pad())
-                .pr(size::segment_pad().1)
+                .pr(if segment.icon_only {
+                    segment.pad()
+                } else {
+                    size::segment_pad().1
+                })
                 .step(text::label())
                 .whitespace_nowrap()
                 .child(
@@ -272,7 +300,9 @@ impl RenderOnce for Segmented {
                 .when(segment.sign.is_some(), |el| {
                     el.child(div().flex_none().size(size::icon_m()))
                 })
-                .child(div().invisible().child(segment.name));
+                .when(!segment.icon_only, |el| {
+                    el.child(div().invisible().child(segment.name))
+                });
             touch.wire(el, press)
         });
         let parts: Vec<_> = parts.collect();

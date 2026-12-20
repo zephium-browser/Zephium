@@ -104,6 +104,30 @@ impl CompiledArtifactCacheConfig {
         })
     }
 
+    /// Installs a packaged record only in an empty, private, locked cache.
+    /// This grants no authority. The ordinary worker must validate the record
+    /// against its selected catalog before it can use any of it.
+    pub fn seed_if_empty(&self, source: impl Read) -> bool {
+        let Ok(cache) = PersistentArtifactCache::open(self) else {
+            return false;
+        };
+        if [CURRENT_FILE, PREVIOUS_FILE]
+            .iter()
+            .any(|name| !matches!(cache.root.join(name).try_exists(), Ok(false)))
+        {
+            return false;
+        }
+        let mut record = Vec::new();
+        source
+            .take(MAX_RECORD_BYTES as u64 + 1)
+            .read_to_end(&mut record)
+            .is_ok()
+            && record.len() <= MAX_RECORD_BYTES
+            && record.starts_with(CACHE_MAGIC)
+            && checked_record(&record).is_some()
+            && cache.persist_record(&record, PersistFault::None).is_ok()
+    }
+
     /// Compiles cache misses in another process first, see [`CompileElsewhere`].
     #[must_use]
     pub fn compiling_elsewhere(mut self, elsewhere: CompileElsewhere) -> Self {
@@ -412,7 +436,7 @@ struct DecodedRecord<'a> {
     navigation: &'a [u8],
 }
 
-fn encode_compiled_record(
+pub(crate) fn encode_compiled_record(
     key: CacheKey,
     compiled: &CompiledRules,
     rules: &ContentRules,
@@ -649,20 +673,23 @@ fn decode_header(
     })
 }
 
+fn checked_record(bytes: &[u8]) -> Option<&[u8]> {
+    if bytes.len() < RECORD_HEADER_BYTES + RECORD_CHECKSUM_BYTES {
+        return None;
+    }
+    let (record, checksum) = bytes.split_at(bytes.len() - RECORD_CHECKSUM_BYTES);
+    (Sha256::digest(record).as_slice() == checksum).then_some(record)
+}
+
 fn decode_record(
     bytes: &[u8],
     expected_key: CacheKey,
     expected_target: CompileTarget,
 ) -> Option<DecodedRecord<'_>> {
-    if bytes.len() < RECORD_HEADER_BYTES + RECORD_CHECKSUM_BYTES
-        || bytes.len() > max_record_bytes(expected_target)
-    {
+    if bytes.len() > max_record_bytes(expected_target) {
         return None;
     }
-    let (record, checksum) = bytes.split_at(bytes.len() - RECORD_CHECKSUM_BYTES);
-    if Sha256::digest(record).as_slice() != checksum {
-        return None;
-    }
+    let record = checked_record(bytes)?;
     let header = decode_header(record, expected_key, expected_target)?;
     if header.record_len()? != bytes.len() {
         return None;

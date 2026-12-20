@@ -119,23 +119,51 @@ impl Shell {
                 }
             })
             .collect();
-        let blocks = doc
-            .answer
-            .blocks()
-            .iter()
-            .filter_map(|b| {
-                let mut block = answer::read::shown(b, doc.outputs.get(&b.id)?)?;
-                if let answer::Part::Image {
-                    picture, source, ..
-                } = &mut block.part
-                {
-                    *picture = sources
-                        .get(usize::from(*source).checked_sub(1)?)
-                        .and_then(|s| self.board.borrow().media.picture(s.card?));
-                }
-                Some(block)
-            })
-            .collect();
+        let blocks =
+            doc.answer
+                .blocks()
+                .iter()
+                .filter_map(|b| {
+                    let mut block = answer::read::shown(b, doc.outputs.get(&b.id)?)?;
+                    if matches!(
+                        block.part,
+                        answer::Part::Chart { .. } | answer::Part::Table { .. }
+                    ) {
+                        let latest = block
+                            .citations()
+                            .into_iter()
+                            .filter_map(|n| {
+                                doc.sources.get(usize::from(n).checked_sub(1)?)?.read_ms
+                            })
+                            .max();
+                        if let Some(t) =
+                            latest.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+                            && let answer::Part::Chart { title, .. }
+                            | answer::Part::Table { title, .. } = &mut block.part
+                        {
+                            let at = t
+                                .to_zoned(jiff::tz::TimeZone::system())
+                                .strftime("%-d %b %Y at %H:%M")
+                                .to_string();
+                            *title = if title.is_empty() {
+                                format!("Last read {at}")
+                            } else {
+                                format!("{title} · Last read {at}")
+                            }
+                            .into();
+                        }
+                    }
+                    if let answer::Part::Image {
+                        picture, source, ..
+                    } = &mut block.part
+                    {
+                        *picture = sources
+                            .get(usize::from(*source).checked_sub(1)?)
+                            .and_then(|s| self.board.borrow().media.picture(s.card?));
+                    }
+                    Some(block)
+                })
+                .collect();
         answer::AnswerView {
             card,
             asked: doc.request().to_owned().into(),

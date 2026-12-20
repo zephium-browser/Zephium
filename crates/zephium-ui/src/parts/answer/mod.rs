@@ -4,6 +4,8 @@
 //! anything out.
 
 mod chart;
+mod living;
+pub use living::Living;
 mod citation;
 mod control;
 mod day;

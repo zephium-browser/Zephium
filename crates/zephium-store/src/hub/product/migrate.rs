@@ -139,7 +139,7 @@ pub(super) fn create(
         }
         tx.commit()?;
         db.close().map_err(|(_, e)| e)?;
-        std::fs::hard_link(&stage, path).map_err(|_| DbError::InvalidQuery)?;
+        super::super::publish::move_new(&stage, path)?;
         Ok(())
     })();
     let _ = std::fs::remove_file(stage);

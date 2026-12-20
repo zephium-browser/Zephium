@@ -1,10 +1,20 @@
 use super::*;
+#[cfg(bundled_rule_list)]
+#[path = "../rule_seed.rs"]
+mod rule_seed;
 pub const PREPARE_BLOCKER: &str = "--prepare-blocker-cache";
 
 /// Early entry point, before platform initialization or opening any database.
 pub fn prepare_blocker_cache() -> Result<()> {
     let path = std::env::var_os("ZEPHIUM_SEED_ROOT").context("missing blocker destination")?;
     let dir = ProfileDirectory::open(path.into())?;
+    #[cfg(bundled_blocker)]
+    if let Ok(cache) = zephium_blocker::CompiledArtifactCacheConfig::new(
+        dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY),
+    ) {
+        let record = include_bytes!(concat!(env!("OUT_DIR"), "/blocker.gz"));
+        cache.seed_if_empty(flate2::read::GzDecoder::new(&record[..]));
+    }
     let worker = blocker_service::start_seed_only(&dir.path)?;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let scheduled = worker.compile(
@@ -23,6 +33,12 @@ pub fn prepare_blocker_cache() -> Result<()> {
                     return false;
                 };
                 let ready = rules.enabled() && rules.coverage().has_blocking_entries();
+                #[cfg(bundled_rule_list)]
+                if ready {
+                    // A miss (including a changed framework) takes the normal compiler
+                    // path below. Only WebKit can admit a native list.
+                    let _ = install_list(&dir.path, &rules);
+                }
                 #[cfg(all(target_os = "macos", not(test)))]
                 let ready = ready
                     && zephium_engine::prepare_rule_list(&dir.path.join("web-content"), &rules);
@@ -99,4 +115,30 @@ pub(super) fn compile_elsewhere(root: PathBuf) -> zephium_blocker::CompileElsewh
             }
         }
     })
+}
+
+#[cfg(bundled_rule_list)]
+fn install_list(root: &Path, rules: &zephium_core::blocker::ContentRules) -> Result<()> {
+    use std::io::Read;
+    if rule_seed::framework_build().as_deref() != Some(env!("ZEPHIUM_RULE_BUILD"))
+        || rule_seed::file_name(rules).as_deref() != Some(env!("ZEPHIUM_RULE_FILE"))
+    {
+        return Ok(());
+    }
+    let web = ProfileDirectory::private(root.join("web-content"))?;
+    let cache = ProfileDirectory::private(web.path.join("content-rules"))?;
+    let path = cache.path.join(env!("ZEPHIUM_RULE_FILE"));
+    if path.try_exists()? {
+        return Ok(());
+    }
+    // Never expose a partial file to WebKit or replace a list it already owns.
+    // Stage outside the store, on the same filesystem.
+    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/rule-list.gz"));
+    let mut list = flate2::read::GzDecoder::new(&bytes[..]).take(rule_seed::MAX_BYTES + 1);
+    let mut stage = tempfile::NamedTempFile::new_in(&web.path)?;
+    let written = std::io::copy(&mut list, &mut stage)?;
+    ensure!((1..=rule_seed::MAX_BYTES).contains(&written));
+    stage.as_file().sync_all()?;
+    stage.persist_noclobber(path)?;
+    Ok(())
 }

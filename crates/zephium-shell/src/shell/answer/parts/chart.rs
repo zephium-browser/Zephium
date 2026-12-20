@@ -53,6 +53,12 @@ impl AnswerLayer {
         } else {
             title.clone()
         };
-        Some(Drawn::new(name, bars).from(cited(&block.part)))
+        Some(
+            Drawn::new(
+                name,
+                look::Living::chart(bars, points.iter().map(|p| p.2).collect()),
+            )
+            .from(cited(&block.part)),
+        )
     }
 }

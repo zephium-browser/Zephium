@@ -279,6 +279,10 @@ def report(out, log, status, samples, windows):
     watch = os.getenv("ZEPHIUM_CHECK_ONLY") == "watch"
     if watch:
         required_steps = ("clean quit", "journey complete", "watch saved", "watch baseline", "watch changed", "watch seen")
+    morning = os.getenv("ZEPHIUM_CHECK_ONLY") == "morning"
+    if morning:
+        required_steps = ("clean quit", "journey complete", "captured a task for today", "calendar loaded the task",
+                          "placed on the nine row", "extended the block", "calendar saved on the canvas")
     voice = os.getenv("ZEPHIUM_CHECK_ONLY") == "voice"
     if voice:
         required_steps = ("clean quit", "journey complete", "voice scripted only", "voice listening", "voice released",
@@ -300,7 +304,7 @@ def report(out, log, status, samples, windows):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    if not (talk or voice or watch) and (not {5, 60} <= set(samples) or elapsed == "missing"):
+    if not (talk or voice or watch or morning) and (not {5, 60} <= set(samples) or elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")

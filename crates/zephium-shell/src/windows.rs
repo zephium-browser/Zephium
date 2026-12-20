@@ -214,6 +214,12 @@ impl Desktop {
             pending: Vec::new(),
         })));
         desktop.mount(&core, product, &mut Some(writer), interrupted, window, cx)?;
+        // The workspace can accept input before native page protection settles.
+        // Keep the separate protected-frame measurement in App::ready.
+        #[cfg(feature = "measure")]
+        window.on_next_frame(|w, _| {
+            w.on_next_frame(|_, _| println!("MEASURE workspace"));
+        });
         let owner = desktop.clone();
         cx.spawn(async move |cx| {
             while let Ok(event) = events.recv().await {

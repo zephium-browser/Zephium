@@ -223,7 +223,7 @@ pub(super) fn conflicts(
         PlannerEdit::Update(t) | PlannerEdit::Promote(t, _) => stale(t.id),
         PlannerEdit::Project(p) => stale(p.id),
         PlannerEdit::Add(_, Some((_, id))) => stale(*id),
-        PlannerEdit::Add(_, None) => Ok(false),
+        PlannerEdit::Calendar(_) | PlannerEdit::Add(_, None) => Ok(false),
         PlannerEdit::Undo => Ok(true),
     }
 }
@@ -313,6 +313,19 @@ impl Edit<'_> {
                     self.order(&ids, list, Some(id), true)?;
                 }
                 Previous::Added(ids)
+            }
+            PlannerEdit::Calendar(bounds) => {
+                require(bounds.valid())?;
+                return self.open(
+                    Open::Batch(vec![(
+                        Open::Reference {
+                            kind: CardKind::Calendar,
+                            title: "Calendar".into(),
+                        },
+                        Some(bounds),
+                    )]),
+                    Origin::Field,
+                );
             }
             PlannerEdit::Pin(id, bounds) => {
                 let t = detail(db, space, id)?;
@@ -410,6 +423,10 @@ impl Edit<'_> {
                                 if date.is_none() {
                                     next.repeat = None;
                                 }
+                            }
+                            TaskChange::Duration(minutes) => {
+                                require(!next.state.closed() && (1..=1440).contains(minutes))?;
+                                next.plan.duration = Some(*minutes);
                             }
                             TaskChange::Deadline(date) => {
                                 next.deadline = *date;
@@ -596,5 +613,65 @@ pub(super) fn reminders(db: &Connection, day: Date, minute: u16) -> Result<Optio
         title
     } else {
         Some(format!("{n} tasks are due"))
+    })
+}
+
+pub(super) fn calendar(db: &Connection, scope: Scope, from: Date) -> Result<Agenda> {
+    let until = from.add_days(7).ok_or(DbError::InvalidQuery)?;
+    let area = scope.space.to_string();
+    let mut tasks = db
+        .prepare_cached(&format!(
+            "SELECT id,title,coalesce(due_date,task_deadline),due_time,task_duration
+        FROM user_resources WHERE {LIVE} AND {AREA} AND completed=0 AND someday=0
+        AND (coalesce(due_date,task_deadline) BETWEEN ?2 AND ?3 OR day_due IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM watches WHERE watches.id=user_resources.id
+                    AND ordinal=0 AND json_type(body,'$.plan')='object')
+        ORDER BY day_due IS NULL,due_date,due_time,id LIMIT 257"
+        ))?
+        .query_map(
+            params![
+                area,
+                from.to_string(),
+                from.add_days(6).ok_or(DbError::InvalidQuery)?.to_string()
+            ],
+            |r| {
+                Ok(Planned {
+                    id: parse(r.get(0)?)?,
+                    title: r.get(1)?,
+                    date: r.get::<_, Option<String>>(2)?.map(parse).transpose()?,
+                    time: r.get(3)?,
+                    minutes: r.get(4)?,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>>>()?;
+    let midnight = |d: Date| i64::from(d.epoch_days()) * 86_400_000;
+    let mut events = db
+        .prepare_cached(
+            "SELECT started_ms,focused_ms FROM focus_sessions f
+        WHERE started_ms>=?1 AND started_ms<?2 AND (workspace IS NULL OR EXISTS
+        (SELECT 1 FROM live_workspaces WHERE id=f.workspace AND space_id=?3))
+        ORDER BY started_ms LIMIT 257",
+        )?
+        .query_map(params![midnight(from), midnight(until), area], |r| {
+            let mins = (r.get::<_, i64>(0)? - midnight(from)) / 60_000;
+            Ok(Event {
+                date: from
+                    .add_days((mins / 1440) as i32)
+                    .ok_or(DbError::InvalidQuery)?,
+                minute: (mins % 1440) as u16,
+                title: "Focus".into(),
+                minutes: Some(r.get::<_, u32>(1)?.div_ceil(60_000)),
+            })
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    let more = events.len() > 256 || tasks.len() > 256;
+    tasks.truncate(256);
+    events.truncate(256);
+    Ok(Agenda {
+        tasks,
+        events,
+        more,
+        revision: revision(db, scope.profile)?,
     })
 }

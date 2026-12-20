@@ -475,8 +475,8 @@ pub(super) fn paint_card(
                 Outline::rounded(plan.pane, corner).paint(&lies, window);
             }
         }
-        Kind::Note if !writes => note(&plan, face, &look, window, cx),
-        Kind::Note | Kind::Task(..) => {}
+        Kind::Calendar | Kind::Note if !writes => note(&plan, face, &look, window, cx),
+        Kind::Calendar | Kind::Note | Kind::Task(..) => {}
         Kind::Image => picture(&plan, board.media.picture(id), &look, window, cx),
         Kind::File { size } => file(&plan, face, size, &look, window, cx),
     }

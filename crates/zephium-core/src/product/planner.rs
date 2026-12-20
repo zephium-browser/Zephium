@@ -74,6 +74,7 @@ pub enum TaskChange {
     Reopen,
     Remove,
     Schedule(Option<Date>, Option<String>),
+    Duration(u32),
     Deadline(Option<Date>),
     Someday,
     Priority(TaskPriority),
@@ -90,7 +91,34 @@ pub enum PlannerEdit {
     Add(Vec<Task>, Option<(TaskList, ResourceId)>),
     Update(Box<Task>),
     Promote(Box<Task>, String),
+    Calendar(Bounds),
     Pin(ResourceId, Bounds),
     Change(Vec<ResourceId>, TaskChange),
     Undo,
+}
+
+/// Calendar sources supply local times. Only task entries can be moved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Agenda {
+    pub revision: Revision,
+    pub tasks: Vec<Planned>,
+    pub events: Vec<Event>,
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Planned {
+    pub id: ResourceId,
+    pub title: String,
+    pub date: Option<Date>,
+    pub time: Option<String>,
+    pub minutes: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub date: Date,
+    pub minute: u16,
+    pub title: String,
+    pub minutes: Option<u32>,
 }

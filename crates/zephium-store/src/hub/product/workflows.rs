@@ -122,7 +122,7 @@ impl Edit<'_> {
         &mut self,
         id: ResourceId,
         state: TaskState,
-        result: Option<ResultBoard>,
+        mut result: Option<ResultBoard>,
     ) -> Result<()> {
         let db = self.db;
         let t = tasks::task(db, id)?;
@@ -154,10 +154,25 @@ impl Edit<'_> {
             let previous = detail(db, self.scope.space, workflow)?;
             let key = workflow.to_string();
             require(state != TaskState::Done || result.is_some())?;
-            if let Some(board) = &result {
+            if let Some(board) = &mut result {
                 let mut expected: std::collections::HashSet<_> =
                     previous.workflow.collects.iter().map(|p| p.id).collect();
-                for piece in &board.pieces {
+                for piece in &mut board.pieces {
+                    let prior = previous
+                        .last_good
+                        .as_ref()
+                        .and_then(|b| b.pieces.iter().find(|p| p.id == piece.id));
+                    piece.previous = prior.and_then(|old| {
+                        if piece.stale
+                            || (old.captured_ms == piece.captured_ms
+                                && old.picture == piece.picture
+                                && old.value == piece.value)
+                        {
+                            old.previous.clone()
+                        } else {
+                            old.baseline()
+                        }
+                    });
                     require(expected.remove(&piece.id))?;
                     if piece.stale {
                         // Only the exact last reading may be carried forward.

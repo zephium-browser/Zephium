@@ -206,6 +206,7 @@ impl Shell {
         cx.notify()
     }
     fn save_clock(&mut self, call: Clock, cx: &mut Context<Self>) {
+        let finished = matches!(call, Clock::Finished(_));
         let write = self.store.link.clock(call);
         let h = &mut self.places.hours;
         h.sequence += 1;
@@ -219,6 +220,8 @@ impl Shell {
                     if failed {
                         s.places.hours.options_loaded = false;
                         s.notice("Couldn’t save Time changes", cx)
+                    } else if finished {
+                        s.refresh_calendar(cx);
                     }
                 });
             }),

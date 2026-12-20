@@ -131,6 +131,8 @@ signs! {
     Stop => "stop",
     Study => "square-academic-cap",
     Table => "table",
+    Bars => "bars",
+    Proportions => "proportions",
     Task => "checklist-minimalistic",
     Tick => "check",
     Today => "sun-2",

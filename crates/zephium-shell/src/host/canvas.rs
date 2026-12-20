@@ -81,6 +81,7 @@ impl Shell {
                 board.media.forget(c.id, cx);
             }
             let kind = match c.kind {
+                CardKind::Calendar => Kind::Calendar,
                 CardKind::Page(_) => Kind::Page,
                 CardKind::Note(id) => {
                     if previous.is_some() {
@@ -135,6 +136,7 @@ impl Shell {
             }
         }
         drop(board);
+        self.refresh_calendar_cards();
         self.recent
             .retain(|id| view.bindings.cards.contains_key(id));
         if self.place.card().is_some_and(|id| view.card(id).is_none()) {

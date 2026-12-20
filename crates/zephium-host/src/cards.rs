@@ -843,6 +843,30 @@ pub struct CardHost {
     search: Search,
 }
 
+async fn wait_for_admission(mut state: tokio::sync::watch::Receiver<Option<bool>>) -> Result<()> {
+    let admitted =
+        tokio::time::timeout(Duration::from_secs(90), state.wait_for(Option::is_some)).await??;
+    ensure!(*admitted == Some(true), "Page protection unavailable");
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn early_page_waits_and_fails_closed() {
+    let (policy, state) = tokio::sync::watch::channel(None);
+    let waiting = tokio::spawn(wait_for_admission(state.clone()));
+    tokio::task::yield_now().await;
+    assert!(!waiting.is_finished());
+    policy.send_replace(Some(true));
+    assert!(waiting.await.unwrap().is_ok());
+    policy.send_replace(Some(false));
+    assert!(wait_for_admission(state.clone()).await.is_err());
+    policy.send_replace(None);
+    assert!(wait_for_admission(state.clone()).await.is_err());
+    drop(policy);
+    assert!(wait_for_admission(state).await.is_err());
+}
+
 impl CardHost {
     pub fn profile(&self) -> &Profile {
         &self.profile
@@ -1012,12 +1036,7 @@ impl CardHost {
         true
     }
     pub async fn wait_for_policy(&self) -> Result<()> {
-        let mut state = self.admission.subscribe();
-        let admitted =
-            tokio::time::timeout(Duration::from_secs(90), state.wait_for(Option::is_some))
-                .await??;
-        ensure!(*admitted == Some(true), "Page protection unavailable");
-        Ok(())
+        wait_for_admission(self.admission.subscribe()).await
     }
     pub fn policy(
         &self,
@@ -1097,6 +1116,7 @@ impl CardHost {
         drop(registry);
         engine.prepare_profile(profile.partition);
         template.follow_passwords(&tx);
+        let admission = tokio::sync::watch::channel(None).0;
         let search = Search::new(
             &profile,
             template.icons.routes.clone(),
@@ -1104,6 +1124,7 @@ impl CardHost {
             visible.clone(),
             engine.clone(),
             template.ready.clone(),
+            admission.subscribe(),
         );
         let outside = (primary && !profile.dir.temporary).then(|| {
             outside::Owner::start(
@@ -1132,7 +1153,6 @@ impl CardHost {
         );
         let pressure = primary.then(|| tokio::spawn(pressure::monitor(tx.clone(), routes.clone())));
         let (stop, mut shutdown) = oneshot::channel();
-        let admission = tokio::sync::watch::channel(None).0;
         let startup = tokio::spawn({
             let admitted = admission.clone();
             let private = profile.private;

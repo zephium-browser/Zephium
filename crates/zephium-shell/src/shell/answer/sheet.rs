@@ -44,8 +44,8 @@ fn high(part: &Part) -> f32 {
     let lines = |words: &str, wide: f32| (words.chars().count() as f32 / wide).ceil().max(1.);
     let own = match part {
         Part::Text { text, .. } => lines(text, 84.) * 22.,
-        Part::Table { rows, .. } => 40. + rows.len() as f32 * 40.,
-        Part::Chart { points, .. } => 22. + points.len() as f32 * 34.,
+        Part::Table { rows, .. } => 76. + rows.len() as f32 * 40.,
+        Part::Chart { points, .. } => 64. + points.len() as f32 * 34.,
         Part::Comparison { options, .. } => 60. + options.len() as f32 * 48.,
         Part::Plan { items, .. } => {
             let each = items.iter().map(|i| 42. + lines(&i.0, 84.) * 22.);

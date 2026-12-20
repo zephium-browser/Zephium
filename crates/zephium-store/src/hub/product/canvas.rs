@@ -935,6 +935,7 @@ fn validate_reference(db: &Connection, space: SpaceId, kind: &CardKind) -> Resul
         workflows::check_picture(db, space, *id)?;
     }
     found(match kind {
+        Calendar=>true,
         Task(id)=>planner::pin(db,space,*id)?.is_some(),
         Note(id)=>contains(db,"SELECT 1 FROM user_resources WHERE id=?1 AND kind='note' AND trashed=0",id)?,
         Image(id)=>contains(db,"SELECT 1 FROM user_resources WHERE id=?1 AND kind='media' AND body ->> '$.content.asset.kind'='image' AND trashed=0",id)?,
