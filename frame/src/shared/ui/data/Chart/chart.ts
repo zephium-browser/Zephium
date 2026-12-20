@@ -90,7 +90,7 @@ export function seriesColor(order: number): string {
 
 const NUMBER = String.raw`[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
 const SYMBOL = String.raw`[$€£¥]`;
-const SIGNED_SYMBOL = new RegExp(`(^|(?:-|–|—|to)\\s*)([-+])\\s*(${SYMBOL})`, "gu");
+const SIGNED_SYMBOL = new RegExp(`(^|(?:-|–|—|to)\\s*)([-+])\\s*(${SYMBOL})\\s*`, "gu");
 const ONE = new RegExp(`^(${SYMBOL})?\\s*(${NUMBER})\\s*(%)?$`, "u");
 const RANGE = new RegExp(
   `^(${SYMBOL})?\\s*(${NUMBER})\\s*(%)?\\s*(?:-|–|—|to)\\s*(${SYMBOL})?\\s*(${NUMBER})\\s*(%)?$`,
