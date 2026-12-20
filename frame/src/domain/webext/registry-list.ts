@@ -22,6 +22,7 @@ export async function readRegistry() {
       return { status: "incomplete" } as const;
     }
   } catch {
+    return { status: "unavailable" } as const;
   }
   return { status: "unavailable" } as const;
 }
