@@ -322,6 +322,7 @@ pub struct SidebarActions {
     pub over: Option<Target>,
     pub on_drop: Option<Changed<(Carry, Target)>>,
     pub on_app_menu: Option<Changed<(u128, Point<Pixels>)>>,
+    pub on_remove_app: Option<Changed<u128>>,
     pub on_hide: Option<Handler>,
     pub on_foot: Option<Changed<FootPlace>>,
     pub on_key: Option<KeyHandler>,

@@ -242,6 +242,19 @@ impl Sidebar {
                 .id(("app-target", i))
                 .relative()
                 .rounded(radius::groove())
+                .when_some(self.actions.on_remove_app.clone(), |el, remove| {
+                    el.on_key_down(move |e, w, cx| {
+                        if !e.keystroke.modifiers.modified()
+                            && (e.keystroke.key == "delete"
+                                || cfg!(target_os = "macos") && e.keystroke.key == "backspace")
+                        {
+                            cx.stop_propagation();
+                            if !e.is_held {
+                                remove(id, w, cx);
+                            }
+                        }
+                    })
+                })
                 .when_some(self.actions.on_app_menu.clone(), |el, menu| {
                     el.on_mouse_down(MouseButton::Right, move |e, w, cx| {
                         cx.stop_propagation();
@@ -368,40 +381,56 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// A row with everything in it that shows.
-    fn row(
+    /// Keep a single spacer for consecutive off-screen leaves. Branches
+    /// retain their fold, including while its children are sliding away.
+    fn rows(
         &mut self,
-        row: &SidebarRow,
-        spoken: SharedString,
+        siblings: &[SidebarRow],
         depth: usize,
         walk: &mut Walk,
         cx: &App,
     ) -> Vec<AnyElement> {
-        let key = row.key;
-        let at = walk.at;
-        walk.at += 1;
+        let names = names(siblings.iter().map(|r| (r.name.as_ref(), r.kind)));
         let mut out = Vec::new();
-        if walk.shows(at) {
-            out.push(self.line(row, spoken, depth, at, walk, cx));
-        } else {
-            // Out of sight it is only as tall as it is.
-            out.push(div().flex_none().h(size::row()).into_any_element());
-        }
-        if !row.inside.is_empty() {
-            let open = row.is_open(self.model.current);
-            // The rows of a folded group are needed only while it folds, and
-            // take no place in the list.
-            let from = walk.at;
-            let names = names(row.inside.iter().map(|r| (r.name.as_ref(), r.kind)));
-            let mut rows = Vec::new();
-            for (row, spoken) in row.inside.iter().zip(names) {
-                rows.extend(self.row(row, spoken, depth + 1, walk, cx));
+        let mut skipped = 0;
+        let spacer = |n: usize| {
+            div()
+                .flex_none()
+                .h(size::row() * n as f32)
+                .into_any_element()
+        };
+        for (i, (row, spoken)) in siblings.iter().zip(names).enumerate() {
+            if depth == 0 {
+                walk.workspace = i;
             }
+            let key = row.key;
+            let at = walk.at;
+            walk.at += 1;
+            let visible = walk.shows(at);
+            if !visible {
+                skipped += 1;
+                if row.inside.is_empty() {
+                    continue;
+                }
+            }
+            if skipped != 0 {
+                out.push(spacer(skipped));
+                skipped = 0;
+            }
+            if visible {
+                out.push(self.line(row, spoken, depth, at, walk, cx));
+            }
+            if row.inside.is_empty() {
+                continue;
+            }
+            let open = row.is_open(self.model.current);
+            let from = walk.at;
+            let rows = self.rows(&row.inside, depth + 1, walk, cx);
+            let count = walk.at - from;
             if !open {
                 walk.at = from;
             }
             let current = self.model.current;
-            let count: usize = row.inside.iter().map(|row| row.count(current)).sum();
             let height = size::row() * count as f32;
             let fold = Fold::new(key.element(b"fold"), open, height, rows);
             if let RowKey::Workspace(id) = key
@@ -424,6 +453,9 @@ impl Sidebar {
             } else {
                 out.push(fold.into_any_element());
             }
+        }
+        if skipped != 0 {
+            out.push(spacer(skipped));
         }
         out
     }
@@ -790,12 +822,7 @@ impl Sidebar {
             offset: -self.list.offset().y / size::row(),
             high: self.list.bounds().size.height / size::row(),
         };
-        let names = names(rows.iter().map(|row| (row.name.as_ref(), row.kind)));
-        let mut list = Vec::new();
-        for (i, (row, spoken)) in rows.iter().zip(names).enumerate() {
-            walk.workspace = i;
-            list.extend(self.row(row, spoken, 0, &mut walk, cx));
-        }
+        let list = self.rows(&rows, 0, &mut walk, cx);
         div()
             .id("places-list")
             .role(Role::Tree)

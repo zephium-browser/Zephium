@@ -474,7 +474,7 @@ impl Shell {
             if s.places.books.error.is_none() {
                 s.save_note(cx)
             }
-            cx.notify();
+            gpui::App::notify(cx, s.window_layer.entity_id());
         });
         let mut selected = at..at;
         let selection = cx.observe(&input, move |_, input, cx| {
@@ -737,12 +737,32 @@ fn literal(line: &str) -> String {
 }
 
 impl Shell {
+    fn undo_paragraph(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        w.prevent_default();
+        cx.stop_propagation();
+        let Some(d) = &mut self.places.books.doc else {
+            return;
+        };
+        if d.undo.is_empty() {
+            return;
+        }
+        d.undo();
+        let row = d.row;
+        self.paragraph(row, usize::MAX, w, cx);
+        self.save_note(cx);
+    }
+
     fn paragraph_key(
         &mut self,
         event: &gpui::KeyDownEvent,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Capture listeners still run when GPUI bypasses bindings for
+        // character input. Polish AltGr+Z must reach the editor as ż.
+        if cfg!(windows) && event.prefer_character_input {
+            return;
+        }
         let Some(d) = &mut self.places.books.doc else {
             return;
         };
@@ -772,10 +792,7 @@ impl Shell {
         let start = d.body.line_start_offset(row);
         let end = d.body.line_end_offset(row);
         let (next, caret) = match k.key.as_str() {
-            "z" if k.modifiers.secondary(cx) => {
-                d.undo();
-                (d.row, usize::MAX)
-            }
+            "z" if k.modifiers.secondary(cx) => return self.undo_paragraph(w, cx),
             "up" if row > 0 && !k.modifiers.modified() => (row - 1, cursor),
             "down" if row + 1 < d.body.lines_len() && !k.modifiers.modified() => (row + 1, cursor),
             "backspace" if cursor == 0 && start > 0 && field.selected_range().is_empty() => {
@@ -963,6 +980,41 @@ impl Books {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn polish_altgr_z_leaves_the_previous_edit_for_ctrl_z() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, w, cx| {
+                s.show_panel(Some(Panel::Notes), cx);
+                s.places.books.loaded = true;
+                s.read_note(command(String::new()), w, cx);
+            })?;
+            b.settle(
+                |s| s.places.books.error.is_none(),
+                |s| s.places.books.doc.is_some(),
+            )?;
+            b.update(|s, w, cx| {
+                let d = s.places.books.doc.as_mut().unwrap();
+                d.change(0..0, "keep", true);
+                s.paragraph(0, 4, w, cx);
+                for (keys, character, expected) in
+                    [("ctrl-alt-z", true, "keep"), ("ctrl-z", false, "")]
+                {
+                    let event = gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse(keys).unwrap(),
+                        prefer_character_input: character,
+                        is_held: false,
+                    };
+                    s.paragraph_key(&event, w, cx);
+                    assert_eq!(
+                        s.places.books.doc.as_ref().unwrap().body.to_string(),
+                        expected
+                    );
+                }
+            })
+        })
+    }
+
     #[test]
     fn pasted_markup_cannot_insert_a_reference_or_reverse_the_source() {
         let text = clean("first\r\n\0\u{202e}[a](task:secret)");
@@ -970,6 +1022,85 @@ mod tests {
         assert!(zephium_host::product::paragraph(&literal(&text))
             .iter()
             .all(|run| run.link.is_none()));
+    }
+
+    #[test]
+    fn paragraph_undo_consumes_one_document_step_per_key() -> anyhow::Result<()> {
+        use crate::shell::bench::{run, Bench};
+        use gpui::EntityInputHandler as _;
+
+        fn press(b: &mut Bench, key: &'static str) -> anyhow::Result<()> {
+            let key = gpui::Keystroke::parse(key)?;
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.draw(cx).clear(cx);
+                assert!(w.dispatch_keystroke(key, cx));
+            })?;
+            b.cx.run_until_parked();
+            Ok(())
+        }
+
+        run(|b| {
+            b.cx.update(crate::shell::bind_keys);
+            b.update(|s, w, cx| {
+                s.show_panel(Some(Panel::Notes), cx);
+                s.places.books.loaded = true;
+                s.read_note(command(String::new()), w, cx);
+            })?;
+            b.settle(
+                |s| s.places.books.error.is_none(),
+                |s| s.places.books.doc.is_some(),
+            )?;
+            press(b, "a")?;
+            press(b, "b")?;
+            b.update(|s, w, cx| {
+                let d = s.places.books.doc.as_mut().unwrap();
+                assert_eq!(d.undo.len(), 1);
+                // Start a separate typing group without sleeping through the timeout.
+                d.group = None;
+                d.input.as_ref().unwrap().0.update(cx, |field, cx| {
+                    field.replace_and_mark_text_in_range(None, "kanji", Some(5..5), w, cx);
+                });
+            })?;
+            b.update(|s, w, cx| {
+                let d = s.places.books.doc.as_ref().unwrap();
+                assert_eq!(d.body.to_string(), "ab");
+                d.input.as_ref().unwrap().0.update(cx, |field, cx| {
+                    assert!(field.is_composing());
+                    field.replace_text_in_range(None, "漢字", w, cx);
+                });
+            })?;
+            b.read(|s| {
+                let d = s.places.books.doc.as_ref().unwrap();
+                assert_eq!(d.body.to_string(), "ab漢字");
+                assert_eq!(d.undo.len(), 2);
+            });
+            let undo = if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            };
+            for (key, body, line, steps) in [
+                (undo, "ab", "ab", 1),
+                ("x", "abx", "abx", 2),
+                ("enter", "abx\n", "", 3),
+                ("c", "abx\nc", "c", 4),
+                ("d", "abx\ncd", "cd", 4),
+                (undo, "abx\n", "", 3),
+                (undo, "abx", "abx", 2),
+                (undo, "ab", "ab", 1),
+                (undo, "", "", 0),
+                (undo, "", "", 0),
+            ] {
+                press(b, key)?;
+                b.update(|s, _, cx| {
+                    let d = s.places.books.doc.as_ref().unwrap();
+                    assert_eq!(d.body.to_string(), body);
+                    assert_eq!(d.input.as_ref().unwrap().0.read(cx).value().as_ref(), line);
+                    assert_eq!(d.undo.len(), steps);
+                })?;
+            }
+            Ok(())
+        })
     }
 
     #[test]

@@ -122,7 +122,9 @@ impl Shell {
                 overlays.push(b);
                 el
             });
-        let island = self.render_island(well.size, window, cx).map(|(el, b)| {
+        let island = self.render_island(well.size, window, cx);
+        self.island_bounds = island.as_ref().map(|(_, b)| *b + well.origin);
+        let island = island.map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -211,7 +213,11 @@ impl Shell {
         // What lies over the canvas is placed in it; the field and the menu
         // are placed in the window.
         let mut overlays: Vec<_> = overlays.into_iter().map(|b| b + well.origin).collect();
-        overlays.push(drawn.covers);
+        self.field_bounds = drawn.covers;
+        overlays.push(drawn.covers.extend(gpui::Edges {
+            bottom: tokens::space::s24(),
+            ..Default::default()
+        }));
         self.page_overlays = overlays;
 
         // Everything in the canvas counts from its corner.
@@ -331,28 +337,26 @@ impl Shell {
                                 div()
                                     .h_full()
                                     .w(self.first_width(well.size.width))
-                                    .child(self.canvas.clone()),
+                                    .child(self.canvas.clone().cached(gpui::StyleRefinement::default().size_full())),
                             )
                     })
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);
+                        let fill = || gpui::StyleRefinement::default().absolute().size_full();
                         if let Some(day) = self.day_sheet(window, cx) {
-                            layers = layers.child(day);
+                            layers = layers.child(day.cached(fill()));
                         }
                         if self.search.read(cx).is_shown() {
                             // Bottom-anchored controls need the part above the island.
                             // The map still uses the canvas camera and full world bounds.
                             let reserve=if island.is_some(){self.island.settled()+tokens::space::s8()}else{px(0.)};
-                            layers = layers.child(div().absolute().left_0().right_0().top_0().bottom(reserve).child(self.search.clone()));
+                            layers = layers.child(div().absolute().left_0().right_0().top_0().bottom(reserve).child(self.search.clone().cached(fill())));
                         }
                         if !self.flow_layer.read(cx).is_empty() {
-                            layers = layers.child(self.flow_layer.clone());
+                            layers = layers.child(self.flow_layer.clone().cached(fill()));
                         }
                         if !self.answer_layer.read(cx).is_empty() {
-                            layers =
-                                layers.child(self.answer_layer.clone().cached(
-                                    gpui::StyleRefinement::default().absolute().size_full(),
-                                ));
+                            layers = layers.child(self.answer_layer.clone().cached(fill()));
                         }
                         el.child(layers)
                     })
@@ -411,8 +415,8 @@ impl Render for WindowLayer {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(feature = "measure")]
-        crate::shell::measure::SHELL.with(|n| n.set(n.get() + 1));
+        #[cfg(any(test, feature = "measure"))]
+        crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
         let parts = match self.follow_screen(window, cx) {
             Some(id) => self.render_screen(id, window, cx),

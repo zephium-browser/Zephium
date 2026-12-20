@@ -13,6 +13,7 @@ mod swipe;
 use layout::SideLayer;
 use outline::Outline;
 use swipe::Swipe;
+use zephium_canvas::model::Selection;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -58,6 +59,7 @@ pub struct SideState {
     sound: Arc<std::collections::BTreeMap<ResourceId, bool>>,
     pub(super) layer: Entity<SideLayer>,
     pub(super) was_narrow: bool,
+    selection: Selection,
     laid_out: bool,
     resize: Option<Pixels>,
     pub(super) floating: bool,
@@ -86,6 +88,15 @@ pub struct SideState {
 }
 
 impl SideState {
+    // A camera move also notifies the canvas. Only a new selection changes the rows.
+    pub(super) fn follow_selection(&mut self, selection: &Selection) -> bool {
+        if selection.focus == self.selection.focus && selection.ids == self.selection.ids {
+            return false;
+        }
+        self.selection.clone_from(selection);
+        true
+    }
+
     pub(super) fn new(
         cx: &mut Context<Shell>,
         choices: zephium_core::preferences::PreferenceValue,
@@ -97,6 +108,7 @@ impl SideState {
             renaming: None,
             sound: Default::default(),
             layer,
+            selection: Selection::default(),
             laid_out: false,
             was_narrow: false,
             resize: None,
@@ -331,7 +343,7 @@ impl Shell {
     pub(super) fn sidebar_model(&self, window: &Window, cx: &gpui::App) -> SidebarModel {
         let places = &self.store.state.places;
         let runs = self.workspace_runs();
-        let selection = &self.canvas.read(cx).selection;
+        let selection = &self.side.selection;
         let active = self.front_card().or_else(|| {
             selection
                 .focus
@@ -427,8 +439,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        #[cfg(feature = "measure")]
-        crate::shell::measure::SIDE.with(|n| n.set(n.get() + 1));
+        #[cfg(any(test, feature = "measure"))]
+        crate::shell::bench::SIDE.with(|n| n.set(n.get() + 1));
 
         if let Some(w) = self.side.rename_on_arrival
             && Some(w) == self.workspace()
@@ -477,8 +489,7 @@ impl Shell {
             });
         }
         let focused = self
-            .canvas
-            .read(cx)
+            .side
             .selection
             .focus
             .map(|id| RowKey::Item(OutlineKey::Record(id)));
@@ -599,6 +610,7 @@ impl Shell {
             on_app_menu: hears(cx, |this, (id, at), w, cx| {
                 this.open_menu(Subject::App(id.into()), at, w, cx)
             }),
+            on_remove_app: hears(cx, |s, id, w, cx| s.remove_app(id.into(), w, cx)),
             on_hide: does(|this, _, cx| this.toggle_sidebar(cx)),
             on_foot: hears(cx, |this, place, _, cx| {
                 let panel = match place {
@@ -814,6 +826,12 @@ impl Shell {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    fn remove_app(&mut self, id: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
+        self.side.dropped = true;
+        self.side.focus.focus(window, cx);
+        self.enqueue(m::Ask::App(zephium_core::product::AppAction::Remove(id)));
     }
 
     /// Takes a row away: a workspace until undone, a card as the canvas does.

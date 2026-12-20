@@ -100,8 +100,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Drawn {
-        #[cfg(feature = "measure")]
-        crate::shell::measure::FIELD.with(|n| n.set(n.get() + 1));
+        #[cfg(any(test, feature = "measure"))]
+        crate::shell::bench::FIELD.with(|n| n.set(n.get() + 1));
         self.sync_field(window, cx);
         let reduce = self.reduce();
         let over_page = self.place != Place::Canvas;
@@ -183,10 +183,7 @@ impl Shell {
             field = field.end(end);
         }
         let light = self.page_coming(window, cx);
-        let covers = hang.bounds().extend(gpui::Edges {
-            bottom: space::s24(),
-            ..Default::default()
-        });
+        let covers = hang.bounds();
         Drawn {
             outline: div()
                 .absolute()

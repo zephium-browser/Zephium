@@ -116,15 +116,12 @@ impl Shell {
                 Target::After(id) => !drag.cards.contains(&CardId::from(*id)),
                 _ => true,
             });
-        let outside = at.x > self.side_width();
-        if target != drag.over || outside != (drag.at.x > self.side_width()) {
+        if target != drag.over {
             drag.over = target;
             drag.ready = false;
             drag.since = cx.background_executor().now();
             drag.dwell = None;
-            if matches!(target, Some(Target::Workspace(..) | Target::Space(_)))
-                || outside && matches!(drag.from, Carry::App(_))
-            {
+            if matches!(target, Some(Target::Workspace(..) | Target::Space(_))) {
                 let since = drag.since;
                 drag.dwell = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(motion::PEEK_DELAY).await;
@@ -162,23 +159,40 @@ impl Shell {
         if drag.space.is_some() {
             self.side.list.set_offset(drag.scroll);
         }
-        let outside = at.x > self.side_width();
-        if outside {
-            self.side.floating = false;
+        // A captured mouse-up can arrive beyond the window.
+        let size = w.viewport_size();
+        if at.x < px(0.) || at.y < px(0.) || at.x >= size.width || at.y >= size.height {
+            self.side.list.set_offset(drag.scroll);
+            return;
         }
+        let outside = at.x > self.side_width();
+        let on_canvas = outside
+            && self.well().contains(&at)
+            && self.place == Place::Canvas
+            && self.places.open.is_none();
         if outside && let Carry::App(id) = drag.from {
-            if drag.ready && drag.at.x > self.side_width() {
-                self.enqueue(m::Ask::App(zephium_core::product::AppAction::Remove(
+            if on_canvas
+                && !self.field_bounds.contains(&at)
+                && !self.island_bounds.is_some_and(|b| b.contains(&at))
+                && let Some(workspace) = drag.workspace
+            {
+                self.side.floating = false;
+                let bounds = self.drop_bounds(at, true, cx);
+                self.enqueue(m::Ask::App(zephium_core::product::AppAction::Keep(
                     id.into(),
+                    workspace,
+                    Some(bounds),
                 )));
+                self.focus_canvas(w, cx);
+            } else {
+                self.side.list.set_offset(drag.scroll);
             }
             return;
         }
-        if outside
-            && self.well().contains(&at)
-            && self.place == Place::Canvas
-            && self.places.open.is_none()
-        {
+        if outside {
+            self.side.floating = false;
+        }
+        if on_canvas {
             if let Carry::Row { id, .. } = drag.from
                 && let Some(card) = self.card(id.into())
             {
@@ -361,11 +375,6 @@ impl Shell {
             }
             Carry::App(id) => {
                 let app = model.apps.iter().find(|a| a.key == id)?;
-                let name = if outside && drag.ready {
-                    format!("Remove {}", app.name).into()
-                } else {
-                    app.name.clone()
-                };
                 let lead = match &app.icon {
                     AppIcon::Picture { light, dark } => {
                         Lead::Picture(if look.is_dark() { dark } else { light }.clone())
@@ -373,7 +382,7 @@ impl Shell {
                     AppIcon::Sign(sign) => Lead::Sign(*sign),
                     AppIcon::Letter(name) => Lead::Letter(name.clone()),
                 };
-                (name, lead)
+                (app.name.clone(), lead)
             }
             Carry::Task(_) => return None,
         };
@@ -487,5 +496,97 @@ impl Shell {
             )
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use m::CanvasBounds as _;
+
+    #[test]
+    fn tile_drops_copy_only_onto_the_canvas() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.settle(|_| true, |s| s.island_bounds.is_some())?;
+            let apps = b.read(|s| s.store.state.places.apps.clone());
+            let tile = &apps[1];
+            let world = b.update(|s, w, cx| {
+                let well = s.well();
+                let field = s.field_bounds.center();
+                let island = s.island_bounds.unwrap().center();
+                let outside = point(w.viewport_size().width, well.center().y);
+                let spot = well.center() + point(size::row(), size::row());
+                for at in [outside, field, island, spot] {
+                    s.pickup(
+                        Carry::App(u128::from_be_bytes(tile.id.bytes())),
+                        point(px(0.), px(0.)),
+                    );
+                    s.move_drag(
+                        &MouseMoveEvent {
+                            position: at,
+                            pressed_button: Some(MouseButton::Left),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                    assert!(s.side.drag.as_ref().unwrap().lifted);
+                    s.let_go_side(at, w, cx);
+                }
+                s.drop_world(spot, cx)
+            })?;
+            b.settle(
+                |s| s.store.state.places.apps == apps,
+                |s| !s.cards().is_empty(),
+            )?;
+            b.read(|s| {
+                assert_eq!(s.cards().len(), 1);
+                let card = &s.cards()[0];
+                assert!(matches!(card.kind, CardKind::Page(_)));
+                assert_eq!(s.store.address(card.id), Some(tile.url.as_str()));
+                let delta = card.bounds.rect().center() - world;
+                assert!(delta.x.abs() <= 1. && delta.y.abs() <= 1.);
+            });
+            b.update(Shell::undo)?;
+            b.settle(
+                |s| s.store.state.places.apps == apps,
+                |s| s.cards().is_empty(),
+            )
+        })
+    }
+
+    #[test]
+    fn delete_and_menu_restore_the_tile_in_place_on_undo() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.settle(|_| true, |s| s.side.laid_out)?;
+            let apps = b.read(|s| s.store.state.places.apps.clone());
+            let mut remaining = apps.clone();
+            let tile = remaining.remove(1);
+            for menu in [false, true] {
+                b.update(|s, w, cx| {
+                    if menu {
+                        s.open_menu(Subject::App(tile.id), s.well().center(), w, cx);
+                    } else {
+                        s.side.focus.focus(w, cx);
+                        // Tab past the sidebar button and the first tile.
+                        for _ in 0..3 {
+                            w.focus_next(cx);
+                        }
+                    }
+                })?;
+                let keys: &[&str] = if menu { &["end", "enter"] } else { &["delete"] };
+                for key in keys {
+                    let key = gpui::Keystroke::parse(key)?;
+                    b.cx.update_window(b.window, |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                        w.dispatch_keystroke(key, cx)
+                    })?;
+                }
+                b.settle(|_| true, |s| s.store.state.places.apps.len() < apps.len())?;
+                assert_eq!(b.read(|s| s.store.state.places.apps.clone()), remaining);
+                b.update(Shell::undo)?;
+                b.settle(|_| true, |s| s.store.state.places.apps == apps)?;
+            }
+            Ok(())
+        })
     }
 }

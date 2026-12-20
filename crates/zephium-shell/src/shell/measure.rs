@@ -293,13 +293,7 @@ async fn pause(cx: &AsyncWindowContext, ms: u64) {
         .await;
 }
 
-use std::cell::Cell;
-
-thread_local! {
-    pub(super) static SHELL: Cell<u32> = const { Cell::new(0) };
-    pub(super) static SIDE: Cell<u32> = const { Cell::new(0) };
-    pub(super) static FIELD: Cell<u32> = const { Cell::new(0) };
-}
+use super::bench::{FIELD, SHELL, SIDE};
 const STEPS: usize = 240;
 
 fn step(from: Camera, zoom: bool, i: usize) -> Camera {

@@ -74,8 +74,8 @@ impl Shell {
             })
             .sign(Sign::Open),
         );
-        let remove = self.item("remove", "Remove app", cx, move |s, _, _| {
-            s.enqueue(m::Ask::App(AppAction::Remove(id)));
+        let remove = self.item("remove", "Remove app", cx, move |s, w, cx| {
+            s.remove_app(id, w, cx);
         });
         Some(
             Menu::new("app-menu", size::menu_wide())

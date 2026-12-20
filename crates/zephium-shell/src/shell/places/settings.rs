@@ -250,9 +250,11 @@ impl Shell {
             );
             let _ = this.update(cx, |this, cx| {
                 let system = &mut this.everyday.settings.system;
-                system.default = default;
-                system.login = login;
-                cx.notify();
+                if system.default != default || system.login != login {
+                    system.default = default;
+                    system.login = login;
+                    cx.notify();
+                }
             });
         })
         .detach();

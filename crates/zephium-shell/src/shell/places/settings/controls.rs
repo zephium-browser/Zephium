@@ -381,9 +381,12 @@ impl Shell {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.everyday.settings.controls.notices = path;
-                this.everyday.settings.controls.locating = None;
-                cx.notify();
+                let controls = &mut this.everyday.settings.controls;
+                controls.locating = None;
+                if controls.notices != path {
+                    controls.notices = path;
+                    cx.notify();
+                }
             });
         }));
     }

@@ -2,7 +2,7 @@
 use gpui::{div, App, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window};
 pub use gpui_base::input::{Rope, RopeExt};
 use gpui_component::input::{Input, Textarea};
-pub use gpui_component::input::{InputEvent, InputState, TextareaState};
+pub use gpui_component::input::{InputEvent, InputState, TextareaState, Undo};
 use gpui_component::{
     input::{InlineToken, InputContent},
     Size,
