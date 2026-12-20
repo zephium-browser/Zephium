@@ -409,10 +409,8 @@ pub(crate) fn portable_name(part: &str) -> bool {
         .strip_prefix("COM")
         .or_else(|| stem.strip_prefix("LPT"))
         .is_some_and(|number| {
-            matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
-                || number == "\u{b9}"
-                || number == "\u{b2}"
-                || number == "\u{b3}"
+            (number.len() == 1 && number.as_bytes()[0].is_ascii_digit())
+                || matches!(number, "\u{b9}" | "\u{b2}" | "\u{b3}")
         });
     !device
 }
@@ -605,6 +603,8 @@ mod tests {
             "C:/x.js",
             "js/CON.js",
             "js/CON .txt",
+            "js/COM0.js",
+            "js/LPT0.txt",
             "js/COM\u{b9}.js",
             "js/LPT\u{b2}.log",
             "js/a.js:zone",
