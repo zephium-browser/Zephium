@@ -162,6 +162,15 @@ impl Shell {
         if drag.space.is_some() {
             self.side.list.set_offset(drag.scroll);
         }
+        // Windows keeps sending mouse-up to the capturing window even
+        // beyond its client area. That is never a drop on the Remove target.
+        if cfg!(windows) {
+            let size = w.viewport_size();
+            if at.x < px(0.) || at.y < px(0.) || at.x >= size.width || at.y >= size.height {
+                self.side.list.set_offset(drag.scroll);
+                return;
+            }
+        }
         let outside = at.x > self.side_width();
         if outside {
             self.side.floating = false;
@@ -487,5 +496,39 @@ impl Shell {
             )
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captured_release_outside_the_window_keeps_an_armed_tile() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, _, _| s.open_page("https://a.example/".into(), m::Origin::Field))?;
+            b.settle(|_| true, |s| s.cards().len() == 1)?;
+            b.update(|s, w, cx| {
+                let id = crate::shell::canvas_id(s.cards()[0].id);
+                s.drop_side(Carry::Row { id, page: true }, Target::Apps, w, cx);
+            })?;
+            b.settle(|_| true, |s| s.store.state.canvas.front_app.is_some())?;
+            let tile = b.update(|s, w, cx| {
+                let tile = s.store.state.places.apps.last().unwrap().id;
+                let at = point(w.viewport_size().width + size::row(), size::row());
+                s.pickup(Carry::App(u128::from_be_bytes(tile.bytes())), at);
+                let drag = s.side.drag.as_mut().unwrap();
+                drag.lifted = true;
+                drag.ready = true;
+                s.let_go_side(at, w, cx);
+                assert!(s.side.drag.is_none());
+                // Wait for a later write before checking the app collection.
+                s.create_space(w, cx);
+                tile
+            })?;
+            b.settle(|_| true, |s| s.store.state.places.spaces.len() == 2)?;
+            assert!(b.read(|s| s.store.state.places.apps.iter().any(|a| a.id == tile)));
+            Ok(())
+        })
     }
 }

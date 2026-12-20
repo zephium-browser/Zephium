@@ -1810,6 +1810,11 @@ fn parse_normal_key(
     ))
 }
 
+fn explicit_ctrl_alt(state: &[u8; 256]) -> bool {
+    let down = |key: VIRTUAL_KEY| state[key.0 as usize] & 0x80 != 0;
+    down(VK_CONTROL) && down(VK_LMENU) && !down(VK_RMENU)
+}
+
 fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
     let mut keyboard_state = [0u8; 256];
     unsafe {
@@ -1838,6 +1843,11 @@ fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
         .ok()
         .filter(|s| !s.is_empty() && !s.chars().next().unwrap().is_control());
 
+    // Windows can translate explicit Ctrl+Left Alt to the same printable
+    // character as AltGr. Give a bound shortcut first refusal in that case.
+    if explicit_ctrl_alt(&keyboard_state) {
+        return (key_char, false);
+    }
     if result_c < 0 {
         return (key_char, true);
     }
@@ -1889,23 +1899,29 @@ fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
 fn parse_ime_composition_string(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) -> Option<Vec<u16>> {
     unsafe {
         let string_len = ImmGetCompositionStringW(ctx, comp_type, None, 0);
-        if string_len >= 0 {
-            let mut buffer = vec![0u8; string_len as usize + 2];
-            ImmGetCompositionStringW(
-                ctx,
-                comp_type,
-                Some(buffer.as_mut_ptr() as _),
-                string_len as _,
-            );
-            let wstring = std::slice::from_raw_parts::<u16>(
-                buffer.as_mut_ptr().cast::<u16>(),
-                string_len as usize / 2,
-            );
-            Some(wstring.to_vec())
-        } else {
-            None
+        let mut buffer = vec![0u16; composition_units(string_len)?];
+        let written = ImmGetCompositionStringW(
+            ctx,
+            comp_type,
+            Some(buffer.as_mut_ptr().cast()),
+            string_len as u32,
+        );
+        let units = composition_units(written)?;
+        if units > buffer.len() {
+            return None;
         }
+        buffer.truncate(units);
+        Some(buffer)
     }
+}
+
+// IMM reports byte counts or negative errors. One interactive preedit
+// (including its per-code-unit attributes) must fit in this bound.
+const MAX_COMPOSITION_UNITS: usize = 1 << 20;
+
+fn composition_units(bytes: i32) -> Option<usize> {
+    let n = usize::try_from(bytes).ok()?;
+    (n % 2 == 0 && n / 2 <= MAX_COMPOSITION_UNITS).then_some(n / 2)
 }
 
 #[inline]
@@ -1914,12 +1930,12 @@ fn retrieve_composition_cursor_position(ctx: HIMC) -> usize {
 }
 
 fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
-    let attrs_size = unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) } as usize;
-    if attrs_size == 0 {
+    let attrs_size = unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) };
+    if !(1..=MAX_COMPOSITION_UNITS as i32).contains(&attrs_size) {
         return false;
     }
 
-    let mut attrs = vec![0u8; attrs_size];
+    let mut attrs = vec![0u8; attrs_size as usize];
     let result = unsafe {
         ImmGetCompositionStringW(
             ctx,
@@ -1928,9 +1944,10 @@ fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
             attrs_size as u32,
         )
     };
-    if result <= 0 {
+    if result <= 0 || result > attrs_size {
         return false;
     }
+    attrs.truncate(result as usize);
 
     // Keep the cursor adjacent to the inserted text by only using the suggested position
     // if it's adjacent to unconverted text.
@@ -1998,6 +2015,28 @@ fn notify_frame_changed(handle: HWND) {
 #[cfg(test)]
 mod tests {
     use super::hidden_titlebar_getobject_result;
+    #[test]
+    fn ctrl_left_alt_can_match_a_shortcut_but_altgr_cannot() {
+        use super::{explicit_ctrl_alt, VK_CONTROL, VK_LMENU, VK_MENU, VK_RMENU};
+        let mut state = [0; 256];
+        for key in [VK_CONTROL, VK_MENU, VK_RMENU] {
+            state[key.0 as usize] = 0x80;
+        }
+        assert!(!explicit_ctrl_alt(&state));
+        state[VK_RMENU.0 as usize] = 0;
+        state[VK_LMENU.0 as usize] = 0x80;
+        assert!(explicit_ctrl_alt(&state));
+    }
+
+    #[test]
+    fn ime_errors_and_partial_utf16_units_are_not_lengths() {
+        use super::composition_units;
+        for bad in [-1, -2, 1, 3, i32::MAX - 1] {
+            assert_eq!(composition_units(bad), None);
+        }
+        assert_eq!(composition_units(0), Some(0));
+        assert_eq!(composition_units(4), Some(2));
+    }
     use windows::Win32::{
         Foundation::{E_NOINTERFACE, LPARAM},
         UI::WindowsAndMessaging::{OBJID_CLIENT, OBJID_TITLEBAR},

@@ -590,7 +590,11 @@ impl Shell {
                 })
                 .into_any_element()
             };
-            line = line.capture_key_down(cx.listener(Self::paragraph_key));
+            // Bound actions run before key capture. The field's own undo would
+            // report its local replay as a new document edit.
+            line = line
+                .capture_action(cx.listener(|s, _: &inline::Undo, w, cx| s.undo_paragraph(w, cx)))
+                .capture_key_down(cx.listener(Self::paragraph_key));
             if d.growing && step.size > text::reading().size && !self.reduce() {
                 line = line.child(div().with_animation(
                     ("grow-heading", row),
