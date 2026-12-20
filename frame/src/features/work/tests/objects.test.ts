@@ -42,6 +42,12 @@ test("numbered steps are an ordered list, even when a model wrote them on one li
   expect(blocks("1. Choose\u2026 2. Build\u2026 3. Ship\u2026")).toEqual([
     { kind: "list", ordered: true, items: ["Choose\u2026", "Build\u2026", "Ship\u2026"] },
   ]);
+  expect(blocks("  1. Open\u2026 2. Save")).toEqual([
+    { kind: "list", ordered: true, items: ["Open\u2026", "Save"] },
+  ]);
+  expect(blocks("1. Open\u2026 20. Save")).toEqual([
+    { kind: "paragraph", lines: ["1. Open\u2026 20. Save"] },
+  ]);
   // A sentence that only mentions a number stays a sentence.
   expect(blocks("1. Pick a plan that costs 2. dollars less")).toEqual([
     { kind: "paragraph", lines: ["1. Pick a plan that costs 2. dollars less"] },

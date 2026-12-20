@@ -3,7 +3,7 @@ export type Block =
   { kind: "paragraph"; lines: string[] } | { kind: "list"; items: string[]; ordered?: boolean };
 
 const BULLET = /^\s*[-*•]\s+/u;
-const NUMBER = /^\s*\d{1,3}[.)]\s+/u;
+const NUMBER = /^\s*(\d{1,3})[.)]\s+/u;
 
 /** Lines that are all bullets or all numbered steps are a list; anything else is a paragraph. */
 const run = (lines: string[]): Block =>
@@ -19,8 +19,8 @@ const run = (lines: string[]): Block =>
  */
 function steps(line: string): string[] {
   if (!/^\s*1[.)]\s/u.test(line)) return [line];
-  const parts = line.split(/\s+(?=\d{1,3}[.)]\s)/u);
-  const counted = parts.every((part, index) => part.startsWith(`${index + 1}`));
+  const parts = line.trimStart().split(/\s+(?=\d{1,3}[.)]\s)/u);
+  const counted = parts.every((part, index) => NUMBER.exec(part)?.[1] === String(index + 1));
   // Each step but the last ends its sentence, so "costs 2. dollars" stays a sentence.
   const ended = parts.slice(0, -1).every((part) => /[.!?;:)\u2026]$/u.test(part.trimEnd()));
   return parts.length > 1 && counted && ended ? parts : [line];
