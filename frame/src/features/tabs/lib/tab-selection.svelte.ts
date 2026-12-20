@@ -30,8 +30,6 @@ export class TabSelection {
     };
   }
 
-  // Removing the last selected row can be the result of the action itself.
-  // Only leaving the space or sidebar retires an in-flight batch.
   leave() {
     this.#pending = undefined;
     this.clear();
