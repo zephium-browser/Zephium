@@ -48,6 +48,7 @@
     onselect,
     onopenchange,
     open = $bindable(false),
+    disabled = false,
   }: {
     label: string;
     entries: MenuEntry[];
@@ -63,6 +64,7 @@
     onselect: (id: string) => void;
     onopenchange?: (open: boolean) => void;
     open?: boolean;
+    disabled?: boolean;
   } = $props();
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let material = $state<"opaque" | undefined>();
@@ -156,7 +158,7 @@
     onopenchange?.(open);
   }}
 >
-  <DropdownMenu.Trigger bind:ref={triggerElement} class={triggerClass} aria-label={label}>
+  <DropdownMenu.Trigger bind:ref={triggerElement} class={triggerClass} aria-label={label} {disabled}>
     {@render trigger()}
   </DropdownMenu.Trigger>
   <DropdownMenu.Portal>

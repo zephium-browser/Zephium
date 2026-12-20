@@ -239,6 +239,7 @@
           label={m.task_status_label()}
           triggerClass="property-value"
           entries={statusMenu}
+          disabled={trashed}
           onselect={(id) => ontoggle(row.id, id as TaskStatus)}
           >{#snippet trigger()}<span class="state-value" data-status={row.status}
               ><Icon icon={current.icon} size={14} />{current.label()}</span
@@ -294,6 +295,7 @@
           label={m.task_duration()}
           triggerClass="property-value"
           entries={estimateMenu}
+          disabled={trashed}
           onselect={(id) => onduration(row.id, id === "none" ? null : Number(id))}
           >{#snippet trigger()}<span data-empty={row.duration === null}
               >{row.duration
@@ -307,6 +309,7 @@
           label={m.task_organization()}
           triggerClass="property-value"
           entries={listMenu}
+          disabled={trashed}
           onselect={(id) =>
             onorganize(row.id, id === "inbox" || id === "none" ? null : id, id === "inbox")}
           >{#snippet trigger()}<span>{listTitle}</span>{/snippet}</Menu
@@ -317,6 +320,7 @@
           label={m.task_priority()}
           triggerClass="property-value"
           entries={priorityMenu}
+          disabled={trashed}
           onselect={(id) => onpriority(row.id, id as TaskPriority)}
           >{#snippet trigger()}<span data-empty={row.priority === "none"}
               >{PRIORITIES.find((entry) => entry.id === row.priority)!.label()}</span
