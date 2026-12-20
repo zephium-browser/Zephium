@@ -20,7 +20,6 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 const profile = "00000000000000000000000001";
 const tabElement = "00000000000000000000000004";
-// SHA-256 of the tab URL used by mountCanvas.
 const tabItem = {
   element: tabElement,
   revision: "f32ff25d37acf6fecc25b611f103fa22dc1464b4674a6f9078e9729bb6899b4e",
@@ -814,7 +813,6 @@ test.each(["pending", "unknown"] as const)(
       };
       await new Promise(requestAnimationFrame);
       expect(environment.composer).toBe("Run these words");
-      // The projection has matching words and revision but no identity for our submission.
       objective.projection = { ...current, work, executions: [matching] };
       await new Promise(requestAnimationFrame);
       const held = environment.objectiveSubmission;
@@ -946,7 +944,6 @@ test.each(["same", "replaced"])(
         executions: [run],
       };
       objective.projection = current;
-      // Identical words can be a follow-up on another live Work.
       if (change === "replaced") environment.composer = "An unrelated follow-up";
       await expect.element(send).toBeEnabled();
       const prepare = environment.prepareComposer.bind(environment);

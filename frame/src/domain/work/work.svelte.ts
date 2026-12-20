@@ -122,7 +122,6 @@ export class WorkSession {
     });
   }
   start(): Promise<void> {
-    // Refresh needs a live status reader, even if another caller began startup.
     if (this.starting) return this.starting;
     if (this.active) return Promise.resolve();
     this.active = true;
@@ -368,7 +367,6 @@ export class WorkSession {
           kind: "author",
           command: { version: 1, command, intent: { kind: "create", objective } },
         });
-    // Refreshing after the write may have moved selection to another work.
     return created && this.creation?.command === command ? this.creation.work : null;
   }
   get canRelease() {
@@ -465,13 +463,10 @@ export class WorkSession {
     this.delivery =
       failure === "conflict" ? "conflict" : failure === "outcome_unknown" ? "unknown" : "rejected";
   }
-  /** Pending means queued. The native worker can still refuse before creating an execution. */
   runStatus(work: string, operation: OperationObservation): RunAdmission {
     const { input, state } = operation;
     if (operation.profile !== this.profile || input.kind !== "run" || input.command.work !== work)
       return { kind: "unknown", operation };
-    // A different window can run the same revision and words with different context.
-    // Only the observation for this operation can confirm admission.
     if (state.kind === "pending")
       return { kind: state.work === work ? "pending" : "unknown", operation };
     if (runFailure(operation) === "outcome_unknown") return { kind: "unknown", operation };
@@ -492,7 +487,6 @@ export class WorkSession {
     }
     return admission;
   }
-  /** A background status update can resolve the same lost reply as a manual refresh. */
   observeRun(work: string, operation: OperationObservation): RunAdmission {
     const admission = this.runStatus(work, operation);
     if (
@@ -606,8 +600,6 @@ export class WorkSession {
         !this.projection?.interrupted.includes(entry.id),
     );
   }
-  /** A newer projection of the same execution can still receive a follow-up.
-   *  A replacement execution on the same Work cannot. */
   captureRecipient() {
     const scope = this.continuationScope();
     const id = this.running?.id;

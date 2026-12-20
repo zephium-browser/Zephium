@@ -1,7 +1,6 @@
 import type { WorkEnvironmentSession } from "$domain/work-environment";
 import type { WorkContextSelectionV1, WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 
-/** Preserve the selected revisions and the original scope. Never add the current selection on retry. */
 export function remainingContext(
   snapshot: WorkEnvironmentSnapshot | null,
   context: WorkContextSelectionV1 | null,
@@ -49,7 +48,6 @@ export function requestReady(
   );
 }
 
-/** A previous receipt can't tell us whether the card or its links are still on the canvas. */
 export async function connectRequest(
   session: Pick<WorkEnvironmentSession, "snapshot" | "flushView" | "edit">,
   objective: string,
@@ -85,8 +83,6 @@ export async function connectRequest(
           relation: "uses",
         },
         (saved, appliedRevision) => {
-          // A matching relation can only be replaced by two separate edits
-          // (unrelate, then relate). One later edit may just be a rename.
           if (BigInt(saved.revision) - BigInt(appliedRevision) > 1n) return;
           const link = saved.relations?.find(
             (entry) => entry.kind === "uses" && entry.from === card && entry.to === item.element,
@@ -101,7 +97,6 @@ export async function connectRequest(
   return requestReady(session.snapshot, objective, context);
 }
 
-/** Removing an item must leave existing or possibly replaced connections intact. */
 export function keepsOtherLinks(
   session: Pick<WorkEnvironmentSession, "snapshot" | "objectiveToAttach" | "objectiveSubmission">,
   keep: WorkContextSelectionV1 | null,
@@ -119,7 +114,6 @@ export function keepsOtherLinks(
   );
 }
 
-/** Only undo links whose native IDs were confirmed for this request. */
 export async function removeRequestLinks(
   session: Pick<WorkEnvironmentSession, "snapshot" | "edit">,
   links: ReadonlySet<string>,

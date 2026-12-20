@@ -54,7 +54,6 @@ export class WorkEnvironmentSession {
     composer: ComposerSubmission;
   } | null>(null);
   objectiveToAttach = $state<string | null>(null);
-  /** A set-aside start still owns its operation, never permission to repeat it. */
   readonly waitingStarts = new SvelteMap<
     string,
     {
@@ -364,7 +363,6 @@ export class WorkEnvironmentSession {
       (work) => work.lifecycle === "active" && work.empty && work.title === title,
     );
   }
-  /** Invalidate pending actions as soon as the user leaves, including during the checkpoint. */
   private async beforeSwitch(target?: string) {
     if (target && this.snapshot?.id === target) return this.flushView();
     const visit = ++this.visit;
@@ -454,7 +452,6 @@ export class WorkEnvironmentSession {
     if (this.snapshot?.id !== id && !(await this.open(id))) return false;
     return this.edit(edit);
   }
-  /** A refresh preserves the target. Leaving the canvas and coming back does not. */
   captureWork() {
     const id = this.leaving ? undefined : this.snapshot?.id;
     const generation = this.generation;
@@ -564,7 +561,6 @@ export class WorkEnvironmentSession {
       const applied = this.applied;
       this.applied = undefined;
       this.pending = null;
-      // A replay returns the current snapshot and the original command's revision.
       applied?.(reply.reply.snapshot, reply.reply.applied_revision);
       if (this.viewDraft && this.viewDraft.expected !== reply.reply.snapshot.view.revision) {
         this.delivery = "conflict";

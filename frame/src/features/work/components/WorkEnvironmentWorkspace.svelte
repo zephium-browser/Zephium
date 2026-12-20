@@ -535,7 +535,6 @@
         void current.enqueue(text);
       else if (activeExecution)
         void current.steer(text).then((taken) => {
-          // A lost reply can still settle. Don't queue a second copy or send it to a new run.
           if (!taken && !current.pending && canRetry()) current.enqueue(text);
         });
       else void current.continueWith(text);
@@ -2038,8 +2037,6 @@
     });
     untrack(() => context.trackUrls(urls));
   });
-  // A set-aside start still belongs to the profile when the canvas we
-  // return to has no objective. Watching it must not select its Work.
   onMount(() => {
     const held = session.waitingStarts.size > 0 || !!session.objectiveSubmission?.operation;
     if (held) void draftSession.start().catch(observationFailed);
@@ -2340,7 +2337,6 @@
         if (!owner.composerFailure) askAgain(owner, here);
         return;
       }
-      // Resolve revisions after saves, using only the cards selected at Send.
       const context = selectContext(selection, includeTabs, referencesCanvasBlock(draft));
       if (
         pages.some(({ id, tab, url }) => {
@@ -2357,7 +2353,6 @@
         return askAgain(owner, here);
       if (current) {
         openTabs = false;
-        // Only native admission permits clearing these durable words.
         if (activeExecution) {
           if (!(await current.steer(text))) return;
         } else if (!(await current.continueWith(text, context))) return;
@@ -2400,7 +2395,6 @@
     await owner.clearComposer(submission.composer);
   }
 
-  // The worker can refuse after queueing, or start well before its final response.
   $effect(() => {
     const owner = session;
     const held = owner.objectiveSubmission;
@@ -2412,8 +2406,6 @@
       untrack(() => void settleRequest(owner, held, result));
   });
 
-  // Keep the draft editable, but don't repeat the same request or overwrite an
-  // objective while its first run might still be about to start.
   const waitingStart = $derived.by(() => {
     const starts = [...session.waitingStarts.values()];
     return (
@@ -2495,7 +2487,6 @@
     objectivePending = true;
     try {
       if (!(await removeRequestLinks(owner, held.links, keep, active)) || !active()) return;
-      // Leave the revised selection on screen until the user chooses Continue.
       owner.objectiveSubmission = { ...held, context: keep };
     } finally {
       objectivePending = false;
@@ -2577,14 +2568,12 @@
           basis.profile !== owner.profile
         )
           return;
-        // Another window can edit the request while this one is waiting to resume.
         if (basis.objective !== submission.objective || current.projection?.executions.length) {
           owner.objectiveToAttach = null;
           owner.objectiveSubmission = null;
           askAgain(owner, here);
           return;
         }
-        // The held request owns these choices even if admission outlives this canvas.
         openTabs = false;
         startSkill = null;
         admission = await current.run(submission.context, { skill: submission.skill });
@@ -2650,8 +2639,6 @@
     const projection = objectiveSession?.projection;
     return !!projection?.executions.some((execution) => isLive(projection, execution));
   });
-  // A live agent can take another message before our start has settled.
-  // Keep the first draft intact until the person actually edits the follow-up.
   const steerWhilePending = $derived.by(() => {
     const held = session.objectiveSubmission;
     const job = held?.operation;

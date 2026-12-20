@@ -79,7 +79,6 @@
     onwaitingpage?: (card: string) => void;
     /** Opens the change the run is proposing, so the person can read it whole. */
     onreview?: (step: string) => void;
-    /** Steer and Send share the same composer until admission settles. */
     steering?: boolean;
     /** Persist the exact words before handing them to the agent. */
     prepareDraft?: () => Promise<{ text: string; clear: () => Promise<boolean> } | null>;

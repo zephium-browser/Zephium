@@ -802,7 +802,6 @@ test("a background refresh during an open does not strand the canvas loading", a
   expect(here()).toBe(true);
 
   const opening = session.open(other);
-  // A switch invalidates an outstanding Send before the first checkpoint await.
   expect(here()).toBe(false);
   expect(session.captureWork()()).toBe(false);
   await vi.waitFor(() =>

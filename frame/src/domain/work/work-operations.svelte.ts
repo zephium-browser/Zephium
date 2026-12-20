@@ -8,7 +8,6 @@ import type {
 import { observe } from "$shared/lib/observe";
 import { commandId } from "./work-model";
 
-/** A held request can still read its final observation after it leaves the recent jobs list. */
 export class OperationObservation {
   state = $state.raw<WorkOperationStateV1>({ kind: "unknown" });
   constructor(

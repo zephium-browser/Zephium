@@ -396,7 +396,6 @@ test("prompt submission keeps work on canvas and clarification choices above the
   const prompt = screen.container.querySelector<HTMLTextAreaElement>(".work-bar textarea")!;
   await expect.element(prompt).toBeEnabled();
   await expect.element(prompt).toHaveValue("");
-  // The live execution can accept a follow-up, but it doesn't prove which window started it.
   expect(environment.composer).toBe(longObjective);
   expect(environment.objectiveSubmission?.operation?.id).toBe("operation");
   expect(question.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
