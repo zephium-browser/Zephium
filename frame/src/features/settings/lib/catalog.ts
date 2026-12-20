@@ -455,12 +455,6 @@ export const fields = {
     description: m.privacy_sites_help,
     initial: "",
   },
-  "privacy.site-settings": {
-    section: "privacy",
-    label: m.site_settings_title,
-    description: m.site_settings_help,
-    initial: "",
-  },
   "downloads.path": {
     section: "general",
     label: m.pref_downloads_path,
