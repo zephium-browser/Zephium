@@ -150,9 +150,10 @@ export function unreadPages(execution: WorkExecutionFact): UnreadPage[] {
     }));
 }
 function openedGroups(execution: WorkExecutionFact, recorded: readonly WorkPageV1[]): PageGroup[] {
-  const opened = recorded.filter((page) => page.execution === execution.id);
   const byStep = new Map<string, WorkPageV1>();
-  for (const page of opened) if (!byStep.has(page.step)) byStep.set(page.step, page);
+  for (const page of recorded) {
+    if (page.execution === execution.id && !byStep.has(page.step)) byStep.set(page.step, page);
+  }
   const byUrl = new Map<string, PageGroup>();
   for (const step of execution.steps ?? []) {
     if (step.kind.kind !== "read" && step.kind.kind !== "discover") continue;

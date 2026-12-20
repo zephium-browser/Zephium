@@ -269,7 +269,7 @@ function factParts(
     }
     const searched = leadSearches(card, run, going);
     if (searched) parts.push({ ...searched, order: parts.length });
-    const lead = leadReads(card, run, recorded, going);
+    const lead = leadReads(card, run, groups, unreads, going);
     // Pages opened from what the search found read as that search's next step.
     const opened =
       searched &&
@@ -289,16 +289,15 @@ function factParts(
 function leadReads(
   card: string,
   run: WorkExecutionFact,
-  recorded: readonly WorkPageV1[],
+  groups: readonly PageGroup[],
+  unreads: readonly UnreadPage[],
   going: boolean,
 ): RunPart | null {
   const steps = (run.steps ?? []).filter((step) => !step.part && step.kind.kind === "read");
   if (!steps.length) return null;
   const ids = new Set(steps.map((step) => step.id));
-  const pages = pageGroups(run, recorded).filter((group) =>
-    group.steps.some((step) => ids.has(step.id)),
-  );
-  const unread = unreadPages(run).filter((page) => ids.has(page.key.split(":").at(-1)!));
+  const pages = groups.filter((group) => group.steps.some((step) => ids.has(step.id)));
+  const unread = unreads.filter((page) => ids.has(page.key.split(":").at(-1)!));
   if (!pages.length && !unread.length) return null;
   const sites = [
     ...new Set(
