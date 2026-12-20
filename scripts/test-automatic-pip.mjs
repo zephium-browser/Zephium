@@ -261,6 +261,12 @@ function insideShadow(depth = 1) {
   return { ...f, root };
 }
 
+test('a detached video without a PiP element is not in PiP', async () => {
+  const { doc, video } = fixture();
+  video.root = video;
+  assert.equal(JSON.parse(await runInNewContext(watch, mediaContext(doc))).m.i, 0);
+});
+
 test('open shadow media is watched, controlled and returned from automatic PiP', async () => {
   const { doc, video, run } = insideShadow(2);
   // Standard PiP retargets the document's element to the shadow host.

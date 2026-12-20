@@ -5,16 +5,17 @@
   if (sequence <= state.sequence) return false;
   state.sequence = sequence;
   state.action = action;
-  const pipHost = video => {
+  const standard = video => {
+    const current = video.ownerDocument.pictureInPictureElement;
+    if (!current) return false;
     let node = video;
     for (let depth = 0; node && depth < 32; depth++) {
       const root = node.getRootNode();
-      if (root === video.ownerDocument) return node;
+      if (root === video.ownerDocument) return current === node;
       node = root.host;
     }
-    return null;
+    return false;
   };
-  const standard = video => video.ownerDocument.pictureInPictureElement === pipHost(video);
   const active = video => video && (standard(video)
     || video.webkitPresentationMode === 'picture-in-picture');
   const exit = async video => {
