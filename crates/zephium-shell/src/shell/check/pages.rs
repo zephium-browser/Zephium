@@ -157,6 +157,15 @@ impl<H: Capture> Check<'_, H> {
         );
         ensure!(self.open(a).await?);
         let c = self.enter(&format!("{}link", self.url)).await?;
+        ensure!(
+            self.wait("picture of a visited page", |s| s
+                .board
+                .borrow()
+                .media
+                .picture(c)
+                .is_some())
+                .await?
+        );
         let d = self.enter(&format!("{}window", self.url)).await?;
         self.key("ctrl-tab")?;
         ensure!(

@@ -893,7 +893,7 @@ fn turning_back_drops_the_unseen_page_without_taking_focus() -> anyhow::Result<(
 fn a_new_page_takes_the_keyboard_on_its_first_frame() -> anyhow::Result<()> {
     run(|b| {
         b.update(|s, _, _| s.open_page("https://a.example/".into(), Origin::Field))?;
-        b.settle(|_| true, |s| s.cards().len() == 1)?;
+        b.settle(|_| true, |s| matches!(s.place, Place::Open(_)))?;
         let id = b.read(|s| s.cards()[0].id);
         b.update(|s, w, cx| {
             s.pages.borrow_mut().begin_place(vec![id], w, cx);

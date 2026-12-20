@@ -52,6 +52,13 @@ impl Hours {
         self.detail = None;
     }
 }
+/// A workspace made for a day has no name but its date.
+fn day_named(name: &str) -> Option<zephium_core::product::Date> {
+    let day: jiff::civil::Date = name.parse().ok()?;
+    (day.to_string() == name).then(|| {
+        zephium_core::product::Date::new(day.year() as u16, day.month() as u8, day.day() as u8)
+    })?
+}
 struct Running {
     session: FocusSession,
     since: Instant,
@@ -123,7 +130,13 @@ impl Shell {
         }
     }
 
-    pub fn present_time(&mut self, data: Overview, cx: &mut Context<Self>) {
+    pub fn present_time(&mut self, mut data: Overview, cx: &mut Context<Self>) {
+        let today = self.today();
+        for (name, _) in &mut data.workspaces {
+            if let Some(day) = day_named(name) {
+                *name = super::words::say_day(day, today)
+            }
+        }
         let h = &mut self.places.hours;
         h.loaded = true;
         h.options_loaded = true;

@@ -1022,7 +1022,7 @@ impl Shell {
                 .rounded(radius::card())
                 .bg(look.fill.quiet)
                 .border(zephium_ui::tokens::line::edge())
-                .border_color(look.ink.faint)
+                .border_color(gpui::transparent_black())
                 .drag_over::<Carry>(move |el, carry, _, _| {
                     if matches!(carry, Carry::Task(_)) {
                         el.bg(look.fill.quiet_on).border_color(look.focus)
@@ -1103,10 +1103,10 @@ impl Shell {
                     .p(space::s12())
                     .border(zephium_ui::tokens::line::edge())
                     .border_color(look.ink.faint)
-                    .when(self.places.cursor == Some(id), |el| {
-                        el.bg(look.fill.quiet_on)
-                    })
                     .hover(move |e| e.border_color(look.ink.tertiary))
+                    .when(self.places.cursor == Some(id), |el| {
+                        el.border_color(look.ink.secondary)
+                    })
                     .child(div().step(text::label()).line_clamp(3).child(title.clone()))
                     .when_some(date, |e, d| {
                         e.child(
