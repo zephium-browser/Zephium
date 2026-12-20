@@ -1940,7 +1940,10 @@ fn part_words(part: &zephium_core::work::parts::WorkPartFactV1) -> String {
         Some(Need::AllowSite { host }) => format!("{title} needs your OK to work on {host}"),
         Some(Need::ChooseFolder) => format!("{title} needs you to choose a folder"),
         Some(Need::AllowFolder { path }) => {
-            format!("{title} needs your OK to read {}", super::folders::name(path))
+            format!(
+                "{title} needs your OK to read {}",
+                super::folders::name(path)
+            )
         }
         Some(Need::UseConnection { connection, .. }) => {
             format!("{title} can go through your {connection} connection instead of the website")
