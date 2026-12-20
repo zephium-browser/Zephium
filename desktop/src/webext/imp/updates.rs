@@ -133,9 +133,11 @@ async fn update(
         let staged = stage(&root, source, profile, &[existing])?;
         // Legacy baseline recovery reads and verifies the original package;
         // keep that filesystem and signature work off the async executor too.
-        let needs_review = baseline_holders
-            .iter()
-            .any(|(profile, old)| requires_review(&root, *profile, old, &staged.pending.entry));
+        let fresh = &staged.pending.entry;
+        let needs_review = baseline_holders.iter().any(|(profile, old)| {
+            store::compare_versions(&old.version, &fresh.version).is_lt()
+                && requires_review(&root, *profile, old, fresh)
+        });
         Ok::<_, String>((staged, needs_review))
     })
     .await
@@ -150,12 +152,7 @@ async fn update(
             .map_err(|_| "update publication failed")?;
         for (profile, old) in &holders {
             let mut registry = extensions.registry(*profile);
-            if let Some(entry) = registry.extensions.iter_mut().find(|entry| {
-                entry.id == fresh.id
-                    && entry.install == old.install
-                    && entry.source == old.source
-                    && !entry.sideloaded
-            }) {
+            if let Some(entry) = update_target(&mut registry, old, fresh) {
                 entry.held_update = Some(fresh.version.clone());
                 changed.push((*profile, registry));
             }
@@ -172,12 +169,7 @@ async fn update(
     let mut changed = Vec::new();
     for (profile, old) in &holders {
         let mut registry = extensions.registry(*profile);
-        if let Some(entry) = registry.extensions.iter_mut().find(|entry| {
-            entry.id == fresh.id
-                && entry.install == old.install
-                && entry.source == old.source
-                && !entry.sideloaded
-        }) {
+        if let Some(entry) = update_target(&mut registry, old, fresh) {
             *entry = Entry {
                 install: entry.install.clone(),
                 enabled: entry.enabled,
@@ -196,6 +188,21 @@ async fn update(
         extensions.apply(shell, profile, &mut registry);
     }
     Ok(())
+}
+
+fn update_target<'a>(
+    registry: &'a mut crate::webext::Registry,
+    old: &Entry,
+    fresh: &Entry,
+) -> Option<&'a mut Entry> {
+    registry.extensions.iter_mut().find(|entry| {
+        entry.id == fresh.id
+            && entry.install == old.install
+            && entry.source == old.source
+            && entry.version == old.version
+            && !entry.sideloaded
+            && store::compare_versions(&entry.version, &fresh.version).is_lt()
+    })
 }
 
 fn save_holders(
@@ -344,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn the_oldest_profile_version_decides_the_update_check() {
+    fn the_oldest_version_starts_the_check_but_only_older_profiles_update() {
         let root = tempfile::tempdir().unwrap();
         let extensions = WebExtensions {
             root: root.path().to_owned(),
@@ -371,6 +378,16 @@ mod tests {
             installed_versions(&extensions).get(&id).map(String::as_str),
             Some("1.0")
         );
+
+        let mut current = extensions.registry(ProfileId::from(1));
+        let fresh = current.extensions[0].clone();
+        assert!(update_target(&mut current, &fresh, &fresh).is_none());
+        let old = registry.extensions[0].clone();
+        let target = update_target(&mut registry, &old, &fresh).unwrap();
+        target.held_update = Some(fresh.version.clone());
+        assert_eq!(registry.extensions[0].held_update.as_deref(), Some("2.0"));
+        assert_eq!(current.extensions[0].held_update, None);
+        assert!(update_target(&mut current, &fresh, &old).is_none());
     }
 
     #[test]
