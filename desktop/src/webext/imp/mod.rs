@@ -554,8 +554,6 @@ fn site_host(site: &str) -> Option<String> {
 }
 
 fn site_hosts(sites: &[String]) -> Result<Vec<String>, &'static str> {
-    // Reject the whole edit if any entry is invalid. Dropping just that
-    // entry would replace the saved list with a different one.
     let mut hosts = sites
         .iter()
         .map(|site| site_host(site))
