@@ -178,8 +178,6 @@ impl Shell {
         profile: ProfileId,
     ) -> Option<session::SessionState> {
         let candidate = self.profiles.get(profile)?;
-        // Returning from private browsing restores this scope directly. Its
-        // profile is still active even while the private window has focus.
         let regular = self
             .private
             .as_ref()
@@ -201,8 +199,6 @@ impl Shell {
             return None;
         }
 
-        // The durable session names the regular scope even while a private one
-        // is shown; the private window is never restored.
         let (space, active, splits) = self.persisted_scope();
         let mut filtered = session::snapshot_with_recently_closed(
             &self.profiles,
