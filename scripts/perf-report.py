@@ -6,13 +6,20 @@ from pathlib import Path
 import platform
 import re
 import runpy
+from statistics import median
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from measure_support import retry_locked, temporary_profile
+
 CHECK = runpy.run_path(str(Path(__file__).with_name("check-app.py")))
+
+STEPS = ("main", "directory", "profile", "product", "launched", "frame", "interactive")
+MARKERS = {f"MEASURE {step}".encode(): step for step in STEPS}
 ROOT = CHECK["ROOT"]
 BINARY = ROOT / "target/release" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
 
@@ -21,9 +28,10 @@ def usage(app):
     """Shell memory in MiB and cumulative user + kernel CPU time in ms."""
     if os.name == "nt":
         times = (c.c_uint64 * 4)()
-        if not c.windll.kernel32.GetProcessTimes(c.c_void_p(int(app._handle)),
-                *(c.byref(times, i * 8) for i in range(4))):
-            raise OSError("Process times unavailable")
+        # Borrow the pointer-sized Popen handle. Popen owns its lifetime.
+        handle = c.c_void_p(int(app._handle))
+        if not c.windll.kernel32.GetProcessTimes(handle, *(c.byref(times, i * 8) for i in range(4))):
+            raise c.WinError()
         return CHECK["memory"](app), (times[2] + times[3]) / 10000
     if sys.platform != "darwin":
         raise RuntimeError("Run on macOS or Windows")
@@ -49,7 +57,7 @@ def restore(parent):
     if any(dest.iterdir()) or seed.is_symlink() or not (seed / "product").is_dir():
         raise RuntimeError("Invalid launch pair")
     for child in list(seed.iterdir()):
-        child.rename(dest / child.name)
+        retry_locked(lambda: child.rename(dest / child.name))
 
 
 def measure(parent, mode, idle=False, binary=BINARY):
@@ -72,7 +80,8 @@ def launch(parent, mode, idle, binary, log):
     command = [binary, "--temporary", "--measure"]
     if idle:
         command.append("--measure-idle")
-    elapsed = early = None
+    timings = {}
+    early = None
     samples = []
     restored = False
     ready = clean = False
@@ -84,20 +93,21 @@ def launch(parent, mode, idle, binary, log):
         watchdog.start()
         try:
             for raw in iter(lambda: app.stdout.readline(512), b""):
+                received = time.monotonic()
                 if not raw.startswith(b"MEASURE "):
                     log.write(raw)
                     continue
                 line = raw.rstrip()
-                if line == b"MEASURE restore" and mode == "warm" and not restored:
+                if line in MARKERS:
+                    timings.setdefault(MARKERS[line], (received - started) * 1000)
+                    if line == b"MEASURE interactive" and idle:
+                        time.sleep(5)
+                        early, _ = usage(app)
+                elif line == b"MEASURE restore" and mode == "warm" and not restored:
                     restore(parent)
                     app.stdin.write(b"+")
                     app.stdin.flush()
                     restored = True
-                elif line == b"MEASURE interactive":
-                    elapsed = (time.monotonic() - started) * 1000
-                    if idle:
-                        time.sleep(5)
-                        early, _ = usage(app)
                 elif re.fullmatch(rb"MEASURE draws [0-9]{1,20}", line) and idle:
                     samples.append((*usage(app), int(line.split()[2]), time.monotonic()))
                 elif line == b"MEASURE ready":
@@ -123,18 +133,23 @@ def launch(parent, mode, idle, binary, log):
             watchdog.join()
             for raw in iter(lambda: app.stdout.read(4096), b""):
                 log.write(raw)
-    if app.returncode or not ready or not clean or elapsed is None or restored != (mode == "warm"):
+    if app.returncode or not ready or not clean or "interactive" not in timings or restored != (mode == "warm"):
         raise RuntimeError(f"Incomplete {mode} launch (exit {app.returncode})")
+    if mode in ("fresh", "warm"):
+        missing = [step for step in STEPS if step not in timings]
+        if missing:
+            raise RuntimeError(f"Missing startup markers: {', '.join(missing)}")
     if mode == "fresh":
-        profile(parent).rename(parent / "seed")
+        source = profile(parent)
+        retry_locked(lambda: source.rename(parent / "seed"))
     if not idle:
-        return elapsed, None
+        return timings, None
     if early is None or len(samples) != 2:
         raise RuntimeError("Missing idle samples")
     (settled, cpu, frames, start), (_, end_cpu, end_frames, end) = samples
     if end_cpu < cpu or end_frames < frames:
         raise RuntimeError("Idle counters reset")
-    return elapsed, (early, settled, end_cpu - cpu, end_frames - frames, end - start)
+    return timings, (early, settled, end_cpu - cpu, end_frames - frames, end - start)
 
 
 def failed(idle, peak, status):
@@ -161,11 +176,17 @@ def markdown(launches, idle, peak, status):
     for mode, runs in launches.items():
         if len(runs) != 5:
             raise ValueError("Five launches required")
-        ordered = sorted(runs)
-        median, high = reference[mode]
-        rows.append(f"| {mode.title()} | {ordered[2]:.1f} ms ({ordered[2]-median:+.1f}) | "
+        interactive = [run["interactive"] for run in runs]
+        ordered = sorted(interactive)
+        baseline, high = reference[mode]
+        rows.append(f"| {mode.title()} | {ordered[2]:.1f} ms ({ordered[2]-baseline:+.1f}) | "
                     f"{ordered[4]:.1f} ms ({ordered[4]-high:+.1f}) | "
-                    + ", ".join(f"{run:.1f}" for run in runs) + " |")
+                    + ", ".join(f"{run:.1f}" for run in interactive) + " |")
+    rows.extend(["", "| Step since launch | Fresh median (ms) | Warm median (ms) |",
+                 "|---|---:|---:|"])
+    for step in STEPS:
+        fresh, warm = (median(run[step] for run in launches[mode]) for mode in ("fresh", "warm"))
+        rows.append(f"| {step} | {fresh:.1f} | {warm:.1f} |")
     peak_text = f"{peak:.1f} MiB ({peak-311.8:+.1f})" if peak else "unavailable"
     if status:
         peak_text += " (check failed)"
@@ -185,7 +206,7 @@ def markdown(launches, idle, peak, status):
 
 
 def main():
-    common = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], text=True).strip()
+    common = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], encoding="utf-8").strip()
     base = Path(common).resolve().parent / ".claude/plans/zephium-2/build"
     base = Path(os.getenv("ZEPHIUM_PERF_ROOT", base)).resolve()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -193,19 +214,19 @@ def main():
     for key in ("ZEPHIUM_MODEL_ORIGIN", "ZEPHIUM_SEARCH_ORIGIN", "GPUI_A11Y_ACTIVE"):
         os.environ.pop(key, None)
     if sys.argv[1:] == ["--smoke"]:
-        with tempfile.TemporaryDirectory() as parent:
-            elapsed, _ = measure(Path(parent), "smoke", binary=ROOT / "target/debug" / BINARY.name)
-            print(f"Interactive in {elapsed:.1f} ms, clean quit")
+        with temporary_profile() as parent:
+            timings, _ = measure(parent, "smoke", binary=ROOT / "target/debug" / BINARY.name)
+            print(f"Interactive in {timings['interactive']:.1f} ms, clean quit")
         return 0
     if sys.argv[1:]:
         sys.exit("usage: perf-report.py [--smoke]")
     launches = {"fresh": [], "warm": []}
     for i in range(5):
-        with tempfile.TemporaryDirectory() as parent:
+        with temporary_profile() as parent:
             for mode in launches:
                 print(f"{mode.title()} launch {i + 1}/5", flush=True)
-                elapsed, idle = measure(Path(parent), mode, i == 4 and mode == "warm")
-                launches[mode].append(elapsed)
+                timings, idle = measure(parent, mode, i == 4 and mode == "warm")
+                launches[mode].append(timings)
     peak = 0
 
     def sample(app):
