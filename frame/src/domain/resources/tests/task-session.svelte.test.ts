@@ -1141,3 +1141,18 @@ test("an older totals answer cannot replace newer counts", async () => {
   expect(session.counts.completed).toBe(0);
   session.stop();
 });
+
+test("switching out of Trash cannot expose a deleted task as editable", async () => {
+  const { taskSession } = await import("../tasks.svelte");
+  serve();
+  const session = taskSession(profile, "trash-switch");
+  session.showTrash(true);
+  await session.start();
+  expect(session.rows).toHaveLength(1);
+  host.call.mockResolvedValueOnce({ profile, response: { kind: "error", error: "unavailable" } });
+  session.showTrash(false);
+  expect(session.rows).toEqual([]);
+  await expect.poll(() => session.loading).toBe(false);
+  expect(session.rows).toEqual([]);
+  session.stop();
+});

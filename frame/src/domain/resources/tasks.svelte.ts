@@ -328,6 +328,7 @@ export class TaskSession {
   #totalsApplied = $state(0);
   day = $state("");
   trash = $state(false);
+  #listedTrash = $state(false);
   loading = $state(false);
   error = $state<string | null>(null);
   next = $state<string | null>(null);
@@ -393,6 +394,7 @@ export class TaskSession {
   #index = $derived(byId(this.items));
 
   rows: TaskRow[] = $derived.by(() => {
+    if (this.#listedTrash !== this.trash) return [];
     const rows = this.items.flatMap((item) => {
       const meta = this.#metadata.get(item.id);
       const body = this.#bodies.get(item.id);
@@ -660,6 +662,7 @@ export class TaskSession {
     // revision of a row both know, so an older page cannot undo it.
     const held = this.#index;
     const merged = more ? mergePage(this.items, page.items) : mergePage(page.items, retained);
+    this.#listedTrash = query.view === "trash";
     this.items = merged.map((item) => {
       const current = held.get(item.id);
       return current !== undefined && newerRevision(current.revision, item.revision)
