@@ -170,11 +170,9 @@ pub fn init(
         system_title_bar,
         || caption::install(window),
         || {
-            // A visual enhancement must never remove access to window controls.
             let _ = window.set_decorations(true);
         },
     );
-    // WebView2 also intercepts Alt+Space when Windows draws the title bar.
     bridge_caption_keys(window);
     let hardened = harden_privileged(
         window,
