@@ -4,6 +4,25 @@ const DECIMAL = /^[+-]?\d+(\.\d+)?$/u;
 const YES = /^(yes|y|true|included|✓)$/iu;
 const NO = /^(no|n|false|not included|none|✗)$/iu;
 
+function localeNumber(text: string): string | null {
+  const compact = text.replace(/[^\d.,+-]/gu, "");
+  const sign = /^[+-]/u.exec(compact)?.[0] ?? "";
+  const digits = compact.slice(sign.length);
+  const comma = digits.lastIndexOf(",");
+  const dot = digits.lastIndexOf(".");
+  let body = digits;
+  if (comma >= 0 && dot >= 0) {
+    const [decimal, group] = comma > dot ? [",", "."] : [".", ","];
+    body = digits.split(group).join("").split(decimal).join(".");
+  } else if (comma >= 0) {
+    body = /^\d{1,2}$/u.test(digits.slice(comma + 1))
+      ? `${digits.slice(0, comma).replaceAll(",", "")}.${digits.slice(comma + 1)}`
+      : digits.replaceAll(",", "");
+  }
+  const number = `${sign}${body}`;
+  return DECIMAL.test(number) ? number : null;
+}
+
 /** A person's correction keeps the cell's kind when the text still fits it, and
  * otherwise says what they wrote: plain text is admissible under any criterion. */
 function corrected(
@@ -19,18 +38,18 @@ function corrected(
     if (NO.test(text)) return { kind: "presence", present: false };
     return { kind: "text", text };
   }
-  const bare = text.replace(/[^\d.+-]/gu, "");
-  if (previous.kind === "money" && grounded && DECIMAL.test(bare))
+  const number = localeNumber(text);
+  if (previous.kind === "money" && grounded && number !== null)
     return {
       kind: "money",
-      amount: bare,
+      amount: number,
       currency: previous.currency,
       ...(previous.observed_at ? { observed_at: previous.observed_at } : {}),
     };
-  if (criterion.kind.kind === "measurement" && grounded && DECIMAL.test(bare))
-    return { kind: "measurement", value: bare };
-  if (criterion.kind.kind === "rating" && grounded) {
-    const value = Number(bare);
+  if (criterion.kind.kind === "measurement" && grounded && number !== null)
+    return { kind: "measurement", value: number };
+  if (criterion.kind.kind === "rating" && grounded && number !== null) {
+    const value = Number(number);
     if (Number.isInteger(value) && value >= 0 && value <= criterion.kind.scale_max)
       return { kind: "rating", value };
   }
