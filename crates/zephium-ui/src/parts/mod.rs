@@ -14,6 +14,7 @@ mod flyout;
 pub mod found;
 pub mod ground;
 mod halt;
+pub mod inline;
 mod marks;
 mod menu;
 mod name;

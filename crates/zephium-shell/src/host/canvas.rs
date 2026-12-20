@@ -16,6 +16,7 @@ impl Shell {
                 && Arc::ptr_eq(&o.outline, &view.outline)
                 && Arc::ptr_eq(&o.app_pages, &view.app_pages)
                 && Arc::ptr_eq(&o.files, &view.files)
+                && Arc::ptr_eq(&o.pins, &view.pins)
                 && Arc::ptr_eq(&o.pieces, &view.pieces)
                 && Arc::ptr_eq(&o.groups, &view.groups)
                 && Arc::ptr_eq(&o.run_cards, &view.run_cards)
@@ -60,7 +61,9 @@ impl Shell {
             .map_or(&[][..], |v| v.cards.as_ref());
         let details = |id: &CardId| {
             old.is_some_and(|old| {
-                old.files.get(id) != view.files.get(id) || old.pieces.get(id) != view.pieces.get(id)
+                old.pins.get(id) != view.pins.get(id)
+                    || old.files.get(id) != view.files.get(id)
+                    || old.pieces.get(id) != view.pieces.get(id)
             })
         };
         for (previous, c) in changed_cards(before, &view.cards, details) {
@@ -79,6 +82,11 @@ impl Shell {
             let kind = match c.kind {
                 CardKind::Page(_) => Kind::Page,
                 CardKind::Note(_) => Kind::Note,
+                CardKind::Task(id) => Kind::Task(
+                    id,
+                    view.pins.get(&c.id).cloned().map(Box::new),
+                    cx.weak_entity(),
+                ),
                 CardKind::Image(_) | CardKind::Piece(_) => Kind::Image,
                 CardKind::File(_) => Kind::File {
                     size: view
@@ -158,8 +166,12 @@ impl Shell {
             .filter(|c| matches!(c.kind, CardKind::WorkflowBoard(_) | CardKind::Search(_)))
             .map(|c| c.id);
         let shown = self.visible.iter().copied().filter(|id| {
-            v.row(*id)
-                .is_some_and(|c| matches!(c.kind, CardKind::File(_) | CardKind::Piece(_)))
+            v.row(*id).is_some_and(|c| {
+                matches!(
+                    c.kind,
+                    CardKind::File(_) | CardKind::Piece(_) | CardKind::Task(_)
+                )
+            })
         });
         let mut ids = maps
             .chain(boards)
@@ -354,7 +366,10 @@ fn changed_cards<'a>(
         old.is_none_or(|p| {
             p.changed != card.changed
                 || p.bounds != card.bounds
-                || matches!(card.kind, CardKind::File(_) | CardKind::Piece(_)) && details(&card.id)
+                || matches!(
+                    card.kind,
+                    CardKind::File(_) | CardKind::Piece(_) | CardKind::Task(_)
+                ) && details(&card.id)
         })
         .then_some((old, card.as_ref()))
     })

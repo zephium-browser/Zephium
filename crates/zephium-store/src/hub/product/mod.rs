@@ -260,6 +260,7 @@ fn read(
                  ORDER BY r.id=w.last_good LIMIT 1",
                 params![id.to_string(),scope.space.to_string()], |r|decode(r.get_ref(0)?.as_str()?).map(View::Piece)),
             Query::TaskList(list,offset,filter)=>planner::list(db,scope,today,list,offset,&filter).map(View::TaskList),
+            Query::TaskPin(id)=>planner::pin(db,scope.space,id).map(View::TaskPin),
             Query::SuggestTask(minutes)=>planner::suggest(db,scope.space,today,minutes).map(View::SuggestedTask),
             Query::TaskProjects=>planner::projects(db,scope.space).map(View::TaskProjects),
             Query::TaskDetail(id)=>planner::detail(db,scope.space,id).map(Box::new).map(View::Task),

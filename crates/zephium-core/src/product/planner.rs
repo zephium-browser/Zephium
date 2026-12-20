@@ -32,7 +32,18 @@ pub struct TaskProject {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskPin {
+    pub title: String,
+    pub state: TaskState,
+    pub date: Option<Date>,
+    pub project: Option<(ResourceId, String)>,
+}
+
+pub type TaskSuggestion = (String, Option<u32>, Option<Date>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskSummary {
+    pub project: Option<ResourceId>,
     pub id: ResourceId,
     pub title: String,
     pub due: Option<Date>,
@@ -78,6 +89,8 @@ pub enum PlannerEdit {
     Project(TaskProject),
     Add(Vec<Task>, Option<(TaskList, ResourceId)>),
     Update(Box<Task>),
+    Promote(Box<Task>, String),
+    Pin(ResourceId, Bounds),
     Change(Vec<ResourceId>, TaskChange),
     Undo,
 }

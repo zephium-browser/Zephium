@@ -100,6 +100,7 @@ impl Worker {
             positions: Default::default(),
             addresses: Default::default(),
             files: Default::default(),
+            pins: Default::default(),
             bindings: Arc::new(runs::Window {
                 scope: Some(scope),
                 ..Default::default()
@@ -261,7 +262,19 @@ impl Worker {
                 }
             }
             CardKind::WorkflowBoard(_) if !visible => return Ok(false),
-            CardKind::Search(_) | CardKind::File(_) | CardKind::Piece(_) if !visible => {}
+            CardKind::Task(_) | CardKind::Search(_) | CardKind::File(_) | CardKind::Piece(_)
+                if !visible => {}
+            CardKind::Task(id) => {
+                let View::TaskPin(pin) = self.service.read(scope, Query::TaskPin(id)).await? else {
+                    return Err(Error::Unavailable);
+                };
+                if let Some(pin) = pin {
+                    c.title.clone_from(&pin.title);
+                    Arc::make_mut(&mut v.pins).insert(card, pin);
+                } else {
+                    Arc::make_mut(&mut v.pins).remove(&card);
+                }
+            }
             CardKind::Piece(id) => match self.service.read(scope, Query::Piece(id)).await {
                 Ok(View::Piece(reading)) => {
                     Self::date_piece(c, &reading);
@@ -339,6 +352,19 @@ impl Worker {
         let mut changes = op.changes;
         let mut refresh = Vec::new();
         for change in &changes {
+            if let Change::Task(id) = change {
+                let v = &state.canvas;
+                for (&card, pin) in v.pins.iter() {
+                    if v.card(card).is_some_and(|c| c.kind == CardKind::Task(*id))
+                        || pin
+                            .project
+                            .as_ref()
+                            .is_some_and(|(project, _)| project == id)
+                    {
+                        refresh.push(Change::Card(v.workspace.id, card));
+                    }
+                }
+            }
             if let Change::Workflow(id) = change {
                 let v = &state.canvas;
                 for card in v
@@ -467,6 +493,7 @@ impl Worker {
                         if v.addresses.contains_key(&id) {
                             Arc::make_mut(&mut v.addresses).remove(&id);
                         }
+                        Arc::make_mut(&mut v.pins).remove(&id);
                         if v.files.contains_key(&id) {
                             Arc::make_mut(&mut v.files).remove(&id);
                         }
@@ -641,6 +668,7 @@ impl Worker {
         v.visible = None;
         Arc::make_mut(&mut v.searches).retain(|id, _| wanted.contains(id));
         Arc::make_mut(&mut v.search_places).retain(|id, _| wanted.contains(id));
+        Arc::make_mut(&mut v.pins).retain(|id, _| wanted.contains(id));
         Arc::make_mut(&mut v.files).retain(|id, _| wanted.contains(id));
         Arc::make_mut(&mut v.pieces).retain(|id, _| wanted.contains(id));
         Arc::make_mut(&mut v.boards).retain(|id, _| wanted.contains(id));
@@ -651,10 +679,12 @@ impl Worker {
             if !matches!(
                 c.kind,
                 CardKind::File(_)
+                    | CardKind::Task(_)
                     | CardKind::Piece(_)
                     | CardKind::WorkflowBoard(_)
                     | CardKind::Search(_)
             ) || v.searches.contains_key(&id)
+                || v.pins.contains_key(&id)
                 || v.files.contains_key(&id)
                 || v.boards.contains_key(&id)
                 || v.pieces.contains_key(&id)

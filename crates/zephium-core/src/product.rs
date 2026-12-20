@@ -130,6 +130,7 @@ impl Origin {
 pub enum CardKind {
     Page(ItemId),
     Note(ResourceId),
+    Task(ResourceId),
     Image(ResourceId),
     File(ResourceId),
     Search(SearchId),
@@ -600,8 +601,9 @@ pub struct WindowTask {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Query {
     TaskList(TaskList, u32, String),
-    SuggestTask(u32),
+    SuggestTask(Option<u32>),
     TaskDetail(ResourceId),
+    TaskPin(ResourceId),
     TaskProjects,
     Outline,
     WindowTasks,
@@ -627,7 +629,8 @@ pub enum Query {
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
     TaskList(TaskPage),
-    SuggestedTask(Option<(String, u32, Option<Date>)>),
+    SuggestedTask(Option<TaskSuggestion>),
+    TaskPin(Option<TaskPin>),
     TaskProjects(Vec<TaskProject>),
     Outline(Vec<CardId>),
     WindowTasks(Vec<WindowTask>),

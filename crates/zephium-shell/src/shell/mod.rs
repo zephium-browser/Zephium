@@ -1076,7 +1076,7 @@ impl Shell {
     }
 
     // The canvas keeps its camera. An app has no rectangle to travel to.
-    fn show_page(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_page(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
         if !self
             .card(id)
             .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
@@ -1131,6 +1131,7 @@ impl Shell {
             return;
         }
         match card.kind {
+            CardKind::Task(task) => self.open_pin(task, window, cx),
             CardKind::Note(_) => {
                 self.go_to(id, cx);
                 if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
@@ -1845,6 +1846,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use zephium_ui::parts::sidebar::Carry;
+        if let Carry::Task(id) = *carry {
+            return self.pin_task(id.into(), w, cx);
+        }
         if let Carry::Row { id, .. } = *carry
             && let Some(card) = self.card(id.into())
             && self.place == Place::Canvas

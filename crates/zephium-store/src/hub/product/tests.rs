@@ -1923,12 +1923,12 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
             .collect::<Vec<_>>()
     };
     assert_eq!(list(&store, TaskList::Today), vec![a.id]);
-    assert!(planner::suggest(&store.db, s.space, day(), 40)
+    assert!(planner::suggest(&store.db, s.space, day(), Some(40))
         .unwrap()
         .is_none());
     assert_eq!(
-        planner::suggest(&store.db, s.space, day(), 45).unwrap(),
-        Some((a.title.clone(), 45, a.deadline))
+        planner::suggest(&store.db, s.space, day(), Some(45)).unwrap(),
+        Some((a.title.clone(), Some(45), a.deadline))
     );
     assert!(change(
         &mut store,
@@ -1976,4 +1976,93 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
     change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
+}
+
+#[test]
+fn untimed_task_pin_and_promoted_step_follow_the_original() {
+    let (_dir, mut store, s) = setup();
+    let mut t = personal(ResourceId::generate());
+    t.due = Some(day());
+    let step = ResourceId::generate().to_string();
+    t.plan.steps.push(zephium_core::tasks::TaskStep {
+        id: step.clone(),
+        title: "Ask Ada".into(),
+        completed: false,
+    });
+    let change = |store: &mut ProductStore, action| {
+        store.edit(
+            s,
+            revision(&store.db, s.profile).unwrap(),
+            day(),
+            201,
+            CanvasEdit::Planner(action),
+        )
+    };
+    change(&mut store, PlannerEdit::Add(vec![t.clone()], None)).unwrap();
+    assert_eq!(
+        planner::suggest(&store.db, s.space, day(), None).unwrap(),
+        Some((t.title.clone(), None, None))
+    );
+    assert!(planner::suggest(&store.db, s.space, day(), Some(60))
+        .unwrap()
+        .is_none());
+    change(
+        &mut store,
+        PlannerEdit::Pin(
+            t.id,
+            Bounds {
+                x: 1,
+                y: 2,
+                width: 296,
+                height: 76,
+            },
+        ),
+    )
+    .unwrap();
+    assert!(canvas::snapshot(&store.db, s, day())
+        .unwrap()
+        .canvas
+        .unwrap()
+        .cards
+        .iter()
+        .any(|c| c.kind == CardKind::Task(t.id)));
+    assert!(change(
+        &mut store,
+        PlannerEdit::Promote(Box::new(t.clone()), "missing".into())
+    )
+    .is_err());
+    change(&mut store, PlannerEdit::Promote(Box::new(t.clone()), step)).unwrap();
+    assert!(planner::detail(&store.db, s.space, t.id)
+        .unwrap()
+        .plan
+        .steps
+        .is_empty());
+    assert_eq!(
+        planner::list(&store.db, s, day(), TaskList::Today, 0, "")
+            .unwrap()
+            .rows
+            .len(),
+        2
+    );
+    change(&mut store, PlannerEdit::Undo).unwrap();
+    assert_eq!(planner::detail(&store.db, s.space, t.id).unwrap(), t);
+    assert_eq!(
+        planner::list(&store.db, s, day(), TaskList::Today, 0, "")
+            .unwrap()
+            .rows
+            .len(),
+        1
+    );
+    change(
+        &mut store,
+        PlannerEdit::Change(vec![t.id], TaskChange::Complete),
+    )
+    .unwrap();
+    assert_eq!(
+        planner::pin(&store.db, s.space, t.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        TaskState::Done
+    );
 }

@@ -284,6 +284,7 @@ impl Shell {
         row.kind = match card.kind {
             CardKind::Page(_) => "page",
             CardKind::Note(_) => "note",
+            CardKind::Task(_) => "task",
             CardKind::Image(_) | CardKind::Piece(_) => "picture",
             CardKind::File(_) => "file",
             CardKind::Answer(_) => "answer",

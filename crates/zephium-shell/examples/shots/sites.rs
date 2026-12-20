@@ -587,7 +587,7 @@ fn wiki() -> AnyElement {
                         .pt(px(8.))
                         .child(
                             div()
-                                .flex_1()
+                                .flex_1().min_w_0().whitespace_normal()
                                 .flex()
                                 .flex_col()
                                 .gap(px(12.))
@@ -611,7 +611,7 @@ fn wiki() -> AnyElement {
                                 .flex_col()
                                 .gap(px(6.))
                                 .child(div().flex().justify_center().child(t(17., 0x202122, FontWeight::SEMIBOLD, "Lisbon")))
-                                .child(image(&scene(284, 190, 4), 284., 190., 0.))
+                                .child(image(&scene(284, 190, 7), 284., 190., 0.))
                                 .child(p(12., 0x54595d, "The city from across the river at dusk"))
                                 .children([("Country", "Portugal"), ("Founded", "before 1200 BC"), ("Area", "100 km²"), ("Population", "548,700"), ("Time zone", "UTC+0")].map(|(a, b)| {
                                     div().flex().py(px(3.)).border_t_1().border_color(c(0xeaecf0))

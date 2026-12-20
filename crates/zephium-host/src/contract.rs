@@ -121,6 +121,7 @@ pub struct CanvasView {
     pub connections: Arc<Vec<(CardId, CardId)>>,
     pub positions: Arc<BTreeMap<CardId, (ItemId, PagePosition)>>,
     pub addresses: Arc<BTreeMap<CardId, String>>,
+    pub pins: Arc<BTreeMap<CardId, TaskPin>>,
     pub files: Arc<BTreeMap<CardId, u64>>,
     // The existing run and search owners still consume these in move 6.
     pub bindings: Arc<runs::Window>,

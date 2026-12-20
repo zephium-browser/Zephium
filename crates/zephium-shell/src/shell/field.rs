@@ -830,6 +830,7 @@ pub(super) fn card_sign(kind: &CardKind) -> Sign {
         CardKind::Search(_) => Sign::Search,
         CardKind::Page(_) => Sign::Page,
         CardKind::Note(_) => Sign::Note,
+        CardKind::Task(_) => Sign::Task,
         CardKind::Image(_) | CardKind::Piece(_) => Sign::Picture,
         _ => Sign::File,
     }

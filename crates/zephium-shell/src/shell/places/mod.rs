@@ -9,9 +9,9 @@ use gpui::{
     div, px, AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
     IntoElement, ParentElement, RenderImage, SharedString, Styled, UniformListScrollHandle, Window,
 };
-use gpui_component::input::InputState;
 pub(in crate::shell) use settings_owned::about;
 use zephium_core::tasks::Date;
+use zephium_ui::parts::inline::InputState;
 use zephium_ui::parts::place::column;
 use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
 
@@ -189,6 +189,7 @@ pub enum PlaceIntent {
 #[derive(Default)]
 pub struct PlacesState {
     planner: planner::Planner,
+    ticks: Vec<planner::Tick>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
     pub(super) tasks: TasksView,
@@ -251,6 +252,9 @@ impl Shell {
             return;
         }
         self.fold_task(cx);
+        if self.places.planner.editing() {
+            return;
+        }
         let places = &mut self.places;
         places.planner = Default::default();
         places.arriving = panel.is_some() && places.open != panel;
@@ -429,6 +433,14 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn task_width() -> gpui::Pixels {
+        size::menu_wide() * 2.
+    }
+
+    pub(super) fn tasks_beside(&self) -> bool {
+        self.places.open == Some(Panel::Tasks) && self.places.planner.split
+    }
+
     /// An open place, over the whole room of the canvas.
     pub(super) fn render_panel(
         &mut self,
@@ -439,7 +451,13 @@ impl Shell {
     ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
         let panel = self.places.open?;
         let look = cx.look();
-        let wide = column(px(cw));
+        let split = self.tasks_beside();
+        let width = if split {
+            Self::task_width().min(px(cw))
+        } else {
+            px(cw)
+        };
+        let wide = column(width);
         if std::mem::take(&mut self.places.arriving) {
             self.arrive(panel, window, cx);
         }
@@ -448,7 +466,7 @@ impl Shell {
                 self.render_not_here(panel, wide, cx)
             }
             Panel::Needs => self.render_needs(wide, cx),
-            Panel::Tasks => self.render_tasks(wide, window, cx),
+            Panel::Tasks => self.render_tasks(width, window, cx),
             Panel::Knows => self.render_system(wide, window, cx),
             Panel::Settings => self.render_settings(wide, window, cx),
             Panel::History => self.render_history(wide, window, cx),
@@ -458,14 +476,20 @@ impl Shell {
         let el = div()
             .id("place")
             .absolute()
-            .inset_0()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(width)
             .occlude()
             .rounded(radius::well())
             .bg(look.tone.well)
             .pt(size::field_bar() + space::s32())
             .child(body)
             .into_any_element();
-        let room = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(cw), px(ch)));
+        let room = gpui::Bounds::new(
+            gpui::point(px(cw) - width, px(0.)),
+            gpui::size(width, px(ch)),
+        );
         Some((el, room))
     }
 
@@ -522,7 +546,7 @@ impl Shell {
         if let Some((line, _)) = &self.places.line {
             return line.clone();
         }
-        use gpui_component::input::InputEvent;
+        use zephium_ui::parts::inline::InputEvent;
         let line = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(
             &line,
@@ -562,7 +586,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_component::input::InputEvent;
+        use zephium_ui::parts::inline::InputEvent;
         let input = cx.new(|cx| {
             let input = InputState::new(window, cx).default_value(words);
             input.focus(window, cx);

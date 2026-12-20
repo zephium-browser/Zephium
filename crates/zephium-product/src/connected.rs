@@ -481,6 +481,7 @@ impl WorkspaceControl {
                             CardKind::Piece(_) => "piece",
                             CardKind::WorkflowBoard(_) => "board",
                             CardKind::Artifact { .. } => "result",
+                            CardKind::Task(_) => "task",
                         };
                         let title = match v.kind {
                             CardKind::Page(_)

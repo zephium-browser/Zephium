@@ -515,7 +515,7 @@ impl Edit<'_> {
                     Some(CardKind::Image(picture) | CardKind::File(picture)) => {
                         workflows::check_picture(db, destination, picture)?
                     }
-                    Some(CardKind::Piece(_) | CardKind::WorkflowBoard(_)) => {
+                    Some(CardKind::Task(_) | CardKind::Piece(_) | CardKind::WorkflowBoard(_)) => {
                         return Err(DbError::InvalidQuery)
                     }
                     _ => {}
@@ -842,6 +842,7 @@ fn validate_reference(db: &Connection, space: SpaceId, kind: &CardKind) -> Resul
         workflows::check_picture(db, space, *id)?;
     }
     found(match kind {
+        Task(id)=>planner::pin(db,space,*id)?.is_some(),
         Note(id)=>contains(db,"SELECT 1 FROM user_resources WHERE id=?1 AND kind='note' AND trashed=0",id)?,
         Image(id)=>contains(db,"SELECT 1 FROM user_resources WHERE id=?1 AND kind='media' AND body ->> '$.content.asset.kind'='image' AND trashed=0",id)?,
         File(id)=>contains(db,"SELECT 1 FROM user_resources WHERE id=?1 AND kind='media' AND trashed=0",id)?,

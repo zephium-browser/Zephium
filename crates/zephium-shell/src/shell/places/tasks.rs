@@ -8,9 +8,9 @@ use gpui::{
     Window,
 };
 use zephium_core::tasks::Date;
-use zephium_ui::parts::place::{Compose, Empty, GroupHead, PlaceHead, PlaceRow};
+use zephium_ui::parts::place::{Empty, GroupHead, PlaceHead, PlaceRow};
 use zephium_ui::parts::{
-    Button, ButtonSize, Chip, KeyHint, RunMark, RunState, Tone, Turning, Typed as _,
+    Button, ButtonKind, ButtonSize, Chip, RunMark, RunState, Tone, Turning, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
@@ -219,26 +219,32 @@ impl Shell {
     ) -> AnyElement {
         let line = self.line("Write a task", Self::write_task, window, cx);
         let agent = self.places.to_agent;
-        let mut compose = Compose::new(&line, "Write a task");
+        let look = cx.look();
+        let mut compose = div()
+            .flex()
+            .gap(space::s8())
+            .items_center()
+            .h(size::table_row())
+            .px(space::s8())
+            .step(text::reading())
+            .child(
+                Glyph::new(Sign::Add)
+                    .size(size::icon_m())
+                    .color(look.ink.tertiary),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(zephium_ui::parts::inline::line(
+                        &line,
+                        "Write a task",
+                        gpui::FontWeight::NORMAL,
+                    )),
+            );
         if let Some(w) = &self.places.written
             && !self.has_plan_command()
         {
-            let look = cx.look();
-            let said = |sign, words: String| {
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::s6())
-                    .step(text::small())
-                    .text_color(look.ink.secondary)
-                    .child(
-                        Glyph::new(sign)
-                            .size(size::icon_s())
-                            .color(look.ink.tertiary),
-                    )
-                    .child(words)
-            };
             let when = match (w.due, &w.time) {
                 (Some(due), Some(time)) => format!("{}, {time}", say_day(due, today)),
                 (Some(due), None) => say_day(due, today),
@@ -252,23 +258,35 @@ impl Shell {
                 }
                 .into(),
             };
-            compose = compose.end(said(Sign::Calendar, when));
+            let mut read = vec![when];
             if let Some(repeat) = &w.repeat {
-                compose = compose.end(said(Sign::Reload, say_repeat(repeat)));
+                read.push(say_repeat(repeat));
             }
-        }
-        if !self.has_plan_command() && (self.places.written.is_some() || agent) {
+            if let Some(m) = w.duration {
+                read.push(format!("{m} min"));
+            }
+            if let Some(d) = w.deadline {
+                read.push(format!("By {}", say_day(d, today)));
+            }
             compose = compose
-                .end(
-                    Chip::new("to-agent", "Agent does it")
-                        .sign(Sign::Agent)
+                .child(
+                    div()
+                        .max_w(size::peek())
+                        .step(text::body())
+                        .one_line()
+                        .text_color(look.ink.tertiary)
+                        .child(read.join(" · ")),
+                )
+                .child(
+                    Button::icon("to-agent", Sign::Agent, "Agent does it")
+                        .kind(ButtonKind::Bare)
+                        .size(ButtonSize::Small)
                         .on(agent)
-                        .on_press(act(cx, |this, _, cx| {
-                            this.places.to_agent = !this.places.to_agent;
+                        .on_press(act(cx, |s, _, cx| {
+                            s.places.to_agent = !s.places.to_agent;
                             cx.notify();
                         })),
-                )
-                .end(KeyHint("↩".into()));
+                );
         }
         let marks = self
             .places
@@ -278,6 +296,9 @@ impl Shell {
             .unwrap_or_default();
         div()
             .relative()
+            .flex_none()
+            .border_b_1()
+            .border_color(look.fill.quiet_hover)
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "down" && !e.keystroke.modifiers.modified() {
                     this.focus_place(window, cx);

@@ -105,7 +105,7 @@ pub(super) fn list(
     let (membership, rank, secondary) = parts(list);
     let index = index(list);
     let mut query=db.prepare_cached(&format!("SELECT id,title,due_date,due_time,task_deadline,task_priority,task_duration,labels,heading,status,task_steps_done,task_steps,task_owner,task_run,
-    (SELECT state FROM runs WHERE runs.id=user_resources.task_run),task_context->>'$.workspace'
+    (SELECT state FROM runs WHERE runs.id=user_resources.task_run),task_context->>'$.workspace',task_project
     FROM user_resources INDEXED BY {index} WHERE {LIVE} AND {AREA} AND {membership}
     AND (?3='' OR instr(lower(title),lower(?3)) OR instr(lower(labels),lower(?3)))
     ORDER BY {rank},{secondary},id LIMIT ?4 OFFSET ?5"))?;
@@ -139,6 +139,7 @@ pub(super) fn list(
                         .transpose()?
                         .zip(r.get::<_, Option<String>>(14)?.map(parse).transpose()?),
                     workspace: r.get::<_, Option<String>>(15)?.map(parse).transpose()?,
+                    project: r.get::<_, Option<String>>(16)?.map(parse).transpose()?,
                 })
             },
         )?
@@ -152,18 +153,39 @@ pub(super) fn list(
     })
 }
 
+pub(super) fn pin(db: &Connection, space: SpaceId, id: ResourceId) -> Result<Option<TaskPin>> {
+    db.prepare_cached(&format!(
+        "SELECT title,status,day_due,task_project,
+        (SELECT title FROM projects WHERE id=task_project AND area=?1 AND deleted=0)
+        FROM user_resources WHERE {LIVE} AND {AREA} AND id=?2"
+    ))?
+    .query_row(params![space.to_string(), id.to_string()], |r| {
+        Ok(TaskPin {
+            title: r.get(0)?,
+            state: parse(r.get(1)?)?,
+            date: r.get::<_, Option<String>>(2)?.map(parse).transpose()?,
+            project: r
+                .get::<_, Option<String>>(3)?
+                .map(parse)
+                .transpose()?
+                .zip(r.get(4)?),
+        })
+    })
+    .optional()
+}
+
 pub(super) fn suggest(
     db: &Connection,
     space: SpaceId,
     today: Date,
-    minutes: u32,
-) -> Result<Option<(String, u32, Option<Date>)>> {
-    require((1..=1440).contains(&minutes))?;
+    minutes: Option<u32>,
+) -> Result<Option<TaskSuggestion>> {
+    require(minutes.is_none_or(|m| (1..=1440).contains(&m)))?;
     db.prepare_cached(&format!(
         "SELECT title,task_duration,task_deadline FROM user_resources
-        WHERE {LIVE} AND {AREA} AND completed=0 AND day_due<=?2 AND task_duration<=?3
+        WHERE {LIVE} AND {AREA} AND completed=0 AND day_due<=?2 AND (?3 IS NULL OR task_duration<=?3)
         AND status IN ('ready','inbox') AND task_owner IN ('you','both')
-        ORDER BY task_deadline IS NULL,task_deadline,task_duration,today_order,id LIMIT 1"
+        ORDER BY task_deadline IS NULL,task_deadline,task_duration IS NULL,task_duration,today_order,id LIMIT 1"
     ))?
     .query_row(
         params![space.to_string(), today.to_string(), minutes],
@@ -195,8 +217,8 @@ pub(super) fn conflicts(
             }
             Ok(false)
         }
-        PlannerEdit::LinkRun(id, _) => stale(*id),
-        PlannerEdit::Update(t) => stale(t.id),
+        PlannerEdit::LinkRun(id, _) | PlannerEdit::Pin(id, _) => stale(*id),
+        PlannerEdit::Update(t) | PlannerEdit::Promote(t, _) => stale(t.id),
         PlannerEdit::Project(p) => stale(p.id),
         PlannerEdit::Add(_, Some((_, id))) => stale(*id),
         PlannerEdit::Add(_, None) => Ok(false),
@@ -209,6 +231,7 @@ enum Previous {
     Tasks(Vec<Task>),
     Order(TaskList, Vec<(ResourceId, i64)>),
     Added(Vec<ResourceId>),
+    Promoted(Box<Task>, ResourceId),
 }
 
 impl Edit<'_> {
@@ -288,6 +311,64 @@ impl Edit<'_> {
                     self.order(&ids, list, Some(id), true)?;
                 }
                 Previous::Added(ids)
+            }
+            PlannerEdit::Pin(id, bounds) => {
+                let t = detail(db, space, id)?;
+                require(t.state != TaskState::Cancelled && bounds.valid())?;
+                return self.open(
+                    Open::Batch(vec![(
+                        Open::Reference {
+                            kind: CardKind::Task(id),
+                            title: t.title,
+                        },
+                        Some(bounds),
+                    )]),
+                    Origin::Field,
+                );
+            }
+            PlannerEdit::Promote(mut parent, step) => {
+                let old = detail(db, space, parent.id)?;
+                require(
+                    old.context == parent.context
+                        && old.state == parent.state
+                        && !old.state.closed(),
+                )?;
+                let index = parent
+                    .plan
+                    .steps
+                    .iter()
+                    .position(|s| s.id == step && !s.completed)
+                    .ok_or(DbError::InvalidQuery)?;
+                let item = parent.plan.steps.remove(index);
+                let id = ResourceId::generate();
+                let child = Task {
+                    id,
+                    title: item.title,
+                    notes: String::new(),
+                    due: parent.due,
+                    due_time: None,
+                    deadline: None,
+                    repeat: None,
+                    project: parent.project,
+                    plan: Box::new(TaskPlan {
+                        heading: parent.plan.heading.clone(),
+                        someday: parent.plan.someday,
+                        ..Default::default()
+                    }),
+                    context: TaskContext {
+                        owner: Owner::Person,
+                        workspace: parent.context.workspace,
+                        cards: vec![],
+                        source: None,
+                        watch: None,
+                    },
+                    state: TaskState::Ready,
+                    run: false,
+                    review: false,
+                };
+                self.save_task(*parent)?;
+                self.save_task(child)?;
+                Previous::Promoted(Box::new(old), id)
             }
             PlannerEdit::Update(t) => {
                 let old = detail(db, space, t.id)?;
@@ -378,6 +459,14 @@ impl Edit<'_> {
                             unchanged(t.id)?;
                             self.save_task(t)?;
                         }
+                    }
+                    Previous::Promoted(parent, id) => {
+                        unchanged(parent.id)?;
+                        unchanged(id)?;
+                        let mut child = detail(db, space, id)?;
+                        child.state = TaskState::Cancelled;
+                        self.save_task(child)?;
+                        self.save_task(*parent)?;
                     }
                     Previous::Added(ids) => {
                         for id in ids {
