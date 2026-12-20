@@ -93,9 +93,7 @@ export class Reorder {
       Math.min(last.top - dragged.rect.top, y - this.#startY),
     );
     const centre = dragged.rect.top + dragged.rect.height / 2 + travel;
-    // A tie counts as passed only on the way down: travel stops with the row's
-    // centre on the last row's, and the first row must be reachable too.
-    const down = y > this.#startY;
+    const down = travel > 0;
     let index = 0;
     for (const [at, slot] of this.#slots.entries()) {
       if (at === this.#from) continue;
