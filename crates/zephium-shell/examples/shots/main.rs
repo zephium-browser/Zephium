@@ -428,10 +428,7 @@ fn main() -> anyhow::Result<()> {
         .build()?;
     let _guard = runtime.enter();
     let timing = std::env::var_os("SHOTS_TIMING").is_some();
-    if matches!(
-        only.as_deref(),
-        Some("settings-rest" | "account" | "morning-set")
-    ) {
+    if matches!(only.as_deref(), Some("settings-rest" | "account")) {
         return settings(&runtime, &dir);
     }
     let drawn = if timing {
@@ -446,7 +443,7 @@ fn main() -> anyhow::Result<()> {
     PAGES.with(|p| *p.borrow_mut() = drawn);
     let replays = std::env::var_os("SHOTS_RUNS").into_iter();
     let replays = replays.flat_map(|_| Moment::ALL.map(Shot::Replay));
-    if only.as_deref() == Some("settings") {
+    if matches!(only.as_deref(), Some("settings" | "morning-set")) {
         return settings(&runtime, &dir);
     }
     let facts =
@@ -1418,12 +1415,13 @@ fn render(
             let day: zephium_core::tasks::Date =
                 "2026-12-16".parse().map_err(anyhow::Error::msg)?;
             act(&mut cx, &|s, w, cx| {
-                s.set_today(day, cx);
-                s.open_calendar(i == 3, w, cx);
+                s.set_today(task_day, cx);
+                s.open_calendar_on(day, i == 3, w, cx);
                 let tasks = [
                     ("Call the printer", 0, None),
                     ("Book the studio", 0, None),
                     ("Review proofs", 0, Some("09:00")),
+                    ("Check invoice", 0, Some("09:15")),
                     ("Ship samples", 0, Some("11:30")),
                     ("Layout review", -1, Some("10:00")),
                     ("Print run", 1, Some("09:30")),

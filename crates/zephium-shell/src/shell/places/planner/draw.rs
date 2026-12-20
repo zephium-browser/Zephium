@@ -80,7 +80,7 @@ impl Shell {
             return self.render_runs(column(room), window, cx);
         }
         if self.places.planner.calendar.is_some() {
-            return self.render_calendar(room, cx);
+            return self.render_calendar(room, window, cx);
         }
         self.load_list(cx);
         if !cx.has_active_drag() {

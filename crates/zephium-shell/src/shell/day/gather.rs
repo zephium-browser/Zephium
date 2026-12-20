@@ -1,15 +1,12 @@
 //! What there is to say about the day, from what the host knows.
 
-use std::sync::Arc;
-
-use gpui::{RenderImage, SharedString};
-
 use super::plan::{Counts, Plan};
 use crate::model::WorkspaceId;
 use crate::shell::places::words::say_whole_day;
 use crate::shell::places::{DayNeed, TaskRow};
 use crate::shell::side::Peek;
 use crate::shell::Shell;
+use gpui::SharedString;
 
 /// The most workspaces it offers to go back to.
 const LEFT: usize = 3;
@@ -17,7 +14,6 @@ const LEFT: usize = 3;
 /// Work that ended and has not been looked at.
 pub(super) struct Done {
     pub task: TaskRow,
-    pub picture: Option<Arc<RenderImage>>,
 }
 
 /// A workspace to go back to.
@@ -61,25 +57,28 @@ impl Day {
     }
 }
 
-/// "3 things need you, 2 tasks are due."
 fn summary(needs: usize, done: usize, due: usize, changes: usize) -> String {
-    let one_or = |n: usize, one: &str, many: &str| match n {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        n => Some(format!("{n} {many}")),
+    let count = |n, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut parts = Vec::new();
+    if due > 0 {
+        parts.push(count(due, "task is due", "tasks are due"))
+    }
+    if needs > 0 {
+        parts.push(count(needs, "thing needs you", "things need you"))
+    }
+    if done > 0 {
+        parts.push(count(done, "run finished", "runs finished"))
+    }
+    if changes > 0 {
+        parts.push(count(changes, "new finding", "new findings"))
+    }
+    let Some(last) = parts.pop() else {
+        return "Nothing needs you today.".into();
     };
-    let parts: Vec<_> = [
-        one_or(needs, "thing needs you", "things need you"),
-        one_or(done, "run finished", "runs finished"),
-        one_or(due, "task is due", "tasks are due"),
-        one_or(changes, "change", "changes"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    match parts.as_slice() {
-        [] => "Nothing needs you today.".into(),
-        all => format!("{}.", all.join(", ")),
+    if parts.is_empty() {
+        format!("{last}.")
+    } else {
+        format!("{} and {last}.", parts.join(", "))
     }
 }
 
@@ -91,14 +90,7 @@ impl Shell {
         let done: Vec<_> = self
             .finished()
             .into_iter()
-            .map(|task| Done {
-                picture: task
-                    .outcome
-                    .as_ref()
-                    .and_then(|outcome| outcome.picture.clone())
-                    .or_else(|| self.picture_of_run(&task)),
-                task,
-            })
+            .map(|task| Done { task })
             .collect();
         let left = self.left_off();
         let first = changes.is_empty()
@@ -120,14 +112,6 @@ impl Shell {
             left,
             changes,
         }
-    }
-
-    /// A card this work left behind that has a picture.
-    fn picture_of_run(&self, task: &TaskRow) -> Option<Arc<RenderImage>> {
-        let (stored, _) = self.store.state.attention.tasks.get(&task.id)?;
-        let board = self.board.borrow();
-        let mut cards = stored.context.cards.iter();
-        cards.find_map(|card| board.media.picture(*card))
     }
 
     /// Workspaces worth going back to, the last one open first.
@@ -176,7 +160,7 @@ mod tests {
         assert_eq!(summary(1, 0, 0, 0), "1 thing needs you.");
         assert_eq!(
             summary(2, 1, 3, 0),
-            "2 things need you, 1 run finished, 3 tasks are due."
+            "3 tasks are due, 2 things need you and 1 run finished."
         );
     }
 }

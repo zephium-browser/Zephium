@@ -1,7 +1,11 @@
 //! The data stays with the answer or collection. Only the choice of view
 //! and sort order belong to this particular occurrence on screen.
 use super::{words, Bars, Cite, Grid, Scale, Trace};
-use crate::tokens::{line, radius, space, text, ActiveLook};
+use crate::{
+    parts::{Button, ButtonKind, ButtonSize, Segment, Segmented},
+    sign::Sign,
+    tokens::{line, radius, space, text, ActiveLook},
+};
 use gpui::{
     canvas, div, fill, point, prelude::*, relative, AnyElement, App, PathBuilder, SharedString,
     Window,
@@ -30,7 +34,7 @@ pub struct Living {
     sources: Vec<Vec<Option<Cite>>>,
     scale: Scale,
     grid: Option<Grid>,
-    bars: Option<Bars>,
+    bar_chart: bool,
 }
 
 fn amount(s: &str) -> Option<(f64, &str, &str)> {
@@ -79,7 +83,7 @@ impl Living {
             trace: None,
             sources: Vec::new(),
             grid: None,
-            bars: None,
+            bar_chart: false,
         }
     }
 
@@ -134,7 +138,7 @@ impl Living {
             scale: bars.scale,
             trace: Some(bars.trace.clone()),
             sources,
-            bars: Some(bars),
+            bar_chart: true,
             grid: None,
         }
     }
@@ -150,7 +154,7 @@ impl RenderOnce for Living {
                 && s.as_bytes()[7] == b'-'
                 && s.bytes().filter(u8::is_ascii_digit).count() == 8
         });
-        let initial = if self.bars.is_some() {
+        let initial = if self.bar_chart {
             View::Bar
         } else if dated && self.grid.is_none() && !self.numbers.is_empty() {
             View::Line
@@ -166,6 +170,7 @@ impl RenderOnce for Living {
         let choice = *state.read(cx);
         let mut root = div()
             .id(self.key.clone())
+            .group(self.key.clone())
             .flex()
             .flex_col()
             .gap(z.of(space::s4()));
@@ -196,111 +201,112 @@ impl RenderOnce for Living {
             });
         }
         if cols > 0 {
-            let mut tools = div()
-                .id("views")
+            let series = values.len();
+            let index = choice.hover.filter(|&i| i < series).unwrap_or(series - 1);
+            let name = short(&self.rows[index + 1][0]);
+            let main = self.rows[index + 1][c].clone();
+            let mut caption = if cols > 1 {
+                format!("{} · {name}", head[c])
+            } else {
+                name
+            };
+            if index > 0 && (dated || weekday(&self.rows[index + 1][0])) {
+                let prior = values[index - 1];
+                let pct = (values[index] - prior) / prior.abs() * 100.;
+                if pct.is_finite() {
+                    caption = format!("{pct:+.1}%  ·  {caption}");
+                }
+            }
+            let mut views = vec![
+                (View::Table, "Table", Sign::Table),
+                (View::Line, "Line", Sign::Money),
+                (View::Bar, "Bar", Sign::Bars),
+            ];
+            if shares {
+                views.push((View::Share, "Share", Sign::Proportions))
+            }
+            let selected = views.iter().position(|v| v.0 == view).unwrap_or_default();
+            let items = views
+                .iter()
+                .map(|&(_, name, sign)| Segment::icon(name, sign))
+                .collect();
+            let mode = state.clone();
+            let selector =
+                Segmented::new("views", "View", items, selected).on_change(move |i, _, cx| {
+                    mode.update(cx, |v, cx| {
+                        v.view = views[i].0;
+                        v.hover = None;
+                        cx.notify()
+                    })
+                });
+            let sort = state.clone();
+            let direction = match choice.order {
+                1 => Sign::Up,
+                -1 => Sign::Down,
+                _ => Sign::Unfold,
+            };
+            let icon = |id, sign, label| {
+                Button::icon(id, sign, label)
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+            };
+            let mut controls = div()
+                .id("options")
+                .focusable()
+                .tab_stop(false)
+                .bg(look.tone.raised)
+                .rounded_full()
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
-                .overflow_x_scroll()
-                .gap(z.of(space::s2()));
-            for (i, (name, target)) in [
-                ("Table", Some(View::Table)),
-                ("Line", Some(View::Line)),
-                ("Bar", Some(View::Bar)),
-                ("Share", Some(View::Share)),
-                (
-                    match choice.order {
-                        1 => "↑",
-                        -1 => "↓",
-                        _ => "Sort",
-                    },
-                    None,
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if target == Some(View::Share) && !shares {
-                    continue;
-                }
-                let state = state.clone();
-                let change = move |cx: &mut App| {
-                    state.update(cx, |v, cx| {
-                        if let Some(mode) = target {
-                            v.view = mode;
-                        } else {
+                .gap(z.of(space::s2()))
+                .opacity(0.)
+                .group_hover(self.key.clone(), |el| el.opacity(1.))
+                .in_focus(|el| el.opacity(1.))
+                .child(selector)
+                .child(
+                    icon("order", direction, "Sort by value").on_press(move |_, cx| {
+                        sort.update(cx, |v, cx| {
                             v.order = match v.order {
                                 0 => 1,
                                 1 => -1,
                                 _ => 0,
                             };
-                        }
-                        v.hover = None;
-                        cx.notify();
-                    })
-                };
-                let click = change.clone();
-                tools = tools.child(
-                    div()
-                        .id(("view", i))
-                        .flex_none()
-                        .role(gpui::Role::Button)
-                        .aria_label(name)
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .px(z.of(space::s6()))
-                        .py(z.of(space::s4()))
-                        .rounded(z.of(radius::row()))
-                        .when(target == Some(view), |el| el.bg(look.fill.quiet_on))
-                        .hover(move |e| e.bg(look.fill.quiet_hover))
-                        .focus(move |e| e.bg(look.fill.quiet_on))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            click(cx)
-                        })
-                        .on_key_down(move |e, _, cx| {
-                            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation();
-                                change(cx)
-                            }
-                        })
-                        .child(words(
-                            name,
-                            text::small(),
-                            1,
-                            if target == Some(view) {
-                                look.ink.primary
-                            } else {
-                                look.ink.secondary
-                            },
-                            z,
-                        )),
+                            v.hover = None;
+                            cx.notify()
+                        });
+                    }),
                 );
-            }
             if cols > 1 {
-                let state = state.clone();
-                tools = tools.child(
-                    div()
-                        .id("metric")
-                        .flex_none()
-                        .cursor_pointer()
-                        .px(z.of(space::s6()))
-                        .on_click(move |_, _, cx| {
-                            state.update(cx, |v, cx| {
-                                v.column = (col + 1) % cols;
-                                cx.notify();
-                            })
+                let metric = state.clone();
+                controls = controls.child(
+                    icon("metric", Sign::Split, "Next numeric column").on_press(move |_, cx| {
+                        metric.update(cx, |v, cx| {
+                            v.column = (col + 1) % cols;
+                            v.hover = None;
+                            cx.notify()
                         })
-                        .child(words(
-                            format!("{} ›", head[c]),
-                            text::small(),
-                            1,
-                            look.ink.primary,
-                            z,
-                        )),
+                    }),
                 );
             }
-            root = root.child(tools);
+            root = root.child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(z.of(space::s8()))
+                    .flex_none()
+                    .child(words(main, text::heading(), 1, look.ink.primary, z))
+                    .child(div().min_w_0().flex_1().child(words(
+                        caption,
+                        text::small(),
+                        1,
+                        look.ink.secondary,
+                        z,
+                    )))
+                    .child(div().absolute().right_0().child(controls)),
+            );
         }
         if view == View::Table
             && let Some(mut grid) = self.grid.take()
@@ -312,12 +318,6 @@ impl RenderOnce for Living {
                 .chain(grid.rows[n..].iter().cloned())
                 .collect();
             return root.child(grid);
-        }
-        if view == View::Bar
-            && let Some(mut bars) = self.bars.take()
-        {
-            bars.bars = order.iter().map(|&i| bars.bars[i].clone()).collect();
-            return root.child(bars);
         }
         let wire = |el: gpui::Stateful<gpui::Div>, i: usize| {
             if let Some(trace) = &self.trace {
@@ -340,7 +340,7 @@ impl RenderOnce for Living {
         };
         let row_height = z.of(text::body().line + space::s12());
         let mut body = div().id("data").flex().flex_col().overflow_y_scroll();
-        if self.grid.is_none() && self.bars.is_none() {
+        if self.grid.is_none() && !self.bar_chart {
             body = body.max_h(row_height * 6.);
         }
         if view == View::Table {
@@ -365,7 +365,11 @@ impl RenderOnce for Living {
                             .min_w(width)
                             .when(j > 0, |e| e.flex().justify_end())
                             .child(words(
-                                word.clone(),
+                                if j == 0 && dated {
+                                    short(word).into()
+                                } else {
+                                    word.clone()
+                                },
                                 if i == 0 { text::small() } else { text::body() },
                                 1,
                                 if i == 0 {
@@ -386,151 +390,239 @@ impl RenderOnce for Living {
                     .child(body.min_w(width * head.len() as f32)),
             );
         }
+        let hit = |i: usize| {
+            let state = state.clone();
+            div().id(("hover", i)).on_hover(move |over, _, cx| {
+                state.update(cx, |v, cx| {
+                    if *over {
+                        v.hover = Some(i)
+                    } else if v.hover == Some(i) {
+                        v.hover = None
+                    }
+                    cx.notify()
+                })
+            })
+        };
+        let count = order.len();
+        if view == View::Share {
+            let mut strip = div()
+                .flex()
+                .flex_none()
+                .h(z.of(text::label().line))
+                .rounded(z.of(radius::row()))
+                .overflow_hidden();
+            for (j, &i) in order.iter().enumerate() {
+                let tone = look.focus.opacity([1., 0.46, 0.78, 0.3, 0.62][j % 5]);
+                let label = format!("{:.1}%   {}", values[i] / total * 100., self.rows[i + 1][c]);
+                strip = strip.child(
+                    hit(i)
+                        .w(relative((values[i] / total) as f32))
+                        .h_full()
+                        .bg(tone)
+                        .border_r(line::edge())
+                        .border_color(look.tone.raised),
+                );
+                body = body.child(wire(
+                    div()
+                        .id(("share", i))
+                        .flex()
+                        .items_center()
+                        .gap(z.of(space::s8()))
+                        .flex_none()
+                        .h(row_height)
+                        .child(div().size(z.of(space::s8())).rounded_full().bg(tone))
+                        .child(div().flex_1().min_w_0().child(words(
+                            short(&self.rows[i + 1][0]),
+                            text::body(),
+                            1,
+                            look.ink.primary,
+                            z,
+                        )))
+                        .child(words(label, text::label(), 1, look.ink.secondary, z)),
+                    i,
+                ));
+            }
+            return root.child(strip).child(body);
+        }
         let low = values.iter().copied().fold(0., f64::min);
         let high = values.iter().copied().fold(0., f64::max);
+        let high = if high == low { 1. } else { high };
         let span = (high - low).max(f64::MIN_POSITIVE);
-        if view == View::Line {
-            let count = order.len();
-            let index = choice.hover.filter(|&i| i < count).unwrap_or(count - 1);
-            let row = &self.rows[order[index] + 1];
-            let points: Vec<_> = order
-                .iter()
-                .map(|&i| ((values[i] - low) / span) as f32)
-                .collect();
-            let line = canvas(
-                |_, _, _| {},
-                move |b, _, window, _| {
-                    let mut path = PathBuilder::stroke(z.of(line::link()));
+        let base = (-low / span) as f32;
+        let points: Vec<_> = order
+            .iter()
+            .map(|&i| ((values[i] - low) / span) as f32)
+            .collect();
+        let mark = choice
+            .hover
+            .and_then(|i| order.iter().position(|&r| r == i))
+            .unwrap_or(count - 1);
+        let plot = canvas(
+            |_, _, _| {},
+            move |b, _, window, _| {
+                let step = b.size.width / count as f32;
+                let at = |i: usize, n: f32| {
+                    point(
+                        b.left() + step * (i as f32 + 0.5),
+                        b.bottom() - b.size.height * n,
+                    )
+                };
+                for f in [0., 0.5, 1.] {
+                    window.paint_quad(fill(
+                        gpui::Bounds::new(
+                            point(b.left(), at(0, f).y),
+                            gpui::size(b.size.width, line::edge()),
+                        ),
+                        look.guide,
+                    ));
+                }
+                let tone = look.focus;
+                if view == View::Line {
+                    let mut path = PathBuilder::stroke(z.of(space::s2()));
+                    let mut shade = PathBuilder::fill();
+                    shade.move_to(at(0, 0.));
                     for (i, &n) in points.iter().enumerate() {
-                        let at = point(
-                            b.left() + b.size.width * ((i as f32 + 0.5) / count as f32),
-                            b.bottom() - b.size.height * n,
-                        );
+                        let p = at(i, n);
                         if i == 0 {
-                            path.move_to(at);
+                            path.move_to(p)
                         } else {
-                            path.line_to(at);
+                            path.line_to(p)
                         }
-                        let r = z.of(if index == i { space::s4() } else { space::s2() });
+                        shade.line_to(p)
+                    }
+                    shade.line_to(at(count - 1, 0.));
+                    shade.close();
+                    if let Ok(area) = shade.build() {
+                        window.paint_path(area, tone.opacity(0.08))
+                    }
+                    if let Ok(curve) = path.build() {
+                        window.paint_path(curve, tone)
+                    }
+                    for (i, &n) in points.iter().enumerate() {
+                        let r = z.of(if i == mark || i + 1 == count {
+                            space::s4()
+                        } else {
+                            space::s2()
+                        });
                         window.paint_quad(
                             fill(
-                                gpui::Bounds::new(at - point(r, r), gpui::size(r * 2., r * 2.)),
-                                look.focus,
+                                gpui::Bounds::new(
+                                    at(i, n) - point(r, r),
+                                    gpui::size(r * 2., r * 2.),
+                                ),
+                                tone,
                             )
                             .corner_radii(r),
                         );
                     }
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, look.focus);
+                } else {
+                    let width = (step * 0.68).min(row_height);
+                    for (i, &n) in points.iter().enumerate() {
+                        let h = b.size.height * (base - n).abs();
+                        let p = at(i, base.max(n)) - point(width * 0.5, gpui::Pixels::ZERO);
+                        let r = z.of(space::s4()).min(h * 0.5).min(width * 0.5);
+                        window.paint_quad(
+                            fill(
+                                gpui::Bounds::new(p, gpui::size(width, h)),
+                                tone.opacity(if i == mark { 1. } else { 0.65 }),
+                            )
+                            .corner_radii(r),
+                        );
                     }
-                },
-            )
-            .size_full();
-            let mut hit = div().absolute().inset_0().flex();
-            for (i, &r) in order.iter().enumerate() {
-                let state = state.clone();
-                hit = hit.child(wire(
-                    div()
-                        .id(("point", i))
-                        .flex_1()
-                        .h_full()
-                        .on_hover(move |over, _, cx| {
-                            state.update(cx, |s, cx| {
-                                if *over {
-                                    s.hover = Some(i);
-                                } else if s.hover == Some(i) {
-                                    s.hover = None;
-                                }
-                                cx.notify();
-                            })
-                        }),
-                    r,
-                ));
-            }
-            return root
-                .child(words(
-                    format!("{}   {}", row[0], row[c]),
-                    text::label(),
-                    1,
-                    look.ink.primary,
-                    z,
-                ))
-                .child(
-                    div()
-                        .relative()
-                        .h(row_height * 3.)
-                        .py(z.of(space::s8()))
-                        .child(line)
-                        .child(hit),
-                )
+                }
+            },
+        )
+        .size_full();
+        let mut targets = div().absolute().inset_0().flex();
+        for &i in &order {
+            targets = targets.child(
+                hit(i)
+                    .flex_1()
+                    .h_full()
+                    .child(wire(div().id(("point", i)).size_full(), i)),
+            );
+        }
+        let ticks = |n: f64| {
+            let label = if n != 0. && !(0.01..1e6).contains(&n.abs()) {
+                format!("{n:.1e}")
+            } else if n.fract() == 0. {
+                format!("{n:.0}")
+            } else {
+                format!("{n:.2}")
+            };
+            words(label, text::small(), 1, look.ink.tertiary, z)
+        };
+        let mut axis = div().flex();
+        for (i, &index) in order.iter().enumerate() {
+            let show = count <= 5 || i == 0 || i == count - 1 || i == count / 2;
+            axis = axis.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .justify_center()
+                    .when(show, |e| {
+                        e.child(words(
+                            short(&self.rows[index + 1][0]),
+                            text::small(),
+                            1,
+                            look.ink.secondary,
+                            z,
+                        ))
+                    }),
+            );
+        }
+        let height = row_height * 5.;
+        root.child(
+            div()
+                .flex()
+                .gap(z.of(space::s8()))
                 .child(
                     div()
                         .flex()
+                        .flex_col()
                         .justify_between()
-                        .children([0, count - 1].map(|i| {
-                            words(
-                                self.rows[order[i] + 1][0].clone(),
-                                text::small(),
-                                1,
-                                look.ink.secondary,
-                                z,
-                            )
-                        })),
-                );
-        }
-        for i in order {
-            let row = &self.rows[i + 1];
-            let val = values[i];
-            let (left, width, label) = if view == View::Share {
-                (
-                    0.,
-                    val / total,
-                    format!("{:.1}%  ·  {}", 100. * val / total, row[c]),
+                        .h(height + z.of(text::small().line))
+                        .child(ticks(high))
+                        .child(ticks((high + low) / 2.))
+                        .child(ticks(low)),
                 )
-            } else {
-                (
-                    (val.min(0.) - low) / span,
-                    val.abs() / span,
-                    row[c].to_string(),
-                )
-            };
-            let bar = div()
-                .relative()
-                .h(z.of(space::s4()))
-                .rounded_full()
-                .bg(look.fill.quiet)
                 .child(
                     div()
-                        .absolute()
-                        .left(relative(left as f32))
-                        .h_full()
-                        .w(relative(width as f32))
-                        .rounded_full()
-                        .bg(look.focus),
-                );
-            body = body.child(wire(
-                div()
-                    .id(("bar", i))
-                    .flex_none()
-                    .h(row_height)
-                    .hover(move |e| e.bg(look.fill.quiet))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .child(words(
-                                row[0].clone(),
-                                text::small(),
-                                1,
-                                look.ink.secondary,
-                                z,
-                            ))
-                            .child(words(label, text::small(), 1, look.ink.primary, z)),
-                    )
-                    .child(bar),
-                i,
-            ));
-        }
-        root.child(body)
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(z.of(space::s8()))
+                        .pt(z.of(text::small().line * 0.5))
+                        .child(div().relative().h(height).child(plot).child(targets))
+                        .child(axis),
+                ),
+        )
     }
+}
+
+fn weekday(s: &str) -> bool {
+    matches!(
+        s,
+        "Monday" | "Tuesday" | "Wednesday" | "Thursday" | "Friday" | "Saturday" | "Sunday"
+    )
+}
+
+fn short(s: &str) -> String {
+    if weekday(s) {
+        return s[..3].to_owned();
+    }
+    if s.len() == 10
+        && s.as_bytes()[4] == b'-'
+        && s.as_bytes()[7] == b'-'
+        && s.bytes().filter(u8::is_ascii_digit).count() == 8
+        && let (Ok(m @ 1..=12), Ok(d @ 1..=31)) = (s[5..7].parse::<usize>(), s[8..].parse::<u8>())
+    {
+        let month = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ][m - 1];
+        return format!("{d} {month}");
+    }
+    s.to_owned()
 }

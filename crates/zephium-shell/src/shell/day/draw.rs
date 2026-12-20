@@ -2,13 +2,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, px, AnyElement, Context, Corners, Div, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Window,
+    div, px, AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled, Window,
 };
 use zephium_canvas::model::{Point, Rect};
 use zephium_ui::material::focus_ring;
-use zephium_ui::parts::card::{frame, pane, pane_corner, Hold};
+use zephium_ui::parts::card::Hold;
 use zephium_ui::parts::{Check, Checked, RunMark, RunState, Tone, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look, Near, Step};
@@ -16,12 +16,9 @@ use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look, Near,
 use super::gather::{Day, Done, Left};
 use super::plan::{listed, Item, RESULTS};
 use super::DayLayer;
-use crate::shell::paint;
+
 use crate::shell::places::words::say_day;
 use crate::shell::places::{DayNeed, TaskRow, TaskState};
-
-/// How wide a finished thing's picture is, as a part of its height.
-const PICTURE: f32 = 1.15;
 
 /// Places things of the sheet in the window.
 #[derive(Clone, Copy)]
@@ -77,7 +74,6 @@ impl Sheet {
             .flex()
             .items_center()
             .gap(near.of(space::s8()))
-            .px(near.of(space::s8()))
             .child(self.slot(mark))
             .child(
                 div()
@@ -163,65 +159,50 @@ impl Sheet {
             .flex()
             .items_center()
             .gap(self.near.of(space::s8()))
-            .px(self.near.of(space::s8()))
             .child(self.slot(mark))
             .child(words)
     }
 
-    /// Finished work: its picture, its name and what came of it.
-    fn done(&self, done: &Done, high: Pixels) -> Div {
-        let Self { look, near, .. } = *self;
-        let inside = high - frame() * 2.;
-        let corner = near.of(pane_corner());
-        let picture = done.picture.clone().map(|picture| {
-            let shown = canvas(
-                |_, _, _| {},
-                move |at, _, window, _| {
-                    paint::cover(window, at, Corners::all(corner), picture.clone())
-                },
-            )
-            .w(near.of((inside.min(size::kept() - space::s16()) * PICTURE).round()))
-            .h(near.of(inside));
-            pane(shown, corner, &look)
-        });
+    fn done(&self, done: &Done) -> Div {
+        let look = self.look;
         let outcome = done.task.outcome.clone().unwrap_or_default();
-        // Work that says nothing about itself is told by its name alone.
-        let line = Some(outcome.line).filter(|line| *line != done.task.title);
-        let home = done.task.workspace.as_ref().map(|(_, name)| name.clone());
-        let foot = [done.task.space.clone(), home, outcome.when];
-        let foot: Vec<_> = foot
-            .into_iter()
-            .flatten()
-            .filter(|part| !part.trim().is_empty())
-            .collect();
-        let words = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px(near.of(space::s12()))
-            .py(near.of(space::s8()))
-            .gap(near.of(space::s2()))
-            .child(self.line(done.task.title.clone(), text::label(), look.ink.primary))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .step(near.step(text::small()))
-                    .text_color(look.ink.secondary)
-                    .lines(super::plan::RESULT_LINES)
-                    .children(line),
-            )
-            .child(self.line(foot.join(" · "), text::caption(), look.ink.tertiary));
+        let title = done.task.title.clone();
+        let (main, detail) = if let Some(lead) = number_first(&outcome.line) {
+            let (metric, rest) = lead;
+            let info = if rest.is_empty() {
+                title
+            } else {
+                format!("{title} · {rest}").into()
+            };
+            (metric.into(), info)
+        } else {
+            let detail = if outcome.line == title {
+                SharedString::default()
+            } else {
+                outcome.line
+            };
+            (title, detail)
+        };
         div()
-            .flex()
             .size_full()
-            .flex_row()
-            .p(near.of(frame()))
-            .children(picture)
-            .child(words)
+            .flex()
+            .items_center()
+            .gap(self.near.of(space::s12()))
+            .child(div().max_w(gpui::relative(0.5)).child(self.line(
+                main,
+                text::label(),
+                look.ink.primary,
+            )))
+            .child(div().flex_1().min_w_0().child(self.line(
+                detail,
+                text::small(),
+                look.ink.secondary,
+            )))
+            .child(div().flex_none().child(self.line(
+                outcome.when.unwrap_or_default(),
+                text::small(),
+                look.ink.secondary,
+            )))
     }
 
     fn left(&self, left: &Left, wide: Pixels, hold: Hold) -> Div {
@@ -335,7 +316,7 @@ impl DayLayer {
             }
             Item::Done(i) => {
                 let done = day.done.get(i)?;
-                let tile = sheet.done(done, px(at.size.y));
+                let tile = sheet.done(done);
                 (done.task.title.clone(), self.on_row(tile, item, sheet))
             }
             Item::Left(i) => {
@@ -414,7 +395,6 @@ impl Render for DayLayer {
                 sheet.place(*at).child(
                     sheet
                         .line(*name, text::label(), look.ink.secondary)
-                        .pl(near.of(space::s16()))
                         .pt(near.of(space::s8())),
                 )
             });
@@ -435,4 +415,21 @@ impl Render for DayLayer {
             .collect();
         root.children(title).children(lists).children(items)
     }
+}
+
+// Keep qualifiers and signs. Only reorder an explicit label/value pair.
+fn number_first(line: &str) -> Option<(String, &str)> {
+    let (label, value) = line.split_once(": ").or_else(|| line.split_once(" is "))?;
+    if label.len() > 40
+        || !value
+            .trim_start_matches(['$', '€', '£', '+', '-', '−'])
+            .starts_with(|c: char| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let end = value.find([' ', ';']).unwrap_or(value.len());
+    let amount = &value[..end];
+    let bare = amount.trim_end_matches(',');
+    let rest = value[bare.len()..].trim_start_matches([',', ';', ' ']);
+    Some((format!("{bare} {label}"), rest))
 }

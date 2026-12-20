@@ -290,7 +290,7 @@ impl Shell {
 
     /// Escape in a place: first out of what is written, then out of it.
     pub(super) fn places_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.everyday_escape(window, cx) {
+        if self.cancel_slot(window, cx) || self.everyday_escape(window, cx) {
             return;
         }
         if self.fold_task(cx) || self.cancel_command() || self.places.editing.take().is_some() {

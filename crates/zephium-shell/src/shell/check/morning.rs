@@ -30,7 +30,15 @@ impl<H: Capture> Check<'_, H> {
         self.key("escape")?;
         self.picture("morning", None).await?;
         self.submit("/calendar", |p| matches!(p, Pick::Calendar))?;
-        self.pause(320).await;
+        ensure!(
+            self.wait("calendar loaded the task", |s| s
+                .calendar_agenda()
+                .is_some_and(|a| a
+                    .tasks
+                    .iter()
+                    .any(|t| t.title == "Proof the cover")))
+                .await?
+        );
         self.key("tab")?;
         self.key("down")?;
         ensure!(
@@ -38,7 +46,14 @@ impl<H: Capture> Check<'_, H> {
                 .is_some_and(|t| t.due_time.as_deref() == Some("09:00")))
                 .await?
         );
-        self.pause(200).await;
+        ensure!(
+            self.wait("calendar refreshed its revision", |s| s
+                .calendar_agenda()
+                .is_some_and(|a| a.tasks.iter().any(|t| t.title
+                    == "Proof the cover"
+                    && t.time.as_deref() == Some("09:00"))))
+                .await?
+        );
         self.key("shift-down")?;
         ensure!(
             self.wait("extended the block", |s| task(s)
