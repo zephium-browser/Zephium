@@ -19,6 +19,7 @@ measure = ["gpui/profiler", "gpui/test-support", "gpui_platform/text-system"]
 check-app = [
     "dep:serde", "dep:serde_json",
     "zephium-page-surface/check-app",
+    "zephium-search/check-pages",
     "gpui/test-support", "gpui_platform/test-support",
 ]
 

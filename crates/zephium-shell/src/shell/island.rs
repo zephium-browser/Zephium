@@ -181,6 +181,13 @@ impl Shell {
         (Over::Line(line.word()), Some(row))
     }
 
+    /// Whether the canvas's own tools are there: never over an open page.
+    pub(super) fn has_tools(&self, cx: &Context<Self>) -> bool {
+        self.places.open.is_none()
+            && self.beside_card(cx) > 0.
+            && (self.dock.target() >= 0.5 || self.is_today())
+    }
+
     /// Draws the island into the canvas, `well` large, and says what it covers.
     pub(super) fn render_island(
         &mut self,
@@ -192,7 +199,7 @@ impl Shell {
             return None;
         }
         let beside = self.beside_card(cx);
-        let has_tools = beside > 0. && (self.dock.target() >= 0.5 || self.is_today());
+        let has_tools = self.has_tools(cx);
         let most = well.width - space::s16() * 2.;
         let wide = size::ask().min(most - Island::pad() * 2.);
         let (over, held) = self.over_island(wide, cx);

@@ -2831,4 +2831,16 @@ pub(crate) mod tab_preview {
     ) {
         done(None);
     }
+    pub(crate) struct ResultsCapture;
+    impl ResultsCapture {
+        pub(crate) fn cancel(&self) {}
+    }
+    pub(crate) fn capture_results(
+        _view: &wry::WebView,
+        _region: crate::ResultsRegion,
+        done: Box<dyn FnOnce(Option<crate::ResultsFrame>) + Send>,
+    ) -> Option<std::rc::Rc<ResultsCapture>> {
+        done(None);
+        None
+    }
 }

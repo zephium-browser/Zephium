@@ -146,6 +146,37 @@ async fn the_subject_keeps_its_own_links_and_independent_media() {
         Some("acme.com")
     );
     assert!(story.about.parts.iter().any(|p| p.name == "Pricing"));
+    assert!(story.about.places.is_empty());
+    let home = story.about.url.clone().unwrap();
+    let html = br#"<nav>
+        <a href="https://x.com/acme">Follow</a>
+        <a href="https://github.com/acme">Code</a>
+        <a href="https://discord.gg/inviteCode">Chat</a>
+        <a href="https://youtube.com/@acme">Watch</a>
+        <a href="https://instagram.com/acme">Pictures</a>
+        <a href="https://linkedin.com/company/acme">Company</a>
+        <a href="/login">Log in</a>
+        <a href="/pricing">Plans</a>
+    </nav>"#;
+    let doc =
+        zephium_map::Doc::from_html(&home, html, None, zephium_map::DocLimits::SITE_PAGE).unwrap();
+    let mut story = story;
+    story.fill_page(&home, Some(&detail(&doc)));
+    let mut accounts: Vec<_> = story.about.places.iter().map(|p| p.name.as_str()).collect();
+    accounts.sort_unstable();
+    assert_eq!(
+        accounts,
+        ["Discord", "GitHub", "Instagram", "LinkedIn", "X", "YouTube"]
+    );
+    assert_eq!(
+        story
+            .about
+            .parts
+            .iter()
+            .filter(|p| p.name == "Pricing")
+            .count(),
+        1
+    );
     assert!(story
         .about
         .places

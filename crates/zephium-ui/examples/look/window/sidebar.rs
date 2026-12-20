@@ -94,8 +94,12 @@ impl Workspace {
         let workspaces = self.desks.workspaces();
         let names = APPS.iter().zip(&self.pictures.apps).enumerate();
         let apps = names.map(|(i, (name, icon))| SidebarApp {
+            key: i as u128,
+            sound: false,
+            shortcut: None,
             name: (*name).into(),
             icon: icon.clone(),
+            selected: false,
             open: false,
             news: i == 0,
         });

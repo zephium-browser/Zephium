@@ -1,0 +1,160 @@
+Apple
+Apple Inc.
+Google
+Facebook
+YouTube
+TikTok
+X
+Twitter
+WhatsApp
+Instagram
+Pinterest
+LinkedIn
+Reddit
+Discord
+Telegram
+Snapchat
+Twitch
+Spotify
+Gmail
+Google Calendar
+Google Maps
+Google Drive
+Google Docs
+GitHub
+GitLab
+Bitbucket
+Stack Overflow
+Visual Studio Code
+Visual Studio
+Xcode
+Android Studio
+IntelliJ IDEA
+PyCharm
+JetBrains
+JetBrains Rider
+Rust
+Python
+Java
+JavaScript
+TypeScript
+C++
+C#
+Go
+Swift
+Kotlin
+Ruby
+PHP
+Django
+Flask
+React
+Angular
+Vue.js
+Node.js
+Next.js
+Svelte
+Vite
+Docker
+Kubernetes
+Git
+Linux
+Ubuntu
+Debian
+Arch Linux
+Fedora Linux
+Mozilla Firefox
+Firefox
+Google Chrome
+Brave
+Safari
+Vivaldi
+Microsoft Edge
+Opera
+Tor Browser
+Arc
+ARC
+Notion
+Linear
+Linear Technology
+Figma
+Slack
+Microsoft Teams
+Stripe
+PayPal
+Amazon
+Apple Music
+Netflix
+Disney+
+Hulu
+Prime Video
+Wikimedia Commons
+Wikipedia
+Wiktionary
+Wikidata
+ChatGPT
+Claude
+OpenAI
+Anthropic
+Gemini
+Perplexity AI
+Midjourney
+Canva
+Blender
+Godot
+Unity
+Unreal Engine
+Minecraft
+Fortnite
+Roblox
+Steam
+Valve Corporation
+Epic Games
+Adobe
+Adobe Photoshop
+Adobe Illustrator
+Zoom
+Dropbox
+Obsidian
+Evernote
+Todoist
+Trello
+Asana
+Jira
+Atlassian
+Confluence
+Miro
+Raycast
+Alfred
+Bing
+DuckDuckGo
+Vimeo
+SoundCloud
+Airbnb
+Booking.com
+Uber
+eBay
+IKEA
+Zalando
+Allegro
+OLX
+Duolingo
+Khan Academy
+Coursera
+MIT
+Stanford University
+University of Cambridge
+University of Oxford
+University of Warsaw
+Harvard University
+BBC
+CNN
+The New York Times
+The Guardian
+Le Monde
+Der Spiegel
+El País
+NASA
+ESA
+UNESCO
+United Nations
+World Health Organization

@@ -14,6 +14,29 @@ const AWAY: f32 = 40_000.;
 impl<H: Capture> Check<'_, H> {
     pub(super) async fn fresh(&mut self) -> Result<()> {
         let previous = self.update(|s, _, _| s.workspace())?;
+        // A blank workspace is already fresh. Leave it before testing creation.
+        if self.update(|s, _, _| {
+            let ws = &s.store.state.canvas.workspace;
+            ws.day.is_none() && ws.name.is_empty() && ws.hint.is_none()
+        })? {
+            self.update(|s, w, cx| {
+                if let Some(today) = s
+                    .store
+                    .state
+                    .places
+                    .active
+                    .iter()
+                    .find(|row| row.day.is_some())
+                {
+                    s.switch_workspace(today.id, w, cx);
+                }
+            })?;
+            ensure!(
+                self.wait("left blank workspace", |s| s.workspace() != previous)
+                    .await?
+            );
+        }
+        let previous = self.update(|s, _, _| s.workspace())?;
         self.update(Shell::create_workspace)?;
         ensure!(
             self.wait("fresh workspace", |s| s.workspace().is_some()
@@ -215,6 +238,24 @@ impl<H: Capture> Check<'_, H> {
         ensure!(
             self.wait("workspace named from the question", |s| {
                 s.store.state.canvas.workspace.name == "Compare the A7C II and A7 III"
+            })
+            .await?
+        );
+        ensure!(
+            self.wait("finished answer has its values", |s| {
+                let Some(key) = s.connected.agent.key else {
+                    return false;
+                };
+                s.store
+                    .state
+                    .attention
+                    .outcomes
+                    .get(&key.run)
+                    .is_some_and(|o| {
+                        o.line.contains("9")
+                            && o.line.contains("700")
+                            && !o.line.contains(['{', '}'])
+                    })
             })
             .await?
         );
@@ -510,6 +551,19 @@ impl<H: Capture> Check<'_, H> {
             .update(|s, _, _| s.cards().first().map(|c| c.id))?
             .context("missing page")?;
         ensure!(self.open(page).await?);
+        // Until its first paint a cover keeps input from the page.
+        let start = std::time::Instant::now();
+        while self.host()?.borrow().press(page, 280.)?.is_none() {
+            ensure!(
+                start.elapsed() < std::time::Duration::from_secs(3),
+                "the page stayed covered"
+            );
+            self.pause(20).await;
+        }
+        println!(
+            "SEEN page takes input after {} ms",
+            start.elapsed().as_millis()
+        );
         self.host()?.borrow().click(page, &url, 280.)?;
         ensure!(
             self.wait("download permission", |s| s.asking.iter().any(|a| a.card
@@ -839,6 +893,40 @@ impl<H: Capture> Check<'_, H> {
                 == s.workspace().map(side::workspace_key))?
         ));
         self.submit("Lume", |p| matches!(p, Pick::Search { .. }))?;
+        let (source, away) = self.update(|s, _, _| {
+            let here = s.workspace();
+            (
+                here,
+                s.store
+                    .state
+                    .places
+                    .active
+                    .iter()
+                    .find(|w| Some(w.id) != here)
+                    .map(|w| w.id),
+            )
+        })?;
+        let source = source.context("missing workspace")?;
+        let away = away.context("missing other workspace")?;
+        ensure!(
+            self.wait("profile accepted search", |s| s
+                .store
+                .link
+                .feeds()
+                .searches
+                .borrow()
+                .iter()
+                .any(
+                    |r| r.scope.workspace == Some(source) && r.request.query == "Lume"
+                ))
+            .await?
+        );
+        self.update(|s, w, cx| s.switch_workspace(away, w, cx))?;
+        ensure!(
+            self.wait("leave search", |s| s.workspace() == Some(away))
+                .await?
+        );
+        self.update(|s, w, cx| s.switch_workspace(source, w, cx))?;
         ensure!(
             self.wait("search map", |s| s.cards().iter().any(|c| s
                 .subject(c.id)
@@ -855,14 +943,12 @@ impl<H: Capture> Check<'_, H> {
             .await
         );
         ensure!(record(
-            "sidebar shows the search",
+            "search stays on the canvas and out of the sidebar",
             self.update(|s, w, cx| {
                 let model = s.sidebar_model(w, cx);
                 s.search.read(cx).card().is_some_and(|id| {
-                    model.chosen() == Some(side::card_key(id))
-                        && model
-                            .row(side::card_key(id))
-                            .is_some_and(|r| r.name == "Lume")
+                    model.row(side::card_key(id)).is_none()
+                        && model.chosen() == s.workspace().map(side::workspace_key)
                 })
             })?
         ));

@@ -8,6 +8,7 @@ const RECENT: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchState {
+    Queued,
     Starting,
     Running(CardId),
     Finished(CardId),
@@ -20,7 +21,7 @@ pub struct SearchProgress {
     pub id: ResourceId,
     pub scope: Scope,
     pub state: SearchState,
-    pub query: Arc<str>,
+    pub request: Arc<Request>,
     pub card: Option<CardId>,
     pub subject: Option<Arc<Subject>>,
     pub places: SearchPlaces,
@@ -30,6 +31,7 @@ pub type SearchFeed = watch::Receiver<Arc<Vec<SearchProgress>>>;
 pub type SearchTicket = watch::Receiver<SearchProgress>;
 
 struct Job {
+    ticket: SearchTicket,
     stop: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -40,13 +42,27 @@ struct Jobs {
     active: HashMap<ResourceId, Job>,
 }
 
-#[derive(Default)]
 pub(crate) struct Searches {
+    pub(super) rates: tokio::sync::Mutex<Option<(u64, Option<zephium_search::Rates>)>>,
+    slots: Arc<tokio::sync::Semaphore>,
     jobs: Mutex<Jobs>,
     feed: watch::Sender<Arc<Vec<SearchProgress>>>,
 }
 
+impl Default for Searches {
+    fn default() -> Self {
+        Self {
+            rates: Default::default(),
+            slots: Arc::new(tokio::sync::Semaphore::new(MAX_ACTIVE)),
+            jobs: Default::default(),
+            feed: Default::default(),
+        }
+    }
+}
 impl Searches {
+    pub(crate) fn ticket(&self, id: ResourceId) -> Option<SearchTicket> {
+        Some(self.jobs.lock().ok()?.active.get(&id)?.ticket.clone())
+    }
     pub(crate) fn feed(&self) -> SearchFeed {
         self.feed.subscribe()
     }
@@ -81,7 +97,10 @@ impl Searches {
         self.feed.send_modify(|rows| {
             let rows = Arc::make_mut(rows);
             rows.retain(|v| v.id != row.id);
-            if !matches!(row.state, SearchState::Starting | SearchState::Running(_)) {
+            if !matches!(
+                row.state,
+                SearchState::Queued | SearchState::Starting | SearchState::Running(_)
+            ) {
                 // Finished maps live in the store, not in a second profile cache.
                 row.subject = None;
                 row.places = Default::default();
@@ -89,7 +108,10 @@ impl Searches {
             rows.push(row);
             if rows.len() > RECENT
                 && let Some(i) = rows.iter().position(|v| {
-                    !matches!(v.state, SearchState::Starting | SearchState::Running(_))
+                    !matches!(
+                        v.state,
+                        SearchState::Queued | SearchState::Starting | SearchState::Running(_)
+                    )
                 })
             {
                 rows.remove(i);
@@ -114,15 +136,21 @@ impl Searches {
         if jobs.closed {
             return Err(Error::Unavailable);
         }
-        if jobs.active.len() >= MAX_ACTIVE {
+        if jobs.active.len() >= RECENT {
             return Err(Error::Limit);
         }
         let id = ResourceId::generate();
+        let slots = self.slots.clone();
+        let permit = slots.clone().try_acquire_owned().ok();
         let row = SearchProgress {
             id,
             scope,
-            state: SearchState::Starting,
-            query: Arc::from(request.query.as_str()),
+            state: if permit.is_some() {
+                SearchState::Starting
+            } else {
+                SearchState::Queued
+            },
+            request: Arc::new(request.clone()),
             card: None,
             subject: None,
             places: Default::default(),
@@ -148,6 +176,17 @@ impl Searches {
                 }
             };
             let run = async {
+                let _permit = match permit {
+                    Some(permit) => permit,
+                    None => tokio::select! {
+                        biased;
+                        _=&mut cancel=>return Ok(SearchState::Stopped),
+                        slot=slots.acquire_owned()=>{
+                            publish(SearchState::Starting,None,None);
+                            slot.map_err(|_|Error::Unavailable)?
+                        }
+                    },
+                };
                 let op = product
                     .submit(
                         scope,
@@ -216,6 +255,7 @@ impl Searches {
         jobs.active.insert(
             id,
             Job {
+                ticket: ticket.clone(),
                 stop: Some(stop),
                 task,
             },

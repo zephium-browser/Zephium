@@ -309,7 +309,7 @@ fn normal(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-pub(crate) fn section_role(name: &str, url: &Url) -> Option<SectionRole> {
+pub fn section_role(name: &str, url: &Url) -> Option<SectionRole> {
     [
         name,
         url.path()

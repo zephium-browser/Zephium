@@ -91,12 +91,30 @@ impl<H: Capture> Check<'_, H> {
 
     pub(super) async fn searches(&mut self, asked: &str) -> Result<()> {
         self.fresh().await?;
+        let save = std::env::var("ZEPHIUM_CHECK_SAVE_SEARCHES").as_deref() == Ok("1");
         for (i, words) in asked.split('|').enumerate() {
             let n = i + 1;
             let name = |what: &str| format!("real-{n}-{what}");
             self.host()?.borrow_mut().hold_active();
             let start = Instant::now();
-            self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
+            if save {
+                // A known site or an open card can own Return. Choose the
+                // actual search row without following a suggested address.
+                ensure!(self.update(|s, w, cx| {
+                    s.new_field(w, cx);
+                    s.type_in_field(words, w, cx);
+                    let Some(index) = s.field.rows.iter().position(
+                        |row| matches!(&row.pick, Pick::Search { words: q, .. } if q == words),
+                    ) else {
+                        return false;
+                    };
+                    s.field.highlight = index;
+                    s.accept_field(w, cx);
+                    true
+                })?);
+            } else {
+                self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
+            }
             self.moment(&name("a-looking")).await?;
             let found = self
                 .until(30, |s, cx| s.search.read(cx).first_results.is_some())
@@ -143,17 +161,35 @@ impl<H: Capture> Check<'_, H> {
                 println!("SEARCH_MEDIA {n} {name} found {found} drawn {drawn} ready_ms {ready}");
             }
             record(
-                &format!("search {n} highlighted"),
+                &format!("search {n} stays off the sidebar"),
                 self.update(|s, w, cx| {
                     let model = s.sidebar_model(w, cx);
-                    s.search
-                        .read(cx)
-                        .card()
-                        .is_some_and(|id| model.chosen() == Some(side::card_key(id)))
+                    s.search.read(cx).card().is_some_and(|id| {
+                        model.row(side::card_key(id)).is_none()
+                            && model.chosen() == s.workspace().map(side::workspace_key)
+                    })
                 })?,
             );
             self.picture(&name("d-map"), None).await?;
 
+            if save {
+                let subject = self.update(|s, _, cx| s.search.read(cx).subject().cloned())?;
+                let path = self.out.join(format!("real-{n}-results.json"));
+                let query = words.to_owned();
+                let saved = tokio::task::spawn_blocking(move || -> Result<bool> {
+                    use std::io::Write;
+                    let Some(bytes) =
+                        subject.and_then(|s| zephium_search::capture::save(&s, &query))
+                    else {
+                        return Ok(false);
+                    };
+                    std::fs::File::create_new(path)?.write_all(&bytes)?;
+                    Ok(true)
+                })
+                .await??;
+                record(&format!("search {n} recorded"), saved);
+                continue;
+            }
             self.carry_out(n).await?;
 
             let map = self.update(|s, _, cx| s.search.read(cx).focus())?;
@@ -184,6 +220,9 @@ impl<H: Capture> Check<'_, H> {
             }
             self.pause(700).await;
             self.picture(&name("g-back"), None).await?;
+        }
+        if save {
+            return Ok(());
         }
         // The first one again, as its row in the sidebar opens it.
         let first = self.update(|s, _, cx| {

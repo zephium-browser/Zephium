@@ -350,7 +350,12 @@ pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>>
                 )?;
                 let outcome = if task.review && task.state == TaskState::Done {
                     let line = r.get::<_, Option<String>>(12)?.unwrap_or_default();
-                    let line = if line.trim().is_empty() {
+                    // Older summaries stored the answer template without its values.
+                    let template = line.split('{').skip(1).any(|s| {
+                        s.split_once('}')
+                            .is_some_and(|(key, _)| key.parse::<u16>().is_ok())
+                    });
+                    let line = if line.trim().is_empty() || template {
                         &task.title
                     } else {
                         &line

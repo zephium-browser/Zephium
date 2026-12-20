@@ -134,7 +134,11 @@ impl Sheet {
     fn task(&self, task: &TaskRow, mark: AnyElement, today: zephium_core::tasks::Date) -> Div {
         let home = task.workspace.as_ref().map(|(_, name)| name.clone());
         let about = [task.space.clone(), home, task.repeat.clone()];
-        let about: Vec<_> = about.into_iter().flatten().collect();
+        let about: Vec<_> = about
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty())
+            .collect();
         let late = task.due.filter(|due| *due < today && !task.is_over());
         let end = match late {
             Some(due) => Some((say_day(due, today).into(), self.look.status.wait.text)),
@@ -190,7 +194,11 @@ impl Sheet {
         let line = Some(outcome.line).filter(|line| *line != done.task.title);
         let home = done.task.workspace.as_ref().map(|(_, name)| name.clone());
         let foot = [done.task.space.clone(), home, outcome.when];
-        let foot: Vec<_> = foot.into_iter().flatten().collect();
+        let foot: Vec<_> = foot
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty())
+            .collect();
         let words = div()
             .flex()
             .flex_col()

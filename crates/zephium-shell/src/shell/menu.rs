@@ -17,6 +17,7 @@ pub(super) enum Subject {
     Canvas,
     /// A row of the sidebar.
     Row(RowKey),
+    App(crate::model::ResourceId),
 }
 
 /// The menu and what it was opened for last.
@@ -115,6 +116,7 @@ impl Shell {
         let menu: Menu = match subject {
             Subject::Canvas => self.canvas_menu(&menu.selected, cx),
             Subject::Row(key) => self.row_menu(key, cx),
+            Subject::App(id) => self.app_menu(id, cx),
         }?;
         let element = menu_at(&flyout, menu, window, cx);
         if element.is_none() {

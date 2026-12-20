@@ -33,6 +33,7 @@ pub struct WindowFacts<'a> {
     pub apps: &'a [App],
     pub cards: &'a std::collections::BTreeMap<CardId, Revision>,
     pub pages: &'a std::collections::HashSet<CardId>,
+    pub space_shown: &'a (dyn Fn(SpaceId) -> bool + Sync),
     pub active: &'a (dyn Fn(WorkspaceId) -> bool + Sync),
     pub search: &'a (dyn Fn(CardId) -> bool + Sync),
     pub known: &'a (dyn Fn(ResourceId) -> bool + Sync),
@@ -83,7 +84,9 @@ impl WindowFacts<'_> {
                 cards.iter().all(has)
                     && match to {
                         Destination::Existing(id) => (self.active)(*id),
-                        Destination::New { space, .. } => *space == self.space,
+                        Destination::New { space, .. } => {
+                            *space == self.space || (self.space_shown)(*space)
+                        }
                     }
             }
             Intent::Split { cards, .. } => cards.iter().all(has),
@@ -266,6 +269,7 @@ fn callers_and_requests() {
         apps: &[],
         cards: &Default::default(),
         pages: &Default::default(),
+        space_shown: &|_| false,
         active: &|_| false,
         search: &|_| false,
         known: &|_| false,

@@ -1,0 +1,57 @@
+{
+  "date": "2026-12-19",
+  "source": "Wikidata, P856, labels, aliases and account identifiers",
+  "license": "CC0-1.0",
+  "license_url": "https://www.wikidata.org/wiki/Wikidata:Licensing",
+  "endpoint": "https://qlever.dev/api/wikidata",
+  "active_origins": "https://raw.githubusercontent.com/zakird/crux-top-lists/a0a59c5ec8d35e19975f04c456719b14769698d7/data/global/current.csv.gz",
+  "traffic": {
+    "source": "Chrome UX Report by Google, November 2026, cached by Zakir Durumeric",
+    "country_origins": "https://raw.githubusercontent.com/zakird/crux-top-lists/a0a59c5ec8d35e19975f04c456719b14769698d7/data/country/{}/202611.csv.gz",
+    "license": "CC-BY-4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "https://developer.chrome.com/docs/crux/methodology#license",
+    "changes": "HTTPS origins grouped by www and rank band, combined with site categories and sitelinks"
+  },
+  "everyday_sha256": "5c35d4fb320bafbd423c98dcfa96f7192a4d2f17b7d0056909edcfc582f10d01",
+  "additional_sites": "Zephium reviewed home addresses in everyday.tsv, MPL-2.0",
+  "bytes": 2097030,
+  "sha256": "471fc07287ac06f63837f0e51d192ed0ea2cf14348e2cd6a60ac4f079706a494",
+  "entries": 16115,
+  "aliases": 13534,
+  "accounts": 21998,
+  "coverage": {
+    "pl": {
+      "https_hosts": 999,
+      "covered": 203
+    },
+    "de": {
+      "https_hosts": 1000,
+      "covered": 219
+    },
+    "gb": {
+      "https_hosts": 999,
+      "covered": 233
+    },
+    "us": {
+      "https_hosts": 998,
+      "covered": 303
+    },
+    "fr": {
+      "https_hosts": 999,
+      "covered": 205
+    },
+    "es": {
+      "https_hosts": 1000,
+      "covered": 209
+    },
+    "it": {
+      "https_hosts": 997,
+      "covered": 200
+    },
+    "ua": {
+      "https_hosts": 996,
+      "covered": 203
+    }
+  }
+}

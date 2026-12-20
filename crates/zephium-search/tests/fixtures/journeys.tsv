@@ -1,0 +1,41 @@
+Query	Expected	Before	After	Evidence
+apple	Apple, then search	Web search	Apple + search	Local field
+notion	Notion, then search	Web search	Notion + search	Local field
+linear	Linear, then search	Web search	Linear + search	Local field
+amazon	Amazon	Web search	Amazon	Local field
+stripe	Stripe	Web search	Stripe	Local field
+github	GitHub app	GitHub app	GitHub app	Local field
+youtube	YouTube	Web search	YouTube	Local field
+figma	Figma history	Web search	Figma	Local field
+apple.com/support	typed address despite matching page title	Typed address	Typed address	Local field
+yt gpui	YouTube results	Web search	YouTube results	Local field
+w Warszawa	Wikipedia results	Web search	Wikipedia results	Local field
+gh gpui kit	GitHub results	Web search	GitHub results	Local field
+4pm pst sf in poland	01:00 next day in winter	Web search	2026-12-20 01:00 (+1)	Warsaw noon 2026-12-19
+4pm pst sf in local time poland	01:00 next day in winter	Web search	2026-12-20 01:00 (+1)	Warsaw noon 2026-12-19
+time in Tokyo	current Tokyo time	Web search	2026-12-19 20:00 (+0)	Warsaw noon 2026-12-19
+która godzina w Londynie	current London time	Web search	2026-12-19 11:00 (+0)	Warsaw noon 2026-12-19
+23:30 New York to Berlin	05:30 next day in winter	Web search	2026-12-20 05:30 (+1)	Warsaw noon 2026-12-19
+15% von 240	36	Web search	36	Local
+ile to 12 mil w km	19.312128 km	Web search	19.312128 km	Local
+72 f to c	22.22 °C	Web search	22.22222222 °C	Local
+2,5 kg in g	2500 g	Web search	2500 g	Local
+100 EUR to PLN	dated PLN value or abstain	Web search	443.83 PLN (2026-12-18)	rates.json
+50 usd w eur	dated EUR value or abstain	Web search	46.71 EUR (2026-12-18)	rates.json
+2026-12-19 + 14 days	2027-01-02	Web search	2027-01-02	Local
+dni między 2026-12-19 a 2027-01-01	13 days	Web search	13	Local
+(17 + 3) * 4	80	Web search	80	Local
+Apple	one readable Apple homepage	Korean root plus two alternate entries	One root, no foreign duplicates	Controlled
+ardia browser	browser media only	One gallery entry and one video, mixed browser and horse sources	Browser photo and browser video	Controlled
+gpui	project site and related media	gpui.rs, GitHub promoted, two gallery entries	gpui.rs, GitHub as a result, two gallery entries	gpui.sse
+rust programming language	language site and docs	rust.dev, three gallery entries, no docs	rust.dev, two gallery entries, still no docs	rust.sse
+lunar eclipse	reading without invented owner	Article and three gallery entries	Reading, two gallery entries, no official owner	lunar.sse
+sony a7c II	product and support	Sony, Manual and Wikipedia	Sony, Manual and Wikipedia	camera.html
+Stripe	pricing and docs	Stripe fees, Documentation, Pricing	Docs and Pricing once	Controlled
+Linear	docs and download	Get Linear and Docs	Docs and Download	Controlled
+Notion	pricing and sign in	Log in and Pricing	Pricing and Sign in	Controlled
+Figma	support and blog	Blog and Help	Support and Blog	Controlled
+Discord	download and support	Customer service and Download	Download and Support	Controlled
+GitHub	accounts only from own links	X promoted from results	X kept as a result only	Controlled
+Zephium	compact if sparse	One review	One review, compact	Controlled
+przeglądarka Ardia	no irrelevant pictures	One gallery entry and one video, mixed browser and horse sources	Browser video, no photo or main site	Controlled

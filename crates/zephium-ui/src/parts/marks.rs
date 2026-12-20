@@ -528,6 +528,7 @@ pub struct AppTile {
     icon_size: Pixels,
     held: Held,
     open: bool,
+    running: bool,
     news: bool,
     ticked: Option<bool>,
     corner: Pixels,
@@ -549,6 +550,7 @@ impl AppTile {
             icon_size: size::icon_m(),
             held: Held::default(),
             open: false,
+            running: false,
             news: false,
             ticked: None,
             corner: radius::groove(),
@@ -585,6 +587,10 @@ impl AppTile {
     /// The app is what fills the window now.
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+    pub fn running(mut self, running: bool) -> Self {
+        self.running = running;
         self
     }
     /// Something new in it.
@@ -644,6 +650,21 @@ impl RenderOnce for AppTile {
                     .color(look.ink.secondary)
                     .into_any_element(),
             })
+            .when(self.running, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(space::s2())
+                        .w(space::s8())
+                        .h(space::s2())
+                        .rounded_full()
+                        .bg(if self.open {
+                            look.ink.primary
+                        } else {
+                            look.ink.secondary
+                        }),
+                )
+            })
             .when(self.news, |el| {
                 el.child(
                     div()
@@ -682,6 +703,7 @@ impl RenderOnce for AppTile {
                     Role::Button
                 })
                 .when_some(self.ticked, |el, on| el.aria_toggled(on.into()))
+                .when(self.running, |el| el.aria_toggled(self.open.into()))
                 .aria_label(name.clone())
                 .tooltip(move |_, cx| Tooltip::new(name.clone()).view(cx))
             });

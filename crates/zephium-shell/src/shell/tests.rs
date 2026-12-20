@@ -111,6 +111,28 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
 }
 
 #[test]
+fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.type_in_field("you", w, cx);
+            assert!(matches!(s.field.rows[0].pick, Pick::Search { .. }));
+            let site = s.field.rows[1].pick.clone();
+            assert!(matches!(&site, Pick::Go(url) if url == "https://www.youtube.com/"));
+            // A refresh can add a row above the previously selected first one.
+            s.field.rows.remove(0);
+            s.recalled(cx);
+            assert_eq!(s.field.rows[s.field.highlight].pick, site);
+            s.field_escape(w, cx);
+            assert!(s.field.folded);
+            s.accept_field(w, cx);
+            assert!(s.field.open && !s.field.folded);
+            assert_eq!(s.field.rows[s.field.highlight].pick, site);
+        })
+    })
+}
+
+#[test]
 fn the_view_settling_leaves_the_keyboard_to_who_is_typing() -> anyhow::Result<()> {
     run(|b| {
         let typing = b.update(|s, w, cx| {
@@ -565,7 +587,17 @@ fn distant_pages(b: &mut Bench, count: usize) -> anyhow::Result<Vec<CardId>> {
         });
         s.focus.focus(w, cx);
         for n in 0..count {
-            s.open_page(format!("https://a.example/{n}"), Origin::Field);
+            // These pages must start on the distant canvas. Typing an address
+            // now bypasses the canvas and starts its native view immediately.
+            s.enqueue(m::Ask::DropText(
+                format!("https://a.example/{n}"),
+                Bounds {
+                    x: 0,
+                    y: n as i32 * 440,
+                    width: 480,
+                    height: 394,
+                },
+            ));
         }
     })?;
     b.settle(|_| true, |s| s.cards().len() == count)?;
@@ -876,7 +908,7 @@ fn a_slow_second_page_leaves_the_keyboard_to_who_writes_in_the_field() -> anyhow
 }
 
 #[test]
-fn the_sidebar_follows_the_map_and_page_independently_of_selection() -> anyhow::Result<()> {
+fn the_sidebar_follows_the_host_and_never_promotes_a_search() -> anyhow::Result<()> {
     run(|b| {
         let (page, search) = pages(b)?;
         draw(b)?;
@@ -897,26 +929,183 @@ fn the_sidebar_follows_the_map_and_page_independently_of_selection() -> anyhow::
             s.canvas
                 .update(cx, |c, cx| c.set_camera(Camera::new(map.center(), 1.), cx));
             let loading = s.sidebar_model(w, cx);
-            let row = loading.row(loading.chosen().unwrap()).unwrap();
-            assert_eq!(row.name, "Kyoto");
-
-            // The search card can reach the window before the results.
+            assert_eq!(loading.chosen(), workspace);
+            // The archive remains a card but has no place in the outline.
             let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
             let card = Arc::make_mut(&mut Arc::make_mut(&mut canvas.cards)[1]);
             card.kind = CardKind::Search(zephium_core::home::SearchId::generate());
             card.title = "Kyoto".into();
-            let map_row = Some(side::card_key(search));
-            assert_eq!(s.sidebar_model(w, cx).chosen(), map_row);
+            canvas.outline = vec![page].into();
+            assert!(s.sidebar_model(w, cx).row(side::card_key(search)).is_none());
             s.place = Place::Open(page);
             assert_eq!(s.sidebar_model(w, cx).chosen(), Some(side::card_key(page)));
             s.place = Place::Canvas;
             s.side.focus.focus(w, cx);
-            assert_eq!(s.sidebar_model(w, cx).chosen(), map_row);
+            assert_eq!(s.sidebar_model(w, cx).chosen(), workspace);
             assert!(s.canvas_selection(cx).contains(&page));
             s.canvas.update(cx, |c, cx| {
                 c.set_camera(Camera::new(Point::new(-9000., -9000.), 1.), cx)
             });
             assert_eq!(s.sidebar_model(w, cx).chosen(), workspace);
         })
+    })
+}
+
+#[test]
+fn one_app_returns_in_its_space_without_a_canvas_placement() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use zephium_ui::parts::sidebar::{Carry, Target};
+    run(|b| {
+        let first = b.read(|s| s.store.state.places.space);
+        b.update(|s, _, _| s.open_page("https://a.example/".into(), Origin::Field))?;
+        b.settle(
+            |s| s.cards().is_empty() || matches!(s.place, Place::Open(_)),
+            |s| s.cards().len() == 1,
+        )
+        .context("open the address")?;
+        let id = b.read(|s| s.cards()[0].id);
+        b.update(|s, w, cx| {
+            s.drop_side(
+                Carry::Row {
+                    id: canvas_id(id),
+                    page: true,
+                },
+                Target::Apps,
+                w,
+                cx,
+            )
+        })?;
+        b.settle(|_| true, |s| s.store.state.canvas.front_app.is_some())
+            .context("convert the page to an app")?;
+        let view = b.read(|s| s.place.card().unwrap());
+        draw(b)?;
+        b.update(|s, w, cx| {
+            assert!(
+                s.place == Place::Open(view)
+                    && s.cards().is_empty()
+                    && s.store.state.canvas.outline.is_empty()
+            );
+            assert!(s.pages.borrow().presented(view));
+            let model = s.sidebar_model(w, cx);
+            assert!(model.chosen().is_none());
+            assert_eq!(
+                model.apps.iter().filter(|a| a.selected && a.open).count(),
+                1
+            );
+            s.create_space(w, cx);
+        })?;
+        b.settle(
+            |s| s.store.state.places.space == first || s.place == Place::Canvas,
+            |s| s.store.state.places.space != first,
+        )
+        .context("enter the new space")?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            assert!(!s.pages.borrow().presented(view));
+            s.escape(w, cx);
+            s.select_space(first, w, cx);
+        })?;
+        b.settle(
+            |s| s.store.state.places.space != first || s.place == Place::Open(view),
+            |s| s.store.state.places.space == first,
+        )
+        .context("return to the app")?;
+        draw(b)?;
+        b.update(|s, w, cx| s.close_card(w, cx))?;
+        b.settle(
+            |s| s.cards().is_empty(),
+            |s| !s.store.state.canvas.bindings.pages.contains(&view),
+        )
+        .context("close the app")?;
+        assert!(b.read(|s| s
+            .store
+            .state
+            .places
+            .apps
+            .iter()
+            .any(|a| Some(a.id) == s.store.state.canvas.app(view).map(|p| p.app))));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_drop_uses_the_visible_camera_and_undo_removes_only_that_item() -> anyhow::Result<()> {
+    run(|b| {
+        let old = notes(b, 1)?[0].0;
+        draw(b)?;
+        let target = b.update(|s, w, cx| {
+            let camera = Camera::new(Point::new(-472., 345.), 0.625);
+            s.canvas.update(cx, |v, cx| v.set_camera(camera, cx));
+            let cursor = s.well().center()
+                + gpui::point(s.well().size.width / 8., -s.well().size.height / 6.);
+            s.drop_text("A kept sentence", cursor, w, cx);
+            camera.world(
+                Point::new(cursor.x.into(), cursor.y.into()),
+                s.canvas.read(cx).viewport(),
+            )
+        })?;
+        b.settle(|_| true, |s| s.cards().len() == 2)?;
+        let at = b.read(|s| {
+            s.cards()
+                .iter()
+                .find(|c| c.id != old)
+                .unwrap()
+                .bounds
+                .rect()
+                .center()
+        });
+        assert!((at.x - target.x).abs() <= 1. && (at.y - target.y).abs() <= 1.);
+        b.update(|s, w, cx| s.undo(w, cx))?;
+        b.settle(|s| s.card(old).is_some(), |s| s.cards().len() == 1)
+    })
+}
+
+#[test]
+fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
+    run(|b| {
+        notes(b, 1)?;
+        let before = Camera::new(Point::new(6234., -4567.), 0.53);
+        b.update(|s, _, cx| {
+            s.canvas.update(cx, |c, cx| c.set_camera(before, cx));
+            s.open_page("https://a.example/".into(), Origin::Field);
+        })?;
+        b.settle(|_| true, |s| matches!(s.place, Place::Open(_)))?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            let id = s.open_page_id().unwrap();
+            assert_eq!(s.canvas.read(cx).home(), Some(before));
+            assert_eq!(s.beside_card(cx), 0.);
+            assert!(!s.has_tools(cx));
+            s.zoom_by(2., cx);
+            s.save_before_quit(cx);
+            let (_, _, saved, front) = s.window_state();
+            assert_eq!(front, Some(id));
+            assert_eq!((saved.x, saved.y, saved.zoom_milli), (6234, -4567, 530));
+            s.go_back(w, cx);
+        })?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        // Far from where the person was, the page must not be lost from sight.
+        let near = b.update(|s, w, cx| {
+            let card = s
+                .cards()
+                .iter()
+                .find(|c| matches!(c.kind, crate::model::CardKind::Page(_)))
+                .cloned()
+                .unwrap();
+            let rect = card.bounds.rect();
+            let now = s.canvas.read(cx).camera();
+            assert!(camera::shows(now, rect, s.area()));
+            assert_eq!(now.zoom(), before.zoom());
+            // In sight, the view stays as it is, to the point.
+            let near = Camera::new(rect.center() + Point::new(31., -17.), 0.53);
+            s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
+            assert!(camera::shows(near, rect, s.area()));
+            s.open(card.id, w, cx);
+            near
+        })?;
+        b.settle(|_| true, |s| matches!(s.place, Place::Open(_)))?;
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        b.update(|s, _, cx| assert_eq!(s.canvas.read(cx).camera(), near))
     })
 }

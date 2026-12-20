@@ -118,15 +118,25 @@ impl Entity {
             return None;
         }
         let sitelinks = !hit.sitelinks.is_empty();
-        let score = usize::from(domain_match) * 4
+        // The engine's order breaks ties only. A matching domain needs a
+        // named landing page, same-site navigation or a website panel.
+        let named = hit
+            .title
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| self.matches(word));
+        let root = hit.url.path() == "/" && hit.url.query().is_none();
+        let confirmed = domain_match && (panel_website || sitelinks || named && root);
+        let score = usize::from(confirmed) * 16
+            + usize::from(domain_match) * 4
             + usize::from(panel_website) * 4
             + usize::from(sitelinks) * 2
+            + usize::from(root && named) * 2
             + usize::from(position == 0);
         Some((
             score,
             Official {
                 site,
-                confidence: if domain_match && (position == 0 || panel_website || sitelinks) {
+                confidence: if confirmed {
                     Confidence::High
                 } else {
                     Confidence::Low

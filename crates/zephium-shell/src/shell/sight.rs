@@ -192,14 +192,18 @@ impl Shell {
         // Where the person has not been yet, a run may lead.
         self.lead_view(cx);
         let c = self.store.state.canvas.workspace.camera;
-        let saved = (c != m::Camera::default()).then(|| {
+        let covered =
+            self.store.state.canvas.front().is_some() || self.store.restore.flatten().is_some();
+        let saved = (covered || c != m::Camera::default()).then(|| {
             Camera::new(
                 Point::new(c.x as f32, c.y as f32),
                 c.zoom_milli as f32 / 1000.,
             )
         });
         // The day is shown from its first line, wherever the last one was left.
-        let day = self.day_view().filter(|_| self.cards().is_empty());
+        let day = self
+            .day_view()
+            .filter(|_| self.cards().is_empty() && !covered);
         let camera = day.or(saved).unwrap_or_else(|| self.overview(0.4));
         self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
     }
@@ -341,12 +345,27 @@ impl Shell {
         });
     }
 
-    /// Leaves the open card for a view that shows it among its neighbours.
+    /// Whether the open page can be seen from the view it was opened from.
+    pub(super) fn in_sight_at_home(&self, id: CardId, cx: &Context<Self>) -> bool {
+        self.card(id).is_some_and(|card| {
+            matches!(card.kind, crate::model::CardKind::Page(_))
+                && self
+                    .canvas
+                    .read(cx)
+                    .home()
+                    .is_some_and(|home| camera::shows(home, card.bounds.rect(), self.area()))
+        })
+    }
+
+    /// Leaves the open card for a view that shows it among its neighbours,
+    /// or beside the day when it is the first one there.
     pub(super) fn land(&mut self, id: CardId, cx: &mut Context<Self>) {
         let area = self.area();
+        let alone = self.cards().len() == 1;
         let target = self.surroundings(id).and_then(|(card, near)| {
             let before = self.canvas.read(cx).home()?;
-            Some(camera::landing(before, card, near, area))
+            let beside = self.beside_day(card).filter(|_| alone);
+            Some(beside.unwrap_or_else(|| camera::landing(before, card, near, area)))
         });
         self.canvas.update(cx, |c, cx| match target {
             Some(to) => c.back_to(to, cx),

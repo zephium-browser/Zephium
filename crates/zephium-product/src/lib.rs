@@ -34,11 +34,15 @@ struct State {
 }
 
 impl State {
-    fn transact<T>(&mut self, f: impl FnOnce(&mut Worker) -> Result<T, Error>) -> Result<T, Error> {
+    fn transact<T>(
+        &mut self,
+        writing: bool,
+        f: impl FnOnce(&mut Worker) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let mut changes = vec![];
         let mut suggested = false;
         let records = &mut self.records;
-        let result = self.store.edit_with_records(|store| {
+        let result = self.store.with_records(writing, |store| {
             let mut worker = Worker {
                 store,
                 records,
@@ -278,11 +282,12 @@ impl ProductService {
                     match request {
                         Request::Job(job) => job(&mut worker),
                         Request::Read(scope, query, reply) => {
-                            let _ = reply.send(worker.transact(|w| w.read(scope, query)));
+                            let _ = reply.send(worker.transact(false, |w| w.read(scope, query)));
                         }
                         Request::Apply(scope, expected, intent, reply) => {
-                            let _ =
-                                reply.send(worker.transact(|w| w.submit(scope, expected, *intent)));
+                            let _ = reply.send(
+                                worker.transact(true, |w| w.submit(scope, expected, *intent)),
+                            );
                         }
                         Request::Resume(reply) => {
                             let _ = reply.send(worker.store.resume());
@@ -431,7 +436,7 @@ impl ProductService {
         let (send, recv) = oneshot::channel();
         self.send(Request::Job(Box::new(move |worker| {
             if !send.is_closed() {
-                let _ = send.send(worker.transact(f));
+                let _ = send.send(worker.transact(false, f));
             }
         })))?;
         recv.await.map_err(|_| Error::Unavailable)?

@@ -225,6 +225,23 @@ async fn busy_store_retries_the_last_keystroke_on_quit() {
         .unwrap();
     let mut pending = link.feeds().pending.clone();
     let before = link.ask(change(id, "before"));
+    // The writer is held across a frame. A deferred read-to-write upgrade
+    // would already be in backoff and could miss the whole shutdown.
+    pending
+        .wait_for(|v| {
+            v.entries
+                .iter()
+                .any(|e| e.ticket == before.ticket && matches!(e.state, PendingState::Writing))
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(75)).await;
+    assert!(link
+        .latest()
+        .pending
+        .entries
+        .iter()
+        .any(|e| e.ticket == before.ticket && matches!(e.state, PendingState::Writing)));
     pending
         .wait_for(|v| {
             v.warning.is_some()
@@ -980,6 +997,23 @@ async fn private_pages_and_typing_never_reach_disk_or_the_regular_window() {
         page: Some(card),
     };
     done(&mut link, Ask::Draft(place, "not for history".into())).await;
+    // A page that came by itself has no account until the person goes to it.
+    let came = done(
+        &mut link,
+        Ask::Edit(Intent::Open {
+            origin: Origin::External,
+            content: Open::Page {
+                url: "https://public.check.test/state".into(),
+                title: "Trail".into(),
+            },
+        }),
+    )
+    .await
+    .card
+    .unwrap();
+    let view = link.current().canvas.clone();
+    assert!(view.bindings.anonymous.contains(&came));
+    assert!(!view.bindings.anonymous.contains(&card));
     assert!(matches!(
         link.ask(Ask::Remember("private".into()))
             .settled
@@ -1238,6 +1272,21 @@ async fn a_new_space_leaves_the_open_page_and_each_space_remembers_its_own_front
     done(&mut link, Ask::SidebarScroll(73)).await;
     done(&mut link, Ask::NewSpace("Studio".into())).await;
     let studio = link.current().canvas.scope;
+    let mut created = link
+        .current()
+        .places
+        .spaces
+        .iter()
+        .find(|s| s.id == studio.space)
+        .unwrap()
+        .clone();
+    created.name = "Studio work".into();
+    let scroll = link.ask(Ask::SidebarScroll(0));
+    let rename = link.ask(Ask::Edit(Intent::SaveSpace(created.clone())));
+    for ask in [scroll, rename] {
+        assert!(matches!(ask.settled.await, Ok(Outcome::Done(_))));
+    }
+    assert!(link.advance().places.spaces.contains(&created));
     assert_ne!(studio.space, original.space);
     assert_ne!(studio.workspace, original.workspace);
     assert_eq!(link.current().canvas.front(), None);
@@ -1345,6 +1394,8 @@ async fn app_and_workspace_edits_are_separate_and_each_conversion_undoes_in_one_
     let app = link.current().canvas.front_app.unwrap();
     assert!(link.current().canvas.outline.is_empty());
     assert!(link.current().canvas.cards.is_empty());
+    let original = link.current().places.apps.clone();
+    assert_ne!(original[0].id, app);
     done(&mut link, Ask::App(AppAction::Reorder(app, 0))).await;
     assert_eq!(link.current().places.apps[0].id, app);
     let kept = done(&mut link, Ask::App(AppAction::Keep(app, workspace)))
@@ -1356,6 +1407,8 @@ async fn app_and_workspace_edits_are_separate_and_each_conversion_undoes_in_one_
     done(&mut link, Ask::Undo).await;
     assert!(link.current().canvas.cards.is_empty());
     done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().places.apps, original);
+    done(&mut link, Ask::Undo).await;
     assert!(!link.current().places.apps.iter().any(|a| a.id == app));
     let restored = link.current().canvas.card(card).unwrap();
     assert_eq!(
@@ -1363,5 +1416,155 @@ async fn app_and_workspace_edits_are_separate_and_each_conversion_undoes_in_one_
         (old.group, old.bounds, &old.kind)
     );
     assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn moving_a_row_to_another_space_and_undoing_preserves_the_original_order() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let other = link.current().places.space;
+    done(&mut link, Ask::NewSpace("Sketches".into())).await;
+    let (a, _) = note(&mut link, "Map").await;
+    let (b, _) = note(&mut link, "Trail").await;
+    let (c, _) = note(&mut link, "Route").await;
+    done(
+        &mut link,
+        Ask::ReorderRow {
+            card: c,
+            after: Some(a),
+        },
+    )
+    .await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, c, b]);
+    let scope = link.current().canvas.scope;
+    done(
+        &mut link,
+        Ask::Edit(Intent::Move {
+            cards: vec![c],
+            to: Destination::New {
+                space: other,
+                name: String::new(),
+            },
+        }),
+    )
+    .await;
+    assert_eq!(link.current().canvas.scope, scope);
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, b]);
+    done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, c, b]);
+    done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, b, c]);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn app_home_reuses_the_view_and_undoing_workspace_order_preserves_the_front() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let app = link.current().places.apps[0].clone();
+    let view = done(&mut link, Ask::App(AppAction::Show(app.id)))
+        .await
+        .card
+        .unwrap();
+    done(
+        &mut link,
+        Ask::Edit(Intent::PageChanged {
+            card: view,
+            url: "https://example.org/article".into(),
+            title: "Article".into(),
+        }),
+    )
+    .await;
+    assert_ne!(link.current().canvas.app(view).unwrap().saved.url, app.url);
+    done(&mut link, Ask::App(AppAction::Close(app.id))).await;
+    assert_eq!(
+        done(&mut link, Ask::App(AppAction::Home(app.id)))
+            .await
+            .card,
+        Some(view)
+    );
+    assert_eq!(link.current().canvas.app(view).unwrap().saved.url, app.url);
+    assert!(link.current().canvas.cards.is_empty());
+    for name in ["Walk", "Climb"] {
+        done(&mut link, Ask::Edit(Intent::CreateWorkspace(name.into()))).await;
+    }
+    let before = link
+        .current()
+        .places
+        .active
+        .iter()
+        .map(|w| w.id)
+        .collect::<Vec<_>>();
+    let scope = link.current().canvas.scope;
+    let workspace = *before.last().unwrap();
+    done(&mut link, Ask::Reorder { workspace, to: 1 }).await;
+    assert_eq!(link.current().places.active[1].id, workspace);
+    done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().canvas.scope, scope);
+    assert_eq!(
+        link.current()
+            .places
+            .active
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>(),
+        before
+    );
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn leaving_a_blank_hides_it_and_a_first_title_is_only_a_hint() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let day = link.current().canvas.workspace.id;
+    let new = || Ask::Edit(Intent::CreateWorkspace(String::new()));
+    let first = done(&mut link, new()).await.workspace.unwrap();
+    assert_eq!(done(&mut link, new()).await.workspace, Some(first));
+    done(&mut link, Ask::Enter(day)).await;
+    assert!(!link.current().places.active.iter().any(|w| w.id == first));
+    assert_eq!(done(&mut link, new()).await.workspace, Some(first));
+    let id = done(
+        &mut link,
+        Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: "https://example.org/".into(),
+                title: String::new(),
+            },
+            origin: Origin::Field,
+        }),
+    )
+    .await
+    .card
+    .unwrap();
+    assert_eq!(
+        link.current().canvas.workspace.hint.as_deref(),
+        Some("Page")
+    );
+    done(
+        &mut link,
+        Ask::Edit(Intent::PageChanged {
+            card: id,
+            url: "https://example.org/".into(),
+            title: "Trail guide".into(),
+        }),
+    )
+    .await;
+    let verify = |link: &Window| {
+        let w = link
+            .current()
+            .places
+            .active
+            .iter()
+            .find(|w| w.id == first)
+            .unwrap();
+        assert!(w.name.is_empty());
+        assert_eq!(w.hint.as_deref(), Some("Trail guide"));
+    };
+    verify(&link);
+    assert_ne!(done(&mut link, new()).await.workspace, Some(first));
+    verify(&link);
+    assert!(writer.finish().await);
+    drop(link);
     assert!(profile.close().await);
 }

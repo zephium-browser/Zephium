@@ -27,6 +27,18 @@ impl Surfaces {
     }
 }
 
+impl Surfaces {
+    pub(crate) fn page_stage(&self, id: CardId) -> Option<zephium_core::ids::WindowId> {
+        self.main.as_ref()?.borrow().resident(id).map(|p| p.stage)
+    }
+
+    pub(crate) fn anonymous(&self, id: CardId) -> bool {
+        self.main
+            .as_ref()
+            .is_some_and(|m| m.borrow().core.anonymous(id))
+    }
+}
+
 impl crate::check::Capture for Surfaces {
     fn hold_active(&mut self) {
         if let Some(main) = &self.main {

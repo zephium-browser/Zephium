@@ -197,7 +197,7 @@ impl ProductStore {
         now: i64,
         intent: CanvasEdit,
     ) -> std::result::Result<Operation, Error> {
-        self.edit_with_records(|tx| tx.edit(scope, expected, today, now, intent))
+        self.with_records(true, |tx| tx.edit(scope, expected, today, now, intent))
     }
 }
 
@@ -350,8 +350,12 @@ impl ProductEdit<'_> {
             changes: vec![],
         };
         let metadata = intent.metadata(scope);
+        let scroll = matches!(intent, CanvasEdit::SidebarScroll(_));
         edit.record_window_edit(intent).map_err(error)?;
-        edits::record(tx, next, metadata, &edit.changes).map_err(error)?;
+        // Scrolling changes the home projection but never edits the space's name.
+        if !scroll {
+            edits::record(tx, next, metadata, &edit.changes).map_err(error)?;
+        }
         let workspace = edit.workspace;
         let changes = edit.changes;
         let revision = if changes.is_empty() {

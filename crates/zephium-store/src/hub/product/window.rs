@@ -7,6 +7,7 @@ pub enum CanvasEdit {
     Intent(Intent),
     App(AppAction),
     SidebarScroll(u32),
+    DropText(String, Bounds),
     ReorderRow {
         card: CardId,
         after: Option<CardId>,
@@ -93,6 +94,11 @@ impl CanvasEdit {
         if let Self::Intent(intent) = self {
             return edits::conflicts(db, scope, base, intent);
         }
+        // Conversion appends a new tile and removes this exact placement.
+        // Saving the camera behind it does not change the page being dragged.
+        if let Self::App(AppAction::Make(id)) = self {
+            return edits::conflicts(db, scope, base, &Intent::Remove(*id));
+        }
         if matches!(
             self,
             Self::Undo
@@ -152,6 +158,10 @@ impl ProductStore {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Step {
     Opened,
+    KeptIn(WorkspaceId),
+    AppOrder(ResourceId, usize),
+    WorkspaceOrder(WorkspaceId, usize),
+    Transfer(WorkspaceId, Vec<CardId>),
     MadeApp(ResourceId, CardId),
     KeptAnswer(CardId, bool),
     Order(CardId, Option<CardId>),
@@ -179,6 +189,27 @@ impl Edit<'_> {
             return Ok(());
         };
         match step {
+            Step::KeptIn(dst) => {
+                canvas::workspace(db, dst, Some(self.scope.space))?;
+                self.scope.workspace = Some(dst);
+                self.apply(Intent::UndoOpen(revision))?;
+                self.scope.workspace = Some(w);
+            }
+            Step::WorkspaceOrder(workspace, to) => {
+                self.scope.workspace = None;
+                self.window(CanvasEdit::Reorder { workspace, to })?;
+                self.scope.workspace = Some(w);
+            }
+            Step::AppOrder(app, at) => self.app(w, AppAction::Reorder(app, at))?,
+            Step::Transfer(dst, ids) => {
+                limit(ids.len() <= MAX_SELECTION)?;
+                let dest = canvas::workspace(db, dst, None)?;
+                let source = self.scope;
+                self.scope.space = dest.space;
+                self.scope.workspace = Some(dst);
+                self.move_cards(ids, Destination::Existing(w), Some(revision))?;
+                self.scope = source;
+            }
             Step::MadeApp(app, card) => self.undo_app(w, app, card)?,
             Step::KeptAnswer(card, kept) => self.keep_answer(w, card, kept, false)?,
             Step::Order(card, after) => self.reorder_row(w, card, after, false)?,
@@ -226,9 +257,29 @@ impl Edit<'_> {
                 | CanvasEdit::BrowseChild { .. }
                 | CanvasEdit::Intent(Intent::Open { .. })
                 | CanvasEdit::Note { note: None, .. }
+                | CanvasEdit::DropText(..)
                 | CanvasEdit::Media { .. }
         );
+        let moved = match &edit {
+            CanvasEdit::Intent(Intent::Move { cards, .. }) => {
+                Some((self.current()?, cards.clone()))
+            }
+            CanvasEdit::App(AppAction::Reorder(id, to)) => {
+                let old:usize=self.db.query_row("SELECT n FROM (SELECT id,row_number() OVER(ORDER BY position,id)-1 n FROM apps) WHERE id=?1",[id.to_string()],|r|r.get(0))?;
+                if old != *to {
+                    self.remember(self.current()?, Step::AppOrder(*id, old))?;
+                }
+                None
+            }
+            _ => None,
+        };
         self.window(edit)?;
+        if let Some((src, cards)) = moved {
+            self.remember(
+                src,
+                Step::Transfer(self.workspace.ok_or(DbError::InvalidQuery)?, cards),
+            )?;
+        }
         if opened {
             self.remember(self.current()?, Step::Opened)?;
         }
@@ -258,13 +309,20 @@ impl Edit<'_> {
             space,
         )?)?;
         if let CanvasEdit::Reorder { workspace, to } = edit {
-            require(self.scope.workspace.is_none_or(|id| id == workspace))?;
+            if let Some(owner) = self.scope.workspace {
+                canvas::workspace(db, owner, Some(space))?;
+            }
             let mut list=db.prepare_cached("SELECT id FROM live_workspaces WHERE space_id=?1 AND day IS NULL AND archived=0 ORDER BY sort_order,id")?
                 .query_map([space.to_string()],|r| parse(r.get(0)?))?.collect::<Result<Vec<WorkspaceId>>>()?;
             let at = list
                 .iter()
                 .position(|id| *id == workspace)
                 .ok_or(DbError::QueryReturnedNoRows)?;
+            if let Some(owner) = self.scope.workspace
+                && to.saturating_sub(1) != at
+            {
+                self.remember(owner, Step::WorkspaceOrder(workspace, at + 1))?;
+            }
             list.remove(at);
             // The shell counts Today's pinned row.
             list.insert(to.saturating_sub(1).min(list.len()), workspace);
@@ -460,7 +518,24 @@ impl Edit<'_> {
                 )?;
                 Ok(())
             }
-            CanvasEdit::Note { note, text } => self.note(w, note, text),
+            CanvasEdit::Note { note, text } => self.note(w, note, text, None),
+            CanvasEdit::DropText(text, bounds) => {
+                require(bounds.valid() && !text.trim().is_empty())?;
+                if valid_url(text.trim()) {
+                    self.open(
+                        Open::Batch(vec![(
+                            Open::Page {
+                                url: text.trim().into(),
+                                title: String::new(),
+                            },
+                            Some(bounds),
+                        )]),
+                        Origin::Field,
+                    )
+                } else {
+                    self.note(w, None, text, Some(bounds))
+                }
+            }
             CanvasEdit::Media {
                 name,
                 bytes,
@@ -504,7 +579,13 @@ impl Edit<'_> {
         }
     }
 
-    fn note(&mut self, w: WorkspaceId, id: Option<ResourceId>, body: String) -> Result<()> {
+    fn note(
+        &mut self,
+        w: WorkspaceId,
+        id: Option<ResourceId>,
+        body: String,
+        at: Option<Bounds>,
+    ) -> Result<()> {
         require(text(&body, 64 * 1024))?;
         let title = body
             .lines()
@@ -543,13 +624,11 @@ impl Edit<'_> {
                 related: vec![],
                 pinned: false,
             })?;
-            return self.open(
-                Open::Reference {
-                    kind: CardKind::Note(note),
-                    title,
-                },
-                Origin::Field,
-            );
+            let item = Open::Reference {
+                kind: CardKind::Note(note),
+                title,
+            };
+            return self.open(Open::Batch(vec![(item, at)]), Origin::Field);
         };
         let key = id.to_string();
         let db = self.db;

@@ -163,6 +163,23 @@ fn unnamed(db: &Connection, w: WorkspaceId) -> Result<bool> {
     )
 }
 
+pub(super) fn hint(kind: CardKind, title: &str) -> String {
+    if speaks(title) {
+        return zephium_core::work::context::truncate(title.trim(), 1024).0;
+    }
+    match kind {
+        CardKind::Page(_) => "Page",
+        CardKind::Note(_) => "Note",
+        CardKind::File(_) => "File",
+        CardKind::Image(_) => "Picture",
+        CardKind::Search(_) => "Search",
+        CardKind::Answer(_) => "Answer",
+        CardKind::AgentSession(_) => "Agent",
+        _ => "Workspace",
+    }
+    .into()
+}
+
 fn speaks(label: &str) -> bool {
     let label = label.trim();
     !label.is_empty() && label != "Untitled" && !address(label) && !label.contains("://")
@@ -269,7 +286,7 @@ impl Edit<'_> {
             AppAction::Keep(app, destination) => {
                 let (url,title,scroll,zoom):(String,String,i64,f64)=db.query_row(
                     "SELECT p.url,p.title,p.scroll,p.zoom FROM app_pages a JOIN pages p ON p.id=a.page
-                    WHERE a.app=?1 AND a.opened=1 AND p.anonymous=0",[app.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+                    WHERE a.app=?1 AND p.anonymous=0",[app.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
                 let ws = canvas::workspace(db, destination, Some(self.scope.space))?;
                 self.scope.workspace = Some(ws.id);
                 self.workspace = Some(ws.id);
@@ -279,7 +296,12 @@ impl Edit<'_> {
                     FROM opened_cards o JOIN cards c ON c.id=o.card WHERE o.revision=?1)",
                     params![self.next, scroll, zoom],
                 )?;
-                self.remember(ws.id, window::Step::Opened)?;
+                self.remember(w, window::Step::KeptIn(ws.id))?;
+            }
+            AppAction::Home(id) => {
+                found(db.execute("UPDATE pages SET url=(SELECT url FROM apps WHERE id=?1),title=(SELECT title FROM apps WHERE id=?1),scroll=0
+                    WHERE id=(SELECT page FROM app_pages WHERE app=?1)",[id.to_string()])?==1)?;
+                self.app(w, AppAction::Show(id))?;
             }
             AppAction::Show(id) => {
                 found(

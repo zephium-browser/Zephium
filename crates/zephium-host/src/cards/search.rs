@@ -1,5 +1,6 @@
 mod owner;
 pub use owner::*;
+mod rates;
 mod tiles;
 use super::*;
 use std::collections::HashMap;
@@ -286,6 +287,7 @@ pub struct Search {
     hidden: HiddenReads,
     engine: Arc<WebviewEngine>,
     ready: Arc<AtomicBool>,
+    rate_path: PathBuf,
     index: Arc<tokio::sync::Mutex<Option<Index>>>,
     history: crate::owner::Feed<crate::history::HistoryPage>,
     settings: crate::owner::Feed<crate::settings::Settings>,
@@ -312,6 +314,7 @@ impl Search {
             visible,
             engine,
             ready,
+            rate_path: profile.dir.path.join(format!(".rates-{}", profile.id())),
             index: Default::default(),
             history: profile.history.feed(),
             settings: profile.settings.feed(),
@@ -324,6 +327,14 @@ impl Search {
     }
     fn engine_choice(&self) -> SearchEngine {
         self.settings.borrow().value.search_engine()
+    }
+
+    /// A direct page. The field uses this before offering a web search.
+    pub fn shortcut(&self, words: &str) -> Option<Suggestion> {
+        if !words.contains([' ', '!']) {
+            return None;
+        }
+        Suggestion::shortcut(&self.settings.borrow().value.shortcuts(), words)
     }
 
     pub fn field_target(&self, words: &str) -> Option<url::Url> {
@@ -357,6 +368,10 @@ impl Search {
         request: Request,
         update: impl FnMut(&Subject) + Send,
     ) -> zephium_search::Result<(Subject, Option<ResultReader>)> {
+        let mut request = request;
+        if request.depth == Depth::Engine {
+            request.system_languages()
+        }
         dispatch(
             HiddenPage {
                 reader: self,
@@ -415,68 +430,94 @@ impl Search {
             )
         };
         let generation = current();
-        let (_, index, engine, enabled) =
-            if let Some(entry) = cache.as_ref().filter(|v| v.0 == generation) {
-                entry.clone()
-            } else {
-                *cache = None;
-                let product::View::Field(mut rows) = self
-                    .product
-                    .read(scope, product::Query::Field)
-                    .await
-                    .map_err(|_| Error::Unavailable)?
-                else {
-                    return Err(Error::Unavailable);
-                };
-                let store = self.store.clone();
-                use zephium_core::preferences::Preference;
-                let settings = self.settings.borrow().value.clone();
-                let engine = settings.search_engine();
-                let enabled = settings.enabled(Preference::Suggestions);
-                let (entry, bytes) = tokio::task::spawn_blocking(move || {
-                    if !settings.enabled(Preference::History) {
-                        rows.retain(|row| row.target != FieldTarget::History);
-                    } else {
-                        rows.extend(
-                            store
-                                .history_page(profile, "", None, None, 1000)
-                                .into_iter()
-                                .map(|h| FieldEntry {
-                                    title: h.title,
-                                    address: h.url,
-                                    target: FieldTarget::History,
-                                }),
-                        );
-                    }
-                    let bytes = rows
-                        .iter()
-                        .take(12_000)
-                        .map(|r| size_of_val(r) + r.title.capacity() + r.address.capacity())
-                        .sum::<usize>();
-                    (
-                        (
-                            generation,
-                            Arc::new(Field::new(profile, rows)),
-                            engine,
-                            enabled,
-                        ),
-                        bytes,
-                    )
-                })
+        let (_, index, engine, enabled) = if let Some(entry) =
+            cache.as_ref().filter(|v| v.0 == generation)
+        {
+            entry.clone()
+        } else {
+            *cache = None;
+            let product::View::Field(mut rows) = self
+                .product
+                .read(scope, product::Query::Field)
                 .await
-                .map_err(|_| Error::Unavailable)?;
-                // Keep the full result for this query, but never pin a large index between queries.
-                if bytes <= 4 << 20 {
-                    *cache = Some(entry.clone());
-                }
-                entry
+                .map_err(|_| Error::Unavailable)?
+            else {
+                return Err(Error::Unavailable);
             };
+            let store = self.store.clone();
+            use zephium_core::preferences::Preference;
+            let settings = self.settings.borrow().value.clone();
+            let engine = settings.search_engine();
+            let enabled = !self.private && settings.enabled(Preference::Suggestions);
+            let (entry, bytes) = tokio::task::spawn_blocking(move || {
+                if !settings.enabled(Preference::History) {
+                    rows.retain(|row| row.target != FieldTarget::History);
+                } else {
+                    rows.extend(
+                        store
+                            .history_page(profile, "", None, None, 1000)
+                            .into_iter()
+                            .map(|h| FieldEntry {
+                                title: h.title,
+                                address: h.url,
+                                target: FieldTarget::History,
+                            }),
+                    );
+                }
+                let bytes = rows
+                    .iter()
+                    .take(12_000)
+                    .map(|r| size_of_val(r) + r.title.capacity() + r.address.capacity())
+                    .sum::<usize>();
+                (
+                    (
+                        generation,
+                        Arc::new(Field::new(profile, rows).with_shortcuts(settings.shortcuts())),
+                        engine,
+                        enabled,
+                    ),
+                    bytes,
+                )
+            })
+            .await
+            .map_err(|_| Error::Unavailable)?;
+            // Keep the full result for this query, but never pin a large index between queries.
+            if bytes <= 4 << 20 {
+                *cache = Some(entry.clone());
+            }
+            entry
+        };
         drop(cache);
         if generation != current() {
             return Ok(());
         }
-        publish(index.suggest(profile, &input, None)?);
-        if !enabled || !remote_query_allowed(&input) {
+        let mut rows = index.suggest(profile, &input, None)?;
+        if index.shortcut(profile, &input).is_some() {
+            publish(rows);
+            return Ok(());
+        }
+        if zephium_search::currency_query(&input) {
+            if let Some(answer) = self.clone().workspace(scope, revision).answer(&input).await {
+                rows.insert(
+                    0,
+                    Suggestion {
+                        kind: None,
+                        title: answer.local(),
+                        action: zephium_search::Action::Answer(answer),
+                    },
+                );
+                rows.truncate(zephium_core::search::MAX_RESULTS);
+            }
+            if generation == current() && self.visible.active_scope(scope) {
+                publish(rows)
+            }
+            return Ok(());
+        }
+        let local = rows
+            .first()
+            .is_some_and(|r| matches!(r.action, zephium_search::Action::Answer(_)));
+        publish(rows);
+        if local || !enabled || !remote_query_allowed(&input) {
             return Ok(());
         }
         let Some(url) = engine.suggestions(&input) else {
@@ -514,7 +555,7 @@ impl Search {
             bytes.extend_from_slice(&chunk);
         }
         let web = WebSuggestions::parse(profile, &input, &bytes)?;
-        if generation == current() {
+        if generation == current() && self.visible.active_scope(scope) {
             publish(index.suggest(profile, &input, Some(&web))?);
         }
         Ok(())
@@ -815,10 +856,9 @@ data: {"cost":{}}
         let (_hold, wait) = oneshot::channel();
         let mut second = start(&profile, &window, wait).unwrap();
         let id = second.borrow().id;
-        assert!(matches!(
-            start(&profile, &window, oneshot::channel().1),
-            Err(zephium_search::Error::Limit)
-        ));
+        let (_hold_third, wait) = oneshot::channel();
+        let mut third = start(&profile, &window, wait).unwrap();
+        assert_eq!(third.borrow().state, SearchState::Queued);
         assert!(window.stop_search(id));
         drop(
             second
@@ -826,6 +866,15 @@ data: {"cost":{}}
                 .await
                 .unwrap(),
         );
+        let third_id = tokio::time::timeout(
+            Duration::from_secs(5),
+            third.wait_for(|v| matches!(v.state, SearchState::Running(_))),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+        assert!(window.stop_search(third_id));
         // Layout edits while reading must not discard the result.
         let mut canvas = window.feeds().canvas.clone();
         drop(

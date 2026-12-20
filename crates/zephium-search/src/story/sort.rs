@@ -4,7 +4,7 @@
 use super::words::{self, forwards, host, joined, label, names, tokens};
 use super::{goods, pending, shopping, who, About, Branch, Details, Entry, Topic};
 use super::{MAX_READS, SHOP_READS};
-use crate::{Evidence, Hit, Item, Kind, Mode, Part, Picture, Role, Subject, Value};
+use crate::{Evidence, Hit, Item, Kind, Mode, Picture, Role, Subject, Value};
 use std::collections::{HashMap, HashSet};
 use url::Url;
 
@@ -167,10 +167,21 @@ impl<'a> Sorted<'a> {
                 .iter()
                 .filter(move |h| kind(h.first.item.kind))
         };
-        let images: Vec<&Hit> = of(|k| k == Kind::Image)
+        let mut images: Vec<&Hit> = of(|k| k == Kind::Image)
             .filter(|h| h.first.item.picture.is_some())
             .collect();
         let web: Vec<&Hit> = of(|k| k == Kind::Web).collect();
+        let mut taken = HashSet::new();
+        if request.mode == Mode::Everything && request.parts.is_empty() {
+            let consensus = super::media::Consensus::from(&web, &query);
+            for hit in subject.hits() {
+                let item = &hit.first.item;
+                if !consensus.accepts(item) {
+                    taken.insert(item.id.clone());
+                }
+            }
+            images.retain(|h| !taken.contains(&h.first.item.id));
+        }
         let on = web.iter().filter(|h| speaks(&h.first.item, &query)).count();
         let seen = images
             .iter()
@@ -204,7 +215,7 @@ impl<'a> Sorted<'a> {
             pages,
             others,
             images,
-            taken: HashSet::new(),
+            taken,
         }
     }
 
@@ -217,7 +228,7 @@ impl<'a> Sorted<'a> {
             self.subject.recognition(hit),
             Some((
                 Role::Official,
-                Evidence::EntityLink | Evidence::Domain { .. }
+                Evidence::Catalog | Evidence::EntityLink | Evidence::Domain { .. }
             ))
         )
     }
@@ -386,7 +397,7 @@ impl<'a> Sorted<'a> {
         let mut titles = HashSet::new();
         let mut put = |topic: Topic, entry: Entry| {
             // Shops often use identical product titles.
-            let known = if matches!(topic, Topic::Pictures | Topic::Shops) {
+            let known = if matches!(topic, Topic::Pictures | Topic::Shops | Topic::Videos) {
                 entry.id.clone()
             } else {
                 joined(&entry.title)
@@ -638,35 +649,6 @@ impl<'a> Sorted<'a> {
             }
         }
         wants
-    }
-
-    /// The subject's own places among what was found.
-    pub fn places(&self, name: &str) -> Vec<(String, Part)> {
-        let mut out: Vec<(String, Part)> = Vec::new();
-        for hit in &self.pages {
-            let item = &hit.first.item;
-            let Some(site) = place(&item.url) else {
-                continue;
-            };
-            let wanted = joined(name);
-            let own = joined(words::head(&item.title)) == wanted
-                || item
-                    .url
-                    .path_segments()
-                    .into_iter()
-                    .flatten()
-                    .any(|s| joined(s).starts_with(&wanted));
-            if own && !wanted.is_empty() && !out.iter().any(|(_, p)| p.name == site) {
-                out.push((
-                    item.id.clone(),
-                    Part {
-                        name: site.to_owned(),
-                        url: item.url.clone(),
-                    },
-                ));
-            }
-        }
-        out
     }
 
     pub fn mode(&self) -> Mode {

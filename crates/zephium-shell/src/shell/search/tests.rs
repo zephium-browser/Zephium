@@ -16,7 +16,7 @@ fn modes_follow_the_words() {
     assert_eq!(Mode::guess("gpui"), None);
 }
 
-struct Pages(&'static str);
+struct Pages(&'static str, &'static str);
 
 impl ResultsSource for Pages {
     fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
@@ -59,6 +59,15 @@ impl ResultsSource for Pages {
             }
             _ => self.0.to_owned(),
         };
+        // The layout exercises both media arms. Give the shared tile fixtures
+        // captions for this search, so the relevance filter can admit them.
+        let html = html
+            .replace("Coastal cliffs", &format!("{} in pictures", self.1))
+            .replace("Shore path", &format!("{} gallery", self.1))
+            .replace("Dunes from above", &format!("A closer look at {}", self.1))
+            .replace("Dunes", &format!("{} photos", self.1))
+            .replace("5 Best Shore Walks", &format!("A guide to {}", self.1))
+            .replace("I Need a Holiday", &format!("{} explained", self.1));
         Box::pin(async move {
             Ok(ResultsPage {
                 url,
@@ -88,7 +97,7 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
             ("ada lovelace", PERSON, Some("en.wikipedia.org")),
             ("lisbon", CITY, Some("en.wikipedia.org")),
         ] {
-            let pages = Pages(html);
+            let pages = Pages(html, words);
             let engine = if words == "rust gpui" {
                 Google
             } else {

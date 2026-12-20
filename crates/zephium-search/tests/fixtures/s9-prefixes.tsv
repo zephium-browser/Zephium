@@ -1,0 +1,241 @@
+Locale	Prefix	First	Second	Third	Median µs
+en-US	app	Search app	Apple · Consumer electronics company	—	54.2
+en-US	git	Search git	GitHub · Software development platform	Git · Version control system	56.9
+en-US	gh	Search gh	GitHub · Site search	—	50.7
+en-US	fig	Search fig	Figma · Interface design software	—	53.8
+en-US	ardia	Search ardia	—	—	53.3
+en-US	stri	Search stri	Stripe · Online payment platform	—	54.9
+en-US	ap	Search ap	Apple · Consumer electronics company	—	52.8
+en-US	apple	Apple · Consumer electronics company	Search apple	—	40.2
+en-US	ama	Search ama	Amazon · Online shopping platform	—	54.7
+en-US	goo	Search goo	Google · Web search engine	—	55.2
+en-US	yo	Search yo	YouTube · Video sharing platform	—	52.1
+en-US	you	Search you	YouTube · Video sharing platform	—	54.1
+en-US	wi	Search wi	Wikipedia · Multilingual online encyclopedia	—	54.5
+en-US	wiki	Search wiki	Wikipedia · Multilingual online encyclopedia	—	54.8
+en-US	arc	Search arc	Arc · Web browser	Arc · Remote hiring platform	56.4
+en-US	not	Search not	Notion · Team workspace software	—	54.1
+en-US	linear	Linear · Project management software	Search linear	Linear · Access control systems	45.3
+en-US	sl	Search sl	Slack · Team messaging service	—	52.7
+en-US	dis	Search dis	Discord · Group messaging service	—	54.1
+en-US	gitl	Search gitl	GitLab · Software development platform	—	55.7
+en-US	rust	Search rust	Rust · Programming language	Rust · 2018 survival video game	58.5
+en-US	py	Search py	Python · Programming language	—	52.5
+en-US	python	Python · Programming language	Search python	—	41.6
+en-US	lin	Search lin	LinkedIn · Professional networking platform	—	54.3
+en-US	ubu	Search ubu	Ubuntu · Linux distribution	—	53.9
+en-US	moz	Search moz	Mozilla Firefox · Web browser	—	54.2
+en-US	fir	Search fir	Mozilla Firefox · Web browser	—	54.2
+en-US	chrom	Search chrom	Google Chrome · Web browser	—	57.7
+en-US	vis	Search vis	Visual Studio · Software development environment	Visual Studio Code · Source code editor	58.9
+en-US	doc	Search doc	Google Docs · Online document editor	—	54.2
+en-US	kube	Search kube	Kubernetes · Container orchestration system	—	55.2
+en-US	kor	Search kor	—	—	51.0
+en-US	swift	Search swift	Swift · Programming language	SWIFT · Belgian payments services society	92.9
+en-US	react	React · User interface library	Search react	—	40.0
+en-US	min	Search min	Minecraft · Sandbox video game	—	54.4
+en-US	ste	Search ste	Steam · Video game store	—	54.6
+en-US	rob	Search rob	Roblox · Online game platform	—	53.9
+en-US	xbo	Search xbo	Xbox · Gaming platform	—	53.6
+en-US	play	Search play	PlayStation · Gaming platform	—	56.2
+en-US	net	Search net	Netflix · Video streaming service	—	54.8
+en-US	spo	Search spo	Spotify · Music streaming service	—	54.5
+en-US	ins	Search ins	Instagram · Photo sharing platform	—	55.5
+en-US	tel	Search tel	Telegram · Messaging service	—	54.8
+en-US	wh	Search wh	WhatsApp · Group messaging service	—	53.0
+en-US	chat	Search chat	ChatGPT · AI assistant	—	55.8
+en-US	clau	Search clau	Claude · AI assistant	—	56.8
+en-US	tes	Search tes	Tesla · Electric vehicle manufacturer	—	54.1
+en-US	ike	Search ike	IKEA · Home furnishings retailer	—	53.6
+en-US	zal	Search zal	Zalando · Online fashion retailer	—	54.0
+en-US	alleg	Search alleg	Allegro · Polish online marketplace	—	56.8
+en-US	le mo	Search le mo	Le Monde · French daily newspaper	—	75.1
+en-US	el pa	Search el pa	El País · Spanish daily newspaper	—	71.9
+en-US	der sp	Search der sp	Der Spiegel · German news magazine	—	72.6
+en-US	université	Search université	—	—	82.6
+en-US	universidad	Search universidad	—	—	65.1
+en-US	uniwersytet	Search uniwersytet	—	—	63.9
+en-US	uni	Search uni	—	—	70.0
+en-US	har	Search har	Harvard University · Research university	—	54.2
+en-US	mit	Search mit	MIT · Research university	—	54.3
+en-US	bbc	Search bbc	BBC · Public service broadcaster	—	54.6
+en-US	yout	Search yout	YouTube · Video sharing platform	—	55.4
+en-US	noti	Search noti	Notion · Team workspace software	—	55.4
+en-US	ar	Search ar	Arc · Web browser	arXiv · Website	56.6
+en-US	alle	Search alle	—	—	52.5
+en-US	allegro	Search allegro	Allegro · Polish online marketplace	Allegro · Game programming library	62.3
+en-US	one	Search one	OneDrive · Cloud file storage	—	54.5
+en-US	onet	Search onet	Onet · Polish web portal	—	55.4
+en-US	mba	Search mba	—	—	50.9
+en-US	mbank	Search mbank	mBank · Polish retail bank	—	56.8
+en-US	inpo	Search inpo	—	—	52.6
+en-US	inpost	Search inpost	InPost · Parcel delivery service	—	57.8
+en-US	pk	Search pk	—	—	49.5
+en-US	pkp	Search pkp	PKP · Polish railways	—	53.9
+en-US	ott	Search ott	—	—	50.9
+en-US	otto	Search otto	OTTO · Online department store	—	55.5
+en-US	db	Search db	—	—	50.1
+en-US	deutsche b	Search deutsche b	Deutsche Bahn · Rail travel	—	75.2
+en-US	spa	Search spa	—	—	51.5
+en-US	sparkasse	Search sparkasse	Sparkasse · Savings banks	—	62.5
+en-US	spark	Search spark	Sparkasse · Savings banks	—	57.1
+pl-PL	app	Search app	Apple · Consumer electronics company	—	54.4
+pl-PL	git	Search git	GitHub · Software development platform	Git · Version control system	56.8
+pl-PL	gh	Search gh	GitHub · Site search	—	50.7
+pl-PL	fig	Search fig	Figma · Interface design software	—	53.8
+pl-PL	ardia	Search ardia	—	—	53.4
+pl-PL	stri	Search stri	Stripe · Online payment platform	—	55.0
+pl-PL	ap	Search ap	Apple · Consumer electronics company	—	53.6
+pl-PL	apple	Apple · Consumer electronics company	Search apple	—	40.6
+pl-PL	ama	Search ama	Amazon · Online shopping platform	—	54.7
+pl-PL	goo	Search goo	Google · Web search engine	—	55.5
+pl-PL	yo	Search yo	YouTube · Serwis wideo	—	52.6
+pl-PL	you	Search you	YouTube · Serwis wideo	—	54.3
+pl-PL	wi	Search wi	Wikipedia · Encyklopedia internetowa	—	54.3
+pl-PL	wiki	Search wiki	Wikipedia · Encyklopedia internetowa	—	55.1
+pl-PL	arc	Search arc	Arc · Przeglądarka internetowa	Arc · Remote hiring platform	56.3
+pl-PL	not	Search not	Notion · Team workspace software	—	54.1
+pl-PL	linear	Linear · Project management software	Search linear	Linear · Access control systems	44.8
+pl-PL	sl	Search sl	Slack · Team messaging service	—	52.8
+pl-PL	dis	Search dis	Discord · Group messaging service	—	54.0
+pl-PL	gitl	Search gitl	GitLab · Software development platform	—	55.7
+pl-PL	rust	Search rust	Rust · Programming language	Rust · 2018 survival video game	58.5
+pl-PL	py	Search py	Pyszne.pl · Food delivery	Python · Programming language	55.2
+pl-PL	python	Python · Programming language	Search python	—	41.8
+pl-PL	lin	Search lin	LinkedIn · Professional networking platform	—	54.6
+pl-PL	ubu	Search ubu	Ubuntu · Linux distribution	—	53.9
+pl-PL	moz	Search moz	Mozilla Firefox · Przeglądarka internetowa	—	54.7
+pl-PL	fir	Search fir	Mozilla Firefox · Przeglądarka internetowa	—	54.5
+pl-PL	chrom	Search chrom	Google Chrome · Przeglądarka internetowa	—	57.1
+pl-PL	vis	Search vis	Visual Studio · Software development environment	Visual Studio Code · Source code editor	58.1
+pl-PL	doc	Search doc	Google Docs · Online document editor	—	54.8
+pl-PL	kube	Search kube	Kubernetes · Container orchestration system	—	58.3
+pl-PL	kor	Search kor	—	—	52.5
+pl-PL	swift	Search swift	Swift · Programming language	SWIFT · Belgian payments services society	59.7
+pl-PL	react	React · User interface library	Search react	—	39.9
+pl-PL	min	Search min	Minecraft · Sandbox video game	—	54.4
+pl-PL	ste	Search ste	Steam · Video game store	—	54.6
+pl-PL	rob	Search rob	Roblox · Online game platform	—	54.6
+pl-PL	xbo	Search xbo	Xbox · Gaming platform	—	56.2
+pl-PL	play	Search play	Play · Sieć komórkowa	—	55.9
+pl-PL	net	Search net	Netflix · Video streaming service	—	54.8
+pl-PL	spo	Search spo	Spotify · Music streaming service	—	54.6
+pl-PL	ins	Search ins	Instagram · Photo sharing platform	—	55.7
+pl-PL	tel	Search tel	Telegram · Messaging service	—	56.6
+pl-PL	wh	Search wh	WhatsApp · Group messaging service	—	52.9
+pl-PL	chat	Search chat	ChatGPT · AI assistant	—	55.1
+pl-PL	clau	Search clau	Claude · AI assistant	—	54.9
+pl-PL	tes	Search tes	Tesla · Electric vehicle manufacturer	—	54.3
+pl-PL	ike	Search ike	IKEA · Home furnishings retailer	—	54.7
+pl-PL	zal	Search zal	Zalando Polska · Online fashion retailer	—	54.6
+pl-PL	alleg	Search alleg	Allegro · Platforma zakupowa	—	56.8
+pl-PL	le mo	Search le mo	Le Monde · French daily newspaper	—	73.0
+pl-PL	el pa	Search el pa	El País · Spanish daily newspaper	—	71.8
+pl-PL	der sp	Search der sp	Der Spiegel · German news magazine	—	74.9
+pl-PL	université	Search université	—	—	80.6
+pl-PL	universidad	Search universidad	—	—	65.5
+pl-PL	uniwersytet	Search uniwersytet	Uniwersytet Warszawski · Uniwersytet publiczny	Uniwersytet Jagielloński · Uniwersytet publiczny	73.4
+pl-PL	uni	Search uni	Uniwersytet Warszawski · Uniwersytet publiczny	—	74.3
+pl-PL	har	Search har	Harvard University · Research university	—	54.6
+pl-PL	mit	Search mit	MIT · Research university	—	54.2
+pl-PL	bbc	Search bbc	BBC · Public service broadcaster	—	55.2
+pl-PL	yout	Search yout	YouTube · Serwis wideo	—	55.8
+pl-PL	noti	Search noti	Notion · Team workspace software	—	56.1
+pl-PL	ar	Search ar	Arkusze · Exam papers	—	54.5
+pl-PL	alle	Search alle	Allegro · Platforma zakupowa	—	55.4
+pl-PL	allegro	Search allegro	Allegro · Platforma zakupowa	—	60.1
+pl-PL	one	Search one	Onet · Portal internetowy	—	54.0
+pl-PL	onet	Search onet	Onet · Portal internetowy	—	55.3
+pl-PL	mba	Search mba	mBank · Bank detaliczny	—	54.1
+pl-PL	mbank	Search mbank	mBank · Bank detaliczny	—	56.8
+pl-PL	inpo	Search inpo	InPost · Przesyłki kurierskie	—	54.9
+pl-PL	inpost	Search inpost	InPost · Przesyłki kurierskie	—	57.7
+pl-PL	pk	Search pk	PKP · Polskie Koleje Państwowe	—	52.5
+pl-PL	pkp	Search pkp	PKP · Polskie Koleje Państwowe	—	53.8
+pl-PL	ott	Search ott	OTTO · Online department store	—	54.0
+pl-PL	otto	Search otto	OTTO · Online department store	—	55.4
+pl-PL	db	Search db	—	—	49.6
+pl-PL	deutsche b	Search deutsche b	Deutsche Bahn · Rail travel	—	75.7
+pl-PL	spa	Search spa	—	—	51.6
+pl-PL	sparkasse	Search sparkasse	Sparkasse · Savings banks	—	63.6
+pl-PL	spark	Search spark	Sparkasse · Savings banks	—	58.4
+de-DE	app	Search app	Apple · Consumer electronics company	—	54.5
+de-DE	git	Search git	GitHub · Software development platform	Git · Version control system	56.9
+de-DE	gh	Search gh	GitHub · Site search	—	51.5
+de-DE	fig	Search fig	Figma · Interface design software	—	54.1
+de-DE	ardia	Search ardia	—	—	53.8
+de-DE	stri	Search stri	Stripe · Online payment platform	—	55.4
+de-DE	ap	Search ap	Apple · Consumer electronics company	—	54.0
+de-DE	apple	Apple · Consumer electronics company	Search apple	—	40.6
+de-DE	ama	Search ama	Amazon · Online shopping platform	—	57.0
+de-DE	goo	Search goo	Google · Web search engine	—	56.5
+de-DE	yo	Search yo	YouTube · Videoplattform	—	53.0
+de-DE	you	Search you	YouTube · Videoplattform	—	54.4
+de-DE	wi	Search wi	Wikipedia · Online-Enzyklopädie	—	54.5
+de-DE	wiki	Search wiki	Wikipedia · Online-Enzyklopädie	—	56.0
+de-DE	arc	Search arc	Arc · Web browser	Arc · Remote hiring platform	56.7
+de-DE	not	Search not	Notion · Team workspace software	—	54.4
+de-DE	linear	Linear · Project management software	Search linear	Linear · Access control systems	45.1
+de-DE	sl	Search sl	Slack · Team messaging service	—	53.1
+de-DE	dis	Search dis	Discord · Group messaging service	—	55.4
+de-DE	gitl	Search gitl	GitLab · Software development platform	—	55.8
+de-DE	rust	Search rust	Rust · Programming language	Rust · 2018 survival video game	58.8
+de-DE	py	Search py	Python · Programming language	—	52.5
+de-DE	python	Python · Programming language	Search python	—	41.8
+de-DE	lin	Search lin	LinkedIn · Professional networking platform	—	54.4
+de-DE	ubu	Search ubu	Ubuntu · Linux distribution	—	53.4
+de-DE	moz	Search moz	Mozilla Firefox · Web browser	—	54.5
+de-DE	fir	Search fir	Mozilla Firefox · Web browser	—	54.7
+de-DE	chrom	Search chrom	Google Chrome · Web browser	—	57.0
+de-DE	vis	Search vis	Visual Studio · Software development environment	Visual Studio Code · Source code editor	58.0
+de-DE	doc	Search doc	Google Docs · Online document editor	—	54.2
+de-DE	kube	Search kube	Kubernetes · Container orchestration system	—	55.2
+de-DE	kor	Search kor	—	—	50.9
+de-DE	swift	Search swift	Swift · Programming language	SWIFT · Belgian payments services society	59.4
+de-DE	react	React · User interface library	Search react	—	39.7
+de-DE	min	Search min	Minecraft · Sandbox video game	—	54.7
+de-DE	ste	Search ste	Steam · Video game store	—	54.8
+de-DE	rob	Search rob	Roblox · Online game platform	—	54.0
+de-DE	xbo	Search xbo	Xbox · Gaming platform	—	53.9
+de-DE	play	Search play	PlayStation · Gaming platform	—	56.2
+de-DE	net	Search net	Netflix · Video streaming service	—	54.8
+de-DE	spo	Search spo	Spotify · Music streaming service	—	54.5
+de-DE	ins	Search ins	Instagram · Photo sharing platform	—	56.0
+de-DE	tel	Search tel	Telegram · Messaging service	—	55.0
+de-DE	wh	Search wh	WhatsApp · Group messaging service	—	53.3
+de-DE	chat	Search chat	ChatGPT · AI assistant	—	55.6
+de-DE	clau	Search clau	Claude · AI assistant	—	55.3
+de-DE	tes	Search tes	Tesla · Electric vehicle manufacturer	—	54.5
+de-DE	ike	Search ike	IKEA · Home furnishings retailer	—	54.1
+de-DE	zal	Search zal	Zalando · Online fashion retailer	—	54.2
+de-DE	alleg	Search alleg	Allegro · Polish online marketplace	—	56.9
+de-DE	le mo	Search le mo	Le Monde · French daily newspaper	—	72.9
+de-DE	el pa	Search el pa	El País · Spanish daily newspaper	—	72.1
+de-DE	der sp	Search der sp	Der Spiegel · German news magazine	—	72.6
+de-DE	université	Search université	—	—	81.0
+de-DE	universidad	Search universidad	—	—	65.7
+de-DE	uniwersytet	Search uniwersytet	—	—	64.6
+de-DE	uni	Search uni	Uniqlo · Japanese casual wear designer	—	74.2
+de-DE	har	Search har	Harvard University · Research university	—	54.9
+de-DE	mit	Search mit	MIT · Research university	—	54.5
+de-DE	bbc	Search bbc	BBC · Public service broadcaster	—	54.6
+de-DE	yout	Search yout	YouTube · Videoplattform	—	55.8
+de-DE	noti	Search noti	Notion · Team workspace software	—	55.6
+de-DE	ar	Search ar	ARD Mediathek · Website	—	55.0
+de-DE	alle	Search alle	Allegro · Polish online marketplace	—	55.7
+de-DE	allegro	Search allegro	Allegro · Polish online marketplace	—	59.5
+de-DE	one	Search one	Onet · Polish web portal	OneDrive · Cloud file storage	57.0
+de-DE	onet	Search onet	Onet · Polish web portal	—	55.0
+de-DE	mba	Search mba	—	—	50.6
+de-DE	mbank	Search mbank	mBank · Polish retail bank	—	56.6
+de-DE	inpo	Search inpo	—	—	52.1
+de-DE	inpost	Search inpost	InPost · Parcel delivery service	—	58.0
+de-DE	pk	Search pk	—	—	50.7
+de-DE	pkp	Search pkp	PKP · Polish railways	—	53.5
+de-DE	ott	Search ott	OTTO · Online-Kaufhaus	—	53.4
+de-DE	otto	Search otto	OTTO · Online-Kaufhaus	—	55.1
+de-DE	db	Search db	Deutsche Bahn · Bahnreisen	—	52.9
+de-DE	deutsche b	Search deutsche b	Deutsche Bahn · Bahnreisen	—	75.5
+de-DE	spa	Search spa	Sparkasse · Sparkassen	—	54.4
+de-DE	sparkasse	Search sparkasse	Sparkasse · Sparkassen	—	62.7
+de-DE	spark	Search spark	Sparkasse · Sparkassen	—	57.1

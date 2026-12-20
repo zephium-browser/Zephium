@@ -14,42 +14,7 @@ pub(crate) use verdict::{Choice, Design};
 use zephium_core::work::{artifact::*, comparison::*, context::truncate};
 
 pub type Citation = u16;
-pub type Formula = Vec<Op>;
-/// Steps one formula may take.
-pub(super) const MAX_OPS: usize = 96;
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Op {
-    Constant(i64),
-    /// A number with decimals, in millionths.
-    Millionths(i64),
-    Control(u16),
-    Value {
-        source: Citation,
-        number: i64,
-    },
-    /// An amount written on the page, such as "$349.99", "€1.200" or
-    /// "15.2 kWh/100 km", worked out exactly.
-    Money {
-        source: Citation,
-        text: String,
-    },
-    Field(String),
-    /// What a worked out cell counts. It changes nothing in the sum.
-    Unit(String),
-    /// Rank the final row, only valid as a table pick.
-    Least,
-    Most,
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Le,
-    Eq,
-    If,
-}
-
+pub use zephium_search::formula::{Formula, Op, MAX_OPS};
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
@@ -990,107 +955,67 @@ impl<'a> Context<'a> {
                     .any(|op| matches!(op, Value { .. } | Money { .. } | Control(_))),
         )?;
         self.left = self.left.checked_sub(expr.len()).ok_or(Error::Capacity)?;
-        Self::calculate(expr, |_, op| {
-            Ok(match op {
-                Constant(n) => i128::from(*n) * ONE,
-                Millionths(n) => i128::from(*n),
-                Control(id) => {
-                    let (_, ticks, decimals) = self
-                        .controls
-                        .get(id)
-                        .ok_or_else(|| why(format!("control {id} is not published")))?;
-                    i128::from(*ticks) * ONE / 10_i128.pow(u32::from(*decimals))
-                }
-                Money { source: 0, text } => {
-                    require(safe(text, 128) && contains_value(self.request, text))?;
-                    formula::amount(text).ok_or(Error::Invalid)?
-                }
-                Value { source, number } => {
-                    self.check(
-                        &Fact {
-                            source: *source,
-                            text: number.to_string(),
-                        },
-                        true,
-                    )?;
-                    i128::from(*number) * ONE
-                }
-                Money { source, text }
-                    if self
-                        .source(*source)
-                        .is_ok_and(|s| ends_a_range(&s.text, text)) =>
-                {
-                    formula::amount(text).ok_or(Error::Invalid)?
-                }
-                Money { source, text } => {
-                    self.check(
-                        &Fact {
-                            source: *source,
-                            text: text.clone(),
-                        },
-                        true,
-                    )?;
-                    formula::amount(text).ok_or_else(|| {
-                        why(format!("{text} is not one amount; copy a single number"))
-                    })?
-                }
-                Least | Most => return Err(Error::Invalid),
-                Field(label) => {
-                    let v = row
-                        .and_then(|r| r.values.iter().find(|v| v.field == *label))
-                        .ok_or(Error::Invalid)?;
-                    comparison::quantity(label, &v.value)
-                        .and_then(|(n, _)| n.parse::<i64>().ok())
-                        .map(|n| i128::from(n) * ONE)
-                        .ok_or(Error::Invalid)?
-                }
-                _ => return Err(Error::Invalid),
-            })
-        })
-    }
-
-    fn calculate(expr: &Formula, input: impl Fn(usize, &Op) -> Result<i128>) -> Result<i128> {
-        use Op::*;
-        let mut stack = Vec::<i128>::with_capacity(expr.len());
-        let pop = |s: &mut Vec<i128>| s.pop().ok_or(Error::Invalid);
-        for (i, op) in expr.iter().enumerate() {
-            let n = match op {
-                Unit(_) => continue,
-                Constant(_)
-                | Millionths(_)
-                | Control(_)
-                | Value { .. }
-                | Money { .. }
-                | Field(_) => input(i, op)?,
-                Least | Most => return Err(Error::Invalid),
-                If => {
-                    let no = pop(&mut stack)?;
-                    let yes = pop(&mut stack)?;
-                    if pop(&mut stack)? != 0 {
-                        yes
-                    } else {
-                        no
+        zephium_search::formula::calculate(
+            expr,
+            || Error::Invalid,
+            |_, op| {
+                Ok(match op {
+                    Constant(n) => i128::from(*n) * ONE,
+                    Millionths(n) => i128::from(*n),
+                    Control(id) => {
+                        let (_, ticks, decimals) = self
+                            .controls
+                            .get(id)
+                            .ok_or_else(|| why(format!("control {id} is not published")))?;
+                        i128::from(*ticks) * ONE / 10_i128.pow(u32::from(*decimals))
                     }
-                }
-                Add | Sub | Mul | Div | Le | Eq => {
-                    let b = pop(&mut stack)?;
-                    let a = pop(&mut stack)?;
-                    match op {
-                        Add => a.checked_add(b),
-                        Sub => a.checked_sub(b),
-                        Mul => a.checked_mul(b).map(|n| n / ONE),
-                        Div => a.checked_mul(ONE).and_then(|n| n.checked_div(b)),
-                        Le => Some(i128::from(a <= b) * ONE),
-                        Eq => Some(i128::from(a == b) * ONE),
-                        _ => None,
+                    Money { source: 0, text } => {
+                        require(safe(text, 128) && contains_value(self.request, text))?;
+                        formula::amount(text).ok_or(Error::Invalid)?
                     }
-                    .ok_or(Error::Invalid)?
-                }
-            };
-            stack.push(n);
-        }
-        require(stack.len() == 1)?;
-        pop(&mut stack)
+                    Value { source, number } => {
+                        self.check(
+                            &Fact {
+                                source: *source,
+                                text: number.to_string(),
+                            },
+                            true,
+                        )?;
+                        i128::from(*number) * ONE
+                    }
+                    Money { source, text }
+                        if self
+                            .source(*source)
+                            .is_ok_and(|s| ends_a_range(&s.text, text)) =>
+                    {
+                        formula::amount(text).ok_or(Error::Invalid)?
+                    }
+                    Money { source, text } => {
+                        self.check(
+                            &Fact {
+                                source: *source,
+                                text: text.clone(),
+                            },
+                            true,
+                        )?;
+                        formula::amount(text).ok_or_else(|| {
+                            why(format!("{text} is not one amount; copy a single number"))
+                        })?
+                    }
+                    Least | Most => return Err(Error::Invalid),
+                    Field(label) => {
+                        let v = row
+                            .and_then(|r| r.values.iter().find(|v| v.field == *label))
+                            .ok_or(Error::Invalid)?;
+                        comparison::quantity(label, &v.value)
+                            .and_then(|(n, _)| n.parse::<i64>().ok())
+                            .map(|n| i128::from(n) * ONE)
+                            .ok_or(Error::Invalid)?
+                    }
+                    _ => return Err(Error::Invalid),
+                })
+            },
+        )
     }
 
     /// The value rounded to whole units, as figures and bars show it.

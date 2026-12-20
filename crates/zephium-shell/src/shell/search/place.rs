@@ -196,6 +196,7 @@ impl SearchLayer {
         let says = now.story.about.text.is_some()
             || found > 0 && self.subject().is_some_and(|s| s.engine().is_some());
         Some(match now.state {
+            State::Queued => ("Waiting for another search to finish…", false),
             State::Looking if !says => ("Looking…", false),
             State::Slow if !says => (
                 "This takes longer than usual. What is here already can be opened.",

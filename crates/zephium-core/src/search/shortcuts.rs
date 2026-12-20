@@ -202,6 +202,27 @@ impl ShortcutRegistry {
         })
     }
 
+    /// The field accepts an explicit Wikipedia prefix and personal keys,
+    /// even when the general-purpose parser reserves a common word.
+    pub fn active<'a, 'b>(&'a self, input: &'b str) -> Option<(&'a SearchShortcut, Cow<'b, str>)> {
+        if input.len() > 2048
+            || input.chars().any(char::is_control)
+            || input.starts_with('/')
+            || !navigation::is_query(input)
+        {
+            return None;
+        }
+        if let Some((key, words)) = input.split_once(' ')
+            && let Some(entry) = self.keyword(key)
+            && (entry.id.starts_with("custom:")
+                || key.eq_ignore_ascii_case("w") && entry.id == "wikipedia")
+        {
+            return Some((entry, Cow::Borrowed(words.trim())));
+        }
+        let parsed = self.parse(input);
+        Some((self.get(parsed.shortcut?)?, parsed.query))
+    }
+
     pub fn parse<'registry, 'input>(
         &'registry self,
         input: &'input str,

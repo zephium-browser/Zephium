@@ -302,6 +302,11 @@ def main():
     out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
     binary = ROOT / "target/app" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
+    if os.getenv("ZEPHIUM_CHECK_SAVE_SEARCHES") == "1":
+        cases = ROOT / "crates/zephium-search/tests/fixtures/journeys.tsv"
+        rows = cases.read_text(encoding="utf-8").splitlines()[27:]
+        os.environ["ZEPHIUM_CHECK_SEARCHES"] = "|".join(row.split("\t")[0] for row in rows)
+        return run(binary, out)
     only = os.getenv("ZEPHIUM_CHECK_ONLY")
     if only == "windows":
         passes, failures = check_windows.verdict(check_windows.run(binary, out, Site))
@@ -403,6 +408,11 @@ def run(binary, out, sample=None, windows=False):
                 reader.join(timeout=3)
                 site.shutdown()
                 other.shutdown()
+    if os.getenv("ZEPHIUM_CHECK_SAVE_SEARCHES") == "1":
+        missing = [n for n in range(1, 15) if not (out / f"real-{n}-results.json").is_file()]
+        failed = [line.strip() for line in log if re.fullmatch(r"FAIL [a-zA-Z0-9 -]{1,80}\n", line)]
+        print(out, "missing pages", missing, *failed)
+        return int(bool(missing or failed or app.returncode or "PASS journey complete\n" not in log))
     walked = check_windows.run(binary, out, Site) if windows else None
     return report(out, "".join(log), app.returncode, samples, walked)
 

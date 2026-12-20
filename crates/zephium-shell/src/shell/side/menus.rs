@@ -6,7 +6,6 @@ use zephium_ui::parts::{Menu, MenuItem};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::size;
 
-use super::names::as_name;
 use super::{keys, UNNAMED};
 use crate::model::{self as m, CardId, Destination, Intent, WorkspaceId};
 use crate::shell::{Place, Shell};
@@ -15,6 +14,69 @@ use crate::shell::{Place, Shell};
 const MOVES: usize = 8;
 
 impl Shell {
+    pub(in crate::shell) fn app_menu(
+        &self,
+        id: m::ResourceId,
+        cx: &mut Context<Self>,
+    ) -> Option<Menu> {
+        use zephium_core::product::AppAction;
+        let tile = self
+            .store
+            .state
+            .places
+            .apps
+            .iter()
+            .find(|tile| tile.id == id)?;
+        let page = self
+            .store
+            .state
+            .canvas
+            .app_pages
+            .iter()
+            .find(|p| p.app == id);
+        let mut items = Vec::new();
+        if let Some(page) = page.filter(|p| p.open) {
+            items.push(self.item("close", "Close page", cx, move |s, _, _| {
+                s.enqueue(m::Ask::App(AppAction::Close(id)));
+            }));
+            let muted = page.muted;
+            items.push(
+                self.item(
+                    "mute",
+                    if muted { "Unmute" } else { "Mute" },
+                    cx,
+                    move |s, _, _| {
+                        s.enqueue(m::Ask::App(AppAction::Mute(id, !muted)));
+                    },
+                )
+                .sign(if muted { Sign::Sound } else { Sign::SoundOff }),
+            );
+        }
+        let url = tile.url.clone();
+        items.push(
+            self.item("home", "Open home address", cx, move |s, _, _| {
+                let url = url.clone();
+                s.then(m::Ask::App(AppAction::Home(id)), move |s, d, w, cx| {
+                    if let Some(view) = d.and_then(|d| d.card)
+                        && s.store.state.canvas.front() == Some(view)
+                    {
+                        s.show_page(view, w, cx);
+                        s.pages.borrow().navigate(view, &url);
+                    }
+                });
+            })
+            .sign(Sign::Open),
+        );
+        let remove = self.item("remove", "Remove app", cx, move |s, _, _| {
+            s.enqueue(m::Ask::App(AppAction::Remove(id)));
+        });
+        Some(
+            Menu::new("app-menu", size::menu_wide())
+                .group(items)
+                .group(vec![remove.sign(Sign::Delete).danger()]),
+        )
+    }
+
     /// A row's menu.
     pub(in crate::shell) fn row_menu(&self, key: RowKey, cx: &mut Context<Self>) -> Option<Menu> {
         let menu = Menu::new("row-menu", size::menu_wide());
@@ -47,7 +109,7 @@ impl Shell {
 
     /// What can be done with a card from its row.
     fn card_menu(&self, id: CardId, menu: Menu, cx: &mut Context<Self>) -> Option<Menu> {
-        let card = self.card(id)?;
+        self.card(id)?;
         let open = self.item("open", "Open", cx, move |this, window, cx| {
             this.open_card(id, window, cx)
         });
@@ -81,21 +143,18 @@ impl Shell {
                 })
             })
             .collect();
-        let title = {
-            let board = self.board.borrow();
-            let face = board.faces.get(&id);
-            let site = face.and_then(|face| face.site.as_deref());
-            face.and_then(|face| as_name(&face.title, site))
-                .or_else(|| as_name(&card.title, site))
-        };
-        if let Some(name) = title {
-            let new = self.item("move-new", UNNAMED, cx, move |this, _, cx| {
-                let space = this.store.state.places.space;
-                let name = name.clone();
-                this.move_cards(vec![id], Destination::New { space, name }, cx)
-            });
-            places.push(new.sign(Sign::Add));
-        }
+        let new = self.item("move-new", UNNAMED, cx, move |this, _, cx| {
+            let space = this.store.state.places.space;
+            this.move_cards(
+                vec![id],
+                Destination::New {
+                    space,
+                    name: String::new(),
+                },
+                cx,
+            )
+        });
+        places.push(new.sign(Sign::Add));
         if !places.is_empty() {
             let into = Menu::new("move-menu", size::menu_wide()).group(places);
             first.push(

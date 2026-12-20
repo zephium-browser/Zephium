@@ -156,7 +156,7 @@ impl Shell {
             }
         }
         let mut stopped: Vec<_> = Vec::new();
-        for (id, room) in sides.into_iter().filter(|_| settled) {
+        for (id, room) in sides.iter().copied().filter(|_| settled) {
             stopped.extend(self.render_stopped(id, room, cx));
         }
         if settled {
@@ -245,20 +245,47 @@ impl Shell {
         });
         let content = place()
             .id("content")
+            .drag_over::<zephium_ui::parts::sidebar::Carry>({
+                let ink = look.ink.secondary;
+                let active = self.place == Place::Canvas && !placed;
+                move |style, d, _, _| {
+                    if active && matches!(d, zephium_ui::parts::sidebar::Carry::Row { .. }) {
+                        style.border(tokens::space::s2()).border_color(ink)
+                    } else {
+                        style
+                    }
+                }
+            })
+            .drag_over::<ExternalPaths>({
+                let ink = look.ink.secondary;
+                move |style, _, _, _| style.border(tokens::space::s2()).border_color(ink)
+            })
+            .drag_over::<gpui::SharedString>({
+                let ink = look.ink.secondary;
+                move |style, _, _, _| style.border(tokens::space::s2()).border_color(ink)
+            })
+            .on_drop(cx.listener(Self::drop_row))
+            .on_drop(cx.listener(|s, text: &gpui::SharedString, w, cx| {
+                s.drop_text(text, w.mouse_position(), w, cx)
+            }))
+            .on_drop(
+                cx.listener(|s, text: &String, w, cx| s.drop_text(text, w.mouse_position(), w, cx)),
+            )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let at = window.mouse_position();
                 this.drop_files(paths.paths().to_vec(), at, window, cx);
             }))
             .children(self.beside_ground(cx))
-            .child(
+            .child(if matches!(self.place, Place::Open(id) if self.store.state.canvas.app(id).is_some()) {
+                div().size_full().rounded(tokens::radius::well()).bg(look.tone.well)
+                    .child(self.page_surfaces(sides, false)).into_any_element()
+            } else {
                 div()
                     .id("canvas-layer")
                     .when(
                         placed
-                            || self
-                                .place
-                                .card()
-                                .is_some_and(|id| self.pages.borrow().presented(id)),
+                            || matches!(self.place, Place::Open(id) if self.store.state.canvas.bindings.pages.contains(&id))
+                            || self.place.card().is_some_and(|id| self.pages.borrow().presented(id)),
                         |layer| {
                             layer
                                 .role(gpui::Role::Group)
@@ -331,8 +358,9 @@ impl Shell {
                         cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
                             this.open_menu(Subject::Canvas, e.position, window, cx);
                         }),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            })
             .children(offers)
             .children(panel)
             .children(stopped)
@@ -352,6 +380,7 @@ impl Shell {
         // A real window has its own corners.
         let mut parts = vec![ground::material(whole, well, px(0.), &look).into_any_element()];
         parts.push(content.into_any_element());
+        parts.push(ground::corners(well, &look).into_any_element());
         parts.push(drawn.outline.into_any_element());
         parts.push(drawn.field.into_any_element());
         parts.push(sidebar.into_any_element());

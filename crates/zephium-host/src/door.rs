@@ -41,6 +41,9 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
     let active = |id: &WorkspaceId| frame.places.active.iter().any(|w| w.id == *id);
     let in_scope = match ask {
         Ask::SidebarScroll(_) => true,
+        Ask::DropText(text, bounds) => {
+            !text.trim().is_empty() && text.len() <= 65536 && bounds.valid()
+        }
         Ask::Visible(ids) => ids.len() <= 128 && ids.iter().all(has),
         Ask::ReorderRow { card, after } => {
             c.outline.contains(card) && after.is_none_or(|id| c.outline.contains(&id))
@@ -57,6 +60,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                 }
                 AppAction::Keep(id, w) => tile(id) && active(w),
                 AppAction::Show(id)
+                | AppAction::Home(id)
                 | AppAction::Hide(id)
                 | AppAction::Close(id)
                 | AppAction::Reorder(id, _)
@@ -111,6 +115,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                         apps: &frame.places.apps,
                         cards: &c.bindings.cards,
                         pages: &c.bindings.pages,
+                        space_shown: &|id| frame.places.spaces.iter().any(|s| s.id == id),
                         active: &|id| active(&id),
                         search: &|id| {
                             matches!(c.card(id).map(|v| &v.kind), Some(CardKind::Search(_)))

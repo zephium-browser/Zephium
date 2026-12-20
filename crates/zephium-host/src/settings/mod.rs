@@ -39,8 +39,8 @@ impl Settings {
                         values.insert(key, value.clone());
                     }
                 }
-                Suggestions | History | Updates | Outside | Agents | Work | Screenshots | Notes
-                | Tasks | Time | Track | Breaks | Pip | KeepPasswords => {
+                CurrencyRates | Suggestions | History | Updates | Outside | Agents | Work
+                | Screenshots | Notes | Tasks | Time | Track | Breaks | Pip | KeepPasswords => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
                 FirstStart | Startup | StartupPages | Home | NewPage | Archive | Models
@@ -65,6 +65,15 @@ impl Settings {
             .get(&key)
             .cloned()
             .unwrap_or_else(|| key.spec().default_value())
+    }
+    pub fn shortcuts(&self) -> zephium_core::search::ShortcutRegistry {
+        use zephium_core::search::ShortcutRegistry;
+        match self.values.get(&Preference::Shortcuts) {
+            Some(PreferenceValue::Text(raw)) => {
+                ShortcutRegistry::from_setting(raw).unwrap_or_default()
+            }
+            _ => ShortcutRegistry::default(),
+        }
     }
     pub fn search_engine(&self) -> zephium_core::search::SearchEngine {
         use zephium_core::search::SearchEngine;

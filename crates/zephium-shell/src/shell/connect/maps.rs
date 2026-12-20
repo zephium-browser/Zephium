@@ -1,14 +1,14 @@
 use super::*;
 use search::{reads::Prepared, Mode, Search};
+use std::sync::Arc;
 
-use zephium_host::cards::SearchPlaces;
+use zephium_host::cards::{SearchPlaces, SearchState, SearchTicket};
 use zephium_search::{Kind, Mode as M, Request, Subject};
 
 #[derive(Default)]
 pub(in crate::shell) struct Map {
     task: Option<Task<()>>,
     media: Option<(Task<()>, Subscription)>,
-    landing: Option<Subscription>,
     keep: HashMap<u64, Task<()>>,
     current: Option<p::CardId>,
     #[cfg(feature = "check-app")]
@@ -17,7 +17,9 @@ pub(in crate::shell) struct Map {
 
 /// What was searched for to find `subject`.
 pub(in crate::shell) fn asked(subject: &Subject) -> Search {
-    let request = subject.request();
+    requested(subject.request())
+}
+fn requested(request: &Request) -> Search {
     let mode = match request.mode {
         M::Everything if request.parts == [Kind::Image] => Mode::Pictures,
         M::Everything => Mode::Everything,
@@ -34,28 +36,6 @@ pub(in crate::shell) fn asked(subject: &Subject) -> Search {
 }
 
 impl Shell {
-    pub(in crate::shell) fn open_result_page(
-        &mut self,
-        page: CardId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let home = self.canvas.read(cx).camera();
-        // A result opens outside the map. Redirect the ordinary card landing
-        // before the first closing frame, only for this visit.
-        self.connected.map.landing = Some(cx.observe(&self.canvas, move |this, canvas, cx| {
-            if this.place == Place::Closing(page)
-                && canvas.read(cx).entered() == Some(crate::shell::canvas_id(page))
-                && canvas.read(cx).travelling()
-            {
-                this.connected.map.landing = None;
-                canvas.update(cx, |canvas, cx| canvas.back_to(home, cx));
-            } else if this.place.card().is_some_and(|id| id != page) {
-                this.connected.map.landing = None;
-            }
-        }));
-        self.open_card(page, window, cx);
-    }
     /// Whether the search in front has come to its end.
     #[cfg(feature = "check-app")]
     pub(in crate::shell) fn map_ended(&self) -> bool {
@@ -98,46 +78,81 @@ impl Shell {
         if asked.mode == Mode::Pictures {
             request.parts = vec![Kind::Image]
         }
+        match host.start(request) {
+            Ok(ticket) => self.follow_map(ticket, host, true, w, cx),
+            Err(error) => self.search.update(cx, |l, cx| l.finish(Some(error), cx)),
+        }
+    }
+
+    fn follow_map(
+        &mut self,
+        mut ticket: SearchTicket,
+        host: zephium_host::cards::WorkspaceSearch,
+        requested_here: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let reader = self.pages.borrow().search_pictures();
         self.search.update(cx, |l, _| l.set_reader(reader));
         self.connected.map.task = Some(cx.spawn_in(w, async move |this, cx| {
-            let (tx, mut rx) = tokio::sync::watch::channel(None);
-            // The join set aborts the request when the owner leaves the workspace.
-            let mut work = tokio::task::JoinSet::new();
-            let first = host.clone();
-            work.spawn(async move {
-                first.run(request, move |view| {
-                    let subject = Prepared::new(view.subject.clone());
-                    tx.send_replace(Some((view.card, subject, view.places)));
-                }).await
-            });
+            let mut last = None;
             let result = loop {
-                tokio::select! {
-                    r = work.join_next() => break r.and_then(Result::ok).unwrap_or(Err(zephium_search::Error::Unavailable)),
-                    Ok(()) = rx.changed() => {
-                        let update = rx.borrow_and_update().clone();
-                        if let Some((id, s, places)) = update
-                            && this.update(cx, |this, cx| this.fill_map(id, s, places, cx)).is_err()
-                        {
-                            return;
+                let row = ticket.borrow_and_update().clone();
+                if this
+                    .update(cx, |s, cx| {
+                        s.search
+                            .update(cx, |l, cx| l.queued(row.state == SearchState::Queued, cx))
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                if let (Some(id), Some(subject)) = (row.card, row.subject)
+                    && !last.as_ref().is_some_and(|s| Arc::ptr_eq(s, &subject))
+                {
+                    last = Some(subject.clone());
+                    let prepared = cx
+                        .background_executor()
+                        .spawn(async move { Prepared::new(subject.as_ref().clone()) })
+                        .await;
+                    if this
+                        .update(cx, |s, cx| s.fill_map(id, prepared, row.places, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                match row.state {
+                    SearchState::Finished(id) => break Ok(id),
+                    SearchState::Failed(e) => break Err(e),
+                    SearchState::Stopped => break Err(zephium_search::Error::Refused),
+                    _ => {
+                        if ticket.changed().await.is_err() {
+                            break Err(zephium_search::Error::Unavailable);
                         }
                     }
                 }
             };
             let _ = this.update_in(cx, |this, w, cx| {
-                if let Some((id, s, places)) = rx.borrow_and_update().clone() {
-                    this.fill_map(id, s, places, cx)
-                }
                 let problem = result.err();
                 this.search.update(cx, |l, cx| l.finish(problem, cx));
                 let needs_page = match problem {
-                    Some(zephium_search::Error::Wall(wall)) => wall == zephium_search::Wall::Unreadable,
+                    Some(zephium_search::Error::Wall(wall)) => {
+                        wall == zephium_search::Wall::Unreadable
+                    }
                     Some(_) => true,
                     None => false,
                 };
-                if this.store.link.private && needs_page
+                // Following a profile search never asks to navigate this window.
+                if requested_here
+                    && this.store.link.private
+                    && needs_page
                     && this.place == Place::Canvas
-                    && this.search.read(cx).subject().is_some_and(|s| s.hits().is_empty())
+                    && this
+                        .search
+                        .read(cx)
+                        .subject()
+                        .is_some_and(|s| s.hits().is_empty())
                     && let Some(url) = this.search.read(cx).engine_page()
                 {
                     this.open_page(url.to_string(), Origin::Field);
@@ -312,7 +327,7 @@ impl Shell {
         self.frame_map(cx);
     }
 
-    pub(super) fn restore_map(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn restore_map(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connected.map.task.is_some() {
             return;
         }
@@ -323,6 +338,21 @@ impl Shell {
             self.leave_map(cx);
             self.connected.map.current = None;
             self.search.update(cx, |l, cx| l.clear(cx));
+        }
+        let link = &self.store.link;
+        let feed = link.feeds().searches.borrow().clone();
+        let running = feed
+            .iter()
+            .rev()
+            .filter(|r| r.scope == self.store.state.canvas.scope)
+            .find_map(|r| link.follow_search(r.id));
+        if let Some(ticket) = running
+            && let Some(host) = self.search_source()
+        {
+            let search = requested(&ticket.borrow().request);
+            self.begin_search(search, cx);
+            self.follow_map(ticket, host, false, window, cx);
+            return;
         }
         let searches: Vec<_> = self
             .cards()
@@ -362,7 +392,7 @@ impl Shell {
         let kept = self.kept().find(|(key, _)| *key == e.key);
         if let Some((_, page)) = kept {
             if !e.keep {
-                self.open_result_page(page, w, cx)
+                self.open_card(page, w, cx)
             }
             return;
         }

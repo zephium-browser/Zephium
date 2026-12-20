@@ -57,6 +57,17 @@ pub fn material(
         )
 }
 
+/// Cover the corners of all layers sharing the well, including opaque panels.
+pub fn corners(well: Bounds<Pixels>, look: &Look) -> impl IntoElement {
+    let tone = look.tone.material;
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| crate::material::round_off(well, radius::well(), tone, window),
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// The canvas's dots, which move and grow with it. `near` is 1 at its natural
 /// size.
 pub fn dots(well: Bounds<Pixels>, pan: Point<Pixels>, near: f32) -> impl IntoElement {

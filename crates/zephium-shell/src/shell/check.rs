@@ -3,6 +3,7 @@
 use super::*;
 mod a11y;
 mod front;
+mod home;
 mod look;
 mod passwords;
 mod profiles;
@@ -643,18 +644,58 @@ impl<H: Capture> Check<'_, H> {
                     .is_some_and(|i| i.url == url && !i.failed && !i.loading)
                 && s.card(page).is_some_and(|c| c.title == "Field notes")
         };
-        let on_canvas = self.wait("presented on canvas", ready).await?;
-        if on_canvas {
-            println!("PAGE_MS {}", start.elapsed().as_millis());
+        ensure!(record(
+            "typed address went straight to the page",
+            self.update(|s, _, cx| s.place == Place::Open(page)
+                && s.canvas.read(cx).entered() == Some(canvas_id(page))
+                && !s.canvas.read(cx).travelling())?
+        ));
+        ensure!(self.wait("document ready", ready).await?);
+        println!("PAGE_MS {}", start.elapsed().as_millis());
+        let presentation = |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+            let canvas = s.canvas.read(cx);
+            (
+                s.open_page_id(),
+                s.beside_card(cx),
+                canvas.opening(),
+                canvas.home(),
+                s.has_tools(cx),
+                s.top.value(),
+                s.pages.borrow().page_stage(page),
+            )
+        };
+        let address = self.update(presentation)?;
+        self.picture("04-page", Some(page)).await?;
+        self.back().await?;
+        // Exactly where it was if the page is in sight there, else beside it.
+        let (kept, was_seen, seen) = self.update(|s, _, cx| {
+            let now = s.canvas.read(cx).camera();
+            let rect = s.card(page).map(|c| c.bounds.rect());
+            let shows = |at| rect.is_some_and(|r| camera::shows(at, r, s.area()));
+            (
+                Some(now) == address.3,
+                address.3.is_some_and(shows),
+                shows(now),
+            )
+        })?;
+        if !record("page kept the canvas", seen && kept == was_seen) {
+            println!("SEEN canvas kept {kept}, page in sight before {was_seen}, now {seen}");
         }
         self.picture("03-card", Some(page)).await?;
         ensure!(self.open(page).await?);
-        if !on_canvas && self.wait("document ready", ready).await? {
-            println!("PAGE_MS {}", start.elapsed().as_millis());
-        }
-        self.picture("04-page", Some(page)).await?;
-        self.back().await?;
-        ensure!(self.open(page).await?);
+        ensure!(record(
+            "same page from address and card",
+            {
+                // Where the canvas stands was judged above.
+                let mut card = self.update(presentation)?;
+                card.3 = address.3;
+                address == card
+            } && address.0 == Some(page)
+                && address.1 == 0.
+                && address.2 == 1.
+                && !address.4
+                && address.6.is_some()
+        ));
         self.sheets(page).await?;
         self.dialogs(page).await?;
         for (path, y, title) in [
@@ -936,10 +977,18 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
-    // Only the written run, for work on what a run shows.
-    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "agent") {
-        if check.agent(port).await.is_err() {
-            record("agent interrupted", false);
+    // One part alone, for work on it.
+    if let Ok(only @ ("browse" | "workflow" | "agent")) =
+        std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
+    {
+        let part = match only {
+            "browse" => check.browse().await,
+            "agent" => check.agent(port).await,
+            _ => check.workflow().await,
+        };
+        if let Err(why) = part {
+            println!("SEEN {only} interrupted ({why:#})");
+            record("part interrupted", false);
         }
         println!("PASS journey complete");
         return Ok(());
@@ -981,6 +1030,9 @@ pub async fn run<H: Capture>(
     }
     if check.places().await.is_err() {
         record("places interrupted", false);
+    }
+    if check.home().await.is_err() {
+        record("home interrupted", false);
     }
     if check.map().await.is_err() {
         record("map interrupted", false);
