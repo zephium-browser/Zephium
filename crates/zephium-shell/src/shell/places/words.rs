@@ -473,22 +473,17 @@ fn long(names: &[&str], i: usize) -> String {
     name
 }
 
+pub(in crate::shell) fn local_date(t: &jiff::Zoned) -> Option<Date> {
+    Date::new(t.year() as u16, t.month() as u8, t.day() as u8)
+}
+
+pub(in crate::shell) fn clock(m: u16) -> String {
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
 /// A day the way a person says it from today.
 pub fn say_day(date: Date, today: Date) -> String {
-    relative_day(date, today, true)
-}
-pub(super) fn note_date(date: Date, today: Date, first: u8) -> String {
-    let offset = (today.weekday() + 7 - first) % 7;
-    if today
-        .add_days(-i32::from(offset))
-        .is_some_and(|start| start <= date && date <= today)
-    {
-        return short(&DAYS, date.weekday().into());
-    }
-    relative_day(date, today, false)
-}
-fn relative_day(date: Date, today: Date, relative: bool) -> String {
-    let near = |n: i32| relative && today.add_days(n) == Some(date);
+    let near = |n: i32| today.add_days(n) == Some(date);
     if near(0) {
         return "Today".into();
     } else if near(1) {

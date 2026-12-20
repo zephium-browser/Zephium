@@ -11,7 +11,7 @@ use gpui_component::input::Input;
 use zephium_ui::parts::place::{Compose, Empty, FactRow, GroupHead, PlaceHead};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, KeyHint, Typed as _};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{space, text, ActiveLook as _};
+use zephium_ui::tokens::{space, text};
 
 use super::{act, PlaceIntent};
 use crate::model::{ResourceId, WorkspaceId};
@@ -96,7 +96,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let look = cx.look();
         let line = self.line(
             "Tell Zephium something to remember",
             Self::teach,
@@ -275,20 +274,7 @@ impl Shell {
                     })
             }));
         }
-        let focus = self
-            .places
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        div()
-            .id("system-place")
-            .key_context("Place")
-            .track_focus(&focus)
-            .flex()
-            .flex_col()
-            .size_full()
-            .gap(space::s8())
-            .text_color(look.ink.primary)
+        self.place_frame("system-place", cx)
             .child(
                 div()
                     .flex()

@@ -225,12 +225,31 @@ impl Shell {
         self.show_settings(Group::About, cx);
     }
 
+    pub(super) fn leave_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let place = &mut self.everyday.settings;
+        if let Some(find) = &place.find
+            && !find.read(cx).value().is_empty()
+        {
+            find.clone()
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            return true;
+        }
+        if std::mem::take(&mut place.naming)
+            || place.inspected.take().is_some()
+            || place.editing.take().is_some()
+        {
+            cx.notify();
+            return true;
+        }
+        self.settings_escape(cx)
+    }
+
     pub(super) fn settings_escape(&mut self, cx: &mut Context<Self>) -> bool {
         let place = &mut self.everyday.settings;
-        let left = std::mem::take(&mut place.adjusting)
-            | place.listens.take().is_some()
-            | place.clash.take().is_some()
-            | place.refused.take().is_some();
+        let left = place.refused.take().is_some()
+            || place.clash.take().is_some()
+            || place.listens.take().is_some()
+            || std::mem::take(&mut place.adjusting);
         if left {
             cx.notify();
         }

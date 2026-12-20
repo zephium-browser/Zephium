@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    div, px, AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, RenderImage, SharedString, Styled, UniformListScrollHandle, Window,
+    div, px, AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, RenderImage, SharedString, Styled,
+    UniformListScrollHandle, Window,
 };
 pub(in crate::shell) use settings_owned::about;
 use zephium_core::tasks::Date;
@@ -71,7 +72,7 @@ pub use start::Step as StartStep;
 pub use system::{Fact, Known, Outside};
 pub use words::Written;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Panel {
     Needs,
     Tasks,
@@ -190,8 +191,24 @@ pub enum PlaceIntent {
     },
 }
 
+type Line = (Entity<InputState>, gpui::Subscription);
+
+#[derive(Default)]
+struct Position {
+    scroll: gpui::ScrollHandle,
+    list: UniformListScrollHandle,
+    cursor: Option<ResourceId>,
+    beside: bool,
+    line: Option<Line>,
+    to_agent: bool,
+    planner: Option<Box<planner::Planner>>,
+}
+
 #[derive(Default)]
 pub struct PlacesState {
+    scope: Option<zephium_core::product::Scope>,
+    trail: Vec<Panel>,
+    positions: HashMap<Panel, Position>,
     planner: planner::Planner,
     books: books::Books,
     hours: hours::Hours,
@@ -208,7 +225,7 @@ pub struct PlacesState {
     arriving: bool,
     focus: Option<FocusHandle>,
     /// The line new things are written on, and what was understood.
-    line: Option<(Entity<InputState>, gpui::Subscription)>,
+    line: Option<Line>,
     written: Option<Written>,
     to_agent: bool,
     editing: Option<(ResourceId, Entity<InputState>, gpui::Subscription)>,
@@ -216,6 +233,74 @@ pub struct PlacesState {
     done_open: bool,
     list: UniformListScrollHandle,
     scroll: gpui::ScrollHandle,
+}
+
+impl PlacesState {
+    fn move_to(
+        &mut self,
+        panel: Option<Panel>,
+        scope: zephium_core::product::Scope,
+        cx: &Context<Shell>,
+    ) -> bool {
+        // A place occurs at most once in the return path. Never carry an
+        // editor or its input across a profile, space or workspace change.
+        if self.scope != Some(scope) {
+            self.positions.clear();
+            self.trail.clear();
+            self.scope = Some(scope);
+        } else if let Some(old) = self.open {
+            if old == Panel::Notes {
+                self.books.end_folder(&mut self.line);
+            }
+            let planner = (old == Panel::Tasks).then(|| {
+                self.planner.pause();
+                Box::new(std::mem::take(&mut self.planner))
+            });
+            self.positions.insert(
+                old,
+                Position {
+                    scroll: std::mem::take(&mut self.scroll),
+                    list: std::mem::take(&mut self.list),
+                    cursor: self.cursor,
+                    beside: self.beside,
+                    line: self.line.take(),
+                    to_agent: self.to_agent,
+                    planner,
+                },
+            );
+            if let Some(next) = panel {
+                if let Some(index) = self.trail.iter().position(|p| *p == next) {
+                    self.trail.truncate(index);
+                } else {
+                    self.trail.push(old);
+                }
+            } else {
+                self.trail.clear();
+                self.positions.retain(|p, pos| {
+                    matches!(p, Panel::Tasks | Panel::Knows | Panel::Time)
+                        && (pos
+                            .line
+                            .as_ref()
+                            .is_some_and(|(l, _)| !l.read(cx).value().is_empty())
+                            || pos.planner.as_ref().is_some_and(|plan| plan.has_draft(cx)))
+                });
+            }
+        }
+        let saved = panel.and_then(|p| self.positions.remove(&p));
+        let returning = saved.is_some();
+        let position = saved.unwrap_or_default();
+        self.planner = position.planner.map(|p| *p).unwrap_or_default();
+        self.beside = position.beside;
+        self.arriving = panel.is_some();
+        self.open = panel;
+        self.editing = None;
+        self.cursor = position.cursor;
+        self.line = position.line;
+        self.to_agent = position.to_agent;
+        self.scroll = position.scroll;
+        self.list = position.list;
+        returning
+    }
 }
 
 impl gpui::EventEmitter<PlaceIntent> for Shell {}
@@ -257,33 +342,29 @@ impl Shell {
 
     /// Goes to a place, or back to what was there before.
     pub fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
-        if panel.is_none() && self.places.open.is_none() {
+        if panel == self.places.open {
+            if panel == Some(Panel::Tasks) {
+                self.leave_task_view(cx);
+            }
             return;
-        }
-        if self.places.open == Some(Panel::Settings) && panel != self.places.open {
-            self.leave_account();
         }
         self.fold_task(cx);
         if self.places.planner.editing() {
             return;
         }
+        if self.places.open == Some(Panel::Settings) {
+            self.leave_account();
+        }
+        let scope = self.store.scope().0;
         let places = &mut self.places;
-        places.planner = Default::default();
-        places.beside = false;
-        if panel == Some(Panel::Notes) && places.open != panel {
-            places.books.reopen();
+        let returning = places.move_to(panel, scope, cx);
+        if panel == Some(Panel::Notes) {
+            places.books.reopen(returning);
         }
         if panel == Some(Panel::Time) {
-            places.hours.reopen();
+            places.hours.reopen(returning);
         }
-        places.arriving = panel.is_some() && places.open != panel;
-        places.open = panel;
-        places.editing = None;
-        places.cursor = None;
-        places.line = None;
-        places.written = None;
-        places.to_agent = false;
-        places.scroll = Default::default();
+        self.read_line(cx);
         self.everyday_turned(panel, cx);
         cx.notify();
     }
@@ -293,19 +374,58 @@ impl Shell {
         if self.cancel_slot(window, cx) || self.everyday_escape(window, cx) {
             return;
         }
-        if self.fold_task(cx) || self.cancel_command() || self.places.editing.take().is_some() {
+        if self.cancel_command(cx)
+            || self.fold_task(cx)
+            || self.leave_task_view(cx)
+            || self.places.editing.take().is_some()
+        {
             self.focus_place(window, cx);
         } else if let Some((line, _)) = &self.places.line
             && !line.read(cx).value().is_empty()
         {
-            line.clone()
-                .update(cx, |line, cx| line.set_value("", window, cx));
-            self.places.written = None;
+            if !matches!(
+                self.places.open,
+                Some(Panel::Tasks | Panel::Knows | Panel::Time)
+            ) {
+                self.clear_line(window, cx);
+            } else if line.focus_handle(cx).is_focused(window) {
+                self.focus_place(window, cx);
+            } else {
+                self.previous_panel(cx);
+            }
         } else {
-            self.show_panel(None, cx);
+            self.previous_panel(cx);
+        }
+        if self.places.open.is_none() {
             self.return_focus(window, cx);
         }
         cx.notify();
+    }
+
+    fn leave_task_view(&mut self, cx: &mut Context<Self>) -> bool {
+        if std::mem::take(&mut self.places.planner.runs) {
+            cx.notify();
+            return true;
+        }
+        self.leave_calendar(cx)
+    }
+
+    fn previous_panel(&mut self, cx: &mut Context<Self>) {
+        let back = self
+            .places
+            .trail
+            .last()
+            .copied()
+            .filter(|_| self.places.scope == Some(self.store.scope().0));
+        self.show_panel(back, cx);
+    }
+
+    fn read_line(&mut self, cx: &Context<Self>) {
+        let today = self.today();
+        self.places.written = self.places.line.as_ref().and_then(|(line, _)| {
+            let text = line.read(cx).value();
+            (!text.trim().is_empty()).then(|| self.places.planner.read(&text, today))
+        });
     }
 
     fn focus_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -478,7 +598,9 @@ impl Shell {
     }
 
     pub(super) fn tasks_beside(&self) -> bool {
-        self.places.open == Some(Panel::Tasks) && self.places.planner.split
+        self.places.open == Some(Panel::Tasks)
+            && self.places.planner.split
+            && !self.places.planner.in_calendar()
     }
 
     /// An open place, over the whole room of the canvas.
@@ -514,6 +636,24 @@ impl Shell {
             Panel::History => self.render_history(wide, window, cx),
             Panel::Bookmarks => self.render_bookmarks(wide, window, cx),
             Panel::Downloads => self.render_downloaded(wide, window, cx),
+        };
+        // The well stays opaque even on the first frame over a page.
+        let body = if self.reduce() || (panel == Panel::Notes && self.places.books.from.is_some()) {
+            body
+        } else {
+            use gpui::AnimationExt as _;
+            let view = self.places.planner.subview();
+            div()
+                .size_full()
+                .child(body)
+                .with_animation(
+                    ("place-arrival", panel as usize * 3 + view),
+                    gpui::Animation::new(zephium_ui::motion::FADE),
+                    |el, t| {
+                        el.opacity(1. - (1. - t).powi(3) * zephium_ui::tokens::opacity::disabled())
+                    },
+                )
+                .into_any_element()
         };
         let el = div()
             .id("place")
@@ -563,6 +703,9 @@ impl Shell {
         let weak = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             let _ = weak.update(cx, |this, cx| {
+                if this.places.open != Some(panel) {
+                    return;
+                }
                 if let Some(id) = this.front_card() {
                     let focus = this
                         .places
@@ -574,10 +717,13 @@ impl Shell {
                 if panel == Panel::Settings {
                     this.ask_system(cx);
                 }
-                if matches!(
-                    panel,
-                    Panel::Tasks | Panel::History | Panel::Bookmarks | Panel::Downloads
-                ) {
+                if this.places.cursor.is_none()
+                    && !this.places.planner.in_calendar()
+                    && matches!(
+                        panel,
+                        Panel::Tasks | Panel::History | Panel::Bookmarks | Panel::Downloads
+                    )
+                {
                     this.focus_line(window, cx);
                 }
             });
@@ -616,10 +762,13 @@ impl Shell {
             &line,
             window,
             move |this, line, e: &InputEvent, window, cx| match e {
+                _ if this
+                    .places
+                    .line
+                    .as_ref()
+                    .is_none_or(|(active, _)| active != line) => {}
                 InputEvent::Change => {
-                    let text = line.read(cx).value();
-                    this.places.written = (!text.trim().is_empty())
-                        .then(|| this.places.planner.read(&text, this.today()));
+                    this.read_line(cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary, .. } => enter(this, *secondary, window, cx),

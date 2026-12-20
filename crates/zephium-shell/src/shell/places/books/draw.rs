@@ -1,4 +1,7 @@
-use super::super::{act, words::note_date};
+use super::super::{
+    act,
+    words::{local_date, say_day},
+};
 use super::*;
 use gpui::StyledImage;
 use gpui::{
@@ -7,8 +10,8 @@ use gpui::{
 };
 use zephium_ui::{
     parts::{
-        inline, Body, Button, ButtonKind, ButtonSize, Check, Checked, Menu, MenuItem, Opens,
-        SearchField, Typed as _,
+        inline, place, Body, Button, ButtonKind, ButtonSize, Check, Checked, ListRow, Menu,
+        MenuItem, Opens, SearchField, Typed as _,
     },
     sign::Sign,
     tokens::{motion, radius, size, space, text, ActiveLook as _},
@@ -34,6 +37,19 @@ impl Shell {
     ) -> AnyElement {
         let look = cx.look();
         if !self.places.books.loaded {
+            let b = &self.places.books;
+            if b.opening.is_none()
+                && b.saving.is_none()
+                && let Some(d) = b.doc.as_ref().filter(|d| !d.dirty)
+            {
+                self.read_note(
+                    Call::Get {
+                        id: d.summary.id.clone(),
+                    },
+                    w,
+                    cx,
+                );
+            }
             self.list_notes(false, w, cx);
         }
         let folder = self.places.books.folder;
@@ -57,8 +73,8 @@ impl Shell {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let b = &self.places.books;
-        let narrow = width < size::menu_wide() * 3. + space::s32();
-        let margin = if narrow { space::s16() } else { space::s32() };
+        let narrow = place::narrow(width);
+        let margin = place::inset(width);
         let mut main = div()
             .relative()
             .flex()
@@ -67,10 +83,7 @@ impl Shell {
             .flex_1()
             .h_full()
             .gap(space::s16());
-        let mut header = div()
-            .flex()
-            .items_center()
-            .gap(space::s6())
+        let mut header = place::toolbar()
             .when(narrow, |el| {
                 el.child(button("library", "Notes").sign(Sign::Down).on_press(act(
                     cx,
@@ -98,12 +111,16 @@ impl Shell {
                             .unwrap_or_default(),
                     ),
             );
+        header = header.child(
+            place::split_button("beside-notes", self.places.beside)
+                .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+        );
         if let Some(d) = &b.doc {
             let id = d.summary.id.clone();
             let resource = ResourceId::parse(&d.summary.id);
             let menu =
                 Menu::new("note-actions", size::menu_wide().min(width - margin * 2.)).group(vec![
-                    MenuItem::new("put", "On canvas")
+                    MenuItem::new("put", "Pin to canvas")
                         .sign(Sign::Canvas)
                         .on_press(act(cx, move |s, w, cx| {
                             if let Some(id) = resource {
@@ -113,8 +130,10 @@ impl Shell {
                     MenuItem::new("folder", "Move to folder")
                         .sign(Sign::Folder)
                         .on_press(act(cx, |s, w, cx| {
-                            s.places.books.folder = true;
-                            s.places.line = None;
+                            if !s.places.books.folder {
+                                s.places.books.folder = true;
+                                s.places.books.before_folder = s.places.line.take();
+                            }
                             s.line("Folder name", Self::note_enter, w, cx);
                             s.focus_line(w, cx);
                             cx.notify()
@@ -141,7 +160,9 @@ impl Shell {
                     Opens::new(
                         "note-menu",
                         |open, press| {
-                            icon("more-note", Sign::More, "Note actions")
+                            Button::icon("more-note", Sign::More, "Note actions")
+                                .kind(ButtonKind::Bare)
+                                .help_keys(if cfg!(windows) { "Shift F10" } else { "⇧F10" })
                                 .on(open)
                                 .on_press(move |w, cx| press(w, cx))
                         },
@@ -151,18 +172,6 @@ impl Shell {
                     .asked(b.actions),
                 );
         }
-        header = header.child(
-            icon(
-                "beside-notes",
-                if self.places.beside {
-                    Sign::Open
-                } else {
-                    Sign::Split
-                },
-                "Toggle split view",
-            )
-            .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
-        );
         main = main.child(header);
         if folder {
             main = main.child(
@@ -216,7 +225,7 @@ impl Shell {
             .size_full();
             main = main.child(div().flex_1().min_h_0().child(list));
         } else if b.error.is_none() {
-            main = main.child(div().step(text::body()).child("Opening notes…"))
+            main = main.child(place::Empty::new("Loading notes…", ""))
         }
         let mut panel = div()
             .flex()
@@ -243,10 +252,8 @@ impl Shell {
                 })
                 .flex_none()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(div().flex_1().step(text::title()).child("Notes"))
+                    place::toolbar()
+                        .child(place::title().flex_1().child("Notes"))
                         .child(
                             icon("new-note", Sign::Add, "New note")
                                 .on_press(act(cx, |s, w, cx| {
@@ -282,9 +289,9 @@ impl Shell {
             let mut rows = div()
                 .id("note-index")
                 .overflow_y_scroll()
+                .track_scroll(&self.places.scroll)
                 .min_h_0()
                 .flex_1();
-            let first = super::super::week_start();
             let today = self.today();
             for (i, n) in b.items.iter().enumerate() {
                 let id = n.id.clone();
@@ -293,74 +300,30 @@ impl Shell {
                     .parse()
                     .ok()
                     .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                    .and_then(|t| {
-                        t.to_zoned(jiff::tz::TimeZone::system())
-                            .date()
-                            .to_string()
-                            .parse()
-                            .ok()
-                    })
-                    .map(|date| note_date(date, today, first))
+                    .and_then(|t| local_date(&t.to_zoned(jiff::tz::TimeZone::system())))
+                    .map(|date| say_day(date, today))
                     .unwrap_or_default();
                 let selected = b.doc.as_ref().is_some_and(|d| d.summary.id == id);
                 rows = rows.child(
-                    div()
-                        .id(("note-index", i))
-                        .role(gpui::Role::Button)
-                        .aria_label(n.title.clone())
-                        .aria_selected(selected)
-                        .tab_index(0)
-                        .focus_visible(|e| e.bg(look.fill.quiet_on))
-                        .on_key_down(cx.listener({
-                            let id = id.clone();
-                            move |s, e: &gpui::KeyDownEvent, w, cx| {
-                                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                                    s.read_note(Call::Get { id: id.clone() }, w, cx);
-                                    w.prevent_default();
-                                    cx.stop_propagation();
-                                }
-                            }
-                        }))
-                        .p(space::s8())
-                        .rounded(radius::row())
-                        .cursor_pointer()
-                        .when(selected, |el| el.bg(look.fill.quiet_on))
-                        .hover(|el| el.bg(look.fill.quiet_hover))
-                        .child(
+                    ListRow::new(("note-index", i), n.title.clone())
+                        .stacked()
+                        .chosen(selected)
+                        .detail(n.preview.clone())
+                        .when(n.pinned, |row| {
+                            row.lead(
+                                zephium_ui::sign::Glyph::new(Sign::Pushpin)
+                                    .size(size::icon_s())
+                                    .color(look.ink.secondary),
+                            )
+                        })
+                        .end(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(space::s6())
-                                .when(n.pinned, |el| {
-                                    el.child(
-                                        zephium_ui::sign::Glyph::new(Sign::Pushpin)
-                                            .size(size::icon_s())
-                                            .color(look.ink.secondary),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .one_line()
-                                        .step(text::label())
-                                        .child(n.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .step(text::small())
-                                        .text_color(look.ink.tertiary)
-                                        .child(date),
-                                ),
+                                .flex_none()
+                                .step(text::small())
+                                .text_color(look.ink.tertiary)
+                                .child(date),
                         )
-                        .child(
-                            div()
-                                .one_line()
-                                .step(text::body())
-                                .text_color(look.ink.secondary)
-                                .child(n.preview.clone()),
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| {
+                        .on_press(act(cx, move |s, w, cx| {
                             s.read_note(Call::Get { id: id.clone() }, w, cx)
                         })),
                 );
@@ -372,7 +335,7 @@ impl Shell {
                 )
             }
             if b.items.is_empty() && !b.search.is_empty() {
-                rows = rows.child("No matches")
+                rows = rows.child(place::Empty::new("No matches", "Try another search."))
             }
             content = content.child(rail.child(rows));
         }
@@ -382,6 +345,7 @@ impl Shell {
         panel = panel.child(content);
         panel
             .id("notes")
+            .key_context("Place")
             .track_focus(&keyboard)
             .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
                 if keyboard.is_focused(w)
@@ -399,17 +363,13 @@ impl Shell {
                 match k.key.as_str() {
                     "f" if k.modifiers.secondary(cx) => {
                         b.menu = narrow;
-                        if b.folder {
-                            b.folder = false;
-                            s.places.line = None;
-                        }
+                        b.end_folder(&mut s.places.line);
                         s.line("Search notes", Self::note_enter, w, cx);
                         s.focus_line(w, cx)
                     }
                     "escape" if b.folder || b.menu => {
                         if b.folder {
-                            b.folder = false;
-                            s.places.line = None
+                            b.end_folder(&mut s.places.line);
                         } else {
                             b.menu = false
                         }

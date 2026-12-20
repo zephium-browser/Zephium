@@ -8,11 +8,11 @@ use gpui::{
     Window,
 };
 use zephium_core::tasks::Date;
-use zephium_ui::parts::place::{Empty, GroupHead, PlaceHead, PlaceRow};
+use zephium_ui::parts::place::{self, Compose, Empty, GroupHead, PlaceRow};
 use zephium_ui::parts::{
-    Button, ButtonKind, ButtonSize, Chip, RunMark, RunState, Tone, Turning, Typed as _,
+    Button, ButtonKind, ButtonSize, RunMark, RunState, Tone, Turning, Typed as _,
 };
-use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::words::{say_day, say_repeat};
@@ -123,10 +123,8 @@ impl Shell {
         let list: AnyElement = if lines.is_empty() || !left && !self.places.done_open {
             let (name, about) = if lines.is_empty() {
                 (
-                    "Nothing to do yet",
-                    "Write a task above and press Return. Say when in your own words: \
-                     “Pay rent by Friday”, “Water the plants every Monday”. \
-                     What agents do for you shows here too.",
+                    "No agent runs yet",
+                    "Tasks you give to an agent appear here.",
                 )
             } else {
                 ("All done", "Nothing is left for today or later.")
@@ -176,27 +174,18 @@ impl Shell {
             .w(wide)
             .mx_auto()
             .child(
-                PlaceHead::new("Runs").end(
-                    Chip::new("back-to-tasks", "Tasks")
-                        .on_press(act(cx, |s, _, cx| s.show_panel(Some(Panel::Tasks), cx))),
-                ),
+                place::toolbar()
+                    .child(
+                        place::task_back("back-to-tasks").on_press(act(cx, |s, w, cx| {
+                            s.leave_task_view(cx);
+                            s.focus_place(w, cx);
+                        })),
+                    )
+                    .child(place::title().child("Agent runs")),
             )
             .child(compose);
-        let focus = self
-            .places
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        div()
-            .id("tasks-place")
-            .key_context("Place")
-            .track_focus(&focus)
+        self.place_frame("tasks-place", cx)
             .on_key_down(cx.listener(Self::tasks_key))
-            .relative()
-            .flex()
-            .flex_col()
-            .size_full()
-            .gap(space::s8())
             .child(head)
             .child(
                 div()
@@ -220,28 +209,7 @@ impl Shell {
         let line = self.line("Write a task", Self::write_task, window, cx);
         let agent = self.places.to_agent;
         let look = cx.look();
-        let mut compose = div()
-            .flex()
-            .gap(space::s8())
-            .items_center()
-            .h(size::table_row())
-            .px(space::s8())
-            .step(text::reading())
-            .child(
-                Glyph::new(Sign::Add)
-                    .size(size::icon_m())
-                    .color(look.ink.tertiary),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(zephium_ui::parts::inline::line(
-                        &line,
-                        "Write a task",
-                        gpui::FontWeight::NORMAL,
-                    )),
-            );
+        let mut compose = Compose::new(&line, "Write a task");
         if let Some(w) = &self.places.written
             && !self.has_plan_command()
         {
@@ -269,7 +237,7 @@ impl Shell {
                 read.push(format!("By {}", say_day(d, today)));
             }
             compose = compose
-                .child(
+                .end(
                     div()
                         .max_w(size::peek())
                         .step(text::body())
@@ -277,8 +245,13 @@ impl Shell {
                         .text_color(look.ink.tertiary)
                         .child(read.join(" · ")),
                 )
-                .child(
-                    Button::icon("to-agent", Sign::Agent, "Agent does it")
+                .end(
+                    Button::icon("to-agent", Sign::Agent, "Give to agent")
+                        .help_keys(if cfg!(windows) {
+                            "Ctrl Enter"
+                        } else {
+                            "⌘↩"
+                        })
                         .kind(ButtonKind::Bare)
                         .size(ButtonSize::Small)
                         .on(agent)
@@ -297,8 +270,6 @@ impl Shell {
         div()
             .relative()
             .flex_none()
-            .border_b_1()
-            .border_color(look.fill.quiet_hover)
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "down" && !e.keystroke.modifiers.modified() {
                     this.focus_place(window, cx);
@@ -344,7 +315,12 @@ impl Shell {
     }
 
     /// Return adds the task; with Cmd or Ctrl an agent does it.
-    fn write_task(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn write_task(
+        &mut self,
+        secondary: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.places.planner.runs {
             if secondary && !self.has_plan_command() {
                 self.places.to_agent = true;

@@ -48,9 +48,9 @@ known! {
         "tool.tasks" CatchTask "Capture a task"
         "tool.notes" ClipNote "Save a passage to Notes"
         "note.picture" ClipPicture "Save page picture to Notes"
-        "split.choose" SideBySide "Two pages side by side"
-        "page.copyLink" CopyLink "Copy the link"
-        "page.save" SavePage "Save the page"
+        "split.choose" SideBySide "Open side by side"
+        "page.copyLink" CopyLink "Copy link"
+        "page.save" SavePage "Save page"
         "page.print" PrintPage "Print"
         "page.viewSource" PageSource "View source"
         "bookmark.add" KeepPage "Bookmark this page"
@@ -131,9 +131,17 @@ pub(super) fn shown(accelerator: &str) -> SharedString {
     };
     let text = a.format(Platform::CURRENT);
     if !cfg!(target_os = "macos") {
-        return text.replace('+', " ").into();
+        return if let Some(prefix) = text.strip_suffix('+') {
+            format!("{}+", prefix.replace('+', " ")).into()
+        } else {
+            text.replace('+', " ").into()
+        };
     }
-    let key = text.rsplit('+').next().unwrap_or_default();
+    let key = if text.ends_with('+') {
+        "+"
+    } else {
+        text.rsplit('+').next().unwrap_or_default()
+    };
     let key = match key {
         "Tab" => "⇥",
         "Enter" => "↩",
@@ -277,12 +285,30 @@ impl Shell {
         }
     }
 
+    pub(in crate::shell) fn menu_command(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        sign: zephium_ui::sign::Sign,
+        command: &str,
+    ) -> zephium_ui::parts::MenuItem {
+        let item = zephium_ui::parts::MenuItem::new(id, name).sign(sign);
+        match self.keys_of(command) {
+            Some(keys) => item.keys(keys),
+            None => item,
+        }
+    }
+
     /// The keys of a command as they are now.
-    pub(in crate::shell) fn keys_of(&self, id: &str) -> Option<SharedString> {
-        let entry = self.everyday.view.as_ref().and_then(|v| {
-            let keymap = &v.settings.value.keymap;
-            keymap.iter().find(|e| e.id == id).cloned()
-        });
+    pub(crate) fn keys_of(&self, id: &str) -> Option<SharedString> {
+        let entry = self
+            .store
+            .state
+            .settings
+            .value
+            .keymap
+            .iter()
+            .find(|e| e.id == id);
         match entry {
             Some(entry) => entry.accelerator.as_deref().map(shown),
             None => commands::get(id)?.default_accelerator().map(shown),
@@ -344,8 +370,11 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
 impl Shell {
     /// Goes to a place, or back from it when it is there already.
     pub(super) fn turn_to(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        let there = self.places.open == Some(panel);
-        self.show_panel((!there).then_some(panel), cx);
+        if self.places.open == Some(panel) {
+            self.previous_panel(cx);
+        } else {
+            self.show_panel(Some(panel), cx);
+        }
     }
 }
 

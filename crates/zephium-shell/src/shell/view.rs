@@ -572,7 +572,10 @@ impl Shell {
             let open = self.item("open", "Open", cx, move |this, window, cx| {
                 this.open_card(id, window, cx)
             });
-            with.push(open.sign(Sign::Open).keys("↩"));
+            with.push(
+                open.sign(Sign::Open)
+                    .keys(if cfg!(windows) { "Enter" } else { "↩" }),
+            );
             if self.watchable(id).is_some() {
                 with.push(
                     self.item("watch", "Watch this", cx, move |s, w, cx| {
@@ -604,7 +607,12 @@ impl Shell {
             let remove = self.item("remove", "Remove", cx, |this, window, cx| {
                 this.close_card(window, cx)
             });
-            with.push(remove.sign(Sign::Delete).keys("⌫").danger());
+            with.push(
+                remove
+                    .sign(Sign::Delete)
+                    .keys(if cfg!(windows) { "Delete" } else { "⌫" })
+                    .danger(),
+            );
         }
         let note = self.item("note", "New note", cx, |this, _, _| {
             this.new_note(String::new())

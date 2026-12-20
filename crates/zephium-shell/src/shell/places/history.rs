@@ -61,7 +61,7 @@ fn now() -> i64 {
 }
 
 pub(super) fn clock(minute: u16) -> SharedString {
-    format!("{:02}:{:02}", minute / 60, minute % 60).into()
+    super::words::clock(minute).into()
 }
 
 fn visits(n: u32) -> String {

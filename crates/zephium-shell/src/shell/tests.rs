@@ -1362,13 +1362,26 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
                     ..Default::default()
                 }),
             )?;
+            // The new space must still belong to the same drop target.
+            draw(b)?;
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+            let gap = end + gpui::point(gpui::px(0.), row);
+            dispatch(
+                b,
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: gap,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+            )?;
             if cancel {
                 b.update(|s, w, cx| s.escape(w, cx))?;
             }
             dispatch(
                 b,
                 PlatformInput::MouseUp(MouseUpEvent {
-                    position: end,
+                    position: gap,
                     button: MouseButton::Left,
                     click_count: 1,
                     ..Default::default()

@@ -281,13 +281,7 @@ impl Shell {
 
     /// Everything else that can be done with the page.
     pub(super) fn page_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let keyed = |item: MenuItem, command: &str| match self.keys_of(command) {
-            Some(keys) => item.keys(keys),
-            None => item,
-        };
-        let item = |id: &'static str, name: &'static str, sign: Sign, command: &str| {
-            keyed(MenuItem::new(id, name).sign(sign), command)
-        };
+        let item = |id, name, sign, command: &str| self.menu_command(id, name, sign, command);
         let ask = |make: fn() -> PageAsk| {
             self.on_shell(cx, move |this, _, cx| {
                 this.ask_page(make(), cx);
@@ -303,7 +297,7 @@ impl Shell {
                 .keys(if cfg!(target_os = "macos") {
                     "⌥⌘P"
                 } else {
-                    "Ctrl+Alt+P"
+                    "Ctrl Alt P"
                 })
                 .on_press(self.on_shell(cx, |s, w, cx| s.open_talk(w, cx))),
             item("page-watch", "Watch this", Sign::Show, "")
@@ -317,7 +311,7 @@ impl Shell {
                         s.watch_card(id, "this changes", None, w, cx)
                     }
                 })),
-            item("page-find", "Find in page…", Sign::Search, "find.show")
+            item("page-find", "Find in page", Sign::Search, "find.show")
                 .on_press(self.on_shell(cx, |this, window, cx| this.find_words(window, cx))),
             item("page-read", "Reader", Sign::Answer, "page.reader")
                 .disabled(self.store.link.private)
@@ -336,14 +330,20 @@ impl Shell {
             })),
             item("page-pip", "Picture in picture", Sign::Pip, "")
                 .on_press(ask(|| PageAsk::PictureInPicture)),
-            self.beside_item(cx),
+            self.beside_item(cx).keys(self.shortcut("split.choose")),
         ];
         let keep = vec![
             item("page-link", "Copy link", Sign::Link, "page.copyLink")
                 .on_press(self.on_shell(cx, |this, _, cx| this.copy_link(cx))),
-            item("page-keep", "Bookmark", Sign::Bookmark, "bookmark.add")
-                .on_press(self.on_shell(cx, |this, _, cx| this.keep_page(cx))),
-            item("page-save", "Save…", Sign::Download, "page.save").on_press(ask(|| PageAsk::Save)),
+            item(
+                "page-keep",
+                "Bookmark this page",
+                Sign::Bookmark,
+                "bookmark.add",
+            )
+            .on_press(self.on_shell(cx, |this, _, cx| this.keep_page(cx))),
+            item("page-save", "Save page…", Sign::Download, "page.save")
+                .on_press(ask(|| PageAsk::Save)),
             item("page-print", "Print…", Sign::Print, "page.print")
                 .on_press(ask(|| PageAsk::Print)),
         ];
@@ -358,7 +358,7 @@ impl Shell {
         let more = Opens::new(
             "page-more-opens",
             |open, key| {
-                Button::icon("page-more", Sign::More, "More for this page")
+                Button::icon("page-more", Sign::More, "Page actions")
                     .on(open)
                     .on_press(move |window, cx| key(window, cx))
             },

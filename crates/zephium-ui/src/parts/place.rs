@@ -11,7 +11,9 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 
-use super::{Dot, Handler, Held, Pointer, Tone, Touch, Typed};
+use super::{
+    Button, ButtonKind, Dot, Handler, Held, Pointer, Segment, Segmented, Tone, Touch, Typed,
+};
 use crate::material::{edge_layer, focus_ring, Edge, Lit, Reach, Relief};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, radius, size, space, text, ActiveLook};
@@ -19,6 +21,73 @@ use crate::tokens::{line, radius, size, space, text, ActiveLook};
 /// How wide the column of a place is in this much room.
 pub fn column(room: Pixels) -> Pixels {
     size::place().min(room - space::s24() * 2.)
+}
+
+/// Places with a second column fold it away at the same width.
+pub fn narrow(room: Pixels) -> bool {
+    room < size::menu_wide() * 3. + space::s32()
+}
+
+pub fn inset(room: Pixels) -> Pixels {
+    if narrow(room) {
+        space::s16()
+    } else {
+        space::s32()
+    }
+}
+
+pub fn toolbar() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .min_h(size::table_row())
+        .gap(space::s8())
+}
+
+pub fn title() -> Div {
+    div().min_w_0().step(text::heading())
+}
+
+pub fn task_back(id: &'static str) -> Button {
+    Button::icon(id, Sign::Back, "Task list")
+        .kind(ButtonKind::Bare)
+        .help_keys("Esc")
+}
+
+pub fn split_label(beside: bool) -> &'static str {
+    if beside {
+        "Show full width"
+    } else {
+        "Show alongside"
+    }
+}
+
+pub fn split_button(id: &'static str, beside: bool) -> Button {
+    Button::icon(
+        id,
+        if beside { Sign::Open } else { Sign::Split },
+        split_label(beside),
+    )
+    .kind(ButtonKind::Bare)
+}
+
+pub fn period(
+    id: &'static str,
+    week: bool,
+    switch: impl Fn(&mut Window, &mut App) + 'static,
+) -> Segmented {
+    Segmented::new(
+        id,
+        "Period",
+        vec![Segment::new("Day"), Segment::new("Week")],
+        usize::from(week),
+    )
+    .on_change(move |index, window, cx| {
+        if index != usize::from(week) {
+            switch(window, cx);
+        }
+    })
 }
 
 /// The height of every row and group head, so a long list can be laid out
@@ -56,13 +125,7 @@ impl PlaceHead {
 impl RenderOnce for PlaceHead {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        div()
-            .flex()
-            .flex_none()
-            .items_end()
-            // Every place's name stands at the same height, whatever is beside it.
-            .min_h(size::control_m() + space::s2())
-            .gap(space::s12())
+        toolbar()
             .px(space::s12())
             .child(
                 div()
@@ -72,11 +135,10 @@ impl RenderOnce for PlaceHead {
                     .min_w_0()
                     .gap(space::s2())
                     .child(
-                        div()
+                        title()
                             .id("place-name")
                             .role(Role::Heading)
                             .aria_label(self.name.clone())
-                            .step(text::heading())
                             .text_color(look.ink.primary)
                             .child(self.name),
                     )
@@ -570,12 +632,14 @@ impl RenderOnce for Empty {
                     .text_color(look.ink.primary)
                     .child(self.name),
             )
-            .child(
-                div()
-                    .max_w(size::ask())
-                    .text_color(look.ink.tertiary)
-                    .child(self.about),
-            )
+            .when(!self.about.is_empty(), |el| {
+                el.child(
+                    div()
+                        .max_w(size::ask())
+                        .text_color(look.ink.tertiary)
+                        .child(self.about),
+                )
+            })
             .children(
                 self.action
                     .map(|action| div().pt(space::s8()).child(action)),

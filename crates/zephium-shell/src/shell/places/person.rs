@@ -13,13 +13,7 @@ impl Shell {
     /// What comes out of the person's row.
     pub(in crate::shell) fn person_menu(&self, cx: &Context<Self>) -> Menu {
         let state = &self.store.state;
-        let item = |id: &'static str, name: &'static str, sign: Sign, command: &str| {
-            let item = MenuItem::new(id, name).sign(sign);
-            match self.keys_of(command) {
-                Some(keys) => item.keys(keys),
-                None => item,
-            }
-        };
+        let item = |id, name, sign, command: &str| self.menu_command(id, name, sign, command);
         let place = |panel: Panel| act(cx, move |this, _, cx| this.show_panel(Some(panel), cx));
 
         let (name, face) = self.whose();
