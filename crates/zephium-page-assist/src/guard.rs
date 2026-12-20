@@ -225,7 +225,10 @@ fn targets_protected(selector: &str, nodes: &[&OutlineNode]) -> bool {
         return true;
     }
     let (tag, id, classes) = parts(structural);
-    if id.is_none() && classes.is_empty() && tag.is_some_and(|t| PROTECTED_TAGS.contains(&t)) {
+    if tag.is_some_and(|t| {
+        matches!(t, "html" | "body")
+            || id.is_none() && classes.is_empty() && PROTECTED_TAGS.contains(&t)
+    }) {
         return true;
     }
     if tag.is_none() && id.is_none() && classes.is_empty() {
@@ -322,6 +325,8 @@ mod tests {
         assert!(guarded.css.starts_with("h1{"));
         assert!(run("main{display:none}", None).is_none());
         assert!(run("*{opacity:0}", None).is_none());
+        assert!(run("body.dark{display:none}", None).is_none());
+        assert!(run("html#page{visibility:hidden}", None).is_none());
     }
 
     #[test]
