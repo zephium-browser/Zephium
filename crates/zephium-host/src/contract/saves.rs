@@ -81,7 +81,8 @@ impl Ask {
         self.replaceable()
             || matches!(
                 self,
-                Self::Note { .. }
+                Self::Planner(..)
+                    | Self::Note { .. }
                     | Self::Remove(_)
                     | Self::Undo
                     | Self::Reorder { .. }

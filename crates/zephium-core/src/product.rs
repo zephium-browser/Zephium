@@ -9,6 +9,9 @@ pub use crate::{
 use crate::{navigation, work::environment::valid_work_coordinates};
 use serde::{Deserialize, Serialize};
 
+mod planner;
+pub use planner::*;
+
 pub type Revision = i64;
 pub const MAX_FIELD_DRAFTS: usize = 64;
 pub const MAX_FIELD_BYTES: usize = 64 * 1024;
@@ -315,8 +318,9 @@ pub struct TaskContext {
     pub watch: Option<Watch>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
+    pub plan: Box<TaskPlan>,
     pub id: ResourceId,
     pub title: String,
     pub notes: String,
@@ -595,6 +599,10 @@ pub struct WindowTask {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Query {
+    TaskList(TaskList, u32, String),
+    SuggestTask(u32),
+    TaskDetail(ResourceId),
+    TaskProjects,
     Outline,
     WindowTasks,
     Visits,
@@ -618,6 +626,9 @@ pub enum Query {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
+    TaskList(TaskPage),
+    SuggestedTask(Option<(String, u32, Option<Date>)>),
+    TaskProjects(Vec<TaskProject>),
     Outline(Vec<CardId>),
     WindowTasks(Vec<WindowTask>),
     Visits(Vec<(WorkspaceId, i64)>),

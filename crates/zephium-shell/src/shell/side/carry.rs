@@ -156,6 +156,13 @@ impl Shell {
         self.side.dropped = true;
         self.side.focus.focus(w, cx);
         let ask = match (from, to) {
+            (Carry::Task(id), Target::Workspace(dest, _)) => {
+                return self.drop_task(
+                    id.into(),
+                    zephium_core::product::TaskChange::Workspace(dest.into()),
+                    cx,
+                )
+            }
             (Carry::Workspace(id), Target::Workspace(_, to)) => Ask::Reorder {
                 workspace: id.into(),
                 to,

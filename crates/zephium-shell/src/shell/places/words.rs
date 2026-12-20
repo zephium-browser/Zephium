@@ -1,13 +1,19 @@
 //! What a person writes about when: "Pay rent by Friday", "Water the plants
 //! every Monday at 9". Read while it is typed, and said back the same way.
 
+use super::lexicon::{canonical, duration};
 use std::ops::Range;
 
-use zephium_core::tasks::{Date, Repeat, RepeatFrom, RepeatUnit};
+use zephium_core::tasks::{Date, Repeat, RepeatFrom, RepeatUnit, TaskPriority};
 
 /// A task as it was understood.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Written {
+    pub deadline: Option<Date>,
+    pub labels: Vec<String>,
+    pub priority: TaskPriority,
+    pub duration: Option<u32>,
+    pub marks: Vec<Range<usize>>,
     pub title: String,
     pub due: Option<Date>,
     /// "17:30".
@@ -45,6 +51,8 @@ const WORKDAYS: u8 = 0b001_1111;
 /// Where words about time were found, and what they said.
 #[derive(Default)]
 struct Found {
+    deadline: Option<(Range<usize>, Date)>,
+    extra: Written,
     due: Option<(Range<usize>, Date)>,
     time: Option<(Range<usize>, (u8, u8))>,
     repeat: Option<(Range<usize>, Repeat)>,
@@ -58,23 +66,42 @@ struct Word {
 
 /// Reads a task. Words in quotes are only its name.
 pub fn read(text: &str, today: Date) -> Written {
-    let words = split(text);
+    parse(text, today, 0, None)
+}
+
+pub fn parse(text: &str, today: Date, week_start: u8, literal: Option<Range<usize>>) -> Written {
+    if text.len() > 16384 {
+        return Written {
+            title: text.to_owned(),
+            ..Default::default()
+        };
+    }
+    let mut words = split(text);
+    if let Some(range) = literal {
+        for word in &mut words {
+            if word.at.start < range.end && word.at.end > range.start {
+                word.text.clear();
+            }
+        }
+    }
     let mut found = Found::default();
     let mut i = 0;
     while i < words.len() {
-        i += step(&words[i..], today, &mut found).max(1);
+        i += step(&words[i..], today, week_start % 7, &mut found).max(1);
     }
     let mut due = found.due.as_ref().map(|(_, date)| *date);
-    let mut repeat = found.repeat.as_ref().map(|(_, repeat)| *repeat);
-    if let Some(repeat) = &mut repeat {
-        let first = due.unwrap_or(today);
-        due = Some(first_day(repeat, first));
+    let repeat = found.repeat.as_ref().map(|(_, repeat)| *repeat);
+    if let Some(repeat) = &repeat
+        && due.is_none()
+    {
+        due = Some(first_day(repeat, today));
     }
     if due.is_none() && found.time.is_some() {
         due = Some(today);
     }
     let mut cut: Vec<Range<usize>> = [
         found.due.map(|f| f.0),
+        found.deadline.as_ref().map(|f| f.0.clone()),
         found.time.as_ref().map(|f| f.0.clone()),
         found.repeat.map(|f| f.0),
         found.later.clone(),
@@ -82,10 +109,11 @@ pub fn read(text: &str, today: Date) -> Written {
     .into_iter()
     .flatten()
     .collect();
+    cut.append(&mut found.extra.marks);
     cut.sort_by_key(|r| r.start);
     let mut title = String::new();
     let mut from = 0;
-    for r in cut {
+    for r in &cut {
         title.push_str(text.get(from..r.start).unwrap_or_default());
         from = r.end.max(from);
     }
@@ -101,7 +129,7 @@ pub fn read(text: &str, today: Date) -> Written {
             due: None,
             time: None,
             repeat: None,
-            later: false,
+            ..Default::default()
         };
     }
     Written {
@@ -109,7 +137,10 @@ pub fn read(text: &str, today: Date) -> Written {
         due,
         time: found.time.map(|(_, (h, m))| format!("{h:02}:{m:02}")),
         repeat,
-        later: found.later.is_some() && due.is_none(),
+        later: found.later.is_some() && due.is_none() && found.deadline.is_none(),
+        deadline: found.deadline.map(|p| p.1),
+        marks: cut,
+        ..found.extra
     }
 }
 
@@ -141,29 +172,78 @@ fn push(words: &mut Vec<Word>, text: &str, at: Range<usize>) {
     if !word.is_empty() {
         words.push(Word {
             at: at.start..at.start + word.len(),
-            text: word.to_lowercase(),
+            text: canonical(&word.to_lowercase()).into(),
         });
     }
 }
 
 /// Reads what starts at the first of `words`. Says how many it used.
-fn step(words: &[Word], today: Date, found: &mut Found) -> usize {
+fn step(words: &[Word], today: Date, week_start: u8, found: &mut Found) -> usize {
     let lead = usize::from(
-        words.len() > 1 && matches!(words[0].text.as_str(), "on" | "by" | "at" | "until" | "due"),
+        words.len() > 1
+            && matches!(
+                words[0].text.as_str(),
+                "on" | "am" | "by" | "at" | "until" | "due"
+            ),
     );
     let span = |n: usize| words[0].at.start..words[n - 1].at.end;
-    if let Some((n, repeat)) = repeat(words) {
+    let first = words[0].text.as_str();
+    if let Some(label) = first.strip_prefix('#').filter(|l| {
+        !l.is_empty()
+            && l.len() <= 96
+            && l.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+    }) {
+        if !found.extra.labels.iter().any(|s| s == label) {
+            found.extra.labels.push(label.into());
+        }
+        found.extra.marks.push(span(1));
+        return 1;
+    }
+    let priority = match first {
+        "!urgent" | "!dringend" | "!pilne" | "!4" => Some(TaskPriority::Urgent),
+        "!high" | "!hoch" | "!wysoki" | "!wysoka" | "!3" => Some(TaskPriority::High),
+        "!medium" | "!mittel" | "!średni" | "!średnia" | "!2" => Some(TaskPriority::Medium),
+        "!low" | "!niedrig" | "!niski" | "!niska" | "!1" => Some(TaskPriority::Low),
+        _ => None,
+    };
+    if let Some(priority) = priority
+        && found.extra.priority == TaskPriority::None
+    {
+        found.extra.priority = priority;
+        found.extra.marks.push(span(1));
+        return 1;
+    }
+    if let Some(minutes) = duration(first)
+        && found.extra.duration.is_none()
+    {
+        found.extra.duration = Some(minutes);
+        found.extra.marks.push(span(1));
+        return 1;
+    }
+    if found.repeat.is_none()
+        && let Some((n, repeat)) = repeat(words)
+    {
         found.repeat = Some((span(n), repeat));
         return n;
     }
     let rest = &words[lead..];
     if words[0].text != "at"
-        && let Some((n, date)) = day(rest, today, lead == 1)
+        && let Some((n, date)) = day(rest, today, lead == 1, week_start)
     {
-        found.due = Some((span(n + lead), date));
+        let slot = if matches!(first, "by" | "until" | "due") {
+            &mut found.deadline
+        } else {
+            &mut found.due
+        };
+        if slot.is_none() {
+            *slot = Some((span(n + lead), date));
+        }
         return n + lead;
     }
-    if let Some((n, time)) = time(rest, words[0].text == "at") {
+    if found.time.is_none()
+        && let Some((n, time)) = time(rest, words[0].text == "at")
+    {
         found.time = Some((span(n + lead), time));
         return n + lead;
     }
@@ -218,20 +298,21 @@ fn after(today: Date, n: u16, unit: RepeatUnit) -> Option<Date> {
 }
 
 /// `led`: a word like "by" stands before it, so a short name is a day.
-fn day(words: &[Word], today: Date, led: bool) -> Option<(usize, Date)> {
+fn day(words: &[Word], today: Date, led: bool, week_start: u8) -> Option<(usize, Date)> {
     let at = |i: usize| words.get(i).map_or("", |w| w.text.as_str());
     let first = at(0);
     match first {
         "today" | "tonight" => return Some((1, today)),
+        "aftertomorrow" => return Some((1, today.add_days(2)?)),
         "tomorrow" => return Some((1, today.add_days(1)?)),
         "this" | "next" => {
             let (next, word) = (first == "next", at(1));
-            let monday = today.add_days(7 - i32::from(today.weekday()))?;
+            let start = today.add_days(7 - i32::from((today.weekday() + 7 - week_start) % 7))?;
             if let Some(day) = weekday(word, true) {
                 return Some((
                     2,
                     if next {
-                        monday.add_days(i32::from(day))?
+                        start.add_days(i32::from((day + 7 - week_start) % 7))?
                     } else {
                         coming(today, day)?
                     },
@@ -240,10 +321,10 @@ fn day(words: &[Word], today: Date, led: bool) -> Option<(usize, Date)> {
             return Some((
                 2,
                 match word {
-                    "weekend" if next => monday.add_days(5)?,
+                    "weekend" if next => start.add_days(i32::from((12 - week_start) % 7))?,
                     "weekend" if today.weekday() >= 5 => today,
                     "weekend" => coming(today, 5)?,
-                    "week" if next => monday,
+                    "week" if next => start,
                     "month" if next => {
                         let same = today.add_months(1, 1)?;
                         Date::new(same.year(), same.month(), 1)?
@@ -252,6 +333,7 @@ fn day(words: &[Word], today: Date, led: bool) -> Option<(usize, Date)> {
                 },
             ));
         }
+        "in" if unit(at(1)).is_some() => return Some((2, after(today, 1, unit(at(1))?)?)),
         "in" => return Some((3, after(today, count(at(1))?, unit(at(2))?)?)),
         _ => {}
     }
@@ -462,9 +544,13 @@ mod tests {
         let mut line = w.title;
         for part in [
             w.due.map(|d| d.to_string()),
+            w.deadline.map(|d| format!("by {d}")),
             w.time,
             w.repeat.map(|r| say_repeat(&r)),
             w.later.then(|| "later".to_owned()),
+            (w.priority != TaskPriority::None).then(|| format!("{:?}", w.priority)),
+            w.duration.map(|m| format!("{m}min")),
+            (!w.labels.is_empty()).then(|| w.labels.join(",")),
         ]
         .into_iter()
         .flatten()
@@ -476,10 +562,24 @@ mod tests {
     }
 
     #[test]
+    fn line_table_and_literal_correction() {
+        for row in include_str!("lines.tsv").lines() {
+            let (text, want) = row.split_once('\t').unwrap();
+            assert_eq!(line(text), want, "{text}");
+            for range in read(text, today()).marks {
+                let corrected = parse(text, today(), 0, Some(range.clone()));
+                assert!(corrected.title.contains(&text[range]), "{text}");
+            }
+        }
+        let sunday = parse("Shop next week", today(), 6, None);
+        assert_eq!(sunday.due, today().add_days(1));
+    }
+
+    #[test]
     fn natural_dates_are_read_out_of_the_name() {
         for (text, want) in [
             ("Buy milk", "Buy milk"),
-            ("Pay rent by Friday", "Pay rent | 2026-12-25"),
+            ("Pay rent by Friday", "Pay rent | by 2026-12-25"),
             ("Friday pay rent", "pay rent | 2026-12-25"),
             (
                 "Call Anna saturday at 5pm",

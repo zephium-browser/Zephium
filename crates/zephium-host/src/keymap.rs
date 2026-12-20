@@ -37,6 +37,7 @@ pub const IN_USE: &[&str] = &[
     "find.next",
     "find.previous",
     "page.reader",
+    "tool.tasks",
     "split.choose",
     "page.copyLink",
     "page.save",

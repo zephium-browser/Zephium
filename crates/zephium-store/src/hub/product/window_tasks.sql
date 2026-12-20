@@ -12,8 +12,19 @@ WITH finished AS (
     FROM runs r LEFT JOIN workflows f ON f.id=r.workflow
     WHERE r.review=0 AND r.state<>'needs_you' AND (r.workflow IS NULL OR f.space=?1)
     ORDER BY r.id DESC LIMIT 1000
+), planned AS (
+    SELECT id FROM user_resources INDEXED BY planner_today WHERE kind='task' AND task_unreadable=0 AND trashed=0
+        AND completed=0 AND day_due IS NOT NULL ORDER BY today_order,day_due,id LIMIT 24
+), decisions AS (
+    SELECT id FROM user_resources INDEXED BY planner_decisions WHERE kind='task' AND task_unreadable=0 AND trashed=0
+        AND status='needs_you' ORDER BY task_changed DESC,id DESC LIMIT 20
+), latest AS (
+    SELECT id FROM user_resources INDEXED BY planner_latest WHERE kind='task' AND task_unreadable=0 AND trashed=0
+        ORDER BY task_changed DESC,id DESC LIMIT 8
 ), ordinary AS (
-    SELECT id,title,state,context,run,review FROM other_tasks
+    SELECT id,title,status AS state,task_context AS context,0 AS run,0 AS review FROM user_resources
+        WHERE id IN (SELECT id FROM planned UNION SELECT id FROM decisions UNION SELECT id FROM latest)
+    UNION ALL SELECT id,title,state,context,run,review FROM other_tasks WHERE run=1
     UNION ALL SELECT * FROM history
     ORDER BY id DESC LIMIT 1000
 ), rows AS (
@@ -27,7 +38,7 @@ WITH finished AS (
 SELECT t.id,t.title,t.state,t.context,t.run,t.review,
        CASE WHEN length(CAST(u.body AS BLOB))<=?2 THEN u.body END,w.id,
        CASE WHEN w.day IS NOT NULL AND w.name='' THEN 'Today' ELSE w.name END,
-       s.id,s.name,t.finished,t.summary,t.picture,t.sequence
+       s.id,s.name,t.finished,t.summary,t.picture,t.sequence,u.labels,u.heading,u.someday
 FROM rows t
 LEFT JOIN user_resources u ON t.run=0 AND u.id=t.id
 LEFT JOIN live_workspaces w ON w.id=t.context ->> '$.workspace'

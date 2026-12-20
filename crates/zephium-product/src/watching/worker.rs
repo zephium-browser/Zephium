@@ -113,6 +113,7 @@ impl Worker<'_> {
             deadline: None,
             repeat: None,
             project: None,
+            plan: Default::default(),
             state: TaskState::Waiting,
             run: false,
             review: false,
@@ -206,6 +207,7 @@ impl Worker<'_> {
         };
         if task.run
             || task.state.closed()
+            || task.state == TaskState::NeedsYou
             || task.context.watch.as_ref() != details.check.as_ref().map(|c| &c.watch)
         {
             return Err(Error::Conflict);
@@ -328,7 +330,7 @@ impl Worker<'_> {
             let sample = row.last_value().ok_or(Error::Invalid)?;
             if let Some(check) = check {
                 let value = observation.ok_or(Error::Invalid)?;
-                self.complete_check(row.scope, check, value, &sample.value)?;
+                self.record_match(row.scope, check, value, &sample.value)?;
             }
             self.notice(row.scope, task.title, sample)?;
         }
@@ -336,7 +338,7 @@ impl Worker<'_> {
         Ok(())
     }
 
-    fn complete_check(
+    fn record_match(
         &mut self,
         scope: Scope,
         check: Check,

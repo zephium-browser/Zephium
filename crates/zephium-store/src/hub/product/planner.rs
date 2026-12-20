@@ -1,0 +1,509 @@
+//! Task lists read only the indexed resource projection. Only unfolding a row
+//! or writing an edit needs the document.
+use super::*;
+use std::collections::HashSet;
+
+const LIVE: &str = "kind='task' AND trashed=0 AND task_unreadable=0";
+const AREA: &str = "(task_area IS NULL OR task_area=?1)";
+const MAX_BATCH: usize = 256;
+
+pub(super) fn detail(db: &Connection, space: SpaceId, id: ResourceId) -> Result<Task> {
+    found(
+        db.prepare_cached(&format!(
+            "SELECT 1 FROM user_resources WHERE {LIVE} AND {AREA} AND id=?2"
+        ))?
+        .exists(params![space.to_string(), id.to_string()])?,
+    )?;
+    let item = tasks::task(db, id)?;
+    require(!item.run)?;
+    Ok(item)
+}
+
+fn names(values: &[String], max: usize) -> bool {
+    let mut seen = HashSet::new();
+    values.len() <= max
+        && values.iter().all(|s| {
+            bounded(s, 96)
+                && s == s.trim()
+                && !s.chars().any(char::is_control)
+                && seen.insert(s.to_lowercase())
+        })
+}
+
+pub(super) fn validate(db: &Connection, space: SpaceId, t: &Task) -> Result<()> {
+    require(
+        names(&t.plan.labels, 32) && (!t.plan.someday || (t.due.is_none() && t.repeat.is_none())),
+    )?;
+    if let Some(heading) = &t.plan.heading {
+        let project = t.project.ok_or(DbError::InvalidQuery)?;
+        found(db.prepare_cached("SELECT 1 FROM projects p,json_each(p.headings) h WHERE p.id=?1 AND p.area=?2 AND p.deleted=0 AND h.value=?3")?.exists(params![project.to_string(),space.to_string(),heading])?)?;
+    }
+    Ok(())
+}
+
+pub(super) fn projects(db: &Connection, space: SpaceId) -> Result<Vec<TaskProject>> {
+    db.prepare_cached("SELECT id,title,goal,headings FROM projects WHERE deleted=0 AND area=?1 ORDER BY sort_key,title,id LIMIT 512")?
+    .query_map([space.to_string()],|r|Ok(TaskProject{id:parse(r.get(0)?)?,title:r.get(1)?,notes:r.get(2)?,headings:decode(r.get_ref(3)?.as_str()?)?}))?.collect()
+}
+
+// The only SQL fragments below are fixed by the list enum.
+fn parts(list: TaskList) -> (&'static str, &'static str, &'static str) {
+    match list {
+        TaskList::Today => (
+            "completed=0 AND day_due IS NOT NULL AND day_due<=?2",
+            "today_order",
+            "day_due",
+        ),
+        TaskList::Upcoming => (
+            "completed=0 AND day_due IS NOT NULL AND day_due>?2",
+            "upcoming_order",
+            "day_due",
+        ),
+        TaskList::Anytime => (
+            "completed=0 AND day_due IS NULL AND someday=0",
+            "anytime_order",
+            "sort_key",
+        ),
+        TaskList::Someday => ("completed=0 AND someday=1", "someday_order", "sort_key"),
+        TaskList::Done => ("status='done'", "done_order", "task_completed_at DESC"),
+        TaskList::Project(_) => (
+            "completed=0 AND task_project=?2",
+            "project_order",
+            "sort_key",
+        ),
+    }
+}
+
+fn index(list: TaskList) -> &'static str {
+    match list {
+        TaskList::Today => "planner_today",
+        TaskList::Upcoming => "planner_upcoming",
+        TaskList::Anytime => "planner_any",
+        TaskList::Someday => "planner_some",
+        TaskList::Done => "planner_done",
+        TaskList::Project(_) => "planner_project",
+    }
+}
+
+fn key(list: TaskList, today: Date) -> String {
+    if let TaskList::Project(id) = list {
+        id.to_string()
+    } else {
+        today.to_string()
+    }
+}
+
+pub(super) fn list(
+    db: &Connection,
+    scope: Scope,
+    today: Date,
+    list: TaskList,
+    offset: u32,
+    filter: &str,
+) -> Result<TaskPage> {
+    require(text(filter, 256) && offset <= 100_000)?;
+    let (membership, rank, secondary) = parts(list);
+    let index = index(list);
+    let mut query=db.prepare_cached(&format!("SELECT id,title,due_date,due_time,task_deadline,task_priority,task_duration,labels,heading,status,task_steps_done,task_steps,task_owner,task_run,
+    (SELECT state FROM runs WHERE runs.id=user_resources.task_run),task_context->>'$.workspace'
+    FROM user_resources INDEXED BY {index} WHERE {LIVE} AND {AREA} AND {membership}
+    AND (?3='' OR instr(lower(title),lower(?3)) OR instr(lower(labels),lower(?3)))
+    ORDER BY {rank},{secondary},id LIMIT ?4 OFFSET ?5"))?;
+    let mut rows = query
+        .query_map(
+            params![
+                scope.space.to_string(),
+                key(list, today),
+                filter,
+                TASK_PAGE + 1,
+                offset
+            ],
+            |r| {
+                let date = |i: usize| r.get::<_, Option<String>>(i)?.map(parse).transpose();
+                Ok(TaskSummary {
+                    id: parse(r.get(0)?)?,
+                    title: r.get(1)?,
+                    due: date(2)?,
+                    time: r.get(3)?,
+                    deadline: date(4)?,
+                    priority: parse(r.get(5)?)?,
+                    duration: r.get(6)?,
+                    labels: decode(r.get_ref(7)?.as_str()?)?,
+                    heading: r.get(8)?,
+                    state: parse(r.get(9)?)?,
+                    steps: (r.get(10)?, r.get(11)?),
+                    agent: r.get_ref(12)?.as_str()? == "agent",
+                    run: r
+                        .get::<_, Option<String>>(13)?
+                        .map(parse)
+                        .transpose()?
+                        .zip(r.get::<_, Option<String>>(14)?.map(parse).transpose()?),
+                    workspace: r.get::<_, Option<String>>(15)?.map(parse).transpose()?,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>>>()?;
+    let more = rows.len() > TASK_PAGE;
+    rows.truncate(TASK_PAGE);
+    Ok(TaskPage {
+        rows,
+        more,
+        revision: revision(db, scope.profile)?,
+    })
+}
+
+pub(super) fn suggest(
+    db: &Connection,
+    space: SpaceId,
+    today: Date,
+    minutes: u32,
+) -> Result<Option<(String, u32, Option<Date>)>> {
+    require((1..=1440).contains(&minutes))?;
+    db.prepare_cached(&format!(
+        "SELECT title,task_duration,task_deadline FROM user_resources
+        WHERE {LIVE} AND {AREA} AND completed=0 AND day_due<=?2 AND task_duration<=?3
+        AND status IN ('ready','inbox') AND task_owner IN ('you','both')
+        ORDER BY task_deadline IS NULL,task_deadline,task_duration,today_order,id LIMIT 1"
+    ))?
+    .query_row(
+        params![space.to_string(), today.to_string(), minutes],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, Option<String>>(2)?.map(parse).transpose()?,
+            ))
+        },
+    )
+    .optional()
+}
+
+pub(super) fn conflicts(
+    db: &Connection,
+    scope: Scope,
+    base: Revision,
+    edit: &PlannerEdit,
+) -> Result<bool> {
+    let stale = |id| edits::conflicts(db, scope, base, &Intent::Complete(id));
+    match edit {
+        PlannerEdit::Change(ids, _) => {
+            limit(ids.len() <= MAX_BATCH)?;
+            for id in ids {
+                if stale(*id)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        PlannerEdit::LinkRun(id, _) => stale(*id),
+        PlannerEdit::Update(t) => stale(t.id),
+        PlannerEdit::Project(p) => stale(p.id),
+        PlannerEdit::Add(_, Some((_, id))) => stale(*id),
+        PlannerEdit::Add(_, None) => Ok(false),
+        PlannerEdit::Undo => Ok(true),
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum Previous {
+    Tasks(Vec<Task>),
+    Order(TaskList, Vec<(ResourceId, i64)>),
+    Added(Vec<ResourceId>),
+}
+
+impl Edit<'_> {
+    pub(super) fn plan(&mut self, edit: PlannerEdit) -> Result<()> {
+        let db = self.db;
+        let space = self.scope.space;
+        let area = space.to_string();
+        let previous = match edit {
+            PlannerEdit::LinkRun(id, run) => {
+                let mut task = detail(db, space, id)?;
+                let workspace = self.scope.workspace.ok_or(DbError::InvalidQuery)?;
+                require(
+                    !task.state.closed()
+                        && task.context.workspace.is_none_or(|w| w == workspace)
+                        && matches!(task.context.owner, Owner::Person | Owner::Agent),
+                )?;
+                let session = tasks::task(db, run)?;
+                require(
+                    session.run
+                        && session.context.owner == Owner::Agent
+                        && session.context.workspace == Some(workspace),
+                )?;
+                task.context.workspace = Some(workspace);
+                task.context.owner = Owner::Agent;
+                self.save_task(task)?;
+                db.execute(
+                    "UPDATE user_resources SET task_run=?2 WHERE id=?1",
+                    params![id.to_string(), run.to_string()],
+                )?;
+                return Ok(());
+            }
+            PlannerEdit::Project(p) => {
+                require(
+                    bounded(&p.title, 1024)
+                        && p.title.trim() == p.title
+                        && text(&p.notes, 1024)
+                        && !p.notes.contains(['\n', '\r'])
+                        && names(&p.headings, 64),
+                )?;
+                let id = p.id.to_string();
+                let headings = json(&p.headings)?;
+                require(!db.prepare_cached("SELECT 1 FROM user_resources WHERE task_project=?1 AND heading IS NOT NULL AND heading NOT IN (SELECT value FROM json_each(?2))")?.exists(params![id,headings])?)?;
+                let updated=db.execute("UPDATE projects SET title=?3,goal=?4,headings=?5,updated_ms=?6,revision=revision+1 WHERE id=?1 AND area=?2 AND deleted=0",params![id,area,p.title,p.notes,headings,self.now])?;
+                if updated == 0 {
+                    limit(
+                        db.query_row("SELECT count(*) FROM projects WHERE deleted=0", [], |r| {
+                            r.get::<_, usize>(0)
+                        })? < zephium_core::projects::MAX_PROJECTS,
+                    )?;
+                    limit(
+                        db.query_row(
+                            "SELECT count(*) FROM projects WHERE area=?1 AND deleted=0",
+                            [&area],
+                            |r| r.get::<_, usize>(0),
+                        )? < zephium_core::projects::MAX_AREA_PROJECTS,
+                    )?;
+                    db.execute("INSERT INTO projects(id,area,title,goal,headings,created_ms,updated_ms,revision,deleted) VALUES(?1,?2,?3,?4,?5,?6,?6,1,0)",params![id,area,p.title,p.notes,headings,self.now])?;
+                }
+                self.changes.push(Change::Task(p.id));
+                return Ok(());
+            }
+            PlannerEdit::Add(tasks, after) => {
+                require(!tasks.is_empty())?;
+                limit(tasks.len() <= MAX_BATCH)?;
+                let mut ids = Vec::new();
+                for t in tasks {
+                    require(
+                        t.state == TaskState::Ready
+                            && matches!(t.context.owner, Owner::Person | Owner::Agent)
+                            && t.context.watch.is_none()
+                            && !contains(db, "SELECT 1 FROM user_resources WHERE id=?1", t.id)?,
+                    )?;
+                    ids.push(t.id);
+                    self.save_task(t)?;
+                }
+                if let Some((list, id)) = after {
+                    self.order(&ids, list, Some(id), true)?;
+                }
+                Previous::Added(ids)
+            }
+            PlannerEdit::Update(t) => {
+                let old = detail(db, space, t.id)?;
+                require(old.context == t.context && old.state == t.state)?;
+                self.save_task(*t)?;
+                Previous::Tasks(vec![old])
+            }
+            PlannerEdit::Change(ids, change) => {
+                require(!ids.is_empty() && ids.iter().collect::<HashSet<_>>().len() == ids.len())?;
+                limit(ids.len() <= MAX_BATCH)?;
+                if let TaskChange::Before(list, before) = change {
+                    self.order(&ids, list, before, false)?
+                } else {
+                    let mut old = Vec::new();
+                    let mut bytes = 0;
+                    for id in ids {
+                        let t = detail(db, space, id)?;
+                        require(t.state != TaskState::Cancelled)?;
+                        bytes += json(&t)?.len();
+                        limit(bytes <= 4 * 1024 * 1024)?;
+                        let mut next = t.clone();
+                        old.push(t);
+                        match &change {
+                            TaskChange::Complete => {
+                                require(!next.state.closed())?;
+                                next.complete(self.today)
+                            }
+                            TaskChange::Reopen => {
+                                require(next.state == TaskState::Done)?;
+                                next.state = TaskState::Ready
+                            }
+                            TaskChange::Remove => next.state = TaskState::Cancelled,
+                            TaskChange::Schedule(date, time) => {
+                                next.due = *date;
+                                next.due_time = time.clone();
+                                next.plan.someday = false;
+                                if date.is_none() {
+                                    next.repeat = None;
+                                }
+                            }
+                            TaskChange::Deadline(date) => {
+                                next.deadline = *date;
+                            }
+                            TaskChange::Someday => {
+                                next.plan.someday = true;
+                                next.due = None;
+                                next.due_time = None;
+                                next.repeat = None;
+                            }
+                            TaskChange::Priority(p) => next.plan.priority = *p,
+                            TaskChange::Label(l) => {
+                                if !next.plan.labels.contains(l) {
+                                    next.plan.labels.push(l.clone())
+                                }
+                            }
+                            TaskChange::Project(p, h) => {
+                                next.project = *p;
+                                next.plan.heading = h.clone();
+                            }
+                            TaskChange::Workspace(w) => {
+                                require(next.context.cards.is_empty())?;
+                                next.context.workspace = Some(*w);
+                            }
+                            TaskChange::Before(..) => return Err(DbError::InvalidQuery),
+                        }
+                        if next.due_time.is_none() {
+                            next.plan
+                                .reminders
+                                .retain(|r| matches!(r, zephium_core::tasks::Reminder::At { .. }));
+                        }
+                        self.save_task(next)?;
+                    }
+                    Previous::Tasks(old)
+                }
+            }
+            PlannerEdit::Undo => {
+                let (changed, body): (i64, String) = db.query_row(
+                    "SELECT changed,body FROM task_undo WHERE space=?1",
+                    [&area],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let unchanged = |id: ResourceId| {
+                    found(db.prepare_cached(&format!("SELECT 1 FROM user_resources WHERE {LIVE} AND {AREA} AND id=?2 AND task_changed=?3"))?.exists(params![area,id.to_string(),changed])?)
+                };
+                match decode(&body)? {
+                    Previous::Tasks(tasks) => {
+                        for t in tasks {
+                            unchanged(t.id)?;
+                            self.save_task(t)?;
+                        }
+                    }
+                    Previous::Added(ids) => {
+                        for id in ids {
+                            unchanged(id)?;
+                            let mut t = detail(db, space, id)?;
+                            t.state = TaskState::Cancelled;
+                            self.save_task(t)?;
+                        }
+                    }
+                    Previous::Order(list, values) => {
+                        let (_, rank, _) = parts(list);
+                        let mut set = db.prepare_cached(&format!(
+                            "UPDATE user_resources SET {rank}=?1,task_changed=?2 WHERE id=?3"
+                        ))?;
+                        for (id, pos) in values {
+                            unchanged(id)?;
+                            set.execute(params![pos, self.next, id.to_string()])?;
+                            self.changes.push(Change::Task(id));
+                        }
+                    }
+                }
+                db.execute("DELETE FROM task_undo WHERE space=?1", [area])?;
+                return Ok(());
+            }
+        };
+        let body = json(&previous)?;
+        limit(body.len() <= 4 * 1024 * 1024)?;
+        db.execute(
+            "INSERT OR REPLACE INTO task_undo VALUES(?1,?2,?3)",
+            params![area, self.next, body],
+        )?;
+        Ok(())
+    }
+
+    fn order(
+        &mut self,
+        ids: &[ResourceId],
+        list: TaskList,
+        before: Option<ResourceId>,
+        after: bool,
+    ) -> Result<Previous> {
+        let (membership, rank, secondary) = parts(list);
+        let index = index(list);
+        let mut query=self.db.prepare_cached(&format!("SELECT id,{rank} FROM user_resources INDEXED BY {index} WHERE {LIVE} AND {AREA} AND {membership} AND ?2 IS NOT NULL ORDER BY {rank},{secondary},id LIMIT 100001"))?;
+        let rows = query
+            .query_map(
+                params![self.scope.space.to_string(), key(list, self.today)],
+                |r| Ok((parse::<ResourceId>(r.get(0)?)?, r.get::<_, i64>(1)?)),
+            )?
+            .collect::<Result<Vec<_>>>()?;
+        limit(rows.len() <= 100000)?;
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        let (moving, mut rest): (Vec<_>, Vec<_>) =
+            rows.into_iter().partition(|(id, _)| selected.contains(id));
+        found(moving.len() == ids.len())?;
+        let at = match before {
+            None => rest.len(),
+            Some(to) => rest
+                .iter()
+                .position(|(id, _)| *id == to)
+                .ok_or(DbError::QueryReturnedNoRows)?,
+        };
+        let at = at + usize::from(after);
+        // Most inserts fit between adjacent ranks. On a tie (including
+        // imported lists at rank zero) spread only the prefix up to the drop.
+        let end = at + moving.len();
+        let lower = at.checked_sub(1).map(|i| rest[i].1).unwrap_or(i64::MIN / 2);
+        let upper = rest.get(at).map_or(i64::MAX / 2, |r| r.1);
+        let gap = upper.saturating_sub(lower) / (moving.len() as i64 + 1);
+        let (start, stride) = if gap > 0 {
+            (at, gap.min(1 << 32))
+        } else {
+            (0, 1 << 32)
+        };
+        let base = upper
+            .checked_sub(stride * (end - start) as i64)
+            .ok_or(DbError::InvalidQuery)?;
+        rest.truncate(at);
+        rest.extend(moving);
+        let mut set = self.db.prepare_cached(&format!(
+            "UPDATE user_resources SET {rank}=?1,task_changed=?2 WHERE id=?3"
+        ))?;
+        let mut old = vec![];
+        for (i, (id, pos)) in rest.into_iter().skip(start).enumerate() {
+            let new = base + stride * i as i64;
+            if pos != new {
+                set.execute(params![new, self.next, id.to_string()])?;
+                old.push((id, pos));
+                self.changes.push(Change::Task(id));
+            }
+        }
+        Ok(Previous::Order(list, old))
+    }
+}
+
+// Windows share a profile writer. Claim missed reminders in the same transaction
+// as the count, so a second window or a wake after a clock change stays quiet.
+impl ProductEdit<'_> {
+    pub fn take_reminders(
+        &self,
+        day: Date,
+        minute: u16,
+    ) -> std::result::Result<Option<String>, Error> {
+        if minute >= 1440 {
+            return Err(Error::Invalid);
+        }
+        reminders(self.tx, day, minute).map_err(error)
+    }
+}
+
+pub(super) fn reminders(db: &Connection, day: Date, minute: u16) -> Result<Option<String>> {
+    let now = format!("{day} {:02}:{:02}", minute / 60, minute % 60);
+    let (n,title)=db.query_row("SELECT count(DISTINCT a.task),min(u.title) FROM task_alerts a INDEXED BY planner_alerts
+    JOIN user_resources u ON u.id=a.task WHERE a.seen=0 AND a.at<=?1 AND u.trashed=0 AND u.completed=0 AND u.task_unreadable=0
+    AND (u.task_area IS NULL OR EXISTS (SELECT 1 FROM spaces s WHERE s.id=u.task_area AND s.removed=0))",
+    [&now],|r|Ok((r.get::<_,usize>(0)?,r.get::<_,Option<String>>(1)?)))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    db.execute(
+        "UPDATE task_alerts SET seen=1 WHERE seen=0 AND at<=?1",
+        [now],
+    )?;
+    Ok(if n == 1 {
+        title
+    } else {
+        Some(format!("{n} tasks are due"))
+    })
+}

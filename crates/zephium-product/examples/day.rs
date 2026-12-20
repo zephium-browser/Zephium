@@ -403,6 +403,7 @@ async fn main() -> Result<(), Error> {
         deadline: None,
         repeat: None,
         project: None,
+        plan: Default::default(),
         context: TaskContext {
             owner: Owner::Person,
             workspace: scope.workspace,

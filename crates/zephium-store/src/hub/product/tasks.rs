@@ -57,7 +57,20 @@ pub(super) fn task(db: &Connection, id: ResourceId) -> Result<Task> {
                 .draft,
         )
     };
-    make_task(id, title, state, context, review, draft)
+    let mut task = make_task(id, title, state, context, review, draft)?;
+    if !run {
+        db.query_row(
+            "SELECT labels,heading,someday FROM user_resources WHERE id=?1",
+            [key],
+            |r| {
+                task.plan.labels = decode(r.get_ref(0)?.as_str()?)?;
+                task.plan.heading = r.get(1)?;
+                task.plan.someday = r.get(2)?;
+                Ok(())
+            },
+        )?;
+    }
+    Ok(task)
 }
 
 fn make_task(
@@ -69,6 +82,7 @@ fn make_task(
     draft: Option<ResourceDraft>,
 ) -> Result<Task> {
     let mut t = Task {
+        plan: Default::default(),
         id,
         title,
         state,
@@ -94,6 +108,7 @@ fn make_task(
             due_date,
             due_time,
             details,
+            reminders,
             repeat,
             project,
             owner,
@@ -103,6 +118,10 @@ fn make_task(
         else {
             return Err(DbError::InvalidQuery);
         };
+        t.plan.steps = details.steps;
+        t.plan.duration = details.duration;
+        t.plan.priority = details.priority;
+        t.plan.reminders = reminders;
         t.notes = description;
         t.due = due_date.map(parse).transpose()?;
         t.due_time = due_time;
@@ -166,8 +185,11 @@ impl Edit<'_> {
                     .as_ref()
                     .is_some_and(|watch| watch.satisfied(&at, &value)),
             )?;
+            require(t.state != TaskState::NeedsYou)?;
+            t.state = TaskState::NeedsYou;
+        } else {
+            t.complete(self.today);
         }
-        t.complete(self.today);
         self.save_task(t)
     }
 
@@ -243,11 +265,13 @@ impl Edit<'_> {
                 )
             }
         };
+        planner::validate(db, self.scope.space, &t)?;
         draft.title = t.title;
         let Content {
             description,
             details,
             completed,
+            reminders,
             due_date,
             due_time,
             status,
@@ -262,6 +286,10 @@ impl Edit<'_> {
             return Err(DbError::InvalidQuery);
         };
         *description = t.notes;
+        details.priority = t.plan.priority;
+        details.duration = t.plan.duration;
+        details.steps = t.plan.steps;
+        *reminders = t.plan.reminders;
         details.deadline = t.deadline.map(Into::into);
         *completed = t.state.closed();
         *status = t.state;
@@ -288,8 +316,8 @@ impl Edit<'_> {
         resources::save_record(db, self.scope.profile, true, write)?
             .map_err(|_| DbError::InvalidQuery)?;
         db.execute(
-            "UPDATE user_resources SET task_context=?2,task_changed=?3 WHERE id=?1",
-            params![key, json(ctx)?, self.next],
+            "UPDATE user_resources SET task_context=?2,task_changed=?3,labels=?4,heading=?5,someday=?6 WHERE id=?1",
+            params![key, json(ctx)?, self.next,json(&t.plan.labels)?,t.plan.heading,t.plan.someday],
         )?;
         self.changes.push(Change::Task(t.id));
         if let Some(w) = ctx.workspace {
@@ -337,7 +365,7 @@ pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>>
                     require(draft.validate())?;
                     Some(draft)
                 };
-                let task = make_task(
+                let mut task = make_task(
                     parse(r.get(0)?)?,
                     r.get(1)?,
                     parse(r.get(2)?)?,
@@ -348,6 +376,11 @@ pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>>
                     r.get(5)?,
                     draft,
                 )?;
+                if !task.run {
+                    task.plan.labels = decode(r.get_ref(15)?.as_str()?)?;
+                    task.plan.heading = r.get(16)?;
+                    task.plan.someday = r.get(17)?;
+                }
                 let outcome = if task.review && task.state == TaskState::Done {
                     let line = r.get::<_, Option<String>>(12)?.unwrap_or_default();
                     // Older summaries stored the answer template without its values.

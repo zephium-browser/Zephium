@@ -1,5 +1,4 @@
-//! Tasks: one list of what is to be done, by the person and by agents,
-//! grouped by what it asks for.
+//! Runs grouped by state, and the shared task composer.
 
 use std::rc::Rc;
 
@@ -8,12 +7,10 @@ use gpui::{
     ParentElement, Pixels, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
     Window,
 };
-use gpui_component::input::Input;
 use zephium_core::tasks::Date;
 use zephium_ui::parts::place::{Compose, Empty, GroupHead, PlaceHead, PlaceRow};
 use zephium_ui::parts::{
-    Button, ButtonSize, Check, Checked, Chip, KeyHint, Notice, RunMark, RunState, Tone, Turning,
-    Typed as _,
+    Button, ButtonSize, Chip, KeyHint, RunMark, RunState, Tone, Turning, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
@@ -22,9 +19,6 @@ use super::words::{say_day, say_repeat};
 use super::{act, Panel, PlaceIntent, TaskRow, TaskState};
 use crate::model::ResourceId;
 use crate::shell::Shell;
-
-/// How long a removed task can be brought back from the line that says so.
-const UNDO: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// What a task asks of the person, in the order it is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,13 +92,20 @@ fn lines(tasks: &[TaskRow], today: Date, done_open: bool) -> Vec<Line> {
 impl Shell {
     fn task_lines(&self) -> Vec<Line> {
         lines(
-            &self.places.tasks.tasks,
+            &self
+                .places
+                .tasks
+                .tasks
+                .iter()
+                .filter(|t| t.run)
+                .cloned()
+                .collect::<Vec<_>>(),
             self.today(),
             self.places.done_open,
         )
     }
 
-    pub(super) fn render_tasks(
+    pub(super) fn render_runs(
         &mut self,
         wide: Pixels,
         window: &mut Window,
@@ -117,6 +118,7 @@ impl Shell {
             .tasks
             .tasks
             .iter()
+            .filter(|t| t.run)
             .any(|t| !matches!(t.state, TaskState::Done | TaskState::Stopped));
         let list: AnyElement = if lines.is_empty() || !left && !self.places.done_open {
             let (name, about) = if lines.is_empty() {
@@ -173,25 +175,13 @@ impl Shell {
             .gap(space::s16())
             .w(wide)
             .mx_auto()
-            .child(PlaceHead::new("Tasks"))
+            .child(
+                PlaceHead::new("Runs").end(
+                    Chip::new("back-to-tasks", "Tasks")
+                        .on_press(act(cx, |s, _, cx| s.show_panel(Some(Panel::Tasks), cx))),
+                ),
+            )
             .child(compose);
-        let removed = self.places.removed.as_ref().map(|(name, _)| {
-            let words = SharedString::from(format!("Removed “{name}”"));
-            div()
-                .absolute()
-                .bottom(space::s16())
-                .left_0()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(
-                    Notice::new("task-removed", Sign::Delete, words).action(
-                        Button::new("bring-back", "Undo")
-                            .size(ButtonSize::Small)
-                            .on_press(act(cx, |this, window, cx| this.restore_task(window, cx))),
-                    ),
-                )
-        });
         let focus = self
             .places
             .focus
@@ -217,12 +207,11 @@ impl Shell {
                     .min_h_0()
                     .child(list),
             )
-            .children(removed)
             .into_any_element()
     }
 
     /// The line a task is written on, with what was understood at its end.
-    fn render_compose(
+    pub(super) fn render_compose(
         &mut self,
         today: Date,
         window: &mut Window,
@@ -231,7 +220,9 @@ impl Shell {
         let line = self.line("Write a task", Self::write_task, window, cx);
         let agent = self.places.to_agent;
         let mut compose = Compose::new(&line, "Write a task");
-        if let Some(w) = &self.places.written {
+        if let Some(w) = &self.places.written
+            && !self.has_plan_command()
+        {
             let look = cx.look();
             let said = |sign, words: String| {
                 div()
@@ -253,14 +244,20 @@ impl Shell {
                 (Some(due), None) => say_day(due, today),
                 (None, _) if w.later => "Later".into(),
                 (None, _) if agent => "Now".into(),
-                (None, _) => "Today".into(),
+                (None, _) => match self.places.planner.list {
+                    zephium_core::product::TaskList::Today => "Today",
+                    zephium_core::product::TaskList::Upcoming => "Tomorrow",
+                    zephium_core::product::TaskList::Someday => "Someday",
+                    _ => "Anytime",
+                }
+                .into(),
             };
             compose = compose.end(said(Sign::Calendar, when));
             if let Some(repeat) = &w.repeat {
                 compose = compose.end(said(Sign::Reload, say_repeat(repeat)));
             }
         }
-        if self.places.written.is_some() || agent {
+        if !self.has_plan_command() && (self.places.written.is_some() || agent) {
             compose = compose
                 .end(
                     Chip::new("to-agent", "Agent does it")
@@ -273,20 +270,66 @@ impl Shell {
                 )
                 .end(KeyHint("↩".into()));
         }
+        let marks = self
+            .places
+            .written
+            .as_ref()
+            .map(|w| w.marks.clone())
+            .unwrap_or_default();
         div()
+            .relative()
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "down" && !e.keystroke.modifiers.modified() {
                     this.focus_place(window, cx);
-                    this.move_cursor(1, cx);
+                    if this.places.planner.runs {
+                        this.move_cursor(1, cx);
+                    } else {
+                        this.plan_move(1, false, cx);
+                    }
                     cx.stop_propagation();
+                } else {
+                    this.compose_key(e, window, cx);
                 }
             }))
             .child(compose)
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window, cx| {
+                        let input = line.read(cx);
+                        let clip = input.input_bounds();
+                        for mark in &marks {
+                            if let Some(b) = input.range_to_bounds(mark) {
+                                let x = b.left().max(clip.left());
+                                let end = b.right().min(clip.right());
+                                if end > x {
+                                    let h = zephium_ui::style::hairline(window);
+                                    window.paint_quad(gpui::fill(
+                                        gpui::Bounds::new(
+                                            gpui::point(x, b.bottom() - h),
+                                            gpui::size(end - x, h),
+                                        ),
+                                        cx.look().focus,
+                                    ));
+                                }
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .into_any_element()
     }
 
     /// Return adds the task; with Cmd or Ctrl an agent does it.
     fn write_task(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.places.planner.runs {
+            if secondary && !self.has_plan_command() {
+                self.places.to_agent = true;
+            }
+            return self.submit_plan(window, cx);
+        }
         let Some(mut task) = self.places.written.take() else {
             return;
         };
@@ -343,30 +386,15 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|focus| focus.contains_focused(window, cx));
         let closed = matches!(task.state, TaskState::Done | TaskState::Stopped);
-        let lead: AnyElement = if task.run {
-            RunMark::new(match task.state {
-                TaskState::Running => RunState::Working(Turning::Going),
-                TaskState::Waiting => RunState::Waiting,
-                TaskState::Failed => RunState::Failed,
-                TaskState::Done => RunState::Done,
-                TaskState::Ready => RunState::Starting,
-                TaskState::Paused | TaskState::Stopped => RunState::Stopped,
-            })
-            .into_any_element()
-        } else {
-            Check::new(
-                key("done"),
-                format!("Done: {}", task.title),
-                if closed { Checked::Yes } else { Checked::No },
-            )
-            .bare()
-            .in_list()
-            .on_change({
-                let toggle = act(cx, move |this, window, cx| this.toggle_task(id, window, cx));
-                move |_, window, cx| toggle(window, cx)
-            })
-            .into_any_element()
-        };
+        let lead: AnyElement = RunMark::new(match task.state {
+            TaskState::Running => RunState::Working(Turning::Going),
+            TaskState::Waiting => RunState::Waiting,
+            TaskState::Failed => RunState::Failed,
+            TaskState::Done => RunState::Done,
+            TaskState::Ready => RunState::Starting,
+            TaskState::Paused | TaskState::Stopped => RunState::Stopped,
+        })
+        .into_any_element();
         let home = match (&task.by, &task.workspace) {
             (Some(by), _) => Some(by.clone()),
             (None, Some((_, name))) => Some(name.clone()),
@@ -414,29 +442,12 @@ impl Shell {
         if let Some(home) = home {
             row = row.home(home);
         }
-        if task.agent && !task.run {
-            row = row.sign(Sign::Agent);
-        }
         if closed {
             row = row.quiet();
         }
         if task.fresh {
             row = row.fresh();
         }
-        if let Some((_, input, _)) = self.places.editing.as_ref().filter(|(e, ..)| *e == id) {
-            row = row.editor(
-                Input::new(input)
-                    .appearance(false)
-                    .px_0()
-                    .py_0()
-                    .h(text::body().line)
-                    .text_size(text::body().size)
-                    .aria_label("Task"),
-            );
-        }
-        let tool = |what: &'static str, sign, name: &'static str| {
-            Button::icon(key(what), sign, name).size(ButtonSize::Small)
-        };
         if waits {
             return row
                 .answer(
@@ -454,40 +465,6 @@ impl Shell {
                     })),
                 )
                 .into_any_element();
-        }
-        if !task.run {
-            if task.state == TaskState::Ready {
-                if task.agent {
-                    row = row.action(
-                        Button::new(key("start"), "Start")
-                            .size(ButtonSize::Small)
-                            .on_press(act(cx, move |this, window, cx| {
-                                this.place_intent(PlaceIntent::Start(id), window, cx)
-                            })),
-                    );
-                }
-                if task.workspace.is_some() {
-                    row = row.action(tool("open", Sign::Canvas, "Open its workspace").on_press(
-                        act(cx, move |this, window, cx| {
-                            this.place_intent(PlaceIntent::OpenTask(id), window, cx)
-                        }),
-                    ));
-                }
-                row = row.action(
-                    tool("later", Sign::Calendar, "Move to tomorrow").on_press(act(
-                        cx,
-                        move |this, window, cx| {
-                            this.place_intent(PlaceIntent::Postpone(id), window, cx)
-                        },
-                    )),
-                );
-            }
-            row = row.action(
-                tool("remove", Sign::Delete, "Remove")
-                    .on_press(act(cx, move |this, window, cx| {
-                        this.remove_task(id, window, cx)
-                    })),
-            );
         }
         row.into_any_element()
     }
@@ -508,8 +485,6 @@ impl Shell {
         self.place_intent(intent, window, cx);
     }
 
-    /// A press or Return on a row: work opens, a task that is only words is
-    /// changed where it stands, and what waits is answered.
     fn open_row(&mut self, id: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.places_task(id) else {
             return;
@@ -517,66 +492,7 @@ impl Shell {
         if task.state == TaskState::Waiting && self.answers_here(id) {
             return self.show_panel(Some(Panel::Needs), cx);
         }
-        if task.run {
-            return self.place_intent(PlaceIntent::OpenTask(id), window, cx);
-        }
-        self.edit_task(&task, window, cx);
-    }
-
-    fn edit_task(&mut self, task: &TaskRow, window: &mut Window, cx: &mut Context<Self>) {
-        if task.run || task.state != TaskState::Ready {
-            return;
-        }
-        self.edit_words(
-            task.id,
-            task.title.to_string(),
-            Self::rewrite_task,
-            window,
-            cx,
-        );
-    }
-
-    fn rewrite_task(
-        &mut self,
-        id: ResourceId,
-        words: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if words.is_empty()
-            || self
-                .places_task(id)
-                .is_none_or(|t| t.title == words.as_str())
-        {
-            return;
-        }
-        let task = super::words::read(&words, self.today());
-        self.place_intent(PlaceIntent::Rewrite { id, task }, window, cx);
-    }
-
-    fn remove_task(&mut self, id: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(task) = self.places_task(id).filter(|t| !t.run) else {
-            return;
-        };
-        self.move_cursor(1, cx);
-        if self.places.cursor == Some(id) {
-            self.places.cursor = None;
-        }
-        let forget = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(UNDO).await;
-            let _ = this.update(cx, |this, cx| {
-                this.places.removed = None;
-                cx.notify();
-            });
-        });
-        self.places.removed = Some((task.title, forget));
-        self.place_intent(PlaceIntent::Remove(id), window, cx);
-    }
-
-    fn restore_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.places.removed.take().is_some() {
-            self.place_intent(PlaceIntent::Restore, window, cx);
-        }
+        self.place_intent(PlaceIntent::OpenTask(id), window, cx);
     }
 
     /// Moves along the tasks that show. Before the first is the line to write
@@ -626,10 +542,6 @@ impl Shell {
         if !alone {
             return;
         }
-        if k.modifiers.secondary(cx) && k.key == "z" {
-            self.restore_task(window, cx);
-            return cx.stop_propagation();
-        }
         if k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
             return;
         }
@@ -643,16 +555,7 @@ impl Shell {
                     self.focus_line(window, cx);
                 }
             }
-            ("enter", Some(task)) => self.open_row(task.id, window, cx),
-            ("space" | "x", Some(task)) => self.toggle_task(task.id, window, cx),
-            ("e", Some(task)) => self.edit_task(&task, window, cx),
-            ("o", Some(task)) if task.run || task.workspace.is_some() => {
-                self.place_intent(PlaceIntent::OpenTask(task.id), window, cx)
-            }
-            ("t", Some(task)) if !task.run && task.state == TaskState::Ready => {
-                self.place_intent(PlaceIntent::Postpone(task.id), window, cx)
-            }
-            ("backspace" | "delete", Some(task)) => self.remove_task(task.id, window, cx),
+            ("enter" | "space" | "o", Some(task)) => self.open_row(task.id, window, cx),
             ("n" | "/", _) => self.focus_line(window, cx),
             _ => return,
         }

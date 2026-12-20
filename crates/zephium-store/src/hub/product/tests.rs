@@ -6,7 +6,24 @@ use zephium_core::{
     work::environment::WorkEnvironmentSnapshot,
 };
 
+fn before_planner(db: &Connection) {
+    db.execute_batch("DROP TRIGGER planner_times; DROP VIEW task_times; DROP TABLE task_alerts; DROP TABLE task_undo; DROP INDEX planner_decisions; DROP INDEX planner_latest; DROP INDEX planner_today; DROP INDEX planner_upcoming; DROP INDEX planner_any; DROP INDEX planner_some; DROP INDEX planner_done; DROP INDEX planner_project;
+ ALTER TABLE projects DROP COLUMN headings;
+ ALTER TABLE user_resources DROP COLUMN task_run;
+ ALTER TABLE user_resources DROP COLUMN labels;
+ ALTER TABLE user_resources DROP COLUMN heading;
+ ALTER TABLE user_resources DROP COLUMN someday;
+ ALTER TABLE user_resources DROP COLUMN today_order;
+ ALTER TABLE user_resources DROP COLUMN upcoming_order;
+ ALTER TABLE user_resources DROP COLUMN anytime_order;
+ ALTER TABLE user_resources DROP COLUMN someday_order;
+ ALTER TABLE user_resources DROP COLUMN done_order;
+ ALTER TABLE user_resources DROP COLUMN project_order;
+ PRAGMA user_version=65;").unwrap();
+    crate::migrations::verify_product(db).unwrap();
+}
 fn before_home(db: &Connection) {
+    before_planner(db);
     db.execute_batch("DROP TABLE space_home; DROP TABLE app_pages; DROP TABLE workflow_occurrences;
         DROP INDEX outline_order; ALTER TABLE placements DROP COLUMN kept; ALTER TABLE placements DROP COLUMN ordinal;
         DROP INDEX one_today; CREATE UNIQUE INDEX one_today ON workspaces(day) WHERE day IS NOT NULL AND removed=0 AND archived=0;
@@ -311,6 +328,10 @@ fn migration_preserves_session_and_desk_and_rolls_back_bad_profile() {
     let mut hub = crate::hub::Hub::open(source.path().to_path_buf()).unwrap();
     hub.save(&state).unwrap();
     let db = hub.profile_conn(s.profile).unwrap();
+    let legacy = ResourceId::generate();
+    db.execute("INSERT INTO user_resources(id,kind,revision,title,completed,due_date,pinned,trashed,created_at,updated_at,body,search_text,status,task_owner,task_priority,task_duration)
+      VALUES(?1,'task',1,'Read',0,'2026-12-16',0,0,1,1,?2,'Read','inbox','you','high',45)",
+      params![legacy.to_string(),r#"{"title":"Read","pinned":false,"related":[],"content":{"kind":"task","description":"Original note","completed":false,"due_date":"2026-12-16","details":{"priority":"high","duration":45}}}"#]).unwrap();
     let desk = WorkEnvironmentSnapshot::create(w, s.profile, s.space, "Project".into()).unwrap();
     db.execute("INSERT INTO work_environments(id,space_id,revision,view_revision,body,view) VALUES(?1,?2,1,1,?3,?4)",
         params![w.to_string(),s.space.to_string(),json(&desk).unwrap(),json(&desk.view).unwrap()]).unwrap();
@@ -354,6 +375,14 @@ fn migration_preserves_session_and_desk_and_rolls_back_bad_profile() {
     )
     .unwrap();
     let mut store = ProductStore::open(dest.path(), s.profile, None).unwrap();
+    let imported = planner::detail(&store.db, s.space, legacy).unwrap();
+    assert_eq!(imported.notes, "Original note");
+    assert_eq!(imported.plan.duration, Some(45));
+    assert_eq!(
+        imported.plan.priority,
+        zephium_core::tasks::TaskPriority::High
+    );
+    assert_eq!(imported.due, Some(day()));
     apply(
         &mut store,
         s,
@@ -473,6 +502,7 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
             deadline: None,
             repeat: None,
             project: None,
+            plan: Default::default(),
             context: TaskContext {
                 owner: Owner::Person,
                 workspace: s.workspace,
@@ -656,6 +686,11 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
             value: Observation::Number(899),
         },
     );
+    assert_eq!(
+        tasks::task(&store.db, task).unwrap().state,
+        TaskState::NeedsYou
+    );
+    apply(&mut store, s, day(), Intent::Complete(task));
     assert_eq!(tasks::task(&store.db, task).unwrap().state, TaskState::Done);
 }
 
@@ -1743,4 +1778,202 @@ fn outline_and_name_follow_kept_content_not_geometry_searches_or_agent_pages() {
     assert_eq!(canvas.outline, [b, a]);
     assert_eq!(canvas.workspace.name, "Orchards");
     assert_eq!(canvas.cards.len(), 6);
+}
+
+fn personal(id: ResourceId) -> Task {
+    Task {
+        id,
+        title: "Read notes".into(),
+        notes: "A short note".into(),
+        due: None,
+        due_time: None,
+        deadline: None,
+        repeat: None,
+        project: None,
+        plan: Default::default(),
+        context: TaskContext {
+            owner: Owner::Person,
+            workspace: None,
+            cards: vec![],
+            source: None,
+            watch: None,
+        },
+        state: TaskState::Ready,
+        run: false,
+        review: false,
+    }
+}
+
+#[test]
+#[ignore = "windowless list opening measurement"]
+fn task_list_cost() {
+    let (_dir, mut store, s) = setup();
+    let tx = store.db.transaction().unwrap();
+    let mut edit = Edit {
+        db: &tx,
+        media: &store.media,
+        scope: s,
+        today: day(),
+        now: 1,
+        next: 2,
+        workspace: None,
+        changes: vec![],
+    };
+    let id = ResourceId::generate();
+    edit.plan(PlannerEdit::Project(TaskProject {
+        id,
+        title: "Launch".into(),
+        notes: String::new(),
+        headings: vec![],
+    }))
+    .unwrap();
+    for i in 0..10000 {
+        let mut task = personal(ResourceId::generate());
+        match i % 5 {
+            0 => task.due = Some(day()),
+            1 => task.due = day().add_days(1),
+            2 => task.state = TaskState::Done,
+            3 => task.plan.someday = true,
+            _ => {}
+        }
+        task.project = Some(id);
+        edit.save_task(task).unwrap();
+    }
+    tx.commit().unwrap();
+    let measure = |label: &str, work: &mut dyn FnMut() -> usize| {
+        let mut times = vec![];
+        let mut rows = 0;
+        for _ in 0..21 {
+            let at = std::time::Instant::now();
+            rows = work();
+            times.push(at.elapsed());
+        }
+        times.sort();
+        eprintln!(
+            "{label} {rows} rows median {:?}, p95 {:?}",
+            times[10], times[19]
+        );
+    };
+    measure("window", &mut || {
+        tasks::window(&store.db, s.space).unwrap().len()
+    });
+    for list in [
+        TaskList::Today,
+        TaskList::Upcoming,
+        TaskList::Anytime,
+        TaskList::Someday,
+        TaskList::Done,
+        TaskList::Project(id),
+    ] {
+        measure(&format!("{list:?}"), &mut || {
+            planner::list(&store.db, s, day(), list, 0, "")
+                .unwrap()
+                .rows
+                .len()
+        });
+    }
+}
+
+#[test]
+fn planner_upgrades_65_and_rolls_back_whole_selections() {
+    use zephium_core::tasks::{TaskPriority, TaskStep};
+    let (dir, mut store, s) = setup();
+    let mut a = personal(ResourceId::generate());
+    a.plan.duration = Some(45);
+    a.plan.priority = TaskPriority::High;
+    a.plan.steps.push(TaskStep {
+        id: ResourceId::generate().to_string(),
+        title: "Find address".into(),
+        completed: true,
+    });
+    a.due_time = Some("09:00".into());
+    a.plan
+        .reminders
+        .push(zephium_core::tasks::Reminder::BeforeDue { minutes: 30 });
+    a.deadline = day().add_days(1);
+    a.due = Some(day());
+    apply(&mut store, s, day(), Intent::SaveTask(Box::new(a.clone())));
+    before_planner(&store.db);
+    drop(store);
+    let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    assert_eq!(planner::detail(&store.db, s.space, a.id).unwrap(), a);
+    assert_eq!(planner::reminders(&store.db, day(), 509).unwrap(), None);
+    assert_eq!(
+        planner::reminders(&store.db, day(), 520).unwrap(),
+        Some(a.title.clone())
+    );
+    assert_eq!(planner::reminders(&store.db, day(), 540).unwrap(), None);
+    let b = personal(ResourceId::generate());
+    let change = |store: &mut ProductStore, action| {
+        store.edit(
+            s,
+            revision(&store.db, s.profile).unwrap(),
+            day(),
+            201,
+            CanvasEdit::Planner(action),
+        )
+    };
+    change(&mut store, PlannerEdit::Add(vec![b.clone()], None)).unwrap();
+    let list = |store: &ProductStore, list| {
+        planner::list(&store.db, s, day(), list, 0, "")
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list(&store, TaskList::Today), vec![a.id]);
+    assert!(planner::suggest(&store.db, s.space, day(), 40)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        planner::suggest(&store.db, s.space, day(), 45).unwrap(),
+        Some((a.title.clone(), 45, a.deadline))
+    );
+    assert!(change(
+        &mut store,
+        PlannerEdit::Change(vec![a.id, ResourceId::generate()], TaskChange::Remove)
+    )
+    .is_err());
+    assert_eq!(planner::detail(&store.db, s.space, a.id).unwrap(), a);
+    assert!(planner::detail(&store.db, SpaceId::generate(), a.id).is_err());
+    let mut inserted = personal(ResourceId::generate());
+    inserted.due = Some(day());
+    change(
+        &mut store,
+        PlannerEdit::Add(vec![inserted.clone()], Some((TaskList::Today, a.id))),
+    )
+    .unwrap();
+    assert_eq!(list(&store, TaskList::Today), vec![a.id, inserted.id]);
+    change(&mut store, PlannerEdit::Undo).unwrap();
+    assert_eq!(list(&store, TaskList::Today), vec![a.id]);
+    let ids = vec![a.id, b.id];
+    change(
+        &mut store,
+        PlannerEdit::Change(ids.clone(), TaskChange::Someday),
+    )
+    .unwrap();
+    assert_eq!(list(&store, TaskList::Someday).len(), 2);
+    assert_eq!(
+        planner::detail(&store.db, s.space, a.id).unwrap().deadline,
+        a.deadline
+    );
+    let order = list(&store, TaskList::Someday);
+    change(
+        &mut store,
+        PlannerEdit::Change(
+            vec![order[1]],
+            TaskChange::Before(TaskList::Someday, Some(order[0])),
+        ),
+    )
+    .unwrap();
+    assert_eq!(list(&store, TaskList::Someday), vec![order[1], order[0]]);
+    change(&mut store, PlannerEdit::Undo).unwrap();
+    assert_eq!(list(&store, TaskList::Someday), order);
+    change(&mut store, PlannerEdit::Change(ids, TaskChange::Remove)).unwrap();
+    assert!(list(&store, TaskList::Someday).is_empty());
+    drop(store);
+    let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    change(&mut store, PlannerEdit::Undo).unwrap();
+    assert_eq!(list(&store, TaskList::Someday), order);
 }

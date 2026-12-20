@@ -24,10 +24,12 @@ pub(super) mod everyday;
 mod halt;
 mod history;
 pub(super) mod keys;
+mod lexicon;
 mod needs;
 mod passwords;
 pub(super) mod people;
 mod person;
+mod planner;
 mod settings;
 mod settings_owned;
 mod start;
@@ -35,6 +37,29 @@ mod start_field;
 mod start_mark;
 mod system;
 mod tasks;
+
+#[cfg(target_os = "macos")]
+fn week_start() -> u8 {
+    ((objc2_foundation::NSCalendar::currentCalendar().firstWeekday() + 5) % 7) as u8
+}
+
+#[cfg(windows)]
+fn week_start() -> u8 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocaleInfoEx(locale: *const u16, kind: u32, data: *mut u16, count: i32) -> i32;
+    }
+    let mut day = [0u16; 2];
+    // LOCALE_IFIRSTDAYOFWEEK, user default. The buffer holds a digit and NUL.
+    if unsafe { GetLocaleInfoEx(std::ptr::null(), 0x100c, day.as_mut_ptr(), 2) } == 2
+        && (48..=54).contains(&day[0])
+    {
+        (day[0] - 48) as u8
+    } else {
+        0
+    }
+}
+
 pub mod words;
 
 pub(super) use needs::DayNeed;
@@ -144,17 +169,10 @@ pub enum PlaceIntent {
         task: Written,
         agent: bool,
     },
-    Rewrite {
-        id: ResourceId,
-        task: Written,
-    },
     Complete(ResourceId),
     Reopen(ResourceId),
-    Postpone(ResourceId),
-    Remove(ResourceId),
-    Restore,
     /// Gives an agent's task to it now.
-    Start(ResourceId),
+    Start(ResourceId, String, Option<WorkspaceId>),
     CutAccess(ResourceId),
     Correct {
         fact: ResourceId,
@@ -170,6 +188,7 @@ pub enum PlaceIntent {
 
 #[derive(Default)]
 pub struct PlacesState {
+    planner: planner::Planner,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
     pub(super) tasks: TasksView,
@@ -189,8 +208,6 @@ pub struct PlacesState {
     done_open: bool,
     list: UniformListScrollHandle,
     scroll: gpui::ScrollHandle,
-    /// The name of a task just removed, while it can be brought back.
-    removed: Option<(SharedString, gpui::Task<()>)>,
 }
 
 impl gpui::EventEmitter<PlaceIntent> for Shell {}
@@ -233,7 +250,9 @@ impl Shell {
         if panel.is_none() && self.places.open.is_none() {
             return;
         }
+        self.fold_task(cx);
         let places = &mut self.places;
+        places.planner = Default::default();
         places.arriving = panel.is_some() && places.open != panel;
         places.open = panel;
         places.editing = None;
@@ -251,7 +270,7 @@ impl Shell {
         if self.everyday_escape(window, cx) {
             return;
         }
-        if self.places.editing.take().is_some() {
+        if self.fold_task(cx) || self.cancel_command() || self.places.editing.take().is_some() {
             self.focus_place(window, cx);
         } else if let Some((line, _)) = &self.places.line
             && !line.read(cx).value().is_empty()
@@ -292,7 +311,7 @@ impl Shell {
                 line.focus(window, cx);
                 line.set_value(words.to_owned(), window, cx);
             });
-            self.places.written = Some(words::read(words, self.today()));
+            self.places.written = Some(words::parse(words, self.today(), week_start(), None));
             cx.notify();
         }
     }
@@ -511,8 +530,8 @@ impl Shell {
             move |this, line, e: &InputEvent, window, cx| match e {
                 InputEvent::Change => {
                     let text = line.read(cx).value();
-                    this.places.written =
-                        (!text.trim().is_empty()).then(|| words::read(&text, this.today()));
+                    this.places.written = (!text.trim().is_empty())
+                        .then(|| this.places.planner.read(&text, this.today()));
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary, .. } => enter(this, *secondary, window, cx),

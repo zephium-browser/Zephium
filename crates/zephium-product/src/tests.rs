@@ -217,7 +217,7 @@ async fn connections_cannot_cross_spaces_or_keep_a_withdrawn_grant() {
 }
 
 #[tokio::test]
-async fn only_approved_current_readings_complete_and_leave_evidence() {
+async fn only_approved_current_readings_request_review_and_leave_evidence() {
     let (_dir, p, s) = setup().await;
     let at = PagePlace {
         url: "https://example.org/item".into(),
@@ -250,6 +250,7 @@ async fn only_approved_current_readings_complete_and_leave_evidence() {
         deadline: None,
         repeat: None,
         project: None,
+        plan: Default::default(),
         context: TaskContext {
             owner: Owner::Person,
             workspace: s.workspace,
@@ -285,8 +286,14 @@ async fn only_approved_current_readings_complete_and_leave_evidence() {
         .is_err());
     assert!(p.submit(s, base, observe(900)).await.is_err());
     tokio::time::sleep(std::time::Duration::from_millis(3)).await;
-    p.submit(s, base, observe(899)).await.unwrap();
+    let op = p.submit(s, base, observe(899)).await.unwrap();
     assert!(p.submit(s, base, observe(899)).await.is_err());
+    assert!(
+        matches!(p.read(s,Query::Task(id)).await.unwrap(),View::Task(t) if t.state==TaskState::NeedsYou)
+    );
+    p.submit(s, op.revision, Intent::Complete(id))
+        .await
+        .unwrap();
     assert!(
         matches!(p.read(s,Query::Task(id)).await.unwrap(),View::Task(t) if t.state==TaskState::Done)
     );

@@ -190,6 +190,7 @@ pub enum Ask {
     Memory(crate::memory::MemoryAsk),
     Run(RunAsk),
     Edit(Intent),
+    Planner(Revision, PlannerEdit),
     App(AppAction),
     SidebarScroll(u32),
     ReorderRow {
@@ -482,6 +483,10 @@ impl Window {
                 )
         )
         .then_some(frame.revision);
+        let base = match &ask {
+            Ask::Planner(rev, _) => Some(*rev),
+            _ => base,
+        };
         self.queue.push(scope, base, ask, clear, allowed)
     }
     /// Retain the grant for this exact page across the native scroll callback.
@@ -496,6 +501,21 @@ impl Window {
     fn unsaved_text(&self, note: ResourceId) -> Option<ropey::Rope> {
         self.queue.text(self.issued.canvas.scope, note)
     }
+    pub fn take_reminders(
+        &self,
+        day: Date,
+        minute: u16,
+    ) -> impl Future<Output = Option<String>> + Send + 'static + use<> {
+        let service = self.service.clone();
+        let private = self.private;
+        async move {
+            if private {
+                return None;
+            }
+            service.take_reminders(day, minute).await.ok().flatten()
+        }
+    }
+
     pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static {
         let service = self.service.clone();
         let c = &self.issued.canvas;
@@ -505,6 +525,10 @@ impl Window {
                 self.queue.id,
                 self.issued.window,
                 match q {
+                    Query::SuggestTask(_)
+                    | Query::TaskList(..)
+                    | Query::TaskProjects
+                    | Query::TaskDetail(_) => !self.private,
                     Query::Card(id) => c.bindings.cards.contains_key(&id),
                     Query::Page(id) => c.positions.values().any(|(page, _)| *page == id),
                     Query::Resource(id) => c.cards.iter().any(|v| {

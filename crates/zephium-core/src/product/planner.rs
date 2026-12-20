@@ -1,0 +1,83 @@
+use super::*;
+use crate::tasks::{Reminder, TaskPriority, TaskStep};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPlan {
+    pub priority: TaskPriority,
+    pub duration: Option<u32>,
+    pub steps: Vec<TaskStep>,
+    pub labels: Vec<String>,
+    pub heading: Option<String>,
+    pub someday: bool,
+    pub reminders: Vec<Reminder>,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskList {
+    #[default]
+    Today,
+    Upcoming,
+    Anytime,
+    Someday,
+    Done,
+    Project(ResourceId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskProject {
+    pub id: ResourceId,
+    pub title: String,
+    pub notes: String,
+    pub headings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskSummary {
+    pub id: ResourceId,
+    pub title: String,
+    pub due: Option<Date>,
+    pub time: Option<String>,
+    pub deadline: Option<Date>,
+    pub priority: TaskPriority,
+    pub duration: Option<u32>,
+    pub labels: Vec<String>,
+    pub heading: Option<String>,
+    pub state: TaskState,
+    pub steps: (usize, usize),
+    pub agent: bool,
+    pub run: Option<(ResourceId, TaskState)>,
+    pub workspace: Option<WorkspaceId>,
+}
+
+pub const TASK_PAGE: usize = 48;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskPage {
+    pub rows: Vec<TaskSummary>,
+    pub more: bool,
+    pub revision: Revision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskChange {
+    Complete,
+    Reopen,
+    Remove,
+    Schedule(Option<Date>, Option<String>),
+    Deadline(Option<Date>),
+    Someday,
+    Priority(TaskPriority),
+    Label(String),
+    Project(Option<ResourceId>, Option<String>),
+    Workspace(WorkspaceId),
+    Before(TaskList, Option<ResourceId>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlannerEdit {
+    LinkRun(ResourceId, ResourceId),
+    Project(TaskProject),
+    Add(Vec<Task>, Option<(TaskList, ResourceId)>),
+    Update(Box<Task>),
+    Change(Vec<ResourceId>, TaskChange),
+    Undo,
+}

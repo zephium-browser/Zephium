@@ -268,6 +268,13 @@ impl Surfaces {
             None => Ok(()),
         }
     }
+    pub fn task_selection(
+        &self,
+        link: &Link,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
+        link.task_selection(&self.main.as_ref()?.borrow(), id)
+    }
     pub fn system_passwords(&self, link: &Link, id: CardId) -> Result<(), &'static str> {
         match &self.main {
             #[cfg(all(debug_assertions, feature = "check-app"))]

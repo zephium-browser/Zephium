@@ -13,21 +13,23 @@ pub(in crate::shell) struct Waiting {
     pictures: HashMap<p::ResourceId, Option<std::sync::Arc<gpui::RenderImage>>>,
     /// Suggestions whose answer is being stored.
     deciding: std::collections::HashSet<p::ResourceId>,
-    /// The last task removed, to bring back.
-    removed: Option<p::Task>,
     /// An agent's task whose run has not begun yet.
     starting: Option<p::ResourceId>,
 }
 
 impl Shell {
     pub(super) fn read_clock(&mut self, cx: &mut Context<Self>) {
-        self.connected.place.clock = Some(cx.spawn(async move |this, cx| loop {
-            if let Ok((Ok((today, _)), zone)) = tokio::task::spawn_blocking(|| {
-                (wf::Clock::local_minute(), jiff::tz::TimeZone::system())
-            })
-            .await
-                && this
-                    .update(cx, |s, cx| {
+        self.connected.place.clock = Some(cx.spawn(async move |this, cx| {
+            let mut last = None;
+            loop {
+                if let Ok((Ok((today, minute)), zone)) = tokio::task::spawn_blocking(|| {
+                    (wf::Clock::local_minute(), jiff::tz::TimeZone::system())
+                })
+                .await
+                    && last != Some((today, minute))
+                {
+                    last = Some((today, minute));
+                    let Ok(check) = this.update(cx, |s, cx| {
                         if s.places.today != Some(today)
                             || s.connected.place.zone.as_ref() != Some(&zone)
                         {
@@ -35,14 +37,20 @@ impl Shell {
                             s.set_today(today, cx);
                             s.project_places(cx);
                         }
-                    })
-                    .is_err()
-            {
-                break;
+                        s.store.link.take_reminders(today, minute)
+                    }) else {
+                        break;
+                    };
+                    if let Some(message) = check.await {
+                        let _ = this.update(cx, |s, cx| {
+                            s.say_once(message.into(), zephium_ui::sign::Sign::Calendar, cx)
+                        });
+                    }
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
             }
-            cx.background_executor()
-                .timer(Duration::from_secs(30))
-                .await;
         }));
     }
 
@@ -73,8 +81,10 @@ impl Shell {
             records::Proposal::Check(check) => Suggestion {
                 id: pending.id,
                 text: state.attention.tasks.get(&check.task).map_or_else(
-                    || "Tick off a task when its page says so".into(),
-                    |(task, _)| format!("Tick off “{}” when its page says so", task.title).into(),
+                    || "Ask me when a page suggests a task is done".into(),
+                    |(task, _)| {
+                        format!("Ask me when the page suggests “{}” is done", task.title).into()
+                    },
                 ),
                 from: media::site(&check.watch.at.url)
                     .map(|site| format!("It would read {site}").into())
@@ -180,7 +190,6 @@ impl Shell {
     }
 
     pub(super) fn project_places(&mut self, cx: &mut Context<Self>) {
-        self.hand_over(cx);
         self.outcome_pictures(cx);
         let date = self.today();
         let zone = self.connected.place.zone.as_ref();
@@ -216,6 +225,7 @@ impl Shell {
                 let detail = match t.state {
                     T::Cancelled => "Stopped",
                     T::Waiting => "Paused",
+                    T::NeedsYou if !t.run => "Ready to tick off?",
                     T::Ready if t.run => "About to start",
                     _ => "",
                 };
@@ -238,7 +248,7 @@ impl Shell {
                             .map(|w| w.command.clone().into()),
                         p::Owner::OutsideAgent(_) => Some("Outside agent".into()),
                     },
-                    due: t.due,
+                    due: t.due.into_iter().chain(t.deadline).min(),
                     time: t.due_time.clone().map(Into::into),
                     repeat: t
                         .repeat
@@ -400,26 +410,31 @@ impl Shell {
             && self.runs().is_some()
     }
 
-    /// Once the run of an agent's task has begun, the run stands for it: a
-    /// task that repeats goes on to its next day, another is over.
-    fn hand_over(&mut self, _: &mut Context<Self>) {
-        let Some(id) = self.connected.place.starting else {
-            return;
-        };
-        let agent = &self.connected.agent;
-        if agent.start.is_some() {
-            return;
+    pub(super) fn hand_over(&mut self) {
+        if let Some(task) = self.connected.place.starting.take()
+            && let Some(key) = self.connected.agent.key
+            && key.scope() == self.store.scope().0
+        {
+            self.enqueue(m::Ask::Planner(
+                self.store.state.revision,
+                p::PlannerEdit::LinkRun(task, key.run),
+            ));
         }
-        let began = agent.key.is_some();
-        self.connected.place.starting = None;
-        if let Some(mut task) = self.own_task(id).filter(|_| began) {
-            if task.repeat.is_some() {
-                self.enqueue(m::Ask::Edit(p::Intent::Complete(id)));
-            } else {
-                task.state = p::TaskState::Cancelled;
-                self.save_task(task);
-            }
+    }
+
+    fn start_task_run(
+        &mut self,
+        id: p::ResourceId,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_start() {
+            return self.notice("Finish the current run first", cx);
         }
+        self.connected.place.starting = Some(id);
+        self.start_agent(title, None, window, cx);
+        self.stay_in_place(cx);
     }
 
     pub(super) fn handle_place(
@@ -446,9 +461,16 @@ impl Shell {
                         w.due.or(Some(self.today()))
                     },
                     due_time: w.time.clone(),
-                    deadline: None,
+                    deadline: w.deadline,
                     repeat: w.repeat,
                     project: None,
+                    plan: Box::new(p::TaskPlan {
+                        priority: w.priority,
+                        duration: w.duration,
+                        labels: w.labels.clone(),
+                        someday: w.later,
+                        ..Default::default()
+                    }),
                     state: p::TaskState::Ready,
                     run: false,
                     review: false,
@@ -465,19 +487,6 @@ impl Shell {
                     },
                 });
             }
-            Rewrite { id, task: w } => {
-                let Some(mut task) = self.own_task(*id) else {
-                    return;
-                };
-                task.title = w.title.clone();
-                if w.later {
-                    (task.due, task.due_time, task.repeat) = (None, None, None);
-                } else if w.due.is_some() {
-                    (task.due, task.due_time) = (w.due, w.time.clone().or(task.due_time));
-                    task.repeat = w.repeat.or(task.repeat);
-                }
-                self.save_task(task);
-            }
             Complete(id) => {
                 self.enqueue(m::Ask::Edit(p::Intent::Complete(*id)));
             }
@@ -487,34 +496,22 @@ impl Shell {
                     self.save_task(task);
                 }
             }
-            Postpone(id) => {
-                if let Some(mut task) = self.own_task(*id) {
-                    task.due = self.today().add_days(1);
-                    self.save_task(task);
+            Start(id, title, workspace) => {
+                let (id, title) = (*id, title.clone());
+                if let Some(target) = *workspace
+                    && Some(target) != self.workspace()
+                {
+                    self.show_panel(None, cx);
+                    self.leave_workspace(window, cx);
+                    self.then(m::Ask::Enter(target), move |s, done, w, cx| {
+                        Self::switched(s, done, w, cx);
+                        if s.workspace() == Some(target) {
+                            s.start_task_run(id, title, w, cx);
+                        }
+                    });
+                } else {
+                    self.start_task_run(id, title, window, cx);
                 }
-            }
-            Remove(id) => {
-                if let Some(mut task) = self.own_task(*id) {
-                    self.connected.place.removed = Some(task.clone());
-                    task.state = p::TaskState::Cancelled;
-                    self.save_task(task);
-                }
-            }
-            Restore => {
-                if let Some(task) = self.connected.place.removed.take() {
-                    self.save_task(task);
-                }
-            }
-            Start(id) => {
-                let Some(task) = self.own_task(*id) else {
-                    return;
-                };
-                if !self.can_start() {
-                    return self.notice("Finish the current run first", cx);
-                }
-                self.connected.place.starting = Some(*id);
-                self.start_agent(task.title, None, window, cx);
-                self.stay_in_place(cx);
             }
             Correct { fact: id, text } => {
                 if self.store.state.attention.facts.contains_key(id) {

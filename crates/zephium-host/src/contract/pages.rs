@@ -1080,6 +1080,35 @@ impl Window {
         }
         main.publish();
     }
+    /// A selection is note text only, and only from the displayed document.
+    pub fn task_selection(
+        &self,
+        main: &MainThread,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
+        if self.private
+            || !self.owns(main, id)
+            || self.issued.canvas.bindings.anonymous.contains(&id)
+        {
+            return None;
+        }
+        let page = main.resident(id)?;
+        let nav = page.presented?;
+        if !page.shown || self.issued.pages.cards.get(&id)?.navigation != Some(nav) {
+            return None;
+        }
+        let (send, recv) = tokio::sync::oneshot::channel();
+        main.engine
+            .page_selection(page.item, nav.into_raw(), move |text| {
+                let _ = send.send(text.filter(|s| {
+                    s.len() <= 16384
+                        && !s.contains('\0')
+                        && !zephium_agents::contains_recognized_secret(s)
+                }));
+            });
+        Some(recv)
+    }
+
     pub fn page(&self, main: &MainThread, id: CardId) -> Option<PageHandle> {
         if !self.owns(main, id) {
             return None;

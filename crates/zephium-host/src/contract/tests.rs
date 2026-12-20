@@ -537,6 +537,7 @@ fn written(owner: Owner) -> Task {
         deadline: None,
         repeat: None,
         project: None,
+        plan: Default::default(),
         state: TaskState::Ready,
         run: false,
         review: false,
@@ -562,6 +563,26 @@ async fn a_window_writes_the_tasks_it_lists_and_no_run() {
     let save = |task: &Task| Ask::Edit(Intent::SaveTask(Box::new(task.clone())));
     let task = written(Owner::Agent);
     done(&mut link, save(&task)).await;
+    let mut candidate = written(Owner::Person);
+    candidate.plan.labels = vec!["Garden".into()];
+    let rev = link.current().revision;
+    done(
+        &mut link,
+        Ask::Planner(rev, PlannerEdit::Add(vec![candidate.clone()], None)),
+    )
+    .await;
+    assert!(
+        matches!(link.read(Query::TaskDetail(candidate.id)).await.unwrap(),View::Task(t) if *t==candidate)
+    );
+    let stale = Ask::Planner(
+        rev,
+        PlannerEdit::Change(vec![candidate.id], TaskChange::Remove),
+    );
+    assert!(matches!(
+        link.ask(stale).settled.await,
+        Ok(Outcome::Refused(Refusal::Stale))
+    ));
+    assert!(link.read(Query::TaskDetail(candidate.id)).await.is_ok());
     // From another workspace, after others have changed things.
     done(
         &mut link,
