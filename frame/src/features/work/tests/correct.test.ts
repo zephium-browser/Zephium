@@ -54,3 +54,8 @@ test("words that hold no number stay text", () => {
   const money: WorkCellValue_Deserialize = { kind: "money", amount: "1234.56", currency: "EUR" };
   expect(corrected(money, "about a thousand")).toEqual({ kind: "text", text: "about a thousand" });
 });
+
+test.each(["1,2,3", "12.34,56", "1,23.45", "12,"])("keeps %s as text", (text) => {
+  const money: WorkCellValue_Deserialize = { kind: "money", amount: "1", currency: "EUR" };
+  expect(corrected(money, text)).toEqual({ kind: "text", text });
+});

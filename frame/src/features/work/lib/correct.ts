@@ -8,16 +8,13 @@ function localeNumber(text: string): string | null {
   const compact = text.replace(/[^\d.,+-]/gu, "");
   const sign = /^[+-]/u.exec(compact)?.[0] ?? "";
   const digits = compact.slice(sign.length);
-  const comma = digits.lastIndexOf(",");
-  const dot = digits.lastIndexOf(".");
   let body = digits;
-  if (comma >= 0 && dot >= 0) {
-    const [decimal, group] = comma > dot ? [",", "."] : [".", ","];
-    body = digits.split(group).join("").split(decimal).join(".");
-  } else if (comma >= 0) {
-    body = /^\d{1,2}$/u.test(digits.slice(comma + 1))
-      ? `${digits.slice(0, comma).replaceAll(",", "")}.${digits.slice(comma + 1)}`
-      : digits.replaceAll(",", "");
+  if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/u.test(digits)) {
+    body = digits.replaceAll(",", "");
+  } else if (/^\d{1,3}(?:\.\d{3})+,\d+$/u.test(digits)) {
+    body = digits.replaceAll(".", "").replace(",", ".");
+  } else if (/^\d+,\d+$/u.test(digits)) {
+    body = digits.replace(",", ".");
   }
   const number = `${sign}${body}`;
   return DECIMAL.test(number) ? number : null;
