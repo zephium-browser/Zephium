@@ -239,13 +239,13 @@ impl<H: Capture> Check<'_, H> {
         self.press_at(page, "try", 220.).await?;
         self.outcome(page, "Sign in").await?;
         self.access_to_form(page, true).await?;
-        // Open the page menu and choose its third line using the keyboard.
+        // Open the page menu and choose its fourth line using the keyboard.
         self.update(|s, _, cx| {
             s.front.check_menu += 1;
             cx.notify();
         })?;
         self.pause(300).await;
-        for key in ["home", "down", "down", "enter"] {
+        for key in ["home", "down", "down", "down", "enter"] {
             self.key(key)?;
         }
         ensure!(
