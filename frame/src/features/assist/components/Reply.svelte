@@ -50,7 +50,6 @@
   const copied = $derived(copyState === "copied");
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let pending: AbortController | undefined;
-  // Reply IDs are local to a conversation. A reused row can also get new text.
   const owner = $derived(`${session.conversation.id}:${reply.id}`);
   $effect.pre(() => {
     void owner;
@@ -75,7 +74,6 @@
       const result = await observe(navigator.clipboard.writeText(words), 10_000, attempt.signal);
       written = result.state === "received";
     } catch {
-      // The host may not expose the clipboard API.
       written = false;
     }
     if (attempt.signal.aborted) return;
