@@ -76,7 +76,6 @@ struct State {
 }
 impl State {
     fn window_height(&self, placement: geometry::Placement) -> f64 {
-        // The switcher fills its placement without changing the last launcher measurement.
         if self.model.switcher.is_some() {
             placement.height(f64::INFINITY)
         } else {
