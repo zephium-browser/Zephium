@@ -278,9 +278,22 @@ fn freshness_becomes_each_engines_own_parameter() {
         url(SearchEngine::Custom, "rust release (past week)"),
         "https://search.example.net/?q=rust+release"
     );
+    for (period, bang) in [
+        ("day", "24"),
+        ("week", "week"),
+        ("month", "month"),
+        ("year", "year"),
+    ] {
+        assert_eq!(
+            url(SearchEngine::Kagi, &format!("rust release (past {period})")),
+            format!("https://kagi.com/search?q=%21{bang}+rust+release")
+        );
+    }
     assert_eq!(
-        url(SearchEngine::Kagi, "rust release (past week)"),
-        "https://kagi.com/search?q=rust+release+%28past+week%29"
+        url(SearchEngine::Kagi, "rust release"),
+        "https://kagi.com/search?q=rust+release"
     );
+    let kagi = BrowserSearch::try_new(SearchEngine::Kagi, "").unwrap();
+    assert!(kagi.page("/private/notes (past day)").is_none());
     assert!(BrowserSearch::try_new(SearchEngine::Custom, "").is_err());
 }

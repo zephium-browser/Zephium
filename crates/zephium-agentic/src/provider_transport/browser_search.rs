@@ -27,11 +27,10 @@ const BROWSER_SEARCH_USAGE: WorkUsage = WorkUsage {
 
 /// A query parameter an engine reads, and its value.
 type Param = Option<(&'static str, &'static str)>;
-/// The lead's freshness, as it appends it to a query, and each engine's
-/// own parameter for it.
-const FRESHNESS: [(&str, [Param; 4]); 4] = [
+const FRESHNESS: [(&str, &str, [Param; 4]); 4] = [
     (
         " (past day)",
+        "!24",
         [
             Some(("tbs", "qdr:d")),
             Some(("df", "d")),
@@ -41,6 +40,7 @@ const FRESHNESS: [(&str, [Param; 4]); 4] = [
     ),
     (
         " (past week)",
+        "!week",
         [
             Some(("tbs", "qdr:w")),
             Some(("df", "w")),
@@ -50,6 +50,7 @@ const FRESHNESS: [(&str, [Param; 4]); 4] = [
     ),
     (
         " (past month)",
+        "!month",
         [
             Some(("tbs", "qdr:m")),
             Some(("df", "m")),
@@ -59,6 +60,7 @@ const FRESHNESS: [(&str, [Param; 4]); 4] = [
     ),
     (
         " (past year)",
+        "!year",
         [
             Some(("tbs", "qdr:y")),
             Some(("df", "y")),
@@ -112,21 +114,22 @@ impl BrowserSearch {
     /// parameter. The navigation policy's sensitive-input guard decides
     /// whether the query may leave at all.
     fn page(&self, query: &str) -> Option<url::Url> {
-        let (query, fresh) = FRESHNESS
-            .iter()
-            .find_map(|(suffix, params)| {
-                let base = query.strip_suffix(suffix)?;
-                let slot = match self.engine {
-                    SearchEngine::Google => 0,
-                    SearchEngine::DuckDuckGo => 1,
-                    SearchEngine::Bing => 2,
-                    SearchEngine::Brave => 3,
-                    SearchEngine::Kagi => return Some((query, None)),
-                    SearchEngine::Custom => return Some((base, None)),
-                };
-                Some((base, params[slot]))
-            })
-            .unwrap_or((query, None));
+        let Some((query, kagi, params)) = FRESHNESS.iter().find_map(|(suffix, kagi, params)| {
+            query.strip_suffix(suffix).map(|base| (base, kagi, params))
+        }) else {
+            return self.engine.configured_search(query, &self.template);
+        };
+        let fresh = match self.engine {
+            SearchEngine::Google => params[0],
+            SearchEngine::DuckDuckGo => params[1],
+            SearchEngine::Bing => params[2],
+            SearchEngine::Brave => params[3],
+            SearchEngine::Kagi => {
+                zephium_core::navigation::search_query(query)?;
+                return self.engine.search(&format!("{kagi} {}", query.trim()));
+            }
+            SearchEngine::Custom => None,
+        };
         let mut url = self.engine.configured_search(query, &self.template)?;
         if let Some((key, value)) = fresh {
             url.query_pairs_mut().append_pair(key, value);
