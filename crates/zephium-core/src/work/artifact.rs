@@ -1969,7 +1969,7 @@ pub fn answer_faults(markdown: &str) -> Vec<WorkArtifactField> {
             }
             heading
         };
-        if prose && content.len() >= 2 && content.iter().all(|b| *b == b'=') {
+        if prose && !content.is_empty() && content.iter().all(|b| *b == b'=') {
             fault(F::AnswerHeading);
         }
         if table_row(content) {
@@ -2708,6 +2708,7 @@ mod tests {
             ("# Ownership", F::AnswerHeading),
             ("#### Deep", F::AnswerHeading),
             ("> # Quoted title", F::AnswerHeading),
+            ("Ownership\n=", F::AnswerHeading),
             ("Ownership\n===", F::AnswerHeading),
             (
                 "See [the book](https://doc.rust-lang.org/book/).",
